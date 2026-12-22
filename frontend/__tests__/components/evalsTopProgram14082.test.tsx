@@ -179,40 +179,37 @@ describe("/evals top program list + calibration chapter (#14082, 510: A, 511: A)
     });
   });
 
-  it("leads the top list with live calibration, renders the 5 planned 511: A rows, and updates the calibration chapter", () => {
+  it("leads the top list with five measured rows, links calmly to #gaps with zero Screen-1 PLANNED boxes, and keeps all truth/copy rules", () => {
     const html = renderToStaticMarkup(<EvalsPage />);
 
     const topIdx = html.indexOf('data-evals-program-row="comes-true"');
     const covIdx = html.indexOf('data-evals-program-row="at-least-once"');
     const codeIdx = html.indexOf('data-evals-program-row="code-checks"');
     const speedIdx = html.indexOf('data-evals-program-row="pages-open-fast"');
-    const searchIdx = html.indexOf('data-evals-program-row="search-finds-it"');
+    const cardQualityIdx = html.indexOf('data-evals-program-row="card-quality"');
     expect(topIdx).toBeGreaterThan(-1);
     expect(covIdx).toBeGreaterThan(topIdx);
     expect(codeIdx).toBeGreaterThan(covIdx);
     expect(speedIdx).toBeGreaterThan(codeIdx);
-    expect(searchIdx).toBeGreaterThan(speedIdx);
+    expect(cardQualityIdx).toBeGreaterThan(speedIdx);
 
     const fullText = extractVisibleText(html, true);
     expect(fullText).toContain(PROGRAM_TOP_COPY.heading);
     expect(fullText).toContain(STORY_COPY.comingTrue.title);
-    expect(fullText).toContain("First, do no harm: the numbers we show bear out in real-world events.");
-    expect(fullText).toContain(PROGRAM_TOP_COPY.plannedHeading);
+    expect(fullText).toContain(PROGRAM_TOP_COPY.gapsLink);
+    expect(html).toContain('data-evals-gaps-link=""');
+    expect(html).toContain('href="#gaps"');
 
-    for (const key of [
-      "matching-audit",
-      "biggest-first",
-      "discover-mix",
-      "numbers-fresh",
-      "combined-probability",
-    ] as const) {
-      const entry = GAP_TARGETS.gaps[key];
-      expect(entry).toBeDefined();
-      expect(html).toContain(`data-evals-program-row="${key}"`);
-      expect(html).toContain(`/issues/${entry.issue}`);
-      if (entry.target) {
-        expect(html).toContain(`dateTime="${entry.target}"`);
-      }
+    // No PLANNED boxes inside Screen 1's program section.
+    const programStart = html.indexOf('data-evals-program-top=""');
+    const programEnd = html.indexOf("</section>", programStart);
+    const programChunk = html.slice(programStart, programEnd);
+    expect(programChunk).not.toContain("data-planned-item");
+    expect(programChunk).not.toContain(">PLANNED<");
+
+    // Gaps still carry their owning issues and targets.
+    for (const key of ["matching-audit", "biggest-first", "discover-mix", "numbers-fresh", "combined-probability"] as const) {
+      expect(GAP_TARGETS.gaps[key]).toBeDefined();
     }
 
     // Every PLANNED item renders the PLANNED chip and zero figures

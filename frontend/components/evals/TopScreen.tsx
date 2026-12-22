@@ -4,20 +4,20 @@ import { AlarmSmoke, Bug, FileCheck } from "lucide-react";
 import type { ReactNode } from "react";
 
 import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
-import Figure, { Exhibit, PlannedContext } from "@/components/evals/Figure";
+import Figure, { Exhibit } from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
-import { TRUTH_TONE } from "@/components/evals/chipStyles";
 import { compactOutcomeCount } from "@/lib/calibrationProofFigures";
 import { stalenessHeadline } from "@/lib/calibrationStaleness";
-import { EVALS_PAGE_TITLE, GAPS_COPY, PROGRAM_TOP_COPY, TOP_COPY as COPY } from "@/lib/evals/copy";
+import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
+import { EVALS_PAGE_TITLE, PROGRAM_TOP_COPY, TOP_COPY as COPY } from "@/lib/evals/copy";
 import { CHART_THIN_FLOOR } from "@/lib/evals/forwardRecord";
-import { GAP_TARGETS } from "@/lib/evals/gaps";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
+import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import {
   TRUTH_PLOT,
   caseMarks,
@@ -29,7 +29,7 @@ import {
   wholePercent,
   type CaseMark,
 } from "@/lib/evals/topScreen";
-import { issueRef, pacificDayLabel, truthChipLabel, type FigureTruth } from "@/lib/evals/truth";
+import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
 import { watcherHealth, type WatcherList } from "@/lib/evals/watchers";
 
 /**
@@ -62,7 +62,7 @@ function Card({
       data-evals-top-card={id}
       data-truth-scope={scope}
       aria-labelledby={`evals-top-${id}`}
-      className="bg-surface-card rounded-xl border border-surface-border px-3 py-2 space-y-1"
+      className="min-w-0 bg-surface-card rounded-xl border border-surface-border p-4 space-y-2"
     >
       <h2 id={`evals-top-${id}`} className="text-body-strong text-text-primary">
         {title}
@@ -255,9 +255,9 @@ export function ReviewerMarks({
   const page = large ? "h-7 w-7" : "h-[18px] w-[18px]";
   return (
     <Exhibit truth={truth} label={COPY.reviewerChartLabel}>
-      <div className={`flex items-center ${large ? "flex-wrap gap-x-4 gap-y-2" : "gap-x-2.5"}`} aria-hidden="true">
+      <div className={`flex flex-wrap items-center ${large ? "gap-x-4 gap-y-2" : "gap-x-2.5 gap-y-1"}`} aria-hidden="true">
         {/* Large, the bugs sit in rows of five, so ten read as two even rows instead of nine and a straggler. */}
-        <span className={large ? "grid w-fit grid-cols-5 gap-1.5" : "flex gap-0.5"} data-review-marks="mistakes">
+        <span className={large ? "grid w-fit grid-cols-5 gap-1.5" : "flex flex-wrap gap-0.5"} data-review-marks="mistakes">
           {caseMarks(results, study, "defect").map((m, i) => (
             <Bug key={i} data-review-mark={m} className={`${bug} shrink-0 ${MARK_TONE[m]}`} strokeWidth={2.25} />
           ))}
@@ -332,7 +332,7 @@ export function WatcherAlarms({ list, large = false }: { list: WatcherList; larg
   return (
     <Exhibit truth={truth} label={COPY.watchersChartLabel}>
       {/* Large, the alarms sit in rows of six, so a dozen read as two even rows. */}
-      <div className={large ? "grid w-fit grid-cols-6 gap-2" : "flex gap-1"} aria-hidden="true">
+      <div className={large ? "grid w-fit grid-cols-6 gap-2" : "flex flex-wrap gap-1"} aria-hidden="true">
         {list.watchers.map((w) => {
           const dot = dotOf(w.verdict?.state ?? null);
           return (
@@ -422,54 +422,6 @@ function formatLongOutcomes(outcomes: number): string {
   return compactOutcomeCount(outcomes) ?? String(outcomes);
 }
 
-function PlannedProgramRow({
-  id,
-  title,
-  plan,
-  issue,
-  target,
-}: {
-  id: string;
-  title: string;
-  plan: string;
-  issue: number;
-  target: string | null;
-}) {
-  const dayLabel = target ? pacificDayLabel(`${target}T12:00:00Z`) : null;
-  return (
-    <PlannedContext.Provider value={true}>
-      <li
-        data-evals-program-row={id}
-        data-planned-item=""
-        className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            data-truth-chip=""
-            data-truth="planned"
-            className={`inline-flex items-center text-[11px] leading-4 font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border ${TRUTH_TONE.planned}`}
-          >
-            {truthChipLabel({ kind: "planned", waitingOn: "" })}
-          </span>
-          <span className="text-body-strong text-text-primary">{renderExampleDigits(title)}</span>
-        </div>
-        <p className="text-caption text-text-secondary">
-          <span data-evals-planned-plan="">{renderExampleDigits(plan)}</span> ·{" "}
-          {dayLabel && target ? (
-            <>
-              {GAPS_COPY.expectedBefore}{" "}
-              <time dateTime={target}>{dayLabel}</time>
-            </>
-          ) : (
-            GAPS_COPY.notScheduledYet
-          )}{" "}
-          · <RepoRefLink repoRef={issueRef(issue)} />
-        </p>
-      </li>
-    </PlannedContext.Provider>
-  );
-}
-
 function ProgramTopSection({
   forward,
   board,
@@ -483,6 +435,8 @@ function ProgramTopSection({
   const proof = ready?.view.proof ?? null;
   const biteMeta = board ? biteTruth(board) : null;
   const coverage = KALSHI_NBA_COVERAGE;
+  const speed = SPEED_LOG_SAMPLE;
+  const cardQuality = CARD_QUALITY_14_NIGHTS;
   const watchMeta: FigureTruth | null = watchers
     ? { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource }
     : null;
@@ -492,18 +446,18 @@ function ProgramTopSection({
     <section
       data-evals-program-top=""
       aria-labelledby="evals-program-top-heading"
-      className="rounded-xl border border-surface-border bg-surface-card/70 px-3 py-3 space-y-3"
+      className="rounded-2xl border border-surface-border bg-surface-card p-4 sm:p-5 space-y-3"
     >
       <h2 id="evals-program-top-heading" className="text-body-strong text-text-primary">
         {PROGRAM_TOP_COPY.heading}
       </h2>
 
-      <ol className="space-y-2">
+      <ol className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
         {/* 1. Calibration leads the list (510: A). */}
         <li
           data-evals-program-row="comes-true"
           data-truth-scope={ready ? ready.truth.kind : undefined}
-          className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1 min-h-[168px] md:min-h-[96px]"
+          className="md:col-span-2 rounded-xl border border-surface-border bg-surface-deep/50 px-3.5 py-3 space-y-1 min-h-[168px] md:min-h-[96px]"
         >
           <div
             className={`flex flex-wrap items-start md:items-center justify-between gap-2${
@@ -541,7 +495,7 @@ function ProgramTopSection({
         <li
           data-evals-program-row="at-least-once"
           data-truth-scope={coverage.truth.kind}
-          className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1"
+          className="rounded-xl border border-surface-border bg-surface-deep/50 px-3.5 py-3 space-y-1"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.coverageTitle}</span>
@@ -565,7 +519,7 @@ function ProgramTopSection({
         {/* 3. Code is checked before it reaches you */}
         <li
           data-evals-program-row="code-checks"
-          className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1"
+          className="rounded-xl border border-surface-border bg-surface-deep/50 px-3.5 py-3 space-y-1.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.codeTitle}</span>
@@ -606,45 +560,82 @@ function ProgramTopSection({
           </div>
         </li>
 
-        {/* 4. Pages open fast */}
-        <PlannedProgramRow
-          id="pages-open-fast"
-          title={PROGRAM_TOP_COPY.speedTitle}
-          plan={PROGRAM_TOP_COPY.speedPlan}
-          issue={GAP_TARGETS.gaps["pages-open-fast"].issue}
-          target={GAP_TARGETS.gaps["pages-open-fast"].target}
-        />
+        {/* 4. Speed — measured from 24-hour production HTTP log (#14074 / #15603) */}
+        <li
+          data-evals-program-row="pages-open-fast"
+          data-truth-scope={speed.truth.kind}
+          className="rounded-xl border border-surface-border bg-surface-deep/50 px-3.5 py-3 space-y-1"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.speedTitle}</span>
+            <TruthChip truth={speed.truth} />
+          </div>
+          <p className="text-caption text-text-secondary">
+            {PROGRAM_TOP_COPY.speedMeasuredBefore}{" "}
+            {PROGRAM_TOP_COPY.speedDiscoverLabel}{" "}
+            <Figure truth={speed.truth} value={String(speed.discover.sharePct)} className="font-semibold text-text-primary">
+              {`${speed.discover.sharePct}%`}
+            </Figure>
+            , {PROGRAM_TOP_COPY.speedSearchLabel}{" "}
+            <Figure truth={speed.truth} value={String(speed.search.sharePct)} className="font-semibold text-text-primary">
+              {`${speed.search.sharePct}%`}
+            </Figure>
+            , {PROGRAM_TOP_COPY.speedRelatedLabel}{" "}
+            <Figure truth={speed.truth} value={String(speed.relatedMarkets.sharePct)} className="font-semibold text-text-primary">
+              {`${speed.relatedMarkets.sharePct.toFixed(1)}%`}
+            </Figure>
+            .
+          </p>
+        </li>
 
-        {/* 5. Search finds what you typed, first */}
-        <PlannedProgramRow
-          id="search-finds-it"
-          title={PROGRAM_TOP_COPY.searchTitle}
-          plan={PROGRAM_TOP_COPY.searchPlan}
-          issue={GAP_TARGETS.gaps["search-finds-it"].issue}
-          target={GAP_TARGETS.gaps["search-finds-it"].target}
-        />
+        {/* 5. 14-night player card ratings (#12619 / #15598) */}
+        <li
+          data-evals-program-row="card-quality"
+          data-truth-scope={cardQuality.truth.kind}
+          className="rounded-xl border border-surface-border bg-surface-deep/50 px-3.5 py-3 space-y-1"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.cardQualityTitle}</span>
+            <TruthChip truth={cardQuality.truth} />
+          </div>
+          <p className="text-caption text-text-secondary">
+            {PROGRAM_TOP_COPY.cardQualityLead}{" "}
+            <Figure truth={cardQuality.truth} value={String(cardQuality.writer.thumbsUpPct)} className="font-semibold text-text-primary">
+              {`${cardQuality.writer.thumbsUpPct.toFixed(1)}%`}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.cardQualityWriterLabel} (
+            <Figure truth={cardQuality.truth} value={String(cardQuality.writer.thumbsUp)}>
+              {String(cardQuality.writer.thumbsUp)}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.codeOf}{" "}
+            <Figure truth={cardQuality.truth} value={String(cardQuality.writer.ratings)}>
+              {String(cardQuality.writer.ratings)}
+            </Figure>
+            ),{" "}
+            <Figure truth={cardQuality.truth} value={String(cardQuality.scheduled.thumbsUpPct)} className="font-semibold text-text-primary">
+              {`${cardQuality.scheduled.thumbsUpPct.toFixed(1)}%`}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.cardQualityScheduledLabel} (
+            <Figure truth={cardQuality.truth} value={String(cardQuality.scheduled.thumbsUp)}>
+              {String(cardQuality.scheduled.thumbsUp)}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.codeOf}{" "}
+            <Figure truth={cardQuality.truth} value={String(cardQuality.scheduled.ratings)}>
+              {String(cardQuality.scheduled.ratings)}
+            </Figure>
+            ).
+          </p>
+        </li>
       </ol>
 
-      <div className="space-y-1.5 pt-1 border-t border-surface-border/60">
-        <h3 className="text-caption font-semibold text-text-secondary">
-          {PROGRAM_TOP_COPY.plannedHeading}
-        </h3>
-        <ul className="space-y-1.5" data-evals-planned-list="">
-          {PROGRAM_PLANNED_KEYS.map((key) => {
-            const copyRow = PROGRAM_TOP_COPY.plannedRows[key];
-            const gapEntry = GAP_TARGETS.gaps[key];
-            return (
-              <PlannedProgramRow
-                key={key}
-                id={key}
-                title={copyRow.title}
-                plan={copyRow.plan}
-                issue={gapEntry.issue}
-                target={gapEntry.target}
-              />
-            );
-          })}
-        </ul>
+      <div className="pt-0.5">
+        <a
+          href="#gaps"
+          data-evals-gaps-link=""
+          className="inline-flex min-h-[44px] items-center gap-1.5 text-caption font-medium text-accent-brand hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent-brand rounded-md"
+        >
+          {PROGRAM_TOP_COPY.gapsLink} <span aria-hidden="true">↓</span>
+        </a>
       </div>
     </section>
   );
@@ -664,16 +655,20 @@ export default function TopScreen({
   board?: Scoreboard | null;
 }) {
   return (
-    // On a phone the gaps are 6 px, not 8, for the same room as TRUTH_PLOT's height.
-    <header data-evals-top="" className="space-y-1.5 md:space-y-2">
-      <h1 className="text-title-3 text-text-primary">{EVALS_PAGE_TITLE}</h1>
-      <p className="text-body text-text-primary">{COPY.answer}</p>
-      <ProgramTopSection forward={forward} board={board} watchers={watchers} />
-      <div className="grid gap-1.5 md:gap-2 md:grid-cols-3">
+    <header data-evals-top="" className="space-y-4 md:space-y-5 pt-2 sm:pt-4">
+      <div className="space-y-2 max-w-3xl">
+        <h1 className="text-title-2 sm:text-title-1 font-semibold tracking-tight text-text-primary">
+          {EVALS_PAGE_TITLE}
+        </h1>
+        <p className="text-body text-text-primary">{COPY.answer}</p>
+        <p className="text-caption sm:text-body text-text-secondary">{COPY.sublead}</p>
+      </div>
+      <div className="grid gap-3 md:grid-cols-3">
         <TruthCard state={forward} />
         {results && study && <ReviewerCard results={results} study={study} />}
         {watchers && <WatchersCard list={watchers} />}
       </div>
+      <ProgramTopSection forward={forward} board={board} watchers={watchers} />
     </header>
   );
 }

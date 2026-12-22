@@ -165,6 +165,19 @@ describe("no jargon above a fold (Alex, Nov 6)", () => {
     for (const id of ["forward-record", "exam", "confusion", "timeline", "tests-for-tests", "test-library", "watchers", "how-to-read", "sources"]) {
       expect(record?.querySelector(`#${id}`)).not.toBeNull();
     }
+    // Needs list, four-step ladder, and fun scoreboard sit inside the full-record fold.
+    expect(record?.querySelector("[data-evals-needs-list]")).not.toBeNull();
+    expect(record?.querySelector('[data-testid="evals-ladder-section"]')).not.toBeNull();
+    expect(record?.querySelector('[data-evals-section="fun-picks"]')).not.toBeNull();
+    // Above the fold stays calm: jump strip links every story chapter and gaps, with no dense wave sub-blocks.
+    expect(page.querySelectorAll("[data-evals-jump-strip] a")).toHaveLength(7);
+    expect(page.querySelectorAll("[data-chapter-step]")).toHaveLength(6);
+    expect(
+      page.querySelector('[data-chapter-picture="combining"] [data-combining-wave-three]')
+    ).toBeNull();
+    expect(
+      page.querySelector('[data-chapter-picture="combining"] [data-combining-random-callout]')
+    ).not.toBeNull();
     // The planted-change meter sits with the library whose cases it grades.
     expect(page.querySelector('[data-testid="evals-bite"]')?.closest("#test-library")).not.toBeNull();
     // The gaps stay open: each row is plain words and its issue.

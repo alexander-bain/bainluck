@@ -46,6 +46,8 @@ export const TOP_COPY = {
   // Decide 43-J1 (Alex, Nov 5): say plainly that AI agents write most of the code.
   answer:
     "AI agents write most of this site's code, so we don't take its numbers on trust.",
+  sublead:
+    "Here is what we check every day, what our tests show, and what we have not tested yet.",
   truthTitle: "Do our probabilities come true?",
   truthSaid: "What we said",
   truthHappened: "How often it happened",
@@ -92,14 +94,14 @@ export const TOP_COPY = {
  * list, code checks, speed and search, followed by the five planned rows.
  */
 export const PROGRAM_TOP_COPY = {
-  heading: "What Bain Luck has to be good at, and how we know",
+  heading: "What Bain Luck checks today",
   calibrationTitle: "When we say 70%, it happens about 70% of the time.",
-  calibrationWhy: "First, do no harm: the numbers we show bear out in real-world events.",
+  calibrationWhy: "The numbers we show bear out in real-world events.",
   calibrationOffBefore: "Off by",
   calibrationOffMiddle: "points on average, across",
   calibrationOffAfter: "finished outcomes.",
   coverageTitle: "Everything our sources list",
-  coveragePlan: "Every non-crypto game and market a source lists appears on Bain Luck before the start",
+  coveragePlan: "Every non-crypto game and market a source lists appears before the start",
   codeTitle: "Code is checked before it reaches you",
   codeCaughtBefore: "Caught",
   codeOf: "of",
@@ -107,6 +109,15 @@ export const PROGRAM_TOP_COPY = {
   codeWatchersAfter: "site watchers reporting",
   speedTitle: "Pages open fast",
   speedPlan: "Share of page reads taking over two seconds",
+  speedMeasuredBefore: "Reads over two seconds:",
+  speedDiscoverLabel: "Discover",
+  speedSearchLabel: "Search",
+  speedRelatedLabel: "Related markets",
+  cardQualityTitle: "Daily game cards players like",
+  cardQualityLead: "Fourteen-night thumbs up:",
+  cardQualityWriterLabel: "server-written",
+  cardQualityScheduledLabel: "scheduled",
+  gapsLink: "See what is not measured yet",
   searchTitle: "Search finds what you typed, first",
   searchPlan: "How often a fixed search list returns the right page first",
   plannedHeading: "Planned: no number yet",
@@ -281,49 +292,64 @@ export const LADDER_COPY = {
  * decides. Change the words if those change.
  */
 export const STORY_COPY = {
+  jumpLabel: "Jump to a step",
+  jumpLinks: {
+    sources: "Sources",
+    matching: "Matching",
+    combining: "Combining",
+    comingTrue: "Accuracy",
+    code: "Code checks",
+    liveChecks: "Watchers",
+    gaps: "Not tested yet",
+  },
   sources: {
+    step: "Step one",
     title: "Where the numbers come from",
     paragraphs: [
-      "Bain Luck doesn't make up its own odds. It reads them from betting sites and prediction markets, where people back their views with real money, and from a few sports forecasters.",
-      "Every site writes its view its own way, so we turn each one into a plain probability that anyone can read.",
+      "Bain Luck does not invent its own odds. We read them from betting sites, prediction markets where people put real money behind their views, and a few sports forecasters.",
+      "Every site uses its own shorthand, so we turn each one into a simple chance out of a hundred that anyone can read.",
     ],
   },
   matching: {
+    step: "Step two",
     title: "Spotting the same thing on different sites",
     paragraphs: [
-      "The same game shows up on many sites, under slightly different names and start times. Before we can put the numbers together, we have to be sure two listings are the same thing.",
-      "For games we match on the teams, the start time and each site's own ID. When we can't be sure, we keep the two listings apart rather than risk mixing up two different games.",
-      "Prediction markets are written as free text, so we tested an AI to pair them up, on examples it had never seen.",
+      "The same game often shows up with slightly different names or start times. We match games by teams, start time, and each site's ID — and if we aren't sure, we keep them apart.",
+      "Prediction markets are written in plain words, so we tested an AI to pair them up on examples it had never seen.",
     ],
   },
   combining: {
+    step: "Step three",
     title: "One number instead of many",
     paragraphs: [
-      "When several sources cover the same outcome, we combine them into one probability: the one you see on each card.",
-      "Before a game, betting sites count most, then ESPN's forecast, then our own statistical model, and then, equally, the prediction markets and Major League Baseball's own forecast. During a game the prediction markets, which update fastest, count as much as the betting sites, and an older reading counts for less than a fresh one. When three or more sources cover the same outcome, no single one can decide the number on its own.",
-      "We grade every source against what really happened, below. We don't yet grade the combined number itself; it's on our list of what we haven't tested.",
-      "We also combine separate markets into grouped cards when they read better together than apart. The picture below shows selected round counts for those combinations alongside a descriptive check comparing each checked combination to its parts on their own.",
+      "When several sources cover the same outcome, we merge them into one probability. Before a game, betting sites count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match betting sites and fresher reads count more.",
+      "When three or more sources agree on covering an outcome, no single one can take over. We grade each source below; grading the merged number itself is still on our untested list.",
+      "We also pair separate markets into grouped cards when they read better together than alone.",
     ],
   },
   comingTrue: {
+    step: "Step four",
     title: "When we say 70%, does it happen 70% of the time?",
     paragraphs: [
-      "First, do no harm: the numbers we show bear out in real-world events. Every market ends: the team wins or it doesn't, the bill passes or it fails. We keep every finished market and check whether things given a 70% chance happen about 70% of the time, and the same up and down the scale. The first picture at the top of this page is that check.",
+      "Every market finishes: the team wins or loses, the bill passes or fails. We save finished outcomes and check whether things given a 70% chance happen about 70% of the time, across the whole scale.",
+      "The first picture at the top of this page is that live check, and below we break it down by topic.",
     ],
   },
   code: {
+    step: "Step five",
     title: "Checking the code before it reaches you",
     paragraphs: [
       // Decide 43-J1 (Alex, Nov 5): say plainly that AI agents write most of the code.
-      "AI agents write most of this site's code, so nothing goes live on trust. A change has to pass automatic tests before it ships, most changes are also read by an AI reviewer, and other AI agents and Alex, who builds Bain Luck, check the work.",
-      "We also test the testers. A test only helps if it fails when something breaks, so we break things on purpose and check that a test notices. And we hide real mistakes from the site's past in code changes, to see whether the AI reviewer spots them.",
+      "AI agents write most of this site's code, so nothing ships on trust. Every change runs automatic tests, most get read by an AI reviewer, and other AI agents and Alex, who builds Bain Luck, check the work.",
+      "We also test the testers: we plant real past mistakes and break things on purpose to make sure our tests and reviewer actually notice.",
     ],
   },
   liveChecks: {
+    step: "Step six",
     title: "Watching the live site",
     paragraphs: [
-      "Small programs watch the live site day and night, like smoke alarms, each looking for one kind of problem. One makes sure every game on each league's official schedule is on the site, another that every big event has its page before it starts, another that the main things a reader does, like search, still work. Whatever they find goes straight onto our work list.",
-      "A watcher that goes quiet is as bad as none, so we show what each one last reported, and count one with no public record as unknown, not fine.",
+      "Small programs watch the live site day and night like smoke alarms — checking league schedules, big event pages, and everyday actions like search. Anything broken goes straight onto our work list.",
+      "A silent watcher is as risky as none, so any watcher with no public record on file is marked unknown, not fine.",
     ],
   },
   exampleLabel: "For example",
@@ -336,7 +362,7 @@ export const STORY_COPY = {
   exampleAriaAfter: "on a prediction market both mean a chance of",
   recordLead:
     "Every number on this page says whether it is LIVE, from the LAST RUN of a test, or from a list we LAST REVIEWED by hand, and links to where it came from. Work we have not built yet says PLANNED and shows no number.",
-  recordSummary: "The full record: every test, every run and every source",
+  recordSummary: "Show the full record: every test, every run and every source",
 } as const;
 
 /** The story's pictures: their sentences and labels. Like the story, nothing here may need the glossary. */
@@ -369,6 +395,10 @@ export const TOPIC_COPY = {
     greatKeepSuffix: "Great or Keep",
     otherSuffix: "Fix, Dull, or Drop",
     ofWord: "of",
+    randomCalloutBefore: "Comparison check: shuffled random pairings scored",
+    randomCalloutMiddle: "Great picks out of",
+    randomCalloutWaveSevenBefore: "in wave six, and",
+    randomCalloutWaveSevenAfter: "in wave seven B's newest format.",
     synergyHeading: "Checking each part on its own",
     synergyNote: "Descriptive check drawing component markets from earlier reviewed grades, not a randomized trial.",
     synergyBefore: "Out of",
