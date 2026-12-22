@@ -1934,3 +1934,292 @@ def test_staged_draft_waveless_only_excluded_and_unknown_eligibility_fails_close
     asyncio.run(_run_legacy_grader())
 
 
+def test_draft_preserves_all_five_options_and_named_binary_labels_across_shuffles():
+    five_row_item = {
+        "item_key": "five:01",
+        "card": {
+            "title": "Five contender card",
+            "category": "Sports",
+            "date_line": "Open",
+            "layout": "rows",
+            "preview_rows": [
+                {"label": "Contender 1", "percent": 10},
+                {"label": "Contender 2", "percent": 12},
+                {"label": "Contender 3", "percent": 13},
+                {"label": "Contender 4", "percent": 15},
+                {"label": "Contender 5", "percent": 50},
+            ],
+        },
+    }
+    named_binary_item = {
+        "item_key": "nb:01",
+        "card": {
+            "title": "Named two-choice card",
+            "category": "Tech",
+            "date_line": "versus",
+            "layout": "binary",
+            "preview_rows": [
+                {"label": "Choice Alpha", "percent": 64},
+                {"label": "Choice Beta", "percent": 36},
+            ],
+        },
+    }
+    four_row_item = {
+        "item_key": "four:01",
+        "card": {
+            "title": "Four contender control",
+            "category": "Sports",
+            "date_line": "Open",
+            "layout": "rows",
+            "preview_rows": [
+                {"label": "A", "percent": 40},
+                {"label": "B", "percent": 30},
+                {"label": "C", "percent": 20},
+                {"label": "D", "percent": 10},
+            ],
+        },
+    }
+    reversed_yes_no_item = {
+        "item_key": "yn:01",
+        "card": {
+            "title": "Reversed Yes/No control",
+            "category": "Economics",
+            "date_line": "Open",
+            "layout": "binary",
+            "preview_rows": [
+                {"label": "No", "percent": 73},
+                {"label": "Yes", "percent": 27},
+            ],
+        },
+    }
+    bad_row_item = {
+        "item_key": "bad:01",
+        "card": {
+            "title": "Malformed row dropped atomically",
+            "category": "Sports",
+            "date_line": "Open",
+            "layout": "rows",
+            "preview_rows": [
+                {"label": "Valid 1", "percent": 20},
+                {"label": "Missing pct"},
+            ],
+        },
+    }
+    oversized_item = {
+        "item_key": "big:01",
+        "card": {
+            "title": "Oversized card rejected",
+            "category": "Sports",
+            "date_line": "Open",
+            "layout": "rows",
+            "preview_rows": [{"label": f"Opt {i}", "percent": 8} for i in range(13)],
+        },
+    }
+
+    assert svc._draft_item_to_duel_card("label-drafts-w9-c", bad_row_item) is None
+    assert svc._draft_item_to_duel_card("label-drafts-w9-c", oversized_item) is None
+
+    five_card = svc._draft_item_to_duel_card("label-drafts-w9-c", five_row_item)
+    assert five_card is not None
+    assert five_card["kind"] == "multi"
+    assert len(five_card["options"]) == 5
+
+    for seed_i in range(16):
+        shuffled = svc._shuffle_multi_options(five_card, seed=f"five-seed-{seed_i}")
+        assert len(shuffled["options"]) == 5
+        stripped = svc._strip_odds_for_client(shuffled)
+        assert len(stripped["options"]) == 5
+        for opt in stripped["options"]:
+            assert "pct" not in opt
+        # 4th original option (opt_3, 15%) is NOT the favorite; 5th (opt_4, 50%) IS!
+        _, diff_4th, line_4th = svc._score_guess(shuffled, "opt_3")
+        _, diff_5th, line_5th = svc._score_guess(shuffled, "opt_4")
+        assert diff_4th == 35 and "Nailed the favorite" not in line_4th
+        assert diff_5th == 0 and "Nailed the favorite" in line_5th
+
+    nb_card = svc._draft_item_to_duel_card("label-drafts-w9-c", named_binary_item)
+    assert nb_card is not None
+    assert nb_card["kind"] == "multi"
+    for seed_i in range(16):
+        shuffled_nb = svc._shuffle_multi_options(nb_card, seed=f"nb-seed-{seed_i}")
+        labels = {o["label"] for o in shuffled_nb["options"]}
+        assert labels == {"Choice Alpha", "Choice Beta"}
+        _, diff_hit, line_hit = svc._score_guess(shuffled_nb, "Choice Alpha")
+        _, diff_miss, line_miss = svc._score_guess(shuffled_nb, "Choice Beta")
+        assert diff_hit == 0 and "Nailed the favorite" in line_hit
+        assert diff_miss == 28 and "Plot twist" in line_miss
+
+    # Valid controls: 4-row card and reversed No/Yes card
+    four_card = svc._draft_item_to_duel_card("label-drafts-w9-c", four_row_item)
+    assert four_card is not None and len(four_card["options"]) == 4 and four_card["kind"] == "multi"
+    yn_card = svc._draft_item_to_duel_card("label-drafts-w9-c", reversed_yes_no_item)
+    assert yn_card is not None and yn_card["kind"] == "binary"
+    actual_yes, diff_yes, _ = svc._score_guess(yn_card, 27)
+    assert actual_yes == 27 and diff_yes == 0
+
+
+def test_reopen_48_answered_2_remaining_never_reoffers_and_never_pairs_mixed_kinds():
+    from app.routes import admin_utils
+    from app.services import private_card_drafts as drafts_svc
+
+    owner_uid = next(iter(admin_utils.DEFAULT_ADMIN_USER_IDS))
+    batch_id = "label-drafts-w9-combos-reopen"
+
+    items = [
+        {
+            "item_key": f"r:{i:02d}",
+            "card": {
+                "title": f"Combo {i}",
+                "category": "Sports",
+                "date_line": "versus",
+                "layout": "rows",
+                "preview_rows": [{"label": "Team A", "percent": 60}, {"label": "Team B", "percent": 40}],
+            },
+        }
+        for i in range(50)
+    ]
+    # 48 already answered, only r:48 and r:49 remain
+    answered_keys = {f"r:{i:02d}" for i in range(48)}
+
+    class _AnsweredDB:
+        async def execute(self, stmt):
+            text = str(stmt)
+            res = MagicMock()
+            if "ranking_grades" in text and "served_card_json" not in text:
+                res.all.return_value = [(batch_id, k, f"user:{owner_uid}") for k in answered_keys]
+                return res
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            return res
+
+    for seed_i in range(10):
+        store, fake_read, fake_publish, fake_cas = _make_fake_store()
+        store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+            identity=drafts_svc._identity(owner_uid),
+            schema_version=drafts_svc.VERSION,
+            payload={batch_id: items},
+            source="labeling",
+        )
+        owner_app, _ = _build_test_app(level="owner", user_id=owner_uid, db=_AnsweredDB())
+        with _patch_store(fake_read, fake_publish, fake_cas):
+            client = TestClient(owner_app)
+            first = client.get("/api/admin/taste-arena/next-duel").json()
+            assert first["deck"]["mode"] == "staged_wave"
+            assert first["deck"]["completed_cards"] == 48
+            assert first["deck"]["remaining_cards"] == 2
+            # Reopen simulation: clear process-local cache and reload profile on a new request
+            svc._PENDING_DUELS.clear()
+            second = client.get("/api/admin/taste-arena/next-duel").json()
+            assert second["deck"]["mode"] == "wave_complete"
+            assert second["deck"]["wave_complete"] is True
+            assert second["duel_id"] != first["duel_id"]
+            offered = store[svc.profile_identity(owner_uid)].payload["offered_draft_keys"]
+            assert f"{batch_id}:r:48" in offered and f"{batch_id}:r:49" in offered
+
+    # 1 binary + 1 multi remaining MUST NOT produce a mixed pair -> wave_complete!
+    mixed_batch = "label-drafts-w9-mixed-leftover"
+    mixed_items = [
+        {
+            "item_key": "m:bin",
+            "card": {
+                "title": "Binary leftover",
+                "category": "Tech",
+                "date_line": "Open",
+                "layout": "binary",
+                "preview_rows": [{"label": "Yes", "percent": 55}, {"label": "No", "percent": 45}],
+            },
+        },
+        {
+            "item_key": "m:multi",
+            "card": {
+                "title": "Named leftover",
+                "category": "Sports",
+                "date_line": "versus",
+                "layout": "binary",
+                "preview_rows": [{"label": "Lakers", "percent": 60}, {"label": "Celtics", "percent": 40}],
+            },
+        },
+    ]
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={mixed_batch: mixed_items},
+        source="labeling",
+    )
+    owner_app, _ = _build_test_app(level="owner", user_id=owner_uid, db=_make_mock_db())
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        res = TestClient(owner_app).get("/api/admin/taste-arena/next-duel").json()
+        assert res["deck"]["mode"] == "wave_complete"
+        assert res["deck"]["wave_complete"] is True
+        assert res["deck"]["remaining_cards"] == 0
+
+
+def test_archive_outage_alternating_replay_excludes_drafts_when_unavailable():
+    from app.routes import admin_utils
+    from app.services import private_card_drafts as drafts_svc
+
+    owner_uid = next(iter(admin_utils.DEFAULT_ADMIN_USER_IDS))
+    batch_id = "label-drafts-w9-combos-arch"
+    draft_payload = {
+        batch_id: [
+            {
+                "item_key": "a:1",
+                "card": {
+                    "title": "Arch Card 1",
+                    "category": "Sports",
+                    "date_line": "versus",
+                    "layout": "rows",
+                    "preview_rows": [{"label": "Alpha", "percent": 60}, {"label": "Beta", "percent": 40}],
+                },
+            },
+            {
+                "item_key": "a:2",
+                "card": {
+                    "title": "Arch Card 2",
+                    "category": "Sports",
+                    "date_line": "versus",
+                    "layout": "rows",
+                    "preview_rows": [{"label": "Gamma", "percent": 52}, {"label": "Delta", "percent": 48}],
+                },
+            },
+        ]
+    }
+    arch_id = drafts_svc._archive_identity(owner_uid)
+
+    for _ in range(10):
+        store, fake_read, fake_publish, fake_cas = _make_fake_store()
+        store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+            identity=drafts_svc._identity(owner_uid),
+            schema_version=drafts_svc.VERSION,
+            payload=draft_payload,
+            source="labeling",
+        )
+        phase = {"state": "ok"}
+
+        async def _alternating_read(db, identity, *, expected_version=None, max_age_s=0, now=None):
+            if identity == arch_id:
+                if phase["state"] == "unavailable":
+                    return EnvelopeRead(status="unavailable", tier="durable")
+                return EnvelopeRead(status="missing", tier="durable")
+            return await fake_read(
+                db, identity, expected_version=expected_version, max_age_s=max_age_s, now=now
+            )
+
+        owner_app, _ = _build_test_app(level="owner", user_id=owner_uid, db=_make_mock_db())
+        with _patch_store(_alternating_read, fake_publish, fake_cas):
+            client = TestClient(owner_app)
+            # 1. ok -> archive missing (empty) -> unavailable excludes drafts cleanly!
+            phase["state"] = "unavailable"
+            outage = client.get("/api/admin/taste-arena/next-duel").json()
+            assert outage["deck"]["mode"] == "live_pool"
+            assert outage["card_a"]["id"] < svc._STAGED_ID_BASE
+            assert outage["card_b"]["id"] < svc._STAGED_ID_BASE
+
+            # 2. Restored ok -> drafts become eligible again
+            phase["state"] = "ok"
+            restored = client.get("/api/admin/taste-arena/next-duel").json()
+            assert restored["deck"]["mode"] == "staged_wave"
+            assert restored["deck"]["batch_id"] == batch_id
+
+

@@ -663,13 +663,15 @@ def _draft_item_to_duel_card(
     if not title:
         return None
     raw_rows = list(card.get("preview_rows") or [])
+    if len(raw_rows) > 12:
+        return None
     options: list[dict[str, Any]] = []
-    for idx, row in enumerate(raw_rows[:4]):
+    for idx, row in enumerate(raw_rows):
         if not isinstance(row, dict):
-            continue
+            return None
         label = str(row.get("label") or "").strip()
         if not label:
-            continue
+            return None
         pct_val: Optional[int] = None
         if isinstance(row.get("percent"), (int, float)):
             pct_val = max(1, min(99, int(round(row["percent"]))))
@@ -682,7 +684,7 @@ def _draft_item_to_duel_card(
             elif dv.isdigit():
                 pct_val = max(1, min(99, int(dv)))
         if pct_val is None:
-            continue
+            return None
         options.append(
             {
                 "index": idx,
@@ -693,11 +695,10 @@ def _draft_item_to_duel_card(
         )
     if len(options) < 2:
         return None
-    layout = str(card.get("layout") or "").strip().lower()
-    is_binary = layout == "binary" or (
-        len(options) == 2 and {o["label"].lower() for o in options} == {"yes", "no"}
-    )
-    if is_binary and len(options) == 2:
+    # Treat as binary ONLY for actual Yes/No pairs; preserve named 2-option labels
+    # verbatim even when the upstream draft sets layout="binary".
+    is_yes_no_pair = len(options) == 2 and {o["label"].lower() for o in options} == {"yes", "no"}
+    if is_yes_no_pair:
         yes_opt = next((o for o in options if o["label"].lower() == "yes"), options[0])
         no_opt = next((o for o in options if o is not yes_opt), options[1])
         options = [
@@ -1009,13 +1010,13 @@ async def _load_staged_draft_cards(
 
         wave_label = f"Wave {max_wave[0]}{'B' if max_wave[1] else ''}"
         remaining_cards = sum(
-            len(v) if len(v) >= 2 else 0 for v in unseen_by_batch.values()
+            len(v) if _has_same_kind_pair(v) else 0 for v in unseen_by_batch.values()
         )
         completed_cards = total_cards - remaining_cards
 
         for bid in eligible_batches:
             unseen = unseen_by_batch[bid]
-            if len(unseen) >= 2:
+            if _has_same_kind_pair(unseen):
                 kind_label = "Combos" if "combo" in bid.lower() else "Discover"
                 return unseen, {
                     "mode": "staged_wave",
@@ -1092,6 +1093,13 @@ async def _load_live_candidate_cards(
     except Exception as exc:  # noqa: BLE001 — fall back cleanly if DB sparse/unavailable
         logger.debug("taste_arena live card query failed, using fallback deck: %s", exc)
         return []
+
+
+def _has_same_kind_pair(cards: list[dict[str, Any]]) -> bool:
+    """True when ``cards`` holds at least 2 binary OR at least 2 multi cards."""
+    bins = sum(1 for c in cards if c.get("kind") == "binary")
+    multis = len(cards) - bins
+    return bins >= 2 or multis >= 2
 
 
 def _pick_same_kind_pair(pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
