@@ -228,13 +228,26 @@ def _references(value):
     return refs or {"raw": json.dumps(value, sort_keys=True)}
 
 
+def _pick(guess, actual, gap):
+    refs = _references(guess)
+    # For a multi-option card an unmatched lookup and a zero-priced
+    # option both score the leader percentage. A bare string can also
+    # match a label and an indexed request can fall back to its ID.
+    # Only the single-lookup form lacks those alternative resolutions.
+    single_lookup = isinstance(guess, dict) and refs.keys() in (
+        {"index"},
+        {"reference"},
+    )
+    return refs, gap, single_lookup, single_lookup and gap == actual
+
+
 def _compare_picks(picks):
     """Never match different explicit choices just because their positions agree."""
     if len(picks) < 2:
-        return False, any(not refs for refs, _ in picks), False
+        return False, any(not refs for refs, *_ in picks), False
     ids_at_index, indices_for_id = {}, {}
     shared_kinds = set(picks[0][0])
-    for refs, _ in picks:
+    for refs, *_ in picks:
         shared_kinds.intersection_update(refs)
         if "reference" in refs and "index" in refs:
             ids_at_index.setdefault(refs["index"], set()).add(refs["reference"])
@@ -244,17 +257,17 @@ def _compare_picks(picks):
     # consulted. Do not equate it with an ID-only request for that choice.
     fallback_only = {
         refs["reference"]
-        for refs, _ in picks
+        for refs, *_ in picks
         if "reference" in refs and "index" not in refs
     }
     competing = fallback_only.intersection(indices_for_id)
     unresolved = (
         bool(competing)
-        or len({r["integer"] for r, _ in picks if "integer" in r}) > 1
+        or len({r["integer"] for r, *_ in picks if "integer" in r}) > 1
         or (
             "index" in shared_kinds
             and "reference" not in shared_kinds
-            and len({r["index"] for r, _ in picks}) > 1
+            and len({r["index"] for r, *_ in picks}) > 1
         )
         or not shared_kinds
         or bool(ambiguous)
@@ -262,8 +275,7 @@ def _compare_picks(picks):
     )
     gaps = {}
     indexed_gaps = {}
-    changed = False
-    for refs, gap in picks:
+    for refs, gap, single_lookup, possible_miss in picks:
         for kind, value in refs.items():
             if kind == "index" and value in ambiguous:
                 continue
@@ -273,8 +285,24 @@ def _compare_picks(picks):
                 # the difference to a change in price or option order.
                 indexed_gaps.setdefault(value, set()).add(gap)
                 value = (refs["index"], value)
-            if gaps.setdefault((kind, value), gap) != gap:
-                changed = True
+            misses, direct, flexible = gaps.setdefault(
+                (kind, value), (set(), set(), set())
+            )
+            if possible_miss:
+                misses.add(gap)
+            elif single_lookup:
+                direct.add(gap)
+            else:
+                flexible.add(gap)
+
+    changed = False
+    for misses, direct, flexible in gaps.values():
+        # A lookup miss only compares to another request of the same form.
+        # Keep every observation so the result is independent of edit order.
+        if len(misses | direct) > 1 or len(direct | flexible) > 1:
+            changed = True
+        if misses and flexible and len(misses | flexible) > 1:
+            unresolved = True
     moved_gap = any(
         len(indices_for_id[oid]) > 1 and len(values) > 1
         for oid, values in indexed_gaps.items()
@@ -316,7 +344,11 @@ def replay_counts(conn):
                 guess = payload["guess_" + side]
                 if guess is not None:
                     choices[side].append(
-                        (_references(guess), payload["surprise_" + side])
+                        _pick(
+                            guess,
+                            payload["actual_" + side],
+                            payload["surprise_" + side],
+                        )
                     )
         checks = [_compare_picks(picks) for picks in choices.values()]
         changed += len(bases) > 1 or any(drift for drift, _, _ in checks)

@@ -829,7 +829,7 @@ def test_repeated_blockers_skip_only_proven_conflicts():
 
 @pytest.mark.parametrize("kind", ["G5a", "G5b"])
 @pytest.mark.parametrize(
-    "field", ["geo_state", "geo_anchor", "_number_key", "alternating"]
+    "field", ["geo_state", "geo_anchor", "_number_key", "alternating", "alias", "cross"]
 )
 def test_specific_links_cannot_hide_the_only_unrelated_rival(templates, kind, field):
     anchor, *_, other = _contrast_rows(templates, kind, 472)
@@ -855,6 +855,15 @@ def test_specific_links_cannot_hide_the_only_unrelated_rival(templates, kind, fi
             geo_state="other",
             _number_key=None,
         )
+        if field in ("alias", "cross") and i < 21:
+            if i == 0:
+                row.update(
+                    alias_subject_id="ent_Studio_Orchid", primary_entity="Red Bridge"
+                )
+            elif field == "cross" and i % 2:
+                row.update(alias_subject_id="ent_will_Red_Bridge")
+            else:
+                row.update(alias_subject_id="ent_will_Studio_Orchid")
         for f in flags:
             linked = field == f or (
                 field == "alternating" and (not i or flags[i % 3] == f)

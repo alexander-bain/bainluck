@@ -1825,7 +1825,15 @@ def _word_skip(words):
     return first
 
 
-def _common_vetoes(words, runs):
+def _subject_run_ends(subjects):
+    """For each spelling, skip only neighbors known to share that spelling."""
+    ends = [{} for _ in range(len(subjects) + 1)]
+    for j in range(len(subjects) - 1, -1, -1):
+        ends[j] = {t: ends[j + 1].get(t, j + 1) for t in subjects[j]}
+    return ends
+
+
+def _common_vetoes(words, runs, subjects=()):
     """Index frequent conflicts that can alternate across the price window.
 
     Store at most 16 bitsets per column, independently of the number of
@@ -1835,18 +1843,21 @@ def _common_vetoes(words, runs):
     n = len(words)
     universe = (1 << n) - 1
 
-    def masks(values):
+    def masks(values, *, multiple=False):
+        counts = Counter(t for row in values for t in row) if multiple else Counter(values)
         frequent = {
             key: bytearray((n + 7) // 8)
-            for key, count in Counter(values).most_common(16)
+            for key, count in counts.most_common(16)
             if count > 1 and key not in ("", None, "unknown")
         }
-        for j, key in enumerate(values):
-            if key in frequent:
-                frequent[key][j // 8] |= 1 << (j % 8)
+        for j, row in enumerate(values):
+            for key in row if multiple else (row,):
+                if key in frequent:
+                    frequent[key][j // 8] |= 1 << (j % 8)
         return {key: int.from_bytes(bits, "little") for key, bits in frequent.items()}
 
     conflicts = [(values, masks(values)) for values, _ in runs]
+    aliases = masks(subjects, multiple=True)
     counts = Counter(t for w in words for t in w)
     titles = masks([(frozenset(t for t in w if counts[t] > 1), len(w)) for w in words])
 
@@ -1854,6 +1865,9 @@ def _common_vetoes(words, runs):
         blocked = 0
         for values, index in conflicts:
             blocked |= index.get(values[i], 0)
+        if subjects:
+            for token in subjects[i]:
+                blocked |= aliases.get(token, 0)
         for (common, size), positions in titles.items():
             hits = len(words[i] & common)
             if hits and hits / (len(words[i]) + size - hits) > _LEXICAL_LIMIT:
@@ -1881,6 +1895,10 @@ def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=Tr
     )
 
     words = [_tokens(_display_title(b)) for b in bucket] if skip_union and lexical else []
+    # Use exactly the same aliases as _distinct_subjects. A shared
+    # secondary spelling is a veto even if the preferred keys differ.
+    subjects = [subject_tokens(b) for b in bucket] if words else []
+    ends = _subject_run_ends(subjects)
     word_skip = common_vetoes = None
     margin = 0.035 if generator.startswith("G5a") else 0.030
 
@@ -1912,7 +1930,7 @@ def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=Tr
             scans += 1
             if words and scans > 8:
                 if common_vetoes is None:
-                    common_vetoes = _common_vetoes(words, runs)
+                    common_vetoes = _common_vetoes(words, runs, subjects)
                 if available is None:
                     available = common_vetoes(i)
                 # Jump to the lowest surviving position without reordering.
@@ -1935,6 +1953,9 @@ def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=Tr
                 ),
                 default=j,
             )
+            if subjects:
+                for token in subjects[i]:
+                    skip = max(skip, ends[j].get(token, j))
             if skip > j:
                 j = skip
                 # G5 structural conflicts can also be wording conflicts.

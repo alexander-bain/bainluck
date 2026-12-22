@@ -1850,3 +1850,62 @@ def test_no_great_parts_uses_all_fully_judged_wholes(monkeypatch):
     outcomes[1] = outcomes[0]
     with pytest.raises(ValueError, match="duplicate whole"):
         pro._report(None, 3, rows)
+
+
+@pytest.mark.parametrize("width", [1, 2, 3])
+def test_probability_coverage_never_imputes_unscored_controls(width):
+    rows = []
+    for i, (grade, p) in enumerate(
+        [
+            ("great", 0.75),
+            ("keep", 0.25),
+            ("dull", 0),
+            ("great", None),
+            ("fix", 0.25),
+            ("drop", 0),
+        ]
+    ):
+        c = card(i + 1, [f"{i}-{j}" for j in range(width)])
+        if i in (2, 3):
+            c["acquisition_arm"] = (
+                "random_control" if width == 1 else "matched_random_control"
+            )
+        pred = c["predictions"]["model"]
+        pred.update(p_great=p, p_playable=p)
+        if i != 1:
+            c["predictions"]["other"] = dict(pred, p_great=0.5)
+        rows.append((c, grade))
+    result = pro._measure(rows)
+    assert result["models"]["model"]["great_brier"] is None
+    assert result["models"]["model"]["great_rest_probability_auc"] is None
+    assert "other" not in result["models"]
+    coverage = result["coverage"]["probabilities"]
+    assert coverage == pro._measure(rows[::-1])["coverage"]["probabilities"]
+    great = coverage["p_great"]
+    assert great["positive_grades"] == ["great"] and great["fill_rule"] == "none"
+    arms = great["by_model"]["model"]
+    assert arms["all"]["n"] == 6 and arms["all"]["predicted"] == 5
+    assert arms["controls"]["missing"] == arms["controls"]["missing_positives"] == 1
+    assert arms["controls"]["scored_only"]["brier"] == 0
+    assert arms["controls"]["scored_only"]["auc"] is None
+    assert arms["all"]["scored_only"]["auc"] == 1
+    assert arms["all"]["scored_only"]["brier"] == 3 / 80
+    assert arms["non_controls"]["scored_only"]["squared_error_sum"] == 3 / 16
+    for m in ("other", "model"):
+        common = great["by_model"][m]["common_scored"]
+        assert common["predicted"] == common["n"] == 4
+        assert common["positives"] == 1
+    playable = coverage["p_playable"]
+    assert playable["excluded"] == 2
+    assert playable["positive_grades"] == ["great", "keep"]
+    assert playable["by_model"]["model"]["all"]["scored_only"]["n"] == 3
+    assert playable["by_model"]["model"]["all"]["scored_only"]["brier"] == 10 / 48
+    rows[3][0]["predictions"]["model"]["p_great"] = 0
+    complete = pro._measure(rows)
+    assert complete["models"]["model"]["great_brier"] == 19 / 96
+    assert (
+        complete["coverage"]["probabilities"]["p_great"]["by_model"]["model"][
+            "controls"
+        ]["scored_only"]["auc"]
+        == 0.5
+    )

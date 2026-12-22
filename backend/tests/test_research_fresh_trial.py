@@ -205,6 +205,12 @@ def test_fresh_precommitted_model_only_comparison(warehouse):
             "M_combo_prior_v1": dict(utility_score=c["score"], rank_in_universe=i)
         }
     assert trial.validate(cards, 2)
+    for key, value in (("scores", 2), ("scores", False), ("ranks", True)):
+        invalid = deepcopy(cards)
+        first = min(invalid, key=lambda c: c["fresh_v1"]["ranks"]["e2"])
+        first["fresh_v1"][key]["e2"] = value
+        with pytest.raises(ValueError, match="incomplete same-pair trial"):
+            trial.validate(invalid, 2)
     answers = [
         (c, "great" if i < 5 else "keep" if i < 40 else "dull")
         for i, c in enumerate(cards)
@@ -458,17 +464,42 @@ def test_frozen_pairs_through_both_study_joins(
                     anchor["acquisition_arm"],
                     control["acquisition_arm"],
                 )
+            elif case.startswith("e2"):
+                for e in entries:
+                    data = e["fresh_v1"]
+                    rank = data["ranks"]["e2"]
+                    if case == "e2 reversal":
+                        data["scores"]["e2"] = (rank - 1) / len(entries)
+                        data["ranks"]["e2"] = len(entries) + 1 - rank
+                    elif case == "e2 range":
+                        data["scores"]["e2"] += 2
+                    elif case == "e2 source":
+                        data["scores"]["e2"] /= 2
+                        self.scores[e["combo_id"]]["e2"] = data["scores"]["e2"]
+                    else:
+                        data["scores"]["e2"] /= 2
             else:
                 for e in entries:
                     data = e["fresh_v1"]
                     data["scores"]["prior"] = 1 - data["scores"]["prior"]
                     data["ranks"]["prior"] = len(entries) + 1 - data["ranks"]["prior"]
 
-        for case in ("control role", "original combination prior"):
+        for case in (
+            "control role",
+            "original combination prior",
+            "e2 reversal",
+            "e2 range",
+            "e2 monotone",
+            "e2 source",
+        ):
             with monkeypatch.context() as patch:
                 patch.setattr(trial.FreshTrial, "bind", corrupted)
-                with pytest.raises(ValueError, match=case):
+                original = deepcopy(e)
+                with pytest.raises(
+                    ValueError, match="source" if case.startswith("e2") else case
+                ):
                     propose()
+                e.update(original)
             with closing(init_warehouse(warehouse)) as db:
                 assert pro._get(db, "proposal:" + pro.BATCH_2_ID) is None
                 assert (

@@ -248,6 +248,27 @@ class FreshTrial:
                 for i, e in enumerate(ordered, 1):
                     e["fresh_v1"]["ranks"][name] = i
 
+    def verify_pair_sources(self, entries, evidence):
+        """Check the actual copies against the original input before any write.
+
+        A ranking and its scores can agree with each other and still differ
+        from the source. Check the digest again because the input is mutable.
+        """
+        if sha256_json(evidence) != self.digest:
+            raise ValueError("changed trial source")
+        for entry in entries:
+            source = evidence["scores"].get(entry["combo_id"])
+            data = entry.get("fresh_v1", {})
+            if (
+                not source
+                or data.get("input_sha256") != self.digest
+                or source["members"] != entry["atom_ids"]
+                or source["e2"] != data.get("scores", {}).get("e2")
+                or source["rubric"]
+                != {k: data.get("features", {}).get("tier2_" + k) for k in RUBRIC}
+            ):
+                raise ValueError("changed pair forecast source")
+
 
 def is_control(card):
     """Conservatively separate any control evidence in descriptive reports."""
@@ -317,7 +338,13 @@ def validate(cards, batch):
             len(c["atom_ids"]) != 2
             or set(d["scores"]) != set(METHODS)
             or d["scores"]["standalone_agnostic"] != d["tenths"] / 10
-            or not all(math.isfinite(v) for v in d["scores"].values())
+            or not all(
+                type(v) in (int, float) and math.isfinite(v)
+                for v in d["scores"].values()
+            )
+            or not 0 <= d["scores"]["e2"] <= 1
+            or set(d["ranks"]) != set(METHODS)
+            or not all(type(v) is int for v in d["ranks"].values())
         ):
             raise ValueError("incomplete same-pair trial")
     if batch == 2:

@@ -495,3 +495,37 @@ def test_noninteger_position_cannot_prove_a_fallback_was_scored(tmp_path, old, n
     assert save(tmp_path, {"grades": rows})["arena_history"] == dict(
         duels=1, observed_versions=4, changed_basis=1, unresolved_pick_mapping=1
     )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("position", [3, 4, 6, 100, None])
+def test_missing_pick_with_an_alternative_resolution(tmp_path, position, reverse):
+    # A fixed three-option offer priced 63/27/10. A missed lookup returns
+    # the leader percentage, indistinguishable from picking a zero-priced row.
+    picks = (
+        [
+            ({"option_index": position}, 63),
+            ({"option_index": position, "option_id": "third"}, 53),
+        ]
+        if position is not None
+        else [({"option_id": "Top choice"}, 63), ("Top choice", 0)]
+    )
+    rows = []
+    for i, (guess, gap) in enumerate(reversed(picks) if reverse else picks):
+        item = turn()
+        item["graded_at"] = f"2001-02-03T00:0{i}:00Z"
+        item["served_card"].update(
+            guess_b=guess, actual_b=63, surprise_b=gap, revised=bool(i)
+        )
+        rows.append(item)
+    assert save(tmp_path, {"grades": rows})["arena_history"] == dict(
+        duels=1, observed_versions=2, changed_basis=0, unresolved_pick_mapping=1
+    )
+    for i, gap in [(2, 53), (3, 49)]:
+        item = deepcopy(rows[1])
+        item["graded_at"] = f"2001-02-03T00:0{i}:00Z"
+        item["served_card"].update(guess_b=picks[1][0], surprise_b=gap)
+        rows.append(item)
+    assert save(tmp_path, {"grades": rows})["arena_history"] == dict(
+        duels=1, observed_versions=4, changed_basis=1, unresolved_pick_mapping=1
+    )

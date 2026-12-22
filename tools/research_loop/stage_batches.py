@@ -973,6 +973,9 @@ def stage_batches_1_and_2(
                 b2_key_entries, rank_idx.get("E1_SingleStack", {}), previous=previous
             )
 
+        if trial and b2_key_entries:
+            trial.verify_pair_sources(b2_key_entries, fresh_evidence)
+
         b1_manifest_sha = sha256_json(
             {"batch_id": single_id, "seed": SEED_BATCH_1, "cards": b1_blind_cards}
         )

@@ -1000,6 +1000,71 @@ def _forecast_errors(labels, calls):
     }
 
 
+def _probability_coverage(rows, models):
+    """Audit saved probabilities separately from grade calls and ranking utility."""
+
+    def summarize(group, model):
+        # None means absent. A literal 0 is a valid, scored forecast.
+        scored = [(y, ps[model]) for y, ps, _ in group if ps[model] is not None]
+        n = len(scored)
+        positives = sum(y for y, _, _ in group)
+        hits = sum(y for y, _ in scored)
+        error = math.fsum((p - y) ** 2 for y, p in scored)
+        return {
+            "n": len(group),
+            "positives": positives,
+            "predicted": n,
+            "missing": len(group) - n,
+            "missing_positives": positives - hits,
+            "scored_only": {
+                "n": n,
+                "positives": hits,
+                "comparisons": hits * (n - hits),
+                "auc": _roc_auc([y for y, _ in scored], [p for _, p in scored]),
+                "squared_error_sum": error if n else None,
+                "brier": error / n if n else None,
+            },
+        }
+
+    result = {}
+    for field, positives, eligible in (
+        ("p_great", ("great",), GRADES),
+        ("p_playable", ("great", "keep"), ("great", "keep", "dull")),
+    ):
+        observations = [
+            (
+                int(grade in positives),
+                {m: card["predictions"].get(m, {}).get(field) for m in models},
+                card.get("acquisition_arm") == "random_control" or is_control(card),
+            )
+            for card, grade in rows
+            if grade in eligible
+        ]
+        # Include missing whole model records in the denominator. Never
+        # silently change the sampled pool to obtain a complete comparison.
+        pools = {
+            "all": observations,
+            "controls": [obs for obs in observations if obs[2]],
+            "non_controls": [obs for obs in observations if not obs[2]],
+            "common_scored": [
+                obs
+                for obs in observations
+                if models and all(p is not None for p in obs[1].values())
+            ],
+        }
+        result[field] = {
+            "positive_grades": list(positives),
+            "eligible_grades": list(eligible),
+            "excluded": len(rows) - len(observations),
+            "fill_rule": "none",
+            "by_model": {
+                m: {name: summarize(group, m) for name, group in pools.items()}
+                for m in models
+            },
+        }
+    return result
+
+
 def _measure(rows):
     """rows contains only ordinal grades, one judge, one card shape."""
     labels = {c["card_id"]: g for c, g in rows}
@@ -1021,6 +1086,7 @@ def _measure(rows):
             all(m in c["predictions"] for m in all_models) for c, _ in rows
         ),
         "missing_by_model": missing,
+        "probabilities": _probability_coverage(rows, all_models),
         "great": counts["great"],
         "plain_keep": counts["keep"],
         "great_keep_supported": bool(counts["great"] and counts["keep"]),
@@ -1066,23 +1132,14 @@ def _measure(rows):
                 [c["predictions"][model]["utility_score"] for c, _ in ordered],
             ),
         }
-        probabilities = [c["predictions"][model].get("p_great") for c, g in ordered]
-        score["great_rest_probability_auc"] = (
-            _roc_auc([int(g == "great") for _, g in ordered], probabilities)
-            if all(p is not None for p in probabilities)
-            else None
-        )
-        # Rubric-only methods have no calibrated probability. Never infer
-        # one from an ordinal label or from the five binary rubric checks.
-        score["great_brier"] = (
-            sum(
-                (p - int(g == "great")) ** 2
-                for p, (_, g) in zip(probabilities, ordered, strict=True)
-            )
-            / len(rows)
-            if all(p is not None for p in probabilities)
-            else None
-        )
+        # Scored subsets are diagnostic only. The full-pool metrics remain
+        # unavailable even if only a single control lacks a probability.
+        coverage = result["coverage"]["probabilities"]["p_great"]["by_model"][model][
+            "all"
+        ]
+        complete = coverage["scored_only"] if not coverage["missing"] else {}
+        score["great_rest_probability_auc"] = complete.get("auc")
+        score["great_brier"] = complete.get("brier")
         if len(rows) >= 20:
             top = {c["card_id"] for c, g in ordered[:20]}
             picks[model] = top
