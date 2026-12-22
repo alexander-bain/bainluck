@@ -800,6 +800,7 @@ def _extract_outcome_pct(outcome: Mapping[str, Any]) -> Optional[float]:
                 if 0.0 <= val <= 100.0:
                     return val
             except (TypeError, ValueError):
+                # Non-numeric percentage field; continue checking remaining keys.
                 pass
     for key in ("probability", "current_probability"):
         raw = outcome.get(key)
@@ -809,6 +810,7 @@ def _extract_outcome_pct(outcome: Mapping[str, Any]) -> Optional[float]:
                 if 0.0 <= val <= 1.0:
                     return val * 100.0
             except (TypeError, ValueError):
+                # Non-numeric probability field; continue checking remaining keys.
                 pass
     return None
 
