@@ -19,6 +19,7 @@ import {
 import {
   cadence,
   cronRuns,
+  isWatcherVerdictStale,
   pacificMinuteOfDay,
   utcInstantOn,
   type Watcher,
@@ -208,8 +209,14 @@ function VerdictDetail({ v }: { v: WatcherVerdict }) {
 
 function WatcherRow({ watcher, sinceAt, now }: { watcher: Watcher; sinceAt: string; now: Date | null }) {
   const v = watcher.verdict;
+  const overdue = Boolean(v && v.state !== "red_stopped" && isWatcherVerdictStale(v, now ?? new Date()));
   return (
-    <li data-watcher={watcher.id} data-verdict-state={v?.state ?? "unknown"} className="py-3">
+    <li
+      data-watcher={watcher.id}
+      data-verdict-state={v?.state ?? "unknown"}
+      data-watcher-overdue={overdue ? "true" : undefined}
+      className="py-3"
+    >
       <details className="group">
         <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
           <span className="flex items-baseline justify-between gap-3">
@@ -231,6 +238,14 @@ function WatcherRow({ watcher, sinceAt, now }: { watcher: Watcher; sinceAt: stri
             {v ? (
               <>
                 <StateChip v={v} />
+                {overdue && (
+                  <span
+                    data-watcher-overdue-chip=""
+                    className={`${CHIP_SHAPE} ${RESULT_TONE.not_run}`}
+                  >
+                    Overdue
+                  </span>
+                )}
                 {v.state === "red_reporting" && (
                   <span className="text-micro text-text-secondary" data-verdict-filed-count={v.issues.length}>
                     <Figure truth={verdictTruth(v)} value={String(v.issues.length)}>

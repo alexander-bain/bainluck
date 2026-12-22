@@ -1,0 +1,105 @@
+/** @jest-environment jsdom */
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+
+import TopScreen from "@/components/evals/TopScreen";
+import Watchers from "@/components/evals/Watchers";
+import { loadWatchers, type WatcherList } from "@/lib/evals/watchers";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function mount(node: React.ReactElement): { el: HTMLElement; unmount: () => void } {
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const root = createRoot(el);
+  act(() => {
+    root.render(node);
+  });
+  return {
+    el,
+    unmount: () => {
+      act(() => root.unmount());
+      el.remove();
+    },
+  };
+}
+
+describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-22T19:00:00Z"));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("never counts overdue watchers as working now and labels stale rows Overdue", () => {
+    const list = loadWatchers()!;
+    const top = mount(
+      <TopScreen
+        forward={{ status: "unavailable" }}
+        study={null}
+        results={null}
+        watchers={list}
+      />
+    );
+    try {
+      const p = top.el.querySelector("[data-watchers-working]");
+      expect(p?.getAttribute("data-watchers-working")).toBe("0");
+      expect(p?.getAttribute("data-watchers-overdue")).toBe("9");
+      expect(p?.textContent).toContain("9 overdue");
+      expect(top.el.querySelectorAll('[data-watcher-dot="overdue"]')).toHaveLength(9);
+      expect(top.el.querySelectorAll('[data-watcher-dot="unknown"]')).toHaveLength(3);
+    } finally {
+      top.unmount();
+    }
+
+    const table = mount(<Watchers list={list} />);
+    try {
+      expect(table.el.querySelectorAll('[data-watcher-overdue="true"]')).toHaveLength(9);
+      expect(table.el.querySelectorAll("[data-watcher-overdue-chip]")).toHaveLength(9);
+      // Original review date stays preserved.
+      expect(table.el.querySelector("[data-watchers-refreshed]")?.getAttribute("data-watchers-refreshed")).toBe(
+        list.reviewedAt
+      );
+    } finally {
+      table.unmount();
+    }
+  });
+
+  it("recovers working count and clears Overdue chips when fresh runs arrive", () => {
+    const base = loadWatchers()!;
+    const freshList: WatcherList = {
+      ...base,
+      watchers: base.watchers.map((w) =>
+        w.verdict
+          ? { ...w, verdict: { ...w.verdict, runAt: "2026-12-22T12:00:00Z" } }
+          : w
+      ),
+    };
+    const top = mount(
+      <TopScreen
+        forward={{ status: "unavailable" }}
+        study={null}
+        results={null}
+        watchers={freshList}
+      />
+    );
+    try {
+      const p = top.el.querySelector("[data-watchers-working]");
+      expect(p?.getAttribute("data-watchers-working")).toBe("9");
+      expect(p?.getAttribute("data-watchers-overdue")).toBe("0");
+      expect(top.el.querySelectorAll('[data-watcher-dot="overdue"]')).toHaveLength(0);
+    } finally {
+      top.unmount();
+    }
+
+    const table = mount(<Watchers list={freshList} />);
+    try {
+      expect(table.el.querySelectorAll('[data-watcher-overdue="true"]')).toHaveLength(0);
+    } finally {
+      table.unmount();
+    }
+  });
+});

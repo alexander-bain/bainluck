@@ -448,6 +448,7 @@ export interface BuildAdminEvalsInput {
   reviewerResults?: ReviewerResults | null;
   reviewerStudy?: ReviewerStudy | null;
   watchers?: WatcherList | null;
+  now?: Date;
 }
 
 const CALIBRATION_BAR_PP = 2.0;
@@ -588,13 +589,15 @@ function buildCodeChecksRow(
   scoreboard: Scoreboard | null | undefined,
   reviewerResults: ReviewerResults | null | undefined,
   reviewerStudy: ReviewerStudy | null | undefined,
-  watchers: WatcherList | null | undefined
+  watchers: WatcherList | null | undefined,
+  now: Date = new Date()
 ): AdminEvalRowView {
   if (!scoreboard && !watchers) {
     return unmeasuredRow(spec);
   }
   const items: BreakdownItem[] = [];
   let failingWatchers = 0;
+  let overdueWatchers = 0;
   let stoppedWatchers = 0;
   let biteMisses = 0;
 
@@ -622,19 +625,37 @@ function buildCodeChecksRow(
       note: `${tally.harmless.right}/${tally.harmless.reviewed} harmless passed`,
     });
   }
+  let watcherSummaryText: string | null = null;
   if (watchers) {
-    const health = watcherHealth(watchers);
+    const health = watcherHealth(watchers, now);
     failingWatchers = health.stopped;
+    overdueWatchers = health.overdue;
     stoppedWatchers = health.unknown;
+    watcherSummaryText =
+      health.overdue > 0
+        ? `${health.working}/${health.total} watchers (${health.overdue} overdue)`
+        : `${health.working}/${health.total} watchers`;
     items.push({
       label: "Live site watchers",
       value: `${health.working} / ${health.total} reporting`,
-      tone: health.stopped > 0 ? "danger" : health.unknown > 0 ? "warning" : "good",
-      note: `${health.foundProblems} filing issues · ${health.stopped} stopped · ${health.unknown} unknown`,
+      tone:
+        health.stopped > 0
+          ? "danger"
+          : health.overdue > 0 || health.unknown > 0
+          ? "warning"
+          : "good",
+      note:
+        health.overdue > 0
+          ? `${health.foundProblems} filing issues · ${health.overdue} overdue · ${health.stopped} stopped · ${health.unknown} unknown`
+          : `${health.foundProblems} filing issues · ${health.stopped} stopped · ${health.unknown} unknown`,
     });
   }
 
-  const met = biteMisses === 0 && failingWatchers === 0 && stoppedWatchers === 0;
+  const met =
+    biteMisses === 0 &&
+    failingWatchers === 0 &&
+    overdueWatchers === 0 &&
+    stoppedWatchers === 0;
   const dateStamp =
     watchers?.reviewedAt ?? (scoreboard ? recordedDate(scoreboard.recordedAtPt) : null);
 
@@ -643,8 +664,8 @@ function buildCodeChecksRow(
     promise: spec.promise,
     bar: spec.bar,
     todayText: scoreboard
-      ? `${scoreboard.bite.caught}/${scoreboard.bite.total} breakages caught · ${watchers ? `${watcherHealth(watchers).working}/${watcherHealth(watchers).total} watchers` : "recorded"}`
-      : `${watcherHealth(watchers!).working}/${watcherHealth(watchers!).total} watchers reporting`,
+      ? `${scoreboard.bite.caught}/${scoreboard.bite.total} breakages caught · ${watcherSummaryText ?? "recorded"}`
+      : `${watcherSummaryText!} reporting`,
     status: met ? "met" : "missed",
     statusLabel: met ? "Met" : "Missed",
     lastMeasured: formatMeasuredStamp(dateStamp),
@@ -779,7 +800,8 @@ export function buildAdminEvalRows(input: BuildAdminEvalsInput): AdminEvalRowVie
           input.scoreboard,
           input.reviewerResults,
           input.reviewerStudy,
-          input.watchers
+          input.watchers,
+          input.now
         );
       case "pages-open-fast":
         return buildSpeedRow(spec, input.latency, input.latencyStatus);

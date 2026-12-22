@@ -8,6 +8,7 @@ import Figure, { Exhibit } from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
+import { useNow } from "@/components/evals/useNow";
 import { compactOutcomeCount } from "@/lib/calibrationProofFigures";
 import { stalenessHeadline } from "@/lib/calibrationStaleness";
 import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
@@ -30,7 +31,12 @@ import {
   type CaseMark,
 } from "@/lib/evals/topScreen";
 import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
-import { watcherHealth, type WatcherList } from "@/lib/evals/watchers";
+import {
+  isWatcherVerdictStale,
+  watcherHealth,
+  type WatcherList,
+  type WatcherVerdict,
+} from "@/lib/evals/watchers";
 
 /**
  * THE TOP SCREEN OF /evals (Alex, Nov 6): one plain answer, then three pictures
@@ -306,11 +312,12 @@ function ReviewerCard({ results, study }: { results: ReviewerResults; study: Rev
   );
 }
 
-export type Dot = "problems" | "fixed" | "stopped" | "unknown";
+export type Dot = "problems" | "fixed" | "overdue" | "stopped" | "unknown";
 
 export const DOT_CLASS: Record<Dot, string> = {
   problems: "text-text-secondary",
   fixed: "text-accent-brand",
+  overdue: "text-text-tertiary",
   stopped: "text-accent-danger",
   unknown: "text-text-muted opacity-50",
 };
@@ -318,15 +325,21 @@ export const DOT_CLASS: Record<Dot, string> = {
 const DOT_WORDS: Record<Dot, string> = {
   problems: COPY.watchersProblems,
   fixed: COPY.watchersFixed,
+  overdue: "last recorded run is overdue",
   stopped: COPY.watchersStopped,
   unknown: COPY.watchersUnknown,
 };
 
-const dotOf = (state: string | null): Dot =>
-  state === "red_reporting" ? "problems" : state === "closed_fixed" ? "fixed" : state === "red_stopped" ? "stopped" : "unknown";
+const dotOf = (verdict: WatcherVerdict | null, now: Date): Dot => {
+  if (!verdict) return "unknown";
+  if (verdict.state === "red_stopped") return "stopped";
+  if (isWatcherVerdictStale(verdict, now)) return "overdue";
+  return verdict.state === "red_reporting" ? "problems" : "fixed";
+};
 
 /** One smoke alarm per watcher, faint where there is no public record: the top screen's picture, and its topic's. */
 export function WatcherAlarms({ list, large = false }: { list: WatcherList; large?: boolean }) {
+  const now = useNow() ?? new Date();
   const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
   const size = large ? "h-9 w-9" : "h-6 w-6";
   return (
@@ -334,13 +347,13 @@ export function WatcherAlarms({ list, large = false }: { list: WatcherList; larg
       {/* Large, the alarms sit in rows of six, so a dozen read as two even rows. */}
       <div className={large ? "grid w-fit grid-cols-6 gap-2" : "flex flex-wrap gap-1"} aria-hidden="true">
         {list.watchers.map((w) => {
-          const dot = dotOf(w.verdict?.state ?? null);
+          const dot = dotOf(w.verdict, now);
           return (
             <AlarmSmoke
               key={w.id}
               data-watcher-dot={dot}
               className={`${size} shrink-0 ${DOT_CLASS[dot]}`}
-              strokeWidth={dot === "unknown" ? 1.75 : 2.25}
+              strokeWidth={dot === "unknown" || dot === "overdue" ? 1.75 : 2.25}
             />
           );
         })}
@@ -351,21 +364,28 @@ export function WatcherAlarms({ list, large = false }: { list: WatcherList; larg
 
 /** "Are our site watchers working?" — one alarm per watcher, marked by what its newest run found. */
 function WatchersCard({ list }: { list: WatcherList }) {
-  const health = watcherHealth(list);
+  const now = useNow() ?? new Date();
+  const health = watcherHealth(list, now);
   const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
   const n = (value: number) => (
     <Figure truth={truth} value={String(value)}>
       {String(value)}
     </Figure>
   );
-  const dots = list.watchers.map((w) => ({ id: w.id, dot: dotOf(w.verdict?.state ?? null) }));
+  const dots = list.watchers.map((w) => ({ id: w.id, dot: dotOf(w.verdict, now) }));
   // The sentence names only the kinds of circle the picture has.
-  const present = (["problems", "fixed", "stopped", "unknown"] as Dot[]).filter((k) => dots.some((d) => d.dot === k));
+  const present = (["problems", "fixed", "overdue", "stopped", "unknown"] as Dot[]).filter((k) => dots.some((d) => d.dot === k));
   return (
     <Card id="watchers" title={COPY.watchersTitle} scope={truth.kind} footer={<TruthChip truth={truth} />}>
-      <p className="text-caption text-text-secondary" data-watchers-working={health.working}>
+      <p className="text-caption text-text-secondary" data-watchers-working={health.working} data-watchers-overdue={health.overdue}>
         <span className="text-title-3 text-text-primary">{n(health.working)}</span> {COPY.watchersOf}{" "}
         <span className="text-title-3 text-text-primary">{n(health.total)}</span> {COPY.watchersWorkingAfter}
+        {health.overdue > 0 && (
+          <>
+            {" "}
+            <span className="text-text-tertiary">({n(health.overdue)} overdue)</span>
+          </>
+        )}
       </p>
       <WatcherAlarms list={list} />
       <p className="text-caption text-text-primary">
@@ -440,7 +460,8 @@ function ProgramTopSection({
   const watchMeta: FigureTruth | null = watchers
     ? { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource }
     : null;
-  const watchHealth = watchers ? watcherHealth(watchers) : null;
+  const now = useNow() ?? new Date();
+  const watchHealth = watchers ? watcherHealth(watchers, now) : null;
 
   return (
     <section
@@ -553,6 +574,18 @@ function ProgramTopSection({
                     {String(watchHealth.total)}
                   </Figure>{" "}
                   {PROGRAM_TOP_COPY.codeWatchersAfter}
+                  {watchHealth.overdue > 0 && (
+                    <>
+                      {" "}
+                      <span className="text-text-tertiary">
+                        (
+                        <Figure truth={watchMeta} value={String(watchHealth.overdue)} className="font-semibold text-text-primary">
+                          {String(watchHealth.overdue)}
+                        </Figure>{" "}
+                        overdue)
+                      </span>
+                    </>
+                  )}
                 </span>
                 <TruthChip truth={watchMeta} />
               </div>

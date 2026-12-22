@@ -215,30 +215,62 @@ export function loadWatchers(raw: unknown = WATCHERS): WatcherList | null {
 }
 
 /**
+ * Maximum age (hours) before a watcher's newest run on record is treated as
+ * overdue rather than currently working (Call 572).
+ */
+export const WATCHER_STALE_AFTER_HOURS = 48;
+
+export function isWatcherVerdictStale(verdict: WatcherVerdict, now: Date = new Date()): boolean {
+  const parsed = Date.parse(verdict.runAt);
+  if (Number.isNaN(parsed)) return true;
+  return now.getTime() - parsed > WATCHER_STALE_AFTER_HOURS * 3600_000;
+}
+
+/**
  * The checks at a glance, counted from the list (the top screen's picture).
- * A check is working when its newest run is on the public record and its
- * reporting is not stopped. What it found is a second question: problems it
- * reported, or the problem it had reported now fixed. A check with no public
- * record is unknown, never working.
+ * A check is working only when its newest run is recent (within
+ * `WATCHER_STALE_AFTER_HOURS`), on the public record, and its reporting is not
+ * stopped. Older runs count as `overdue`, never as currently working. What a
+ * fresh run found is a second question: problems it reported, or the problem it
+ * had reported now fixed. A check with no public record is unknown.
  */
 export interface WatcherHealth {
   total: number;
   working: number;
   foundProblems: number;
   foundFixed: number;
+  overdue: number;
   stopped: number;
   unknown: number;
 }
 
-export function watcherHealth(list: WatcherList): WatcherHealth {
-  const states = list.watchers.map((w) => w.verdict?.state ?? null);
-  const count = (s: VerdictState | null) => states.filter((x) => x === s).length;
+export function watcherHealth(list: WatcherList, now: Date = new Date()): WatcherHealth {
+  let foundProblems = 0;
+  let foundFixed = 0;
+  let overdue = 0;
+  let stopped = 0;
+  let unknown = 0;
+  for (const w of list.watchers) {
+    const v = w.verdict;
+    if (!v) {
+      unknown += 1;
+    } else if (v.state === "red_stopped") {
+      stopped += 1;
+    } else if (isWatcherVerdictStale(v, now)) {
+      overdue += 1;
+    } else if (v.state === "red_reporting") {
+      foundProblems += 1;
+    } else if (v.state === "closed_fixed") {
+      foundFixed += 1;
+    }
+  }
   return {
-    total: states.length,
-    working: count("red_reporting") + count("closed_fixed"),
-    foundProblems: count("red_reporting"),
-    foundFixed: count("closed_fixed"),
-    stopped: count("red_stopped"),
-    unknown: count(null),
+    total: list.watchers.length,
+    working: foundProblems + foundFixed,
+    foundProblems,
+    foundFixed,
+    overdue,
+    stopped,
+    unknown,
   };
 }

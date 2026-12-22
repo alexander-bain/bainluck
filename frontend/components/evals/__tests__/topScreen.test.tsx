@@ -499,8 +499,9 @@ describe("each picture is drawn from its record", () => {
     expect(card?.querySelectorAll("[data-watcher-dot]").length).toBe(list.watchers.length);
     expect(card?.querySelectorAll('[data-watcher-dot="unknown"]').length).toBe(health.unknown);
     expect(card?.querySelectorAll('[data-watcher-dot="problems"]').length).toBe(health.foundProblems);
+    expect(card?.querySelectorAll('[data-watcher-dot="overdue"]').length).toBe(health.overdue);
     expect(card?.querySelector("[data-watchers-working]")?.getAttribute("data-watchers-working")).toBe(String(health.working));
-    expect(health.working + health.stopped + health.unknown).toBe(health.total);
+    expect(health.working + health.overdue + health.stopped + health.unknown).toBe(health.total);
     expect(card?.querySelector('[data-truth-chip][data-truth="reviewed"]')).not.toBeNull();
   });
 
