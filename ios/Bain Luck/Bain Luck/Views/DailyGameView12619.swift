@@ -4619,6 +4619,10 @@ struct DailyGameView12619: View {
         )
         if joinLinkGeneration548 != joinStartLinkGeneration
             || joinAccountGeneration548 != joinStartAccountGeneration {
+            if joinLinkGeneration548 == joinStartLinkGeneration,
+               groupStore.keptGroupCode == parsed.groupCode {
+                groupStore.saveKeptGroupCode(previousKeptCode)
+            }
             await reloadLatestActiveBoardAfterStaleJoin548(dayPT: dayPT)
             return nil
         }
@@ -4644,6 +4648,10 @@ struct DailyGameView12619: View {
         }
         if joinLinkGeneration548 != joinStartLinkGeneration
             || joinAccountGeneration548 != joinStartAccountGeneration {
+            if joinLinkGeneration548 == joinStartLinkGeneration,
+               groupStore.keptGroupCode == parsed.groupCode {
+                groupStore.saveKeptGroupCode(previousKeptCode)
+            }
             await reloadLatestActiveBoardAfterStaleJoin548(dayPT: dayPT)
             return nil
         }
