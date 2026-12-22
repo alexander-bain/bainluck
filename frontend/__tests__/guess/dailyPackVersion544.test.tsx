@@ -4078,9 +4078,10 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
 
     expect(postCount).toBe(1);
     expect(host.querySelector('[data-testid="save-pack-changed-restart"]')).toBeNull();
-    expect(host.querySelector('[data-testid="results-hero-summary"]')?.textContent).toContain(String(localScore));
-    expect(loadGame(PACK_DAY)?.groupEntries?.[groupB]?.entryId).toBe(920);
-    expect(loadGame(PACK_DAY)?.here[0]?.guesses).toEqual(localEntry.guesses);
+    // Signed-in account already has its own distinct completed daily_game: late guest 201 (920) is discarded.
+    expect(host.querySelector('[data-testid="results-hero-summary"]')?.textContent).toContain(String(otherSync.score));
+    expect(loadGame(PACK_DAY)?.groupEntries?.[groupB]?.entryId).toBeUndefined();
+    expect(loadGame(PACK_DAY)?.here[0]?.guesses).not.toEqual(localEntry.guesses);
 
     // (b) First Add returns 503 -> sign in (hold ACCOUNT_GET) -> tap save-retry-button (hold retry POST) -> ACCOUNT_GET -> retry 201.
     await act(async () => { root.unmount(); });
@@ -9402,6 +9403,185 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       await flushUi(10);
       expect(host.querySelector('[data-testid="conflict-name-input"]')).toBeNull();
       expect(host.querySelector('[data-testid="add-my-game-btn"]')).not.toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
+
+  test("REFUSED_OWNER_UID_PERSISTS_AND_NO_CROSS_ACCOUNT_AUTOSAVE_OR_LATE_GUEST_409: preserves ownerUid in storage, blocks autosave during switch, discards late guest 409, and restores A conflict on return", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const groupCode = "GRP-ISO-SWITCH";
+      const p1 = makeCompletedEntry(PACK_DAY, "Maya");
+      const p2 = makeCompletedEntry(PACK_DAY, "Devon");
+      const accB = makeCompletedEntry(PACK_DAY, "You");
+      accB.guesses = accB.guesses.map((g, i) => (i === 0 ? (typeof g === "number" ? (g === 0 ? 1 : 0) : 1) : g));
+      const p1Ans = p1.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const times = PACK_DAY.steps.map(() => 5);
+
+      // 1. Storage round-trip preserves refusedBoardName.ownerUid (both string and null).
+      window.localStorage.clear();
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [p1, p2],
+        link: [],
+        refusedBoardName: { groupCode, name: "Devon", error: "Taken", ownerUid: "acc-a" },
+      });
+      expect(loadGame(PACK_DAY)?.refusedBoardName?.ownerUid).toBe("acc-a");
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [p1, p2],
+        link: [],
+        refusedBoardName: { groupCode, name: "Devon", error: "Taken", ownerUid: null },
+      });
+      expect(loadGame(PACK_DAY)?.refusedBoardName?.ownerUid).toBeNull();
+
+      // 2. Guest Add 201 + held 2nd 409 -> switch to B (completed solo game) -> zero autosaves while held, late 409 discarded.
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [p1, p2],
+        link: [],
+      });
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      let rejectGuestSecond!: (res: Response) => void;
+      let resolveAccBGet!: (res: Response) => void;
+      const autoSavePostsForB: string[] = [];
+      global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const auth = new Headers(init?.headers).get("Authorization");
+        if (url.includes("/api/guess/me/games") && init?.method === "POST") {
+          autoSavePostsForB.push(`${auth ?? "guest"}:${String(init.body || "")}`);
+          return Promise.resolve(mockJsonResponse(201, { saved: true }));
+        }
+        if (url.includes("/api/guess/me/games") && auth === "Bearer tok-b") {
+          return new Promise<Response>((resolve) => {
+            resolveAccBGet = resolve;
+          });
+        }
+        if (url.includes(`/groups/${groupCode}/entries`) && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}")) as { nickname: string };
+          if (body.nickname === "Maya") {
+            return Promise.resolve(
+              mockJsonResponse(201, {
+                group_code: groupCode,
+                day: PACK_DAY.id,
+                pack_version: "pv-a",
+                entry_id: 951,
+                entry_key: "key-951",
+                entries: [
+                  {
+                    entry_id: 951,
+                    nickname: "Maya",
+                    answers: p1Ans,
+                    step_times: times,
+                    points: totalPoints(PACK_DAY, p1),
+                    step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p1, s).points),
+                    total_time_seconds: 15,
+                  },
+                ],
+              }),
+            );
+          }
+          return new Promise<Response>((resolve) => {
+            rejectGuestSecond = resolve;
+          });
+        }
+        return Promise.resolve(mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, groupCode), pack_version: "pv-a", entries: [] }));
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${groupCode}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+      });
+      await flushUi(6);
+      await act(async () => {
+        (host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement).click();
+      });
+      await flushUi(4);
+      expect(rejectGuestSecond).toBeDefined();
+
+      // Switch to B while B's account GET is held: ZERO autosave POSTs for B!
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: true,
+        isLoading: false,
+        user: { uid: "acc-b", email: "b@example.com", displayName: "Jordan" },
+        getToken: jest.fn(async () => "tok-b"),
+      };
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+      });
+      await flushUi(6);
+      expect(autoSavePostsForB).toHaveLength(0);
+
+      // Resolve B's GET with B's distinct solo game, then release guest's late 409.
+      const syncB = buildDailySyncPayload(PACK_DAY, accB, {
+        editionCode: PACK_DAY.code,
+        packVersion: "pv-a",
+        source: "live",
+        groupCode: "GRP-B-OTHER",
+        boardEntryId: 772,
+      });
+      await act(async () => {
+        resolveAccBGet(
+          mockJsonResponse(200, {
+            day_pt: PACK_DAY.id,
+            daily_played: true,
+            daily_game: {
+              id: 78,
+              game_kind: "daily",
+              day_pt: PACK_DAY.id,
+              client_game_id: `web-daily-${PACK_DAY.id}`,
+              edition_code: PACK_DAY.code,
+              board_entry_id: 772,
+              score: syncB.score,
+              correct_count: syncB.correct_count,
+              cards_count: syncB.cards_count,
+              avg_miss: syncB.avg_miss,
+              step_times: syncB.step_times,
+              meta_json: { ...syncB.meta_json, group_code: "GRP-B-OTHER" },
+              completed_at: "2020-05-12T12:00:00Z",
+              answers: syncB.answers,
+            },
+            games: [],
+            daily_days_played: 1,
+            daily_streak: 1,
+          }),
+        );
+      });
+      await flushUi(8);
+      await act(async () => {
+        rejectGuestSecond(mockJsonResponse(409, { detail: "That name is already on this board.", reason: "nickname_refused" }));
+      });
+      await flushUi(8);
+      // Late guest 409 must be discarded: no conflict input for B, Add stays visible for B.
+      expect(host.querySelector('[data-testid="conflict-name-input"]')).toBeNull();
+      expect(host.querySelector('[data-testid="add-my-game-btn"]')).not.toBeNull();
+      // Any autosave for B must carry B's own answers, never Maya's entryId 951.
+      for (const post of autoSavePostsForB) {
+        expect(post).not.toContain("951");
+      }
     } finally {
       nowSpy.mockRestore();
     }

@@ -594,6 +594,12 @@ export function loadGame(pack: GamePack): SavedGame | null {
       raw.refusedBoardName && typeof raw.refusedBoardName === "object"
         ? (raw.refusedBoardName as Record<string, unknown>)
         : null;
+    const refusedOwnerUid =
+      typeof rawRefused?.ownerUid === "string" && rawRefused.ownerUid.trim()
+        ? rawRefused.ownerUid.trim()
+        : rawRefused?.ownerUid === null
+          ? null
+          : undefined;
     const refusedBoardName: RefusedBoardName | null =
       rawRefused &&
       typeof rawRefused.groupCode === "string" &&
@@ -606,6 +612,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
             ...(typeof rawRefused.error === "string" && rawRefused.error.trim()
               ? { error: rawRefused.error.trim() }
               : {}),
+            ...(refusedOwnerUid !== undefined ? { ownerUid: refusedOwnerUid } : {}),
           }
         : null;
     const packVersion =
