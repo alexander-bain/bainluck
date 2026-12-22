@@ -3664,4 +3664,120 @@ def test_saved_fun_pair_survives_venue_title_refresh_via_stable_member_ids():
         assert {deal_2["card_a"]["id"], deal_2["card_b"]["id"]} == {790001, 790002}
 
 
+def test_practice_history_read_timeout_returns_503_then_retries_cleanly_and_empty_control():
+    m_a = SimpleNamespace(
+        id=795001,
+        name="Will Northbridge Metro open Harbor Line this autumn?",
+        category="Tech",
+        llm_sport_category=None,
+        llm_league=None,
+        resolution_date=None,
+        commence_time=None,
+        close_time=None,
+        end_date=None,
+        status="open",
+        event_id=None,
+        market_tier=2,
+        volume_24h=2400.0,
+        source="kalshi",
+        external_id="SYN-RETRY-A",
+        market_metadata=None,
+    )
+    m_b = SimpleNamespace(
+        id=795002,
+        name="Will Aurora Studios win Best Animated Feature?",
+        category="Culture",
+        llm_sport_category=None,
+        llm_league=None,
+        resolution_date=None,
+        commence_time=None,
+        close_time=None,
+        end_date=None,
+        status="open",
+        event_id=None,
+        market_tier=2,
+        volume_24h=1900.0,
+        source="polymarket",
+        external_id="SYN-RETRY-B",
+        market_metadata=None,
+    )
+    outcomes = [
+        SimpleNamespace(market_id=795001, name="Yes", current_probability=0.58),
+        SimpleNamespace(market_id=795001, name="No", current_probability=0.42),
+        SimpleNamespace(market_id=795002, name="Yes", current_probability=0.34),
+        SimpleNamespace(market_id=795002, name="No", current_probability=0.66),
+    ]
+
+    class _FlakyHistoryDB:
+        def __init__(self, active_markets, fail_history_once: bool = False):
+            self.active_markets = active_markets
+            self.fail_history_once = fail_history_once
+            self.history_attempts = 0
+
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            if "FROM ranking_grades" in sql:
+                self.history_attempts += 1
+                if self.fail_history_once and self.history_attempts == 1:
+                    raise TimeoutError("simulated history read timeout")
+                res.all.return_value = []
+            elif "FROM futures_markets" in sql:
+                res.scalars.return_value.all.return_value = list(self.active_markets)
+            elif "FROM futures_outcomes" in sql:
+                res.scalars.return_value.all.return_value = list(outcomes)
+            return res
+
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    flaky_db = _FlakyHistoryDB([m_a, m_b], fail_history_once=True)
+    app_retry, _ = _build_test_app(
+        level="labeler",
+        user_id=751,
+        email="retry@example.com",
+        db=flaky_db,
+    )
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client = TestClient(app_retry)
+        # 1. Transient history read timeout -> retryable HTTP 503 (never 200 practice_exhausted).
+        first = client.get("/api/admin/taste-arena/next-duel?free_play=true")
+        assert first.status_code == 503
+        assert "practice_exhausted" not in first.text
+
+        # 2. Immediate retry on same client, same pool, zero grades added -> returns eligible pair.
+        second = client.get("/api/admin/taste-arena/next-duel?free_play=true")
+        assert second.status_code == 200
+        body = second.json()
+        assert body["deck"]["mode"] == "live_pool"
+        assert {body["card_a"]["id"], body["card_b"]["id"]} == {795001, 795002}
+
+        # 3. Transient profile read failure also returns retryable HTTP 503.
+        store.clear()
+        with patch.object(svc, "load_profile", side_effect=TimeoutError("profile timeout")):
+            prof_err = client.get("/api/admin/taste-arena/next-duel?free_play=true")
+        assert prof_err.status_code == 503
+
+    # 4. Empty-pool control (successful history check, 0 eligible pairs) -> identical stop twice.
+    store.clear()
+    empty_db = _FlakyHistoryDB([], fail_history_once=False)
+    app_empty, _ = _build_test_app(
+        level="labeler",
+        user_id=752,
+        email="empty@example.com",
+        db=empty_db,
+    )
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        empty_client = TestClient(app_empty)
+        stop_1 = empty_client.get("/api/admin/taste-arena/next-duel?free_play=true")
+        stop_2 = empty_client.get("/api/admin/taste-arena/next-duel?free_play=true")
+        for resp in (stop_1, stop_2):
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["duel_id"].startswith("stop_")
+            assert data["deck"]["mode"] == "practice_exhausted"
+            assert data["deck"]["no_pairs_available"] is True
+
+
 

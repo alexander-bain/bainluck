@@ -1633,7 +1633,9 @@ async def build_next_duel(
         chosen = _pick_same_kind_pair(staged_cards)
     else:
         if not eligibility_known:
-            return _practice_exhausted_stop_response()
+            raise DurableWriteError(
+                "Taste Arena grading history is temporarily unavailable"
+            )
         live_cards = await _load_live_candidate_cards(db, exclude_ids=graded_ids)
         unseen: list[dict[str, Any]] = []
         unseen_title_keys: set[str] = set()
