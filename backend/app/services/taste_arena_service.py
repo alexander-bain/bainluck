@@ -48,7 +48,12 @@ from app.services.durable_snapshots import (
     read_snapshot,
 )
 from app.utils.durable_state import DurableEnvelope, generation_for
-from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+from app.utils.fun_label_batch import (
+    FUN_SINGLES,
+    fun_item_key,
+    fun_manifest,
+    fun_reserved,
+)
 from app.utils.ranking_grade_card import build_ranking_grade, snapshot_card_or_marker
 
 logger = logging.getLogger(__name__)
@@ -1433,6 +1438,21 @@ def _extract_non_arena_grade_refs(
         if isinstance(raw_mkeys, (list, tuple, set)):
             for mk in raw_mkeys:
                 _collect_market_ref_token(mk, direct_ids, venue_ext_pairs)
+        for ref_list_key in ("pair_members", "markets"):
+            raw_refs = node.get(ref_list_key)
+            if isinstance(raw_refs, (list, tuple, set)):
+                for ref in raw_refs:
+                    if isinstance(ref, dict):
+                        r_src = str(ref.get("source") or ref.get("venue") or "").strip().lower()
+                        r_ext = str(ref.get("external_id") or ref.get("ext") or "").strip()
+                        if r_src in ("kalshi", "polymarket") and r_ext:
+                            venue_ext_pairs.add((r_src, r_ext))
+                    else:
+                        _collect_market_ref_token(ref, direct_ids, venue_ext_pairs)
+        node_src = str(node.get("source") or node.get("venue") or "").strip().lower()
+        node_ext = str(node.get("external_id") or "").strip()
+        if node_src in ("kalshi", "polymarket") and node_ext:
+            venue_ext_pairs.add((node_src, node_ext))
         raw_mid = node.get("market_id")
         if not isinstance(raw_mid, bool) and (
             isinstance(raw_mid, int) or (isinstance(raw_mid, str) and raw_mid.strip().isdigit())
@@ -1542,10 +1562,29 @@ async def build_next_duel(
             )
         )
         venue_ext_pairs: set[tuple[str, str]] = set()
+        fun_pair_keys: list[str] = []
         for key, served in non_arena_res.all():
+            raw_key = str(key or "").strip()
+            if raw_key.startswith("fun-"):
+                fun_pair_keys.append(raw_key)
             _extract_non_arena_grade_refs(
                 key, served, graded_ids, venue_ext_pairs, seen_title_keys
             )
+        if fun_pair_keys:
+            # Resolve hashed Fun-pair keys back to stable (venue, external_id)
+            # member identities strictly for Practice exclusion so venue title
+            # refreshes never reopen a previously judged pair or its members.
+            _singles, manifest_pairs = fun_manifest()
+            pair_key_map = {
+                fun_item_key(left, right): (left, right) for left, right in manifest_pairs
+            }
+            for fp_key in fun_pair_keys:
+                matched_pair = pair_key_map.get(fp_key)
+                if matched_pair is None:
+                    continue
+                left, right = matched_pair
+                venue_ext_pairs.add((str(left[0]).strip().lower(), str(left[1]).strip()))
+                venue_ext_pairs.add((str(right[0]).strip().lower(), str(right[1]).strip()))
         if venue_ext_pairs:
             fm_res = await db.execute(
                 select(FuturesMarket.id, FuturesMarket.name).where(

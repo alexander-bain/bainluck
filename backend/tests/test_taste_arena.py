@@ -3515,4 +3515,153 @@ def test_saved_fun_pair_nested_card_members_block_practice_per_grader():
         assert bool(seen_2 & {780001, 780002}) and bool(seen_2 & {780003, 780004})
 
 
+def test_saved_fun_pair_survives_venue_title_refresh_via_stable_member_ids():
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+
+    def _clean_ext(venue: str, prefix: str) -> str:
+        for i in range(100):
+            cand = f"{prefix}-{i}"
+            if not fun_reserved(FUN_SINGLES, fun_item_key((venue, cand))):
+                return cand
+        raise AssertionError("could not find clean external id")
+
+    k_ext = _clean_ext("kalshi", "KRFP")
+    p_ext = _clean_ext("polymarket", "PRFP")
+    left = ("kalshi", k_ext)
+    right = ("polymarket", p_ext)
+    pair_key = fun_item_key(left, right)
+
+    # DB holds COMPLETELY REFRESHED titles (same id, source, external_id)!
+    m_a_ref = _mk_live_market(
+        790001,
+        "Refreshed wording for market alpha after venue edit?",
+        source="kalshi",
+        external_id=k_ext,
+    )
+    m_b_ref = _mk_live_market(
+        790002,
+        "Refreshed wording for market beta after venue edit?",
+        source="polymarket",
+        external_id=p_ext,
+    )
+    m_clean_1 = _mk_live_market(
+        790003,
+        "Will unrelated refreshed control one pass?",
+        source="kalshi",
+        external_id=_clean_ext("kalshi", "KRC1"),
+    )
+    m_clean_2 = _mk_live_market(
+        790004,
+        "Will unrelated refreshed control two pass?",
+        source="kalshi",
+        external_id=_clean_ext("kalshi", "KRC2"),
+    )
+    all_markets = [m_a_ref, m_b_ref, m_clean_1, m_clean_2]
+    all_outcomes = []
+    for m in all_markets:
+        all_outcomes.extend(_mk_binary_outcomes(m.id, 0.53))
+
+    # Saved row carries ONLY the hashed Fun-pair key + OLD stale titles (no IDs/venue refs in JSON).
+    stale_pair_rows = [
+        (
+            pair_key,
+            {
+                "card": {
+                    "title": "Two Fun Markets",
+                    "card_a": {"title": "Old original title A before venue rewrite?"},
+                    "card_b": {"title": "Old original title B before venue rewrite?"},
+                }
+            },
+        )
+    ]
+
+    class _RefreshDB:
+        def __init__(self, active, non_arena_rows):
+            self.active = active
+            self.non_arena_rows = non_arena_rows
+
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            try:
+                params = stmt.compile().params
+            except Exception:
+                params = {}
+            if "FROM futures_markets" in sql:
+                if "SELECT futures_markets.id, futures_markets.name" in sql:
+                    wanted_pairs = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            for item in v:
+                                if isinstance(item, tuple) and len(item) == 2:
+                                    wanted_pairs.add((str(item[0]).lower(), str(item[1])))
+                    res.all.return_value = [
+                        (m.id, m.name)
+                        for m in all_markets
+                        if (m.source, m.external_id) in wanted_pairs
+                    ]
+                elif "SELECT futures_markets.name" in sql:
+                    wanted = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            wanted.update(int(x) for x in v if isinstance(x, int))
+                    res.all.return_value = [(m.name,) for m in all_markets if m.id in wanted]
+                else:
+                    res.scalars.return_value.all.return_value = list(self.active)
+            elif "FROM futures_outcomes" in sql:
+                res.scalars.return_value.all.return_value = list(all_outcomes)
+            elif "FROM ranking_grades" in sql and "surface !=" in sql:
+                res.all.return_value = list(self.non_arena_rows)
+            return res
+
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    fake_manifest = ({}, {(left, right): "same_story"})
+
+    with (
+        _patch_store(fake_read, fake_publish, fake_cas),
+        patch.object(svc, "fun_manifest", return_value=fake_manifest),
+    ):
+        # Grader 1 blocked on BOTH together, refreshed A alone, AND refreshed B alone!
+        for active_pool in (
+            [m_a_ref, m_b_ref],
+            [m_a_ref, m_clean_1],
+            [m_b_ref, m_clean_1],
+        ):
+            store.clear()
+            app_1, _ = _build_test_app(
+                level="labeler",
+                user_id=701,
+                email="ref1@example.com",
+                db=_RefreshDB(active_pool, stale_pair_rows),
+            )
+            stop = TestClient(app_1).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            assert stop["duel_id"].startswith("stop_")
+            assert stop["deck"]["mode"] == "practice_exhausted"
+
+        # With unrelated inventory present, Grader 1 ONLY gets the unrelated clean pair!
+        app_1_full, _ = _build_test_app(
+            level="labeler",
+            user_id=701,
+            email="ref1@example.com",
+            db=_RefreshDB(all_markets, stale_pair_rows),
+        )
+        for _ in range(12):
+            store.clear()
+            deal_1 = TestClient(app_1_full).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            assert {deal_1["card_a"]["id"], deal_1["card_b"]["id"]} == {790003, 790004}
+
+        # Grader 2 retains full access to BOTH refreshed markets!
+        app_2_full, _ = _build_test_app(
+            level="labeler",
+            user_id=702,
+            email="ref2@example.com",
+            db=_RefreshDB([m_a_ref, m_b_ref], []),
+        )
+        store.clear()
+        deal_2 = TestClient(app_2_full).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert {deal_2["card_a"]["id"], deal_2["card_b"]["id"]} == {790001, 790002}
+
+
 
