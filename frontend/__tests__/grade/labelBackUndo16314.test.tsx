@@ -1951,4 +1951,191 @@ describe("#16314 Back / Undo on /grade/label", () => {
       }
     }
   });
+
+  test("Back during held Next set cancels stale detail and isolates revision POST from set 2", async () => {
+    const items = makeItems();
+    const secondBatchId = "label-triage-invented-iso-16314";
+    let resolveSecondDetail!: (res: Response) => void;
+    let resolveRevisionPost!: (res: Response) => void;
+    let holdRevision = false;
+    const submitted: Array<{ batch_id: string; item_key: string; note: string | null; revise?: boolean }> = [];
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({
+          grader: "user:owner-1",
+          batches: [
+            {
+              batch_id: INVENTED_BATCH_ID,
+              title: "Practice Claim",
+              short_label: "Claim",
+              surface: "label_game_cards",
+              question_kind: "keep_fix_drop",
+              total_items: 1,
+              completed_count: 0,
+              example_count: 0,
+            },
+            {
+              batch_id: secondBatchId,
+              title: "Practice Triage",
+              short_label: "Triage",
+              surface: "label_triage",
+              question_kind: "keep_fix_drop",
+              total_items: 2,
+              completed_count: 0,
+              example_count: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          title: "Practice Claim",
+          intro: "Grade this claim.",
+          surface: "label_game_cards",
+          question_kind: "keep_fix_drop",
+          total_items: 1,
+          already_completed: 0,
+          choices: CHOICES,
+          examples: [],
+          items: [items[0]],
+        });
+      }
+      if (url.includes(`/api/admin/ranking/label/batch/${secondBatchId}`)) {
+        return new Promise<Response>((resolve) => {
+          resolveSecondDetail = resolve;
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        submitted.push({
+          batch_id: body.batch_id,
+          item_key: body.item_key,
+          note: body.note ?? null,
+          revise: body.revise,
+        });
+        if (holdRevision) {
+          return new Promise<Response>((resolve) => {
+            resolveRevisionPost = resolve;
+          });
+        }
+        return jsonRes({
+          status: "ok",
+          batch_id: body.batch_id,
+          surface: body.batch_id === secondBatchId ? "label_triage" : "label_game_cards",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+          note: body.note ?? null,
+          grader: "user:owner-1",
+          expert: true,
+        });
+      }
+      return jsonRes({
+        batch_id: INVENTED_BATCH_ID,
+        surface: "label_game_cards",
+        grader: "user:owner-1",
+        grader_expert: true,
+        title: "Practice Claim",
+        total_items: 1,
+        done_count: 1,
+        answer_counts: { keep: 1 },
+        check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+      });
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      await openFirstCard(container);
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects(4);
+      expect(container.textContent).toContain("1 of 1 cards finished");
+
+      // Click Next set and hold its detail GET.
+      await act(async () => {
+        (container.querySelector('[data-testid="label-summary-next-waiting"]') as HTMLButtonElement).click();
+      });
+      await flushEffects(2);
+
+      // Step back to set 1's last card, add a note, and submit a revision (held).
+      await act(async () => {
+        (container.querySelector('[data-testid="label-summary-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects(2);
+      await act(async () => {
+        (container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement).click();
+      });
+      await flushEffects(2);
+      const noteInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+      await act(async () => {
+        setInputValue(noteInput, "Set 1 note only");
+      });
+      holdRevision = true;
+      await act(async () => {
+        findChoiceButton(container, "Drop").click();
+      });
+      await flushEffects(2);
+
+      // Release stale Next set detail FIRST: must be discarded cleanly!
+      await act(async () => {
+        resolveSecondDetail(
+          jsonRes({
+            batch_id: secondBatchId,
+            title: "Practice Triage",
+            intro: "Grade triage cards.",
+            surface: "label_triage",
+            question_kind: "keep_fix_drop",
+            total_items: 2,
+            already_completed: 0,
+            choices: CHOICES,
+            examples: [],
+            items,
+          }),
+        );
+      });
+      await flushEffects(4);
+      expect(container.textContent).toContain("Harbor Ferries On-Time Share");
+      expect(container.textContent).not.toContain("Orchard Festival Attendance");
+
+      // Release set 1 revision POST: completes set 1 cleanly without leaking note or skipping set 2 card 1.
+      await act(async () => {
+        resolveRevisionPost(
+          jsonRes({
+            status: "ok",
+            batch_id: INVENTED_BATCH_ID,
+            surface: "label_game_cards",
+            item_key: "inv-card-1",
+            position: 1,
+            answer: "drop",
+            note: "Set 1 note only",
+            grader: "user:owner-1",
+            expert: true,
+          }),
+        );
+      });
+      await flushEffects(4);
+      expect(container.textContent).toContain("1 of 1 cards finished");
+      expect(submitted[1]).toMatchObject({
+        batch_id: INVENTED_BATCH_ID,
+        item_key: "inv-card-1",
+        note: "Set 1 note only",
+        revise: true,
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

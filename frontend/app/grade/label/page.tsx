@@ -661,6 +661,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             // storage unavailable
           }
         }
+        setSaving(false);
         setGrader(cleanName);
         setSessionSaved(0);
         setSessionSkipped(0);
@@ -777,6 +778,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setSaving(true);
       setError(null);
       const submittedOwnerKey = sessionOwnerKey;
+      const submittedDetailGen = batchDetailRequest.current;
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
         const rawOptionalNote = note.trim();
@@ -824,7 +826,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             startWait,
           );
         }
-        if (submittedOwnerKey !== sessionOwnerKeyRef.current) {
+        if (submittedDetailGen !== batchDetailRequest.current || submittedOwnerKey !== sessionOwnerKeyRef.current) {
           return;
         }
         clearNotice();
@@ -1030,10 +1032,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setItemIdx(nextIdx);
         }
       } catch (e: unknown) {
+        if (submittedDetailGen !== batchDetailRequest.current || submittedOwnerKey !== sessionOwnerKeyRef.current) {
+          return;
+        }
         clearNotice();
         setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
       } finally {
-        setSaving(false);
+        if (submittedDetailGen === batchDetailRequest.current && submittedOwnerKey === sessionOwnerKeyRef.current) {
+          setSaving(false);
+        }
       }
     },
     [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings, canUseBack, sessionAnswers, sessionOwnerKey],
@@ -1043,6 +1050,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const handleStepBack = useCallback(() => {
     if (!canUseBack || saving || sessionHistory.length === 0) return;
+    batchDetailRequest.current += 1;
+    setLoading(false);
     const previous = sessionHistory[sessionHistory.length - 1];
     setSessionHistory((prev) => prev.slice(0, -1));
     setItemIdx(previous.itemIdx);
