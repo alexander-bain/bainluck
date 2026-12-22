@@ -92,6 +92,9 @@ struct TasteArenaView: View {
                     }
                 }
             }
+            .onAppear {
+                AnalyticsService.trackScreen(name: "taste_arena", type: "labeling")
+            }
             .task {
                 if model.currentDuel == nil {
                     await model.loadInitial()

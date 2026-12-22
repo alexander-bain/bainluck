@@ -16,14 +16,17 @@ import {
 
 let container: HTMLDivElement;
 let root: Root;
+let dateNowSpy: jest.SpyInstance<number, []>;
 
 beforeEach(() => {
+  dateNowSpy = jest.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-21T18:00:00Z"));
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
 });
 
 afterEach(async () => {
+  dateNowSpy.mockRestore();
   await act(async () => {
     root.unmount();
   });

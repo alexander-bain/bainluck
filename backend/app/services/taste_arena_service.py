@@ -46,6 +46,7 @@ from app.services.durable_snapshots import (
     read_snapshot,
 )
 from app.utils.durable_state import DurableEnvelope, generation_for
+from app.utils.ranking_grade_card import build_ranking_grade, snapshot_card_or_marker
 
 logger = logging.getLogger(__name__)
 
@@ -1439,10 +1440,12 @@ async def submit_duel_turn(
                 existing_row.note = (
                     (",".join(clean_tags) or None)[:300] if clean_tags else None
                 )
-                existing_row.served_card_json = served_card_payload
+                existing_row.served_card_json = snapshot_card_or_marker(
+                    served_card_payload
+                )
                 existing_row.graded_at = now_dt
             else:
-                grade_row = RankingGrade(
+                grade_row = build_ranking_grade(
                     slate_id=duel_id[:64],
                     surface=TASTE_ARENA_SURFACE,
                     grader=grader_name,
@@ -1450,8 +1453,9 @@ async def submit_duel_turn(
                     position=1,
                     item_key=f"{card_a_id}:{card_b_id}"[:120],
                     grade=VERDICT_TO_RANKING_GRADE[verdict],
+                    served_card=served_card_payload,
                     note=(",".join(clean_tags) or None)[:300] if clean_tags else None,
-                    served_card_json=served_card_payload,
+                    graded_at=now_dt,
                 )
                 db.add(grade_row)
 
