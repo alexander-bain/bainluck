@@ -79,3 +79,17 @@ def test_zero_shrinkage_no_inner_evidence():
         0.7,
     ]
     assert cs.predict(rows, [0] * 18, list(range(18)), test).tolist() == [0.5, 0.7]
+
+
+def test_between_wave_prevalence_cannot_pass_the_guard():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("scipy")
+    waves = [i // 30 for i in range(60)]
+    labels = [int(i % 3 <= w) for i, w in enumerate(waves)]
+    vectors = [np.array([[1.0, 0.0], [float(w), 1.0 - w]]) for w in waves]
+    rows = [((0.4, 0.25), (0.3, 0.42), v) for v in vectors]
+    g = list(range(len(rows)))
+    assert np.allclose(cs.predict(rows, labels, g, rows, strata=waves), 0.4)
+    assert np.allclose(cs.coefficients(cs.bilinear(rows), labels, g, strata=waves), 0.0)
+    with pytest.raises(ValueError):
+        cs.predict(rows, labels, g, rows, strata=waves[:-1])

@@ -112,7 +112,7 @@ def bilinear(rows, *, project=None):
     return np.stack(features)
 
 
-def coefficients(X, y, groups, *, penalty=10.0):
+def coefficients(X, y, groups, *, penalty=10.0, strata=None):
     """Ridge pairwise logistic loss. Never contrast a component with itself."""
     import numpy as np
     from scipy.optimize import minimize
@@ -125,9 +125,17 @@ def coefficients(X, y, groups, *, penalty=10.0):
         or not 0 < penalty < math.inf
     ):
         raise ValueError("invalid contrastive design")
+    strata = [0] * len(y) if strata is None else strata
+    if len(strata) != len(y):
+        raise ValueError("missing stratum")
     pos, neg = np.flatnonzero(y), np.flatnonzero(np.asarray(y) == 0)
     # Equal class pairs, averaged by the number of all available contrasts.
-    pairs = [(i, j) for i in pos for j in neg if groups[i] != groups[j]]
+    pairs = [
+        (i, j)
+        for i in pos
+        for j in neg
+        if groups[i] != groups[j] and strata[i] == strata[j]
+    ]
     if not pairs:
         return np.zeros(X.shape[1])
     i, j = np.asarray(pairs).T
@@ -146,23 +154,30 @@ def coefficients(X, y, groups, *, penalty=10.0):
     return fit.x
 
 
-def _delta(X, y, g, train, test):
+def _delta(X, y, g, train, test, strata):
     import numpy as np
 
     mu = X[train].mean(0)
     Z = np.clip((X - mu) / np.maximum(X[train].std(0), 1e-8), -5, 5)
-    w = coefficients(Z[train], y[train], [g[i] for i in train])
+    w = coefficients(
+        Z[train], y[train], [g[i] for i in train], strata=[strata[i] for i in train]
+    )
     return Z[test] @ w
 
 
-def predict(train, y, groups, test, *, guard=True):
+def predict(train, y, groups, test, *, guard=True, strata=None):
     """Three inner connected folds select zero or one prespecified bounded correction.
 
+    For mixed vintages supply the training wave of each row as strata.
+    Comparisons in both loss and guard then stay inside the same wave.
     Zero is the default. Require positive held-fold concordance gain in every
     inner fold. This is shrinkage, not a guarantee about new observations.
     """
     import numpy as np
 
+    strata = [0] * len(train) if strata is None else strata
+    if len(strata) != len(train) or any(s is None for s in strata):
+        raise ValueError("missing stratum")
     if len(train) != len(y) or len(y) != len(groups):
         raise ValueError("misaligned rows")
     base = np.array([max(x[0]) for x in train + test], dtype=float)
@@ -175,7 +190,9 @@ def predict(train, y, groups, test, *, guard=True):
     g = [groups[i] for i in ti]
     if not dest or len(set(g)) < 3:
         return result
-    X = bilinear([(train + test)[i] for i in ids])
+    strata = [strata[i] for i in ti]
+    rows = train + test
+    X = bilinear([rows[i] for i in ids])
     y = np.asarray(y)[ti]
     base = base[ti]
     if guard:
@@ -185,19 +202,21 @@ def predict(train, y, groups, test, *, guard=True):
             ix = [i for i, r in enumerate(g) if fold[r] != f]
             val = [i for i, r in enumerate(g) if fold[r] == f]
             old = base[val]
-            new = old + 0.05 * np.tanh(_delta(X, y, g, ix, val))
+            new = np.clip(old + 0.05 * np.tanh(_delta(X, y, g, ix, val, strata)), 0, 1)
 
             def margin(s, val=val):
                 return sum(
                     np.sign(s[i] - s[j])
                     for i, u in enumerate(val)
                     for j, v in enumerate(val)
-                    if y[u] > y[v] and g[u] != g[v]
+                    if y[u] > y[v] and g[u] != g[v] and strata[u] == strata[v]
                 )
 
             if margin(new) <= margin(old):
                 return result
-    delta = _delta(X, y, g, list(range(len(ti))), list(range(len(ti), len(ids))))
+    delta = _delta(
+        X, y, g, list(range(len(ti))), list(range(len(ti), len(ids))), strata
+    )
     result[dest] = np.clip(result[dest] + 0.05 * np.tanh(delta), 0, 1)
     return result
 
