@@ -113,7 +113,7 @@ from app.utils.unified_labeling import (
     summarize_batch_rows,
 )
 from app.services import private_card_drafts as drafts
-from app.services import fun_night
+from app.services import fun_night, pair_retro_inbox
 from app.utils import fresh_picks
 from app.utils.fun_label_batch import (
     FRESH_PREFIX,
@@ -4085,6 +4085,9 @@ async def _resolve_label_batch_spec(
         if not spec or spec["batch_id"] != batch_id:
             raise HTTPException(404, "no such labeling batch")
         return spec, spec
+    if batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        spec = await pair_retro_inbox.resolve(db, request, batch_id, allowed_categories)
+        return spec, spec
     if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
         spec = await guess_ideas.resolve(db, request, batch_id, allowed_categories)
         return spec, spec
@@ -4257,6 +4260,7 @@ async def record_label_payment(
 
 
 class UnifiedLabelAnswerIn(BaseModel):
+    assignment_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     comparison_omit: int | None = Field(None, ge=1, le=5, strict=True)
     played_reason: str | None = Field(None, max_length=32)
     preview_receipt: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
@@ -4266,6 +4270,7 @@ class UnifiedLabelAnswerIn(BaseModel):
     expert: bool = False
     position: int = Field(..., ge=1, le=500)
     item_key: str = Field(..., min_length=1, max_length=120)
+    displayed_title_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     answer: str = Field(..., min_length=1, max_length=32)
     note: str | None = Field(None, max_length=300)
 
@@ -4361,6 +4366,15 @@ def _add_finished_check_scores(
             )
 
 
+def _client_digest_capabilities(
+    *,
+    ideas_wording_digest: bool,
+    retro_assignment_digest: bool,
+) -> tuple[bool, bool]:
+    """Return explicit opt-in capabilities for digest-requiring label sets (Call 502)."""
+    return bool(ideas_wording_digest), bool(retro_assignment_digest)
+
+
 @router.get("/label/batches")
 async def list_unified_label_batches(
     request: Request,
@@ -4372,6 +4386,8 @@ async def list_unified_label_batches(
     waiting_links: str = Query("", max_length=256),
     finished_links: str = Query("", max_length=256),
     fun_compare: bool = Query(False),
+    ideas_wording_digest: bool = Query(False),
+    retro_assignment_digest: bool = Query(False),
 ) -> dict[str, Any]:
     """List the daily Discover card set (when captured) plus static 506: A sets (#11996, #14562)."""
     _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4492,7 +4508,11 @@ async def list_unified_label_batches(
 
     extra_specs: list[dict[str, Any]] = []
     daily_status = [STALE_SLATE_REFUSAL_MESSAGE] if refused_stale else []
-    if cu_inbox is True and await guess_ideas.assigned(db, request):
+    can_ideas_digest, _ = _client_digest_capabilities(
+        ideas_wording_digest=ideas_wording_digest,
+        retro_assignment_digest=retro_assignment_digest,
+    )
+    if cu_inbox is True and can_ideas_digest and await guess_ideas.assigned(db, request):
         try:
             trial = await fun_night.blind_spec(db, today_day, allowed_categories)
         except fresh_picks.Incomplete:
@@ -4539,6 +4559,12 @@ async def list_unified_label_batches(
         card_lines_spec = load_card_lines_pair_spec()
         if card_lines_spec and card_lines_spec.get("real_items"):
             extra_specs.append(card_lines_spec)
+    _, can_retro_digest = _client_digest_capabilities(
+        ideas_wording_digest=ideas_wording_digest,
+        retro_assignment_digest=retro_assignment_digest,
+    )
+    if cu_inbox is True and can_retro_digest and await guess_ideas.assigned(db, request):
+        extra_specs.extend(await pair_retro_inbox.specs(db, allowed_categories))
     game_cards_spec = await _load_cached_game_cards_triage_spec(
         db, limit=OWNER_GAME_CARDS_MAX_ITEMS if access == "owner" else None
     )
@@ -4563,6 +4589,10 @@ async def list_unified_label_batches(
             option["used_for"] = source["used_for"]
         if key == fun_choices.BATCH and source and source.get("unavailable_reason"):
             option["unavailable_reason"] = source["unavailable_reason"]
+        if key.startswith(pair_retro_inbox.RETRO_PREFIX) and source:
+            assigned_items = int(source.get("assigned_triples", 0)) * 3
+            option["total_items"] = max(option["total_items"], assigned_items)
+            option["withdrawn_triples"] = int(source.get("withdrawn_triples", 0))
     discover_finished = None
     if cu_inbox is True:
         if access == "owner":
@@ -4665,6 +4695,7 @@ async def get_unified_label_batch(
     completed_keys: set[str] = set()
     completed_order: list[str] = []
     answered_map: dict[str, str] = {}
+    answered_title_sha256: dict[str, str] = {}
     if clean_grader:
         rows = (
             await db.execute(
@@ -4681,6 +4712,22 @@ async def get_unified_label_batch(
         completed_keys = {str(r.item_key) for r in rows}
         completed_order = _ordered_unique_item_keys(rows)
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
+        if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+            seen_first_keys: set[str] = set()
+            for r in sorted(
+                rows,
+                key=lambda row: (
+                    str(getattr(row, "graded_at", "") or ""),
+                    int(getattr(row, "id", 0) or 0),
+                ),
+            ):
+                ikey = str(r.item_key)
+                if ikey in seen_first_keys:
+                    continue
+                seen_first_keys.add(ikey)
+                dig = saved_title_sha256(r)
+                if dig:
+                    answered_title_sha256[ikey] = dig
 
     payload = build_batch_payload(
         batch_id,
@@ -4690,6 +4737,15 @@ async def get_unified_label_batch(
         allowed_categories=allowed_categories,
         completed_order=completed_order,
     )
+    if batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        payload = pair_retro_inbox.gate_payload_pairs(payload, spec, completed_keys)
+        assigned_items = int(spec.get("assigned_triples", 0)) * 3
+        payload["total_items"] = max(payload["total_items"], assigned_items)
+        payload["withdrawn_triples"] = int(spec.get("withdrawn_triples", 0))
+        if spec.get("assigned_membership_sha256"):
+            payload["assignment_sha256"] = spec["assigned_membership_sha256"]
+        if clean_grader:
+            payload["grader"] = clean_grader
     if spec.get("used_for"):
         payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
@@ -4725,6 +4781,11 @@ async def get_unified_label_batch(
     payload["flagged_resolved_count"] = resolved_summary["resolved_count"]
     payload["flagged_resolved_message"] = resolved_summary["banner_message"]
     payload["flagged_changes"] = resolved_summary.get("flagged_changes", [])
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        if clean_grader:
+            payload["grader"] = clean_grader
+        payload["counted_answers"] = answered_map
+        payload["counted_title_sha256"] = answered_title_sha256
     return payload
 
 
@@ -4793,15 +4854,53 @@ async def post_unified_label_answer(
             allowed_categories=allowed_categories,
         )
         item = {it["item_key"]: it for it in fallback_mixed}.get(body.item_key)
+    if body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        expected_assignment = spec.get("assigned_membership_sha256")
+        if (
+            not expected_assignment
+            or not body.assignment_sha256
+            or body.assignment_sha256 != expected_assignment
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="This set changed. Reload the inbox before answering.",
+            )
     if item is None or (
         body.batch_id != BATCH_RODEO_IN_PLAY and item["position"] != body.position
     ):
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
 
     item_kind = str(item.get("kind") or "")
+    if (
+        body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX)
+        and item_kind == "compare_pair"
+    ):
+        prior_rows = (
+            await db.execute(
+                select(RankingGrade.item_key).where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                    RankingGrade.grader == grader,
+                )
+            )
+        ).scalars().all()
+        if not pair_retro_inbox.singles_complete(spec, {str(k) for k in prior_rows}):
+            raise HTTPException(
+                status_code=422,
+                detail="Complete all single cards before rating pairs.",
+            )
     encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)
     if encoded_grade is None:
         raise HTTPException(status_code=422, detail="answer is not valid for this card")
+
+    if body.batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        current_title = str((item.get("card") or {}).get("title") or "")
+        expected_sha = guess_ideas.title_sha256(current_title) if current_title.strip() else ""
+        if not body.displayed_title_sha256 or body.displayed_title_sha256 != expected_sha:
+            raise HTTPException(
+                status_code=409,
+                detail="This card changed. Reload this set before answering.",
+            )
 
     acct_level = account_access_level(request)
     is_expert = (
@@ -4809,6 +4908,208 @@ async def post_unified_label_answer(
         if acct_level is not None
         else bool(body.expert)
     )
+
+    if body.batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        try:
+            dialect_name = db.get_bind().dialect.name
+        except Exception:
+            dialect_name = ""
+        if dialect_name == "postgresql":
+            raw_lock = hashlib.sha256(
+                f"ideas:{surface}:{body.batch_id}:{grader}:{body.item_key}".encode()
+            ).digest()
+            lock_id = int.from_bytes(raw_lock[:8], "big", signed=True)
+            await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_id})
+
+        async def _ideas_existing_response(
+            rows_for_item: list[RankingGrade],
+        ) -> dict[str, Any]:
+            winner_row = sorted(
+                rows_for_item,
+                key=lambda r: (
+                    str(getattr(r, "graded_at", "") or ""),
+                    int(getattr(r, "id", 0) or 0),
+                ),
+            )[0]
+            saved_sha = saved_title_sha256(winner_row)
+            if not saved_sha or body.displayed_title_sha256 != saved_sha:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This card changed since your earlier answer was saved. Reload this set before answering.",
+                )
+            first_saved_row = first_grades(rows_for_item)[0]
+            counted_answer = str(first_saved_row["grade"])
+            if counted_answer != answer:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Already saved as {counted_answer}.",
+                )
+            saved_note = str(first_saved_row.get("note") or "").strip()
+            submitted_note = (body.note or "").strip()
+            note_not_saved = bool(submitted_note and submitted_note != saved_note)
+            existing_all = (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == grader,
+                    )
+                )
+            ).scalars().all()
+            first_existing = first_grades(existing_all)
+            first_map_ex = {str(e["item_key"]): str(e["grade"]) for e in first_existing}
+            answered_chk = {
+                chk["item_key"]: chk
+                for chk in mixed
+                if chk.get("check_kind") in ("planted", "known_clean")
+                and chk["item_key"] in first_map_ex
+            }
+            payload: dict[str, Any] = {
+                "status": "ok",
+                "already_saved": True,
+                "batch_id": body.batch_id,
+                "surface": surface,
+                "item_key": body.item_key,
+                "position": body.position,
+                "answer": counted_answer,
+                "grader": grader,
+                "expert": is_expert,
+                "check_feedback": evaluate_single_check_answer(item, counted_answer),
+                "check_score": compute_check_score(
+                    score_labeler_checks(first_map_ex, answered_chk)
+                ),
+                "daily_streak": await _compute_helper_daily_streak(
+                    db,
+                    grader,
+                    allowed_categories=allowed_categories,
+                    owner_kept_cards=owner_kept_cards,
+                    slate_cache=slate_cache,
+                ),
+            }
+            if note_not_saved:
+                payload["note_not_saved"] = True
+            return payload
+
+        existing_item_rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                    RankingGrade.grader == grader,
+                    RankingGrade.item_key == body.item_key,
+                ).order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+            )
+        ).scalars().all()
+        if existing_item_rows:
+            return await _ideas_existing_response(list(existing_item_rows))
+
+        grade = build_ranking_grade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=is_expert,
+            position=body.position,
+            item_key=body.item_key,
+            grade=encoded_grade,
+            note=(body.note or "").strip() or None,
+            served_card=item,
+        )
+        credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
+        db.add(grade)
+        try:
+            if hasattr(db, "flush"):
+                await db.flush()
+            post_rows = (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == grader,
+                        RankingGrade.item_key == body.item_key,
+                    ).order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                )
+            ).scalars().all()
+            if post_rows and post_rows[0].id != grade.id:
+                if hasattr(db, "rollback"):
+                    await db.rollback()
+                winner_rows = (
+                    await db.execute(
+                        select(RankingGrade).where(
+                            RankingGrade.surface == surface,
+                            RankingGrade.slate_id == body.batch_id,
+                            RankingGrade.grader == grader,
+                            RankingGrade.item_key == body.item_key,
+                        ).order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                    )
+                ).scalars().all()
+                if winner_rows:
+                    return await _ideas_existing_response(list(winner_rows))
+                raise HTTPException(
+                    status_code=409,
+                    detail="Another save finished first. Reload this set before answering.",
+                )
+            await db.commit()
+        except OperationalError:
+            if hasattr(db, "rollback"):
+                await db.rollback()
+            winner_rows = (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == grader,
+                        RankingGrade.item_key == body.item_key,
+                    ).order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                )
+            ).scalars().all()
+            if winner_rows:
+                return await _ideas_existing_response(list(winner_rows))
+            raise HTTPException(
+                status_code=503,
+                detail="Could not save. Refresh and try again.",
+            ) from None
+
+        grader_rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                    RankingGrade.grader == grader,
+                )
+            )
+        ).scalars().all()
+        first_rows = first_grades(grader_rows)
+        first_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_rows}
+        first_answer = first_map.get(body.item_key, answer)
+        answered_keys = set(first_map)
+        answered_check_specs = {
+            chk["item_key"]: chk
+            for chk in mixed
+            if chk.get("check_kind") in ("planted", "known_clean")
+            and chk["item_key"] in answered_keys
+        }
+        return {
+            "status": "ok",
+            "batch_id": body.batch_id,
+            "surface": surface,
+            "item_key": body.item_key,
+            "position": body.position,
+            "answer": first_answer,
+            "grader": grader,
+            "expert": is_expert,
+            "check_feedback": evaluate_single_check_answer(item, first_answer),
+            **credit,
+            "check_score": compute_check_score(
+                score_labeler_checks(first_map, answered_check_specs)
+            ),
+            "daily_streak": await _compute_helper_daily_streak(
+                db,
+                grader,
+                allowed_categories=allowed_categories,
+                owner_kept_cards=owner_kept_cards,
+                slate_cache=slate_cache,
+            ),
+        }
 
     grade = build_ranking_grade(
         slate_id=body.batch_id,
@@ -4819,11 +5120,204 @@ async def post_unified_label_answer(
         item_key=body.item_key,
         grade=encoded_grade,
         note=(body.note or "").strip() or None,
-        served_card=item,
+        served_card=(
+            {**item, "retro_assignment_sha256": spec["assigned_membership_sha256"]}
+            if body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX)
+            and spec.get("assigned_membership_sha256")
+            else item
+        ),
     )
     credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
-    db.add(grade)
-    await cu_inbox_service.commit_answer(db)
+    if body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        try:
+            dialect_name = db.get_bind().dialect.name
+        except Exception:
+            dialect_name = ""
+        if dialect_name == "postgresql":
+            raw_lock = hashlib.sha256(
+                f"retro:{surface}:{body.batch_id}".encode()
+            ).digest()
+            lock_id = int.from_bytes(raw_lock[:8], "big", signed=True)
+            await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_id})
+
+        expected_sha = spec.get("assigned_membership_sha256")
+
+        def _retro_digest_conflict(rows: list[RankingGrade], skip_id: Any = None) -> bool:
+            for r in rows:
+                if skip_id is not None and r.id == skip_id:
+                    continue
+                prior_sha = (
+                    r.served_card_json.get("retro_assignment_sha256")
+                    if isinstance(r.served_card_json, Mapping)
+                    else None
+                )
+                if (
+                    not isinstance(prior_sha, str)
+                    or not prior_sha
+                    or (expected_sha and prior_sha != expected_sha)
+                ):
+                    return True
+            return False
+
+        async def _retro_existing_response(
+            rows_for_item: list[RankingGrade],
+        ) -> dict[str, Any]:
+            first_saved_row = first_grades(rows_for_item)[0]
+            counted_answer = str(first_saved_row["grade"])
+            if counted_answer != answer:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Already saved as {counted_answer}.",
+                )
+            saved_note = str(first_saved_row.get("note") or "").strip()
+            submitted_note = (body.note or "").strip()
+            note_not_saved = bool(submitted_note and submitted_note != saved_note)
+            existing_all = (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == grader,
+                    )
+                )
+            ).scalars().all()
+            first_existing = first_grades(existing_all)
+            first_map_ex = {str(e["item_key"]): str(e["grade"]) for e in first_existing}
+            answered_chk = {
+                chk["item_key"]: chk
+                for chk in mixed
+                if chk.get("check_kind") in ("planted", "known_clean")
+                and chk["item_key"] in first_map_ex
+            }
+            payload: dict[str, Any] = {
+                "status": "ok",
+                "already_saved": True,
+                "batch_id": body.batch_id,
+                "surface": surface,
+                "item_key": body.item_key,
+                "position": body.position,
+                "answer": counted_answer,
+                "grader": grader,
+                "expert": is_expert,
+                "check_feedback": evaluate_single_check_answer(item, counted_answer),
+                "check_score": compute_check_score(
+                    score_labeler_checks(first_map_ex, answered_chk)
+                ),
+                "daily_streak": await _compute_helper_daily_streak(
+                    db,
+                    grader,
+                    allowed_categories=allowed_categories,
+                    owner_kept_cards=owner_kept_cards,
+                    slate_cache=slate_cache,
+                ),
+            }
+            if note_not_saved:
+                payload["note_not_saved"] = True
+            return payload
+
+        existing_retro_rows = (
+            await db.execute(
+                select(RankingGrade)
+                .where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                )
+                .order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+            )
+        ).scalars().all()
+        if _retro_digest_conflict(list(existing_retro_rows)):
+            raise HTTPException(
+                status_code=409,
+                detail="This set changed. Reload the inbox before answering.",
+            )
+        existing_same_key = [
+            r
+            for r in existing_retro_rows
+            if r.grader == grader and r.item_key == body.item_key
+        ]
+        if existing_same_key:
+            return await _retro_existing_response(existing_same_key)
+
+        db.add(grade)
+        try:
+            if hasattr(db, "flush"):
+                await db.flush()
+            post_retro_rows = (
+                await db.execute(
+                    select(RankingGrade)
+                    .where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                    )
+                    .order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                )
+            ).scalars().all()
+            if _retro_digest_conflict(list(post_retro_rows), skip_id=grade.id):
+                if hasattr(db, "rollback"):
+                    await db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="This set changed. Reload the inbox before answering.",
+                )
+            post_same_key = [
+                r
+                for r in post_retro_rows
+                if r.grader == grader and r.item_key == body.item_key
+            ]
+            if post_same_key and post_same_key[0].id != grade.id:
+                if hasattr(db, "rollback"):
+                    await db.rollback()
+                winner_rows = (
+                    await db.execute(
+                        select(RankingGrade)
+                        .where(
+                            RankingGrade.surface == surface,
+                            RankingGrade.slate_id == body.batch_id,
+                            RankingGrade.grader == grader,
+                            RankingGrade.item_key == body.item_key,
+                        )
+                        .order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                    )
+                ).scalars().all()
+                if winner_rows:
+                    return await _retro_existing_response(list(winner_rows))
+                raise HTTPException(
+                    status_code=409,
+                    detail="Already saved.",
+                )
+            await db.commit()
+        except OperationalError:
+            if hasattr(db, "rollback"):
+                await db.rollback()
+            after_err_rows = (
+                await db.execute(
+                    select(RankingGrade)
+                    .where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                    )
+                    .order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                )
+            ).scalars().all()
+            if _retro_digest_conflict(list(after_err_rows)):
+                raise HTTPException(
+                    status_code=409,
+                    detail="This set changed. Reload the inbox before answering.",
+                ) from None
+            after_same_key = [
+                r
+                for r in after_err_rows
+                if r.grader == grader and r.item_key == body.item_key
+            ]
+            if after_same_key:
+                return await _retro_existing_response(after_same_key)
+            raise HTTPException(
+                status_code=503,
+                detail="Could not save. Refresh and try again.",
+            ) from None
+    else:
+        db.add(grade)
+        await cu_inbox_service.commit_answer(db)
 
     item_kinds = (
         {str(it["item_key"]): str(it.get("kind") or "") for it in mixed}
@@ -4924,7 +5418,7 @@ async def get_unified_label_summary(
         RankingGrade.surface == spec["surface"],
         RankingGrade.slate_id == batch_id,
     )
-    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+    if batch_id.startswith((guess_ideas.IDEAS_PREFIX, pair_retro_inbox.RETRO_PREFIX)):
         include_all_labelers = False
         query = query.where(RankingGrade.grader == clean_grader)
     rows = (await db.execute(query)).scalars().all()
@@ -4950,7 +5444,10 @@ async def get_unified_label_summary(
         if spec["surface"] == SURFACE_LABEL_OUTSIDE_100
         else None
     )
-    decoded = grades_for_label_scoring(rows, check_keys, item_kinds_by_key=item_kinds)
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        decoded = first_grades(rows, item_kinds_by_key=item_kinds)
+    else:
+        decoded = grades_for_label_scoring(rows, check_keys, item_kinds_by_key=item_kinds)
     out = summarize_batch_rows(
         batch_id,
         decoded,
@@ -4959,6 +5456,24 @@ async def get_unified_label_summary(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
+    if batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        decoded = first_grades(rows, item_kinds_by_key=item_kinds)
+        out = summarize_batch_rows(
+            batch_id,
+            decoded,
+            grader=clean_grader or None,
+            include_all_labelers=include_all_labelers,
+            spec_override=spec_override,
+            allowed_categories=allowed_categories,
+        )
+        out["retro_summary"] = pair_retro_inbox.summarize_retro_grades(
+            batch_id,
+            spec,
+            decoded,
+            grader=clean_grader or None,
+        )
+        assigned_items = int(spec.get("assigned_triples", 0)) * 3
+        out["total_items"] = max(out["total_items"], assigned_items)
     if spec.get("used_for"):
         out["used_for"] = spec["used_for"]
     out["daily_streak"] = (
@@ -4978,6 +5493,13 @@ async def get_unified_label_summary(
             allowed_categories=allowed_categories,
         )
         out["flagged_changes"] = flags.get("flagged_changes", [])
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        out["ideas_summary"] = guess_ideas.summarize_grades(
+            batch_id,
+            spec,
+            decoded,
+            grader=clean_grader or None,
+        )
     return out
 
 

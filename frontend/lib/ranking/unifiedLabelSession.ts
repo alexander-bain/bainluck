@@ -146,6 +146,7 @@ export interface UnifiedBatchSummaryOption {
   example_count: number;
   total_items: number;
   completed_count: number;
+  withdrawn_triples?: number;
 }
 
 export interface CheckScoreSummary {
@@ -210,6 +211,8 @@ export interface UnifiedLabelAnswerResponse {
   check_feedback?: AnswerCheckFeedback;
   check_score?: CheckScoreSummary;
   daily_streak?: number;
+  already_saved?: boolean;
+  note_not_saved?: boolean;
 }
 
 export interface FlaggedChange {
@@ -244,10 +247,13 @@ export interface UnifiedBatchDetailResponse {
   examples: UnifiedLabelExample[];
   total_items: number;
   already_completed: number;
+  grader?: string | null;
+  assignment_sha256?: string | null;
   check_score?: CheckScoreSummary;
   daily_streak?: number;
   flagged_resolved_count?: number;
   flagged_resolved_message?: string | null;
+  withdrawn_triples?: number;
   items: UnifiedLabelItem[];
 }
 
@@ -269,6 +275,9 @@ export interface LabelerSummaryRow extends CheckPerformance {
   expert: boolean;
   pool: "expert_gold" | "helper_separate";
   done_count: number;
+  great_count?: number;
+  keep_count?: number;
+  answer_counts?: Record<string, number>;
   total_items?: number;
   last_answered_at: string | null;
   peer_overlap_items: number;
@@ -296,6 +305,9 @@ export interface UnifiedLabelSummaryResponse {
   grader_expert: boolean;
   grader_pool: "expert_gold" | "helper_separate";
   done_count: number;
+  great_count?: number;
+  keep_count?: number;
+  answer_counts?: Record<string, number>;
   peer_overlap_items: number;
   peer_matched_items: number;
   peer_agreement_rate: number | null;
@@ -304,6 +316,20 @@ export interface UnifiedLabelSummaryResponse {
   check_score?: CheckScoreSummary;
   daily_streak?: number;
   flagged_resolved_message?: string | null;
+  retro_summary?: {
+    batch_id?: string;
+    grader?: string | null;
+    counts?: Record<string, number>;
+    by_role?: {
+      single?: Record<string, number>;
+      pair?: Record<string, number>;
+    };
+    total_triples: number;
+    active_triples: number;
+    withdrawn_triples: number;
+    complete_triples: number;
+    incomplete_triples: number;
+  };
   helper_rows_kept_apart: boolean;
   labelers?: LabelerSummaryRow[];
   expert_labeler_count: number;
@@ -458,7 +484,7 @@ export function formatPeerMatchLine(summary: UnifiedLabelSummaryResponse): strin
     return "No saved answers yet on this batch.";
   }
   if (summary.peer_overlap_items === 0 || summary.peer_agreement_rate == null) {
-    return "You are the first person to label these cards, so there are no shared peer answers to compare against.";
+    return "No shared peer answers to compare against yet.";
   }
   const pct = Math.round(summary.peer_agreement_rate * 100);
   return `Matched other labelers on ${summary.peer_matched_items} of ${summary.peer_overlap_items} shared cards (${pct}%).`;

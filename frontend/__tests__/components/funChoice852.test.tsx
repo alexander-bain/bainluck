@@ -21,11 +21,14 @@ jest.mock("@/hooks", () => ({
 }));
 jest.mock("@/components/admin/LabelProgress", () => () => null);
 jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => {} }));
+const mockRead = jest.fn();
 jest.mock("@/lib/adminFetch", () => ({
   AdminApiError: jest.requireActual("@/lib/adminFetch").AdminApiError,
-  adminFetchJSON: jest.fn(), adminFetch: jest.fn(), isAdminAuthError: () => false,
+  adminFetchJSON: (path: string, ...rest: unknown[]) =>
+    mockRead(path.replace(/&(?:ideas_wording_digest|retro_assignment_digest)=1/g, ""), ...rest),
+  adminFetch: jest.fn(), isAdminAuthError: () => false,
 }));
-const read = adminFetchJSON as jest.Mock;
+const read = mockRead;
 const write = adminFetch as jest.Mock;
 const batch_id = "label-fun-choice-v1";
 const surface = "label_fun_choice";

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.pair_retro_inbox import RETRO_PREFIX
 from app.utils.daily_label_set import DAILY_TRIAGE_PREFIX
 from app.utils.fun_label_batch import FRESH_PREFIX, FUN_BATCHES, IDEAS_PREFIX
 from app.utils.fun_choices import BATCH as FUN_CHOICE
@@ -18,8 +19,8 @@ DISCOVER = "discover"
 ASSIGNED = "label-cu-"
 
 # Only this table sets priorities. Static sets are registered oldest first.
-OWNER = (DRAFTS, FUN_CHOICE, FRESH_PREFIX, IDEAS_PREFIX, PAIR, IN_PLAY, SEARCHES, DISCOVER, *FUN_BATCHES, GAME, DAILY_TRIAGE_PREFIX, ASSIGNED)
-HELPER = (IDEAS_PREFIX, GAME, DAILY_TRIAGE_PREFIX, PAIR)
+OWNER = (RETRO_PREFIX, DRAFTS, FUN_CHOICE, FRESH_PREFIX, IDEAS_PREFIX, PAIR, IN_PLAY, SEARCHES, DISCOVER, *FUN_BATCHES, GAME, DAILY_TRIAGE_PREFIX, ASSIGNED)
+HELPER = (RETRO_PREFIX, IDEAS_PREFIX, GAME, DAILY_TRIAGE_PREFIX, PAIR)
 RECORD_ONLY = ("containers", "containers-v2", "forms", "game-nuggets", "screens")
 ADMIN_LINKS = (
     "morning",
@@ -30,6 +31,14 @@ ADMIN_LINKS = (
     "size-pairs",
     *RECORD_ONLY,
 )
+
+
+def _remaining_items(batch: dict[str, Any]) -> int:
+    total = max(0, int(batch.get("total_items") or 0))
+    completed = max(0, int(batch.get("completed_count") or 0))
+    withdrawn = max(0, int(batch.get("withdrawn_triples") or 0))
+    active_total = max(0, total - withdrawn * 3)
+    return max(0, active_total - completed)
 
 
 def inbox_list(
@@ -70,7 +79,7 @@ def inbox_list(
     def priority(key: str) -> int:
         for rank, name in enumerate(priorities):
             if key == name or (
-                name in (DAILY_TRIAGE_PREFIX, ASSIGNED, IDEAS_PREFIX, FRESH_PREFIX, DRAFTS) and key.startswith(name)
+                name in (RETRO_PREFIX, DAILY_TRIAGE_PREFIX, ASSIGNED, IDEAS_PREFIX, FRESH_PREFIX, DRAFTS) and key.startswith(name)
             ):
                 return rank
         return len(priorities)
@@ -86,7 +95,7 @@ def inbox_list(
     for place, key in enumerate(sorted(ids, key=priority), 1):
         batch = rows.get(key)
         left = (
-            batch["total_items"] > batch["completed_count"] if batch else key in waiting
+            _remaining_items(batch) > 0 if batch else key in waiting
         )
         if key == DISCOVER:
             left = not discover_finished

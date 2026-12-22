@@ -25,10 +25,13 @@ jest.mock("@/lib/ranking/otherGradingInbox373", () => ({
   OTHER_GRADING_PROBE_TIMEOUT_MS: 2000,
   loadWaitingAdminGradingRows: async () => ({ rows: [], failedCount: 0 }),
 }));
+const mockRead = jest.fn();
 jest.mock("@/lib/adminFetch", () => ({
-  adminFetchJSON: jest.fn(), adminFetch: jest.fn(), isAdminAuthError: () => false,
+  adminFetchJSON: (path: string, ...rest: unknown[]) =>
+    mockRead(path.replace(/&(?:ideas_wording_digest|retro_assignment_digest)=1/g, ""), ...rest),
+  adminFetch: jest.fn(), isAdminAuthError: () => false,
 }));
-const read = jest.mocked(adminFetchJSON);
+const read = mockRead;
 const write = jest.mocked(adminFetch);
 const sample = (word: string) => ({ cents: word.length ** 2 });
 const formatted = (word: string) =>
