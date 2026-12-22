@@ -159,6 +159,7 @@ describe("evals freshness registry (Call 572)", () => {
       status: "overdue",
     });
     expect(report.entries.find((e) => e.id === "scoreboard")?.status).toBe("overdue");
+    expect(report.entries.find((e) => e.id === "speed")?.ownerLane).toBe("Builder E");
     expect(report.entries.find((e) => e.id === "card-quality")?.status).toBe("fresh");
     expect(report.entries.find((e) => e.id === "combinations-study")?.status).toBe("dated_study");
   });
@@ -207,6 +208,7 @@ describe("evals freshness registry (Call 572)", () => {
     );
     const parsed = JSON.parse(out);
     expect(parsed.entries.find((e: { id: string }) => e.id === "watchers").status).toBe("overdue");
+    expect(parsed.entries.find((e: { id: string }) => e.id === "speed").ownerLane).toBe("Builder E");
     expect(parsed.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
 
     // Confirm Pacific inventoryDate matches 2026-12-22 even though UTC is 2026-12-23T00:00:00Z.

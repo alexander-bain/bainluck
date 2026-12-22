@@ -287,7 +287,7 @@ export function buildDefaultEvalSources(): EvalSourceRecord[] {
       producer: "production GET log sample",
       cadenceDays: 7,
       sourceIssue: 14074,
-      ownerLane: "Speed / Ops",
+      ownerLane: "Builder E",
     },
     {
       id: "fun-scoreboard",

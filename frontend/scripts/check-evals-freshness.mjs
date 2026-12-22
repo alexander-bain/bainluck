@@ -180,7 +180,7 @@ function buildEntries() {
       evidenceDate: readTsAsOf("lib/evals/speed.ts"),
       cadenceDays: 7,
       sourceIssue: 14074,
-      ownerLane: "Speed / Ops",
+      ownerLane: "Builder E",
     },
     {
       id: "fun-scoreboard",
