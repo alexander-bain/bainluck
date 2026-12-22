@@ -9,7 +9,8 @@ and reviewed option label. See the in-memory fixture for the interchange shape.
 compile_trial returns blind cards and a separate private replay manifest.
 Retain the original input and both pins independently. No delivery mechanism.
 Power assumes independent outcomes and the stated alternative. The primary
-endpoint is the mean difference in Great counts over six local lists of 20.
+endpoint is the mean difference in Great counts over six local lists of 20 by default. Opt in to seven with panels=7.
+That design also requires frozen topic and bridge_family tags on changed slots.
 """
 
 import itertools
@@ -33,14 +34,27 @@ UNION = 25
 SAMPLE = 15
 
 
-def readiness(counts, versions):
-    if len(counts) != PANELS or any(type(x) is not int or x < 0 for x in counts):
+def _size(n):
+    if type(n) is not int or n not in (6, 7):
+        raise ValueError("unsupported panel count")
+    return n
+
+
+def readiness(counts, versions, *, panels=PANELS):
+    if len(counts) != _size(panels) or any(type(x) is not int or x < 0 for x in counts):
         raise ValueError("invalid supply")
     return {
         "certified": False,
         "missing_history": len(VERSIONS - set(versions)),
         "missing_union": sum(max(0, UNION - n) for n in counts),
-        "missing_draw": sum(max(0, SAMPLE - n) for n in counts),
+        "missing_draw": sum(
+            max(0, draw - n)
+            for draw, n in zip(
+                ([SAMPLE] * 6 if panels == 6 else [12] + [13] * 6),
+                sorted(counts),
+                strict=True,
+            )
+        ),
     }
 
 
@@ -104,7 +118,7 @@ def face(row, atoms):
     return card
 
 
-def _allocate(rows):
+def _allocate(rows, panels=PANELS):
     import scipy
 
     history = defaultdict(set)
@@ -119,13 +133,13 @@ def _allocate(rows):
         membership=[(r["story"], []) for r in rows["story_membership"].values()],
     )
     plan = allocator.Plan(
-        0, PANELS * UNION, 0, 0, {str(i): UNION for i in range(PANELS)}
+        0, panels * UNION, 0, 0, {str(i): UNION for i in range(panels)}
     )
     cards = []
     for k, r in rows["forecasts"].items():
         if (
             type(r["panel"]) is not int
-            or r["panel"] not in range(PANELS)
+            or r["panel"] not in range(panels)
             or r["verified"] is not True
         ):
             raise ValueError("unreviewed panel")
@@ -147,12 +161,36 @@ def _allocate(rows):
     }
 
 
-def _panels(selected):
+def _stratum(r):
+    tags = (r.get("topic"), r.get("bridge_family"))
+    if any(not isinstance(t, str) or not t.strip() for t in tags):
+        raise ValueError("missing frozen stratum")
+    return (
+        r["control"],
+        r["max_e1"] < 0.5 if not r["control"] else None,
+        *(" ".join(t.casefold().split()) for t in tags),
+    )
+
+
+def _match(pool, d, metadata):
+    buckets = defaultdict(lambda: ([], []))
+    for i, sign in enumerate(d):
+        if sign:
+            buckets[_stratum(metadata[pool[i].key])][int(sign > 0)].append(i)
+    pairs = []
+    for a, b in buckets.values():
+        if len(a) != len(b):
+            raise ValueError("unbalanced topic or bridge stratum")
+        pairs.extend((u, v, 2) for u, v in zip(sorted(a), sorted(b), strict=True))
+    return pairs
+
+
+def _panels(selected, panels=PANELS):
     comparison = []
     chances = []
     matches = []
     delta = []
-    for panel in range(PANELS):
+    for panel in range(panels):
         pool = [
             power.Forecast(
                 r["key"], r["max_e1"], r["residual"], r["control"], r["chance"]
@@ -163,6 +201,8 @@ def _panels(selected):
         if len(pool) != UNION or any(r.chance is None for r in pool):
             raise ValueError("incomplete alternative")
         d, pairs = power.contrasts(pool, "great20")
+        if panels == 7:
+            pairs = _match(pool, d, {r["key"]: r for r in selected})
         if (
             Counter(d) != {-1: 5, 1: 5, 0: 15}
             or len(pairs) != 5
@@ -187,7 +227,34 @@ def _panels(selected):
     return comparison, joint
 
 
+_COMMON = {k: tuple(itertools.combinations(range(15), k)) for k in (2, 3)}
+
+
+def _seven_sample(panels, rng):
+    # P(common) = (2 + 6*3)/(7*15). The small panel is randomized first.
+    # Conditional HT uses 15/n after observing this allocation.
+    short = rng.randrange(7)
+    chosen = []
+    for i, cell in enumerate(panels):
+        n = 2 if i == short else 3
+        ids = rng.choice(_COMMON[n])
+        cell["draw"] = tuple(cell["shared"][j] for j in ids)
+        cell["conditional_probability"] = [2, 15] if n == 2 else [1, 5]
+        cell["conditional_weight"] = [15, 2] if n == 2 else [5, 1]
+        chosen.extend(cell["draw"])
+        for pair in cell["changes"]:
+            chosen.extend(pair)
+    rng.shuffle(chosen)
+    return {
+        "panel_tickets": 7,
+        "two": len(_COMMON[2]),
+        "three": len(_COMMON[3]),
+    }, chosen
+
+
 def _sample(panels, rng):
+    if len(panels) == 7:
+        return _seven_sample(panels, rng)
     # Same complete ticket table indexed against each panel's sorted common
     # list. Independent uniform draws without replacement within each panel.
     tickets = [(ids, 1) for ids in itertools.combinations(range(15), 5)]
@@ -208,17 +275,19 @@ def _sample(panels, rng):
     return tickets, chosen
 
 
-def compile_trial(data, expected, *, seed, stamp):
+def compile_trial(data, expected, *, seed, stamp, panels=PANELS):
     """Freeze once before any offer. Persist the returned pin separately."""
     if integrity.commitment(data) != expected or type(seed) is not int:
         raise ValueError("unbound inputs")
     rows = integrity._canonical(data)
     if not rows["forecasts"] or any(
-        r["draw_commitment"] != sha256_json([seed, stamp])
+        r["draw_commitment"]
+        != sha256_json([seed, stamp] if panels == 6 else [seed, stamp, 7])
         for r in rows["forecasts"].values()
     ):
         raise ValueError("draw must be preregistered")
-    proof = _allocate(rows)
+    size = _size(panels)
+    proof = _allocate(rows, size)
     selected = [rows["forecasts"][k] for k in sorted(proof["keys"])]
     if len({integrity._digest(r["audience"]) for r in selected}) != 1 or any(
         _utc(r["frozen"]) > _utc(stamp) or _utc(stamp) >= _utc(r["expires"])
@@ -234,7 +303,7 @@ def compile_trial(data, expected, *, seed, stamp):
         r["display_hash"] != hashes[r["key"]] for r in selected
     ):
         raise ValueError("changed or repeated card")
-    panels, joint = _panels(selected)
+    panels, joint = _panels(selected, size)
     tickets, chosen = _sample(panels, random.Random(seed))
     if len(set(chosen)) != 90 or len(chosen) != 90:
         raise ValueError("incomplete draw")
@@ -250,7 +319,7 @@ def compile_trial(data, expected, *, seed, stamp):
         "alpha": 0.05,
         "alternative_per_panel": 2,
         "changed_probability": [1, 1],
-        "common_probability": [1, 3],
+        "common_probability": [1, 3] if size == 6 else [4, 21],
         "audit": audit,
         "panels": panels,
         "tickets": tickets,
@@ -266,6 +335,48 @@ def compile_trial(data, expected, *, seed, stamp):
     return blind, manifest, sha256_json(manifest)
 
 
+def _flip_p(margins):
+    """Two-sided exact sign randomization of whole independent cluster margins."""
+    dist = Counter({0: 1})
+    for d in margins:
+        if d:
+            nxt = Counter()
+            for v, n in dist.items():
+                nxt[v - d] += n
+                nxt[v + d] += n
+            dist = nxt
+    observed = abs(sum(margins))
+    return sum(n for v, n in dist.items() if abs(v) >= observed) / sum(dist.values())
+
+
+def cluster_diagnostic(panels, records, hits):
+    """Flip clusters as a unit. Exact under independent sign symmetry by block.
+
+    Different assumptions: panel-local stratum shocks, common shocks across
+    panels, or panel-wide shocks across strata. Diagnostics, not extra chances
+    to declare success. None is robust to every possible joint dependence.
+    """
+    local = Counter()
+    repeated = Counter()
+    whole = Counter()
+    for i, cell in enumerate(panels):
+        for a, b in cell["changes"]:
+            tag = _stratum(records[a])
+            if tag != _stratum(records[b]):
+                raise ValueError("changed stratum")
+            gap = int(b in hits) - int(a in hits)
+            local[i, tag] += gap
+            repeated[tag] += gap
+            whole[i] += gap
+    return {
+        "panel_strata": len(local),
+        "repeated_strata": len(repeated),
+        "cluster_p": _flip_p(list(local.values())),
+        "across_panel_cluster_p": _flip_p(list(repeated.values())),
+        "whole_margin_p": _flip_p(list(whole.values())),
+    }
+
+
 def score(blind, manifest, pin, answers, *, first_saves):
     """One exact audience, complete first saves. No guessing unobserved labels.
 
@@ -274,7 +385,7 @@ def score(blind, manifest, pin, answers, *, first_saves):
     establish this provenance.
 
     Every changed slot is observed. Each sampled common slot represents three
-    by Horvitz-Thompson. The common term cancels exactly in the paired delta.
+    by Horvitz-Thompson in six panels, or 7.5 and 5 conditionally in seven. The common term cancels exactly in the paired delta.
     """
     if sha256_json(manifest) != pin or sha256_json(blind) != manifest["blind_sha256"]:
         raise ValueError("changed trial")
@@ -306,6 +417,7 @@ def score(blind, manifest, pin, answers, *, first_saves):
     cells = []
     wins = losses = 0
     totals = [Counter(), Counter()]
+    size = _size(len(manifest["panels"]))
     for cell in manifest["panels"]:
         left, right = map(set, zip(*cell["changes"], strict=True))
         cells.append((right, left))
@@ -315,20 +427,21 @@ def score(blind, manifest, pin, answers, *, first_saves):
         for arm, keys in enumerate((left, right)):
             totals[arm].update(labels[k] for k in keys)
             for k in cell["draw"]:
-                totals[arm][labels[k]] += 3
+                totals[arm][labels[k]] += 3 if size == 6 else 15 / len(cell["draw"])
     n = wins + losses
     p = min(1, 2 * sum(math.comb(n, j) for j in range(min(wins, losses) + 1)) / 2**n)
     return {
+        **(cluster_diagnostic(manifest["panels"], records, hits) if size == 7 else {}),
         "panels": len(cells),
         "discordant_swaps": n,
         "variable_panels": sum(
             bool(hits & (a | b)) and not (a | b) <= hits for a, b in cells
         ),
-        "delta_great20": (wins - losses) / PANELS,
+        "delta_great20": (wins - losses) / size,
         "matched_p": p,
         "slot_p": _stratified_discordance(cells, hits)["p_value_two_sided"],
         "ht_per20": [
-            {g: t[g] / PANELS for g in ("great", "keep", "dull")} for t in totals
+            {g: t[g] / size for g in ("great", "keep", "dull")} for t in totals
         ],
     }
 
@@ -373,3 +486,121 @@ def daily_counts(candidates, *, days):
         sorted(screened, key=lambda x: x["id"])
     )
     return {"days": 5, "eligible_markets": len(screened), "suggestions": len(pairs)}
+
+
+def snapshot_pressure(archive):
+    """Aggregate-only shadow packing on known links. Never certify an archive.
+
+    Supply funnel, then a conditional ceiling on the retrieved predicate
+    edges. No invented current eligibility, display content or forecasts.
+    """
+    from .multi_index_retrieval import Population, retrieve
+    from .real_wave_adapter import members
+
+    known = {}
+    counts = {}
+    for wave in sorted(VERSIONS):
+        records = (
+            [c.entry for c in archive.cards if c.wave == wave]
+            if wave != "w10"
+            else archive.bank
+        )
+        ids = [k for e in records for k in members(e)]
+        roots = archive.roots(ids)
+        known[wave] = roots
+        counts[wave] = {
+            "cards": len(records),
+            "positions": len(ids),
+            "distinct_atoms": len(set(ids)),
+            "snapshot_matches": len(set(ids) & archive.atoms.keys()),
+            "roots": len(roots),
+        }
+    excluded = archive.seen | archive.reserved
+    if any(not r or not r <= excluded for r in known.values()):
+        raise ValueError("missing exclusions")
+    raw = archive.atoms
+    stages = {"snapshot": len(raw)}
+    rows = list(raw.values())
+    for name, check in (
+        (
+            "binary_book",
+            lambda a: (
+                a["atom_kind"] == "binary_market"
+                and a["book_valid"]
+                and a["taste_valid"]
+                and not a["event_linked"]
+                and a.get("p_market") is not None
+                and 0 <= a["p_market"] <= 1
+            ),
+        ),
+        (
+            "unseen_development",
+            lambda a: archive.roots([a["atom_id"]]).isdisjoint(excluded),
+        ),
+        (
+            "positive_volume_noncrypto",
+            lambda a: (a.get("volume_24h") or 0) > 0 and not a["is_crypto"],
+        ),
+        (
+            "framed",
+            lambda a: (
+                a.get("sem__predicate_family")
+                and a.get("sem__macro_domain")
+                and not a.get("sem__is_arbitrary_line")
+            ),
+        ),
+        ("subject_available", lambda a: a.get("alias_subject_id")),
+    ):
+        rows = [a for a in rows if check(a)]
+        stages[name] = len(rows)
+        stages[name + "_groups"] = len(archive.roots(a["atom_id"] for a in rows))
+
+    atoms = {
+        a["atom_id"]: Market(
+            a["atom_id"],
+            a["story_cluster_id"],
+            a["alias_subject_id"],
+            a["sem__predicate_family"],
+            a["sem__macro_domain"],
+            a["p_market"],
+            event=a["parent_group_id"],
+            proposition=a["twin_equivalence_id"],
+            deadline_family=a["entailment_group_id"],
+        )
+        for a in rows
+    }
+    population_map = {k: sha256_json(archive.groups.find(("atom", k))) for k in atoms}
+    pop = Population(atoms, population_map, frozenset())
+    graph = retrieve(pop, band=(0.0, 1.0))
+    edges = [
+        allocator.Card(str(i), "pair", pair, "pool", 1)
+        for i, (pair, channels) in enumerate(graph.items())
+        if "predicate" in channels and atoms[pair[0]].event != atoms[pair[1]].event
+    ]
+    pools, _, groups = allocator._prepare(pop, edges, allocator.Plan(0, 0, 0, 0, {}))
+    usable = {c.key: c for c in pools["pair"]}
+    lo = 0
+    hi = min(175, len(usable), len(set(pop.group.values())) // 2)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        try:
+            certificate = allocator._large(
+                usable, {"pair": mid}, groups, {}, set(), 2_000_000
+            )
+        except allocator.Infeasible:
+            hi = mid - 1
+        else:
+            if certificate is None:
+                raise ValueError("unverified packing")
+            lo = mid
+    return {
+        "history": counts,
+        "funnel": stages,
+        "predicate_edges": len(usable),
+        "disjoint_up_to_175": lo,
+        "shortfall": 175 - lo,
+        "certified": False,
+        "active_game_fields": sum("active_game" in a for a in raw.values()),
+        "verified_forecasts": 0,
+        "offers_created": 0,
+    }
