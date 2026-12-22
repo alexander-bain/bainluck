@@ -16,6 +16,7 @@ from decimal import Decimal
 from itertools import combinations
 
 from .grade_checks import _utc
+from .split_guard import subject_keys
 from .topic_priors import flags
 
 FAMILIES = (
@@ -74,6 +75,8 @@ class Market:
 
 
 def distinct(a, b):
+    if subject_keys(a.subject) & subject_keys(b.subject):
+        return False
     return all(
         token(getattr(a, k))
         and token(getattr(b, k))
@@ -211,6 +214,15 @@ def projection(a, files, *, stamp, through):
             ]
         )
 
+    # Quarantine alternate spellings across every connector, including
+    # exposure-only rows. These tags never confer a positive thematic link.
+    for identity in list(graph.parent):
+        if identity[0] == "entity" and token(identity[1]):
+            graph.join(
+                [identity]
+                + [("deny_alias", alias) for alias in subject_keys(identity[1])]
+            )
+
     def group(x):
         return graph.find(("atom", x["atom_id"]))
 
@@ -320,7 +332,7 @@ def projection(a, files, *, stamp, through):
                 family,
                 x["p_market"],
                 token(x.get("sem__geo_state") or x.get("sem__geo_anchor")),
-                clear(x)["resolution_date"][:7],
+                _utc(clear(x)["resolution_date"]).strftime("%Y-%m"),
                 token(x.get("sem__life_domain")),
                 x.get("sem__familiarity_score") or 0,
                 VALENCE.get(family, 0),

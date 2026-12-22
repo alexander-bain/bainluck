@@ -114,3 +114,92 @@ def test_clock():
         }
         assert m.eligible_clock(c, t, t) == ok
         assert not m.eligible_clock(c, t, t + timedelta(days=2))
+
+
+def projection_fixture(alias, stamp, reason):
+    from types import SimpleNamespace
+
+    class Graph:
+        def __init__(self):
+            self.parent = {}
+
+        def find(self, k):
+            while self.parent.setdefault(k, k) != k:
+                k = self.parent[k]
+            return k
+
+        def join(self, keys):
+            roots = {self.find(k) for k in keys}
+            for r in roots:
+                self.parent[r] = min(roots)
+
+    g = Graph()
+    rows = {}
+    clears = []
+    for i, p in enumerate((0.20, 0.21, 0.32, 0.43)):
+        k = str(i)
+        rows[k] = {
+            "atom_id": k,
+            "market_id": i,
+            "source": "fixture",
+            "external_id": k,
+            "atom_kind": "binary_market",
+            "book_valid": 1,
+            "taste_valid": 1,
+            "p_market": p,
+            "is_sealed_eval": int(i == 0 and reason == "holdout"),
+            "event_linked": 0,
+            "active_game": i == 0 and reason == "active",
+            "sem__macro_domain": "a" if i != 2 else "b",
+            "sem__predicate_family": "award_win",
+            "sem__geo_state": "same",
+            "sem__life_domain": "theme",
+            "sem__familiarity_score": 3,
+            "alias_subject_id": k if i else alias,
+            "sem__secondary_entity": "Alpha Beta" if i == 1 else "",
+            "parent_group_id": k,
+            "entailment_group_id": k,
+            "twin_equivalence_id": k,
+        }
+        clears.append(
+            {
+                "market_id": i,
+                "market_external_id": k,
+                "source": "fixture",
+                "status": "open",
+                "mutually_exclusive": "f",
+                "event_linked": int(i == 0 and reason == "event"),
+                "volume_24h": 1,
+                "volume_updated_at": "2020-05-01T00:00:00Z",
+                "resolution_date": stamp if i == 2 else "2020-06-01T00:01:00Z",
+            }
+        )
+    blocked = {("atom", "0")}
+    a = SimpleNamespace(
+        groups=g,
+        linked=True,
+        atoms=rows,
+        seen=blocked if reason == "seen" else set(),
+        reserved=blocked if reason == "reserved" else set(),
+    )
+    return m.projection(
+        a,
+        lambda _: clears,
+        stamp="2020-05-01T12:00:00Z",
+        through="2020-05-02T00:00:00Z",
+    )[0]
+
+
+@pytest.mark.parametrize(
+    "alias", ["Alpha Beta", "Alpha-Beta", "ent_alpha_beta", "ent_will_alpha_beta"]
+)
+@pytest.mark.parametrize("reason", ["seen", "reserved", "holdout", "active", "event"])
+def test_conservative_exclusions(alias, reason):
+    pool = projection_fixture(alias, "2020-06-01T00:01:00Z", reason)
+    assert {x.key for x in pool} == {"2", "3"}
+
+
+def test_instant_not_local_month():
+    a = projection_fixture("different", "2020-06-01T00:01:00Z", "seen")
+    b = projection_fixture("different", "2020-05-31T17:01:00-07:00", "seen")
+    assert b == a and m.FAMILIES[1] in m.families(b[0], b[1])
