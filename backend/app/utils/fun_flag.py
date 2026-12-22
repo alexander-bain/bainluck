@@ -50,11 +50,17 @@ def _resolve_single_owner_uid() -> int | None:
 
 
 def _is_intended_owner_arena_row(row: Any, owner_uid: int | None) -> bool:
-    """Return True only when a ``taste_arena_duel`` row comes from the designated owner."""
+    """Return True only when a ``taste_arena_duel`` row is non-practice and from the designated owner."""
     if owner_uid is None:
         return False
     served = getattr(row, "served_card_json", None)
     if not isinstance(served, dict):
+        return False
+    # Exclude infinite Practice rows and legacy rows missing is_practice.
+    if served.get("is_practice") is not False:
+        return False
+    deck_mode = str(served.get("deck_mode") or "").strip().lower()
+    if deck_mode == "live_pool":
         return False
     raw_uid = served.get("user_id")
     if raw_uid is None or isinstance(raw_uid, bool) or isinstance(raw_uid, float):
@@ -181,9 +187,41 @@ async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
         raise
 
     owner_uid = _resolve_single_owner_uid()
-    latest_by_key: dict[str, str] = {}
-    latest_seq_by_key: dict[str, int] = {}
-    for seq, row in enumerate(rows):
+
+    # Pass 1: collect ALL Classic venue-ext keys (positive AND negative) and resolve
+    # them to canonical FuturesMarket.id BEFORE chronological latest-verdict-wins replay.
+    venue_ext_keys: set[tuple[str, str]] = set()
+    for row in rows:
+        surface = str(getattr(row, "surface", FUN_FLAG_SURFACE) or FUN_FLAG_SURFACE).strip().lower()
+        if surface == TASTE_ARENA_SURFACE:
+            continue
+        ikey = str(getattr(row, "item_key", "") or "").strip()
+        if not ikey:
+            continue
+        mid, vkey = _parse_fun_item_key(ikey)
+        if mid is None and vkey is not None:
+            venue_ext_keys.add(vkey)
+
+    id_by_ext: dict[tuple[str, str], int] = {}
+    if venue_ext_keys:
+        vstmt = select(FuturesMarket.id, FuturesMarket.source, FuturesMarket.external_id).where(
+            tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(sorted(venue_ext_keys))
+        )
+        try:
+            matched_rows = (await _execute_in_savepoint(db, vstmt)).all()
+            for mrow in matched_rows:
+                mid = mrow[0] if isinstance(mrow, (tuple, list)) else getattr(mrow, "id", None)
+                src = mrow[1] if isinstance(mrow, (tuple, list)) else getattr(mrow, "source", "")
+                ext = mrow[2] if isinstance(mrow, (tuple, list)) else getattr(mrow, "external_id", "")
+                if mid is not None:
+                    id_by_ext[(str(src).strip().lower(), str(ext).strip())] = int(mid)
+        except (OperationalError, DBAPIError) as exc:
+            if not _is_missing_table_error(exc):
+                raise
+
+    # Pass 2: replay ALL rows ascending by (graded_at, id) on canonical FuturesMarket.id.
+    latest_by_market_id: dict[int, str] = {}
+    for row in rows:
         surface = str(getattr(row, "surface", FUN_FLAG_SURFACE) or FUN_FLAG_SURFACE).strip().lower()
         if surface == TASTE_ARENA_SURFACE:
             if not _is_intended_owner_arena_row(row, owner_uid):
@@ -192,57 +230,23 @@ async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
             if verdict == "both_dull":
                 for mid in (mid_a, mid_b):
                     if mid is not None:
-                        key = str(mid)
-                        latest_by_key[key] = "dull"
-                        latest_seq_by_key[key] = seq
+                        latest_by_market_id[mid] = "dull"
             elif verdict == "both_great" and not issue_tags:
                 for mid in (mid_a, mid_b):
                     if mid is not None:
-                        key = str(mid)
-                        latest_by_key[key] = FUN_FLAG_GRADE
-                        latest_seq_by_key[key] = seq
+                        latest_by_market_id[mid] = FUN_FLAG_GRADE
             continue
 
         ikey = str(getattr(row, "item_key", "") or "").strip()
         grade = str(getattr(row, "grade", "") or "").strip().lower()
-        if ikey:
-            latest_by_key[ikey] = grade
-            latest_seq_by_key[ikey] = seq
-
-    direct_ids: set[int] = set()
-    venue_ext_seq: dict[tuple[str, str], int] = {}
-    for ikey, grade in latest_by_key.items():
-        if grade != FUN_FLAG_GRADE:
+        if not ikey:
             continue
         mid, vkey = _parse_fun_item_key(ikey)
         if mid is not None:
-            direct_ids.add(mid)
+            latest_by_market_id[mid] = grade
         elif vkey is not None:
-            seq = latest_seq_by_key.get(ikey, -1)
-            if seq >= venue_ext_seq.get(vkey, -1):
-                venue_ext_seq[vkey] = seq
+            resolved_mid = id_by_ext.get(vkey)
+            if resolved_mid is not None:
+                latest_by_market_id[resolved_mid] = grade
 
-    if venue_ext_seq:
-        unique_vkeys = list(venue_ext_seq.keys())
-        vstmt = select(FuturesMarket.id, FuturesMarket.source, FuturesMarket.external_id).where(
-            tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(unique_vkeys)
-        )
-        try:
-            matched_rows = (await _execute_in_savepoint(db, vstmt)).all()
-            for row in matched_rows:
-                mid = row[0] if isinstance(row, (tuple, list)) else getattr(row, "id", None)
-                if mid is None:
-                    continue
-                mid_int = int(mid)
-                # Respect a newer numeric revocation (e.g. taste_arena_duel both_dull).
-                if latest_by_key.get(str(mid_int)) != FUN_FLAG_GRADE and str(mid_int) in latest_by_key:
-                    src = str(row[1] if isinstance(row, (tuple, list)) else getattr(row, "source", "")).strip().lower()
-                    ext = str(row[2] if isinstance(row, (tuple, list)) else getattr(row, "external_id", "")).strip()
-                    if latest_seq_by_key.get(str(mid_int), -1) > venue_ext_seq.get((src, ext), -1):
-                        continue
-                direct_ids.add(mid_int)
-        except (OperationalError, DBAPIError) as exc:
-            if not _is_missing_table_error(exc):
-                raise
-
-    return direct_ids
+    return {mid for mid, grade in latest_by_market_id.items() if grade == FUN_FLAG_GRADE}

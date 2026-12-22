@@ -71,8 +71,15 @@ async def load_owner_great_pairings(db: AsyncSession) -> Optional[frozenset[tupl
         return frozenset()
 
     owner_uid = _resolve_single_owner_uid()
-    latest_by_key: dict[str, str] = {}
-    latest_arena_by_pair: dict[tuple[int, int], tuple[str, set[str]]] = {}
+    _, manifest_pairs = fun_manifest()
+    key_to_ext_pair: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
+        fun_item_key(left, right): (left, right) for left, right in manifest_pairs
+    }
+
+    # Pass 1: parse ALL rows (preserving descending order) and collect ALL Classic
+    # ext_identities (positive AND negative) for canonical (min_id, max_id) reconciliation.
+    parsed_events: list[tuple[str, Any]] = []
+    ext_identities: set[tuple[str, str]] = set()
     for row in rows:
         # Preserve compatibility with 2-tuple mock rows (item_key, grade)
         if isinstance(row, (tuple, list)) and len(row) == 2 and not hasattr(row, "surface"):
@@ -107,47 +114,31 @@ async def load_owner_great_pairings(db: AsyncSession) -> Optional[frozenset[tupl
             mid_a, mid_b, verdict, issue_tags = _extract_arena_duel_signal(proxy)
             if mid_a is None or mid_b is None or mid_a == mid_b:
                 continue
+            if verdict not in ("both_great", "both_dull"):
+                continue
             pair_key = canonical_pair_key(mid_a, mid_b)
-            if pair_key not in latest_arena_by_pair:
-                latest_arena_by_pair[pair_key] = (verdict, issue_tags)
+            is_approved = verdict == "both_great" and not issue_tags
+            parsed_events.append(("canonical", (pair_key, is_approved)))
             continue
 
         key = str(item_key or "").strip()
-        if not key or key in latest_by_key:
+        if not key:
             continue
-        latest_by_key[key] = str(grade or "").strip().casefold()
-
-    approved: set[tuple[int, int]] = set()
-    for pair_key, (verdict, issue_tags) in latest_arena_by_pair.items():
-        if verdict == "both_great" and not issue_tags:
-            approved.add(pair_key)
-
-    great_keys = {k for k, g in latest_by_key.items() if g == "great"}
-    if not great_keys and not approved:
-        return frozenset()
-    if not great_keys:
-        return frozenset(approved)
-    _, manifest_pairs = fun_manifest()
-    key_to_ext_pair: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
-        fun_item_key(left, right): (left, right) for left, right in manifest_pairs
-    }
-
-    ext_pairs_needed: list[tuple[tuple[str, str], tuple[str, str]]] = []
-    ext_identities: set[tuple[str, str]] = set()
-    for key in great_keys:
+        is_great = str(grade or "").strip().casefold() == "great"
         direct_match = _DIRECT_NUMERIC_PAIR_RE.match(key)
         if direct_match:
             a, b = int(direct_match.group(1)), int(direct_match.group(2))
             if a != b and a > 0 and b > 0:
-                approved.add(canonical_pair_key(a, b))
+                parsed_events.append(("canonical", (canonical_pair_key(a, b), is_great)))
             continue
         ext_pair = key_to_ext_pair.get(key)
         if ext_pair is not None:
             left, right = ext_pair
-            ext_pairs_needed.append((left, right))
             ext_identities.add(left)
             ext_identities.add(right)
+            parsed_events.append(("ext", (left, right, is_great)))
 
+    id_by_ext: dict[tuple[str, str], int] = {}
     if ext_identities:
         mkt_rows = (
             await db.execute(
@@ -158,13 +149,24 @@ async def load_owner_great_pairings(db: AsyncSession) -> Optional[frozenset[tupl
                 )
             )
         ).all()
-        id_by_ext: dict[tuple[str, str], int] = {
+        id_by_ext = {
             (str(src), str(ext)): int(mid) for mid, src, ext in mkt_rows
         }
-        for left, right in ext_pairs_needed:
+
+    # Pass 2: newest-verdict-wins across Classic + eligible non-practice Arena pairs
+    # keyed by canonical (min_id, max_id) so conflicting judgments never union.
+    latest_by_pair: dict[tuple[int, int], bool] = {}
+    for kind, payload in parsed_events:
+        if kind == "canonical":
+            pair_key, is_approved = payload
+        else:
+            left, right, is_approved = payload
             mid_a = id_by_ext.get(left)
             mid_b = id_by_ext.get(right)
-            if mid_a is not None and mid_b is not None and mid_a != mid_b:
-                approved.add(canonical_pair_key(mid_a, mid_b))
+            if mid_a is None or mid_b is None or mid_a == mid_b:
+                continue
+            pair_key = canonical_pair_key(mid_a, mid_b)
+        if pair_key not in latest_by_pair:
+            latest_by_pair[pair_key] = is_approved
 
-    return frozenset(approved)
+    return frozenset(pk for pk, ok in latest_by_pair.items() if ok)
