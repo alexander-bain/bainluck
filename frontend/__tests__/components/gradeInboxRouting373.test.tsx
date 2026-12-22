@@ -78,7 +78,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     mockSearchString = "";
   });
 
-  test("/grade opens the inbox with Waiting for you before Finished, N left badges, no footer links, and /grade?morning=1 opens Who's grading?", async () => {
+  test("/grade opens Taste Arena by default with Classic Inbox link, /grade?classic=1 opens the inbox, and /grade?morning=1 opens Who's grading?", async () => {
     mockAuthState = {
       secret: "tok-labeler",
       mode: "account",
@@ -91,6 +91,60 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       requestedUrls.push(url);
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            clover: {
+              xp: 0,
+              stage: 1,
+              stage_name: "Sprout Scout",
+              min_xp: 0,
+              next_stage_xp: 120,
+              streak: 0,
+              duels_today: 0,
+              duels_total: 0,
+              mood: "curious",
+              last_quip: "Two cards, zero spoilers.",
+            },
+            wallet: {
+              rate_cents: 25,
+              earned_today_cents: 0,
+              unpaid_balance_cents: 0,
+              lifetime_paid_cents: 0,
+              recent_payouts: [],
+            },
+            is_owner: false,
+            has_previous_duel: false,
+          }),
+        } as Response;
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            duel_id: "duel_default",
+            card_a: {
+              id: 1,
+              title: "Default Card A",
+              category: "Sports",
+              date_line: "Open",
+              kind: "binary",
+              options: [{ label: "Yes" }, { label: "No" }],
+            },
+            card_b: {
+              id: 2,
+              title: "Default Card B",
+              category: "Weather",
+              date_line: "Open",
+              kind: "binary",
+              options: [{ label: "Yes" }, { label: "No" }],
+            },
+          }),
+        } as Response;
+      }
       if (url.includes("/api/admin/ranking/label/batches")) {
         return {
           ok: true,
@@ -152,6 +206,19 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
+    await act(async () => {
+      root.render(React.createElement(GradePage));
+    });
+    await flushEffects();
+
+    // Bare /grade now opens Taste Arena by default with a 1-click Classic Inbox link.
+    expect(container.textContent).toContain("Taste Arena");
+    expect(container.querySelector('[data-testid="classic-inbox-link"]')?.getAttribute("href")).toBe("/grade/label");
+    expect(container.textContent).toContain("Default Card A");
+
+    // Explicit `/grade?classic=1` keeps opening the legacy labeling inbox.
+    mockSearchString = "classic=1";
+    window.history.replaceState(null, "", "/grade?classic=1");
     await act(async () => {
       root.render(React.createElement(GradePage));
     });

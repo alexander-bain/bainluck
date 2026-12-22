@@ -1,0 +1,413 @@
+import Combine
+import Foundation
+#if os(iOS)
+import UIKit
+#endif
+
+private struct TasteArenaCompletedSnapshot {
+    let duel: TasteArenaNextDuelResponse
+    let guessA: TasteArenaGuessValue?
+    let guessB: TasteArenaGuessValue?
+    let selectedTags: Set<String>
+    let verdict: String
+    let result: TasteArenaTurnResponse
+}
+
+private struct TasteArenaStashedDuel {
+    let duel: TasteArenaNextDuelResponse
+    let guessA: TasteArenaGuessValue?
+    let guessB: TasteArenaGuessValue?
+    let selectedTags: Set<String>
+    let elapsedMsSoFar: Int
+}
+
+final class TasteArenaViewModel: ObservableObject {
+    @Published private(set) var clover: TasteArenaCloverState?
+    @Published private(set) var wallet: TasteArenaWalletState?
+    @Published private(set) var isOwner = false
+    @Published private(set) var currentDuel: TasteArenaNextDuelResponse?
+    @Published private(set) var guessA: TasteArenaGuessValue?
+    @Published private(set) var guessB: TasteArenaGuessValue?
+    @Published private(set) var selectedTags: Set<String> = []
+    @Published private(set) var selectedVerdict: String?
+    @Published private(set) var turnResult: TasteArenaTurnResponse?
+    @Published private(set) var loading = false
+    @Published private(set) var loadingNext = false
+    @Published private(set) var undoing = false
+    @Published private(set) var submitting = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var xpPulse: Int?
+    @Published private(set) var walletPulseCents: Int?
+    @Published private(set) var didStageUp = false
+    @Published private(set) var ownerOverview: TasteArenaOwnerOverviewResponse?
+    @Published private(set) var overviewLoading = false
+    @Published private(set) var overviewError: String?
+    @Published private(set) var hasPreviousDuel = false
+    @Published private(set) var isRevising = false
+    @Published private(set) var priorVerdict: String?
+    @Published private(set) var freePlayMode = false
+
+    private var previousTurn: TasteArenaCompletedSnapshot?
+    private var stashedNextDuel: TasteArenaStashedDuel?
+    private var duelStartedAt: Date = Date()
+    private var elapsedMsSoFar = 0
+    private static let pendingPayoutDefaultsKey = "taste_arena_pending_payout_keys"
+    private var currentUserId: Int?
+    private var pendingPayoutKeys: [String: String] = [:]
+    private var nextDuelGeneration = 0
+    private var submitGeneration = 0
+    private var activeDuelId: String?
+
+    var canGoBack: Bool {
+        !submitting && !undoing && !isRevising && (previousTurn != nil || hasPreviousDuel)
+    }
+
+    @MainActor
+    func loadInitial() async {
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        do {
+            async let stateTask = APIClient.shared.fetchTasteArenaState()
+            async let duelTask = APIClient.shared.fetchTasteArenaNextDuel()
+            let (state, duel) = try await (stateTask, duelTask)
+            currentUserId = state.userId
+            clover = state.clover
+            wallet = state.wallet
+            isOwner = state.isOwner
+            hasPreviousDuel = state.hasPreviousDuel ?? false
+            resetDuelState(with: duel)
+        } catch {
+            errorMessage = "Could not load Taste Arena right now. Try again in a moment."
+        }
+    }
+
+    @MainActor
+    func startFreePlay() async {
+        await loadNextDuel(forceFreePlay: true)
+    }
+
+    @MainActor
+    func loadNextDuel(forceFreePlay: Bool = false) async {
+        guard !submitting && !undoing && !loadingNext else { return }
+        let useFreePlay = forceFreePlay || freePlayMode
+        errorMessage = nil
+        nextDuelGeneration &+= 1
+        let targetNextGen = nextDuelGeneration
+        submitGeneration &+= 1
+        if let stashed = stashedNextDuel, !forceFreePlay {
+            stashedNextDuel = nil
+            currentDuel = stashed.duel
+            activeDuelId = stashed.duel.duelId
+            guessA = stashed.guessA
+            guessB = stashed.guessB
+            selectedTags = stashed.selectedTags
+            elapsedMsSoFar = stashed.elapsedMsSoFar
+            selectedVerdict = nil
+            priorVerdict = nil
+            isRevising = false
+            turnResult = nil
+            xpPulse = nil
+            walletPulseCents = nil
+            didStageUp = false
+            loadingNext = false
+            duelStartedAt = Date()
+            return
+        }
+        loadingNext = true
+        defer { if nextDuelGeneration == targetNextGen { loadingNext = false } }
+        do {
+            let next = try await APIClient.shared.fetchTasteArenaNextDuel(freePlay: useFreePlay)
+            guard nextDuelGeneration == targetNextGen else { return }
+            let isStopResponse =
+                next.duelId.hasPrefix("stop_")
+                || next.deck?.mode == "wave_complete"
+                || next.deck?.mode == "no_pairs_left"
+                || next.deck?.mode == "practice_exhausted"
+            if forceFreePlay && (!isStopResponse || next.deck?.mode == "practice_exhausted") {
+                freePlayMode = true
+                stashedNextDuel = nil
+            }
+            resetDuelState(with: next)
+        } catch {
+            guard nextDuelGeneration == targetNextGen else { return }
+            errorMessage = "Could not deal the next duel."
+        }
+    }
+
+    @MainActor
+    func goBackToPreviousDuel() async {
+        guard canGoBack else { return }
+        errorMessage = nil
+        nextDuelGeneration &+= 1
+        let backGen = nextDuelGeneration
+        loadingNext = false
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+
+        // Case 1: Reopen the just-submitted duel for 1-tap verdict switch
+        if let current = currentDuel, turnResult != nil,
+           let prev = previousTurn, prev.duel.duelId == current.duelId {
+            submitGeneration &+= 1
+            isRevising = true
+            priorVerdict = prev.verdict
+            selectedVerdict = prev.verdict
+            return
+        }
+
+        // Case 2: Restore previous duel from memory and stash the current unplayed duel
+        if let prev = previousTurn {
+            submitGeneration &+= 1
+            if let current = currentDuel,
+               !current.duelId.hasPrefix("stop_"),
+               turnResult == nil,
+               current.duelId != prev.duel.duelId {
+                let accumulated = min(600_000, elapsedMsSoFar + max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
+                stashedNextDuel = TasteArenaStashedDuel(
+                    duel: current,
+                    guessA: guessA,
+                    guessB: guessB,
+                    selectedTags: selectedTags,
+                    elapsedMsSoFar: accumulated
+                )
+            }
+            currentDuel = prev.duel
+            activeDuelId = prev.duel.duelId
+            guessA = prev.guessA
+            guessB = prev.guessB
+            selectedTags = prev.selectedTags
+            selectedVerdict = prev.verdict
+            priorVerdict = prev.verdict
+            turnResult = prev.result
+            isRevising = true
+            return
+        }
+
+        // Case 3: Restore from server-side durable profile after fresh launch
+        if hasPreviousDuel, let existingClover = clover, let existingWallet = wallet {
+            submitGeneration &+= 1
+            // Capture elapsed play time BEFORE awaiting /undo so server latency
+            // is never billed toward the current unplayed duel.
+            let elapsedBeforeBack = min(600_000, elapsedMsSoFar + max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
+            undoing = true
+            defer { if nextDuelGeneration == backGen { undoing = false } }
+            do {
+                let restored = try await APIClient.shared.undoTasteArenaTurn()
+                guard nextDuelGeneration == backGen else { return }
+                if let current = currentDuel, !current.duelId.hasPrefix("stop_"), turnResult == nil {
+                    stashedNextDuel = TasteArenaStashedDuel(
+                        duel: current,
+                        guessA: guessA,
+                        guessB: guessB,
+                        selectedTags: selectedTags,
+                        elapsedMsSoFar: elapsedBeforeBack
+                    )
+                }
+                let restoredDuel = TasteArenaNextDuelResponse(
+                    duelId: restored.duelId,
+                    cardA: restored.cardA,
+                    cardB: restored.cardB,
+                    deck: nil
+                )
+                let snap = restored.result
+                let fullResult = TasteArenaTurnResponse(
+                    actualA: snap.actualA,
+                    actualB: snap.actualB,
+                    optionsA: snap.optionsA,
+                    optionsB: snap.optionsB,
+                    revealLineA: snap.revealLineA,
+                    revealLineB: snap.revealLineB,
+                    accuracyAPts: snap.accuracyAPts,
+                    accuracyBPts: snap.accuracyBPts,
+                    earnedCents: snap.earnedCents,
+                    xpGained: snap.xpGained,
+                    stageUp: snap.stageUp,
+                    revised: snap.revised,
+                    cloverState: existingClover,
+                    wallet: existingWallet,
+                    quip: snap.quip
+                )
+                currentDuel = restoredDuel
+                activeDuelId = restoredDuel.duelId
+                guessA = restored.guessA
+                guessB = restored.guessB
+                selectedTags = Set(restored.issueTags)
+                selectedVerdict = restored.verdict
+                priorVerdict = restored.verdict
+                turnResult = fullResult
+                isRevising = true
+                previousTurn = TasteArenaCompletedSnapshot(
+                    duel: restoredDuel,
+                    guessA: restored.guessA,
+                    guessB: restored.guessB,
+                    selectedTags: Set(restored.issueTags),
+                    verdict: restored.verdict,
+                    result: fullResult
+                )
+            } catch {
+                guard nextDuelGeneration == backGen else { return }
+                elapsedMsSoFar = elapsedBeforeBack
+                duelStartedAt = Date()
+                errorMessage = "Could not restore the previous duel."
+            }
+        }
+    }
+
+    @MainActor
+    func setGuessA(_ guess: TasteArenaGuessValue) {
+        guard turnResult == nil, !submitting, !loadingNext, !undoing else { return }
+        guessA = guess
+    }
+
+    @MainActor
+    func setGuessB(_ guess: TasteArenaGuessValue) {
+        guard turnResult == nil, !submitting, !loadingNext, !undoing else { return }
+        guessB = guess
+    }
+
+    @MainActor
+    func toggleIssueTag(_ tag: String) {
+        guard (turnResult == nil || isRevising), !submitting, !loadingNext, !undoing else { return }
+        if selectedTags.contains(tag) {
+            selectedTags.remove(tag)
+        } else {
+            selectedTags.insert(tag)
+        }
+    }
+
+    @MainActor
+    func submitVerdict(_ verdict: String) async {
+        guard let duel = currentDuel, !submitting, !loadingNext, !undoing, (turnResult == nil || isRevising) else { return }
+        submitGeneration &+= 1
+        let targetGen = submitGeneration
+        let targetDuelId = duel.duelId
+        selectedVerdict = verdict
+        submitting = true
+        errorMessage = nil
+        defer { if submitGeneration == targetGen { submitting = false } }
+
+        let elapsedMs = min(600_000, elapsedMsSoFar + max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
+        let payload = TasteArenaTurnRequest(
+            duelId: targetDuelId,
+            cardAId: duel.cardA.id,
+            cardBId: duel.cardB.id,
+            guessA: guessA,
+            guessB: guessB,
+            verdict: verdict,
+            issueTags: Array(selectedTags).sorted(),
+            playMs: elapsedMs
+        )
+        do {
+            let response = try await APIClient.shared.submitTasteArenaTurn(payload)
+            guard submitGeneration == targetGen, activeDuelId == targetDuelId else { return }
+            turnResult = response
+            clover = response.cloverState
+            wallet = response.wallet
+            xpPulse = response.xpGained != 0 ? response.xpGained : nil
+            walletPulseCents = response.earnedCents > 0 ? response.earnedCents : nil
+            didStageUp = response.stageUp
+            isRevising = false
+            priorVerdict = verdict
+            hasPreviousDuel = true
+            previousTurn = TasteArenaCompletedSnapshot(
+                duel: duel,
+                guessA: guessA,
+                guessB: guessB,
+                selectedTags: selectedTags,
+                verdict: verdict,
+                result: response
+            )
+        } catch {
+            guard submitGeneration == targetGen, activeDuelId == targetDuelId else { return }
+            if !isRevising {
+                elapsedMsSoFar = elapsedMs
+                duelStartedAt = Date()
+            }
+            selectedVerdict = isRevising ? priorVerdict : nil
+            errorMessage = "Could not save that round. Try again."
+        }
+    }
+
+    @MainActor
+    func loadOwnerOverview() async {
+        overviewLoading = true
+        overviewError = nil
+        defer { overviewLoading = false }
+        do {
+            ownerOverview = try await APIClient.shared.fetchTasteArenaOwnerOverview()
+        } catch {
+            overviewError = "Could not load the owner overview."
+        }
+    }
+
+    @MainActor
+    func updateHelperRate(userId: Int, rateCents: Int) async {
+        do {
+            _ = try await APIClient.shared.updateTasteArenaHelperRate(
+                TasteArenaHelperRateRequest(userId: userId, rateCents: rateCents)
+            )
+            await loadOwnerOverview()
+        } catch {
+            overviewError = "Could not update that rate."
+        }
+    }
+
+    private func readStoredPayoutKeys() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: Self.pendingPayoutDefaultsKey) as? [String: String] ?? [:]
+    }
+
+    private func writeStoredPayoutKeys(_ map: [String: String]) {
+        UserDefaults.standard.set(map, forKey: Self.pendingPayoutDefaultsKey)
+    }
+
+    @MainActor
+    func markHelperPaid(userId: Int, amountCents: Int) async {
+        guard amountCents > 0 else { return }
+        let slot = "\(currentUserId ?? 0):\(userId)"
+        var stored = readStoredPayoutKeys()
+        let idemKey = pendingPayoutKeys[slot] ?? stored[slot] ?? "pay-\(UUID().uuidString)"
+        pendingPayoutKeys[slot] = idemKey
+        stored[slot] = idemKey
+        writeStoredPayoutKeys(stored)
+        do {
+            _ = try await APIClient.shared.markTasteArenaHelperPaid(
+                TasteArenaMarkPaidRequest(
+                    userId: userId,
+                    amountCents: amountCents,
+                    note: "Recorded from iOS Taste Arena",
+                    idempotencyKey: idemKey
+                )
+            )
+            if pendingPayoutKeys[slot] == idemKey {
+                pendingPayoutKeys.removeValue(forKey: slot)
+            }
+            var latest = readStoredPayoutKeys()
+            if latest[slot] == idemKey {
+                latest.removeValue(forKey: slot)
+                writeStoredPayoutKeys(latest)
+            }
+            await loadOwnerOverview()
+        } catch {
+            overviewError = "Could not record that payout."
+        }
+    }
+
+    @MainActor
+    private func resetDuelState(with duel: TasteArenaNextDuelResponse) {
+        currentDuel = duel
+        activeDuelId = duel.duelId
+        guessA = nil
+        guessB = nil
+        selectedTags = []
+        selectedVerdict = nil
+        priorVerdict = nil
+        isRevising = false
+        turnResult = nil
+        xpPulse = nil
+        walletPulseCents = nil
+        didStageUp = false
+        elapsedMsSoFar = 0
+        duelStartedAt = Date()
+    }
+}

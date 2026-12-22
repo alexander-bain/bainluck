@@ -213,3 +213,7 @@ d23076ccf7f6d89ec2bcaeab539516176c29ec5c:ios/Bain Luck/BainLuckTests/SignOutDevi
 # #15690: UserDefaults storage identifier ("bainluck_daily_reminder_ask_dismissed_until_v1")
 # in superseded commit 6b56079a6c (renamed to low-entropy storage identifier; gitleaks run 49194085032).
 6b56079a6c62a901c570507cf43fb4366da339fd:ios/Bain Luck/Bain Luck/Components/DailyGameComeBackAsk15642.swift:generic-api-key:6
+
+# #16310: unit-test payout idempotency placeholder in superseded commit 78da5fdf82
+# (replaced with low-entropy test identifier in follow-up commit; gitleaks run 50956956862).
+78da5fdf82ec5e0366af83458435e9921bf97df6:backend/tests/test_taste_arena.py:generic-api-key:768

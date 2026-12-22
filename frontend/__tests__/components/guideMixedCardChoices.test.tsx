@@ -71,7 +71,7 @@ describe("#14562 guide shows choices and live count left for the active card", (
       { value: "no", label: "No", hint: "Broken or not useful." },
     ];
 
-    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/ranking/label/batches")) {
         return jsonRes({
@@ -138,10 +138,27 @@ describe("#14562 guide shows choices and live count left for the active card", (
         });
       }
       if (url.includes("/api/admin/ranking/label/answers")) {
-        return jsonRes({ status: "ok" });
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          batch_id?: string;
+          item_key?: string;
+          position?: number;
+          answer?: string;
+        };
+        return jsonRes({
+          status: "ok",
+          batch_id: body.batch_id,
+          surface: "label_mixed",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+          grader: "Maya",
+          expert: false,
+        });
       }
       return jsonRes({
         batch_id: "mixed-set-100",
+        surface: "label_mixed",
+        grader: "Maya",
         total_items: 10,
         done_count: 10,
         check_performance: {

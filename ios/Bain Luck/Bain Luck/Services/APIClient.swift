@@ -2670,4 +2670,37 @@ extension APIClient: ShowdownLinkRoundServiceProtocol15350 {
             throw ShowdownLinkError15350.decoding
         }
     }
+
+    // MARK: - Taste Arena & Clover Companion
+
+    func fetchTasteArenaState() async throws -> TasteArenaStateResponse {
+        return try await fetch("/api/admin/taste-arena/state", cacheTTL: nil)
+    }
+
+    func fetchTasteArenaNextDuel(freePlay: Bool = false) async throws -> TasteArenaNextDuelResponse {
+        let path = freePlay
+            ? "/api/admin/taste-arena/next-duel?free_play=true"
+            : "/api/admin/taste-arena/next-duel"
+        return try await fetch(path, cacheTTL: nil)
+    }
+
+    func submitTasteArenaTurn(_ body: TasteArenaTurnRequest) async throws -> TasteArenaTurnResponse {
+        return try await postEncodable("/api/admin/taste-arena/turn", body: body)
+    }
+
+    func undoTasteArenaTurn(_ body: TasteArenaUndoRequest = TasteArenaUndoRequest(duelId: nil)) async throws -> TasteArenaUndoResponse {
+        return try await postEncodable("/api/admin/taste-arena/undo", body: body)
+    }
+
+    func fetchTasteArenaOwnerOverview() async throws -> TasteArenaOwnerOverviewResponse {
+        return try await fetch("/api/admin/taste-arena/owner/overview", cacheTTL: nil)
+    }
+
+    func updateTasteArenaHelperRate(_ body: TasteArenaHelperRateRequest) async throws -> TasteArenaStatusReply {
+        return try await postEncodable("/api/admin/taste-arena/owner/helper-rate", body: body)
+    }
+
+    func markTasteArenaHelperPaid(_ body: TasteArenaMarkPaidRequest) async throws -> TasteArenaStatusReply {
+        return try await postEncodable("/api/admin/taste-arena/owner/mark-paid", body: body)
+    }
 }

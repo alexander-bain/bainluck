@@ -54,6 +54,11 @@ GAINS = {"shareable": 2, "interesting": 1, "neither": 0}
 MOVED_24H_MIN = 0.01
 UNKNOWN = "UNKNOWN"
 REPO = Path(__file__).resolve().parents[2]
+if not __package__ and str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from tools.ranking import arena
+
 DEFAULT_GRADES_DIR = REPO / "evals" / "ranking" / "grades"
 FIXED_CASES_PATH = REPO / "evals" / "ranking" / "fixed_cases.json"
 
@@ -85,6 +90,8 @@ def normalize_grade(value: Any) -> Optional[str]:
 def grade_problems(doc: dict) -> list[str]:
     """Why a grades document cannot be scored (empty list = fine). ``expert``
     must be an explicit bool: a file without it never counts as a founder."""
+    if arena.contains_turn(doc):
+        return ["Arena preferences cannot be scored as single-card grades"]
     problems = []
     if not isinstance(doc.get("expert"), bool):
         problems.append("`expert` must be true or false")
@@ -106,7 +113,7 @@ def load_grades(grades_dir: Path, slate_id: str) -> list[dict]:
             doc = load_json(path)
         except (OSError, ValueError):
             continue
-        if not isinstance(doc, dict) or doc.get("slate_id") != slate_id:
+        if not isinstance(doc, dict) or doc.get("slate_id") != slate_id or arena.contains_turn(doc):
             continue
         problems = grade_problems(doc)
         if problems:
@@ -142,7 +149,7 @@ def item_gains(grade_docs: Iterable[dict], *, expert: bool) -> dict[str, float]:
     """item_key → mean gain across the graders of one kind (founder or kid)."""
     per_item: dict[str, list[int]] = {}
     for doc in grade_docs:
-        if doc.get("expert") is not expert:
+        if doc.get("expert") is not expert or arena.contains_turn(doc):
             continue
         for item in doc.get("items") or ():
             grade = normalize_grade(item.get("grade"))
@@ -437,6 +444,7 @@ def _cells(s: dict) -> dict[str, str]:
 
 
 def render(slate: dict, columns: list[tuple[str, dict]], grades: list[dict], previous: Optional[dict]) -> str:
+    grades = [doc for doc in grades if not arena.contains_turn(doc)]
     founders = sorted({d.get("grader", "?") for d in grades if d.get("expert") is True})
     kids = sorted({d.get("grader", "?") for d in grades if d.get("expert") is False})
     lines = [

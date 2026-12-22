@@ -36,6 +36,7 @@ import netrc
 import os
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +44,11 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
+
+if not __package__ and str(Path(__file__).resolve().parents[2]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tools.ranking import arena
 
 REPO = Path(__file__).resolve().parents[2]
 SLATES_DIR = REPO / "evals" / "ranking" / "slates"
@@ -53,6 +59,7 @@ GROUPING_GRADES = ("amazing", "fine", "no")
 GRADES_BY_SURFACE = {"discover": GRADES, "grouping": GROUPING_GRADES}
 #: Where ``export`` reads each surface's grades.
 EXPORT_ENDPOINTS = {"discover": "/api/admin/ranking/grades", "grouping": "/api/admin/ranking/grouping-grades"}
+EXPORT_ENDPOINTS[arena.SURFACE] = EXPORT_ENDPOINTS["discover"]
 PT = ZoneInfo("America/Los_Angeles")
 #: A kid's grader id: ``kid1`` (hand sheets) or ``kid-<6 hex>`` (export's
 #: pseudonym for a name typed on the /grade page). Never a child's name.
@@ -127,8 +134,25 @@ def export_documents(grades: list[dict], *, adults_only: bool = False) -> list[d
     kid's row out entirely (#9937)."""
     docs: dict[tuple, dict] = {}
     for g in grades:
+        is_turn = arena.is_turn(g)
         expert = g.get("expert") is True
         if adults_only and not expert:
+            continue
+        if is_turn:
+            grader, item = arena.read_turn(g)
+            key = (arena.SURFACE, g["slate_id"], grader, item["graded_at"])
+            doc = dict(
+                slate_id=g["slate_id"],
+                surface=arena.SURFACE,
+                grader=grader,
+                expert=expert,
+                source=EXPORT_SOURCE,
+                date=pt_date(item["graded_at"]),
+                items=[item],
+            )
+            prior = docs.setdefault(key, doc)
+            if prior is not doc and arena.evidence_json(prior) != arena.evidence_json(doc):
+                raise ValueError("Conflicting Arena responses at the same instant")
             continue
         # A kid's typed name never reaches the public repo: it becomes a pseudonym.
         grader = g["grader"] if expert else kid_pseudonym(g["grader"])
@@ -238,6 +262,12 @@ def validate_grades(doc: dict) -> list[str]:
     """Problems with a filled-in grades file (empty list = fine). Grades are
     compared trimmed and lower-cased; ``expert`` must be an explicit bool; a
     non-expert grader must be a pseudonym."""
+    if arena.contains_turn(doc):
+        try:
+            arena.document_rows(doc)
+        except (TypeError, ValueError):
+            return ["invalid or incomplete Arena turn"]
+        return []
     problems = []
     if not doc.get("slate_id"):
         problems.append("no slate_id")
@@ -301,9 +331,41 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     if args.cmd == "export":
         query = f"?days={args.days}" + (f"&slate_id={urllib.parse.quote(args.slate)}" if args.slate else "")
-        args.out.mkdir(parents=True, exist_ok=True)
+        if args.surface == arena.SURFACE:
+            location = args.out.resolve()
+            if location.is_relative_to(REPO) or any(
+                (d / ".git").exists() for d in (location, *location.parents)
+            ):
+                raise SystemExit("Arena export requires --out outside git")
+            query += "&include_served_card=true"
+        args.out.mkdir(parents=True, exist_ok=True, mode=0o700)
         grades = _admin_get(f"{EXPORT_ENDPOINTS[args.surface]}{query}")["grades"]
+        # The grades endpoint also carries Arena rows in the general export.
+        grades = [
+            g
+            for g in grades
+            if arena.is_turn(g) == (args.surface == arena.SURFACE)
+        ]
         for doc in export_documents(grades, adults_only=args.adults_only):
+            if args.surface == arena.SURFACE:
+                # Keep distinct observed revisions, including same-day changes.
+                # A crash cannot leave a truncated first response.
+                raw = json.dumps(doc, sort_keys=True, allow_nan=False).encode()
+                path = args.out / arena.export_name(raw)
+                with tempfile.NamedTemporaryFile(dir=args.out) as f:
+                    f.write(raw)
+                    f.flush()
+                    os.fsync(f.fileno())
+                    try:
+                        os.link(f.name, path)
+                    except FileExistsError:
+                        if (
+                            path.is_symlink()
+                            or not path.is_file()
+                            or path.read_bytes() != raw
+                        ):
+                            raise ValueError("changed Arena export") from None
+                continue
             path = export_path(args.out, doc)
             path.write_text(json.dumps(doc, indent=1) + "\n")
             print(f"{path} ({len(doc['items'])} grades)")

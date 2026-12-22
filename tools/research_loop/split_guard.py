@@ -1,0 +1,190 @@
+"""Read-only development admission for legacy splits, without opening the vault."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import unicodedata
+
+QUESTION_START_RE = re.compile(
+    r"^(?:will|does|do|is|can|has|are|would|have|could|should|might|may)\s+(?:the\s+)?", re.IGNORECASE
+)
+
+
+def subject_key(value: str | None) -> str:
+    text = unicodedata.normalize("NFKC", value or "").casefold().strip()
+    # The atomizer prefixes its generated subject with ent_. The envelope
+    # is not part of the subject supplied by the semantic extractor.
+    text = text.removeprefix("ent_")
+    return "".join(ch for ch in text if ch.isalnum())
+
+
+def subject_keys(value: str | None) -> set[str]:
+    """Keep full identities and possible subjects of generated question phrases.
+
+    The existing atomizer can include a leading auxiliary in a three-word
+    phrase. Never drop the original token or shorten two-word proper names.
+    These alternate keys are for exclusion only, never a factual link.
+    """
+    name = unicodedata.normalize("NFKC", value or "").casefold().strip()
+    keys = {subject_key(name)}
+    if name.startswith("ent_"):
+        phrase = name[4:].replace("_", " ")
+        tail = QUESTION_START_RE.sub("", phrase, count=1)
+        if tail != phrase and len(tail.split()) >= 2:
+            keys.add(subject_key(tail))
+    return keys - {""}
+
+
+def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str, str]]:
+    """Conservative quarantine, not a claim that two namesakes are identical.
+
+    Exact venue keys and internal market keys are hard links. Shared normalized
+    entity spellings are unresolved exposure risks even across alias fields.
+    The roots are ephemeral. Never rewrite the original cluster assignments.
+    """
+    parent = {}
+    first = {}
+    held = set()
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(market_atoms)")}
+    semantics = {r[1] for r in conn.execute("PRAGMA table_info(atom_semantics)")}
+    keys = (
+        "alias_subject_id",
+        "twin_equivalence_id",
+        "entailment_group_id",
+        "parent_group_id",
+        "market_id",
+        "source",
+        "external_id",
+        "cv_fold",
+    )
+    selected = ["m." + k if k in columns else "NULL" for k in keys]
+    join = ""
+    if "atom_id" in semantics and "atom_id" in columns:
+        join = " LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id"
+    for field in ("primary_entity", "secondary_entity"):
+        selected.append("s." + field if join and field in semantics else "NULL")
+
+    def root(story):
+        while parent[story] != story:
+            parent[story] = parent[parent[story]]
+            story = parent[story]
+        return story
+
+    rows = conn.execute(
+        "SELECT m.story_cluster_id,m.is_sealed_eval,"
+        + ",".join(selected)
+        + " FROM market_atoms m"
+        + join
+    )
+    for (
+        story,
+        sealed,
+        alias,
+        twin,
+        rung,
+        event,
+        market,
+        source,
+        external,
+        fold,
+        primary,
+        secondary,
+    ) in rows:
+        parent.setdefault(story, story)
+        if (
+            sealed != 0
+            or not (story or "").strip()
+            or ("cv_fold" in columns and fold not in range(5))
+        ):
+            held.add(story)
+        for tag, token in (
+            ("venue", (source, external) if source and external else None),
+            ("market", market),
+            ("twin", twin),
+            ("ladder", rung),
+            ("event", event),
+            *(
+                ("subject", x)
+                for x in sorted(
+                    subject_keys(alias) | subject_keys(primary) | subject_keys(secondary)
+                )
+            ),
+        ):
+            if token and (tag != "subject" or token != "unknown"):
+                parent[root(story)] = root(first.setdefault((tag, token), story))
+    # Both semantic entities arrive *after* atomization. A venue can disappear
+    # before its replacement is characterized. Connect to the preserved
+    # registry even when that earlier story has no current market row.
+    if (
+        "cv_fold" in columns
+        and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_metadata'"
+        ).fetchone()
+        and conn.execute(
+            "SELECT 1 FROM run_metadata WHERE key='prior_snapshot_id'"
+        ).fetchone()
+    ):
+        from .atomize import _registry_digest
+        from .schema import sha256_json
+
+        pin = conn.execute(
+            "SELECT value_json FROM run_metadata WHERE key='story_membership_v1'"
+        ).fetchone()
+        if not pin or json.loads(pin[0]) != _registry_digest(conn):
+            raise ValueError("missing or changed predecessor split registry")
+        for (tag, token), current in first.items():
+            if tag != "subject":
+                continue
+            prior = conn.execute(
+                "SELECT story_cluster_id,cv_fold,is_sealed_eval FROM story_membership "
+                "WHERE identity_digest=?",
+                (bytes.fromhex(sha256_json(["alias", token])),),
+            ).fetchone()
+            if prior:
+                previous, fold, sealed = prior
+                parent.setdefault(previous, previous)
+                if sealed != 0 or fold not in range(5):
+                    held.add(previous)
+                parent[root(current)] = root(previous)
+    # An unlinked copy can share exact wording with an event on another
+    # venue. Compare inside SQLite and return only the affected story keys.
+    if {
+        "event_linked",
+        "canonical_proposition",
+        "taste_valid",
+        "book_valid",
+    } <= columns:
+        held.update(
+            row[0]
+            for row in conn.execute(
+                """SELECT DISTINCT story_cluster_id FROM market_atoms
+                   WHERE event_linked=0 AND is_sealed_eval=0
+                     AND book_valid=1 AND taste_valid=1
+                     AND canonical_proposition IN (
+                       SELECT canonical_proposition FROM market_atoms
+                       WHERE event_linked<>0 AND trim(canonical_proposition)<>''
+                     )"""
+            )
+        )
+    if {"event_linked", "twin_equivalence_id"} <= columns:
+        # The atomizer already gives punctuation, case and spacing variants
+        # one twin key. Mark only linked twins with an unlinked counterpart.
+        held.update(
+            row[0]
+            for row in conn.execute(
+                """SELECT DISTINCT story_cluster_id FROM market_atoms
+               WHERE event_linked=0 AND twin_equivalence_id IN (
+                 SELECT twin_equivalence_id FROM market_atoms
+                 WHERE event_linked<>0 AND trim(twin_equivalence_id)<>''
+               )"""
+            )
+        )
+    blocked = {root(story) for story in held}
+    roots = {story: root(story) for story in parent}
+    return frozenset(story for story, group in roots.items() if group in blocked), roots
+
+
+def excluded_stories(conn: sqlite3.Connection) -> frozenset[str]:
+    return story_components(conn)[0]

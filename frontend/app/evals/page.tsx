@@ -1,5 +1,6 @@
 "use client";
 
+import CombinationsSection from "@/components/evals/CombinationsSection";
 import ContentUnderstandingSection from "@/components/evals/ContentUnderstandingSection";
 import EvalsSection from "@/components/evals/EvalsSection";
 import ExamSection from "@/components/evals/ExamSection";
@@ -16,7 +17,7 @@ import SourceList from "@/components/evals/SourceList";
 import TestLibrary from "@/components/evals/TestLibrary";
 import TestsForTheTests, { BiteMeter } from "@/components/evals/TestsForTheTests";
 import TopScreen from "@/components/evals/TopScreen";
-import { BreakagesPicture, Chapter, ChecksPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture } from "@/components/evals/Topics";
+import { BreakagesPicture, Chapter, ChecksPicture, CombiningPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture } from "@/components/evals/Topics";
 import Watchers from "@/components/evals/Watchers";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
@@ -24,6 +25,7 @@ import { useEvalsLadderGrades } from "@/components/evals/useEvalsLadderGrades";
 import { useEvalsSearch } from "@/components/evals/useEvalsSearch";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import {
+  COMBINATIONS_COPY,
   CONFUSION_COPY,
   CU_SCORECARD_COPY,
   EVALS_PAGE_TITLE,
@@ -38,6 +40,7 @@ import {
   STORY_COPY,
   WATCHERS_COPY,
 } from "@/lib/evals/copy";
+import { loadCombinationsStudy } from "@/lib/evals/combinationsStudy";
 import { loadCuScorecard } from "@/lib/evals/contentUnderstanding";
 import { loadFunBoard } from "@/lib/evals/funScoreboard";
 import { GAPS, GAPS_REVIEWED_AT } from "@/lib/evals/gaps";
@@ -78,6 +81,7 @@ import { sourcesFor, type EvalsSectionId } from "@/lib/evals/sources";
 /** The sections on the page, in order. Sources list only what these read. */
 const EXAM = loadExam();
 const SIBLING_EXAM = loadSiblingFamilyExam();
+const COMBINATIONS_STUDY = loadCombinationsStudy();
 const RUNS = loadRuns();
 const SCOREBOARD = loadScoreboard();
 const REVIEWER_STUDY = loadReviewerStudy();
@@ -89,6 +93,7 @@ const SECTIONS_ON_PAGE: readonly EvalsSectionId[] = [
   "fun-picks",
   "forward-record",
   ...(EXAM ? (["exam", "confusion"] as const) : []),
+  ...(COMBINATIONS_STUDY ? (["combinations-study"] as const) : []),
   ...(CU_SCORECARD ? (["market-understanding"] as const) : []),
   "timeline",
   ...(REVIEWER_STUDY ? (["tests-for-tests"] as const) : []),
@@ -101,6 +106,7 @@ const SECTION_TITLES: Record<EvalsSectionId, string> = {
   "fun-picks": FUN_TITLE,
   exam: EXAM_COPY.title,
   confusion: CONFUSION_COPY.title,
+  "combinations-study": COMBINATIONS_COPY.title,
   "market-understanding": CU_SCORECARD_COPY.title,
   timeline: TIMELINE_COPY.title,
   "forward-record": FORWARD_COPY.title,
@@ -121,18 +127,38 @@ export default function EvalsPage() {
   const searchEvalState = useEvalsSearch();
   const groupingsState = useEvalsGroupings();
 
+  const JUMP_ITEMS = [
+    { href: "#chapter-sources", label: STORY_COPY.jumpLinks.sources },
+    { href: "#chapter-matching", label: STORY_COPY.jumpLinks.matching },
+    { href: "#chapter-combining", label: STORY_COPY.jumpLinks.combining },
+    { href: "#chapter-coming-true", label: STORY_COPY.jumpLinks.comingTrue },
+    { href: "#chapter-code", label: STORY_COPY.jumpLinks.code },
+    { href: "#chapter-live-checks", label: STORY_COPY.jumpLinks.liveChecks },
+    { href: "#gaps", label: STORY_COPY.jumpLinks.gaps },
+  ] as const;
+
   return (
-    <div className="max-w-6xl mx-auto space-y-8 pb-12" data-testid="evals-page">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6 sm:space-y-8 pb-12 overflow-x-hidden" data-testid="evals-page">
       <TopScreen forward={forward} study={REVIEWER_STUDY} results={REVIEWER_RESULTS} watchers={WATCHERS} board={SCOREBOARD} />
 
-      <NeedsListSection exam={EXAM} siblingExam={SIBLING_EXAM} board={SCOREBOARD} groupingsState={groupingsState} />
-
-      <LadderSection
-        ladderGradesState={ladderGradesState}
-        searchEvalState={searchEvalState}
-      />
-
-      <FunScoreboard board={loadFunBoard()} />
+      <nav
+        aria-label={STORY_COPY.jumpLabel}
+        data-evals-jump-strip=""
+        className="-mx-4 px-4 sm:mx-0 sm:px-0 overflow-x-auto scrollbar-hide"
+      >
+        <ul className="flex items-center gap-2 min-w-max py-0.5">
+          {JUMP_ITEMS.map((item) => (
+            <li key={item.href}>
+              <a
+                href={item.href}
+                className="inline-flex min-h-[44px] items-center rounded-full border border-surface-border bg-surface-card px-4 text-caption font-medium text-text-secondary hover:bg-surface-elevated hover:text-text-primary transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent-brand"
+              >
+                {item.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
 
       {/* The story, one chapter per step of the stack, in plain words with at
           most a picture each (Alex, Nov 6, 2:04 PM). Every record behind the
@@ -145,7 +171,9 @@ export default function EvalsPage() {
         {EXAM && <ExamPicture exam={EXAM} />}
       </Chapter>
 
-      <Chapter id="combining" {...STORY_COPY.combining} />
+      <Chapter id="combining" {...STORY_COPY.combining}>
+        {COMBINATIONS_STUDY && <CombiningPicture study={COMBINATIONS_STUDY} />}
+      </Chapter>
 
       <Chapter id="coming-true" {...STORY_COPY.comingTrue}>
         <KindsPicture state={forward} />
@@ -173,17 +201,24 @@ export default function EvalsPage() {
       <section data-evals-record="" aria-label={STORY_COPY.recordSummary} className="space-y-3">
         <p className="text-caption text-text-secondary">{STORY_COPY.recordLead}</p>
         <details data-evals-fold="record" className="group">
-          <summary className="cursor-pointer list-none rounded-xl border border-surface-border bg-surface-card px-4 py-3 text-body text-accent-brand [&::-webkit-details-marker]:hidden">
-            <span aria-hidden="true" className="mr-1 inline-block transition-transform group-open:rotate-90">
+          <summary className="cursor-pointer list-none min-h-[44px] flex items-center rounded-xl border border-surface-border bg-surface-card px-4 py-3 text-body font-medium text-accent-brand hover:bg-surface-elevated transition-colors [&::-webkit-details-marker]:hidden">
+            <span aria-hidden="true" className="mr-2 inline-block transition-transform group-open:rotate-90">
               ›
             </span>
             {STORY_COPY.recordSummary}
           </summary>
           <div className="space-y-8 pt-6">
+            <NeedsListSection exam={EXAM} siblingExam={SIBLING_EXAM} board={SCOREBOARD} groupingsState={groupingsState} />
+            <LadderSection
+              ladderGradesState={ladderGradesState}
+              searchEvalState={searchEvalState}
+            />
+            <FunScoreboard board={loadFunBoard()} />
             <ForwardRecordSection state={forward} />
             {EXAM && <ExamSection exam={EXAM} />}
             {EXAM && <RelationReportCard exam={EXAM} />}
             {SIBLING_EXAM && <SiblingFamilyExamSection exam={SIBLING_EXAM} />}
+            {COMBINATIONS_STUDY && <CombinationsSection study={COMBINATIONS_STUDY} />}
             {CU_SCORECARD && <ContentUnderstandingSection scorecard={CU_SCORECARD} />}
             <EvalsSection
               id="timeline"

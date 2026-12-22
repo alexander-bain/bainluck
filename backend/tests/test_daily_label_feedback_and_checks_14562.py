@@ -810,3 +810,298 @@ def test_roundup_with_missing_or_nonnumeric_member_id_survives_and_blocks_repeat
         ["bundle:theme:sports:5021-5022"],
         ["futures:5022"],
     )
+
+
+@pytest.mark.asyncio
+async def test_existing_check_duplicates_agree_on_first_locked_answer_note_and_export(
+    monkeypatch,
+):
+    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    day_str = "2025-03-14"
+    batch_id = f"label-triage-daily-{day_str}"
+    _freeze_clock(monkeypatch, datetime(2025, 3, 14, 18, 0, tzinfo=timezone.utc))
+    cands = [_make_rich_cand(i, cat="sports") for i in range(1, 20)]
+    sync_db.add(_seed_slate(day_str, cands))
+    sync_db.execute(
+        text("UPDATE users SET label_allowed_categories = :cats WHERE id = :uid"),
+        {"cats": json.dumps(["sports"]), "uid": helper_a.id},
+    )
+    sync_db.commit()
+
+    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-helper": helper_a})
+    monkeypatch.setattr("app.routes.admin.get_db_rw", get_db)
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_batch = await client.get(
+                f"/api/admin/ranking/label/batch/{batch_id}",
+                headers={"Authorization": "Bearer tok-helper"},
+            )
+            assert r_batch.status_code == 200
+            items = r_batch.json()["items"]
+            planted_row = next(
+                row
+                for row in items
+                if not str(row["card"].get("headline") or "").endswith("right now")
+                or "62 percent" not in str(row["card"].get("headline") or "")
+            )
+            grader_key = f"user:{helper_a.id}"
+            # Seed two conflicting historical rows on the same check card (first="keep", later="fix").
+            first_row = RankingGrade(
+                slate_id=batch_id,
+                surface="label_triage",
+                grader=grader_key,
+                expert=False,
+                position=planted_row["position"],
+                item_key=planted_row["item_key"],
+                grade="shareable",  # decodes to "keep" on label_triage
+                note="Original note",
+                graded_at=datetime(2025, 3, 14, 18, 0, 1, tzinfo=timezone.utc),
+            )
+            later_row = RankingGrade(
+                slate_id=batch_id,
+                surface="label_triage",
+                grader=grader_key,
+                expert=False,
+                position=planted_row["position"],
+                item_key=planted_row["item_key"],
+                grade="interesting",  # decodes to "fix" on label_triage
+                note="Later dup note",
+                graded_at=datetime(2025, 3, 14, 18, 0, 9, tzinfo=timezone.utc),
+            )
+            sync_db.add_all([first_row, later_row])
+            sync_db.commit()
+
+            # Retry with a different answer/note: MUST return first locked answer, first note, and feedback for first answer.
+            r_retry = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer tok-helper"},
+                json={
+                    "batch_id": batch_id,
+                    "position": planted_row["position"],
+                    "item_key": planted_row["item_key"],
+                    "answer": "drop",
+                    "note": "Retry unsaved note",
+                },
+            )
+            assert r_retry.status_code == 200
+            retry_body = r_retry.json()
+            assert retry_body["answer"] == "keep"
+            assert retry_body["note"] == "Original note"
+            assert retry_body["check_feedback"]["caught"] is False
+            assert retry_body["check_score"] == {
+                "checks_correct": 0,
+                "checks_total": 1,
+                "accuracy_pct": 0,
+            }
+
+            # Summary MUST agree on first locked answer (0/1).
+            r_summary = await client.get(
+                f"/api/admin/ranking/label/summary?batch_id={batch_id}",
+                headers={"Authorization": "Bearer tok-helper"},
+            )
+            assert r_summary.status_code == 200
+            assert r_summary.json()["check_score"] == {
+                "checks_correct": 0,
+                "checks_total": 1,
+                "accuracy_pct": 0,
+            }
+
+            # Export for the batch MUST return 1 effective row using first locked answer + note.
+            r_export = await client.get(
+                f"/api/admin/ranking/label/answers-export?batch_id={batch_id}&grader={grader_key}",
+                headers={"Authorization": "Bearer tok-owner"},
+            )
+            assert r_export.status_code == 200
+            export_rows = r_export.json()["rows"]
+            assert len(export_rows) == 1
+            assert export_rows[0]["item_key"] == planted_row["item_key"]
+            assert export_rows[0]["answer"] == "keep"
+            assert export_rows[0]["note"] == "Original note"
+
+            # Both historical rows remain intact in DB.
+            remaining = (
+                sync_db.query(RankingGrade)
+                .filter(
+                    RankingGrade.slate_id == batch_id,
+                    RankingGrade.grader == grader_key,
+                    RankingGrade.item_key == planted_row["item_key"],
+                )
+                .all()
+            )
+            assert len(remaining) == 2
+    finally:
+        app.dependency_overrides.clear()
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_ordinary_triage_prefix_uses_latest_and_runtime_check_snapshot_uses_first(
+    monkeypatch,
+):
+    from app.routes.admin_ranking_eval import grades_for_label_scoring
+
+    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    batch_id = "label-triage-daily-2025-03-15"
+    grader_key = f"user:{helper_a.id}"
+    ord_key = "triage:ordinary-card-1"
+    str_false_key = "ordinary-str-false-flag-1"
+    chk_key = "runtime-check-no-prefix-1"
+
+    sync_db.add_all([
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
+            position=1,
+            item_key=ord_key,
+            grade="shareable",  # "keep"
+            note="First ordinary",
+            graded_at=datetime(2025, 3, 15, 10, 0, 1, tzinfo=timezone.utc),
+            served_card_json=json.dumps({"item_key": ord_key, "is_check": False}),
+        ),
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
+            position=1,
+            item_key=ord_key,
+            grade="neither",  # "drop"
+            note="Latest ordinary",
+            graded_at=datetime(2025, 3, 15, 10, 0, 9, tzinfo=timezone.utc),
+            served_card_json=json.dumps({"item_key": ord_key, "is_check": False}),
+        ),
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
+            position=3,
+            item_key=str_false_key,
+            grade="shareable",  # "keep"
+            note="First str false",
+            graded_at=datetime(2025, 3, 15, 10, 0, 3, tzinfo=timezone.utc),
+            served_card_json=json.dumps({"item_key": str_false_key, "is_check": "false"}),
+        ),
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
+            position=3,
+            item_key=str_false_key,
+            grade="neither",  # "drop"
+            note="Latest str false",
+            graded_at=datetime(2025, 3, 15, 10, 0, 11, tzinfo=timezone.utc),
+            served_card_json=json.dumps({"item_key": str_false_key, "is_check": "false"}),
+        ),
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
+            position=2,
+            item_key=chk_key,
+            grade="shareable",  # "keep"
+            note="First check",
+            graded_at=datetime(2025, 3, 15, 10, 0, 2, tzinfo=timezone.utc),
+            served_card_json=json.dumps({"item_key": chk_key, "check_kind": "planted"}),
+        ),
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
+            position=2,
+            item_key=chk_key,
+            grade="interesting",  # "fix"
+            note="Later check missing snapshot",
+            graded_at=datetime(2025, 3, 15, 10, 0, 10, tzinfo=timezone.utc),
+            served_card_json=None,
+        ),
+    ])
+    sync_db.commit()
+
+    all_rows = sync_db.query(RankingGrade).filter(RankingGrade.slate_id == batch_id).all()
+    scored = {g["item_key"]: g["grade"] for g in grades_for_label_scoring(all_rows)}
+    assert scored[ord_key] == "drop"
+    assert scored[str_false_key] == "drop"
+    assert scored[chk_key] == "keep"
+
+    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-helper": helper_a})
+    monkeypatch.setattr("app.routes.admin.get_db_rw", get_db)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_export = await client.get(
+                f"/api/admin/ranking/label/answers-export?batch_id={batch_id}&grader={grader_key}",
+                headers={"Authorization": "Bearer tok-owner"},
+            )
+            assert r_export.status_code == 200
+            by_key = {row["item_key"]: row for row in r_export.json()["rows"]}
+            assert by_key[ord_key]["answer"] == "drop"
+            assert by_key[ord_key]["note"] == "Latest ordinary"
+            assert by_key[str_false_key]["answer"] == "drop"
+            assert by_key[str_false_key]["note"] == "Latest str false"
+            assert by_key[chk_key]["answer"] == "keep"
+            assert by_key[chk_key]["note"] == "First check"
+    finally:
+        app.dependency_overrides.clear()
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_export_daily_slate_fallback_logs_privacy_safe_warning(monkeypatch, caplog):
+    import logging
+    from app.routes import admin_ranking_eval
+
+    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    batch_id = "label-triage-daily-2025-03-16"
+    grader_key = f"user:{helper_a.id}"
+    sync_db.add(
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
+            position=1,
+            item_key="chk-export-warn-1",
+            grade="shareable",
+            note=None,
+            graded_at=datetime(2025, 3, 16, 10, 0, 1, tzinfo=timezone.utc),
+            served_card_json=json.dumps({"item_key": "chk-export-warn-1", "is_check": True}),
+        )
+    )
+    sync_db.commit()
+
+    async def _boom(*_args, **_kwargs):
+        raise RuntimeError("sentinel-secret-text")
+
+    monkeypatch.setattr(admin_ranking_eval, "_resolve_label_batch_spec", _boom)
+    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-helper": helper_a})
+    monkeypatch.setattr("app.routes.admin.get_db_rw", get_db)
+    try:
+        with caplog.at_level(logging.WARNING, logger="app.routes.admin_ranking_eval"):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                r_export = await client.get(
+                    f"/api/admin/ranking/label/answers-export?batch_id={batch_id}&grader={grader_key}",
+                    headers={"Authorization": "Bearer tok-owner"},
+                )
+        assert r_export.status_code == 200
+        warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+        assert any(
+            batch_id in msg
+            and "RuntimeError" in msg
+            and "sentinel-secret-text" not in msg
+            for msg in warnings
+        )
+    finally:
+        app.dependency_overrides.clear()
+        sync_db.close()

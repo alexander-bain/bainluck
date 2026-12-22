@@ -22,7 +22,7 @@ import json
 import re
 import sys
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -110,6 +110,359 @@ def get_related_futures(event_id: int) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Served-payload contract (#12516)
+#
+# This audit reads the PUBLIC payloads, not the database, so its "schema" is the
+# served shape. Three reads had drifted off it, silently (no error, wrong count):
+#
+#   * L1 counted `bookmaker_odds` and `espn.espn_id` as sources. Neither key is
+#     on a feed game card any more (`app/utils/feed_scoring.py::format_event_data`
+#     serves `current_odds.bookmaker_count` and an `espn` block with only clock,
+#     period and broadcast), so both always read False.
+#   * L1 counted EVERY `win_probability_sources` key as a source, including the
+#     derived `bainluck_aggregate` blend and `final_result`; one source plus the
+#     blend read as two.
+#   * L2/L4 walked five game-markets sections; the route serves seven
+#     (`period_markets` and `matchups` were added), so those rows were invisible.
+#
+# The constants below are what the evaluators read; the contract test
+# (`tests/test_audit_event_matching_layers.py`) ties them to the producers.
+# ---------------------------------------------------------------------------
+
+GAME_MARKET_SECTIONS: tuple[str, ...] = (
+    "totals",
+    "player_props",
+    "team_totals",
+    "spreads",
+    "period_markets",
+    "matchups",
+    "other",
+)
+
+# Registry keys (`app/config/win_prob_sources.py`) that are independent outside
+# readings. `stat_model` is ours, `bainluck_aggregate` is the blend of the
+# others, `final_result` is the settlement — none is a source of coverage.
+MARKET_SOURCES: frozenset[str] = frozenset({"betting", "kalshi", "polymarket"})
+MODEL_SOURCES: frozenset[str] = frozenset({"espn", "mlb"})
+COVERAGE_SOURCES: frozenset[str] = MARKET_SOURCES | MODEL_SOURCES
+
+# L1 full coverage: at least this many independent sources on the card.
+L1_FULL_COVERAGE_MIN_SOURCES = 2
+
+# L4 section types a LIVE game of each sport is expected to carry.
+L4_EXPECTED_SECTIONS: dict[str, tuple[str, ...]] = {
+    "baseball_mlb": ("player_props", "totals", "spreads"),
+    "basketball_nba": ("player_props", "totals", "spreads"),
+    "icehockey_nhl": ("player_props", "totals"),
+}
+
+# L4 Kalshi market types that reliably carry liquidity (see run_l4_deep).
+L4_REQUIRED_KALSHI_TYPES: dict[str, frozenset[str]] = {
+    "baseball_mlb": frozenset({"player_hits", "home_runs", "strikeouts"}),
+    "basketball_nba": frozenset({"moneyline", "spread", "total_runs"}),
+    "icehockey_nhl": frozenset({"moneyline"}),
+}
+
+
+def event_sources(ev: dict) -> list[str]:
+    """Independent sources on one feed game card, sorted.
+
+    Reads the two places the card serves coverage: `win_probability_sources`
+    (registry keys only — derived and bookkeeping keys never count) and
+    `current_odds.bookmaker_count`, which is where the sportsbook consensus
+    lives when no `betting` reading was written into the source map.
+    """
+    found: set[str] = set()
+    wps = ev.get("win_probability_sources") or {}
+    if isinstance(wps, dict):
+        found.update(k for k in wps if k in COVERAGE_SOURCES)
+    odds = ev.get("current_odds") or {}
+    if isinstance(odds, dict):
+        count = odds.get("bookmaker_count")
+        if isinstance(count, (int, float)) and not isinstance(count, bool) and count > 0:
+            found.add("betting")
+    return sorted(found)
+
+
+def game_market_items(gm: dict) -> list[dict]:
+    """Every row in a game-markets payload, across all served sections."""
+    items: list[dict] = []
+    for section in GAME_MARKET_SECTIONS:
+        rows = gm.get(section) or []
+        if isinstance(rows, list):
+            items.extend(r for r in rows if isinstance(r, dict))
+    return items
+
+
+def _team_matches(expected: str, served: str) -> bool:
+    a = (expected or "").strip().lower()
+    b = (served or "").strip().lower()
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+    return a.split()[-1] == b.split()[-1]
+
+
+def evaluate_layer1(events: list[dict]) -> dict:
+    """L1 — event existence with sources, from the feed's own game cards."""
+    by_count: Counter = Counter()
+    full = partial = unpriced = 0
+    for ev in events:
+        sources = event_sources(ev)
+        by_count[len(sources)] += 1
+        if not any(s in MARKET_SOURCES for s in sources):
+            unpriced += 1
+        if len(sources) >= L1_FULL_COVERAGE_MIN_SOURCES:
+            full += 1
+        else:
+            partial += 1
+    return {
+        "events": len(events),
+        "full_coverage": full,
+        "partial_coverage": partial,
+        "no_market_source": unpriced,
+        "by_source_count": {str(k): by_count[k] for k in sorted(by_count)},
+    }
+
+
+def evaluate_layer2_event(event: dict, gm: dict) -> dict:
+    """L2 — are this game's markets linked to THIS game?
+
+    `unlinked`: a sport we expect Kalshi game markets for shows none.
+    `mislinked`: the payload answers for another event or other teams.
+    `endpoint_failed`: the payload is empty (fetch failed).
+    """
+    sport = event.get("sport") or ""
+    if not gm:
+        return {"status": "endpoint_failed", "kalshi_markets": 0, "items": 0}
+    items = game_market_items(gm)
+    kalshi = {i.get("market_name", "") for i in items if i.get("source") == "kalshi"}
+    kalshi.discard("")
+    served_id = gm.get("event_id")
+    mislinked = served_id is not None and served_id != event.get("id")
+    if not mislinked and gm.get("home_team") and gm.get("away_team"):
+        mislinked = not (
+            _team_matches(event.get("home_team", ""), gm["home_team"])
+            and _team_matches(event.get("away_team", ""), gm["away_team"])
+        )
+    if mislinked:
+        status = "mislinked"
+    elif sport in GAME_TICKER_PREFIXES and not kalshi:
+        status = "unlinked"
+    else:
+        status = "linked"
+    return {"status": status, "kalshi_markets": len(kalshi), "items": len(items)}
+
+
+def _leak_patterns(sport: str) -> list[re.Pattern]:
+    """Championship patterns of every OTHER sport (wrong-sport leak detector)."""
+    return [
+        pattern
+        for other, types in EXPECTED_MARKET_TYPES.items()
+        if other != sport
+        for name, pattern in types
+        if name == "championship"
+    ]
+
+
+def evaluate_layer3_event(event: dict, rf: dict) -> dict:
+    """L3 — do the expected season futures surface on the game page?"""
+    sport = event.get("sport") or ""
+    if not rf:
+        return {"status": "endpoint_failed", "missing": [], "leaks": 0}
+    expected = EXPECTED_MARKET_TYPES.get(sport, [])
+    leak_patterns = _leak_patterns(sport)
+    missing: list[str] = []
+    leaks = 0
+    for side, key in (("home", "home_team_futures"), ("away", "away_team_futures")):
+        labels = [
+            f.get("clean_label") or f.get("market_name") or ""
+            for f in (rf.get(key) or [])
+            if isinstance(f, dict)
+        ]
+        for market_type, pattern in expected:
+            if not any(pattern.search(label) for label in labels):
+                missing.append(f"{side}_{market_type}")
+        leaks += sum(1 for label in labels if any(p.search(label) for p in leak_patterns))
+    if leaks:
+        status = "leak"
+    elif missing:
+        status = "missing"
+    else:
+        status = "complete"
+    return {"status": status, "missing": missing, "leaks": leaks}
+
+
+# Full-game Kalshi types, read the way the game page reads them (#12516 review).
+# The page's own classifier (`_classify_game_market`) labels every row; a served
+# `market_type` IS that label and wins. Segment labels (half/quarter/inning/
+# period/map/set winners, totals and spreads) never count as the full game,
+# whatever words their title carries, and neither does any row in a period
+# section.
+_FULL_GAME_LABELS: dict[str, str] = {
+    "moneyline": "moneyline",
+    "game_total": "total_runs",
+    "spread": "spread",
+}
+_SEGMENT_SECTIONS: frozenset[str] = frozenset({"period_markets", "closed_period_markets"})
+_HITS_RE = re.compile(r"\bhits?\b")
+
+
+# A combined stat ("Hits + Runs + RBIs", "H+R+RBI", "Hits, Runs & RBIs") is its
+# own market. It names hits, but it is not the standalone hits market L4
+# requires, so it must never stand for it (review of #16337 at 38ee3f4b24).
+# A "+" joins two stat WORDS; after a digit it is a threshold ("2+ Hits").
+_COMBINED_STAT_RE = re.compile(r"[a-z]\s*\+\s*[a-z]|&|\brbis?\b|,|\band\b")
+_HITS_RUNS_RBIS_RE = re.compile(r"\b(?:hits?|h|runs?|r|rbis?)\b")
+
+
+def _player_prop_types(name: str) -> set[str]:
+    lower = name.lower()
+    stat = lower.split(":", 1)[1] if ":" in lower else lower
+    if _COMBINED_STAT_RE.search(stat):
+        return {"hits_runs_rbis"} if _HITS_RUNS_RBIS_RE.search(stat) else set()
+    types: set[str] = set()
+    if ":" in lower and _HITS_RE.search(stat):
+        types.add("player_hits")
+    if "home run" in stat:
+        types.add("home_runs")
+    if "strikeout" in stat:
+        types.add("strikeouts")
+    if "total bases" in stat:
+        types.add("total_bases")
+    return types
+
+
+def kalshi_row_types(row: dict, section: str) -> set[str]:
+    """L4 types one served Kalshi row stands for (empty for any other source)."""
+    from app.utils.game_market_class import kalshi_series_period, names_a_scoped_segment
+    from app.utils.game_market_classification import _classify_game_market
+
+    if row.get("source") != "kalshi":
+        return set()
+    name = row.get("market_name") or ""
+    external_id = row.get("external_id") or None
+    if section == "player_props":
+        return _player_prop_types(name)
+    label = row.get("market_type") or _classify_game_market(name, external_id)
+    if label == "player_prop":
+        return _player_prop_types(name)
+    if label == "team_total":
+        return {"team_total"}
+    is_segment = (
+        section in _SEGMENT_SECTIONS
+        or names_a_scoped_segment(name)
+        or kalshi_series_period(external_id) is not None
+        or label not in _FULL_GAME_LABELS
+    )
+    if is_segment:
+        f5 = kalshi_series_period(external_id) in {"f5", "f5total", "f5spread"}
+        return {"first_5"} if f5 or "first 5" in name.lower() else set()
+    return {_FULL_GAME_LABELS[label]}
+
+
+def kalshi_types_in_payload(gm: dict) -> set[str]:
+    """Every L4 Kalshi type a game-markets payload serves, section-aware."""
+    types: set[str] = set()
+    for section in GAME_MARKET_SECTIONS + ("closed_period_markets",):
+        rows = gm.get(section) or []
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict):
+                types |= kalshi_row_types(row, section)
+    return types
+
+
+def evaluate_layer4_event(event: dict, gm: dict) -> dict:
+    """L4 — is a LIVE game showing every market type it should?"""
+    sport = event.get("sport") or ""
+    if not gm:
+        return {"status": "endpoint_failed", "missing_sections": [], "missing_kalshi_types": []}
+    missing_sections = [s for s in L4_EXPECTED_SECTIONS.get(sport, ()) if not gm.get(s)]
+    present = kalshi_types_in_payload(gm)
+    missing_types = sorted(L4_REQUIRED_KALSHI_TYPES.get(sport, frozenset()) - present)
+    status = "incomplete" if (missing_sections or missing_types) else "complete"
+    return {
+        "status": status,
+        "missing_sections": missing_sections,
+        "missing_kalshi_types": missing_types,
+    }
+
+
+def build_four_layer_receipt(
+    events: list[dict],
+    fetch_game_markets=None,
+    fetch_related_futures=None,
+    *,
+    l2_sample: int = 10,
+    l3_sample: int = 5,
+    l4_sample: int = 3,
+    now: datetime | None = None,
+) -> dict:
+    """Aggregate-only, dated four-layer receipt (no titles, no ids).
+
+    Fetchers are injectable so the receipt can be computed from frozen payloads
+    in tests; by default they hit the public read-only endpoints.
+    """
+    fetch_gm = fetch_game_markets or get_game_markets
+    fetch_rf = fetch_related_futures or get_related_futures
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%MZ")
+
+    l2_events = [e for e in events if e.get("sport") in GAME_TICKER_PREFIXES][:l2_sample]
+    l3_events = [e for e in events if e.get("sport") in EXPECTED_MARKET_TYPES][:l3_sample]
+    l4_events = [
+        e for e in events
+        if e.get("sport") in L4_EXPECTED_SECTIONS and e.get("status") == "live"
+    ][:l4_sample]
+
+    gm_cache: dict = {}
+
+    def _gm(ev: dict) -> dict:
+        key = ev.get("id")
+        if key not in gm_cache:
+            gm_cache[key] = fetch_gm(key) or {}
+        return gm_cache[key]
+
+    l2 = Counter(evaluate_layer2_event(e, _gm(e))["status"] for e in l2_events)
+    l3_rows = [evaluate_layer3_event(e, fetch_rf(e.get("id")) or {}) for e in l3_events]
+    l3 = Counter(r["status"] for r in l3_rows)
+    l4_rows = [evaluate_layer4_event(e, _gm(e)) for e in l4_events]
+    l4 = Counter(r["status"] for r in l4_rows)
+
+    def _counts(c: Counter, keys: tuple[str, ...], sampled: int) -> dict:
+        out = {k: c.get(k, 0) for k in keys}
+        out["sampled"] = sampled
+        return out
+
+    return {
+        "audit": "event_matching_four_layer",
+        "measured_at": stamp,
+        "source": "public read-only payloads",
+        "layer1_event_existence": evaluate_layer1(events),
+        "layer2_market_linkage": _counts(
+            l2, ("linked", "unlinked", "mislinked", "endpoint_failed"), len(l2_events)
+        ),
+        "layer3_futures_surfacing": {
+            **_counts(l3, ("complete", "missing", "leak", "endpoint_failed"), len(l3_events)),
+            "missing_by_type": dict(
+                Counter(m.split("_", 1)[1] for r in l3_rows for m in r["missing"])
+            ),
+        },
+        "layer4_market_completeness": {
+            **_counts(l4, ("complete", "incomplete", "endpoint_failed"), len(l4_events)),
+            "missing_sections": dict(
+                Counter(s for r in l4_rows for s in r["missing_sections"])
+            ),
+            "missing_kalshi_types": dict(
+                Counter(t for r in l4_rows for t in r["missing_kalshi_types"])
+            ),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # Layer 2: Market → Event Linking
 # ---------------------------------------------------------------------------
 
@@ -143,14 +496,7 @@ def find_markets_for_event(event_id: int, sport: str) -> dict:
     gm = get_game_markets(event_id)
     markets_by_source = defaultdict(list)
 
-    for section in ["player_props", "totals", "other"]:
-        for item in gm.get(section, []):
-            markets_by_source[item.get("source", "unknown")].append(item)
-
-    # Also check spreads and team_totals
-    for item in gm.get("spreads", []):
-        markets_by_source[item.get("source", "unknown")].append(item)
-    for item in gm.get("team_totals", []):
+    for item in game_market_items(gm):
         markets_by_source[item.get("source", "unknown")].append(item)
 
     return dict(markets_by_source)
@@ -176,17 +522,8 @@ def audit_layer2_for_event(event: dict) -> Layer2Report:
 
     # Get what's actually showing on the game-markets endpoint
     gm = get_game_markets(event_id)
-    kalshi_market_names = set()
-    for section in ["player_props", "totals", "spreads", "team_totals", "other"]:
-        for item in gm.get(section, []):
-            if item.get("source") == "kalshi":
-                kalshi_market_names.add(item.get("market_name", "").lower())
-
     # Count unique Kalshi markets showing
-    kalshi_count = 0
-    all_items = []
-    for section in ["player_props", "totals", "spreads", "team_totals", "other"]:
-        all_items.extend(gm.get(section, []))
+    all_items = game_market_items(gm)
     kalshi_markets = set()
     for item in all_items:
         if item.get("source") == "kalshi":
@@ -291,112 +628,54 @@ def audit_layer3_for_event(event: dict) -> Layer3Report:
 # Self-check mode (Layer 1 + 2, no Manus)
 # ---------------------------------------------------------------------------
 
-def run_self_check(sport: str | None = None):
-    """Quick internal audit using feed events as ground truth."""
+def run_self_check(sport: str | None = None, as_json: bool = False) -> dict:
+    """Quick internal audit using feed events as ground truth.
+
+    Every layer is computed by the pure evaluators above, so what this prints
+    is exactly what the synthetic tests pin. `as_json` prints the aggregate
+    receipt only (no titles, no ids) — the form that may be published.
+    """
+    events = get_feed_events(sport)
+    receipt = build_four_layer_receipt(events)
+    if sport:
+        receipt["sport"] = sport
+    if as_json:
+        print(json.dumps(receipt, indent=2, sort_keys=True))
+        return receipt
+
     print(f"\n{'='*60}")
-    print(f"  EVENT MATCHING SELF-CHECK")
-    print(f"  {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
+    print("  EVENT MATCHING SELF-CHECK")
+    print(f"  {receipt['measured_at']}")
     if sport:
         print(f"  Sport: {sport}")
     print(f"{'='*60}\n")
 
-    events = get_feed_events(sport)
-    print(f"  Feed events: {len(events)}")
+    l1 = receipt["layer1_event_existence"]
+    print(f"  Feed events: {l1['events']}")
+    print("\n  LAYER 1 — SOURCE COVERAGE (independent sources per game card):")
+    for count, n in sorted(l1["by_source_count"].items(), key=lambda kv: -int(kv[0])):
+        print(f"    {n:3d} events with {count} sources")
+    print(
+        f"    full (>= {L1_FULL_COVERAGE_MIN_SOURCES}): {l1['full_coverage']}, "
+        f"partial: {l1['partial_coverage']}, no market source: {l1['no_market_source']}"
+    )
 
-    # Layer 1: Source coverage
-    print(f"\n  LAYER 1 — SOURCE COVERAGE:")
-    source_stats = Counter()
-    for ev in events:
-        has_odds = bool(ev.get("bookmaker_odds"))
-        has_espn = bool(ev.get("espn", {}).get("espn_id"))
-        sources = []
-        if has_odds:
-            sources.append("odds_api")
-        if has_espn:
-            sources.append("espn")
-        # Check win probability sources
-        wps = ev.get("win_probability_sources", {})
-        for src in wps:
-            if src not in sources:
-                sources.append(src)
-
-        source_count = len(sources)
-        source_stats[source_count] += 1
-
-    for count in sorted(source_stats.keys(), reverse=True):
-        print(f"    {source_stats[count]:3d} events with {count} sources")
-
-    # Layer 2: Game markets
-    print(f"\n  LAYER 2 — GAME MARKETS (sampling up to 10 events):")
-    sample = [e for e in events if e.get("sport") in GAME_TICKER_PREFIXES][:10]
-    total_kalshi = 0
-    total_props = 0
-    total_other = 0
-    events_with_zero_kalshi = 0
-
-    for ev in sample:
-        gm = get_game_markets(ev["id"])
-        props = gm.get("player_props", [])
-        totals = gm.get("totals", [])
-        spreads = gm.get("spreads", [])
-        other = gm.get("other", [])
-        team_totals = gm.get("team_totals", [])
-
-        all_items = props + totals + spreads + other + team_totals
-        kalshi_items = [i for i in all_items if i.get("source") == "kalshi"]
-        kalshi_unique_markets = len(set(i.get("market_name", "") for i in kalshi_items))
-
-        total_kalshi += kalshi_unique_markets
-        total_props += len(props)
-        total_other += len(other)
-
-        if kalshi_unique_markets == 0:
-            events_with_zero_kalshi += 1
-
-        status = ev.get("status", "?")
-        home = ev.get("home_team", "?")
-        away = ev.get("away_team", "?")
-        print(f"    {away[:15]:15s} @ {home[:15]:15s}  [{status:9s}]  {kalshi_unique_markets:3d} Kalshi mkts, {len(props):3d} props, {len(other):2d} other")
-
-    if sample:
-        print(f"\n    Avg: {total_kalshi/len(sample):.0f} Kalshi markets/event, {total_props/len(sample):.0f} props/event")
-        if events_with_zero_kalshi:
-            print(f"    ⚠ {events_with_zero_kalshi}/{len(sample)} events with ZERO Kalshi markets")
-
-    # Layer 3: Related futures (sample 5)
-    print(f"\n  LAYER 3 — RELATED FUTURES (sampling up to 5 events):")
-    sample3 = [e for e in events if e.get("sport") in EXPECTED_MARKET_TYPES][:5]
-    for ev in sample3:
-        report = audit_layer3_for_event(ev)
-        missing_str = ", ".join(report.missing) if report.missing else "✓ all present"
-        home = ev.get("home_team", "?")
-        away = ev.get("away_team", "?")
-        print(f"    {away[:15]:15s} @ {home[:15]:15s}  {missing_str}")
-
-    # Layer 4: Market type coverage (sample 3 live/scheduled events)
-    print(f"\n  LAYER 4 — MARKET TYPE COVERAGE (sampling up to 3 events):")
-    # Only check live events — scheduled games may not have all market types yet
-    sample4 = [e for e in events if e.get("sport") in GAME_TICKER_PREFIXES
-               and e.get("status") == "live"][:3]
-    expected_types = {
-        "baseball_mlb": ["player_props", "totals", "spreads"],
-        "basketball_nba": ["player_props", "totals", "spreads"],
-        "icehockey_nhl": ["player_props", "totals"],
-    }
-    for ev in sample4:
-        gm = get_game_markets(ev["id"])
-        home = ev.get("home_team", "?")
-        away = ev.get("away_team", "?")
-        missing_types = []
-        for mtype in expected_types.get(ev.get("sport", ""), []):
-            if not gm.get(mtype):
-                missing_types.append(mtype)
-        if missing_types:
-            print(f"    {away[:15]:15s} @ {home[:15]:15s}  missing: {', '.join(missing_types)}")
-        else:
-            print(f"    {away[:15]:15s} @ {home[:15]:15s}  ✓ all types present")
-
+    for title, key, fields in (
+        ("LAYER 2 — MARKET LINKAGE", "layer2_market_linkage",
+         ("linked", "unlinked", "mislinked", "endpoint_failed")),
+        ("LAYER 3 — RELATED FUTURES", "layer3_futures_surfacing",
+         ("complete", "missing", "leak", "endpoint_failed")),
+        ("LAYER 4 — MARKET COMPLETENESS (live only)", "layer4_market_completeness",
+         ("complete", "incomplete", "endpoint_failed")),
+    ):
+        layer = receipt[key]
+        print(f"\n  {title} (sampled {layer['sampled']}):")
+        print("    " + ", ".join(f"{f}: {layer[f]}" for f in fields))
+        for extra in ("missing_by_type", "missing_sections", "missing_kalshi_types"):
+            if layer.get(extra):
+                print(f"    {extra}: {layer[extra]}")
     print()
+    return receipt
 
 
 # ---------------------------------------------------------------------------
@@ -438,11 +717,7 @@ def run_layer2_only(sport: str):
 
         gm = get_game_markets(event_id)
         props = gm.get("player_props", [])
-        totals = gm.get("totals", [])
-        spreads = gm.get("spreads", [])
-        other = gm.get("other", [])
-        team_totals = gm.get("team_totals", [])
-        all_items = props + totals + spreads + other + team_totals
+        all_items = game_market_items(gm)
 
         # Count by source
         sources = Counter()
@@ -466,7 +741,7 @@ def run_layer2_only(sport: str):
         icon = "✓" if kalshi_count > 0 else "✗"
         print(f"  {icon} {away[:18]:18s} @ {home[:18]:18s} [{status:9s}]  {src_str}")
 
-    print(f"\n  SUMMARY:")
+    print("\n  SUMMARY:")
     print(f"    Events with Kalshi markets: {events_with_kalshi}/{len(eligible)} ({100*events_with_kalshi/max(len(eligible),1):.0f}%)")
     print(f"    Total Kalshi market items: {total_kalshi_markets}")
     print(f"    Total player props: {total_props}")
@@ -501,7 +776,7 @@ def run_full_audit(gt_path_str: str, save: bool = False, compare: bool = False):
     gt_date = gt.get("date", "unknown")
 
     print(f"\n{'='*60}")
-    print(f"  FOUR-LAYER EVENT MATCHING AUDIT")
+    print("  FOUR-LAYER EVENT MATCHING AUDIT")
     print(f"  Ground truth: {gt_date}")
     print(f"  Compared at:  {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
     print(f"{'='*60}")
@@ -521,7 +796,6 @@ def run_full_audit(gt_path_str: str, save: bool = False, compare: bool = False):
         sport = game.get("sport", "")
         home = game.get("home_team", "")
         away = game.get("away_team", "")
-        gt_sources = game.get("sources", {})
 
         # Find matching event in feed
         matched_event = None
@@ -542,18 +816,16 @@ def run_full_audit(gt_path_str: str, save: bool = False, compare: bool = False):
 
         if matched_event:
             # Check source coverage
-            has_odds = bool(matched_event.get("bookmaker_odds"))
-            has_espn = bool(matched_event.get("espn", {}).get("espn_id"))
-            wps = matched_event.get("win_probability_sources", {})
-            source_count = len(wps)
+            sources = event_sources(matched_event)
+            source_count = len(sources)
 
-            if source_count >= 3:
+            if source_count >= L1_FULL_COVERAGE_MIN_SOURCES:
                 l1_found += 1
                 icon = "✓"
             else:
                 l1_partial += 1
                 icon = "⚠"
-            sources_str = ", ".join(sorted(wps.keys()))
+            sources_str = ", ".join(sources)
             print(f"    {icon} {away[:18]:18s} @ {home[:18]:18s}  {source_count} sources ({sources_str})")
         else:
             l1_missing += 1
@@ -577,7 +849,6 @@ def run_full_audit(gt_path_str: str, save: bool = False, compare: bool = False):
 
             # Layer 4: Market completeness
             gt_kalshi = audit.get("kalshi_markets", [])
-            gt_poly = audit.get("polymarket_markets", [])
 
             if gt_kalshi:
                 # Extract event ID from URL
@@ -592,9 +863,7 @@ def run_full_audit(gt_path_str: str, save: bool = False, compare: bool = False):
 
                 if event_id:
                     gm = get_game_markets(event_id)
-                    all_items = []
-                    for section in ["player_props", "totals", "spreads", "team_totals", "other"]:
-                        all_items.extend(gm.get(section, []))
+                    all_items = game_market_items(gm)
                     our_kalshi_names = set(i.get("market_name", "").lower() for i in all_items if i.get("source") == "kalshi")
 
                     print(f"      Layer 4 (Kalshi): {len(gt_kalshi)} markets on Kalshi, {len(our_kalshi_names)} showing on bainluck")
@@ -617,16 +886,16 @@ def run_full_audit(gt_path_str: str, save: bool = False, compare: bool = False):
                 if missing_cats:
                     print(f"      Layer 3: Missing futures: {', '.join(missing_cats)}")
                 else:
-                    print(f"      Layer 3: ✓ All expected futures categories present")
+                    print("      Layer 3: ✓ All expected futures categories present")
                 if leaks:
                     print(f"      Layer 3: ⚠ Wrong-sport leaks: {leaks}")
 
     # Summary
     print(f"\n{'='*60}")
-    print(f"  SUMMARY")
+    print("  SUMMARY")
     print(f"  Layer 1 (Event Existence): {l1_found + l1_partial}/{total_l1} ({100*(l1_found+l1_partial)/max(total_l1,1):.0f}%)")
     if deep_audits:
-        print(f"  Layer 3+4: See deep audit details above")
+        print("  Layer 3+4: See deep audit details above")
     print(f"{'='*60}\n")
 
     if save:
@@ -695,9 +964,7 @@ def run_l4_deep(sport: str):
 
         # Get what we show
         gm = get_game_markets(event_id)
-        our_items = []
-        for section in ["player_props", "totals", "spreads", "team_totals", "other"]:
-            our_items.extend(gm.get(section, []))
+        our_items = game_market_items(gm)
         our_kalshi = [i for i in our_items if i.get("source") == "kalshi"]
         our_market_names = set(i.get("market_name", "").lower() for i in our_kalshi)
         our_tickers = set()
@@ -710,39 +977,7 @@ def run_l4_deep(sport: str):
 
         # Instead of querying Kalshi's API (which mixes dates/games), compare
         # what our DB has (via game-markets endpoint) against expected market types.
-        # The game-markets endpoint already finds both linked (event_id FK) and
-        # unlinked (team name fallback) Kalshi markets.
-        our_market_types = set()
-        for section in ["player_props", "totals", "spreads", "team_totals", "other"]:
-            if gm.get(section):
-                our_market_types.add(section)
-
-        # Also check which Kalshi event TYPES we have by analyzing market names
-        kalshi_event_types = set()
-        for item in our_kalshi:
-            name = item.get("market_name", "").lower()
-            if "spread" in name:
-                kalshi_event_types.add("spread")
-            if "total" in name and "base" not in name:
-                kalshi_event_types.add("total_runs")
-            if "total bases" in name:
-                kalshi_event_types.add("total_bases")
-            if "winner" in name or "game" in name:
-                kalshi_event_types.add("moneyline")
-            elif ":" not in name and ("vs" in name or " at " in name):
-                kalshi_event_types.add("moneyline")
-            if "first 5" in name or "f5" in name:
-                kalshi_event_types.add("first_5")
-            if "hit" in name and ":" in name:
-                kalshi_event_types.add("player_hits")
-            if "home run" in name:
-                kalshi_event_types.add("home_runs")
-            if "strikeout" in name:
-                kalshi_event_types.add("strikeouts")
-            if "team total" in name:
-                kalshi_event_types.add("team_total")
-            if "rbi" in name or "runs + " in name:
-                kalshi_event_types.add("hits_runs_rbis")
+        kalshi_event_types = kalshi_types_in_payload(gm)
 
         # Required types: markets that reliably have liquidity on Kalshi.
         # "Bonus" types exist on Kalshi but often have zero liquidity
@@ -816,6 +1051,7 @@ def run_l4_deep(sport: str):
 # ---------------------------------------------------------------------------
 
 def main():
+    global API_BASE
     parser = argparse.ArgumentParser(description="Event matching accuracy audit")
     parser.add_argument("--ground-truth", help="Path to ground truth JSON, or 'latest'")
     parser.add_argument("--layer2-only", action="store_true", help="Run Layer 2 only (internal)")
@@ -828,13 +1064,13 @@ def main():
     parser.add_argument("--api-base", default=API_BASE, help="API base URL")
     args = parser.parse_args()
 
-    if args.api_base != API_BASE:
-        # Override module-level API_BASE for all functions
-        import scripts.audit_event_matching as _self
-        _self.API_BASE = args.api_base
+    # #12516: this used to `import scripts.audit_event_matching` and set the
+    # attribute there — a SECOND module object when the file runs as __main__,
+    # so the override never reached `api_get`.
+    API_BASE = args.api_base
 
     if args.self_check:
-        run_self_check(args.sport)
+        run_self_check(args.sport, as_json=args.json)
     elif args.layer2_only:
         if not args.sport:
             print("--layer2-only requires --sport", file=sys.stderr)

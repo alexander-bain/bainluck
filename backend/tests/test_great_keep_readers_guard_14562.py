@@ -129,7 +129,8 @@ def test_all_keep_fix_drop_readers_treat_great_same_as_keep(monkeypatch: pytest.
     monkeypatch.setattr(admin_ranking_eval, "_l1_get_slate_by_id", lambda *_a, **_k: None)
     asyncio.run(admin_ranking_eval._load_owner_kept_triage_cards(_FakeDb()))
     sql_text, params = captured_sql[0]
-    assert "ranking_grades.grade IN" in sql_text
+    assert "row_number() OVER" in sql_text
+    assert ".grade IN" in sql_text
     flattened: set[str] = set()
     for val in params.values():
         if isinstance(val, (list, tuple, set)):

@@ -752,6 +752,286 @@ def is_disallowed_daily_subject(
     return False
 
 
+_DAILY_MARQUEE_HOOK_RE = re.compile(
+    r"\b("
+    r"super\s+bowl|nba\s+finals|world\s+series|stanley\s+cup|march\s+madness|"
+    r"oscars?|academy\s+awards?|grammys?|emmys?|golden\s+globes?|olympics?|world\s+cup|"
+    r"taylor\s+swift|beyonc[eé]|drake|netflix|disney|pixar|apple|tesla|nvidia|amazon|google|openai|spacex|"
+    r"fed(?:eral\s+reserve)?|interest\s+rate|rate\s+cut|recession|inflation|cpi|unemployment|"
+    r"gta\s*(?:6|vi)|star\s+wars|marvel|batman|dune|lakers|yankees|dodgers|chiefs|celtics|cowboys|"
+    r"lebron|mahomes|ohtani|messi|curry|jokic|wembanyama"
+    r")\b",
+    re.IGNORECASE,
+)
+_DAILY_BETWEEN_SLICE_RE = re.compile(
+    r"\bbetween\s+\$?\d[\d,.]*%?\s+and\s+\$?\d[\d,.]*%?\b",
+    re.IGNORECASE,
+)
+_DAILY_ENTITY_STOPWORDS = frozenset(
+    {
+        "Will", "Does", "What", "When", "Where", "Which", "Who", "More", "Less",
+        "Over", "Under", "Most", "Best", "First", "Last", "Next", "Year", "Month",
+        "Week", "Game", "Season", "Open", "Tour", "Cup", "Bowl", "Team", "Market",
+        "Synthetic", "Fun", "Sports", "Tech", "Culture", "Money", "Stars", "Odd",
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        "January", "February", "March", "April", "June", "July", "August",
+        "September", "October", "November", "December", "The", "This", "That",
+    }
+)
+_DAILY_CITY_FRANCHISE_TOKENS = frozenset(
+    {
+        "new york", "los angeles", "chicago", "boston", "miami", "dallas", "houston",
+        "philadelphia", "san francisco", "seattle", "denver", "atlanta", "detroit",
+        "las vegas", "phoenix", "lakers", "dodgers", "yankees", "mets", "knicks",
+        "celtics", "red sox", "patriots", "chiefs", "cowboys", "eagles", "warriors",
+        "giants", "bears", "bulls", "cubs", "heat", "dolphins", "packers",
+        "apple", "tesla", "nvidia", "netflix", "disney", "google", "amazon", "openai",
+    }
+)
+_DAILY_PROPER_ENTITY_RE = re.compile(r"\b[A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z]{2,})?\b")
+
+
+def _extract_outcome_pct(outcome: Mapping[str, Any]) -> Optional[float]:
+    for key in ("pct", "rendered_percent"):
+        raw = outcome.get(key)
+        if raw is not None:
+            try:
+                val = float(raw)
+                if 0.0 <= val <= 100.0:
+                    return val
+            except (TypeError, ValueError):
+                # Non-numeric percentage field; continue checking remaining keys.
+                pass
+    for key in ("probability", "current_probability"):
+        raw = outcome.get(key)
+        if raw is not None:
+            try:
+                val = float(raw)
+                if 0.0 <= val <= 1.0:
+                    return val * 100.0
+            except (TypeError, ValueError):
+                # Non-numeric probability field; continue checking remaining keys.
+                pass
+    return None
+
+
+def _top_outcome_for_candidate(outcomes: Sequence[Mapping[str, Any]]) -> tuple[str, Optional[float]]:
+    best_name = ""
+    best_pct: Optional[float] = None
+    for o in outcomes:
+        if not isinstance(o, Mapping):
+            continue
+        pct = _extract_outcome_pct(o)
+        if pct is None:
+            continue
+        oname = str(o.get("outcome_name") or o.get("name") or "").strip()
+        if best_pct is None or pct > best_pct:
+            best_pct = pct
+            best_name = oname
+    return best_name, best_pct
+
+
+def _extract_candidate_outcomes(cand: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw_outs = cand.get("outcomes")
+    if isinstance(raw_outs, Sequence) and not isinstance(raw_outs, (str, bytes)):
+        return [dict(o) for o in raw_outs if isinstance(o, Mapping)]
+    compact = cand.get("o")
+    out: list[dict[str, Any]] = []
+    if isinstance(compact, Sequence) and not isinstance(compact, (str, bytes)):
+        for entry in compact:
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                out.append({"outcome_name": str(entry[0]), "pct": entry[1]})
+    return out
+
+
+def score_daily_candidate_salience(
+    name: str,
+    outcomes: Sequence[Mapping[str, Any]],
+    *,
+    topic: str = "",
+    is_fun_flagged: bool = False,
+) -> float:
+    """Pure, zero-LLM, strictly non-fresh cultural salience score for Daily candidate pooling.
+
+    Rewards owner fun-flagged markets, guessable ``15 <= top_pct <= 85`` odds, and
+    household marquee hooks. Penalizes ``>= 93`` / ``<= 7`` locks and dry
+    ``"between X and Y"`` slices. Takes zero ``is_fresh`` or ``created_at`` input.
+    """
+    _ = topic  # reserved for future topic-calibrated scoring without freshness
+    text_str = str(name or "").strip()
+    score = 0.0
+    if is_fun_flagged:
+        score += 40.0
+
+    _, top_pct = _top_outcome_for_candidate(outcomes)
+    if top_pct is not None:
+        if 15.0 <= top_pct <= 85.0:
+            # Peak tension at 50%, smoothly rewarding guessable odds
+            tension = 1.0 - (abs(top_pct - 50.0) / 35.0)
+            score += 6.0 + 16.0 * max(0.0, tension)
+        elif top_pct >= 93.0 or top_pct <= 7.0:
+            score -= 20.0
+        else:
+            score -= 4.0
+
+    if text_str:
+        marquee_hits = len({m.group(0).casefold() for m in _DAILY_MARQUEE_HOOK_RE.finditer(text_str)})
+        if marquee_hits == 1:
+            score += 10.0
+        elif marquee_hits >= 2:
+            score += 14.0
+        if _DAILY_BETWEEN_SLICE_RE.search(text_str):
+            score -= 18.0
+    return round(score, 4)
+
+
+def _extract_entity_tokens(text_str: str) -> set[str]:
+    out: set[str] = set()
+    for m in _DAILY_PROPER_ENTITY_RE.finditer(text_str or ""):
+        phrase = m.group(0).strip()
+        if phrase in _DAILY_ENTITY_STOPWORDS:
+            continue
+        words = [w for w in phrase.split() if w not in _DAILY_ENTITY_STOPWORDS]
+        if words:
+            out.add(" ".join(words).casefold())
+    return out
+
+
+def _extract_city_franchise_tokens(text_str: str) -> set[str]:
+    low = (text_str or "").casefold()
+    found: set[str] = set()
+    for tok in _DAILY_CITY_FRANCHISE_TOKENS:
+        if re.search(rf"\b{re.escape(tok)}\b", low):
+            found.add(tok)
+    return found
+
+
+def suggest_daily_relational_versus_pairs(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    approved_pairs: Optional[frozenset[tuple[int, int]]] = None,
+    min_spread_pts: int = 8,
+    max_spread_pts: int = 30,
+    max_pairs: int = 12,
+) -> list[dict[str, Any]]:
+    """Surface family-safe ``8–30 pt`` relational pairs for Daily ``easy`` step ``versus`` slots.
+
+    Strictly enforces ``is_disallowed_daily_subject`` on every candidate and prioritizes
+    ``approved_pairs`` from ``load_owner_great_pairings``.
+    """
+    if max_pairs <= 0 or len(candidates) < 2:
+        return []
+    approved_set = approved_pairs or frozenset()
+
+    usable: list[dict[str, Any]] = []
+    for cand in candidates:
+        if not isinstance(cand, Mapping):
+            continue
+        try:
+            mid = int(cand["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if mid <= 0:
+            continue
+        title = str(cand.get("q") or cand.get("name") or "").strip()
+        cat = str(cand.get("cat") or cand.get("category") or "").strip()
+        if is_disallowed_daily_subject(title, category=cat):
+            continue
+        outs = _extract_candidate_outcomes(cand)
+        oname, top_pct = _top_outcome_for_candidate(outs)
+        if top_pct is None or not oname:
+            continue
+        topic = str(cand.get("t") or cand.get("topic") or "").strip()
+        salience = score_daily_candidate_salience(
+            title,
+            outs,
+            topic=topic,
+            is_fun_flagged=bool(cand.get("is_fun_flagged") or cand.get("owner_great")),
+        )
+        usable.append(
+            {
+                "id": mid,
+                "title": title,
+                "topic": topic,
+                "outcome_name": oname,
+                "pct": int(round(top_pct)),
+                "salience": salience,
+                "entities": _extract_entity_tokens(title),
+                "cities": _extract_city_franchise_tokens(title),
+                "marquee": bool(_DAILY_MARQUEE_HOOK_RE.search(title)),
+            }
+        )
+
+    suggestions: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[int, int]] = set()
+    for i in range(len(usable)):
+        a = usable[i]
+        for j in range(i + 1, len(usable)):
+            b = usable[j]
+            if a["id"] == b["id"]:
+                continue
+            pair_key = (min(a["id"], b["id"]), max(a["id"], b["id"]))
+            if pair_key in seen_pairs:
+                continue
+            spread = abs(a["pct"] - b["pct"])
+            if spread < min_spread_pts or spread > max_spread_pts:
+                continue
+
+            is_approved = pair_key in approved_set
+            shared_entities = sorted(a["entities"] & b["entities"])
+            shared_cities = sorted(a["cities"] & b["cities"])
+
+            if is_approved:
+                bridge_kind = "owner_approved"
+                bridge_bonus = 100.0
+                shared_tokens = shared_entities or shared_cities
+            elif shared_entities:
+                bridge_kind = "same_entity"
+                bridge_bonus = 24.0
+                shared_tokens = shared_entities
+            elif shared_cities:
+                bridge_kind = "city_or_franchise"
+                bridge_bonus = 18.0
+                shared_tokens = shared_cities
+            elif a["topic"] and b["topic"] and a["topic"] != b["topic"] and a["marquee"] and b["marquee"]:
+                bridge_kind = "cross_topic_marquee"
+                bridge_bonus = 12.0
+                shared_tokens = []
+            else:
+                continue
+
+            seen_pairs.add(pair_key)
+            # Favor crisp ~18pt spread inside 8..30 window
+            spread_bonus = max(0.0, 6.0 - 0.3 * abs(spread - 18.0))
+            pair_score = round(bridge_bonus + spread_bonus + 0.5 * (a["salience"] + b["salience"]), 4)
+            suggestions.append(
+                {
+                    "pair_key": pair_key,
+                    "left_market_id": a["id"],
+                    "right_market_id": b["id"],
+                    "left_outcome": a["outcome_name"],
+                    "right_outcome": b["outcome_name"],
+                    "left_pct": a["pct"],
+                    "right_pct": b["pct"],
+                    "spread_pts": spread,
+                    "bridge_kind": bridge_kind,
+                    "shared_tokens": shared_tokens,
+                    "owner_approved": is_approved,
+                    "score": pair_score,
+                }
+            )
+
+    suggestions.sort(
+        key=lambda row: (
+            0 if row["owner_approved"] else 1,
+            -row["score"],
+            row["pair_key"][0],
+            row["pair_key"][1],
+        )
+    )
+    return suggestions[:max_pairs]
+
+
 def _is_year_or_season_span(lo_raw: str, hi_raw: str) -> bool:
     if "." in lo_raw or "." in hi_raw or "," in lo_raw or "," in hi_raw:
         return False
@@ -4805,8 +5085,17 @@ async def load_candidate_markets_for_writer(
             for rk in kind_keys:
                 if pos < len(kind_map[rk]):
                     pre_by_topic[topic].append(kind_map[rk][pos])
-        if fun_ids:
-            pre_by_topic[topic].sort(key=lambda pair: (0 if int(pair[0].id) in fun_ids else 1))
+        pre_by_topic[topic].sort(
+            key=lambda pair: (
+                0 if int(pair[0].id) in fun_ids else 1,
+                -score_daily_candidate_salience(
+                    str(getattr(pair[0], "name", "") or ""),
+                    pair[1],
+                    topic=topic,
+                    is_fun_flagged=(int(pair[0].id) in fun_ids),
+                ),
+            )
+        )
 
     per_topic_kind: dict[str, dict[str, list[dict[str, Any]]]] = {t: {} for t in ALLOWED_TOPICS}
     per_topic_count: dict[str, int] = {t: 0 for t in ALLOWED_TOPICS}
@@ -4924,8 +5213,17 @@ async def load_candidate_markets_for_writer(
             for rk in kind_keys:
                 if pos < len(kind_map[rk]) and len(per_topic[topic]) < MAX_CANDIDATES_PER_TOPIC:
                     per_topic[topic].append(kind_map[rk][pos])
-        if fun_ids:
-            per_topic[topic].sort(key=lambda c: (0 if int(c["id"]) in fun_ids else 1))
+        per_topic[topic].sort(
+            key=lambda c: (
+                0 if int(c["id"]) in fun_ids else 1,
+                -score_daily_candidate_salience(
+                    str(c.get("q") or c.get("name") or ""),
+                    _extract_candidate_outcomes(c),
+                    topic=topic,
+                    is_fun_flagged=(int(c["id"]) in fun_ids),
+                ),
+            )
+        )
 
     # Call 399: fun-flagged markets lead their topic's slots, capped at 1 per topic and 3 total in Daily.
     fun_topics_used: set[str] = set()

@@ -122,6 +122,9 @@ jobs:
     - name: Install dependencies
       if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
       run: pip install -r requirements.txt
+    - name: Install offline research test dependencies
+      if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
+      run: "python -m pip install --only-binary=:all: --no-deps numpy==2.2.6 scipy==1.15.3"
     - name: Private redis-server binary for the real-Redis publication controls (#10090)
       if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
       run: 'set -euo pipefail
