@@ -870,6 +870,112 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
             "Fresh 201 receipt with entryKey must always be treated as owned"
         )
     }
+
+    func testOwnershipCheckRejectsContradictoryEntryKeyAndPreservesEntryIdLessOwnRow555() async {
+        let dayPT = "2026-12-21"
+        let groupCode = "grp555own"
+        let priorRow = DailyGameGroupBoardEntry12619(
+            entryId: 101, nickname: "PriorPlayer", answers: [0, 1, 64], stepTimes: [10, 12, 14],
+            points: 180, totalTimeSeconds: 36
+        )
+        let ownRow = DailyGameGroupBoardEntry12619(
+            entryId: 401, nickname: "Sora", answers: [0, 1, 64], stepTimes: [10, 12, 14],
+            points: 180, totalTimeSeconds: 36
+        )
+
+        // 1. Contradictory entryKey (PROBE_V6_555): entryKey present, entryId 101 belongs to PriorPlayer, submitted as Player 4401.
+        let contradictoryBoard = DailyGameGroupBoardResponse12619(
+            day: dayPT, editionCode: "555C", groupCode: groupCode,
+            entries: [priorRow], entryId: 101, entryKey: "k-prior"
+        )
+        XCTAssertFalse(
+            DailyGameGroupBoardViewModel12619.isOwnedSubmissionReceipt555(
+                board: contradictoryBoard, submittedNickname: "Player 4401"
+            ),
+            "Contradictory entryKey must NOT let Player 4401 claim PriorPlayer's entryId 101"
+        )
+        let contraStore = DailyGameGroupStore12619(defaults: makeDefaults("Call555Contra"))
+        let contraSender = DailyGameBoardAutoSenderCall211(
+            store: contraStore,
+            tracker: DailyGameReturnPing12619(
+                defaults: makeDefaults("Call555ContraT"),
+                endpointURLProvider: { nil },
+                deliveryAllowed: { false }
+            ),
+            submitter: { _, _ in contradictoryBoard },
+            codeGenerator: { groupCode },
+            playerNumberGenerator: { 4401 }
+        )
+        let contraOutcome = await contraSender.sendFinishedGame(
+            dayPT: dayPT, answers: [0, 1, 64], stepTimes: [10, 12, 14],
+            incomingGroupCode: groupCode
+        )
+        if case .sent(_, _, let returnedId) = contraOutcome {
+            XCTAssertNil(returnedId, "Auto-sender must return entryId=nil for contradictory entryKey")
+        } else {
+            XCTFail("Expected .sent with entryId=nil, got \(contraOutcome)")
+        }
+        XCTAssertNil(contraStore.submittedEntryId(groupCode: groupCode, dayPT: dayPT))
+
+        // 2. Own row with entryId == nil and entryKey == nil (normal repeat/legacy response): preserved and deduplicated to 1 POST.
+        let entryIdLessOwnBoard = DailyGameGroupBoardResponse12619(
+            day: dayPT, editionCode: "555L", groupCode: groupCode,
+            entries: [ownRow], entryId: nil, entryKey: nil
+        )
+        XCTAssertTrue(
+            DailyGameGroupBoardViewModel12619.isOwnedSubmissionReceipt555(
+                board: entryIdLessOwnBoard, submittedNickname: "Sora"
+            ),
+            "Own row in entries must be preserved when board.entryId and entryKey are both nil"
+        )
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func inc() { lock.lock(); value += 1; lock.unlock() }
+            func get() -> Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let posts = Counter()
+        let ownStore = DailyGameGroupStore12619(defaults: makeDefaults("Call555OwnLegacy"))
+        let ownSender = DailyGameBoardAutoSenderCall211(
+            store: ownStore,
+            tracker: DailyGameReturnPing12619(
+                defaults: makeDefaults("Call555OwnLegacyT"),
+                endpointURLProvider: { nil },
+                deliveryAllowed: { false }
+            ),
+            submitter: { _, _ in
+                posts.inc()
+                return entryIdLessOwnBoard
+            },
+            codeGenerator: { groupCode },
+            playerNumberGenerator: { 5552 }
+        )
+        let first = await ownSender.sendFinishedGame(
+            dayPT: dayPT, answers: [0, 1, 64], stepTimes: [10, 12, 14],
+            preferredNickname: "Sora", incomingGroupCode: groupCode
+        )
+        XCTAssertEqual(first, .sent(groupCode: groupCode, nickname: "Sora", entryId: 401))
+        XCTAssertEqual(ownStore.submittedEntryId(groupCode: groupCode, dayPT: dayPT), 401)
+        XCTAssertEqual(ownStore.boardName, "Sora")
+        let second = await ownSender.sendFinishedGame(
+            dayPT: dayPT, answers: [0, 1, 64], stepTimes: [10, 12, 14],
+            preferredNickname: "Sora", incomingGroupCode: groupCode
+        )
+        XCTAssertEqual(second, .alreadySent(groupCode: groupCode, nickname: "Sora"))
+        XCTAssertEqual(posts.get(), 1, "Legitimate repeat visit must NOT submit twice")
+
+        // 3. Foreign-only entries with entryId == nil and entryKey == nil: rejected.
+        let foreignOnlyBoard = DailyGameGroupBoardResponse12619(
+            day: dayPT, editionCode: "555F", groupCode: groupCode,
+            entries: [priorRow], entryId: nil, entryKey: nil
+        )
+        XCTAssertFalse(
+            DailyGameGroupBoardViewModel12619.isOwnedSubmissionReceipt555(
+                board: foreignOnlyBoard, submittedNickname: "Sora"
+            ),
+            "Foreign-only entries with nil entryId/entryKey must be rejected"
+        )
+    }
 }
 
 private nonisolated final class Call555AccountOrigin: URLProtocol, @unchecked Sendable {

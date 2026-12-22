@@ -25,17 +25,24 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         board: DailyGameGroupBoardResponse12619,
         submittedNickname: String
     ) -> Bool {
-        if let key = board.entryKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-            return true
-        }
-        guard let entryId = board.entryId, entryId > 0 else { return false }
         let expected = (DailyGameChallengeLink639A.cleanNickname(submittedNickname)
             ?? submittedNickname.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
         guard !expected.isEmpty else { return false }
-        guard let matched = board.entries.first(where: { $0.entryId == entryId }) else { return false }
-        let actual = (DailyGameChallengeLink639A.cleanNickname(matched.nickname)
-            ?? matched.nickname.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
-        return actual == expected
+        let normalizedName: (DailyGameGroupBoardEntry12619) -> String = { entry in
+            (DailyGameChallengeLink639A.cleanNickname(entry.nickname)
+                ?? entry.nickname.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
+        }
+        let hasEntryKey = !(board.entryKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if let entryId = board.entryId, entryId > 0 {
+            if let matched = board.entries.first(where: { $0.entryId == entryId }) {
+                return normalizedName(matched) == expected
+            }
+            return hasEntryKey
+        }
+        if board.entries.contains(where: { normalizedName($0) == expected }) {
+            return true
+        }
+        return hasEntryKey && board.entries.isEmpty
     }
 
     typealias EntryRenamer = @Sendable (String, Int, String, String) async throws -> DailyGameGroupBoardResponse12619
