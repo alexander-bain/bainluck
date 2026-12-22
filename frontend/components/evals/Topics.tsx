@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 
 import Figure, { Example, Exhibit } from "@/components/evals/Figure";
@@ -128,6 +129,131 @@ function PictureCard({ name, scope, children, footer }: { name: string; scope: F
       {children}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-micro text-text-secondary">{footer}</div>
     </div>
+  );
+}
+
+/** Per-source accuracy summary inside Step three, paired with the pooled live record. */
+export function SourcesAccuracyPicture({ state }: { state: ForwardRecordState }) {
+  if (state.status === "loading") {
+    return (
+      <div
+        data-chapter-picture="sources-accuracy"
+        data-sources-accuracy-slot="loading"
+        className="bg-surface-card rounded-xl border border-surface-border p-4 min-h-[220px]"
+      >
+        <p className="text-caption text-text-secondary">{TOP_COPY.truthLoading}</p>
+      </div>
+    );
+  }
+  if (state.status !== "ready") return null;
+  const measuredRows = state.view.sourceRows.filter((r) => r.state === "measured" && r.ece !== null);
+  const withheldRows = state.view.sourceRows.filter((r) => r.state !== "measured");
+  const { proof } = state.view;
+  if (measuredRows.length === 0 && !proof) return null;
+  const { truth } = state;
+  const C = TOPIC_COPY.sourcesAccuracy;
+  return (
+    <PictureCard
+      name="sources-accuracy"
+      scope={truth.kind}
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <TruthChip truth={truth} />
+          <Link
+            href="/calibration"
+            className="inline-flex min-h-[44px] items-center text-caption font-medium text-accent-brand hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent-brand"
+          >
+            {C.moreLink}
+          </Link>
+        </div>
+      }
+    >
+      <div className="space-y-1">
+        <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
+        <p className="text-caption text-text-secondary">{C.lead}</p>
+      </div>
+      <Exhibit truth={truth} label={C.chartLabel}>
+        <div className="space-y-2">
+          {measuredRows.map((row) => {
+            const ece = row.ece as number;
+            return (
+              <div
+                key={row.provider}
+                data-source-row={row.provider}
+                data-row-state={row.state}
+                className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2"
+              >
+                <div className="min-w-0 flex flex-wrap items-baseline gap-x-1.5">
+                  <span className="text-body font-medium text-text-primary">{row.label}</span>
+                  <span aria-hidden="true" className="text-text-secondary">
+                    ·
+                  </span>
+                  <span className="text-caption text-text-secondary whitespace-nowrap">
+                    <Figure truth={truth} value={String(row.n)}>
+                      {row.n.toLocaleString("en-US")}
+                    </Figure>{" "}
+                    {C.outcomesLabel}
+                  </span>
+                </div>
+                <div className="text-body text-text-primary">
+                  <Figure truth={truth} value={String(ece)} className="text-title-3 font-semibold text-accent-brand">
+                    {ece.toFixed(1)}
+                  </Figure>{" "}
+                  <span className="text-caption text-text-secondary">{C.pointsOffAfter}</span>
+                </div>
+              </div>
+            );
+          })}
+          {proof && (
+            <div
+              data-sources-pooled=""
+              className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-lg border border-surface-border bg-surface-card px-3 py-2"
+            >
+              <div className="min-w-0 flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-body font-semibold text-text-primary">{C.pooledLabel}</span>
+                <span aria-hidden="true" className="text-text-secondary">
+                  ·
+                </span>
+                <span className="text-caption text-text-secondary whitespace-nowrap">
+                  <Figure truth={truth} value={String(proof.outcomes)}>
+                    {proof.outcomesText}
+                  </Figure>{" "}
+                  {C.outcomesLabel}
+                </span>
+              </div>
+              <div className="text-body text-text-primary">
+                <Figure truth={truth} value={String(proof.errorPp)} className="text-title-3 font-semibold text-text-primary">
+                  {proof.errorText}
+                </Figure>{" "}
+                <span className="text-caption text-text-secondary">{C.pointsOffAfter}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </Exhibit>
+      {withheldRows.length > 0 && (
+        <div
+          className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 space-y-1.5"
+          data-sources-withheld=""
+        >
+          <p className="text-caption text-text-secondary">{C.withheldNote}</p>
+          <ul className="flex flex-wrap gap-1.5">
+            {withheldRows.map((row) => (
+              <li
+                key={row.provider}
+                data-source-row={row.provider}
+                data-row-state={row.state}
+                className="inline-flex items-center gap-1.5 rounded-full border border-surface-border bg-surface-card px-2.5 py-0.5 text-micro text-text-secondary"
+              >
+                <span className="font-medium text-text-primary">{row.label}</span>
+                <span aria-hidden="true">·</span>
+                <span>{C.notRankedLabel}.</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </PictureCard>
   );
 }
 

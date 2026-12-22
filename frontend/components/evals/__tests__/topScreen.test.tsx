@@ -170,13 +170,19 @@ describe("no jargon above a fold (Alex, Nov 6)", () => {
     expect(record?.querySelector('[data-testid="evals-ladder-section"]')).not.toBeNull();
     expect(record?.querySelector('[data-evals-section="fun-picks"]')).not.toBeNull();
     // Above the fold stays calm: jump strip links every story chapter and gaps, with no dense wave sub-blocks.
-    expect(page.querySelectorAll("[data-evals-jump-strip] a")).toHaveLength(7);
-    expect(page.querySelectorAll("[data-chapter-step]")).toHaveLength(6);
+    expect(page.querySelectorAll("[data-evals-jump-strip] a")).toHaveLength(8);
+    expect(page.querySelectorAll("[data-chapter-step]")).toHaveLength(7);
     expect(
       page.querySelector('[data-chapter-picture="combining"] [data-combining-wave-three]')
     ).toBeNull();
     expect(
       page.querySelector('[data-chapter-picture="combining"] [data-combining-random-callout]')
+    ).not.toBeNull();
+    expect(
+      page.querySelector('[data-evals-chapter="combining"] [data-chapter-picture="sources-accuracy"]')
+    ).not.toBeNull();
+    expect(
+      page.querySelector('[data-evals-chapter="curating"] [data-chapter-picture="combining"]')
     ).not.toBeNull();
     // The planted-change meter sits with the library whose cases it grades.
     expect(page.querySelector('[data-testid="evals-bite"]')?.closest("#test-library")).not.toBeNull();
@@ -228,12 +234,12 @@ describe("no internal names anywhere on the page (Alex, Nov 6, 2:04 PM)", () => 
 });
 
 describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
-  it("tells the whole stack in order: where the numbers come from, matching, combining, coming true, the code, the live site, then the gaps and the full record", async () => {
+  it("tells the whole stack in order: where the numbers come from, matching, combining, picking cards, coming true, the code, the live site, then the gaps and the full record", async () => {
     const page = await mountPage();
     const order = Array.from(page.querySelectorAll("[data-evals-chapter], #gaps, [data-evals-record]")).map(
       (el) => el.getAttribute("data-evals-chapter") ?? (el.id || "record")
     );
-    expect(order).toEqual(["sources", "matching", "combining", "coming-true", "code", "live-checks", "gaps", "record"]);
+    expect(order).toEqual(["sources", "matching", "combining", "curating", "coming-true", "code", "live-checks", "gaps", "record"]);
   });
 
   it("each chapter is a title and plain sentences, and every picture in it stands outside any fold under its own label", async () => {
@@ -255,7 +261,8 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
     expect(pictures).toEqual([
       ["sources", "example"],
       ["matching", "exam"],
-      ["combining", "combining"],
+      ["combining", "sources-accuracy"],
+      ["curating", "combining"],
       ["coming-true", "kinds"],
       ["code", "breakages"],
       ["code", "reviewer"],
@@ -328,7 +335,7 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
       );
     });
     const chapters = Array.from(el.querySelectorAll("[data-evals-chapter]")).map((c) => c.getAttribute("data-evals-chapter"));
-    expect(chapters).toEqual(["sources", "matching", "combining", "coming-true", "code", "live-checks"]);
+    expect(chapters).toEqual(["sources", "matching", "combining", "curating", "coming-true", "code", "live-checks"]);
     const code = el.querySelector('[data-evals-chapter="code"]');
     expect(code?.textContent).toContain(STORY_COPY.code.paragraphs[0]);
     expect(code?.querySelector('[data-chapter-picture="breakages"]')).toBeNull();
@@ -435,6 +442,50 @@ describe("each picture is drawn from its record", () => {
     expect(card?.textContent).toContain(TOP_COPY.truthUnavailable);
     expect(card?.querySelector("[data-truth-dot]")).toBeNull();
     expect(card?.querySelector("[data-evals-figure]")).toBeNull();
+    expect(page.querySelector('[data-chapter-picture="sources-accuracy"]')).toBeNull();
+  });
+
+  it("step three source accuracy card renders measured rows, pooled summary, /calibration link, and withholds censored or empty rows", async () => {
+    const base = calibrationFixture();
+    const buckets = [
+      ...(base.buckets as Record<string, unknown>[]),
+      // All winners -> censored
+      { bucket_idx: 5, source: "censored_feed", category: "golf", price_moved: true, n: 36, winners: 36, avg_prob: 0.55, sum_prob: 19.8, sum_sq_err: 7.29 },
+      // Only price_moved: false -> no-cohort-data
+      { bucket_idx: 5, source: "datagolf", category: "golf", price_moved: false, n: 171, winners: 80, avg_prob: 0.55, sum_prob: 94.05, sum_sq_err: 42.1 },
+    ];
+    fetchCalibrationMock.mockResolvedValue({ ...base, buckets });
+    const page = await mountPage();
+    const view = forwardRecordView({ ...base, buckets });
+    const card = page.querySelector('[data-evals-chapter="combining"] [data-chapter-picture="sources-accuracy"]');
+    expect(card).not.toBeNull();
+    expect(card?.getAttribute("data-truth-scope")).toBe("live");
+    const measured = view.sourceRows.filter((r) => r.state === "measured");
+    for (const row of measured) {
+      const el = card?.querySelector(`[data-source-row="${row.provider}"]`);
+      expect(el?.getAttribute("data-row-state")).toBe("measured");
+      expect(el?.textContent).toContain(row.label);
+      expect(el?.textContent).toContain(row.n.toLocaleString("en-US"));
+      expect(el?.textContent).toContain((row.ece as number).toFixed(1));
+    }
+    const pooled = card?.querySelector("[data-sources-pooled]");
+    expect(pooled?.textContent).toContain(view.proof!.outcomesText);
+    expect(pooled?.textContent).toContain(view.proof!.errorText);
+    expect(card?.querySelector('a[href="/calibration"]')?.textContent).toContain(
+      TOPIC_COPY.sourcesAccuracy.moreLink
+    );
+    const withheld = card?.querySelector("[data-sources-withheld]");
+    expect(withheld?.querySelector('[data-source-row="censored_feed"]')?.getAttribute("data-row-state")).toBe("censored");
+    expect(withheld?.querySelector('[data-source-row="datagolf"]')?.getAttribute("data-row-state")).toBe("no-cohort-data");
+    expect(withheld?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
+    expect(withheld?.textContent).not.toMatch(/\d/);
+    expect(scanEvalsDom(page)).toEqual({ bareNumbers: [], figuresOutsideScope: [], figuresInPlanned: [] });
+  });
+
+  it("step three source accuracy card renders a loading slot while the live record is loading", async () => {
+    fetchCalibrationMock.mockReturnValue(new Promise(() => {}));
+    const page = await mountPage();
+    expect(page.querySelector('[data-chapter-picture="sources-accuracy"][data-sources-accuracy-slot="loading"]')).not.toBeNull();
   });
 
   it("the AI reviewer: one bug per hidden mistake and one page per decoy, counts from the two records, every decoy grey while none is in", async () => {

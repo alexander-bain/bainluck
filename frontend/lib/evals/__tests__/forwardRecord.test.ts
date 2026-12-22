@@ -12,8 +12,12 @@ import { readFileSync } from "fs";
 import { join } from "path";
 
 import { normalizeCat } from "@/lib/calibrationCategories";
+import { ece, mce } from "@/lib/calibrationMath";
 import { compactOutcomeCount, proofCohortFigures } from "@/lib/calibrationProofFigures";
-import { aggregateBuckets, cohortFilterFor } from "@/lib/calibrationParity";
+import { aggregateBuckets, brierScore, cohortFilterFor } from "@/lib/calibrationParity";
+import { servedEceForRow } from "@/lib/calibrationProviderPanels";
+import { groupSourcesByProvider } from "@/lib/calibrationProviders";
+import { orderSourceRows } from "@/lib/calibrationSourceRows";
 import { calibrationFixture, calibrationFixtureBuckets } from "@/lib/evals/fixtures/calibration";
 import {
   CHART_THIN_FLOOR,
@@ -128,5 +132,59 @@ describe("the LIVE stamp and the staleness notice come from the payload", () => 
     expect(stale?.kind).toBe("frozen-inputs");
     expect(stale?.stagedAt).toBe("2026-10-27T20:54:56+00:00");
     expect(forwardRecordView(calibrationFixture({ availability: "fresh" })).staleness).toBeNull();
+  });
+});
+
+describe("per-provider sourceRows match /calibration's orderSourceRows pipeline", () => {
+  it("groups providers, applies cohortFilterFor(false), and equals orderSourceRows exactly", () => {
+    const rows = calibrationFixtureBuckets();
+    const cohortFilter = cohortFilterFor(false);
+    const sources = [...new Set(rows.map((b) => b.source))].sort(
+      (a, b) =>
+        rows.filter((x) => x.source === b).reduce((s, x) => s + x.n, 0) -
+        rows.filter((x) => x.source === a).reduce((s, x) => s + x.n, 0)
+    );
+    const expected = orderSourceRows(
+      groupSourcesByProvider(sources).map((group) => {
+        const match = (b: (typeof rows)[number]) => group.sources.includes(b.source) && (!cohortFilter || cohortFilter(b));
+        const groupBuckets = aggregateBuckets(rows, match);
+        return {
+          provider: group.provider,
+          label: group.label,
+          sources: group.sources,
+          n: rows.filter(match).reduce((s, b) => s + b.n, 0),
+          mce: mce(groupBuckets),
+          ece: servedEceForRow(group.sources.length, Boolean(cohortFilter), undefined, ece(groupBuckets)),
+          brier: brierScore(rows, match),
+          buckets: groupBuckets,
+        };
+      })
+    );
+    const actual = forwardRecordView(calibrationFixture()).sourceRows;
+    expect(actual).toEqual(expected);
+    expect(actual.every((r) => r.state === "measured")).toBe(true);
+    expect(actual.map((r) => r.provider)).toContain("odds_api_family");
+  });
+
+  it("withholds censored (all-won / all-lost) and no-cohort-data rows from numeric fields and ranking", () => {
+    const buckets = [
+      ...calibrationFixtureBuckets(),
+      { bucket_idx: 4, source: "all_won", category: "golf", price_moved: true, n: 20, winners: 20, avg_prob: 0.45, sum_prob: 9, sum_sq_err: 6.05 },
+      { bucket_idx: 4, source: "all_lost", category: "golf", price_moved: true, n: 15, winners: 0, avg_prob: 0.45, sum_prob: 6.75, sum_sq_err: 3.04 },
+      { bucket_idx: 4, source: "datagolf", category: "golf", price_moved: false, n: 171, winners: 80, avg_prob: 0.45, sum_prob: 76.95, sum_sq_err: 42.1 },
+    ];
+    const rows = forwardRecordView(calibrationFixture({ buckets })).sourceRows;
+    const allWon = rows.find((r) => r.provider === "all_won");
+    const allLost = rows.find((r) => r.provider === "all_lost");
+    const datagolf = rows.find((r) => r.provider === "datagolf");
+    expect(allWon?.state).toBe("censored");
+    expect(allWon?.ece).toBeNull();
+    expect(allLost?.state).toBe("censored");
+    expect(allLost?.ece).toBeNull();
+    expect(datagolf?.state).toBe("no-cohort-data");
+    expect(datagolf?.ece).toBeNull();
+    const firstUnmeasured = rows.findIndex((r) => r.state !== "measured");
+    expect(firstUnmeasured).toBeGreaterThan(0);
+    expect(rows.slice(firstUnmeasured).every((r) => r.state !== "measured")).toBe(true);
   });
 });
