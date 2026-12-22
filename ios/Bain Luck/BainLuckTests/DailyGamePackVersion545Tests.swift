@@ -1352,6 +1352,7 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             pack: packB,
             packVersion: "pv-v2"
         )
+        let packDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-21T20:00:00Z"))
 
         // Both mismatched ("pv-v1") and missing (nil) account games must NOT displace packB's partial.
         for badVersion in ["pv-v1", nil] as [String?] {
@@ -1372,7 +1373,7 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             let api = APIClient(session: URLSession(configuration: config))
 
             let vm = DailyGameViewModel12619(loader: { editionB }, tracker: tracker, runClockLoop: false)
-            await vm.refreshForPlayDoor(accountUserID: "user-545", api: api)
+            await vm.refreshForPlayDoor(accountUserID: "user-545", date: packDate, api: api)
             XCTAssertNotEqual(vm.phase, .finished, "Unverified/mismatched account game (\(badVersion ?? "nil")) must not displace B partial")
             XCTAssertEqual(vm.answers, [1])
             XCTAssertEqual(vm.playedPackVersion, "pv-v2")
@@ -1386,7 +1387,7 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         Call545AccountOrigin.handler = { _ in (200, makeAccountJSON("pv-v2")) }
         let matchAPI = APIClient(session: URLSession(configuration: matchConfig))
         let matchVM = DailyGameViewModel12619(loader: { editionB }, tracker: matchTracker, runClockLoop: false)
-        await matchVM.refreshForPlayDoor(accountUserID: "user-545", api: matchAPI)
+        await matchVM.refreshForPlayDoor(accountUserID: "user-545", date: packDate, api: matchAPI)
         XCTAssertEqual(matchVM.phase, .finished)
         XCTAssertEqual(matchVM.playedPackVersion, "pv-v2")
         XCTAssertEqual(matchVM.restoredAccountDaysPlayed, 4)
