@@ -1031,6 +1031,22 @@ def _probability_coverage(rows, models):
         ("p_great", ("great",), GRADES),
         ("p_playable", ("great", "keep"), ("great", "keep", "dull")),
     ):
+        # Earlier B2 rows copied the Great score into both other fields.
+        # Preserve those records without crediting an unsupported target.
+        origins = {
+            "B0_Random": "random_baseline",
+            "B1_Discover_Incumbent": "normalized_discover_proxy",
+            "B2_FunRank_Hashed": (
+                "great_head" if field == "p_great" else "unsupported_great_only"
+            ),
+            "E1_SingleStack": (
+                "playable_times_conditional_great"
+                if field == "p_great"
+                else "playable_head"
+            ),
+        }
+        origins = {m: origins.get(m, "unspecified") for m in models}
+        supported = [m for m in models if origins[m] != "unsupported_great_only"]
         observations = [
             (
                 int(grade in positives),
@@ -1040,6 +1056,12 @@ def _probability_coverage(rows, models):
             for card, grade in rows
             if grade in eligible
         ]
+        ignored = {}
+        for model in models:
+            if model not in supported:
+                ignored[model] = sum(ps[model] is not None for _, ps, _ in observations)
+                for _, ps, _ in observations:
+                    ps[model] = None
         # Include missing whole model records in the denominator. Never
         # silently change the sampled pool to obtain a complete comparison.
         pools = {
@@ -1049,7 +1071,7 @@ def _probability_coverage(rows, models):
             "common_scored": [
                 obs
                 for obs in observations
-                if models and all(p is not None for p in obs[1].values())
+                if supported and all(obs[1][m] is not None for m in supported)
             ],
         }
         result[field] = {
@@ -1057,6 +1079,9 @@ def _probability_coverage(rows, models):
             "eligible_grades": list(eligible),
             "excluded": len(rows) - len(observations),
             "fill_rule": "none",
+            "origins": origins,
+            "common_models": supported,
+            "ignored_stored_values": ignored,
             "by_model": {
                 m: {name: summarize(group, m) for name, group in pools.items()}
                 for m in models

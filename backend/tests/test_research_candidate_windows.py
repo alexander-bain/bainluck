@@ -829,7 +829,16 @@ def test_repeated_blockers_skip_only_proven_conflicts():
 
 @pytest.mark.parametrize("kind", ["G5a", "G5b"])
 @pytest.mark.parametrize(
-    "field", ["geo_state", "geo_anchor", "_number_key", "alternating", "alias", "cross"]
+    "field",
+    [
+        "geo_state",
+        "geo_anchor",
+        "_number_key",
+        "alternating",
+        "alias",
+        "cross",
+        "equal_title",
+    ],
 )
 def test_specific_links_cannot_hide_the_only_unrelated_rival(templates, kind, field):
     anchor, *_, other = _contrast_rows(templates, kind, 472)
@@ -855,6 +864,10 @@ def test_specific_links_cannot_hide_the_only_unrelated_rival(templates, kind, fi
             geo_state="other",
             _number_key=None,
         )
+        if field == "equal_title" and i < 21:
+            title = "同一の見出し"
+            assert not engine._tokens(title)
+            row.update(raw_title=title, canonical_proposition=title)
         if field in ("alias", "cross") and i < 21:
             if i == 0:
                 row.update(

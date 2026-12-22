@@ -1728,6 +1728,9 @@ def _conflict_runs(generator, bucket, *, skip_linked=False):
     if skip_linked and generator.startswith("G5"):
         # G5 cannot reuse a G3 place or a G4 numerical relation. Match
         # the admission keys exactly, including their missing-value rules.
+        # Admission also rejects equal displayed titles, including those
+        # without lexical tokens. Wrap the key so no title is a null sentinel.
+        columns.append([(_display_title(row).casefold(),) for row in bucket])
         for key in ("geo_state", "geo_anchor"):
             columns.append([_civic_key(row.get(key)) for row in bucket])
         columns.append([row.get("_number_key") or None for row in bucket])

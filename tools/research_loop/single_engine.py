@@ -570,8 +570,8 @@ class ScoreOutput:
     atom_id: str
     item_key: str
     utility_score: float
-    p_playable: float
-    p_great_given_playable: float
+    p_playable: float | None
+    p_great_given_playable: float | None
     p_great: float
     predicted_grade: str
     blind_spot_score: float
@@ -1117,8 +1117,10 @@ class B2_FunRank_Hashed(BaseRanker):
                     atom_id=it.atom_id,
                     item_key=it.effective_key(),
                     utility_score=p,
-                    p_playable=p,
-                    p_great_given_playable=p,
+                    # This baseline fits only Great vs the rest. The
+                    # stack's separate playable probe is a different fit.
+                    p_playable=None,
+                    p_great_given_playable=None,
                     p_great=p,
                     predicted_grade=grade,
                     blind_spot_score=_compute_blind_spot_score(p, it),

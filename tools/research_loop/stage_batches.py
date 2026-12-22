@@ -89,6 +89,12 @@ def _forecast_order(rows):
         score = row.get("utility_score", row.get("score"))
         if type(score) not in (int, float) or not math.isfinite(score):
             raise ValueError("missing or invalid forecast score")
+        # Check the complete arm before sampling, numeric conversion or
+        # SQLite binding. Both bool and numeric strings coerce to floats.
+        for field in ("p_great", "p_playable", "p_great_given_playable"):
+            p = row.get(field)
+            if p is not None and (type(p) not in (int, float) or not 0 <= p <= 1):
+                raise ValueError("invalid forecast probability")
         return -score, _item_atom_id(row)
 
     return sorted(rows, key=order)

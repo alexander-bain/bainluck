@@ -576,12 +576,21 @@ def _validate_scores(
         for it, sc in zip(items, scores)
     ):
         raise ValueError("missing or misaligned predictions")
+
+    def valid_probability(p):
+        return type(p) in (float, int) and 0.0 <= p <= 1.0
+
+    def valid_targets(sc):
+        if sc.model_id == "B2_FunRank_Hashed":
+            return sc.p_playable is None and sc.p_great_given_playable is None
+        return valid_probability(sc.p_playable) and valid_probability(
+            sc.p_great_given_playable
+        )
+
     if any(
         not math.isfinite(sc.utility_score)
-        or any(
-            isinstance(p, bool) or not 0.0 <= p <= 1.0
-            for p in (sc.p_great, sc.p_playable, sc.p_great_given_playable)
-        )
+        or not valid_probability(sc.p_great)
+        or not valid_targets(sc)
         or sc.predicted_grade not in _ORDINAL
         for sc in scores
     ):

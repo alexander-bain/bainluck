@@ -1909,3 +1909,53 @@ def test_probability_coverage_never_imputes_unscored_controls(width):
         ]["scored_only"]["auc"]
         == 0.5
     )
+
+
+@pytest.mark.parametrize("field", ["p_great", "p_playable", "p_great_given_playable"])
+def test_only_real_probabilities_before_conversion(field):
+    from tools.research_loop.stage_batches import _forecast_order
+
+    row = dict(atom_id="test", utility_score=0.5)
+    for bad in (True, False, "0.625", -0.1, 1.1, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="probability"):
+            _forecast_order([{**row, field: bad}])
+    for p in (None, 0, 1, 0.625):
+        given = [{**row, field: p}]
+        assert _forecast_order(given) == given
+
+
+def test_b2_only_predicts_great_even_when_legacy_columns_were_populated():
+    from copy import deepcopy
+    from tools.research_loop.eval_harness import _validate_scores
+    from tools.research_loop.single_engine import B2_FunRank_Hashed, MarketItem
+
+    b2, e1 = "B2_FunRank_Hashed", "E1_SingleStack"
+    items = [MarketItem(str(i), f"Title {i}", f"Title {i}") for i in range(4)]
+    preds = B2_FunRank_Hashed().predict(items)
+    _validate_scores(items, preds)
+    assert all(p.p_great == p.utility_score for p in preds)
+    assert all(p.p_playable is p.p_great_given_playable is None for p in preds)
+    preds[0].p_playable = preds[0].p_great
+    with pytest.raises(ValueError, match="probability"):
+        _validate_scores(items, preds)
+
+    rows = []
+    for i, g in enumerate(("great", "keep", "dull", "fix", "drop")):
+        c = card(i + 1, [str(i)])
+        pred = c["predictions"].pop("model")
+        pred.update(p_great=0.5, p_playable=0.5)
+        c["predictions"] = {b2: dict(pred), e1: dict(pred)}
+        rows.append((c, g))
+    before = deepcopy(rows)
+    targets = pro._measure(rows)["coverage"]["probabilities"]
+    assert rows == before
+    assert targets["p_great"]["by_model"][b2]["all"]["predicted"] == 5
+    play = targets["p_playable"]
+    assert play["origins"][b2] == "unsupported_great_only"
+    assert play["origins"][e1] == "playable_head"
+    assert play["ignored_stored_values"][b2] == 3
+    assert play["common_models"] == [e1]
+    absent = play["by_model"][b2]["all"]
+    assert absent["predicted"] == 0 and absent["missing"] == 3
+    assert absent["scored_only"]["auc"] is absent["scored_only"]["brier"] is None
+    assert play["by_model"][e1]["common_scored"]["predicted"] == 3
