@@ -5922,7 +5922,13 @@ export default function ChanceGame({
         recoveryOwnerUid,
       );
       const existingMetaForCode = code ? groupEntries[code] : undefined;
-      if (savedSub?.groupCode && (!code || savedSub.groupCode === code)) {
+      const firstPlayerIsUnnamed = firstPlayer.name.trim().toLowerCase() === "you";
+      const savedSubMatchesFirst =
+        savedSub?.groupCode &&
+        (!code || savedSub.groupCode === code) &&
+        (firstPlayerIsUnnamed ||
+          Boolean(savedSub.nickname && savedSub.nickname.trim().toLowerCase() === firstPlayer.name.trim().toLowerCase()));
+      if (savedSubMatchesFirst && savedSub?.groupCode) {
         code = savedSub.groupCode;
         const currentMeta = groupEntriesRef.current[code];
         const nextPlayerEntryIds: Record<string, number> = {
@@ -5930,6 +5936,7 @@ export default function ChanceGame({
         };
         const discoveredIds: number[] = [];
         const recoveredKeys: string[] = [];
+        const usedConfirmedIds = new Set<number>();
         let primaryEntryId = currentMeta?.entryId ?? savedSub.entryId ?? null;
         let primaryNickname = currentMeta?.nickname ?? savedSub.nickname ?? null;
         let hasUnconfirmedPlayer = false;
@@ -5950,16 +5957,22 @@ export default function ChanceGame({
                   buildDailySubmissionFingerprint(pAns, pTimes, playedPackVersionRef.current),
                   recoveryOwnerUid,
                 );
+          const pSubMatchesPlayer =
+            pSub?.groupCode === code &&
+            (idx === 0 && pIsUnnamed
+              ? true
+              : Boolean(pSub.nickname && pSub.nickname.trim().toLowerCase() === pKey));
           const confirmedId =
             p.entryId ??
             (pIsUnnamed && idx === 0 ? primaryEntryId : currentMeta?.playerEntryIds?.[pKey]) ??
-            (pSub?.groupCode === code ? pSub.entryId : null);
-          if (typeof confirmedId === "number" && Number.isInteger(confirmedId) && confirmedId > 0) {
-            // Do not assign player 1's receipt id to a second player with matching answers/times.
-            if (idx > 0 && pSub?.groupCode === code && pSub.entryId === primaryEntryId && pSub.nickname !== p.name) {
-              hasUnconfirmedPlayer = true;
-              continue;
-            }
+            (pSubMatchesPlayer ? pSub.entryId : null);
+          if (
+            typeof confirmedId === "number" &&
+            Number.isInteger(confirmedId) &&
+            confirmedId > 0 &&
+            !usedConfirmedIds.has(confirmedId)
+          ) {
+            usedConfirmedIds.add(confirmedId);
             nextPlayerEntryIds[pIsUnnamed && idx === 0 ? "you" : pKey] = confirmedId;
             if (pIsUnnamed && idx === 0 && savedSub.nickname) {
               nextPlayerEntryIds[savedSub.nickname.trim().toLowerCase()] = confirmedId;
