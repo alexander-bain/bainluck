@@ -684,6 +684,20 @@ def first_grades(
     return list(first.values())
 
 
+def _row_is_check_snapshot(row) -> bool:
+    """Return True when a stored RankingGrade snapshot explicitly marks a check card."""
+    raw = getattr(row, "served_card_json", None)
+    if not raw:
+        return False
+    try:
+        card = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return False
+    if not isinstance(card, dict):
+        return False
+    return bool(card.get("is_check") or card.get("check_kind") in ("planted", "known_clean"))
+
+
 def grades_for_label_scoring(
     rows,
     check_keys: Iterable[str] = (),
@@ -696,7 +710,7 @@ def grades_for_label_scoring(
     for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
         key = (r.slate_id, r.grader, r.item_key)
         item_key = str(r.item_key or "")
-        is_chk = item_key in chk_set or item_key.startswith(("triage:", "chk-"))
+        is_chk = item_key in chk_set or _row_is_check_snapshot(r) or item_key.startswith("chk-")
         if is_chk and key in selected:
             continue
         selected[key] = _decode_grade_row(r, item_kinds_by_key=item_kinds_by_key)
@@ -5964,24 +5978,62 @@ async def export_unified_label_answers_with_keys(
 
     exported: list[dict[str, Any]] = []
     deduped_indices: dict[tuple[str, str, str, str], int] = {}
-    check_keys_by_batch: dict[str, set[str]] = {}
+    check_keys_by_batch_grader: dict[tuple[str, str], set[str]] = {}
+    export_slate_cache: dict[str, dict[str, Any] | None] = {}
+    export_owner_kept: list[dict[str, Any]] | None = None
     for r in rows:
         sid = str(r.slate_id or "")
         ikey = str(r.item_key or "")
+        row_grader = str(r.grader or "")
         bspec = get_batch_spec(sid) or {}
         if fun_reserved(sid, ikey):
             continue
-        if sid not in check_keys_by_batch:
-            try:
-                batch_items = get_mixed_batch_items(sid)
-            except Exception:
-                batch_items = []
-            check_keys_by_batch[sid] = {
-                str(it["item_key"])
-                for it in batch_items
-                if it.get("item_key") and (it.get("is_check") or it.get("check_kind") in ("planted", "known_clean"))
-            }
-        is_check_key = ikey in check_keys_by_batch[sid] or ikey.startswith(("triage:", "chk-"))
+        ck_cache_key = (sid, row_grader.lower())
+        if ck_cache_key not in check_keys_by_batch_grader:
+            resolved_checks: set[str] = set()
+            if clean_batch is not None and r.surface != SURFACE_LABEL_OUTSIDE_100:
+                try:
+                    batch_items = get_mixed_batch_items(sid)
+                except Exception:
+                    batch_items = []
+                resolved_checks.update(
+                    str(it["item_key"])
+                    for it in batch_items
+                    if it.get("item_key")
+                    and (it.get("is_check") or it.get("check_kind") in ("planted", "known_clean"))
+                )
+                if not resolved_checks and sid.startswith("label-triage-daily-"):
+                    try:
+                        if export_owner_kept is None:
+                            export_owner_kept = await _load_owner_kept_triage_cards(
+                                db, slate_cache=export_slate_cache
+                            )
+                        spec_exp, _ = await _resolve_label_batch_spec(
+                            db,
+                            sid,
+                            owner=False,
+                            request=request,
+                            clean_grader=row_grader,
+                            allowed_categories=None,
+                            owner_kept_cards=export_owner_kept,
+                            slate_cache=export_slate_cache,
+                        )
+                        resolved_checks.update(
+                            str(chk.get("item_key") or "")
+                            for chk in (
+                                *(spec_exp.get("planted_items") or ()),
+                                *(spec_exp.get("known_clean_items") or ()),
+                            )
+                            if chk.get("item_key")
+                        )
+                    except Exception:
+                        pass
+            check_keys_by_batch_grader[ck_cache_key] = resolved_checks
+        is_check_key = (
+            ikey in check_keys_by_batch_grader[ck_cache_key]
+            or _row_is_check_snapshot(r)
+            or ikey.startswith("chk-")
+        )
         item_kind = (
             outside_item_kinds.get(ikey)
             if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)

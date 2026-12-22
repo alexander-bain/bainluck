@@ -762,14 +762,45 @@ describe("#16314 Back / Undo on /grade/label", () => {
       await flushEffects();
       await openFirstCard(container);
 
-      // Case A: User retries locked check with a different choice ("drop") -> locked message + Next button shown.
+      // Case A: User opens the REAL Optional note input, enters a replacement note, and retries locked check with a different choice ("drop").
+      const noteToggleA = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+      expect(noteToggleA).not.toBeNull();
+      await act(async () => {
+        noteToggleA!.click();
+      });
+      await flushEffects();
+      const noteInputA = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement | null;
+      expect(noteInputA).not.toBeNull();
+      await act(async () => {
+        setInputValue(noteInputA!, "Unsaved replacement note");
+      });
+      await flushEffects();
       await act(async () => {
         findChoiceButton(container, "Drop").click();
       });
       await flushEffects();
       expect(container.textContent).toContain("This check card was already locked with your first answer.");
+      // Immediately (BEFORE Next/Back), visible note must be the server's saved note and locked!
+      const lockedInputA = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement | null;
+      expect(lockedInputA).not.toBeNull();
+      expect(lockedInputA!.value).toBe("Original note");
+      expect(lockedInputA!.readOnly).toBe(true);
+      expect(lockedInputA!.disabled).toBe(true);
       const nextBtn = container.querySelector('[data-testid="label-forward-button"]') as HTMLButtonElement | null;
       expect(nextBtn).not.toBeNull();
+      // Advance then step Back -> saved note stays "Original note" and locked.
+      await act(async () => {
+        nextBtn!.click();
+      });
+      await flushEffects();
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      const backInputA = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement | null;
+      expect(backInputA).not.toBeNull();
+      expect(backInputA!.value).toBe("Original note");
+      expect(backInputA!.disabled).toBe(true);
 
       // Case B: Reload and submit matching choice "keep" with unsaved optional note -> Back displays "Original note".
       await act(async () => {
@@ -784,21 +815,18 @@ describe("#16314 Back / Undo on /grade/label", () => {
         });
         await flushEffects();
         await openFirstCard(container2);
-        const noteToggle = container2.querySelector('[data-testid="label-note-toggle"]') as HTMLButtonElement | null;
-        if (noteToggle) {
-          await act(async () => {
-            noteToggle.click();
-          });
-          await flushEffects();
-          const noteArea = container2.querySelector("textarea") as HTMLTextAreaElement | null;
-          if (noteArea) {
-            await act(async () => {
-              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(noteArea, "Unsaved replacement note");
-              noteArea.dispatchEvent(new Event("input", { bubbles: true }));
-            });
-            await flushEffects();
-          }
-        }
+        const noteToggle = container2.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+        expect(noteToggle).not.toBeNull();
+        await act(async () => {
+          noteToggle!.click();
+        });
+        await flushEffects();
+        const noteArea = container2.querySelector('input[aria-label="Optional note"]') as HTMLInputElement | null;
+        expect(noteArea).not.toBeNull();
+        await act(async () => {
+          setInputValue(noteArea!, "Unsaved replacement note");
+        });
+        await flushEffects();
         await act(async () => {
           findChoiceButton(container2, "Keep").click();
         });
@@ -807,9 +835,10 @@ describe("#16314 Back / Undo on /grade/label", () => {
           (container2.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
         });
         await flushEffects();
-        const restoredNoteEl = container2.querySelector("textarea, input") as HTMLTextAreaElement | HTMLInputElement | null;
-        expect(restoredNoteEl?.value ?? container2.textContent).toContain("Original note");
-        expect(restoredNoteEl?.value ?? "").not.toContain("Unsaved replacement note");
+        const restoredNoteEl = container2.querySelector('input[aria-label="Optional note"]') as HTMLInputElement | null;
+        expect(restoredNoteEl).not.toBeNull();
+        expect(restoredNoteEl!.value).toBe("Original note");
+        expect(restoredNoteEl!.disabled).toBe(true);
         expect(container2.textContent).not.toContain("Unsaved replacement note");
       } finally {
         await act(async () => {

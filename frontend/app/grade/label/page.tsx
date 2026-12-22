@@ -177,6 +177,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : expert;
   const [grader, setGrader] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>("intro");
+  const stageRef = useRef<Stage>("intro");
+  stageRef.current = stage;
+  const expectedServerGraderRef = useRef<string | null>(null);
   useCardEarnings(showEarnings && stage !== "intro" && stage !== "summary", secret, earnings, setEarnings);
   const [exampleIdx, setExampleIdx] = useState(0);
   const [examplePick, setExamplePick] = useState<string | null>(null);
@@ -348,7 +351,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const standard = available.find((b) => b.completed_count < b.total_items);
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
-        setError(null);
+        if (res.grader && typeof res.grader === "string") {
+          expectedServerGraderRef.current = res.grader;
+        }
+        setError((prev) => (prev && stageRef.current === "summary" ? prev : null));
         setBatchesError(false);
         setBatchesErrorStatus(null);
       } catch (e: unknown) {
@@ -492,7 +498,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
           );
           if (request !== summaryRequest.current) return;
-          if (!res || res.batch_id !== batchId) {
+          if (
+            !res ||
+            res.batch_id !== batchId ||
+            (expectedServerGraderRef.current &&
+              typeof (res as { grader?: unknown }).grader === "string" &&
+              ((res as { grader?: string }).grader || "").toLowerCase() !==
+                expectedServerGraderRef.current.toLowerCase())
+          ) {
             setSummary(null);
             setError("Could not verify these totals. Reopen this set to check your progress.");
             return;
@@ -778,6 +791,26 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
+        const expectedGraderKey = isAccountLabeler ? expectedServerGraderRef.current : grader;
+        const graderMismatch = Boolean(
+          expectedGraderKey &&
+            typeof answerPayload?.grader === "string" &&
+            answerPayload.grader.toLowerCase() !== expectedGraderKey.toLowerCase(),
+        );
+        const surfaceMismatch = Boolean(
+          batchDetail.surface &&
+            typeof answerPayload?.surface === "string" &&
+            answerPayload.surface !== batchDetail.surface,
+        );
+        const expertMismatch = Boolean(
+          isAccountLabeler &&
+            typeof answerPayload?.expert === "boolean" &&
+            answerPayload.expert !== effectiveExpert,
+        );
+        if (graderMismatch || surfaceMismatch || expertMismatch) {
+          setError("Could not verify this answer. Try again or reload the inbox.");
+          return;
+        }
         if (
           answerPayload?.status === "ok" &&
           answerPayload.batch_id === batchDetail.batch_id &&
@@ -788,6 +821,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           choices.some((c) => c.value === answerPayload.answer) &&
           answerPayload.answer !== answer
         ) {
+          const savedLockedNote = answerPayload.note ?? "";
           if (answerPayload.check_feedback?.line) {
             setLastCheckFeedback(answerPayload.check_feedback);
           }
@@ -797,12 +831,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           if (typeof answerPayload.daily_streak === "number") {
             setDailyStreak(answerPayload.daily_streak);
           }
+          setNote(savedLockedNote);
+          setNoteOpen(savedLockedNote.length > 0);
+          setFixNote("");
+          setPendingFixTag(null);
           if (canUseBack) {
             setSessionAnswers((prev) => ({
               ...prev,
               [item.item_key]: {
                 answer: answerPayload.answer,
-                note: answerPayload.note ?? "",
+                note: savedLockedNote,
                 fixNote: "",
                 fixTag: null,
                 lockedCheck: true,
@@ -1857,14 +1895,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             {!inInbox && !pendingFix && (
               <div className="mt-2.5">
                 {!noteOpen && !typing ? (
-                  <button
-                    type="button"
-                    data-testid="label-add-note-link"
-                    onClick={() => setNoteOpen(true)}
-                    className="text-xs font-medium text-accent-brand hover:underline"
-                  >
-                    Add a note
-                  </button>
+                  !isLockedCheckCard && (
+                    <button
+                      type="button"
+                      data-testid="label-add-note-link"
+                      onClick={() => setNoteOpen(true)}
+                      className="text-xs font-medium text-accent-brand hover:underline"
+                    >
+                      Add a note
+                    </button>
+                  )
                 ) : (
                   <input
                     key={item.item_key}
@@ -1872,11 +1912,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     className="mt-1 min-h-11 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-base font-normal text-text-primary"
                     placeholder={typing ? "Use your own words" : "What looks wrong?"}
                     value={note}
-                    readOnly={saving}
+                    readOnly={saving || isLockedCheckCard}
+                    disabled={isLockedCheckCard}
                     autoComplete="off"
                     maxLength={typing ? 150 : MAX_OPTIONAL_NOTE_INPUT_LENGTH}
                     onChange={(e) => {
-                      if (saving) return;
+                      if (saving || isLockedCheckCard) return;
                       setNote(e.target.value);
                       setError(null);
                     }}
