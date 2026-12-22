@@ -35,13 +35,20 @@ CREATE TABLE IF NOT EXISTS tier2_verdicts (
 """
 
 
-def _members(conn, development_panel=0):
+def _index_members(rows, *, traded_only):
+    return {
+        a["atom_id"]: a
+        for a in _pick_representative_per_twin(rows, traded_only=traded_only)
+    }
+
+
+def _members(conn, development_panel=0, *, traded_only=False):
     conn.row_factory = sqlite3.Row
     rows = _semantic_atoms(conn, development_panel)
-    return {a["atom_id"]: a for a in _pick_representative_per_twin(rows)}
+    return _index_members(rows, traded_only=traded_only)
 
 
-def _binding(candidate, atoms, model, *, development_panel=0):
+def _binding(candidate, atoms, model, *, development_panel=0, traded_only=False):
     """Recompute the canonical card. Never trust a mutable caller's bridge."""
     if not all(aid in atoms for aid in candidate.atom_ids):
         return None
@@ -78,9 +85,13 @@ def _binding(candidate, atoms, model, *, development_panel=0):
         }
         for m in members
     ]
+    # Bind the representative rule without changing historical receipt hashes.
+    version = "tier2-v1" if development_panel else "tier2-relations-v2"
+    if traded_only:
+        version = "tier2-traded-v1"
     digest = sha256_json(
         [
-            "tier2-v1" if development_panel else "tier2-relations-v2",
+            version,
             model,
             gen,
             candidate.combo_id,
@@ -111,6 +122,7 @@ async def verify_combinations(
     resume: bool = False,
     model: str = _MODEL,
     development_panel: int = 0,
+    evidence: dict | None = None,
 ) -> dict[str, int]:
     """Run through the budgeted adapter, strictly within one ranked shortlist.
 
@@ -120,10 +132,17 @@ async def verify_combinations(
     """
     if not 1 <= limit <= 300:
         raise ValueError("Tier 2 shortlist limit must be between 1 and 300")
+    traded_only = evidence is not None
+    if traded_only:
+        from .competitive import selection_input
+
+        if development_panel:
+            raise ValueError("cannot change a historical panel")
+        selection_input(evidence)
     counts = Counter()
     seen = set()
     with closing(sqlite3.connect(str(warehouse_db_path))) as conn:
-        atoms = _members(conn, development_panel)
+        atoms = _members(conn, development_panel, traded_only=traded_only)
         verdicts = (
             "tier2_development_verdicts" if development_panel else "tier2_verdicts"
         )
@@ -137,7 +156,8 @@ async def verify_combinations(
                 break
             identity = frozenset(candidate.atom_ids)
             binding = _binding(
-                candidate, atoms, model, development_panel=development_panel
+                candidate, atoms, model, development_panel=development_panel,
+                traded_only=traded_only,
             )
             if binding is None or identity in seen:
                 counts["excluded"] += 1
@@ -284,7 +304,11 @@ def _approved(warehouse_db_path, model, candidates=None):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tier2_verdicts'"
         ).fetchone():
             return {}
-        atoms = _members(conn)
+        conn.row_factory = sqlite3.Row
+        rows = _semantic_atoms(conn)
+        # Unscoped readers must replay both generations. Never mix representatives
+        # across policies or accept an old digest for a newly chosen copy.
+        indexes = {mode: _index_members(rows, traded_only=mode) for mode in (False, True)}
         approved = {}
         for row in conn.execute(
             """SELECT * FROM tier2_verdicts WHERE model=?
@@ -293,20 +317,22 @@ def _approved(warehouse_db_path, model, candidates=None):
         ):
             ids = tuple(json.loads(row["ordered_ids"]))
             key = row["combo_id"], ids
-            if not all(i in atoms for i in ids):
-                continue
             gen = row["generator"]
             if row["status"] != (_local_status(gen) or "verified"):
                 continue
-            if candidates is None:
-                candidate = _build_candidate(gen, [atoms[i] for i in ids])
-            else:
-                candidate = candidates.get(key)
-            if candidate and _binding(candidate, atoms, model) == (
-                row["input_sha"],
-                row["display_sha"],
-            ):
-                approved[key] = row
+            for traded_only, atoms in indexes.items():
+                if not all(i in atoms for i in ids):
+                    continue
+                if candidates is None:
+                    candidate = _build_candidate(gen, [atoms[i] for i in ids])
+                else:
+                    candidate = candidates.get(key)
+                if candidate and _binding(candidate, atoms, model, traded_only=traded_only) == (
+                    row["input_sha"],
+                    row["display_sha"],
+                ):
+                    approved[key] = row
+                    break
         return approved
 
 

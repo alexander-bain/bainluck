@@ -955,10 +955,16 @@ def _load_valid_atoms(
     ]
 
 
-def _pick_representative_per_twin(atoms: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep the highest-familiarity / highest-volume representative per twin cluster."""
+def _pick_representative_per_twin(
+    atoms: list[dict[str, Any]], *, traded_only: bool = False
+) -> list[dict[str, Any]]:
+    """Apply the fresh volume floor before comparing familiarity within a twin."""
+    from .competitive import has_trading_volume
+
     best: dict[str, dict[str, Any]] = {}
     for a in atoms:
+        if traded_only and not has_trading_volume(a):
+            continue
         key = a.get("twin_equivalence_id") or a["atom_id"]
         cur = best.get(key)
         if cur is None:
@@ -2246,9 +2252,11 @@ def semantic_shortlist(
         raise ValueError("Tier 2 requires a shortlist of at most 300")
     with closing(sqlite3.connect(str(path))) as conn:
         conn.row_factory = sqlite3.Row
-        # Tier 2 binds the original twin representative and exact source keys.
-        # Keep screen metadata out of the verification digest for older receipts.
-        atoms = _pick_representative_per_twin(_semantic_atoms(conn, development_panel))
+        # Limit only the representative pool. The exposure graph below still
+        # reads every copy, including inactive links to earlier and reserved rows.
+        atoms = _pick_representative_per_twin(
+            _semantic_atoms(conn, development_panel), traded_only=evidence is not None
+        )
         if evidence is not None:
             from .competitive import selection_input, screen_member
             from .fresh_trial import FreshTrial

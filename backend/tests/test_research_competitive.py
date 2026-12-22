@@ -314,3 +314,114 @@ def test_screen_link_does_not_erase_distinct_outcomes_of_one_protagonist(db):
     ]
     info["waves"]["8"][0]["entity_cluster"] = "North"
     assert not semantic_shortlist(db, evidence=info)
+
+
+def _duplicate_pair(db, *, inactive_first, volume=0, familiarity=3.1):
+    from tools.research_loop.atomize import _make_twin_equivalence_id
+
+    copies = [("North launches", 42, 3.0), ("North launches?", volume, familiarity)]
+    if inactive_first:
+        copies.reverse()
+    rows = [*copies, ("South launches", 42, 3.0)]
+    for i, (title, _, _) in enumerate(rows):
+        fixtures.atom(db, title, title.split()[0], p=0.4 if i == 2 else 0.2)
+    info = evidence(db)
+    info.update(
+        through_wave=8,
+        snapshot_id="s",
+        screen={str(i): annotation(t.split()[0]) for i, (t, _, _) in enumerate(rows)},
+    )
+    info["waves"]["8"] = [{"atom_id": "old8"}]
+    with closing(init_warehouse(db)) as conn, conn:
+        for i, (title, traded, fam) in enumerate(rows):
+            conn.execute(
+                "UPDATE market_atoms SET source=?, volume_24h=?, twin_equivalence_id=? "
+                "WHERE atom_id=?",
+                (f"fixture-{i}", traded, _make_twin_equivalence_id(title), str(i)),
+            )
+            conn.execute(
+                "UPDATE atom_semantics SET familiarity_score=? WHERE atom_id=?",
+                (fam, str(i)),
+            )
+    return info
+
+
+@pytest.mark.parametrize("inactive_first", [True, False])
+@pytest.mark.parametrize("volume", [0, None, -1])
+def test_fresh_traded_copy_survives_shortlist_verification_and_replay(
+    db, inactive_first, volume
+):
+    info = _duplicate_pair(db, inactive_first=inactive_first, volume=volume)
+    traded = "1" if inactive_first else "0"
+    [card] = semantic_shortlist(db, evidence=info)
+    assert set(card.atom_ids) == {traded, "2"}
+    adapter = fixtures.Adapter()
+    assert fixtures.check(db, [card], adapter, evidence=info)["verified"] == 1
+    assert fixtures.check(db, [card], adapter, evidence=info, resume=True)["cached"] == 1
+    assert len(adapter.calls) == 1
+    assert fixtures.verified_combinations(db, [card]) == [card]
+    key = (card.combo_id, card.atom_ids)
+    assert fixtures.verified_bindings(db) == {key: "verified"}
+    assert key in fixtures.verified_display_sha(db)
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute("UPDATE market_atoms SET volume_24h=0 WHERE atom_id=?", (traded,))
+    assert not semantic_shortlist(db, evidence=info)
+    assert not fixtures.verified_bindings(db)
+
+
+@pytest.mark.parametrize("origin", ["reserved", "prior_member", "prior_cluster"])
+def test_inactive_copy_still_carries_history(db, origin):
+    info = _duplicate_pair(db, inactive_first=True)
+    assert len(semantic_shortlist(db, evidence=info)) == 1
+    if origin == "reserved":
+        info["reserved"] = [{"atom_id": "0"}]
+    elif origin == "prior_member":
+        info["waves"]["8"] = [{"atom_id": "0"}]
+    else:
+        info["screen"]["0"] = annotation("earlier name")
+        info["waves"]["8"] = [{"atom_id": "old8", "entity_cluster": "earlier name"}]
+    assert not semantic_shortlist(db, evidence=info)
+
+
+def test_existing_unscreened_receipt_keeps_original_copy(db):
+    info = _duplicate_pair(db, inactive_first=False)
+    [old] = semantic_shortlist(db)
+    assert set(old.atom_ids) == {"1", "2"}
+    adapter = fixtures.Adapter()
+    assert fixtures.check(db, [old], adapter)["verified"] == 1
+    assert fixtures.check(db, [old], adapter, resume=True)["cached"] == 1
+    assert fixtures.verified_combinations(db, [old]) == [old]
+    assert fixtures.check(db, [old], adapter, evidence=info)["shortlisted"] == 0
+    assert len(adapter.calls) == 1
+
+
+def test_inactive_copy_connects_to_reserved_third_story(db):
+    info = _duplicate_pair(db, inactive_first=False)
+    fixtures.atom(db, "West launches", "West")
+    info["screen"]["1"] = annotation("earlier name")
+    info["screen"]["3"] = annotation("earlier name")
+    assert len(semantic_shortlist(db, evidence=info)) == 1
+    info["reserved"] = [{"atom_id": "3"}]
+    assert not semantic_shortlist(db, evidence=info)
+
+
+def test_legacy_receipt_cannot_switch_to_traded_rule_on_replay(db):
+    info = _duplicate_pair(db, inactive_first=False, familiarity=2.9)
+    [card] = semantic_shortlist(db)
+    assert fixtures.check(db, [card], fixtures.Adapter())["verified"] == 1
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute("UPDATE atom_semantics SET familiarity_score=3.1 WHERE atom_id='1'")
+    [fresh] = semantic_shortlist(db, evidence=info)
+    assert fresh.atom_ids == card.atom_ids
+    assert not fixtures.verified_bindings(db)
+
+
+def test_newly_trading_preferred_copy_invalidates_fresh_receipt(db):
+    info = _duplicate_pair(db, inactive_first=False)
+    [card] = semantic_shortlist(db, evidence=info)
+    assert fixtures.check(db, [card], fixtures.Adapter(), evidence=info)["verified"] == 1
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute("UPDATE market_atoms SET volume_24h=42 WHERE atom_id='1'")
+    [fresh] = semantic_shortlist(db, evidence=info)
+    assert set(fresh.atom_ids) == {"1", "2"}
+    assert not fixtures.verified_bindings(db)

@@ -32,6 +32,11 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def has_trading_volume(atom):
+    volume = atom.get("volume_24h")
+    return _number(volume) and volume > 0
+
+
 def selection_input(evidence):
     """Selection provenance stays outside model features and blinded displays."""
     if type(evidence.get("through_wave")) is not int or evidence["through_wave"] < 8:
@@ -71,12 +76,10 @@ def screen_member(atom, screen):
     ):
         return None
     cluster = cluster_key(row)
-    volume = atom.get("volume_24h")
     salience = row.get("salience_0_4")
     if (
         not cluster
-        or not _number(volume)
-        or volume <= 0
+        or not has_trading_volume(atom)
         or not _number(salience)
         or not 3 <= salience <= 4
     ):
