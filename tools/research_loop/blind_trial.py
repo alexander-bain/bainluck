@@ -96,7 +96,8 @@ def face(row, atoms):
     )
     card = draft["card"]
     if (
-        any(x["percent"] is not None for x in card["preview_rows"])
+        [x["label"] for x in card["preview_rows"]] != [a["label"], b["label"]]
+        or any(x["percent"] is not None for x in card["preview_rows"])
         or len({x["label"].casefold() for x in card["preview_rows"]}) != 2
     ):
         raise ValueError("invalid blind face")
@@ -265,8 +266,12 @@ def compile_trial(data, expected, *, seed, stamp):
     return blind, manifest, sha256_json(manifest)
 
 
-def score(blind, manifest, pin, answers):
+def score(blind, manifest, pin, answers, *, first_saves):
     """One exact audience, complete first saves. No guessing unobserved labels.
+
+    first_saves maps each draft to sha256_json([pin, answer]) independently
+    recorded by the source at first save. Rehashing the latest export cannot
+    establish this provenance.
 
     Every changed slot is observed. Each sampled common slot represents three
     by Horvitz-Thompson. The common term cancels exactly in the paired delta.
@@ -275,8 +280,12 @@ def score(blind, manifest, pin, answers):
         raise ValueError("changed trial")
     mapping = manifest["mapping"]
     records = {r["key"]: r for r in manifest["forecast"]}
+    if not isinstance(first_saves, dict) or set(first_saves) != set(mapping):
+        raise ValueError("incomplete first saves")
     labels = {}
     for answer in answers:
+        if first_saves.get(answer["draft_id"]) != sha256_json([pin, answer]):
+            raise ValueError("changed first saves")
         k = mapping[answer["draft_id"]]
         r = records[k]
         if (
@@ -311,7 +320,8 @@ def score(blind, manifest, pin, answers):
     p = min(1, 2 * sum(math.comb(n, j) for j in range(min(wins, losses) + 1)) / 2**n)
     return {
         "panels": len(cells),
-        "informative_panels": sum(
+        "discordant_swaps": n,
+        "variable_panels": sum(
             bool(hits & (a | b)) and not (a | b) <= hits for a, b in cells
         ),
         "delta_great20": (wins - losses) / PANELS,

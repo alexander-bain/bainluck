@@ -119,7 +119,7 @@ def answers(blind, m):
 def test_score_matches_full_contrast_and_rejects_tampering():
     blind, m, pin = compile_fixture(fixture())
     saves = answers(blind, m)
-    report = trial.score(blind, m, pin, saves)
+    report = trial.score(blind, m, pin, saves, first_saves=receipts(pin, saves))
     assert report["delta_great20"] == 5
     assert report["matched_p"] == 2 / 2**30
     assert report["ht_per20"][1]["great"] == 5
@@ -138,12 +138,14 @@ def test_score_matches_full_contrast_and_rejects_tampering():
         ],
     ]:
         with pytest.raises(ValueError):
-            trial.score(blind, m, pin, bad)
+            trial.score(blind, m, pin, bad, first_saves=receipts(pin, saves))
     with pytest.raises(ValueError):
-        trial.score(blind[::-1], m, pin, saves)
+        trial.score(blind[::-1], m, pin, saves, first_saves=receipts(pin, saves))
     for field in ("proof", "tickets", "forecast", "mapping", "power"):
         with pytest.raises(ValueError):
-            trial.score(blind, {**m, field: None}, pin, saves)
+            trial.score(
+                blind, {**m, field: None}, pin, saves, first_saves=receipts(pin, saves)
+            )
 
 
 @pytest.mark.parametrize(
@@ -253,3 +255,39 @@ def test_missing_inventory_and_daily():
         {"exposure_clear": False},
     ):
         assert trial.daily_counts([a, {**b, **mutation}], days=days)["suggestions"] == 0
+
+
+def test_lossy_label_blocked_before_fingerprint():
+    data = fixture()
+    a = {r["key"]: r for r in data["market_atoms"]}
+    r = data["forecasts"][0]
+    a[r["members"][1]]["label"] = (
+        "A very long description of the venue for the festival orchestra performing a new work before June"
+    )
+    with pytest.raises(ValueError, match="blind face"):
+        trial.face(r, a)
+
+
+def test_revision_only_cannot_replace_first_saves():
+    blind, m, pin = compile_fixture(fixture())
+    first = answers(blind, m)
+    revised = [
+        {**r, "grade": "great" if r["grade"] == "keep" else "keep", "graded": stamp(6)}
+        for r in first
+    ]
+    with pytest.raises(ValueError, match="first saves"):
+        trial.score(blind, m, pin, revised, first_saves=receipts(pin, first))
+    with pytest.raises(ValueError, match="first saves"):
+        trial.score(blind, m, pin, first, first_saves={})
+    stable = trial.score(blind, m, pin, first[::-1], first_saves=receipts(pin, first))
+    assert stable["discordant_swaps"] == 30
+    same = {k for cell in m["panels"] for k in cell["changes"][0]}
+    for r in first:
+        r["grade"] = "great" if m["mapping"][r["draft_id"]] in same else "keep"
+    concordant = trial.score(blind, m, pin, first, first_saves=receipts(pin, first))
+    assert concordant["variable_panels"] == 6
+    assert concordant["matched_p"] == 1 and concordant["discordant_swaps"] == 0
+
+
+def receipts(pin, rows):
+    return {r["draft_id"]: sha256_json([pin, r]) for r in rows}
