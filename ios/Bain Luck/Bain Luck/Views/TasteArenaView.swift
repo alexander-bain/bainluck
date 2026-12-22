@@ -31,16 +31,23 @@ struct TasteArenaView: View {
 
                     if let deck = model.currentDuel?.deck {
                         if deck.mode == "staged_wave",
-                           let completed = deck.completedCards,
+                           let answered = deck.answeredCards ?? deck.completedCards,
                            let total = deck.totalCards,
                            total > 0 {
+                            let unpaired = deck.unpairedCards ?? 0
+                            let offeredUnanswered = deck.offeredUnansweredCards ?? 0
+                            let suffix = [
+                                deck.remainingCards.map { "\($0) pairable" },
+                                unpaired > 0 ? "\(unpaired) unpaired" : nil,
+                                offeredUnanswered > 0 ? "\(offeredUnanswered) unanswered \(offeredUnanswered == 1 ? "offer" : "offers")" : nil,
+                            ].compactMap { $0 }.joined(separator: " · ")
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
                                     Text(deck.batchLabel)
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(DS.textPrimary)
                                     Spacer()
-                                    Text("\(completed)/\(total) done\(deck.remainingCards.map { " · \($0) left" } ?? "")")
+                                    Text("\(answered) of \(total) answered\(suffix.isEmpty ? "" : " · \(suffix)")")
                                         .font(.caption2.weight(.semibold))
                                         .monospacedDigit()
                                         .foregroundStyle(DS.textSecondaryReadable)
@@ -50,8 +57,8 @@ struct TasteArenaView: View {
                                         Capsule().fill(DS.trackBg)
                                         Capsule()
                                             .fill(DS.emerald)
-                                            .frame(width: geo.size.width * max(0.04, min(1.0, Double(completed) / Double(total))))
-                                            .motionAnimation(.easeOut(duration: 0.3), value: completed, reduceMotion: reduceMotion)
+                                            .frame(width: geo.size.width * max(0.04, min(1.0, Double(answered) / Double(total))))
+                                            .motionAnimation(.easeOut(duration: 0.3), value: answered, reduceMotion: reduceMotion)
                                     }
                                 }
                                 .frame(height: 6)
@@ -91,12 +98,55 @@ struct TasteArenaView: View {
                                 .font(.headline)
                                 .foregroundStyle(DS.textPrimary)
                             Text(
-                                deck.totalCards.map { "You finished all \($0) staged cards in this wave." }
-                                    ?? "You finished every staged card in this wave."
+                                deck.totalCards.map { "You answered all \($0) staged cards in this wave." }
+                                    ?? "You answered every staged card in this wave."
                             )
                             .font(.subheadline)
                             .foregroundStyle(DS.textSecondaryReadable)
                             .multilineTextAlignment(.center)
+                            HStack(spacing: 10) {
+                                Button("Practice on live markets") {
+                                    Task { await model.startFreePlay() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(DS.emerald)
+                                if model.canGoBack {
+                                    Button("Back") {
+                                        Task { await model.goBackToPreviousDuel() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
+                    } else if let deck = model.currentDuel?.deck,
+                              (deck.mode == "no_pairs_left" || deck.noPairsAvailable == true) && !model.freePlayMode {
+                        let answered = deck.answeredCards ?? deck.completedCards ?? 0
+                        let total = deck.totalCards ?? 0
+                        let unpaired = deck.unpairedCards ?? 0
+                        let offeredUnanswered = deck.offeredUnansweredCards ?? 0
+                        VStack(spacing: 12) {
+                            Text("No compatible pairs left in \(deck.waveLabel ?? "this wave")")
+                                .font(.headline)
+                                .foregroundStyle(DS.textPrimary)
+                                .multilineTextAlignment(.center)
+                            Text("\(answered) of \(total) cards answered.")
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            if unpaired > 0 || offeredUnanswered > 0 {
+                                let parts = [
+                                    unpaired > 0 ? "\(unpaired) left without a partner — finish single cards in Classic Inbox." : nil,
+                                    offeredUnanswered > 0 ? "\(offeredUnanswered) previously opened without a saved answer." : nil,
+                                ].compactMap { $0 }.joined(separator: " ")
+                                Text(parts)
+                                    .font(.caption)
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .multilineTextAlignment(.center)
+                            }
                             HStack(spacing: 10) {
                                 Button("Practice on live markets") {
                                     Task { await model.startFreePlay() }

@@ -68,13 +68,18 @@ export interface RevealedOption {
 }
 
 export interface DeckProgress {
-  mode: "staged_wave" | "wave_complete" | "live_pool";
+  mode: "staged_wave" | "wave_complete" | "no_pairs_left" | "live_pool";
   wave_label: string | null;
   batch_id: string | null;
   batch_label: string;
   completed_cards: number | null;
+  answered_cards?: number | null;
+  offered_unanswered_cards?: number | null;
+  unpaired_cards?: number | null;
   total_cards: number | null;
   remaining_cards: number | null;
+  all_answered?: boolean;
+  no_pairs_available?: boolean;
   wave_complete: boolean;
 }
 

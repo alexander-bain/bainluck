@@ -924,7 +924,10 @@ async def _load_staged_draft_cards(
         eligible_batches.sort(key=lambda b: (0 if "combo" in b.lower() else 1, b))
 
         # Fail-closed per-grader grade & prior-offer checks (no swallowed exceptions).
-        draft_excluded_by_batch: dict[str, set[str]] = {b: set() for b in eligible_batches}
+        # Separate uid's SAVED answers strictly from withheld/unattributed exclusions
+        # so withheld or unanswered-offered cards never inflate answered_cards.
+        draft_answered_by_uid: dict[str, set[str]] = {b: set() for b in eligible_batches}
+        draft_withheld_by_batch: dict[str, set[str]] = {b: set() for b in eligible_batches}
         owner_grader_tag = f"user:{uid}"
         g_res = await db.execute(
             select(RankingGrade.slate_id, RankingGrade.item_key, RankingGrade.grader).where(
@@ -935,40 +938,48 @@ async def _load_staged_draft_cards(
         for slate_id, item_key, grader in g_res.all():
             sb = str(slate_id or "")
             ik = str(item_key or "").strip()
-            if sb not in draft_excluded_by_batch or not ik:
+            if sb not in draft_answered_by_uid or not ik:
                 continue
             grader_str = str(grader or "").strip()
-            if not grader_str or not grader_str.startswith("user:") or grader_str == owner_grader_tag:
-                draft_excluded_by_batch[sb].add(ik)
+            if grader_str == owner_grader_tag:
+                draft_answered_by_uid[sb].add(ik)
+            elif not grader_str or not grader_str.startswith("user:"):
+                draft_withheld_by_batch[sb].add(ik)
 
-        arena_excluded_ids: set[int] = set()
-        arena_excluded_draft_keys: set[str] = set()
+        arena_answered_by_uid_ids: set[int] = set()
+        arena_answered_by_uid_draft_keys: set[str] = set()
+        arena_withheld_ids: set[int] = set()
+        arena_withheld_draft_keys: set[str] = set()
         a_res = await db.execute(
             select(RankingGrade.item_key, RankingGrade.served_card_json).where(
                 RankingGrade.surface == TASTE_ARENA_SURFACE
             )
         )
         for item_key, served in a_res.all():
-            exclude_row = False
+            bucket_ids: Optional[set[int]] = None
+            bucket_keys: Optional[set[str]] = None
             if not isinstance(served, dict) or served.get("user_id") is None:
-                exclude_row = True
+                bucket_ids = arena_withheld_ids
+                bucket_keys = arena_withheld_draft_keys
             else:
                 try:
                     if int(served["user_id"]) == uid:
-                        exclude_row = True
+                        bucket_ids = arena_answered_by_uid_ids
+                        bucket_keys = arena_answered_by_uid_draft_keys
                 except (TypeError, ValueError):
-                    exclude_row = True
-            if not exclude_row:
+                    bucket_ids = arena_withheld_ids
+                    bucket_keys = arena_withheld_draft_keys
+            if bucket_ids is None or bucket_keys is None:
                 continue
             if item_key:
                 for part in str(item_key).split(":"):
                     if part.isdigit():
-                        arena_excluded_ids.add(int(part))
+                        bucket_ids.add(int(part))
             if isinstance(served, dict):
                 for cid_key in ("card_a_id", "card_b_id"):
                     raw_cid = served.get(cid_key)
                     if isinstance(raw_cid, int) or (isinstance(raw_cid, str) and raw_cid.isdigit()):
-                        arena_excluded_ids.add(int(raw_cid))
+                        bucket_ids.add(int(raw_cid))
                 for b_key, k_key in (
                     ("draft_batch_a", "draft_key_a"),
                     ("draft_batch_b", "draft_key_b"),
@@ -976,10 +987,12 @@ async def _load_staged_draft_cards(
                     b_val = str(served.get(b_key) or "").strip()
                     k_val = str(served.get(k_key) or "").strip()
                     if b_val and k_val:
-                        arena_excluded_draft_keys.add(f"{b_val}:{k_val}")
+                        bucket_keys.add(f"{b_val}:{k_val}")
 
         all_by_batch: dict[str, list[dict[str, Any]]] = {}
         unseen_by_batch: dict[str, list[dict[str, Any]]] = {}
+        answered_cards = 0
+        offered_unanswered_cards = 0
         for bid in eligible_batches:
             valid_cards: list[dict[str, Any]] = []
             unseen_cards: list[dict[str, Any]] = []
@@ -991,14 +1004,25 @@ async def _load_staged_draft_cards(
                     continue
                 valid_cards.append(converted)
                 ik = str(converted["draft_item_key"])
+                cid = int(converted["id"])
                 pair_key = f"{bid}:{ik}"
-                if (
-                    ik in draft_excluded_by_batch[bid]
+                is_answered = (
+                    ik in draft_answered_by_uid[bid]
+                    or pair_key in arena_answered_by_uid_draft_keys
+                    or cid in arena_answered_by_uid_ids
+                )
+                if is_answered:
+                    answered_cards += 1
+                    continue
+                is_offered_or_withheld = (
+                    ik in draft_withheld_by_batch[bid]
                     or pair_key in prior_offered_draft_keys
-                    or pair_key in arena_excluded_draft_keys
-                    or int(converted["id"]) in seen_ids
-                    or int(converted["id"]) in arena_excluded_ids
-                ):
+                    or pair_key in arena_withheld_draft_keys
+                    or cid in seen_ids
+                    or cid in arena_withheld_ids
+                )
+                if is_offered_or_withheld:
+                    offered_unanswered_cards += 1
                     continue
                 unseen_cards.append(converted)
             all_by_batch[bid] = valid_cards
@@ -1009,10 +1033,16 @@ async def _load_staged_draft_cards(
             return [], None
 
         wave_label = f"Wave {max_wave[0]}{'B' if max_wave[1] else ''}"
-        remaining_cards = sum(
-            len(v) if _has_same_kind_pair(v) else 0 for v in unseen_by_batch.values()
-        )
-        completed_cards = total_cards - remaining_cards
+        remaining_cards = 0
+        unpaired_cards = 0
+        for unseen in unseen_by_batch.values():
+            bins = sum(1 for c in unseen if c.get("kind") == "binary")
+            multis = len(unseen) - bins
+            pairable_in_batch = (bins if bins >= 2 else 0) + (multis if multis >= 2 else 0)
+            remaining_cards += pairable_in_batch
+            unpaired_cards += len(unseen) - pairable_in_batch
+
+        all_answered = total_cards > 0 and answered_cards == total_cards
 
         for bid in eligible_batches:
             unseen = unseen_by_batch[bid]
@@ -1023,21 +1053,48 @@ async def _load_staged_draft_cards(
                     "wave_label": wave_label,
                     "batch_id": bid,
                     "batch_label": f"{wave_label} · {kind_label}",
-                    "completed_cards": completed_cards,
+                    "completed_cards": answered_cards,
+                    "answered_cards": answered_cards,
+                    "offered_unanswered_cards": offered_unanswered_cards,
+                    "unpaired_cards": unpaired_cards,
                     "total_cards": total_cards,
                     "remaining_cards": remaining_cards,
+                    "all_answered": False,
+                    "no_pairs_available": False,
                     "wave_complete": False,
                 }
 
+        if all_answered:
+            return [], {
+                "mode": "wave_complete",
+                "wave_label": wave_label,
+                "batch_id": None,
+                "batch_label": f"{wave_label} Complete",
+                "completed_cards": total_cards,
+                "answered_cards": total_cards,
+                "offered_unanswered_cards": 0,
+                "unpaired_cards": 0,
+                "total_cards": total_cards,
+                "remaining_cards": 0,
+                "all_answered": True,
+                "no_pairs_available": False,
+                "wave_complete": True,
+            }
+
         return [], {
-            "mode": "wave_complete",
+            "mode": "no_pairs_left",
             "wave_label": wave_label,
             "batch_id": None,
-            "batch_label": f"{wave_label} Complete",
-            "completed_cards": total_cards,
+            "batch_label": f"{wave_label} · No pairs left",
+            "completed_cards": answered_cards,
+            "answered_cards": answered_cards,
+            "offered_unanswered_cards": offered_unanswered_cards,
+            "unpaired_cards": unpaired_cards,
             "total_cards": total_cards,
             "remaining_cards": 0,
-            "wave_complete": True,
+            "all_answered": False,
+            "no_pairs_available": True,
+            "wave_complete": False,
         }
     except Exception as exc:  # noqa: BLE001 — fail closed on any unknown eligibility error
         logger.debug("taste_arena staged draft load skipped: %s", type(exc).__name__)
@@ -1219,9 +1276,11 @@ async def build_next_duel(
             eligibility_known=eligibility_known,
         )
 
-    if deck_meta is not None and deck_meta.get("wave_complete"):
+    if deck_meta is not None and (
+        deck_meta.get("wave_complete") or deck_meta.get("no_pairs_available")
+    ):
         return {
-            "duel_id": f"wave_done_{secrets.token_hex(4)}",
+            "duel_id": f"wave_stop_{secrets.token_hex(4)}",
             "card_a": _strip_odds_for_client(_FALLBACK_CARDS[0]),
             "card_b": _strip_odds_for_client(_FALLBACK_CARDS[1]),
             "deck": deck_meta,
@@ -1241,8 +1300,13 @@ async def build_next_duel(
             "batch_id": None,
             "batch_label": "Open Practice · Live Markets",
             "completed_cards": None,
+            "answered_cards": None,
+            "offered_unanswered_cards": None,
+            "unpaired_cards": None,
             "total_cards": None,
             "remaining_cards": None,
+            "all_answered": False,
+            "no_pairs_available": False,
             "wave_complete": False,
         }
     duel_id = f"duel_{secrets.token_hex(8)}"

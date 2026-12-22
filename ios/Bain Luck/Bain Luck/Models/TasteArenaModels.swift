@@ -101,8 +101,13 @@ nonisolated struct TasteArenaDeckProgress: Codable, Sendable, Equatable {
     let batchId: String?
     let batchLabel: String
     let completedCards: Int?
+    let answeredCards: Int?
+    let offeredUnansweredCards: Int?
+    let unpairedCards: Int?
     let totalCards: Int?
     let remainingCards: Int?
+    let allAnswered: Bool?
+    let noPairsAvailable: Bool?
     let waveComplete: Bool
 }
 

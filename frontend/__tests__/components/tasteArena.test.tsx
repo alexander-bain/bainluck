@@ -771,7 +771,7 @@ describe("OwnerArenaCockpit", () => {
     expect(requestedUrls.some((u) => u.endsWith("/api/admin/taste-arena/next-duel"))).toBe(true);
     const progress = container.querySelector('[data-testid="arena-wave-progress"]');
     expect(progress?.textContent).toContain("Wave 9 · Combos");
-    expect(progress?.textContent).toContain("2/10 done · 8 left");
+    expect(progress?.textContent).toContain("2 of 10 answered · 8 pairable");
 
     // Complete duel -> Next duel hits Wave 9 complete stop card
     await act(async () => {
@@ -798,5 +798,84 @@ describe("OwnerArenaCockpit", () => {
       "Open Practice · Live Markets",
     );
     expect(container.querySelector('[data-testid="taste-arena-duel"]')).not.toBeNull();
+  });
+
+  it("renders distinct no_pairs_left stop card with answered, unpaired, and unanswered-offer counts", async () => {
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            user_id: 1,
+            clover: makeClover(1, 20),
+            wallet: {
+              rate_cents: 0,
+              earned_today_cents: 0,
+              unpaid_balance_cents: 0,
+              lifetime_paid_cents: 0,
+              recent_payouts: [],
+            },
+            is_owner: true,
+            has_previous_duel: true,
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            duel_id: "wave_stop_1",
+            card_a: cardA,
+            card_b: cardB,
+            deck: {
+              mode: "no_pairs_left",
+              wave_label: "Wave 9",
+              batch_id: null,
+              batch_label: "Wave 9 · No pairs left",
+              completed_cards: 48,
+              answered_cards: 48,
+              offered_unanswered_cards: 1,
+              unpaired_cards: 1,
+              total_cards: 50,
+              remaining_cards: 0,
+              all_answered: false,
+              no_pairs_available: true,
+              wave_complete: false,
+            },
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => "{}",
+      } as unknown as Response);
+    }) as unknown as typeof fetch;
+
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    await renderNode(<TasteArenaPage />);
+    await flush();
+
+    expect(container.querySelector('[data-testid="arena-wave-complete"]')).toBeNull();
+    const noPairs = container.querySelector('[data-testid="arena-no-pairs-left"]');
+    expect(noPairs).not.toBeNull();
+    expect(noPairs?.textContent).toContain("No compatible pairs left in Wave 9");
+    expect(noPairs?.textContent).toContain("48 of 50 cards answered.");
+    expect(noPairs?.textContent).toContain("left without a partner");
+    expect(noPairs?.textContent).toContain("previously opened without a saved answer");
+    expect(container.querySelector('[data-testid="no-pairs-back-btn"]')).not.toBeNull();
   });
 });

@@ -1733,15 +1733,21 @@ def test_staged_draft_two_graders_prior_offers_wave_complete_and_free_play():
         d2 = owner_client.get("/api/admin/taste-arena/next-duel").json()
         assert d2["deck"]["mode"] == "staged_wave"
         assert d2["deck"]["batch_id"] == w9_discover
-        assert d2["deck"]["completed_cards"] == 2
+        assert d2["deck"]["answered_cards"] == 0
+        assert d2["deck"]["completed_cards"] == 0
+        assert d2["deck"]["offered_unanswered_cards"] == 2
         assert d2["deck"]["remaining_cards"] == 2
 
-        # 3rd deal reaches finite wave_complete stop state (never loops into waveless or live junk!).
+        # 3rd deal reaches finite no_pairs_left stop state (0 answered, 4 unanswered offers!).
         d3 = owner_client.get("/api/admin/taste-arena/next-duel").json()
-        assert d3["deck"]["mode"] == "wave_complete"
-        assert d3["deck"]["wave_complete"] is True
+        assert d3["deck"]["mode"] == "no_pairs_left"
+        assert d3["deck"]["wave_complete"] is False
+        assert d3["deck"]["no_pairs_available"] is True
+        assert d3["deck"]["all_answered"] is False
         assert d3["deck"]["wave_label"] == "Wave 9"
-        assert d3["deck"]["completed_cards"] == 4
+        assert d3["deck"]["answered_cards"] == 0
+        assert d3["deck"]["completed_cards"] == 0
+        assert d3["deck"]["offered_unanswered_cards"] == 4
         assert d3["deck"]["total_cards"] == 4
         assert d3["deck"]["remaining_cards"] == 0
 
@@ -1902,11 +1908,16 @@ def test_staged_draft_waveless_only_excluded_and_unknown_eligibility_fails_close
                 eligibility_known=True,
             )
             assert cards == []
-            assert meta is not None and meta["wave_complete"] is True
+            assert meta is not None and meta["mode"] == "no_pairs_left"
+            assert meta["wave_complete"] is False
+            assert meta["no_pairs_available"] is True
+            assert meta["answered_cards"] == 0
+            assert meta["offered_unanswered_cards"] == 1
+            assert meta["unpaired_cards"] == 1
 
     asyncio.run(_run_unattributed())
 
-    # 5. Blank/legacy grader on drafts_svc.SURFACE excludes the draft card -> wave_complete!
+    # 5. Blank/legacy grader on drafts_svc.SURFACE excludes the draft card -> no_pairs_left!
     class _LegacyDraftGraderDB:
         async def execute(self, stmt):
             text = str(stmt)
@@ -1929,7 +1940,12 @@ def test_staged_draft_waveless_only_excluded_and_unknown_eligibility_fails_close
                 eligibility_known=True,
             )
             assert cards == []
-            assert meta is not None and meta["wave_complete"] is True
+            assert meta is not None and meta["mode"] == "no_pairs_left"
+            assert meta["wave_complete"] is False
+            assert meta["no_pairs_available"] is True
+            assert meta["answered_cards"] == 0
+            assert meta["offered_unanswered_cards"] == 1
+            assert meta["unpaired_cards"] == 1
 
     asyncio.run(_run_legacy_grader())
 
@@ -2110,13 +2126,16 @@ def test_reopen_48_answered_2_remaining_never_reoffers_and_never_pairs_mixed_kin
             # Reopen simulation: clear process-local cache and reload profile on a new request
             svc._PENDING_DUELS.clear()
             second = client.get("/api/admin/taste-arena/next-duel").json()
-            assert second["deck"]["mode"] == "wave_complete"
-            assert second["deck"]["wave_complete"] is True
+            assert second["deck"]["mode"] == "no_pairs_left"
+            assert second["deck"]["wave_complete"] is False
+            assert second["deck"]["no_pairs_available"] is True
+            assert second["deck"]["answered_cards"] == 48
+            assert second["deck"]["offered_unanswered_cards"] == 2
             assert second["duel_id"] != first["duel_id"]
             offered = store[svc.profile_identity(owner_uid)].payload["offered_draft_keys"]
             assert f"{batch_id}:r:48" in offered and f"{batch_id}:r:49" in offered
 
-    # 1 binary + 1 multi remaining MUST NOT produce a mixed pair -> wave_complete!
+    # 1 binary + 1 multi remaining MUST NOT produce a mixed pair -> no_pairs_left!
     mixed_batch = "label-drafts-w9-mixed-leftover"
     mixed_items = [
         {
@@ -2150,8 +2169,11 @@ def test_reopen_48_answered_2_remaining_never_reoffers_and_never_pairs_mixed_kin
     owner_app, _ = _build_test_app(level="owner", user_id=owner_uid, db=_make_mock_db())
     with _patch_store(fake_read, fake_publish, fake_cas):
         res = TestClient(owner_app).get("/api/admin/taste-arena/next-duel").json()
-        assert res["deck"]["mode"] == "wave_complete"
-        assert res["deck"]["wave_complete"] is True
+        assert res["deck"]["mode"] == "no_pairs_left"
+        assert res["deck"]["wave_complete"] is False
+        assert res["deck"]["no_pairs_available"] is True
+        assert res["deck"]["answered_cards"] == 0
+        assert res["deck"]["unpaired_cards"] == 2
         assert res["deck"]["remaining_cards"] == 0
 
 
@@ -2221,5 +2243,267 @@ def test_archive_outage_alternating_replay_excludes_drafts_when_unavailable():
             restored = client.get("/api/admin/taste-arena/next-duel").json()
             assert restored["deck"]["mode"] == "staged_wave"
             assert restored["deck"]["batch_id"] == batch_id
+
+
+def test_checker_7938983148_completion_vs_no_pairs_left_all_four_scenarios():
+    from app.routes import admin_utils
+    from app.services import private_card_drafts as drafts_svc
+
+    owner_uid = next(iter(admin_utils.DEFAULT_ADMIN_USER_IDS))
+    other_uid = owner_uid + 99
+
+    def _make_set(prefix: str, count: int, kind: str = "multi") -> list[dict]:
+        rows = (
+            [{"label": "Team A", "percent": 60}, {"label": "Team B", "percent": 40}]
+            if kind == "multi"
+            else [{"label": "Yes", "percent": 60}, {"label": "No", "percent": 40}]
+        )
+        return [
+            {
+                "item_key": f"{prefix}:{i:02d}",
+                "card": {
+                    "title": f"{prefix} card {i}",
+                    "category": "Sports",
+                    "date_line": "versus" if kind == "multi" else "Open",
+                    "layout": "rows" if kind == "multi" else "binary",
+                    "preview_rows": rows,
+                },
+            }
+            for i in range(count)
+        ]
+
+    class _StatefulGradeDB:
+        def __init__(self, draft_rows: list[tuple[str, str, str]]):
+            self.draft_rows = list(draft_rows)
+            self.arena_rows: list = []
+
+        def add(self, row):
+            self.arena_rows.append(row)
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+        async def execute(self, stmt):
+            text = str(stmt)
+            res = MagicMock()
+            if "ranking_grades" in text:
+                if "slate_id" in text and "grader" in text and "ranking_grades.id" not in text:
+                    res.all.return_value = list(self.draft_rows)
+                    return res
+                if "ranking_grades.id" not in text and "served_card_json" in text:
+                    res.all.return_value = [
+                        (getattr(r, "item_key", ""), getattr(r, "served_card_json", {}))
+                        for r in self.arena_rows
+                    ]
+                    return res
+                params = stmt.compile().params if hasattr(stmt, "compile") else {}
+                target_slate = next(
+                    (v for k, v in params.items() if "slate_id" in k), None
+                )
+                matched = (
+                    [r for r in self.arena_rows if getattr(r, "slate_id", None) == target_slate]
+                    if target_slate is not None
+                    else list(self.arena_rows)
+                )
+                res.scalars.return_value.all.return_value = matched
+                res.all.return_value = []
+                return res
+            res.scalars.return_value.all.return_value = []
+            res.all.return_value = []
+            return res
+
+    # Scenario 1: Two 50-card sets; owner has 49 in Set 1 (1 unpaired) + 0 in Set 2;
+    # second grader has all 50 in Set 2.
+    set1 = "label-drafts-w9-combos-s1"
+    set2 = "label-drafts-w9-discover-s2"
+    draft_rows_1 = [(set1, f"s1:{i:02d}", f"user:{owner_uid}") for i in range(49)] + [
+        (set2, f"s2:{i:02d}", f"user:{other_uid}") for i in range(50)
+    ]
+    db1 = _StatefulGradeDB(draft_rows_1)
+    store1, r1, p1, c1 = _make_fake_store()
+    store1[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={set1: _make_set("s1", 50, "multi"), set2: _make_set("s2", 50, "binary")},
+        source="labeling",
+    )
+    app1, _ = _build_test_app(level="owner", user_id=owner_uid, db=db1)
+    with _patch_store(r1, p1, c1):
+        client = TestClient(app1)
+        first = client.get("/api/admin/taste-arena/next-duel").json()
+        assert first["deck"]["mode"] == "staged_wave"
+        assert first["deck"]["answered_cards"] == 49
+        assert first["deck"]["completed_cards"] == 49
+        assert first["deck"]["total_cards"] == 100
+        assert first["deck"]["unpaired_cards"] == 1
+        assert first["deck"]["remaining_cards"] == 50
+
+        duel = first
+        for step in range(25):
+            turn_res = client.post(
+                "/api/admin/taste-arena/turn",
+                json={
+                    "duel_id": duel["duel_id"],
+                    "card_a_id": duel["card_a"]["id"],
+                    "card_b_id": duel["card_b"]["id"],
+                    "guess_a": 50,
+                    "guess_b": 50,
+                    "verdict": "both_great",
+                    "play_ms": 1500,
+                    "enable_llm_quip": False,
+                },
+            )
+            assert turn_res.status_code == 200
+            duel = client.get("/api/admin/taste-arena/next-duel").json()
+
+        assert duel["deck"]["mode"] == "no_pairs_left"
+        assert duel["deck"]["wave_complete"] is False
+        assert duel["deck"]["no_pairs_available"] is True
+        assert duel["deck"]["all_answered"] is False
+        assert duel["deck"]["answered_cards"] == 99
+        assert duel["deck"]["total_cards"] == 100
+        assert duel["deck"]["unpaired_cards"] == 1
+
+    # Scenario 2: One 50-card set, 48 Classic answers -> open last pair, leave without submitting, reload.
+    s_b2 = "label-drafts-w9-combos-b2"
+    db2 = _StatefulGradeDB([(s_b2, f"b2:{i:02d}", f"user:{owner_uid}") for i in range(48)])
+    store2, r2, p2, c2 = _make_fake_store()
+    store2[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={s_b2: _make_set("b2", 50, "multi")},
+        source="labeling",
+    )
+    app2, _ = _build_test_app(level="owner", user_id=owner_uid, db=db2)
+    with _patch_store(r2, p2, c2):
+        client = TestClient(app2)
+        d_open = client.get("/api/admin/taste-arena/next-duel").json()
+        assert d_open["deck"]["mode"] == "staged_wave"
+        assert d_open["deck"]["answered_cards"] == 48
+        svc._PENDING_DUELS.clear()
+        reopen = client.get("/api/admin/taste-arena/next-duel").json()
+        state2 = client.get("/api/admin/taste-arena/state").json()
+        assert reopen["deck"]["mode"] == "no_pairs_left"
+        assert reopen["deck"]["wave_complete"] is False
+        assert reopen["deck"]["answered_cards"] == 48
+        assert reopen["deck"]["offered_unanswered_cards"] == 2
+        assert state2["has_previous_duel"] is False
+
+    # Scenario 3: One 50-card set, 46 Classic answers -> submit 1 pair (48 answered), open last & leave,
+    # reopen shows no_pairs_left + has_previous_duel=True, Back+revise updates only submitted pair.
+    s_b3 = "label-drafts-w9-combos-b3"
+    db3 = _StatefulGradeDB([(s_b3, f"b3:{i:02d}", f"user:{owner_uid}") for i in range(46)])
+    store3, r3, p3, c3 = _make_fake_store()
+    store3[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={s_b3: _make_set("b3", 50, "multi")},
+        source="labeling",
+    )
+    app3, _ = _build_test_app(level="owner", user_id=owner_uid, db=db3)
+    with _patch_store(r3, p3, c3):
+        client = TestClient(app3)
+        d_sub = client.get("/api/admin/taste-arena/next-duel").json()
+        assert client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": d_sub["duel_id"],
+                "card_a_id": d_sub["card_a"]["id"],
+                "card_b_id": d_sub["card_b"]["id"],
+                "guess_a": 0,
+                "guess_b": 0,
+                "verdict": "a_better",
+                "play_ms": 1200,
+                "enable_llm_quip": False,
+            },
+        ).status_code == 200
+        # Open last pair and leave without submitting
+        _d_unsub = client.get("/api/admin/taste-arena/next-duel").json()
+        svc._PENDING_DUELS.clear()
+        reopen3 = client.get("/api/admin/taste-arena/next-duel").json()
+        state3 = client.get("/api/admin/taste-arena/state").json()
+        assert reopen3["deck"]["mode"] == "no_pairs_left"
+        assert reopen3["deck"]["answered_cards"] == 48
+        assert reopen3["deck"]["offered_unanswered_cards"] == 2
+        assert state3["has_previous_duel"] is True
+        undone = client.post("/api/admin/taste-arena/undo", json={}).json()
+        assert undone["duel_id"] == d_sub["duel_id"]
+        rev = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": d_sub["duel_id"],
+                "card_a_id": d_sub["card_a"]["id"],
+                "card_b_id": d_sub["card_b"]["id"],
+                "guess_a": 0,
+                "guess_b": 0,
+                "verdict": "b_better",
+                "play_ms": 1200,
+                "enable_llm_quip": False,
+            },
+        )
+        assert rev.status_code == 200
+        assert rev.json()["revised"] is True
+        assert len(db3.arena_rows) == 1
+        after3 = client.get("/api/admin/taste-arena/next-duel").json()
+        assert after3["deck"]["answered_cards"] == 48
+        assert after3["deck"]["offered_unanswered_cards"] == 2
+
+    # Scenario 4: Genuine 50/50 completion (46 Classic + 2 Arena pairs + revision of 2nd pair retaining 2 rows).
+    s_b4 = "label-drafts-w9-combos-b4"
+    db4 = _StatefulGradeDB([(s_b4, f"b4:{i:02d}", f"user:{owner_uid}") for i in range(46)])
+    store4, r4, p4, c4 = _make_fake_store()
+    store4[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={s_b4: _make_set("b4", 50, "multi")},
+        source="labeling",
+    )
+    app4, _ = _build_test_app(level="owner", user_id=owner_uid, db=db4)
+    with _patch_store(r4, p4, c4):
+        client = TestClient(app4)
+        for _ in range(2):
+            dd = client.get("/api/admin/taste-arena/next-duel").json()
+            last_dd = dd
+            assert client.post(
+                "/api/admin/taste-arena/turn",
+                json={
+                    "duel_id": dd["duel_id"],
+                    "card_a_id": dd["card_a"]["id"],
+                    "card_b_id": dd["card_b"]["id"],
+                    "guess_a": 0,
+                    "guess_b": 0,
+                    "verdict": "both_great",
+                    "play_ms": 1400,
+                    "enable_llm_quip": False,
+                },
+            ).status_code == 200
+        # Revise 2nd pair -> retains 2 Arena rows total
+        rev4 = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": last_dd["duel_id"],
+                "card_a_id": last_dd["card_a"]["id"],
+                "card_b_id": last_dd["card_b"]["id"],
+                "guess_a": 0,
+                "guess_b": 0,
+                "verdict": "a_better",
+                "play_ms": 1400,
+                "enable_llm_quip": False,
+            },
+        )
+        assert rev4.status_code == 200 and rev4.json()["revised"] is True
+        assert len(db4.arena_rows) == 2
+        done4 = client.get("/api/admin/taste-arena/next-duel").json()
+        assert done4["deck"]["mode"] == "wave_complete"
+        assert done4["deck"]["wave_complete"] is True
+        assert done4["deck"]["all_answered"] is True
+        assert done4["deck"]["no_pairs_available"] is False
+        assert done4["deck"]["answered_cards"] == 50
+        assert done4["deck"]["total_cards"] == 50
+        assert done4["deck"]["offered_unanswered_cards"] == 0
+        assert done4["deck"]["unpaired_cards"] == 0
 
 
