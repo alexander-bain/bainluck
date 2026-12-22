@@ -301,8 +301,7 @@ async def _record_first_shown(
             shown_map, gen = await _load_first_shown(db, uid, batch_id)
         except HTTPException:
             logger.warning(
-                "Could not read first-shown state for %s; serving cards without update.",
-                batch_id,
+                "Could not read first-shown state; serving cards without update."
             )
             return
         missing = [k for k in ordered_keys if k not in shown_map]
@@ -326,11 +325,7 @@ async def _record_first_shown(
             await inbox.commit_answer(db)
             return
         if saved["status"] != "cas-miss":
-            logger.warning(
-                "First-shown CAS write failed for %s (%s); continuing.",
-                batch_id,
-                saved.get("status"),
-            )
+            logger.warning("First-shown CAS write failed; continuing.")
             return
 
 
@@ -346,6 +341,14 @@ async def seal_manifest(
     items_map: dict[str, dict[str, Any]] = {
         draft_id: item.model_dump() for draft_id, item in body.items.items()
     }
+    for draft_id, sealed_item in items_map.items():
+        if sealed_item.get("item_key") != draft_id:
+            raise HTTPException(
+                422,
+                "Sealed manifest item_key must match its draft_id key.",
+                headers=PRIVATE,
+            )
+
     if body.is_historical_backfill:
         hist_frozen = to_utc_iso(body.frozen_at)
         if hist_frozen is None:
@@ -377,13 +380,26 @@ async def seal_manifest(
         }
         frozen_at_iso = to_utc_iso(inbox.utc_now())
 
-    manifest_sha256 = (
-        body.manifest_sha256
-        if body.manifest_sha256 is not None
-        else checksum_payload(canonical_body)
-    )
-    if not _SHA256_RE.match(manifest_sha256):
-        raise HTTPException(422, "Invalid manifest_sha256.", headers=PRIVATE)
+    expected_sha256 = checksum_payload(canonical_body)
+    if body.manifest_sha256 is not None and body.manifest_sha256 != expected_sha256:
+        raise HTTPException(
+            422,
+            "Supplied manifest_sha256 does not match payload digest.",
+            headers=PRIVATE,
+        )
+    manifest_sha256 = expected_sha256
+
+    if not body.is_historical_backfill:
+        batches, _ = await _load(db, uid)
+        if batch_id in batches:
+            spec = _spec(batch_id, batches[batch_id])
+            batch_keys = {str(d["item_key"]) for d in spec["real_items"]}
+            if set(items_map.keys()) != batch_keys:
+                raise HTTPException(
+                    422,
+                    "Live sealed manifest must cover every draft in the batch.",
+                    headers=PRIVATE,
+                )
 
     existing = await _load_sealed_manifest(db, uid, batch_id)
     if existing is not None:
@@ -568,6 +584,19 @@ async def import_batch(db: AsyncSession, request: Request) -> dict:
     prior = {item["item_key"] for group in batches.values() for item in group}
     if any(item["item_key"] in prior for item in items):
         raise HTTPException(409, "Draft already imported.", headers=PRIVATE)
+    existing_manifest = await _load_sealed_manifest(db, uid, batch)
+    if (
+        existing_manifest is not None
+        and existing_manifest.get("is_historical_backfill") is False
+    ):
+        sealed_keys = set((existing_manifest.get("items") or {}).keys())
+        imported_keys = {str(item["item_key"]) for item in items}
+        if sealed_keys != imported_keys:
+            raise HTTPException(
+                409,
+                "Imported drafts do not match existing sealed manifest items.",
+                headers=PRIVATE,
+            )
     now = inbox.utc_now()
     env = DurableEnvelope.build(
         identity=_identity(uid),
@@ -912,6 +941,11 @@ async def export(
     manifest: dict[str, Any] | None = None
     if include_sealed_manifest:
         manifest = await _load_sealed_manifest(db, uid, batch)
+    manifest_items: dict[str, Any] = {}
+    if manifest is not None and isinstance(manifest.get("items"), Mapping):
+        manifest_items = dict(manifest["items"])
+    batch_item_keys = {str(it["item_key"]) for it in spec["real_items"]}
+
     rows: list[dict[str, Any]] = []
     for item in spec["real_items"]:
         key = item["item_key"]
@@ -932,8 +966,14 @@ async def export(
             "grader_hash": anonymized_grader_hash(grade_row.get("grader")),
         }
         if include_sealed_manifest:
+            sealed_entry = manifest_items.get(key)
+            item_in_manifest = (
+                isinstance(sealed_entry, Mapping)
+                and sealed_entry.get("item_key") in (None, "", key)
+            )
             entry["provenance_verified"] = (
-                is_provenance_verified(
+                item_in_manifest
+                and is_provenance_verified(
                     is_historical_backfill=bool(manifest.get("is_historical_backfill")),
                     frozen_at=manifest.get("frozen_at"),
                     first_shown_at=first_shown_iso,
@@ -947,8 +987,12 @@ async def export(
     if include_sealed_manifest:
         sealed_manifests: dict[str, Any] = {}
         if manifest is not None:
+            every_draft_covered = bool(batch_item_keys) and batch_item_keys.issubset(
+                manifest_items.keys()
+            )
             batch_verified = (
                 bool(rows)
+                and every_draft_covered
                 and manifest.get("is_historical_backfill") is False
                 and all(r.get("provenance_verified") is True for r in rows)
             )
@@ -958,7 +1002,7 @@ async def export(
                 "manifest_sha256": manifest.get("manifest_sha256"),
                 "frozen_at": manifest.get("frozen_at"),
                 "is_historical_backfill": manifest.get("is_historical_backfill"),
-                "items": manifest.get("items") or {},
+                "items": manifest_items,
                 "provenance_verified": batch_verified,
             }
         out["sealed_manifests"] = sealed_manifests

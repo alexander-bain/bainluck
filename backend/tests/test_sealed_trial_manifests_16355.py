@@ -186,12 +186,13 @@ async def test_seal_manifest_write_once_idempotent_and_auth_guards(env):
         assert retry_body["manifest_sha256"] == first_body["manifest_sha256"]
         assert retry_body["frozen_at"] == T0.isoformat()
 
-    # Different digest, modified items, or different snapshot_id rejected with 409.
+    # Supplied manifest_sha256 mismatch is rejected with 422.
+    # Validly digested changed items or snapshot_id rejected with 409.
     async with _client(ADMIN) as c:
         diff_sha = await c.post(
             SEAL, json=_invented_manifest(manifest_sha256="b" * 64)
         )
-        assert diff_sha.status_code == 409
+        assert diff_sha.status_code == 422
         diff_arm = await c.post(SEAL, json=_invented_manifest(arm="arm_changed"))
         assert diff_arm.status_code == 409
         diff_snap = await c.post(
@@ -420,3 +421,101 @@ async def test_first_shown_cas_retry_and_provenance_clock_violation(env, monkeyp
     # Verify manifest items stored cleanly without mutating caller payload.
     assert deepcopy(single_manifest["items"]["vault-0"]["arm"]) == "arm_alpha"
     assert db.query(RankingGrade).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_incomplete_live_seal_mismatched_digest_and_preimport_guards(env):
+    db, state, clock, owner = env
+
+    # 2-draft batch: sealing only item 1 after import with is_historical_backfill=False -> 422.
+    async with _client(ADMIN) as c:
+        assert (await c.post(IMPORT, json=_invented_batch(2))).status_code == 200
+        partial = _invented_manifest()
+        partial["items"] = {"vault-0": partial["items"]["vault-0"]}
+        assert (await c.post(SEAL, json=partial)).status_code == 422
+
+        # Mismatched item_key vs draft_id key -> 422.
+        bad_key = _invented_manifest()
+        bad_key["items"]["vault-0"]["item_key"] = "vault-wrong"
+        assert (await c.post(SEAL, json=bad_key)).status_code == 422
+
+        # Mismatched supplied manifest_sha256 before sealing -> 422.
+        assert (
+            await c.post(SEAL, json=_invented_manifest(manifest_sha256="c" * 64))
+        ).status_code == 422
+
+    # Inject partial non-historical manifest covering only vault-0 directly into store.
+    from app.utils.durable_state import DurableEnvelope, checksum_payload, generation_for
+
+    partial_items = {"vault-0": _invented_manifest()["items"]["vault-0"]}
+    canonical = {
+        "batch_id": BATCH,
+        "snapshot_id": "snap-partial",
+        "is_historical_backfill": False,
+        "items": partial_items,
+    }
+    state[drafts._sealed_manifest_identity(owner.id, BATCH)] = DurableEnvelope.build(
+        identity=drafts._sealed_manifest_identity(owner.id, BATCH),
+        schema_version=drafts.SEALED_MANIFEST_VERSION,
+        source="labeling",
+        generation=generation_for(T0),
+        generated_at=T0,
+        payload={
+            **canonical,
+            "manifest_sha256": checksum_payload(canonical),
+            "frozen_at": T0.isoformat(),
+        },
+    )
+
+    clock["now"] = T0 + timedelta(seconds=30)
+    async with _client("o") as c:
+        assert (await c.get(DETAIL)).status_code == 200
+    answered_ts = T0 + timedelta(seconds=90)
+    clock["now"] = answered_ts
+    async with _client("o") as c:
+        for i in range(2):
+            assert (
+                await c.post(
+                    WRITE,
+                    json={
+                        "batch_id": BATCH,
+                        "item_key": f"vault-{i}",
+                        "position": i + 1,
+                        "answer": "keep",
+                    },
+                )
+            ).status_code == 200
+    for row in db.query(RankingGrade).all():
+        row.graded_at = answered_ts
+    db.commit()
+
+    async with _client(READ) as c:
+        exp = await c.get(EXPORT_SEALED)
+        assert exp.status_code == 200
+        body = exp.json()
+        by_key = {r["item_key"]: r for r in body["rows"]}
+        assert by_key["vault-0"]["provenance_verified"] is True
+        assert by_key["vault-1"]["provenance_verified"] is False
+        assert body["sealed_manifests"][BATCH]["provenance_verified"] is False
+
+
+@pytest.mark.asyncio
+async def test_preimport_live_seal_blocks_mismatched_import_and_allows_match(env):
+    _db, _state, clock, _owner = env
+    pre_batch_id = "label-drafts-preseal16355"
+    pre_seal_url = ROOT + "/drafts/" + pre_batch_id + "/seal-manifest"
+
+    clock["now"] = T0
+    async with _client(ADMIN) as c:
+        # Pre-import seal for vault-0 and vault-1 with matching canonical SHA-256.
+        manifest = _invented_manifest(snapshot_id="snap-preseal")
+        sealed = await c.post(pre_seal_url, json=manifest)
+        assert sealed.status_code == 200
+
+        # Mismatched draft import (only 1 item or different draft_id) -> 409.
+        mismatched = _invented_batch(1, batch_id=pre_batch_id)
+        assert (await c.post(IMPORT, json=mismatched)).status_code == 409
+
+        # Matching draft import -> 200.
+        matching = _invented_batch(2, batch_id=pre_batch_id)
+        assert (await c.post(IMPORT, json=matching)).status_code == 200
