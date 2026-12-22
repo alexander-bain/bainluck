@@ -24042,4 +24042,298 @@ def test_d889_mixed_warning_and_silence_clears_when_idle_peer_is_quiet(monkeypat
     assert ok_neg == [], ok_neg
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.parametrize("warn_field", ["preview_errors", "authority_refused"])
+async def test_pending_warning_survives_committed_only_retries_and_clean_window_lua(
+    monkeypatch, source: str, warn_field: str
+):
+    """Coordinator 7935305563: retain later_warning while stronger retry is pending (real Lua)."""
+    import fakeredis
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import app.tasks.redis_state as redis_state_mod
+    import app.utils.preview_receipt as pr_mod
+
+    def _make_receipt(fail_first_n: int):
+        r = fakeredis.FakeRedis(decode_responses=True)
+        calls: list[dict] = []
+        state = {"attempts": 0, "wall": T0.timestamp(), "mono": 100.0}
+        counters = {"published": 0, "authority_refused": 0, "publish_errors": 0}
+
+        def _fake_eval(script, numkeys, *args):
+            assert script == _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+            state["attempts"] += 1
+            snap = json.loads(args[2])
+            calls.append({"attempt": state["attempts"], "snap": snap, "timed_out": state["attempts"] <= fail_first_n})
+            if state["attempts"] <= fail_first_n:
+                raise TimeoutError(f"injected timeout #{state['attempts']}")
+            return r.eval(script, numkeys, *args)
+
+        class _InterceptRedis:
+            def eval(self, script, numkeys, *args):
+                return _fake_eval(script, numkeys, *args)
+
+        monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda: _InterceptRedis())
+        monkeypatch.setattr(
+            pr_mod,
+            "_notify_unpersisted_failure",
+            AsyncMock(return_value=True),
+        )
+        rcpt = PreviewReceipt(
+            source,
+            lambda: dict(counters),
+            mono=lambda: state["mono"],
+            wall=lambda: state["wall"],
+        )
+        return r, rcpt, state, counters, calls
+
+    def _mark(mono_val: float):
+        return SimpleNamespace(recv_mono=mono_val)
+
+    async def _await_drain(rcpt: PreviewReceipt) -> None:
+        task = rcpt._snapshot_task
+        if task is not None:
+            await task
+
+    # 1. Exact Coordinator repro: minute 1 committed-only, minute 2 warning, minute 3 clean,
+    #    with timeouts on the first 2 storage attempts only.
+    r, rcpt, st, ctr, calls = _make_receipt(fail_first_n=2)
+    rcpt.roll()  # open minute 0 [T0, T0+60)
+    # Minute 1: committed only (published=0, committed=1)
+    rcpt.committed({101: _mark(st["mono"])})
+    st["wall"] += 60.0
+    st["mono"] += 60.0
+    rcpt.roll()
+    await _await_drain(rcpt)
+
+    # Minute 2: publishing with one warning (preview_errors or authority_refused)
+    ctr["published"] += 1
+    if warn_field == "preview_errors":
+        ctr["publish_errors"] += 1
+    else:
+        ctr["authority_refused"] += 1
+    st["wall"] += 60.0
+    st["mono"] += 60.0
+    rcpt.roll()
+    await _await_drain(rcpt)
+
+    # Minute 3: publishing cleanly
+    ctr["published"] += 1
+    st["wall"] += 60.0
+    st["mono"] += 60.0
+    rcpt.roll()
+    await _await_drain(rcpt)
+
+    fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{source}"
+    main_key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{source}"
+    fail_doc = json.loads(r.get(fail_key))
+    main_doc = json.loads(r.get(main_key))
+    assert fail_doc["published"] == 0 and fail_doc["committed"] == 1
+    assert isinstance(fail_doc.get("later_warning"), dict), fail_doc
+    assert fail_doc["later_warning"][warn_field] == 1
+    assert fail_doc["later_warning"]["published"] == 1
+    assert main_doc["published"] == 1 and main_doc[warn_field] == 0
+    # Priority: committed-only persisted BEFORE warning, then clean latest.
+    ok_snaps = [c["snap"] for c in calls if not c["timed_out"]]
+    assert ok_snaps[0]["published"] == 0 and ok_snaps[0]["committed"] == 1
+    assert ok_snaps[1][warn_field] == 1 and ok_snaps[1]["published"] == 1
+    assert ok_snaps[2]["published"] == 1 and ok_snaps[2][warn_field] == 0
+
+    # 2. Two consecutive warning windows then clean, with 3 timeouts -> latest warning (W2) kept.
+    r2, rcpt2, st2, ctr2, _ = _make_receipt(fail_first_n=3)
+    rcpt2.roll()
+    rcpt2.committed({201: _mark(st2["mono"])})
+    st2["wall"] += 60.0
+    st2["mono"] += 60.0
+    rcpt2.roll()
+    await _await_drain(rcpt2)
+
+    # Warning W1
+    ctr2["published"] += 1
+    if warn_field == "preview_errors":
+        ctr2["publish_errors"] += 1
+    else:
+        ctr2["authority_refused"] += 1
+    st2["wall"] += 60.0
+    st2["mono"] += 60.0
+    rcpt2.roll()
+    await _await_drain(rcpt2)
+    w1_end_ms = int((T0.timestamp() + 120.0) * 1000)
+
+    # Warning W2 (newer)
+    ctr2["published"] += 1
+    if warn_field == "preview_errors":
+        ctr2["publish_errors"] += 2
+    else:
+        ctr2["authority_refused"] += 2
+    st2["wall"] += 60.0
+    st2["mono"] += 60.0
+    rcpt2.roll()
+    await _await_drain(rcpt2)
+    w2_end_ms = int((T0.timestamp() + 180.0) * 1000)
+
+    # Clean minute 4
+    ctr2["published"] += 1
+    st2["wall"] += 60.0
+    st2["mono"] += 60.0
+    rcpt2.roll()
+    await _await_drain(rcpt2)
+
+    fail_doc2 = json.loads(r2.get(fail_key))
+    main_doc2 = json.loads(r2.get(main_key))
+    assert fail_doc2["published"] == 0 and fail_doc2["committed"] == 1
+    assert isinstance(fail_doc2.get("later_warning"), dict), fail_doc2
+    assert fail_doc2["later_warning"]["window_end_ms"] == w2_end_ms
+    assert fail_doc2["later_warning"]["window_end_ms"] != w1_end_ms
+    assert fail_doc2["later_warning"][warn_field] == 2
+    assert main_doc2["published"] == 1 and main_doc2[warn_field] == 0
+
+    # 3. Controls: 0 and 1 timeout retain both; standalone warning survives 2 timeouts.
+    for n_fail in (0, 1):
+        rc, rcptc, stc, ctrc, _ = _make_receipt(fail_first_n=n_fail)
+        rcptc.roll()
+        rcptc.committed({301: _mark(stc["mono"])})
+        stc["wall"] += 60.0
+        stc["mono"] += 60.0
+        rcptc.roll()
+        await _await_drain(rcptc)
+        ctrc["published"] += 1
+        if warn_field == "preview_errors":
+            ctrc["publish_errors"] += 1
+        else:
+            ctrc["authority_refused"] += 1
+        stc["wall"] += 60.0
+        stc["mono"] += 60.0
+        rcptc.roll()
+        await _await_drain(rcptc)
+        ctrc["published"] += 1
+        stc["wall"] += 60.0
+        stc["mono"] += 60.0
+        rcptc.roll()
+        await _await_drain(rcptc)
+        fd = json.loads(rc.get(fail_key))
+        assert fd["published"] == 0 and fd["committed"] == 1
+        assert fd["later_warning"][warn_field] == 1
+
+    rw, rcptw, stw, ctrw, _ = _make_receipt(fail_first_n=2)
+    rcptw.roll()
+    ctrw["published"] += 1
+    if warn_field == "preview_errors":
+        ctrw["publish_errors"] += 1
+    else:
+        ctrw["authority_refused"] += 1
+    stw["wall"] += 60.0
+    stw["mono"] += 60.0
+    rcptw.roll()
+    await _await_drain(rcptw)
+    ctrw["published"] += 1
+    stw["wall"] += 60.0
+    stw["mono"] += 60.0
+    rcptw.roll()
+    await _await_drain(rcptw)
+    ctrw["published"] += 1
+    stw["wall"] += 60.0
+    stw["mono"] += 60.0
+    rcptw.roll()
+    await _await_drain(rcptw)
+    fdw = json.loads(rw.get(fail_key))
+    assert fdw[warn_field] == 1 and fdw["published"] == 1
+
+    # 4. Shutdown path: close() + flush_pending_failure() preserves both & priority.
+    rs, rcpts, sts, ctrs, callss = _make_receipt(fail_first_n=2)
+    rcpts.roll()
+    rcpts.committed({401: _mark(sts["mono"])})
+    sts["wall"] += 60.0
+    sts["mono"] += 60.0
+    rcpts.roll()
+    await _await_drain(rcpts)
+
+    ctrs["published"] += 1
+    if warn_field == "preview_errors":
+        ctrs["publish_errors"] += 1
+    else:
+        ctrs["authority_refused"] += 1
+    sts["wall"] += 60.0
+    sts["mono"] += 60.0
+    rcpts.roll()
+    await _await_drain(rcpts)
+
+    # Partial clean minute flushed on shutdown before calling flush_pending_failure.
+    ctrs["published"] += 1
+    sts["wall"] += 10.0
+    sts["mono"] += 10.0
+    rcpts.close()
+    flushed = await rcpts.flush_pending_failure(timeout_s=1.0, max_attempts=3)
+    assert flushed is True
+    fds = json.loads(rs.get(fail_key))
+    assert fds["published"] == 0 and fds["committed"] == 1
+    assert isinstance(fds.get("later_warning"), dict), fds
+    assert fds["later_warning"][warn_field] == 1
+    ok_s = [c["snap"] for c in callss if not c["timed_out"]]
+    assert ok_s[0]["published"] == 0 and ok_s[0]["committed"] == 1
+    assert ok_s[1][warn_field] == 1 and ok_s[1]["published"] == 1
+
+
+@pytest.mark.asyncio
+async def test_flush_pending_failure_bounds_attempts_when_warning_retries_exhaust():
+    """Shutdown remains bounded when primary succeeds and secondary warning keeps failing."""
+    import fakeredis
+    from types import SimpleNamespace
+    import app.tasks.redis_state as redis_state_mod
+    import app.utils.preview_receipt as pr_mod
+
+    r = fakeredis.FakeRedis(decode_responses=True)
+    calls = {"count": 0}
+    notified = {"count": 0}
+    st = {"wall": T0.timestamp(), "mono": 200.0}
+    ctr = {"published": 0, "authority_refused": 0, "publish_errors": 0}
+
+    class _FailAfterFirst:
+        def eval(self, script, numkeys, *args):
+            calls["count"] += 1
+            snap = json.loads(args[2])
+            if snap.get("published") == 0 and snap.get("committed") == 1:
+                return r.eval(script, numkeys, *args)
+            raise TimeoutError("warning write always times out")
+
+    async def _fake_notify(*_a, **_kw):
+        notified["count"] += 1
+        return True
+
+    rcpt = PreviewReceipt(
+        "kalshi",
+        lambda: dict(ctr),
+        mono=lambda: st["mono"],
+        wall=lambda: st["wall"],
+    )
+    import unittest.mock as _mock
+
+    with (
+        _mock.patch.object(redis_state_mod, "get_redis_client", return_value=_FailAfterFirst()),
+        _mock.patch.object(pr_mod, "_notify_unpersisted_failure", side_effect=_fake_notify),
+    ):
+        rcpt.roll()
+        rcpt.committed({501: SimpleNamespace(recv_mono=st["mono"])})
+        st["wall"] += 60.0
+        st["mono"] += 60.0
+        rcpt.roll()
+        if rcpt._snapshot_task is not None:
+            await rcpt._snapshot_task
+        ctr["published"] += 1
+        ctr["publish_errors"] += 1
+        st["wall"] += 60.0
+        st["mono"] += 60.0
+        rcpt.roll()
+        if rcpt._snapshot_task is not None:
+            await rcpt._snapshot_task
+        flushed = await rcpt.flush_pending_failure(timeout_s=1.0, max_attempts=2)
+    assert flushed is False
+    assert notified["count"] == 1
+    assert calls["count"] == 4  # 1 committed-only ok + 1 warning drain + 2 shutdown retries
+    assert rcpt._pending_failure_snapshot is not None
+    assert rcpt._pending_failure_snapshot["preview_errors"] == 1
+
+
+
 

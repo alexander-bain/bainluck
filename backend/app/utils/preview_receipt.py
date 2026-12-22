@@ -391,6 +391,14 @@ def should_replace_preview_receipt_failure(
     return new_end > old_end or (new_end == old_end and new_emit >= old_emit)
 
 
+def _is_newer_or_eq_snapshot(cand: dict[str, Any], other: dict[str, Any]) -> bool:
+    ce = int(cand.get("window_end_ms") or 0)
+    cm = int(cand.get("emitted_at_ms") or 0)
+    oe = int(other.get("window_end_ms") or 0)
+    om = int(other.get("emitted_at_ms") or 0)
+    return ce > oe or (ce == oe and cm >= om)
+
+
 def merge_preview_receipt_failure(
     existing_raw: Any,
     candidate: dict[str, Any],
@@ -618,6 +626,7 @@ class PreviewReceipt:
         self._snapshot_task: Optional[Any] = None
         self._pending_snapshot: Optional[dict[str, Any]] = None
         self._pending_failure_snapshot: Optional[dict[str, Any]] = None
+        self._pending_warning_snapshot: Optional[dict[str, Any]] = None
         self._inflight_failure_done: Optional[asyncio.Event] = None
         self._inflight_failure_id: Optional[str] = None
         self._unpersisted_alerted_failure_ids: set[str] = set()
@@ -861,11 +870,55 @@ class PreviewReceipt:
     def _restash_pending_failure(self, snapshot: dict[str, Any]) -> None:
         if _snapshot_fail_flag(snapshot) != 1:
             return
-        if (
-            self._pending_failure_snapshot is None
-            or should_replace_preview_receipt_failure(self._pending_failure_snapshot, snapshot)
+        if not _is_committed_only_snapshot(snapshot):
+            if self._pending_failure_snapshot is None:
+                if (
+                    self._pending_warning_snapshot is not None
+                    and not should_replace_preview_receipt_failure(
+                        self._pending_warning_snapshot, snapshot
+                    )
+                ):
+                    self._pending_failure_snapshot = self._pending_warning_snapshot
+                else:
+                    self._pending_failure_snapshot = snapshot
+                self._pending_warning_snapshot = None
+            elif _is_committed_only_snapshot(self._pending_failure_snapshot):
+                if (
+                    self._pending_warning_snapshot is None
+                    or should_replace_preview_receipt_failure(
+                        self._pending_warning_snapshot, snapshot
+                    )
+                ):
+                    self._pending_warning_snapshot = snapshot
+            elif should_replace_preview_receipt_failure(
+                self._pending_failure_snapshot, snapshot
+            ):
+                self._pending_failure_snapshot = snapshot
+            return
+
+        # Committed-only (stronger) failure: preserve any displaced warning in
+        # the bounded secondary slot so a later clean window cannot overwrite it.
+        cur_primary = self._pending_failure_snapshot
+        if cur_primary is not None and not _is_committed_only_snapshot(cur_primary):
+            if (
+                self._pending_warning_snapshot is None
+                or should_replace_preview_receipt_failure(
+                    self._pending_warning_snapshot, cur_primary
+                )
+            ):
+                self._pending_warning_snapshot = cur_primary
+            self._pending_failure_snapshot = snapshot
+        elif cur_primary is None or should_replace_preview_receipt_failure(
+            cur_primary, snapshot
         ):
             self._pending_failure_snapshot = snapshot
+            if (
+                self._pending_warning_snapshot is not None
+                and not _is_newer_or_eq_snapshot(
+                    self._pending_warning_snapshot, snapshot
+                )
+            ):
+                self._pending_warning_snapshot = None
 
     async def _write_tracked_snapshot(
         self,
@@ -918,10 +971,14 @@ class PreviewReceipt:
                         break
                     continue
                 snap = self._pending_failure_snapshot
-                if snap is None:
-                    persisted = True
-                    break
-                self._pending_failure_snapshot = None
+                if snap is not None:
+                    self._pending_failure_snapshot = None
+                else:
+                    snap = self._pending_warning_snapshot
+                    if snap is None:
+                        persisted = True
+                        break
+                    self._pending_warning_snapshot = None
                 if self._pending_snapshot is snap:
                     self._pending_snapshot = None
                 remaining = deadline - time.monotonic()
@@ -931,7 +988,9 @@ class PreviewReceipt:
                     break
                 attempts += 1
                 ok = await self._write_tracked_snapshot(snap, timeout_s=remaining)
-                if not ok:
+                if ok:
+                    attempts = 0
+                else:
                     remaining = deadline - time.monotonic()
                     if attempts >= max_attempts or remaining <= 0:
                         persisted = False
@@ -942,9 +1001,13 @@ class PreviewReceipt:
             if (
                 not persisted
                 and notify_on_unpersisted
-                and (self._pending_failure_snapshot is not None or self._inflight_failure_done is not None)
+                and (
+                    self._pending_failure_snapshot is not None
+                    or self._pending_warning_snapshot is not None
+                    or self._inflight_failure_done is not None
+                )
             ):
-                snap_ref = self._pending_failure_snapshot
+                snap_ref = self._pending_failure_snapshot or self._pending_warning_snapshot
                 unpersisted_fid = (
                     str(snap_ref.get("failure_id") or "")
                     if isinstance(snap_ref, dict)
@@ -976,6 +1039,7 @@ class PreviewReceipt:
             and (
                 self._inflight_failure_done is not None
                 or self._pending_failure_snapshot is not None
+                or self._pending_warning_snapshot is not None
                 or self._pending_snapshot is not None
             )
         ):
@@ -985,10 +1049,19 @@ class PreviewReceipt:
             if self._flushing_pending_failure:
                 break
             fail_snap = self._pending_failure_snapshot
-            self._pending_failure_snapshot = None
-            latest_snap = self._pending_snapshot
-            if fail_snap is not None and fail_snap is not latest_snap:
+            if fail_snap is not None:
+                self._pending_failure_snapshot = None
+                if self._pending_snapshot is fail_snap:
+                    self._pending_snapshot = None
                 ok = await self._write_tracked_snapshot(fail_snap)
+                if not ok:
+                    break
+            warn_snap = self._pending_warning_snapshot
+            if warn_snap is not None:
+                self._pending_warning_snapshot = None
+                if self._pending_snapshot is warn_snap:
+                    self._pending_snapshot = None
+                ok = await self._write_tracked_snapshot(warn_snap)
                 if not ok:
                     break
             if self._pending_snapshot is not None:
