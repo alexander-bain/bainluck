@@ -4488,6 +4488,13 @@ def _assemble_completed_winner_field(
       * restrict to the authoritative DataGolf field so speculative Kalshi-only
         names for players who never entered (the Tiger-Woods class) drop out.
     """
+    return _assemble_completed_winner_field_with_membership(tournament_markets)[:4]
+
+
+def _assemble_completed_winner_field_with_membership(
+    tournament_markets: list,
+) -> tuple[list[dict], list[int], list[str], list[str], bool]:
+    """Like ``_assemble_completed_winner_field`` plus whether the >=20 DataGolf filter fired."""
     market_ids: list[int] = []
     market_names: list[str] = []
     market_sources: list[str] = []
@@ -4582,7 +4589,10 @@ def _assemble_completed_winner_field(
     # a membership failure. A champion outside the field means the field or the
     # linkage is wrong, and crowning them hides exactly that.
     dg_field = {k for k, v in golfer_map.items() if "datagolf" in v.get("sources", {})}
-    if dg_field and (len(dg_field) >= 20 or len(dg_pre_drop_names) >= 20):
+    authoritative_field_applied = bool(
+        dg_field and (len(dg_field) >= 20 or len(dg_pre_drop_names) >= 20)
+    )
+    if authoritative_field_applied:
         golfer_map = {k: v for k, v in golfer_map.items() if k in dg_field}
 
     # Champion(s) first, then pre-settlement probability desc, then name — a
@@ -4611,7 +4621,7 @@ def _assemble_completed_winner_field(
 
     for i, g in enumerate(golfers):
         g["rank"] = i + 1
-    return golfers, market_ids, market_names, market_sources
+    return golfers, market_ids, market_names, market_sources, authoritative_field_applied
 
 
 _FINISHED_WINNER_PROBE_SQL = text(
@@ -4900,7 +4910,13 @@ def _build_graded_tournament(
             -pair[0].id,
         ),
     )
-    golfers, market_ids, names, sources = _assemble_completed_winner_field([market])
+    (
+        golfers,
+        market_ids,
+        names,
+        sources,
+        authoritative_field_applied,
+    ) = _assemble_completed_winner_field_with_membership([market])
     outcomes_by_name = {outcome.name.strip(): outcome for outcome in market.outcomes}
     outcomes_by_name[winner.name.strip()] = winner
     for golfer in golfers:
@@ -4924,6 +4940,7 @@ def _build_graded_tournament(
         "market_sources": sources,
         "golfers": golfers[:_MAX_GOLFERS],
         "_all_golfers": golfers,
+        "_authoritative_field_applied": authoritative_field_applied,
         "prop_markets": [],
         "h2h_matchups": [],
         "settled_winner_sibling_ids": [
@@ -5101,7 +5118,13 @@ async def _build_completed_tournament(
     # Build the settled WINNER FIELD (#225 Items 1 & 2). Pure assembly extracted to
     # _assemble_completed_winner_field so the champion-crown + field-purge logic is
     # unit-tested independently of the DB.
-    golfers, market_ids, market_names, market_sources = _assemble_completed_winner_field(
+    (
+        golfers,
+        market_ids,
+        market_names,
+        market_sources,
+        authoritative_field_applied,
+    ) = _assemble_completed_winner_field_with_membership(
         tournament_markets
     )
 
@@ -5166,6 +5189,7 @@ async def _build_completed_tournament(
         # et al., who never entered) surfaces on completed rounds.
         "market_sources": market_sources,
         "_all_golfers": golfers,
+        "_authoritative_field_applied": authoritative_field_applied,
     }
 
 
@@ -5761,7 +5785,13 @@ async def get_golf_tournament(
         field_keys: set[str] = set()
         if has_authoritative_field:
             field_keys = {k for k in (_match_key(g.get("name", "")) for g in golfers) if k}
-        apply_field_filter = has_authoritative_field and len(field_keys) >= 20
+        apply_field_filter = has_authoritative_field and bool(
+            field_keys
+            and (
+                len(field_keys) >= 20
+                or tournament.get("_authoritative_field_applied") is True
+            )
+        )
 
         rt_ids = list(round_market_kinds.keys())
         rt_out_result = await db.execute(
@@ -7577,7 +7607,13 @@ async def _resolve_timeline_tournament_fast(
                 ("reconcile_winner", len(comp_markets), (time.perf_counter() - t_rec) * 1000.0)
             )
 
-        golfers, market_ids_c, market_names_c, market_sources_c = _assemble_completed_winner_field(
+        (
+            golfers,
+            market_ids_c,
+            market_names_c,
+            market_sources_c,
+            authoritative_field_applied,
+        ) = _assemble_completed_winner_field_with_membership(
             comp_markets
         )
 
@@ -7646,6 +7682,7 @@ async def _resolve_timeline_tournament_fast(
                 "market_names": market_names_c,
                 "market_sources": market_sources_c,
                 "_all_golfers": golfers,
+                "_authoritative_field_applied": authoritative_field_applied,
             },
             True,
         )

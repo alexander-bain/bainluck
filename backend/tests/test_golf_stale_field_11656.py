@@ -21,7 +21,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from app.routes.golf import _assemble_completed_winner_field, _build_graded_tournament
+from app.routes.golf import (
+    _assemble_completed_winner_field,
+    _assemble_completed_winner_field_with_membership,
+    _build_graded_tournament,
+    _match_key,
+    _round_outcome_in_field,
+)
 
 
 class _Outcome:
@@ -404,5 +410,145 @@ def test_threshold_crossing_preserves_outside_winner_exclusion_without_broadenin
         assert "Sparse Stale Only" not in names, key
         assert "Sparse External Entrant" in names, key
         assert len(golfers) == 19, key
+
+
+def test_round_field_filter_retains_authoritative_membership_across_cutoff():
+    """Checker 7931323112: round-market filter preserves authoritative membership when 20+ -> <20."""
+    def _apply_round_filter(
+        golfers: list[dict],
+        market_sources: list[str],
+        authoritative_field_applied: bool,
+        round_outcomes: list[_Outcome],
+    ) -> list[str]:
+        has_authoritative_field = "datagolf" in market_sources
+        field_keys = (
+            {k for k in (_match_key(g.get("name", "")) for g in golfers) if k}
+            if has_authoritative_field
+            else set()
+        )
+        apply_field_filter = has_authoritative_field and bool(
+            field_keys
+            and (len(field_keys) >= 20 or authoritative_field_applied is True)
+        )
+        return [
+            o.name
+            for o in round_outcomes
+            if _round_outcome_in_field(o.name, bool(o.is_winner), field_keys, apply_field_filter)
+        ]
+
+    # Conflicting winners keep _build_graded_tournament returning None;
+    # stale rows cross the 20 cutoff: (19+1 opening), (18+2 opening), (19+1 calibration).
+    for current_count, stale_specs in (
+        (19, [("Absent Opener", 0.09, None)]),
+        (18, [("Absent Opener A", 0.09, None), ("Absent Opener B", 0.08, None)]),
+        (19, [("Absent Calib Only", None, 0.10)]),
+    ):
+        key = (current_count, stale_specs)
+        dg_outcomes = [
+            _Outcome(
+                f"Alpha Golfer {chr(65 + i)}",
+                external_id=f"dg_a_{i:02d}",
+                cur=1.0 if i == 0 else 0.0,
+                opening=0.05 if i == 0 else 0.02,
+                is_winner=(i == 0),
+                resolution_source="datagolf_settlement",
+            )
+            for i in range(current_count)
+        ] + [
+            _Outcome(
+                s_name,
+                external_id=f"dg_stale_{idx}",
+                cur=None,
+                opening=s_open,
+                cal=s_cal,
+                is_winner=None,
+                resolution_source=None,
+            )
+            for idx, (s_name, s_open, s_cal) in enumerate(stale_specs)
+        ]
+        dg_mkt = _Market(9030, "Round Cutoff Classic - Winner", "datagolf", dg_outcomes)
+        kalshi_win = _Market(
+            9031,
+            "Round Cutoff Classic Winner",
+            "kalshi",
+            [
+                _Outcome(
+                    "Zeta Outside Winner",
+                    external_id="k_zeta",
+                    cur=1.0,
+                    opening=0.04,
+                    is_winner=True,
+                    resolution_source="api_settlement",
+                )
+            ],
+        )
+        golfers, _, _, sources, auth_applied = _assemble_completed_winner_field_with_membership(
+            [dg_mkt, kalshi_win]
+        )
+        assert auth_applied is True, key
+        assert len(golfers) == current_count, key
+
+        # Ungraded Kalshi round market: outsider at 0.89 must be excluded; .08 & .03 stay.
+        round_ungraded = [
+            _Outcome("Omega Outsider", external_id="r_out", cur=0.89, is_winner=None),
+            _Outcome("Alpha Golfer A", external_id="r_a", cur=0.08, is_winner=None),
+            _Outcome("Alpha Golfer B", external_id="r_b", cur=0.03, is_winner=None),
+        ]
+        kept = _apply_round_filter(golfers, sources, auth_applied, round_ungraded)
+        assert kept == ["Alpha Golfer A", "Alpha Golfer B"], key
+
+        # Graded round-winner exception stays preserved.
+        round_graded = [
+            _Outcome("Omega Outsider", external_id="r_out", cur=0.89, is_winner=False),
+            _Outcome("Alpha Golfer A", external_id="r_a", cur=0.08, is_winner=False),
+            _Outcome("Alpha Golfer B", external_id="r_b", cur=0.03, is_winner=True),
+        ]
+        kept_graded = _apply_round_filter(golfers, sources, auth_applied, round_graded)
+        assert kept_graded == ["Alpha Golfer A", "Alpha Golfer B"], key
+
+        round_outside_graded = [
+            _Outcome("Omega Outsider", external_id="r_out", cur=0.89, is_winner=True),
+            _Outcome("Alpha Golfer A", external_id="r_a", cur=0.08, is_winner=False),
+        ]
+        kept_out_graded = _apply_round_filter(golfers, sources, auth_applied, round_outside_graded)
+        assert kept_out_graded == ["Omega Outsider", "Alpha Golfer A"], key
+
+    # Sparse 16+1 control (< 20 pre-drop): authoritative_field_applied stays False,
+    # so outsider is not newly filtered (matches master).
+    dg_sparse = [
+        _Outcome(
+            f"Sparse Entrant {chr(65 + i)}",
+            external_id=f"dg_sp_{i:02d}",
+            cur=1.0 if i == 0 else 0.0,
+            opening=0.05,
+            is_winner=(i == 0),
+            resolution_source="datagolf_settlement",
+        )
+        for i in range(16)
+    ] + [
+        _Outcome(
+            "Sparse Absent Row",
+            external_id="dg_sp_abs",
+            cur=None,
+            opening=0.09,
+            is_winner=None,
+            resolution_source=None,
+        )
+    ]
+    golfers_sp, _, _, sources_sp, auth_sp = _assemble_completed_winner_field_with_membership(
+        [_Market(9032, "Tiny Classic - Winner", "datagolf", dg_sparse)]
+    )
+    assert auth_sp is False
+    kept_sp = _apply_round_filter(
+        golfers_sp,
+        sources_sp,
+        auth_sp,
+        [
+            _Outcome("Omega Outsider", external_id="r_out", cur=0.89, is_winner=None),
+            _Outcome("Sparse Entrant A", external_id="r_a", cur=0.08, is_winner=None),
+        ],
+    )
+    assert kept_sp == ["Omega Outsider", "Sparse Entrant A"]
+
 
 
