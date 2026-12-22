@@ -3047,15 +3047,18 @@ def assign_public_board_name(day_iso: str, entry_id: int, used_names: set[str]) 
 TYPED_NAMES_SWITCH_DAY = date(2026, 12, 15)
 
 
+def _public_board_placeholder(entry_id: int) -> str:
+    return f"Player {entry_id % 10000:04d}"
+
+
 async def build_public_board_snapshot(
     db: AsyncSession,
     edition: GuessDailyEdition,
 ) -> dict[str, Any]:
     """Build one PT day's public board snapshot across all visible finished games.
 
-    Strictly omits ``group_code`` and replaces every player's typed nickname
-    with a deterministic assigned name (#15330, 744: A) so reading the public
-    board can never reveal another player's typed name or group code.
+    Omit group codes. Cache the assigned name and keep the first entry's typed
+    name internal until the page is rendered for a particular request.
     """
     rows = (
         await db.scalars(
@@ -3087,7 +3090,9 @@ async def build_public_board_snapshot(
             continue
         seen_games[dedup_key] = row_id
         assigned_name = assign_public_board_name(day_iso, row_id, used_names)
-        typed_name = str(getattr(row, "nickname", None) or "").strip() or f"Player {row_id % 10000:04d}"
+        typed_name = (
+            str(getattr(row, "nickname", None) or "").strip() or _public_board_placeholder(row_id)
+        )
         entry_dict = {
             "entry_id": row_id,
             "nickname": assigned_name,
@@ -3148,20 +3153,27 @@ def slice_public_board_page(
     except ValueError:
         day_ok = False
     show_typed = bool(include_typed_names and day_ok)
+    target_id = entry_id
+    if entry_id is not None:
+        aliases = snapshot.get("_entry_id_aliases") or {}
+        target_id = int(aliases.get(str(entry_id), entry_id))
+    shared_id = target_id if target_id != entry_id else None
 
     def _public_row(item: Mapping[str, Any]) -> dict[str, Any]:
         out = dict(item)
         typed_val = out.pop("_typed_nickname", None)
-        if show_typed and isinstance(typed_val, str) and typed_val:
+        # Equal games share a rank. The first player's name may belong to
+        # someone else, so use the same neutral label on the page and in me.
+        if show_typed and shared_id is not None and item.get("entry_id") == shared_id:
+            out["nickname"] = _public_board_placeholder(shared_id)
+        elif show_typed and isinstance(typed_val, str) and typed_val:
             out["nickname"] = typed_val
         return out
 
     page_entries = [_public_row(item) for item in entries[start : start + safe_size]]
 
     me_entry = None
-    if entry_id is not None:
-        aliases = snapshot.get("_entry_id_aliases") or {}
-        target_id = int(aliases.get(str(int(entry_id)), int(entry_id)))
+    if target_id is not None:
         for item in entries:
             if int(item.get("entry_id") or -1) == target_id:
                 me_entry = _public_row(item)

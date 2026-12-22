@@ -889,6 +889,64 @@ async def test_public_board_dedups_same_game_across_names_keeping_earliest_15561
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("alias_first", [True, False], ids=["alias-first", "canonical-first"])
+async def test_typed_public_board_shared_rank_keeps_names_request_local_16138(
+    public_board_env, monkeypatch, alias_first,
+):
+    client, _, _, _, _, _ = public_board_env
+    today = (await client.get("/api/guess/today")).json()
+    day = today["day"]
+    monkeypatch.setattr(gd_mod, "TYPED_NAMES_SWITCH_DAY", date.fromisoformat(day))
+    answers = [full_guess(card) for card in today["pack"]["cards"]]
+
+    async def submit(group, name, seconds):
+        response = await client.post(
+            f"/api/guess/groups/{group}/entries",
+            json={"day": day, "nickname": name, "answers": answers, "step_times": [4, 5, seconds]},
+        )
+        assert response.status_code == 201
+        return response.json()["entry_id"]
+
+    first = await submit("crew111111", "FirstName", 6)
+    alias = await submit("crew222222", "SecondName", 6)
+    other = await submit("crew333333", "GameThree", 7)
+
+    async def board(entry_id=None, **options):
+        params = {"day": day, "typed_names": True, **options}
+        if entry_id is not None:
+            params["entry_id"] = entry_id
+        response = await client.get("/api/guess/board", params=params)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        assert "_typed_nickname" not in response.text
+        assert "_entry_id_aliases" not in response.text
+        return response.json()
+
+    # Both request orders must be safe on a cold snapshot and on the same cached page.
+    order = (alias, first) if alias_first else (first, alias)
+    neutral = f"Player {first % 10000:04d}"
+    for requested in (*order, *order):
+        body = await board(requested)
+        assert body["player_count"] == body["total_count"] == 2
+        shared, distinct = body["entries"]
+        assert body["me"] == shared
+        assert shared["entry_id"] == first
+        assert shared["rank"] == distinct["rank"] == 1
+        assert shared["nickname"] == (neutral if requested == alias else "FirstName")
+        assert (distinct["entry_id"], distinct["nickname"]) == (other, "GameThree")
+
+    off_page = await board(alias, page=2, page_size=1)
+    assert off_page["entries"] == [distinct]
+    assert off_page["me"] == {**shared, "nickname": neutral}
+    assert (await board(other))["me"] == distinct
+    assert (await board())["entries"][0]["nickname"] == "FirstName"
+    assert (await board(other + 1000))["me"] is None
+    assigned = await board(alias, typed_names=False)
+    assert assigned["me"] == (await board(first, typed_names=False))["me"]
+    assert assigned["me"]["nickname"] not in {neutral, "FirstName", "SecondName"}
+
+
+@pytest.mark.asyncio
 async def test_public_board_keeps_two_different_games_with_same_points_15561(
     public_board_env,
 ):
