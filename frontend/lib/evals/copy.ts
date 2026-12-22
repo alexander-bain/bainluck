@@ -297,6 +297,7 @@ export const STORY_COPY = {
     sources: "Sources",
     matching: "Matching",
     combining: "Combining",
+    curating: "Picking cards",
     comingTrue: "Accuracy",
     code: "Code checks",
     liveChecks: "Watchers",
@@ -323,12 +324,19 @@ export const STORY_COPY = {
     title: "One number instead of many",
     paragraphs: [
       "When several sources cover the same outcome, we merge them into one probability. Before a game, betting sites count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match betting sites and fresher reads count more.",
-      "When three or more sources agree on covering an outcome, no single one can take over. We grade each source below; grading the merged number itself is still on our untested list.",
-      "We also pair separate markets into grouped cards when they read better together than alone.",
+      "When three or more sources agree on covering an outcome, no single one can take over. We check every source's accuracy side by side on the live record below (alongside all measured outcomes pooled together), while scoring the merged multi-source number head-to-head on the exact same games is queued next.",
+    ],
+  },
+  curating: {
+    step: "Step four",
+    title: "Finding and pairing markets worth playing",
+    paragraphs: [
+      "Some markets are much more fun to read and guess on than others, and some separate markets become far sharper when paired side by side. Blind grading rounds and head-to-head play in Taste Arena let real people judge cards without knowing which idea made them, keeping Great and Keep grades distinct.",
+      "Grouped rounds are compared against separate matched and shuffled pairing groups. On a checked subset of paired cards where both parts were graded separately, we also check whether the pair beat its strongest single part.",
     ],
   },
   comingTrue: {
-    step: "Step four",
+    step: "Step five",
     title: "When we say 70%, does it happen 70% of the time?",
     paragraphs: [
       "Every market finishes: the team wins or loses, the bill passes or fails. We save finished outcomes and check whether things given a 70% chance happen about 70% of the time, across the whole scale.",
@@ -336,7 +344,7 @@ export const STORY_COPY = {
     ],
   },
   code: {
-    step: "Step five",
+    step: "Step six",
     title: "Checking the code before it reaches you",
     paragraphs: [
       // Decide 43-J1 (Alex, Nov 5): say plainly that AI agents write most of the code.
@@ -345,7 +353,7 @@ export const STORY_COPY = {
     ],
   },
   liveChecks: {
-    step: "Step six",
+    step: "Step seven",
     title: "Watching the live site",
     paragraphs: [
       "Small programs watch the live site day and night like smoke alarms — checking league schedules, big event pages, and everyday actions like search. Anything broken goes straight onto our work list.",
@@ -380,6 +388,17 @@ export const TOPIC_COPY = {
     kindsPointsUnit: "points",
     kindsLabel:
       "One square per kind of market: green when its probabilities come close to what happened, neutral when a slice has too few outcomes to say or has partly ungraded outcomes, and red when an established slice misses.",
+  },
+  sourcesAccuracy: {
+    heading: "Each source on the live record",
+    lead: "Every source with wins and losses in the live record, ranked by average miss in percentage points (lower is closer to what happened).",
+    outcomesLabel: "outcomes",
+    pointsOffAfter: "points off on average.",
+    pooledLabel: "All measured outcomes pooled",
+    withheldNote: "One-sided or empty sources in this set are left out of the ranking rather than printed as a miss.",
+    notRankedLabel: "Not ranked",
+    moreLink: "See every source curve on the accuracy page",
+    chartLabel: "Average miss in percentage points for each measured source on the live record, alongside all measured outcomes pooled together.",
   },
   combining: {
     heading: "Finding and combining great markets",

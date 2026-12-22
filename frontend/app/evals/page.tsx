@@ -17,7 +17,7 @@ import SourceList from "@/components/evals/SourceList";
 import TestLibrary from "@/components/evals/TestLibrary";
 import TestsForTheTests, { BiteMeter } from "@/components/evals/TestsForTheTests";
 import TopScreen from "@/components/evals/TopScreen";
-import { BreakagesPicture, Chapter, ChecksPicture, CombiningPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture } from "@/components/evals/Topics";
+import { BreakagesPicture, Chapter, ChecksPicture, CombiningPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture, SourcesAccuracyPicture } from "@/components/evals/Topics";
 import Watchers from "@/components/evals/Watchers";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
@@ -131,6 +131,7 @@ export default function EvalsPage() {
     { href: "#chapter-sources", label: STORY_COPY.jumpLinks.sources },
     { href: "#chapter-matching", label: STORY_COPY.jumpLinks.matching },
     { href: "#chapter-combining", label: STORY_COPY.jumpLinks.combining },
+    { href: "#chapter-curating", label: STORY_COPY.jumpLinks.curating },
     { href: "#chapter-coming-true", label: STORY_COPY.jumpLinks.comingTrue },
     { href: "#chapter-code", label: STORY_COPY.jumpLinks.code },
     { href: "#chapter-live-checks", label: STORY_COPY.jumpLinks.liveChecks },
@@ -172,6 +173,10 @@ export default function EvalsPage() {
       </Chapter>
 
       <Chapter id="combining" {...STORY_COPY.combining}>
+        <SourcesAccuracyPicture state={forward} />
+      </Chapter>
+
+      <Chapter id="curating" {...STORY_COPY.curating}>
         {COMBINATIONS_STUDY && <CombiningPicture study={COMBINATIONS_STUDY} />}
       </Chapter>
 

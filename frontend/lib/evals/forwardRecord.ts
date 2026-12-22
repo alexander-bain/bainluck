@@ -24,9 +24,13 @@
  */
 
 import { nicheCatLabel } from "@/lib/calibrationCategories";
+import { ece, mce } from "@/lib/calibrationMath";
 import { compactOutcomeCount, proofCohortFigures } from "@/lib/calibrationProofFigures";
 import { describeCohort, partitionByActivity } from "@/lib/calibrationCohort";
-import { aggregateBuckets, cohortFilterFor, type AggBucket } from "@/lib/calibrationParity";
+import { aggregateBuckets, brierScore, cohortFilterFor, type AggBucket } from "@/lib/calibrationParity";
+import { servedEceForRow } from "@/lib/calibrationProviderPanels";
+import { groupSourcesByProvider } from "@/lib/calibrationProviders";
+import { orderSourceRows, type SourceRow, type SourceRowInput } from "@/lib/calibrationSourceRows";
 import {
   decideCalibrationStaleness,
   type CalibrationStalenessInput,
@@ -79,7 +83,23 @@ export interface ForwardRecordView {
   categorySlices: CalibrationCategorySlice[];
   smallSampleSlices: CalibrationCategorySlice[];
   curve: { data: AggBucket[]; label: string } | null;
+  /** Per-provider rows judged and ordered by `/calibration`'s shared `orderSourceRows`. */
+  sourceRows: SourceRow[];
   staleness: CalibrationStalenessNotice | null;
+}
+
+interface UsableBucket {
+  bucket_idx: number;
+  n: number;
+  winners: number;
+  sum_prob: number;
+  sum_sq_err: number;
+  price_moved?: boolean | null;
+  source?: unknown;
+}
+
+interface UsableSourceBucket extends UsableBucket {
+  source: string;
 }
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -277,7 +297,7 @@ export function forwardRecordView(data: unknown): ForwardRecordView {
   // the cohort filter never reads the category, so the raw rows give the same
   // series. The test holds the two equal on a fixture.
   const usable = buckets.filter(
-    (b): b is { bucket_idx: number; n: number; winners: number; sum_prob: number; sum_sq_err: number; price_moved?: boolean | null } =>
+    (b): b is UsableBucket =>
       !!b &&
       typeof b === "object" &&
       finite((b as Record<string, unknown>).bucket_idx) &&
@@ -286,7 +306,8 @@ export function forwardRecordView(data: unknown): ForwardRecordView {
       finite((b as Record<string, unknown>).sum_prob) &&
       finite((b as Record<string, unknown>).sum_sq_err)
   );
-  const curveData = aggregateBuckets(usable, cohortFilterFor(false));
+  const cohortFilter = cohortFilterFor(false);
+  const curveData = aggregateBuckets(usable, cohortFilter);
   const fullN = usable.reduce((s, b) => s + b.n, 0);
   const cohortN = curveData.reduce((s, b) => s + b.n, 0);
   const curve =
@@ -296,6 +317,48 @@ export function forwardRecordView(data: unknown): ForwardRecordView {
           label: `${describeCohort(partitionByActivity(usable), fullN, false).shortLabel} (${cohortN.toLocaleString()})`,
         }
       : null;
+
+  // Per-provider rows use `/calibration`'s exact grouping, bucket pooling,
+  // `servedEceForRow`, and `orderSourceRows` pipeline so both surfaces agree
+  // and censored or empty rows are withheld from numeric ranking.
+  const usableWithSource = usable.filter(
+    (b): b is UsableSourceBucket => typeof b.source === "string" && b.source.length > 0
+  );
+  const sources = [...new Set(usableWithSource.map((b) => b.source))].sort(
+    (a, b) =>
+      usableWithSource.filter((x) => x.source === b).reduce((s, x) => s + x.n, 0) -
+      usableWithSource.filter((x) => x.source === a).reduce((s, x) => s + x.n, 0)
+  );
+  const servedEce = new Map<string, number>();
+  if (Array.isArray(d.by_source)) {
+    for (const row of d.by_source) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      if (typeof r.source === "string" && finite(r.ece)) servedEce.set(r.source, r.ece);
+    }
+  }
+  const providerMetrics: SourceRowInput[] = groupSourcesByProvider(sources).map((group) => {
+    const inGroup = (b: UsableSourceBucket) => group.sources.includes(b.source);
+    const match = (b: UsableSourceBucket) => inGroup(b) && (!cohortFilter || cohortFilter(b));
+    const groupBuckets = aggregateBuckets(usableWithSource, match);
+    const groupN = usableWithSource.filter(match).reduce((s, b) => s + b.n, 0);
+    return {
+      provider: group.provider,
+      label: group.label,
+      sources: group.sources,
+      n: groupN,
+      mce: mce(groupBuckets),
+      ece: servedEceForRow(
+        group.sources.length,
+        Boolean(cohortFilter),
+        servedEce.get(group.sources[0]),
+        ece(groupBuckets)
+      ),
+      brier: brierScore(usableWithSource, match),
+      buckets: groupBuckets,
+    };
+  });
+  const sourceRows = orderSourceRows(providerMetrics);
 
   const categories = readCategories(d.scorecard);
   const minCategoryOutcomes = categories ? readMinCategoryOutcomes(d) : null;
@@ -308,6 +371,7 @@ export function forwardRecordView(data: unknown): ForwardRecordView {
     categorySlices: readCategorySlices(d, categories, evidence),
     smallSampleSlices: minCategoryOutcomes ? readSmallSampleSlices(d, minCategoryOutcomes) : [],
     curve,
+    sourceRows,
     staleness: decideCalibrationStaleness(d as CalibrationStalenessInput),
   };
 }
