@@ -324,4 +324,13 @@ def test_ordinary_cased_letters_ignore_padding_but_math_variants_survive():
     for base in ("Café", "Menü", "α", "Я"):
         for code in range(0xFE00, 0xFE10):
             assert key(base) == key(base + chr(code) * 2)
-    assert key("𝒜\ufe00") != key("𝒜\ufe01")
+    from string import ascii_uppercase
+    from unicodedata import lookup
+
+    for letter in ascii_uppercase:
+        try:
+            script = lookup(f"MATHEMATICAL SCRIPT CAPITAL {letter}")
+        except KeyError:
+            script = lookup(f"SCRIPT CAPITAL {letter}")
+        assert key(script + "\ufe00") != key(script + "\ufe01")
+        assert key(script + "\ufe0e") == key(script)

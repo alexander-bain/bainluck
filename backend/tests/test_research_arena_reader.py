@@ -272,7 +272,9 @@ def test_retained_pick_across_request_shapes(tmp_path, old, new, changed):
         duels=1,
         observed_versions=2,
         changed_basis=int(changed),
-        unresolved_pick_mapping=int(new == {"option_id": "opt_1"}),
+        unresolved_pick_mapping=int(
+            new in ({"option_id": "opt_1"}, {"option_index": 2})
+        ),
     )
 
 
@@ -381,3 +383,53 @@ async def test_both_application_envelopes_replay_one_history(tmp_path):
         assert db.execute(
             "SELECT COUNT(DISTINCT grader_key),COUNT(DISTINCT verdict) FROM arena_turns_v1"
         ).fetchone() == (2, 4)
+
+
+@pytest.mark.parametrize(
+    "first_pick,next_pick,gap",
+    [
+        (1, 2, 43),
+        (1, 2, 46),
+        (1, 2, 22),
+        ({"option_index": 1, "option_id": "third"}, {"option_id": "third"}, 43),
+        ({"option_index": 1, "option_id": "third"}, "third", 43),
+    ],
+)
+def test_unbound_choice_is_neither_a_proven_edit_nor_proven_drift(
+    tmp_path, first_pick, next_pick, gap
+):
+    original = turn()
+    original["served_card"].update(guess_b=first_pick, surprise_b=22)
+    revision = deepcopy(original)
+    revision["graded_at"] = "2001-02-03T00:02:00Z"
+    revision["served_card"].update(guess_b=next_pick, surprise_b=gap, revised=True)
+    other = turn(1)
+    other["graded_at"] = "2001-02-03T00:01:00Z"
+    for rows in ([original, other, revision], [revision, other, original]):
+        assert save(tmp_path, {"grades": rows})["arena_history"] == dict(
+            duels=2, observed_versions=3, changed_basis=0, unresolved_pick_mapping=1
+        )
+    with closing(sqlite3.connect(tmp_path / "wh")) as db:
+        assert db.execute("SELECT COUNT(*) FROM unified_judgments").fetchone() == (0,)
+        saved = db.execute("SELECT served_json FROM arena_turns_v1").fetchall()
+        assert {s for (s,) in saved} == {
+            json.dumps(r["served_card"], sort_keys=True) for r in rows
+        }
+
+
+def test_unresolved_reference_does_not_mask_an_observed_change(tmp_path):
+    data = []
+    for i, (guess, gap) in enumerate(
+        [
+            ({"option_index": 1, "option_id": "third"}, 22),
+            ("third", 43),
+            ({"option_id": "third"}, 46),
+        ]
+    ):
+        row = turn()
+        row["graded_at"] = f"2001-02-03T00:0{i}:00Z"
+        row["served_card"].update(guess_b=guess, surprise_b=gap, revised=bool(i))
+        data.append(row)
+    assert save(tmp_path, {"grades": data})["arena_history"] == dict(
+        duels=1, observed_versions=3, changed_basis=1, unresolved_pick_mapping=1
+    )

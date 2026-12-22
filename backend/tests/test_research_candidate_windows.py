@@ -724,3 +724,77 @@ def test_overlapping_vetoes_leave_the_only_eligible_rival(templates, kind, count
             for c in engine._frame_candidates(data, None, [])
             if c.generator == gen
         } == expected
+
+
+def test_interval_overlap_skip_agrees_with_exhaustive_search():
+    rng = random.Random(472)
+    # Include non-power-of-two lengths, empty titles and the exact veto boundary.
+    for n in (1, 7, 32, 63):
+        words = [set(rng.sample(range(26), rng.randrange(27))) for _ in range(n)]
+        words.extend([set(range(12)), set(range(25)), set(range(13))])
+        first = engine._word_skip(words)
+        for anchor in words:
+            for start in range(len(words) + 1):
+                assert first(anchor, start) == next(
+                    (
+                        j
+                        for j in range(start, len(words))
+                        if engine._set_jaccard(anchor, words[j])
+                        <= engine._LEXICAL_LIMIT
+                    ),
+                    len(words),
+                )
+
+
+def test_crowded_interval_preserves_the_last_pair_without_scanning_every_pair(
+    templates, monkeypatch
+):
+    calls = 0
+    old = engine._yardstick_skip
+
+    def monitor(bucket):
+        search = old(bucket)
+
+        def lookup(anchor, start):
+            nonlocal calls
+            calls += 1
+            return search(anchor, start)
+
+        return lookup
+
+    monkeypatch.setattr(engine, "_yardstick_skip", monitor)
+    n = 512
+    a, *_, b = _contrast_rows(templates, "G5a", 472)
+    rows = []
+    for i in range(n):
+        key = f"row{i:05}"
+        left = i < n // 2
+        title = (
+            f"Redwood theater stages elaborate autumn evening performance number {i}"
+            if i < n - 1
+            else "Hurdles race winner"
+        )
+        name = "Team Birch" if i == 0 or (not left and i % 2 == 0) else "Team Arbor"
+        rows.append(
+            dict(
+                a if left else b,
+                atom_id=key,
+                story_cluster_id=key,
+                exposure_component=key,
+                twin_equivalence_id=key,
+                entailment_group_id=key,
+                predicate_family=key,
+                primary_entity=name,
+                raw_title=title,
+                canonical_proposition=title,
+            )
+        )
+    for data in (rows, rows[::-1]):
+        calls = 0
+        pairs = [
+            set(c.atom_ids)
+            for c in engine._frame_candidates(data, None, [])
+            if c.generator.startswith("G5")
+        ]
+        assert pairs == [{rows[0]["atom_id"], rows[-1]["atom_id"]}]
+        assert 0 < calls < 4 * n

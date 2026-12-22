@@ -200,6 +200,10 @@ def store_turns(conn, turns):
 
 def _references(value):
     """Keep both references. The writer can fall back to the ID on a bad index."""
+    # A bare client integer can be a percentage or an option position.
+    # Without the offered card it cannot name a stable choice.
+    if type(value) is int:
+        return {"integer": value}
     refs = {}
     if isinstance(value, dict):
         index = value.get("option_index")
@@ -225,8 +229,23 @@ def _compare_picks(picks):
             ids_at_index.setdefault(refs["index"], set()).add(refs["reference"])
             indices_for_id.setdefault(refs["reference"], set()).add(refs["index"])
     ambiguous = {i for i, ids in ids_at_index.items() if len(ids) > 1}
+    # An indexed request can carry a fallback ID which the scorer never
+    # consulted. Do not equate it with an ID-only request for that choice.
+    fallback_only = {
+        refs["reference"]
+        for refs, _ in picks
+        if "reference" in refs and "index" not in refs
+    }
+    competing = fallback_only.intersection(indices_for_id)
     unresolved = (
-        not shared_kinds
+        bool(competing)
+        or len({r["integer"] for r, _ in picks if "integer" in r}) > 1
+        or (
+            "index" in shared_kinds
+            and "reference" not in shared_kinds
+            and len({r["index"] for r, _ in picks}) > 1
+        )
+        or not shared_kinds
         or bool(ambiguous)
         or any(len(indices) > 1 for indices in indices_for_id.values())
     )
@@ -235,6 +254,9 @@ def _compare_picks(picks):
         for kind, value in refs.items():
             if kind == "index" and value in ambiguous:
                 continue
+            if kind == "reference" and value in competing:
+                # Keep same-shape comparisons even in a longer mixed history.
+                kind = "indexed_reference" if "index" in refs else "reference"
             if gaps.setdefault((kind, value), gap) != gap:
                 return True, unresolved
     return False, unresolved

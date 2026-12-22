@@ -89,12 +89,46 @@ def leave_pair_out(group):
     }
 
 
-def bind_member_test(entries, e1):
-    """Precommit a sensitivity test, never an ingredient of the draw or display."""
+_MEMBER_PRECISION = "decimal12_half_even"
+
+
+def _member_policy(cards):
+    policies = {c["member_test_v1"].get("score_policy") for c in cards}
+    if len(policies) != 1 or not policies <= {None, _MEMBER_PRECISION}:
+        raise ValueError("inconsistent member score policy")
+    return policies.pop()
+
+
+def _member_scores(entry, forecasts, policy):
+    """Compute once before ordering. Reproduce earlier locks byte for byte."""
+    from fractions import Fraction
     import math
 
+    if policy is None:
+        # Existing proposals used binary arithmetic, including its tie breaks.
+        whole = (entry["w1_score"] / 5 + entry["synergy_score"]) / 2
+        mean = math.fsum(forecasts) / len(forecasts)
+        return whole, 0.8 * whole + 0.2 * mean
+
+    # Exact input decimals, no intermediate rounding even on a three-leg mean.
+    whole = (
+        Fraction(str(entry["w1_score"])) / 5 + Fraction(str(entry["synergy_score"]))
+    ) / 2
+    mean = sum(Fraction(str(p)) for p in forecasts) / len(forecasts)
+    blend = (4 * whole + mean) / 5
+    return float(round(whole, 12)), float(round(blend, 12))
+
+
+def bind_member_test(entries, e1, *, previous=None):
+    """Precommit a sensitivity test, never an ingredient of the draw or display."""
     from .schema import sha256_json
 
+    policy = _MEMBER_PRECISION
+    if previous is not None:
+        frozen = [c for c in previous if "member_test_v1" in c]
+        if not frozen:
+            return
+        policy = _member_policy(frozen)
     groups = {}
     for entry in entries:
         if entry.get("match") or entry["generator"] == "matched_random_control":
@@ -105,13 +139,13 @@ def bind_member_test(entries, e1):
         forecasts = [e1.get(aid, (None, {}))[1].get("p_great") for aid in members]
         if not all(type(p) in (int, float) and 0 <= p <= 1 for p in forecasts):
             continue
-        whole = (entry["w1_score"] / 5 + entry["synergy_score"]) / 2
-        mean = math.fsum(forecasts) / len(forecasts)
+        whole, blended = _member_scores(entry, forecasts, policy)
         entry["member_test_v1"] = {
+            **({"score_policy": policy} if policy else {}),
             "input_sha256": sha256_json([members, forecasts]),
             "prior": {"score": entry["score"]},
             "whole": {"score": whole},
-            "with_e1": {"score": 0.8 * whole + 0.2 * mean},
+            "with_e1": {"score": blended},
         }
         groups.setdefault("pair" if len(members) == 2 else "set", []).append(entry)
     for group in groups.values():
@@ -137,6 +171,8 @@ def member_test_report(group):
     report = {"eligible": len(group), "covered": n, "unscored": len(group) - n}
     if not n:
         return report
+    policy = _member_policy(c for c, _ in covered)
+    report["score_policy"] = policy or "legacy_float"
     great = {c["target_key"] for c, g in covered if g == "great"}
     report["great"] = len(great)
     picks = {}
@@ -176,9 +212,21 @@ def member_test_report(group):
         metrics["judged_order"] = judged_prefixes(
             [(g, forecast(c)["score"]) for c, g in ranked]
         )
+        if n >= 20:
+            metrics["top20_great_range"] = metrics["judged_order"]["cutoffs"]["20"][
+                "great_cutoff_range"
+            ]
         report[name] = metrics
     if picks:
         report["whole_vs_with_e1"] = exact_discordant_permutation_test(
             picks["whole"], picks["with_e1"], great
+        )
+        a, b = report["whole"], report["with_e1"]
+        lo_a, hi_a = a["top20_great_range"]
+        lo_b, hi_b = b["top20_great_range"]
+        report["whole_vs_with_e1"].update(
+            cutoff_tie_sensitive=a["tied_cutoff"] or b["tied_cutoff"],
+            delta_direction="whole_minus_with_e1",
+            whole_minus_with_e1_bounds=[lo_a - hi_b, hi_a - lo_b],
         )
     return report

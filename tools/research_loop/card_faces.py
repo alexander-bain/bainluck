@@ -50,6 +50,11 @@ _META = (
 )
 
 
+# The eight BMP characters fill gaps in the mathematical script capital
+# alphabet. Only these 26 capitals take the two script style selectors.
+_SCRIPT_CAPITALS = frozenset("𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵")
+
+
 def _visible_text(value):
     # Ignore invisible treatment padding, without removing diacritics or
     # changing emoji / ideographic presentation selectors on their bases.
@@ -66,7 +71,10 @@ def _visible_text(value):
             category = unicode_category(base)
             if base != "ℹ" and (
                 (ch in "\ufe0e\ufe0f" and category[0] in "LM")
-                or (category in {"Ll", "Lu", "Lt"} and not "𝒜" <= base <= "𝓏")
+                or (
+                    category in {"Ll", "Lu", "Lt"}
+                    and not (base in _SCRIPT_CAPITALS and ch in "\ufe00\ufe01")
+                )
             ):
                 continue
             # Preserve emoji punctuation, keycap bases, symbols and CJK

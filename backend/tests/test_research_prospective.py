@@ -1584,3 +1584,75 @@ def test_uncertain_exposure_blocks_every_grader_without_assigning_a_vote(
         seen = set(map(str, range(50)))
         assert seen <= offer_components(db, "fixture-a")[0]
         assert (seen <= offer_components(db, "fixture-b")[0]) == (grader != "fixture-a")
+
+
+def _member_panel(delta=0, *, previous=None, legs=2):
+    from tools.research_loop.combo_audit import bind_member_test
+
+    entries, e1 = [], {}
+    values = (
+        [(0.99, 0.95)] * 19
+        + [(0.69617, 0.49 + delta), (0.70117, 0.48)]
+        + [(0.2, 0.1)] * 19
+    )
+    for i, (synergy, probability) in enumerate(values):
+        members = [f"leg-{i}-{k}" for k in range(legs)]
+        entries.append(
+            dict(
+                combo_id=f"q{i:02}",
+                target_key=f"q{i:02}",
+                atom_ids=members,
+                score=0.9 - i / 100,
+                generator="G6_llm_scout",
+                w1_score=5,
+                synergy_score=synergy,
+            )
+        )
+        for k in members:
+            e1[k] = (1, {"p_great": probability})
+    bind_member_test(entries, e1, previous=previous)
+    return [(e, "great" if i == 19 else "keep") for i, e in enumerate(entries)]
+
+
+@pytest.mark.parametrize("legs", [2, 3, 4])
+@pytest.mark.parametrize(
+    "delta,bounds", [(0, [0, 1]), (0.001, [1, 1]), (-0.001, [0, 0])]
+)
+def test_member_decimal_tie_at_rank_twenty(legs, delta, bounds):
+    from tools.research_loop.combo_audit import member_test_report
+
+    panel = _member_panel(delta, legs=legs)
+    frozen = [c for c, _ in panel]
+    digest = sha256_json(frozen)
+    assert _member_panel(delta, previous=frozen, legs=legs) == panel
+    assert sha256_json(frozen) == digest
+    report = member_test_report(panel[::-1])
+    assert report["score_policy"] == "decimal12_half_even"
+    metric = report["with_e1"]
+    assert metric["tied_cutoff"] == (delta == 0)
+    assert metric["top20_great_range"] == bounds
+    assert metric["judged_order"]["cutoffs"]["20"]["great_cutoff_range"] == bounds
+    assert metric["great_keep_auc"] == pytest.approx((19 + sum(bounds) / 2) / 39)
+    assert report["whole_vs_with_e1"]["whole_minus_with_e1_bounds"] == [
+        -bounds[1],
+        -bounds[0],
+    ]
+    if not delta:
+        for c in frozen[19:21]:
+            assert c["member_test_v1"]["with_e1"]["score"] == 0.776468
+
+
+def test_member_precision_is_bound_before_display_and_preserves_legacy_replay():
+    from tools.research_loop.combo_audit import member_test_report
+
+    assert all("member_test_v1" not in c for c, _ in _member_panel(previous=[{}]))
+    legacy = _member_panel(previous=[{"member_test_v1": {}}])
+    assert all("score_policy" not in c["member_test_v1"] for c, _ in legacy)
+    assert legacy[20][0]["member_test_v1"]["with_e1"]["score"] == 0.7764679999999999
+    assert member_test_report(legacy)["score_policy"] == "legacy_float"
+    assert _member_panel(previous=[c for c, _ in legacy]) == legacy
+    mixed = legacy[:1] + _member_panel()[1:]
+    with pytest.raises(ValueError, match="policy"):
+        member_test_report(mixed)
+    with pytest.raises(ValueError, match="policy"):
+        _member_panel(previous=[c for c, _ in mixed])

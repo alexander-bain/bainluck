@@ -1778,6 +1778,42 @@ def _yardstick_skip(bucket):
     return first
 
 
+def _word_skip(words):
+    """Find the next possible G5 rival without scanning repeated wording.
+
+    Each node stores the intersection of titles in a contiguous price interval
+    and its maximum title length in tokens. The shared hits lower-bound every
+    intersection, and hence give an upper bound on each union. Only prune if
+    even this conservative Jaccard exceeds the hard veto. Leaves are exact.
+    """
+    n = len(words)
+    size = 1 << (n - 1).bit_length()
+    nodes = [(set(), 0)] * (2 * size)
+    for j, tokens in enumerate(words):
+        nodes[size + j] = tokens, len(tokens)
+    for j in range(size - 1, 0, -1):
+        a, x = nodes[2 * j]
+        b, y = nodes[2 * j + 1]
+        nodes[j] = a & b, max(x, y)
+
+    def first(anchor, start, node=1, lo=0, hi=size):
+        if hi <= start or lo >= n:
+            return n
+        common, longest = nodes[node]
+        hits = len(anchor & common)
+        if hits and hits / (len(anchor) + longest - hits) > _LEXICAL_LIMIT:
+            return n
+        if hi == lo + 1:
+            return lo
+        mid = (lo + hi) // 2
+        found = first(anchor, start, 2 * node, lo, mid)
+        if found < n:
+            return found
+        return first(anchor, start, 2 * node + 1, mid, hi)
+
+    return first
+
+
 def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=True):
     """Fill at most four local proposals per anchor using the same vetoes."""
     parallel = generator.startswith("G1")
@@ -1792,6 +1828,7 @@ def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=Tr
     )
 
     words = [_tokens(_display_title(b)) for b in bucket] if skip_union and lexical else []
+    word_skip = None
     margin = 0.035 if generator.startswith("G5a") else 0.030
 
     def add(group, j):
@@ -1842,6 +1879,11 @@ def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=Tr
                 # The heterogeneous-pair veto is unconditional for G5.
                 # A known rejection cannot consume a search probe.
                 j += 1
+                # Pay for the index only after a long run of rejected rivals.
+                if j - i > 12 and j < n:
+                    if word_skip is None:
+                        word_skip = _word_skip(words)
+                    j = word_skip(words[i], j)
                 continue
             else:
                 accepted += add(group, j)
