@@ -24,7 +24,7 @@ def choice_identity(key):
     return "fun:" + sha256_json(["prior_choice", key])
 
 
-def _choice_exposures(conn):
+def _choice_exposures(conn, *, audience="*", component_parent=None):
     # Only structural keys. No answers, text, or titles are read. Earlier
     # valid exports may predate the index of unresolved comparison sides.
     if conn.execute(
@@ -44,6 +44,27 @@ def _choice_exposures(conn):
                 raise ValueError("unresolved prior comparison")
             for key in keys:
                 yield _grader_key(grader), choice_identity(key)
+
+    # A single can predate its market. Retain the exact venue key even when
+    # there is no bound atom. Legacy pair slates own a different fun: format.
+    for grader, slate, item in conn.execute(
+        """SELECT grader_id,slate_id,item_key FROM unified_judgments
+           WHERE surface IN ('label_triage','discover') AND target_kind='single_atom'
+             AND item_key GLOB 'fun:*' AND COALESCE(slate_id,'') NOT LIKE 'label-fun-pairs%'"""
+    ):
+        owner = _grader_key(grader)
+        if audience != "*" and owner not in ("*", audience):
+            continue
+        if (
+            component_parent
+            and grader == component_parent["grader_id"]
+            and slate == component_parent["assignment_id"]
+        ):
+            continue
+        venue, _, external = item[4:].partition(":")
+        if not all(part and part == part.strip() for part in (venue, external)):
+            raise ValueError("uncertain venue exposure")
+        yield owner, choice_identity(item)
 
 
 def _resolved_choices(conn, bindings):
@@ -170,7 +191,9 @@ def offer_components(
     seen = set(held)
     audience = _grader_key(grader_id)
     bindings = inherited_exposures(conn)
-    bindings.update(_choice_exposures(conn))
+    bindings.update(
+        _choice_exposures(conn, audience=audience, component_parent=component_parent)
+    )
     bindings.update(
         _numeric_exposures(conn, audience=audience, component_parent=component_parent)
     )
