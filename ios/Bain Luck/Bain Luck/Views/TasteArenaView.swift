@@ -157,21 +157,30 @@ struct TasteArenaView: View {
                             .font(.subheadline)
                             .foregroundStyle(DS.textSecondaryReadable)
                             .multilineTextAlignment(.center)
-                            Text("The next blind wave will appear here automatically once staged — or practice on live markets in the meantime.")
+                            Text("Tap Check for new wave to look for the next staged wave — or practice on live markets in the meantime.")
                                 .font(.caption)
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .multilineTextAlignment(.center)
-                            HStack(spacing: 10) {
-                                Button("Practice on live markets") {
-                                    Task { await model.startFreePlay() }
+                            VStack(spacing: 8) {
+                                Button(model.loadingNext ? "Checking…" : "Check for new wave") {
+                                    Task { await model.loadNextDuel(forceFreePlay: false) }
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(DS.emerald)
-                                if model.canGoBack {
-                                    Button("Back") {
-                                        Task { await model.goBackToPreviousDuel() }
+                                .disabled(model.loadingNext)
+                                .accessibilityIdentifier("wave-complete-check-new-btn")
+                                HStack(spacing: 10) {
+                                    Button("Practice on live markets") {
+                                        Task { await model.startFreePlay() }
                                     }
                                     .buttonStyle(.bordered)
+                                    .disabled(model.loadingNext)
+                                    if model.canGoBack {
+                                        Button("Back") {
+                                            Task { await model.goBackToPreviousDuel() }
+                                        }
+                                        .buttonStyle(.bordered)
+                                    }
                                 }
                             }
                         }

@@ -268,6 +268,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [archivingBatchId, setArchivingBatchId] = useState<string | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const archivedBatchIdsRef = useRef<Set<string>>(new Set());
   const { notice, startWait, clearNotice } = useRetryNotice();
 
   useEffect(() => {
@@ -332,6 +333,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           throw new Error("Unexpected inbox payload");
         }
         const listed = res.batches.filter((b) =>
+          !archivedBatchIdsRef.current.has(b.batch_id) &&
           (b.total_items > 0 || (b.batch_id === FUN_CHOICE && b.unavailable_reason)) &&
           (!local || b.batch_id.startsWith("label-cu-")) &&
           (b.batch_id === FUN_CHOICE ? canCompare && b.surface === FUN_SURFACE : b.surface !== FUN_SURFACE),
@@ -1196,11 +1198,26 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           { method: "POST", credentials: "include" },
         );
+        archivedBatchIdsRef.current.add(batchId);
         setConfirmArchiveBatchId(null);
+        const remainingBatches = listedBatches.filter((b) => !archivedBatchIdsRef.current.has(b.batch_id));
+        const remainingAvailable = remainingBatches.filter(
+          (b) => !(b.batch_id === FUN_CHOICE && b.unavailable_reason),
+        );
+        const nextAssigned = remainingAvailable.find((b) =>
+          b.batch_id.startsWith("label-cu-") && b.completed_count < b.total_items,
+        );
+        const nextUnfinished = remainingAvailable.find(
+          (b) => !b.record_only && b.completed_count < b.total_items,
+        );
+        const nextSelectedId =
+          nextAssigned?.batch_id ?? nextUnfinished?.batch_id ?? remainingAvailable[0]?.batch_id ?? "";
+        setBatches((prev) => prev.filter((b) => !archivedBatchIdsRef.current.has(b.batch_id)));
         if (explicitSelection.current === batchId || pickedBatch === batchId) {
           explicitSelection.current = "";
           setPickedBatch("");
         }
+        setSelectedBatchId((selected) => (selected === batchId ? nextSelectedId : selected));
         const saved = typeof res?.saved_answers === "number" ? res.saved_answers : 0;
         setArchiveNotice(
           saved > 0
@@ -1229,7 +1246,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setArchivingBatchId(null);
       }
     },
-    [isOwner, archivingBatchId, secret, pickedBatch, loadBatches, listGrader, clearSecret],
+    [isOwner, archivingBatchId, secret, listedBatches, pickedBatch, loadBatches, listGrader, clearSecret],
   );
   const currentBatch =
     batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
@@ -1337,7 +1354,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const canArchiveDraft =
         isOwner &&
         b.batch_id.startsWith("label-drafts-") &&
-        b.completed_count < b.total_items;
+        b.total_items === 50 &&
+        b.completed_count < 50;
       const isConfirmingArchive = confirmArchiveBatchId === b.batch_id;
       const isArchiving = archivingBatchId === b.batch_id;
       const rowButton = (
@@ -1404,7 +1422,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               className="rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-primary"
             >
               <p className="font-medium">
-                Archive this unused set? Saved answers stay preserved.
+                {b.completed_count === 0
+                  ? "Archive this unanswered set?"
+                  : `Archive this partly answered set? Your ${b.completed_count} saved ${b.completed_count === 1 ? "answer stays" : "answers stay"} preserved.`}
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <button

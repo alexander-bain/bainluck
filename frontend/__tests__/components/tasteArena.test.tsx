@@ -1380,8 +1380,10 @@ describe("OwnerArenaCockpit", () => {
     expect(waveCard).not.toBeNull();
     expect(waveCard?.textContent).toContain("You answered all 100 staged cards in this wave.");
     expect(waveCard?.textContent).toContain(
-      "The next blind wave will appear here automatically once staged — or practice on live markets in the meantime.",
+      "Tap Check for new wave to look for the next staged wave — or practice on live markets in the meantime.",
     );
+    expect(waveCard?.textContent).not.toContain("will appear here automatically");
+    expect(container.querySelector('[data-testid="wave-complete-check-new-btn"]')).not.toBeNull();
 
     // How it works toggle closed by default
     expect(container.querySelector('[data-testid="arena-how-it-works-panel"]')).toBeNull();
@@ -1406,5 +1408,110 @@ describe("OwnerArenaCockpit", () => {
     });
     expect(container.querySelector('[data-testid="arena-how-it-works-panel"]')).toBeNull();
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("refetches without free_play when clicking Check for new wave and surfaces a newly staged wave", async () => {
+    const nextUrls: string[] = [];
+    let callCount = 0;
+
+    globalThis.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            user_id: 1,
+            clover: makeClover(2, 145),
+            wallet: {
+              rate_cents: 0,
+              earned_today_cents: 0,
+              unpaid_balance_cents: 0,
+              lifetime_paid_cents: 0,
+              recent_payouts: [],
+            },
+            is_owner: true,
+            has_previous_duel: false,
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        nextUrls.push(url);
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              duel_id: "stop_wave_complete",
+              card_a: { id: 0, title: "", category: "", date_line: "", kind: "binary", options: [] },
+              card_b: { id: 0, title: "", category: "", date_line: "", kind: "binary", options: [] },
+              deck: {
+                mode: "wave_complete",
+                wave_label: "Wave 9",
+                batch_id: null,
+                batch_label: "Wave 9 Complete",
+                completed_cards: 100,
+                answered_cards: 100,
+                total_cards: 100,
+                remaining_cards: 0,
+                all_answered: true,
+                no_pairs_available: false,
+                wave_complete: true,
+              },
+            }),
+            text: async () => "{}",
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            duel_id: "duel_wave_10_start",
+            card_a: cardA,
+            card_b: cardB,
+            deck: {
+              mode: "staged_wave",
+              wave_label: "Wave 10",
+              batch_id: "label-drafts-w10",
+              batch_label: "Wave 10 · Blind Cards",
+              completed_cards: 0,
+              answered_cards: 0,
+              total_cards: 100,
+              remaining_cards: 100,
+              wave_complete: false,
+            },
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" } as unknown as Response);
+    }) as unknown as typeof fetch;
+
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    await renderNode(<TasteArenaPage />);
+    await flush();
+
+    expect(container.querySelector('[data-testid="arena-wave-complete"]')).not.toBeNull();
+    expect(nextUrls).toHaveLength(1);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="wave-complete-check-new-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    expect(nextUrls).toHaveLength(2);
+    expect(nextUrls[1]).not.toContain("free_play=true");
+    expect(container.querySelector('[data-testid="arena-wave-complete"]')).toBeNull();
+    expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("Wave 10");
+    expect(container.querySelector('[data-testid="taste-arena-duel"]')).not.toBeNull();
   });
 });

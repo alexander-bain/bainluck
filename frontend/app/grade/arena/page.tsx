@@ -846,20 +846,30 @@ function TasteArenaShell() {
                 : "You answered every staged card in this wave."}
             </p>
             <p className="mt-1.5 text-xs text-text-secondary">
-              The next blind wave will appear here automatically once staged — or practice on live markets in the meantime.
+              Tap Check for new wave to look for the next staged wave — or practice on live markets in the meantime.
             </p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
+                data-testid="wave-complete-check-new-btn"
+                disabled={loadingNext}
+                onClick={() => void loadDuel({ freePlay: false })}
+                className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {loadingNext ? "Checking…" : "Check for new wave"}
+              </button>
+              <button
+                type="button"
                 data-testid="practice-live-markets-btn"
+                disabled={loadingNext}
                 onClick={() => void loadDuel({ freePlay: true })}
-                className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90"
+                className="rounded-full border border-surface-border bg-surface-elevated px-4 py-2 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand disabled:opacity-50"
               >
                 Practice on live markets
               </button>
               <Link
                 href="/grade/label"
-                className="rounded-full border border-surface-border bg-surface-elevated px-4 py-2 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand"
+                className="rounded-full border border-surface-border bg-surface-card px-4 py-2 text-xs font-semibold text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
               >
                 Open Classic Inbox
               </Link>
