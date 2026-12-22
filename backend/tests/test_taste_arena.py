@@ -3395,4 +3395,124 @@ def test_non_arena_headline_and_market_keys_block_per_grader():
         assert {770001, 770003, 770004}.issubset(seen_g2)
 
 
+def test_saved_fun_pair_nested_card_members_block_practice_per_grader():
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+
+    def _clean_ext(venue: str, prefix: str) -> str:
+        for i in range(100):
+            cand = f"{prefix}-{i}"
+            if not fun_reserved(FUN_SINGLES, fun_item_key((venue, cand))):
+                return cand
+        raise AssertionError("could not find clean external id")
+
+    # Member A exact & cross-venue punctuation variant; Member B exact & cross-venue punctuation variant.
+    m_a_exact = _mk_live_market(780001, "Will North and South approve rail?", source="kalshi", external_id=_clean_ext("kalshi", "KFPA"))
+    m_a_var = _mk_live_market(780002, "Will North & South approve rail?!", source="polymarket", external_id=_clean_ext("polymarket", "PFPA"))
+    m_b_exact = _mk_live_market(780003, "Will East and West launch ferry?", source="kalshi", external_id=_clean_ext("kalshi", "KFPB"))
+    m_b_var = _mk_live_market(780004, "Will East & West launch ferry?!", source="polymarket", external_id=_clean_ext("polymarket", "PFPB"))
+    m_clean_1 = _mk_live_market(780005, "Will unrelated harbor project pass?", source="kalshi", external_id=_clean_ext("kalshi", "KUC1"))
+    m_clean_2 = _mk_live_market(780006, "Will unrelated bridge project pass?", source="kalshi", external_id=_clean_ext("kalshi", "KUC2"))
+    all_markets = [m_a_exact, m_a_var, m_b_exact, m_b_var, m_clean_1, m_clean_2]
+    all_outcomes = []
+    for m in all_markets:
+        all_outcomes.extend(_mk_binary_outcomes(m.id, 0.52))
+
+    # Fun-pair writer stores BOTH displayed members nested under served_card_json["card"]["card_a"] / "card_b".
+    fun_pair_rows = [
+        (
+            "fun-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            {
+                "card": {
+                    "title": "Two Fun Markets",
+                    "card_a": {"title": "Will North and South approve rail?"},
+                    "card_b": {"title": "Will East and West launch ferry?"},
+                }
+            },
+        )
+    ]
+
+    class _PairDB:
+        def __init__(self, active, non_arena_rows):
+            self.active = active
+            self.non_arena_rows = non_arena_rows
+
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            try:
+                params = stmt.compile().params
+            except Exception:
+                params = {}
+            if "FROM futures_markets" in sql:
+                if "SELECT futures_markets.name" in sql:
+                    wanted = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            wanted.update(int(x) for x in v if isinstance(x, int))
+                    res.all.return_value = [(m.name,) for m in all_markets if m.id in wanted]
+                else:
+                    res.scalars.return_value.all.return_value = list(self.active)
+            elif "FROM futures_outcomes" in sql:
+                res.scalars.return_value.all.return_value = list(all_outcomes)
+            elif "FROM ranking_grades" in sql and "surface !=" in sql:
+                res.all.return_value = list(self.non_arena_rows)
+            return res
+
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+
+    # Check Grader 1 across all 5 pools: both together, A alone (exact/variant), B alone (exact/variant), and full pool!
+    blocked_ids = {780001, 780002, 780003, 780004}
+    for active_pool in (
+        [m_a_exact, m_b_exact],
+        [m_a_exact, m_clean_1],
+        [m_a_var, m_clean_1],
+        [m_b_exact, m_clean_1],
+        [m_b_var, m_clean_1],
+    ):
+        store.clear()
+        app_1, _ = _build_test_app(
+            level="labeler",
+            user_id=601,
+            email="p1@example.com",
+            db=_PairDB(active_pool, fun_pair_rows),
+        )
+        with _patch_store(fake_read, fake_publish, fake_cas):
+            stop = TestClient(app_1).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            assert stop["duel_id"].startswith("stop_")
+            assert stop["deck"]["mode"] == "practice_exhausted"
+
+    # With unrelated inventory present, Grader 1 ONLY gets the unrelated clean pair!
+    store.clear()
+    app_1_full, _ = _build_test_app(
+        level="labeler",
+        user_id=601,
+        email="p1@example.com",
+        db=_PairDB(all_markets, fun_pair_rows),
+    )
+    app_2_full, _ = _build_test_app(
+        level="labeler",
+        user_id=602,
+        email="p2@example.com",
+        db=_PairDB(all_markets, []),
+    )
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        for _ in range(12):
+            store.clear()
+            deal_1 = TestClient(app_1_full).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            ids_1 = {deal_1["card_a"]["id"], deal_1["card_b"]["id"]}
+            assert ids_1 == {780005, 780006}
+            assert ids_1.isdisjoint(blocked_ids)
+
+        # Grader 2 retains full access to BOTH pair members AND the unrelated pair!
+        seen_2: set[int] = set()
+        for _ in range(32):
+            store.clear()
+            deal_2 = TestClient(app_2_full).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            seen_2.update((deal_2["card_a"]["id"], deal_2["card_b"]["id"]))
+        assert {780001, 780003}.issubset(seen_2) or {780002, 780004}.issubset(seen_2)
+        assert bool(seen_2 & {780001, 780002}) and bool(seen_2 & {780003, 780004})
+
+
 

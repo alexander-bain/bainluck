@@ -1400,33 +1400,45 @@ def _extract_non_arena_grade_refs(
     venue_ext_pairs: set[tuple[str, str]],
     title_keys: set[str],
 ) -> None:
+    """Extract Practice-only exclusion refs from non-Arena saved grades.
+
+    Includes Fun-pair members nested at ``served["card"]["card_a"]`` /
+    ``card_b`` strictly for Practice exclusion — never converts a pair grade
+    into standalone single grades anywhere else.
+    """
     _collect_market_ref_token(item_key, direct_ids, venue_ext_pairs)
-    if isinstance(served, dict):
-        _collect_title_key(served.get("title"), title_keys)
-        _collect_title_key(served.get("headline"), title_keys)
-        raw_top_mkeys = served.get("_market_keys")
-        if isinstance(raw_top_mkeys, (list, tuple, set)):
-            for mk in raw_top_mkeys:
+    if not isinstance(served, dict):
+        return
+    card_node = served.get("card")
+    containers: list[dict[str, Any]] = [served]
+    if isinstance(card_node, dict):
+        containers.append(card_node)
+    for key in ("card_a", "card_b"):
+        top_side = served.get(key)
+        if isinstance(top_side, dict):
+            containers.append(top_side)
+        if isinstance(card_node, dict):
+            nested_side = card_node.get(key)
+            if isinstance(nested_side, dict):
+                containers.append(nested_side)
+
+    for node in containers:
+        _collect_title_key(node.get("title"), title_keys)
+        _collect_title_key(node.get("headline"), title_keys)
+        raw_titles = node.get("titles")
+        if isinstance(raw_titles, list):
+            for t_item in raw_titles:
+                _collect_title_key(t_item, title_keys)
+        raw_mkeys = node.get("_market_keys")
+        if isinstance(raw_mkeys, (list, tuple, set)):
+            for mk in raw_mkeys:
                 _collect_market_ref_token(mk, direct_ids, venue_ext_pairs)
-        for nested_key in ("card", "card_a", "card_b"):
-            nested = served.get(nested_key)
-            if isinstance(nested, dict):
-                _collect_title_key(nested.get("title"), title_keys)
-                _collect_title_key(nested.get("headline"), title_keys)
-                if nested_key == "card":
-                    raw_card_mkeys = nested.get("_market_keys")
-                    if isinstance(raw_card_mkeys, (list, tuple, set)):
-                        for mk in raw_card_mkeys:
-                            _collect_market_ref_token(mk, direct_ids, venue_ext_pairs)
-                if nested_key in ("card_a", "card_b") and isinstance(nested.get("titles"), list):
-                    for t_item in nested["titles"]:
-                        _collect_title_key(t_item, title_keys)
-        raw_mid = served.get("market_id")
+        raw_mid = node.get("market_id")
         if not isinstance(raw_mid, bool) and (
             isinstance(raw_mid, int) or (isinstance(raw_mid, str) and raw_mid.strip().isdigit())
         ):
             direct_ids.add(int(raw_mid))
-        members = served.get("member_market_ids")
+        members = node.get("member_market_ids")
         if isinstance(members, list):
             for m_id in members:
                 if not isinstance(m_id, bool) and (
