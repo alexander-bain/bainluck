@@ -942,6 +942,13 @@ class TestBridge2JunkSalienceAndRelationalBundles:
         assert is_discover_junk_v9("Lakers vs. Celtics", "sports") is True
         assert is_discover_junk_v9("Arsenal vs Chelsea: Spread -1.5", "culture") is True
         assert is_discover_junk_v9("LeBron James O/U 25.5 points", "sports") is True
+        assert is_discover_junk_v9("Josh Allen 275.5 passing yards", "sports") is True
+        assert (
+            is_discover_junk_v9(
+                "Pro Football: 40+ Passing Touchdowns Season", "sports", volume_24h=250000
+            )
+            is False
+        )
         assert (
             is_discover_junk_v9(
                 "Game Total", "sports", outcome_labels=["Over 220.5", "Under 220.5"]
@@ -1214,3 +1221,4 @@ class TestBridge2JunkSalienceAndRelationalBundles:
         assert "compute_non_fresh_salience_boost(" in feed_src
         assert "discover_junk_v9_penalty" in feed_src
         assert "discover_non_fresh_salience" in feed_src
+        assert 'os.getenv("DISCOVER_BRIDGE2_SCORING", "") == "1"' in feed_src

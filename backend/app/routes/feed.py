@@ -18948,37 +18948,40 @@ async def _score_futures(
                 rank_score = max(0.0, rank_score + _effective_llm_score_adjustment)
 
             # Bridge 2: deterministic zero-LLM Discover junk penalty & non-fresh salience boost.
-            _v9_vol_24h = (
-                float(market.volume_24h) if market.volume_24h is not None else None
-            )
-            _v9_outcome_labels = [o.name for o in market.outcomes if o.name]
-            _v9_is_junk = is_discover_junk_v9(
-                market.name or "",
-                effective_sport_category or "",
-                volume_24h=_v9_vol_24h,
-                outcome_labels=_v9_outcome_labels,
-            )
-            if _v9_is_junk and not price_refresh and not my_teams_only:
-                _v9_junk_penalty = 20
-                base_score = max(0, base_score - _v9_junk_penalty)
-                rank_score = max(0.0, rank_score - _v9_junk_penalty)
-                highlight_result.reasons.append("discover_junk_v9_penalty")
-            elif not _v9_is_junk:
-                _v9_salience_boost = compute_non_fresh_salience_boost(
+            # Default-off behind DISCOVER_BRIDGE2_SCORING=1 until shadow/A-B flip so
+            # existing pinned Discover score contracts stay unchanged.
+            if os.getenv("DISCOVER_BRIDGE2_SCORING", "") == "1":
+                _v9_vol_24h = (
+                    float(market.volume_24h) if market.volume_24h is not None else None
+                )
+                _v9_outcome_labels = [o.name for o in market.outcomes if o.name]
+                _v9_is_junk = is_discover_junk_v9(
                     market.name or "",
                     effective_sport_category or "",
                     volume_24h=_v9_vol_24h,
-                    top_prob=leader_prob,
-                    is_fun_flagged=(_admitted_fun_entry is not None),
+                    outcome_labels=_v9_outcome_labels,
                 )
-                if _v9_salience_boost > 0 and not _awards_gravity_deferred:
-                    _v9_boost_int = int(round(_v9_salience_boost))
-                    if _v9_boost_int > 0:
-                        base_score = max(0, min(98, base_score + _v9_boost_int))
-                    rank_score = max(0.0, rank_score + _v9_salience_boost)
-                    highlight_result.reasons.append(
-                        f"discover_non_fresh_salience:+{_v9_salience_boost:.1f}"
+                if _v9_is_junk and not price_refresh and not my_teams_only:
+                    _v9_junk_penalty = 20
+                    base_score = max(0, base_score - _v9_junk_penalty)
+                    rank_score = max(0.0, rank_score - _v9_junk_penalty)
+                    highlight_result.reasons.append("discover_junk_v9_penalty")
+                elif not _v9_is_junk:
+                    _v9_salience_boost = compute_non_fresh_salience_boost(
+                        market.name or "",
+                        effective_sport_category or "",
+                        volume_24h=_v9_vol_24h,
+                        top_prob=leader_prob,
+                        is_fun_flagged=(_admitted_fun_entry is not None),
                     )
+                    if _v9_salience_boost > 0 and not _awards_gravity_deferred:
+                        _v9_boost_int = int(round(_v9_salience_boost))
+                        if _v9_boost_int > 0:
+                            base_score = max(0, min(98, base_score + _v9_boost_int))
+                        rank_score = max(0.0, rank_score + _v9_salience_boost)
+                        highlight_result.reasons.append(
+                            f"discover_non_fresh_salience:+{_v9_salience_boost:.1f}"
+                        )
 
             # === INTERESTINGNESS BLEND ===
             # Read precomputed interestingness from Redis and blend with base_score.

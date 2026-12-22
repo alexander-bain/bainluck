@@ -1124,9 +1124,12 @@ _PLAYER_PROP_RE = re.compile(
     r"\b(?:o/u|over\s*/?\s*under)\b|"
     r"\b\d+(?:\.\d+)?\+?\s*(?:points|pts|rebounds|reb|assists|ast|yards|yds|"
     r"touchdowns|tds|strikeouts|hits|goals|saves|shots|blocks|steals|"
-    r"three[- ]pointers|threes|3[- ]pointers|home\s+runs|rushing|passing|receiving)\b",
+    r"three[- ]pointers|threes|3[- ]pointers|home\s+runs|"
+    r"(?:rushing|passing|receiving)\s+(?:yards|yds|touchdowns|tds))\b",
     re.IGNORECASE,
 )
+_PLAYER_PROP_OU_RE = re.compile(r"\b(?:o/u|over\s*/?\s*under)\b", re.IGNORECASE)
+_SEASON_FIELD_RE = re.compile(r"\bseason\b", re.IGNORECASE)
 _OUTCOME_OVER_RE = re.compile(r"^\s*over\s+\d", re.IGNORECASE)
 _OUTCOME_UNDER_RE = re.compile(r"^\s*under\s+\d", re.IGNORECASE)
 _CRYPTO_TICKER_RE = re.compile(
@@ -1363,8 +1366,10 @@ def is_discover_junk_v9(
     ):
         return True
 
-    # 2. Player-prop O/U bags.
-    if _PLAYER_PROP_RE.search(title_s):
+    # 2. Player-prop O/U bags (spare season-wide multi-player field totals).
+    if _PLAYER_PROP_OU_RE.search(title_s):
+        return True
+    if _PLAYER_PROP_RE.search(title_s) and not _SEASON_FIELD_RE.search(title_s):
         return True
     if outcome_labels:
         has_over = any(_OUTCOME_OVER_RE.search(str(lbl or "")) for lbl in outcome_labels)
