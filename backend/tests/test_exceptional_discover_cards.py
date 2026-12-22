@@ -1119,7 +1119,17 @@ class TestBridge2JunkSalienceAndRelationalBundles:
                 "status": "closed",
             },
         ]
-        bundles = discover_relational_pair_bundles(candidates, max_bundles=4)
+        explicit_verified = {
+            ("1", "2"): True,
+            ("1", "3"): True,
+            ("4", "5"): True,
+            ("6", "7"): True,
+            ("6", "8"): True,
+            ("6", "9"): True,
+        }
+        bundles = discover_relational_pair_bundles(
+            candidates, verified_pairs=explicit_verified, max_bundles=4
+        )
         assert len(bundles) == 2
         gens = {b["source_generator"] for b in bundles}
         assert "G1_same_entity_fate" in gens
@@ -1127,6 +1137,72 @@ class TestBridge2JunkSalienceAndRelationalBundles:
         used_mids = {m["market_id"] for b in bundles for m in b["members"]}
         assert used_mids == {1, 2, 4, 5}
         assert all(b["type"] == "bundle" and len(b["members"]) == 2 for b in bundles)
+
+    def test_relational_pair_bundles_require_explicit_bool_tier2_verification(
+        self,
+    ) -> None:
+        item_a = {
+            "market_id": 101,
+            "group_id": "grp-one",
+            "title": "Will Acme release a new flagship in 2027?",
+            "category": "tech",
+            "probability": 0.40,
+            "volume_24h": 5000,
+            "status": "open",
+        }
+        item_b = {
+            "market_id": 202,
+            "group_id": "grp-two",
+            "title": "Will Acme lead industry benchmark in 2027?",
+            "category": "tech",
+            "probability": 0.60,
+            "volume_24h": 5000,
+            "status": "open",
+        }
+        pair = ("101", "202")
+        for ordered in ([item_a, item_b], [item_b, item_a]):
+            # Missing verified_pairs -> 0 bundles.
+            assert discover_relational_pair_bundles(ordered) == []
+            assert discover_relational_pair_bundles(ordered, verified_pairs=None) == []
+            # Rejected or non-bool-True entries -> 0 bundles.
+            for bad_flag in (False, "true", 1, None):
+                assert (
+                    discover_relational_pair_bundles(
+                        ordered, verified_pairs={pair: bad_flag}  # type: ignore[dict-item]
+                    )
+                    == []
+                )
+            # Explicitly verified bool True -> 1 bundle in both orders.
+            verified_out = discover_relational_pair_bundles(
+                ordered, verified_pairs={pair: True}
+            )
+            assert len(verified_out) == 1
+            assert {m["market_id"] for m in verified_out[0]["members"]} == {101, 202}
+            # Reversed lookup key also matches canonically.
+            reversed_out = discover_relational_pair_bundles(
+                ordered, verified_pairs={("202", "101"): True}
+            )
+            assert len(reversed_out) == 1
+            # Same-group control with verified_pairs=True -> 0 bundles.
+            same_group_b = {**item_b, "group_id": "grp-one"}
+            same_group_pair = (
+                [item_a, same_group_b]
+                if ordered[0] is item_a
+                else [same_group_b, item_a]
+            )
+            assert (
+                discover_relational_pair_bundles(
+                    same_group_pair, verified_pairs={pair: True}
+                )
+                == []
+            )
+            # Conflicting duplicate keys (int vs str) fail closed -> 0 bundles.
+            assert (
+                discover_relational_pair_bundles(
+                    ordered, verified_pairs={(101, 202): True, ("101", "202"): False}  # type: ignore[dict-item]
+                )
+                == []
+            )
 
     def test_feed_imports_bridge2_helpers(self) -> None:
         from pathlib import Path

@@ -1517,9 +1517,36 @@ def _extract_arena_bridges(title: str) -> set[str]:
     }
 
 
+def _canonical_verified_pairs(
+    verified_pairs: Mapping[tuple[str, str], bool] | None,
+) -> dict[tuple[str, str], bool]:
+    if not verified_pairs:
+        return {}
+    normalized: dict[tuple[str, str], bool] = {}
+    for raw_key, raw_flag in verified_pairs.items():
+        if not isinstance(raw_key, tuple) or len(raw_key) != 2:
+            continue
+        try:
+            id_a = _normalize_member_identity(raw_key[0], field_name="pair_id")
+            id_b = _normalize_member_identity(raw_key[1], field_name="pair_id")
+        except ValueError:
+            continue
+        if id_a is None or id_b is None or id_a == id_b:
+            continue
+        canon_key = (id_a, id_b) if id_a <= id_b else (id_b, id_a)
+        is_verified = type(raw_flag) is bool and raw_flag is True
+        if canon_key in normalized:
+            # Fail closed on conflicting duplicate keys (e.g. (1, 2) vs ("1", "2")).
+            normalized[canon_key] = normalized[canon_key] and is_verified
+        else:
+            normalized[canon_key] = is_verified
+    return normalized
+
+
 def discover_relational_pair_bundles(
     candidates: Sequence[Mapping[str, Any]],
     *,
+    verified_pairs: Mapping[tuple[str, str], bool] | None = None,
     max_bundles: int = 4,
     min_spread_pts: int = 8,
     max_spread_pts: int = 30,
@@ -1527,10 +1554,15 @@ def discover_relational_pair_bundles(
     """Pair open non-junk headline markets sharing an entity or city/arena bridge.
 
     Returns up to ``max_bundles`` disjoint verified bundles compiled via
-    ``compile_discover_combination_bundle(..., tier2_verified=True)``.
+    ``compile_discover_combination_bundle``. Pairs are emitted ONLY when
+    ``verified_pairs`` explicitly maps the canonically sorted member ID pair
+    to literal ``bool`` ``True``.
     """
     budget = int(max_bundles)
-    if budget <= 0 or len(candidates) < 2:
+    if budget <= 0 or len(candidates) < 2 or not verified_pairs:
+        return []
+    canon_verified = _canonical_verified_pairs(verified_pairs)
+    if not canon_verified:
         return []
 
     eligible: list[dict[str, Any]] = []
@@ -1668,6 +1700,10 @@ def discover_relational_pair_bundles(
             pair_score = base_priority + cross_cat_bonus + spread_score + vol_score
 
             id_pair = sorted([a["canonical_id"], b["canonical_id"]])
+            canon_pair_key = (id_pair[0], id_pair[1])
+            pair_flag = canon_verified.get(canon_pair_key)
+            if type(pair_flag) is not bool or pair_flag is not True:
+                continue
             rank_key = (-pair_score, story_key, id_pair[0], id_pair[1])
 
             member_a: dict[str, Any] = {"label": a["label"], "probability": a["prob"]}
@@ -1686,7 +1722,7 @@ def discover_relational_pair_bundles(
                 "story_key": story_key,
                 "headline": headline,
                 "category": a["category"],
-                "tier2_verified": True,
+                "tier2_verified": pair_flag,
                 "members": [member_a, member_b],
             }
             scored_pairs.append((rank_key, combo_payload))
