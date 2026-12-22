@@ -253,3 +253,69 @@ def test_equal_membership_keeps_independent_pending_choices():
     assert not right.resolve([_choice_atom("c")])
     assert left == {"a", "b"} and right == {"a", "c"}
     assert not left.resolve([]) and not right.resolve([])
+
+
+@pytest.mark.parametrize("missing", ["atom_kind", "source", "external_id"])
+@pytest.mark.parametrize("kind", ["binary_market", "field_market"])
+@pytest.mark.parametrize("order", ["sparse_first", "full_first", "both_sparse"])
+def test_archive_resolves_whole_records_across_catalogs(
+    monkeypatch, missing, kind, order
+):
+    # The same atom can have more complete identity data in a later catalog.
+    # Never fill gaps using fields from another record, or replace scoring data.
+    full = dict(_choice_atom("x"), atom_kind=kind)
+    sparse = dict(full, story_cluster_id="linked")
+    del sparse[missing]
+    other = full.copy()
+    if order == "both_sparse":
+        del other["source" if missing != "source" else "external_id"]
+    first, second = (other, sparse) if order == "full_first" else (sparse, other)
+    pair = wave.Card(
+        "w9",
+        "combos",
+        {"atom_ids": ["sibling", "peer"]},
+        {},
+        "keep",
+        {"frozen_at": "2001-01-02T00:00:00Z"},
+    )
+    monkeypatch.setattr(wave, "cards", lambda _: [pair])
+    monkeypatch.setattr(wave, "local_bank", lambda _: [])
+    monkeypatch.setattr(wave, "arena_rows", lambda _: [])
+    sealed = {
+        "judgment_uid": "row",
+        "grader_id": "fixture",
+        "is_sealed_eval": 1,
+        "surface": "label_fun_choice",
+        "shown_text_json": json.dumps({"left_keys": ["fun:venue:x"]}),
+    }
+
+    def files(path):
+        if path.endswith("unified_judgments.jsonl"):
+            return [sealed]
+        if path.endswith(".jsonl"):
+            return []
+        if path.startswith(wave.BANK):
+            return {"members": []}
+        if path.startswith(wave.ROOT):
+            rows = {
+                "w6": [first],
+                "w7": [second],
+                "w9": [
+                    {"atom_id": "sibling", "story_cluster_id": "linked"},
+                    dict(_choice_atom("control"), source="elsewhere", external_id="x"),
+                ],
+            }
+            return {
+                "created_at_utc": "2001-01-01T00:00:00Z",
+                "markets": rows[path.removeprefix(wave.ROOT).split("_", 1)[0]],
+            }
+        return {"rows": []}
+
+    files.hashes = {}
+    a = wave.Archive(files)
+    matched = order != "both_sparse"
+    assert a.meta["x"] == first
+    assert a.extra == ({"x"} if matched else set())
+    assert a.reserved == (a.roots(["sibling"]) if matched else set())
+    assert a.development(pair) == (not matched)
+    assert a.roots(["control"]).isdisjoint(a.seen | a.reserved)

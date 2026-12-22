@@ -546,16 +546,26 @@ class Archive:
             g.add(a)
             if a["is_sealed_eval"]:
                 reserved.add(a["atom_id"])
-        for a in files("tables/unlocks_v3__atom_enrichment_v3.jsonl"):
-            g.add(a)
+
+        def add_catalog(rows):
+            # Metadata keeps its original scoring vintage. Exclusions must see
+            # every intact identity, including later revisions of the same ID.
+            self.extra.resolve(rows)
+            reserved.resolve(rows)
+            for a in rows:
+                g.add(a)
+                if a.get("is_sealed_eval"):
+                    reserved.add(a["atom_id"])
+
+        add_catalog(files("tables/unlocks_v3__atom_enrichment_v3.jsonl"))
         for stem in (
             "w6_fresh_public_markets",
             "w7_fresh_public_markets",
             "w9_screened_universe",
         ):
             doc = files(ROOT + stem + ".json")
+            add_catalog(doc["markets"])
             for a in doc["markets"]:
-                g.add(a)
                 self.meta.setdefault(a["atom_id"], a)
         require(
             _utc(doc["created_at_utc"])
@@ -564,10 +574,7 @@ class Archive:
         )
         self.screen = index(doc["markets"], "atom_id")
         for v in (4, 5):
-            for a in files(BANK + f"w10_v{v}_equivalence_manifest.json")["members"]:
-                g.add(a)
-                if a.get("is_sealed_eval"):
-                    reserved.add(a["atom_id"])
+            add_catalog(files(BANK + f"w10_v{v}_equivalence_manifest.json")["members"])
         for e in [c.entry for c in self.cards] + self.bank:
             g.entry(e)
         for t in self.arena:
@@ -578,8 +585,6 @@ class Archive:
                         ("arena", str(t["card_" + side + "_id"])),
                     ]
                 )
-        self.extra.resolve(self.meta.values())
-        reserved.resolve(self.meta.values())
         self.reserved = self.roots(reserved)
         self.prior = {}
         exposed = set()
