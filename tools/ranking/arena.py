@@ -277,7 +277,10 @@ def _compare_picks(picks):
     indexed_gaps = {}
     for refs, gap, single_lookup, possible_miss in picks:
         for kind, value in refs.items():
-            if kind == "index" and value in ambiguous:
+            if kind == "index" and value in ambiguous and "reference" in refs:
+                # Conflicting fallbacks break cross-form matching only.
+                # Still compare position-only requests to one another.
+                # Dual requests retain their (position, ID) key below.
                 continue
             if kind == "reference" and "index" in refs:
                 # The same fallback ID can accompany different valid indices

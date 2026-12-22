@@ -529,3 +529,33 @@ def test_missing_pick_with_an_alternative_resolution(tmp_path, position, reverse
     assert save(tmp_path, {"grades": rows})["arena_history"] == dict(
         duels=1, observed_versions=4, changed_basis=1, unresolved_pick_mapping=1
     )
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_ambiguous_fallbacks_do_not_hide_repeated_position_history(tmp_path, changed):
+    from itertools import permutations
+
+    rows = []
+    for position in (1, 2):
+        original = (0, 36, 53)[position]
+        updated = (0, 40, 49)[position] if changed else original
+        picks = [
+            ({"option_index": position, "option_id": label}, original)
+            for label in ("second", "third")
+        ] + [({"option_index": position}, gap) for gap in (original, updated)]
+        for j, order in enumerate(permutations(picks)):
+            for t, (guess, gap) in enumerate(order):
+                row = turn(j, uid=position)
+                row["graded_at"] = f"2001-02-03T00:0{t}:00Z"
+                row["served_card"].update(
+                    guess_b=guess, actual_b=63, surprise_b=gap, revised=bool(t)
+                )
+                rows.append(row)
+
+    for data in (rows, rows[::-1]):
+        assert save(tmp_path, {"grades": data})["arena_history"] == dict(
+            duels=48,
+            observed_versions=192,
+            changed_basis=48 * changed,
+            unresolved_pick_mapping=48,
+        )
