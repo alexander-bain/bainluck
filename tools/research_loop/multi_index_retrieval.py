@@ -15,6 +15,8 @@ from decimal import Decimal
 
 from .split_guard import subject_key, subject_keys
 
+UNRESOLVED = {"unknown", "none", "other", "unresolved"}
+
 
 @dataclass(frozen=True)
 class Market:
@@ -43,9 +45,10 @@ class Population:
     markets: dict[str, Market]
     group: dict[str, str]
     blocked: frozenset[str]
-    # Market key -> full identities of its primary and of its secondary names,
-    # each as written plus its verified canonical names. For positive links, so
-    # nothing here comes from the exclusion closure or its shortened spellings.
+    # Market key -> links its primary, then its secondary names, may join on.
+    # Each name gives its full normalized spelling and one token per verified
+    # alias set that spells it. Sets that disagree keep separate tokens. Nothing
+    # here comes from the exclusion closure or its shortened spellings.
     subjects: dict[str, tuple[frozenset[str], frozenset[str]]] = field(
         default_factory=dict
     )
@@ -121,12 +124,13 @@ def population(markets, *, membership, offers, excluded=(), verified_aliases=())
         factual[max(x, y)] = min(x, y)
     for story, names in membership:
         attach(story, names)
+    # "=" cannot occur in a normalized spelling, so a token never equals a name.
     verified = defaultdict(set)
     for name in factual:
-        verified[subject_key(name)].add(subject_key(canonical(name)))
+        verified[subject_key(name)].add("=" + canonical(name))
 
     def identities(names):
-        full = {subject_key(name) for name in names}
+        full = {subject_key(name) for name in names} - UNRESOLVED - {""}
         return frozenset(full.union(*(verified.get(name, ()) for name in full)))
 
     by_key = {}

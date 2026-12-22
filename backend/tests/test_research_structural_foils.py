@@ -565,18 +565,31 @@ def test_a_verified_alias_never_drops_a_named_link(names_first, clusters):
                 assert result == (True, True)
 
 
-def test_conflicting_aliases_keep_the_written_link_without_merging_names():
-    # Two spellings of one name, verified against two different names.
-    aliases = [(ONE, EARLIER), (ONE.replace(" ", "-"), "Zz Later Example")]
-    for spelling in (ONE, ONE.replace(" ", "-")):
-        assert reviewed_fate(named_pair(True, spelling), aliases=aliases) == (
-            True,
-            True,
-        )
+def spellings(name):
+    return name, name.lower(), name.upper(), name.replace(" ", "-")
+
+
+@pytest.mark.parametrize("names_first", [True, False])
+@pytest.mark.parametrize("flip", [1, -1])
+def test_conflicting_alias_sets_stay_separate_in_every_spelling(names_first, flip):
+    # Two spellings of one name, each verified against a different name. Which
+    # spelling happens to represent a set must never join the two sets.
+    later = "Zz Later Example"
     a, b = fixture(0)
-    left = replace(a, entity=EARLIER)
-    right = replace(b, secondary=("Zz Later Example",))
-    assert reviewed_fate((left, right), aliases=aliases) == (False, False)
+    if names_first:
+        apart = replace(a, entity=EARLIER), replace(b, secondary=(later,))
+    else:
+        apart = replace(a, secondary=(EARLIER,)), replace(b, entity=later)
+    for left in spellings(EARLIER):
+        for right in spellings(later):
+            aliases = [(ONE, left)[::flip], (ONE.replace(" ", "-"), right)[::flip]]
+            for order in (aliases, aliases[::-1]):
+                for pair in (apart, apart[::-1]):
+                    assert reviewed_fate(pair, aliases=order) == (False, False)
+                # The link as written survives, and so does each verified one.
+                for name in (ONE, ONE.replace(" ", "-"), EARLIER, later):
+                    pair = named_pair(True, name)
+                    assert reviewed_fate(pair, aliases=order) == (True, True)
 
 
 @pytest.mark.parametrize("names_first", [True, False])

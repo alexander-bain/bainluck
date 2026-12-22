@@ -15,7 +15,7 @@ from decimal import Decimal
 from functools import lru_cache
 
 from . import competitive, topic_priors
-from .multi_index_retrieval import population, redundant
+from .multi_index_retrieval import UNRESOLVED, population, redundant
 from .schema import sha256_json
 from .split_guard import subject_key, subject_keys
 
@@ -77,7 +77,6 @@ MARQUEE = {
     "company_acquisition",
 }
 CONSEQUENTIAL = PERSONAL | CAREER | CULTURAL | HEADLINE | MARQUEE
-UNRESOLVED = {"unknown", "none", "other", "unresolved"}
 # Same bounds as competitive.competitive, which still decides every pair.
 NEAR, TARGET, FAR = Decimal(".08"), Decimal(".19"), Decimal(".30")
 LOOKS = 8
@@ -98,8 +97,8 @@ def _slot(value):
 
 
 def _subjects(pop, m):
-    """Resolved full identities of the primary, then of each other named subject."""
-    primary, named = (names - UNRESOLVED - {""} for names in pop.subjects[m.key])
+    """What the primary may join on, then what each other named subject may."""
+    primary, named = pop.subjects[m.key]
     return primary, named - primary
 
 
