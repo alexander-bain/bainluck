@@ -71,6 +71,7 @@ once after it: nothing is written across a call, so it is unchanged.)
 import contextlib
 import json
 import os
+import random
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -563,6 +564,84 @@ async def test_cu_v2_preserves_metadata_changed_while_classifying(pg_engine, mon
     metadata = rows[M1]["market_metadata"]
     assert metadata["provider_identity"] == {"external_id": "new"}
     assert metadata[enrich_markets.DISCOVER_LLM_METADATA_KEY]["subject_ref"].startswith("unresolved:")
+
+
+#: (rank, name, chance) in the order the prompt must list them: rank, then id.
+#: Ranks 2, 5 and none are shared, and the tie at 5 falls across seats 8 and 9.
+#: Inside a tie neither the names nor the chances are sorted, so only id fits.
+TIED_OPTIONS = [
+    (1, "Option G", 0.30), (2, "Option L", 0.11), (2, "Option B", 0.14),
+    (4, "Option E", 0.10), (5, "Option J", 0.04), (5, "Option A", 0.07),
+    (5, "Option K", 0.02), (5, "Option D", 0.06), (5, "Option H", 0.08),
+    (5, "Option C", 0.03), (None, "Option I", 0.01), (None, "Option F", 0.05),
+]
+TIED_FIRST_ID = 1009100
+
+
+async def test_cu_v2_shows_the_model_the_same_eight_options_in_any_arrival_order(
+    pg_engine, monkeypatch
+):
+    """#13917: options that share a rank reach the prompt in option-id order.
+
+    The same rows are written in 100 different orders, so the server meets the
+    ties in a different physical order each time. The prompt must not notice.
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.tasks.enrich_markets import enrich_cu_v2_profiles
+
+    prompts = []
+    reply = _LLMStub(_cu_payload())
+
+    def record(kind, client, **kwargs):
+        prompts.append(kwargs["messages"][0]["content"].encode())
+        reply.calls = 0  # this test has no use for the second-call lock probe
+        return reply(kind, client, **kwargs)
+
+    _install(monkeypatch, record)
+    # One shared pool in place of a fresh engine per session, for 100 runs.
+    monkeypatch.setattr(
+        "app.tasks.enrich_markets.get_task_session",
+        async_sessionmaker(pg_engine, expire_on_commit=False),
+    )
+    options = [
+        {
+            "id": TIED_FIRST_ID + n, "m": M1, "x": f"{M1}-tied-{n}", "name": name,
+            "p": chance, "rank": rank,
+        }
+        for n, (rank, name, chance) in enumerate(TIED_OPTIONS)
+    ]
+    rng = random.Random(13917)
+    for _ in range(100):
+        rng.shuffle(options)
+        async with pg_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM futures_outcomes WHERE market_id = :m"), {"m": M1})
+            await conn.execute(
+                text(
+                    "INSERT INTO futures_outcomes "
+                    "(id, market_id, external_id, name, current_probability, rank) "
+                    "VALUES (:id, :m, :x, :name, :p, :rank)"
+                ),
+                options,
+            )
+            await conn.execute(
+                text("UPDATE futures_markets SET market_metadata = '{}'::jsonb WHERE id = :m"),
+                {"m": M1},
+            )
+        assert (await enrich_cu_v2_profiles(limit=1))["generated"] == 1
+
+    shown = [
+        [line[2:10] for line in prompt.decode().splitlines() if line.startswith("- Option ")]
+        for prompt in prompts
+    ]
+    wanted = [name for _, name, _ in TIED_OPTIONS[:8]]
+    wrong = [names for names in shown if names != wanted]
+    assert len(shown) == 100
+    assert not wrong, (
+        f"{len(wrong)} of 100 arrival orders changed what the model saw; "
+        f"{len({frozenset(names) for names in shown})} different sets of eight, e.g. {wrong[0]}"
+    )
+    assert len(set(prompts)) == 1, "the same market produced prompts that differ in some byte"
 
 
 async def test_cu_v2_a_failed_llm_call_rolls_back_only_its_own_market(pg_engine, monkeypatch):
