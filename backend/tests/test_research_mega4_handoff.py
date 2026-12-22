@@ -1,0 +1,209 @@
+import json
+import sys
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.research_loop import production_handoff as h
+
+BATCH = "label-drafts-synthetic"
+START = "2020-01-01T00:00:00Z"
+END = "2020-01-01T12:00:00Z"
+
+
+def evidence(batch, forecast, pin):
+    pairs = {}
+    legs = {}
+    for r in forecast:
+        pairs[r["key"]] = {
+            "members": list(r["members"]),
+            "display_hash": r["display_hash"],
+            "pair_clear": True,
+        }
+        for k in r["members"]:
+            legs[k] = {
+                "component": k,
+                "story": k,
+                "eligible": True,
+                "unseen": True,
+                "reserved": False,
+                "active_game": False,
+                "visible": True,
+                "retired": False,
+            }
+    return {
+        "batch_id": batch,
+        "manifest_sha256": pin,
+        "snapshot_id": "fixture",
+        "history_complete": True,
+        "active_roster_complete": True,
+        "first_offer_pending": True,
+        "checker_pass": True,
+        "checked_at": START,
+        "expires": END,
+        "pairs": pairs,
+        "legs": legs,
+    }
+
+
+def example():
+    panels = []
+    forecast = []
+    blind = []
+    mapping = {}
+    for j in range(7):
+        keys = [f"f{j}-{i}" for i in range(25)]
+        shared = keys[:15]
+        draw = shared[: 3 if j else 2]
+        panels.append(
+            {
+                "shared": shared,
+                "draw": draw,
+                "changes": list(zip(keys[15:20], keys[20:], strict=True)),
+            }
+        )
+        for k in keys:
+            face = {"sample": k}
+            forecast.append(
+                {
+                    "key": k,
+                    "bridge_family": "sample",
+                    "members": [k + "a", k + "b"],
+                    "panel": j,
+                    "verified": True,
+                    "display_hash": h.sha256_json(face),
+                    "max_e1": 0.5,
+                    "residual": 0.4,
+                    "frozen": START,
+                    "expires": END,
+                }
+            )
+            if k in draw + keys[15:]:
+                token = "t" + k
+                mapping[token] = k
+                blind.append({"draft_id": token, "card": face})
+    manifest = {
+        "forecast": forecast,
+        "panels": panels,
+        "mapping": mapping,
+        "stamp": START,
+        "blind_sha256": h.sha256_json(blind),
+        "audit": {"cards": 175},
+        "certified": True,
+        "common_probability": [4, 21],
+    }
+    pin = h.sha256_json(manifest)
+    return blind, manifest, evidence(BATCH, forecast, pin)
+
+
+def compile_example(blind, m, r):
+    return h.seal_body(
+        BATCH,
+        blind,
+        m,
+        r,
+        manifest_pin=h.sha256_json(m),
+        receipt_pin=h.sha256_json(r),
+        at=START,
+    )
+
+
+def test_seal_contract():
+    b, m, r = example()
+    body = compile_example(b, m, r)
+    assert set(body) == {
+        "snapshot_id",
+        "is_historical_backfill",
+        "items",
+        "manifest_sha256",
+    }
+    assert body["is_historical_backfill"] is False
+    assert len(body["items"]) == 90
+    assert h.Counter(i["arm"] for i in body["items"].values()) == {
+        "baseline": 35,
+        "challenger": 35,
+        "common": 20,
+    }
+    digest = body.pop("manifest_sha256")
+    raw = json.dumps({"batch_id": BATCH, **body}, sort_keys=True, separators=(",", ":"))
+    assert sha256(raw.encode()).hexdigest() == digest
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "late",
+        "expired",
+        "face",
+        "repeat",
+        "alias",
+        "omitted",
+        "history",
+        "atom",
+        "leg",
+        "prior",
+        "pin",
+    ],
+)
+def test_bad_receipts_even_outside_draw(defect):
+    b, m, r = example()
+    if defect == "late":
+        r["checked_at"] = END
+    if defect == "expired":
+        r["expires"] = START
+    if defect == "face":
+        b[0]["card"]["sample"] = "changed"
+    if defect == "repeat":
+        r["legs"]["f0-14b"]["story"] = "f0-0a"
+    if defect == "alias":
+        r["legs"]["f0-14b"]["component"] = "F0-0A"
+    if defect == "omitted":
+        r["pairs"]["f0-14"]["pair_clear"] = False
+    if defect == "history":
+        r["history_complete"] = False
+    if defect == "atom":
+        r["pairs"]["f0-14"]["members"].reverse()
+    if defect == "leg":
+        r["legs"]["f0-14a"]["active_game"] = True
+    if defect == "prior":
+        r["first_offer_pending"] = False
+    if defect == "pin":
+        r["manifest_sha256"] = "0" * 64
+    with pytest.raises(ValueError):
+        compile_example(b, m, r)
+
+
+def test_daily_split():
+    days = list(range(8))
+    rows = []
+    for i in range(30):
+        legs = [
+            {
+                "active_game": False,
+                "current": True,
+                "eligible": True,
+                "component": f"s{i}-{j}",
+                "probability": 0.5 - 0.2 * j,
+            }
+            for j in range(1 + (i >= 15))
+        ]
+        rows.append(
+            {
+                "legs": legs,
+                "brief_clear": True,
+                "approved_copy": True,
+                "exposure_clear": True,
+                "eligible_days": days,
+                "pair_clear": True,
+                "structural": True,
+                "monotone": False,
+            }
+        )
+    assert h.reserve_daily(rows, days=days, blocked=set()) == rows
+    with pytest.raises(ValueError):
+        h.reserve_daily(rows, days=days, blocked={"s4-0"})
+    rows[-1]["monotone"] = True
+    with pytest.raises(ValueError):
+        h.reserve_daily(rows, days=days, blocked=set())
