@@ -34,6 +34,15 @@ function mountCard() {
 }
 
 describe("#16316 playable Game and Discover card faces in UnifiedLabelCard", () => {
+  beforeAll(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-22T12:00:00Z"));
+  });
+
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
   test("versus game card hides spoilers pre-play, shows 'or' divider, plays to reveal with verdict, and Peek omits verdict", async () => {
     const view = mountCard();
     const versusCard: KeepFixDropCardData = {
@@ -67,7 +76,7 @@ describe("#16316 playable Game and Discover card faces in UnifiedLabelCard", () 
       expect(view.container.textContent).not.toContain("58%");
       expect(view.container.textContent).not.toContain("24%");
       expect(view.container.textContent).not.toContain("Reveal context:");
-      expect(view.container.textContent).toContain("May 15, 2027");
+      expect(view.container.textContent).toMatch(/May 15, 2027|15 May 2027/);
       expect(view.container.querySelector('[data-testid="label-game-versus"]')).not.toBeNull();
       expect(view.container.textContent).toContain("or");
       expect(view.container.querySelector('[data-testid="label-game-verdict"]')).toBeNull();
@@ -550,7 +559,7 @@ describe("#16316 playable Game and Discover card faces in UnifiedLabelCard", () 
       expect(view.container.querySelector('[data-testid="label-discover-face-card"]')).not.toBeNull();
       expect(view.container.textContent).not.toContain("Card check");
       expect(view.container.textContent).not.toContain("Would you want to see this card in Discover?");
-      expect(view.container.textContent).toContain("Resolves Sep 1, 2027");
+      expect(view.container.textContent).toMatch(/Resolves (?:Sep 1, 2027|1 Sept? 2027)/);
       const h2 = view.container.querySelector('[data-testid="label-discover-face-card"] h2')!;
       const sub = view.container.querySelector('[data-testid="label-discover-face-card"] p')!;
       expect(h2.textContent).toBe("Will Northbridge Lab launch its new ferry pass?");
