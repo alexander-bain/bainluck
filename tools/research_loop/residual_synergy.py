@@ -335,13 +335,71 @@ def exact_swaps(weights, y, matches):
     return sum(n for t, n in dist.items() if abs(t) >= abs(obs)) / sum(dist.values())
 
 
+def _within_folds(cells, y, scores, keys, k):
+    """Evaluate each ranking locally. No cross-model order or score calibration."""
+    twice_wins = comparisons = hits = 0
+    rates = []
+    for indices in cells:
+        labels = [y[i] for i in indices]
+        positives = sum(labels)
+        count = positives * (len(labels) - positives)
+        rank, top = _credits(
+            [scores[i] for i in indices], [keys[i] for i in indices], k
+        )
+        if count:
+            wins = sum(v * r for v, r in zip(labels, rank)) - positives * (
+                positives + 1
+            )
+            rates.append(wins / (2 * count))
+            twice_wins += wins
+            comparisons += count
+        hits += sum(v * h for v, h in zip(labels, top))
+    complete = len(rates) == len(cells)
+    return (
+        twice_wins / (2 * comparisons) if complete else None,
+        hits / len(cells) if all(len(c) >= k for c in cells) else None,
+        math.fsum(rates) / len(cells) if complete else None,
+    )
+
+
+def _local_contrasts(cells, scores, keys, k):
+    # Matched label swaps preserve the number of positives in every fold.
+    # Twice the local rank difference therefore tests the comparison-weighted
+    # AUC. Local hit differences test the mean per-fold count at k.
+    delta = [[0] * len(keys) for _ in range(2)]
+    for indices in cells:
+        local = [keys[i] for i in indices]
+        a, b = (_credits([s[i] for i in indices], local, k) for s in scores)
+        for col in range(2):
+            for i, u, v in zip(indices, a[col], b[col], strict=True):
+                delta[col][i] = v - u
+    return delta
+
+
 def inference(rows, groups, folds, scores, k, draws, seed):
+    """Five held-out rankings. A metric requires support from every fold.
+
+    AUC weights each fold by its number of comparable positive-negative pairs.
+    The separate equal-fold mean is descriptive. Top-k counts are per fold.
+    Conditional diagnostic intervals resample whole components within fold
+    with fixed out-of-fold predictions, without re-fitting.
+    """
     if draws < 100:
         raise ValueError("insufficient bootstrap repetitions")
+    if (
+        k < 1
+        or len(scores) != 2
+        or any(len(v) != len(rows) for v in (groups, folds, *scores))
+    ):
+        raise ValueError("invalid ranking input")
     keys = [r.pair.key for r in rows]
     y = [r.great for r in rows]
     clusters = defaultdict(list)
     for j, g in enumerate(groups):
+        if type(folds[j]) is not int or not 0 <= folds[j] < 5:
+            raise ValueError("unknown fold")
+        if clusters[g] and folds[clusters[g][0]] != folds[j]:
+            raise ValueError("component crosses folds")
         clusters[g].append(j)
 
     def stratum(j):
@@ -349,48 +407,66 @@ def inference(rows, groups, folds, scores, k, draws, seed):
         return (folds[j], max(p.a.e1, p.b.e1) < 0.5)
 
     strata = defaultdict(list)
+    by_fold = [[] for _ in range(5)]
     for g in sorted(clusters):
         ids = sorted(clusters[g], key=lambda j: (stratum(j), keys[j]))
         strata[tuple(map(stratum, ids))].append(ids)
+        by_fold[folds[ids[0]]].append(ids)
     matches = [
         (a, b) for cells in strata.values() for a, b in zip(cells[::2], cells[1::2])
     ]
-    values = [_metrics(y, s, keys, k) for s in scores]
-    weights = [_credits(s, keys, k) for s in scores]
+    cells = [[j for ids in fold for j in ids] for fold in by_fold]
+    result = {
+        "n": len(rows),
+        "clusters": len(clusters),
+        "swaps": len(matches),
+        "aggregation": "within_fold",
+        "auc_weight": "positive_negative_pairs",
+        "fold_sizes": [len(cell) for cell in cells],
+        "auc_folds": sum(0 < sum(y[j] for j in cell) < len(cell) for cell in cells),
+        "top_k_folds": sum(len(cell) >= k for cell in cells),
+    }
+    values = [_within_folds(cells, y, s, keys, k) for s in scores]
+    delta = _local_contrasts(cells, scores, keys, k)
     rng = random.Random(seed)
-    boot = [[], []]
-    group_ids = sorted(clusters)
+    boot = [[], [], []]
     for _ in range(draws):
-        idx = [j for g in rng.choices(group_ids, k=len(group_ids)) for j in clusters[g]]
-        outcomes = [y[j] for j in idx]
-        ids = [keys[j] for j in idx]
-        a, b = (_metrics(outcomes, [s[j] for j in idx], ids, k) for s in scores)
-        for col in (0, 1):
-            if a[col] is not None:
-                boot[col].append(b[col] - a[col])
-    result = {"n": len(rows), "clusters": len(group_ids), "swaps": len(matches)}
-    for col, label in enumerate(("auc", f"great_at_{k}")):
+        sampled = [
+            [j for ids in rng.choices(fold, k=len(fold)) for j in ids]
+            for fold in by_fold
+        ]
+        first, second = (_within_folds(sampled, y, s, keys, k) for s in scores)
+        for col, value in enumerate(first):
+            if value is not None:
+                boot[col].append(second[col] - value)
+
+    def estimate(col):
         a, b = [v[col] for v in values]
-        if a is None:
-            result[label] = None
-            continue
-        delta = [v - u for u, v in zip(weights[0][col], weights[1][col])]
         diffs = sorted(boot[col])
         ci = (
             [diffs[round(q * (len(diffs) - 1))] for q in (0.025, 0.975)]
             if len(diffs) >= 0.9 * draws
             else None
         )
-        result[label] = {
+        return {
             "anchor": a,
             "residual": b,
             "delta": b - a,
             "ci95": ci,
-            "p": exact_swaps(delta, y, matches) if matches else None,
             "valid_draws": len(diffs),
         }
+
+    for col, label in enumerate(("auc", f"great_at_{k}")):
+        if values[0][col] is None:
+            result[label] = None
+            continue
+        metric = estimate(col)
+        metric["p"] = exact_swaps(delta[col], y, matches) if matches else None
         if col:
-            result[label]["precision"] = [a / k, b / k]
+            metric["precision"] = [v[col] / k for v in values]
+        else:
+            metric["equal_fold_mean"] = estimate(2)
+        result[label] = metric
     return result
 
 
