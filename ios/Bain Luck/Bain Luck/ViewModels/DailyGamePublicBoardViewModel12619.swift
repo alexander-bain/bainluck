@@ -25,7 +25,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     private var requestNumber = 0
     private var trackedDay: String?
     private var lastLoadedRequestKey: String?
-    private var inFlightRequestKey545: String?
+    private var inFlightRequestScope545: String?
     private var lastLoadedRequestEntryId545: Int?
     private var conflictedDayGroups545: Set<String> = []
     private(set) var activeGroupCode545: String?
@@ -260,12 +260,13 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         let targetPage = max(1, page)
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString()
         let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
+        let requestScope = "\(requestedDay)|\(entryId ?? -1)|\(groupCode ?? "")"
         if case .loaded = state, lastLoadedRequestKey == requestKey {
-            if isRefreshing && inFlightRequestKey545 == requestKey {
+            if isRefreshing && inFlightRequestScope545 == requestScope {
                 return
             }
             requestNumber += 1
-            inFlightRequestKey545 = nil
+            inFlightRequestScope545 = nil
             isRefreshing = false
             return
         }
@@ -276,9 +277,10 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         let targetPage = max(1, page)
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString()
         let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
+        let requestScope = "\(requestedDay)|\(entryId ?? -1)|\(groupCode ?? "")"
         requestNumber += 1
         let currentRequest = requestNumber
-        inFlightRequestKey545 = requestKey
+        inFlightRequestScope545 = requestScope
         if hasExplicitActiveGroup545 && activeGroupCode545 == groupCode {
             activeEntryId545 = entryId
         }
@@ -362,14 +364,14 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                     lastLoadedRequestEntryId545 = nil
                 }
                 if currentRequest == requestNumber {
-                    inFlightRequestKey545 = nil
+                    inFlightRequestScope545 = nil
                     isRefreshing = false
                 }
                 return
             }
             if detectedRequestConflict {
                 if currentRequest == requestNumber {
-                    inFlightRequestKey545 = nil
+                    inFlightRequestScope545 = nil
                     isRefreshing = false
                 }
                 return
@@ -437,7 +439,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             }
         }
         if currentRequest == requestNumber {
-            inFlightRequestKey545 = nil
+            inFlightRequestScope545 = nil
             isRefreshing = false
         }
     }

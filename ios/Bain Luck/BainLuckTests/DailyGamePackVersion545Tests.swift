@@ -5178,6 +5178,150 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             }
         }
     }
+
+    func testSameGroupPaginationPreservedWhenOldPageLoadIfNeededHitsCache545() async {
+        final class ModeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = "aligned_initial"
+            func set(_ v: String) { lock.lock(); value = v; lock.unlock() }
+            func get() -> String { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entered = false
+            private var released = false
+            private var enterCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+            func markEntered() {
+                lock.lock(); entered = true; let c = enterCont; enterCont = nil; lock.unlock(); c?.resume()
+            }
+            func waitEntered() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if entered { lock.unlock(); cont.resume() }
+                    else { enterCont = cont; lock.unlock() }
+                }
+            }
+            func release() {
+                lock.lock(); released = true; let c = releaseCont; releaseCont = nil; lock.unlock(); c?.resume()
+            }
+            func waitRelease() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if released { lock.unlock(); cont.resume() }
+                    else { releaseCont = cont; lock.unlock() }
+                }
+            }
+        }
+
+        let dayPT = "2026-12-21"
+        let groupA = "pagin545a"
+        func makeEntry(id: Int, name: String, points: Int, steps: [Int]) -> DailyGamePublicBoardEntry12619 {
+            DailyGamePublicBoardEntry12619(
+                entryId: id, rank: 1, nickname: name, points: points,
+                stepPoints: steps, stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 30
+            )
+        }
+        let alignedSelf = makeEntry(id: 101, name: "Sora", points: 100, steps: [30, 30, 40])
+        let page1Peer = makeEntry(id: 901, name: "Mina", points: 80, steps: [20, 30, 30])
+        let page2Peer = makeEntry(id: 902, name: "Ren", points: 75, steps: [20, 25, 30])
+        let pointsDriftSelf = makeEntry(id: 101, name: "Sora", points: 999, steps: [30, 30, 40])
+        let stepsDriftSelf = makeEntry(id: 101, name: "Sora", points: 100, steps: [20, 40, 40])
+
+        let directions: [(name: String, startPage: Int, targetPage: Int)] = [
+            ("Next", 1, 2),
+            ("Previous", 2, 1),
+        ]
+        for dir in directions {
+            for outcome in ["aligned_update", "points_drift", "steps_drift", "network_error"] {
+                let label = "\(dir.name)/\(outcome)"
+                let store = makeIsolatedStore()
+                store.saveConfirmedSelfSnapshot(
+                    DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                        groupCode: groupA, day: dayPT, packVersion: "pv-1",
+                        entryId: 101, nickname: "Sora", points: 100, stepPoints: [30, 30, 40]
+                    )
+                )
+                let mode = ModeBox()
+                let gate = Gate()
+                let vm = DailyGamePublicBoardViewModel12619(
+                    loader: { _, reqPage, _, _ in
+                        let current = mode.get()
+                        let peer = reqPage == 1 ? page1Peer : page2Peer
+                        if current == "aligned_initial" {
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peer, alignedSelf], me: alignedSelf
+                            )
+                        }
+                        gate.markEntered()
+                        await gate.waitRelease()
+                        switch current {
+                        case "aligned_update":
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peer, alignedSelf], me: alignedSelf
+                            )
+                        case "points_drift":
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peer, pointsDriftSelf], me: pointsDriftSelf
+                            )
+                        case "steps_drift":
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peer, stepsDriftSelf], me: stepsDriftSelf
+                            )
+                        default:
+                            throw URLError(.notConnectedToInternet)
+                        }
+                    },
+                    snapshotStore: store
+                )
+
+                vm.setActiveGroupCode545(groupA, day: dayPT, entryId: 101)
+                await vm.load(day: dayPT, page: dir.startPage, entryId: 101, groupCode: groupA)
+                XCTAssertEqual(vm.currentPage, dir.startPage, "\(label): initial page must load")
+                XCTAssertFalse(vm.isRefreshing)
+
+                // Start explicit Next/Previous page request and hold it in flight.
+                mode.set(outcome)
+                let pageTask = Task {
+                    await vm.load(day: dayPT, page: dir.targetPage, entryId: 101, groupCode: groupA)
+                }
+                await gate.waitEntered()
+                XCTAssertTrue(vm.isRefreshing, "\(label): explicit page load must set isRefreshing")
+
+                // Stalled automatic callback calls loadIfNeeded for the old cached page in the same group/day/entryId.
+                await vm.loadIfNeeded(day: dayPT, page: dir.startPage, entryId: 101, groupCode: groupA)
+                XCTAssertTrue(vm.isRefreshing, "\(label): old-page loadIfNeeded cache hit must preserve explicit pagination")
+
+                gate.release()
+                await pageTask.value
+                XCTAssertFalse(vm.isRefreshing, "\(label): spinner clears once page load completes")
+
+                switch outcome {
+                case "aligned_update":
+                    XCTAssertNil(vm.refreshError, "\(label): no error expected")
+                    XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupA))
+                    XCTAssertEqual(vm.currentPage, dir.targetPage, "\(label): explicit pagination must land on target page")
+                    let expectedPeer = dir.targetPage == 1 ? "Mina" : "Ren"
+                    if case .loaded(let board) = vm.state {
+                        XCTAssertEqual(board.page, dir.targetPage, "\(label): loaded board page must match target")
+                        XCTAssertTrue(board.entries.contains { $0.nickname == expectedPeer }, "\(label): expected peer \(expectedPeer) on target page")
+                    } else {
+                        XCTFail("\(label): expected loaded board")
+                    }
+                case "points_drift", "steps_drift":
+                    XCTAssertTrue(vm.hasConflict545(day: dayPT, groupCode: groupA), "\(label): drift must latch conflict")
+                    XCTAssertEqual(vm.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage, "\(label): drift warning must survive")
+                default:
+                    XCTAssertEqual(vm.refreshError, DailyGameCopy12619.publicBoardRefreshError, "\(label): network error must survive")
+                    XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupA), "\(label): network error must not fake conflict")
+                }
+            }
+        }
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
