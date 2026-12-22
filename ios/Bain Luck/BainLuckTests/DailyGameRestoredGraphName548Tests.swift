@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import Vision
@@ -1614,7 +1615,65 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
             XCTAssertFalse(stringsC.contains { $0.contains("Mina") && $0.contains("Pure Luck") }, "Reverse order: stale Mina legend persisted after link C: \(stringsC)")
         }
 
-        // Case 3: Late Join reply arriving AFTER account switch must NEVER override active selection.
+        // Case 2c: Newer link targets the PENDING group B itself while typed Join B is in flight (both success and refusal).
+        // Must NEVER roll back store.keptGroupCode to A; both legends must match B.
+        for joinSucceeds in [true, false] {
+            let vm = try await makeVM()
+            let store = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: "Call548Same.\(joinSucceeds).\(UUID().uuidString)")!)
+            store.saveBoardName("Sora")
+            store.saveKeptGroupCode("group548a")
+            let tracker = DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "Call548SameT.\(joinSucceeds).\(UUID().uuidString)")!, endpointURLProvider: { nil }, deliveryAllowed: { false })
+            let gateB = AsyncGate()
+            let grpVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in allBoards[code]! },
+                submitter: { code, _ in
+                    if code == "group548b" {
+                        gateB.markEntered()
+                        await gateB.waitRelease()
+                        if !joinSucceeds {
+                            throw URLError(.badServerResponse)
+                        }
+                    }
+                    return allBoards[code]!
+                }
+            )
+            await grpVM.load(groupCode: "group548a", day: edition.day)
+            let sync = DailyGameAccountSyncController15290(store: DailyGameAccountSyncStore15290(defaults: UserDefaults(suiteName: "Call548SameSy.\(joinSucceeds).\(UUID().uuidString)")!))
+            sync.seedForTesting(state: .saved)
+            let autoSender = DailyGameBoardAutoSenderCall211(store: store, tracker: tracker, submitter: { code, _ in allBoards[code]! }, codeGenerator: { "group548a" }, playerNumberGenerator: { 4405 })
+            let hostState = JoinHostState(routeGroup: "group548a", accountUserId: "user-548-late")
+            let (host, win) = mountHost(JoinWrapperView(
+                hostState: hostState, vm: vm, grpVM: grpVM, store: store,
+                pubVM: DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                    DailyGamePublicBoardResponse12619(day: edition.day, editionCode: edition.editionCode, totalCount: 0, page: 1, totalPages: 1, entries: [])
+                }),
+                sync: sync, autoSender: autoSender
+            ))
+            defer { win.isHidden = true; win.rootViewController = nil }
+
+            try await submitJoin(in: host, code: "group548b")
+            await gateB.waitEntered()
+            // Newer incoming link targets B itself while typed Join B is still in flight.
+            hostState.routeGroup = "group548b"
+            _ = await pumpUntil(host, timeout: 0.3) { store.keptGroupCode == "group548b" }
+            XCTAssertEqual(store.keptGroupCode, "group548b", "joinSucceeds=\(joinSucceeds): newer link B must save B")
+
+            // Release the older Join B with success or refusal.
+            gateB.release()
+            try? await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(store.keptGroupCode, "group548b", "joinSucceeds=\(joinSucceeds): stale Join B reply must NEVER roll back newer link B to A")
+            let matchesB = await pumpUntil(host) {
+                DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).filter {
+                    $0.contains("Mina") && $0.contains("Sora") && !$0.contains("Ren")
+                }.count >= 2
+            }
+            let stringsB = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            XCTAssertTrue(matchesB, "joinSucceeds=\(joinSucceeds): both legends must stay on group B (Mina/Sora): \(stringsB)")
+        }
+
+        // Case 3: Late Join reply arriving AFTER account switch must NEVER override active selection
+        // AND must immediately keep/restore both A legends without a manual refresh.
         do {
             let vm = try await makeVM()
             let store = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: "Call548Ac.\(UUID().uuidString)")!)
@@ -1651,10 +1710,18 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
             hostState.accountUserId = "user-548-second"
             _ = await pumpUntil(host, timeout: 0.3) { false }
             gateB.release()
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(300))
 
-            XCTAssertNotEqual(store.keptGroupCode, "group548b", "Late Join B after account switch must not persist keptGroupCode")
+            let restoredA = await pumpUntil(host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+                return !s.contains("Loading group graphs.") && s.filter {
+                    $0.contains("Ren") && $0.contains("Sora") && $0.contains("Pure Luck")
+                }.count >= 2
+            }
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            XCTAssertTrue(strings.contains(DailyGameResultGraphsCopyCall213.pointsTitle), "Missing points graph title after account switch: \(strings)")
+            XCTAssertTrue(strings.contains(DailyGameResultGraphsCopyCall213.winChanceTitle), "Missing chance graph title after account switch: \(strings)")
+            XCTAssertTrue(restoredA, "Late Join B after account switch must keep/restore both A legends without manual refresh: \(strings)")
             XCTAssertFalse(strings.contains { $0.contains("Mina") && $0.contains("Pure Luck") }, "Late Join B after account switch must not select group B: \(strings)")
         }
     }
