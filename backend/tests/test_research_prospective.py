@@ -198,6 +198,8 @@ def test_replay_and_complete_export(warehouse, tmp_path):
     single = result["by_shape"]["single"]
     assert single["counts"] == dict.fromkeys(pro.GRADES, 10)
     assert len(single["discordant"]) == 6
+    assert single["paired_yield"]["judged_pool_n"] == 50
+    assert len(single["paired_yield"]["comparisons"]) == 12
     assert sum(single["hajek"].values()) == pytest.approx(1)
     invalid["raw_grade"] = "great"
     with pytest.raises(ValueError, match="changed"):
@@ -785,6 +787,7 @@ def test_original_lists_credit_shared_picks_and_refuse_missing_ranks():
     assert report["coverage"]["common_scored"] == 49
     assert report["coverage"]["missing_by_model"]["other"] == 1
     assert not report["discordant"]
+    assert not report["paired_yield"]["comparisons"]
 
 
 def prior_vote(conn, *, left="90", right="91", grader="test-grader", grade="neither"):
@@ -1285,6 +1288,10 @@ def test_sampled_ordinary_controls_have_their_own_denominator(monkeypatch):
     report = pro._report(None, 3, answers)
     assert report["whole_vs_part"]["votes"] == {"challenger": 1}
     assert report["whole_given_ordinary_parts"] == {"pair": {"great": 1}}
+    by_size = report["ordinary_parts_by_option_count"]["2"]
+    assert by_size["model"]["counts"]["great"] == 1
+    assert by_size["controls"]["counts"]["keep"] == 1
+    assert by_size["model"]["n"] == by_size["controls"]["n"] == 1
     assert report["sampled_controls"] == {
         "n": 1,
         "votes": {"part": 1},
@@ -1434,6 +1441,13 @@ def test_control_success_cannot_improve_structured_ranking_or_coverage():
     assert pairs["models"]["model"]["great_rest_probability_auc"] == 1
     assert pairs["models"]["model"]["accuracy"] == 0.5
     assert after["matched_pairs"]["n"] == 1
+    by_size = after["whole_by_option_count"]
+    assert by_size["2"]["model"]["n"] == 2
+    assert by_size["2"]["matched_anchors"]["n"] == by_size["2"]["controls"]["n"] == 1
+    assert by_size["2"]["matched_anchors"]["counts"]["great"] == 1
+    assert by_size["2"]["controls"]["counts"]["dull"] == 1
+    assert by_size["3"]["model"]["n"] == 1
+    assert "controls" not in by_size["3"]
     assert after["structured_by_shape"]["set"]["n"] == 1
     assert (
         after["structured_by_shape"]["set"]["models"]["model"]["great_rest_utility_auc"]
@@ -1628,6 +1642,14 @@ def test_member_decimal_tie_at_rank_twenty(legs, delta, bounds):
     assert sha256_json(frozen) == digest
     report = member_test_report(panel[::-1])
     assert report["score_policy"] == "decimal12_half_even"
+    row = next(
+        r
+        for r in report["paired_yield"]["comparisons"]
+        if r["baseline"] == "whole"
+        and r["challenger"] == "with_e1"
+        and r["slots"] == 20
+    )
+    assert row["score_ties"]["net_bounds"]["great"] == bounds
     metric = report["with_e1"]
     assert metric["tied_cutoff"] == (delta == 0)
     assert metric["top20_great_range"] == bounds
@@ -1656,3 +1678,47 @@ def test_member_precision_is_bound_before_display_and_preserves_legacy_replay():
         member_test_report(mixed)
     with pytest.raises(ValueError, match="policy"):
         _member_panel(previous=[c for c, _ in mixed])
+
+
+def test_whole_counts_by_exact_size_and_independent_component_grades(monkeypatch):
+    cards = [
+        card(i, [f"{i}-{j}" for j in range(n)])
+        for i, n in enumerate([2, 2, 3, 4, 5], 1)
+    ]
+    answers = list(zip(cards, ["keep", "great", "great", "fix", "dull"], strict=True))
+    whole = pro._report(None, 2, answers)["whole_by_option_count"]
+    assert {k: v["model"]["n"] for k, v in whole.items()} == {
+        "2": 2,
+        "3": 1,
+        "4": 1,
+        "5": 1,
+    }
+    assert whole["3"]["model"]["counts"]["great"] == 1
+    assert whole["4"]["model"]["counts"]["fix"] == 1
+    assert whole["5"]["model"]["counts"]["dull"] == 1
+    assert all("controls" not in v for v in whole.values())
+    parent = {
+        "cards": cards,
+        "component_sample": {"blocks": [c["atom_ids"] for c in cards]},
+    }
+    monkeypatch.setattr(pro, "_get", lambda *_: parent)
+    monkeypatch.setattr(
+        pro,
+        "_check_result",
+        lambda *_: [
+            {"atom_ids_json": json.dumps(c["atom_ids"]), "canonical_grade": g}
+            for c, g in answers
+        ],
+    )
+    components = [aid for c in cards for aid in c["atom_ids"]]
+    grades = [
+        (card(i, [a]), "great" if a == "2-0" else "keep" if i % 2 else "dull")
+        for i, a in enumerate(components, 1)
+    ]
+    report = pro._report(None, 3, grades)
+    independent = report["ordinary_parts_by_option_count"]
+    assert independent["2"]["model"]["n"] == 1
+    assert independent["2"]["model"]["counts"]["great"] == 0
+    assert independent["3"]["model"]["counts"]["great"] == 1
+    assert independent["4"]["model"]["counts"]["fix"] == 1
+    assert not report["component_coverage"]["first_exposure"]

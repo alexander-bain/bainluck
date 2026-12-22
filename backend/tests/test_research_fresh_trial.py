@@ -207,6 +207,23 @@ def test_fresh_precommitted_model_only_comparison(warehouse):
     assert result == trial.report(answers[::-1])
     assert result["model_only"]["n"] == 40
     assert result["all_including_controls"]["n"] == 50
+    for population, n in (("model_only", 40), ("all_including_controls", 50)):
+        paired = result[population]["paired_yield"]
+        assert paired["judged_pool_n"] == n
+        assert len(paired["comparisons"]) == 6
+        assert {row["slots"] for row in paired["comparisons"]} == {n // 5, 20}
+        assert any(
+            row["baseline"] == "e2" and row["challenger"] == "standalone_agnostic"
+            for row in paired["comparisons"]
+        )
+    # A missing top twenty must never be filled with controls.
+    subset = [
+        (dict(c, acquisition_arm="matched_random_control") if i >= 18 else c, g)
+        for i, (c, g) in enumerate(answers)
+    ]
+    partial = trial.report(subset)
+    assert partial["model_only"]["top20_vs_prior"] == {}
+    assert "e2" in partial["all_including_controls"]["top20_vs_prior"]
     assert result["model_only"]["prior"]["playable_auc"] is None
     assert result["all_including_controls"]["prior"]["playable_auc"] == 0
     assert result["model_only"]["standalone_agnostic"]["distinct_scores"] == 5

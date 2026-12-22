@@ -666,3 +666,76 @@ def test_losco_refuses_classless_fits_and_integrates_tied_ranks(tmp_path, monkey
         assert summary["expected_hits_at_100"] == pytest.approx(200 / 202 + 400 / 201)
         assert summary["enrichment_at_100"] == pytest.approx(1.0)
         assert summary["median_rank"] == 101
+
+
+@pytest.mark.parametrize("n,k", [(40, 8), (44, 8), (50, 10), (215, 43)])
+def test_paired_yield_accounts_for_shared_slots_and_the_grade_tradeoff(n, k):
+    labels = {f"private-{i}": "keep" for i in range(n)}
+    ids = list(labels)
+    labels.update(
+        {
+            ids[0]: "great",
+            ids[1]: "great",
+            ids[2]: "fix",
+            ids[k]: "great",
+            ids[k + 1]: "great",
+            ids[k + 2]: "dull",
+            ids[k + 3]: "drop",
+        }
+    )
+    revised = ids[:1] + ids[k : k + 4] + ids[5:k] + ids[1:5] + ids[k + 4 :]
+
+    def order(keys):
+        return [(x, n - i) for i, x in enumerate(keys)]
+
+    out = ev.paired_yield(labels, {"prior": order(ids), "new": order(revised)})
+    assert out["judged_pool_n"] == n
+    assert "private-" not in json.dumps(out)
+    fifth, twenty = out["comparisons"]
+    assert fifth["slots"] == k and twenty["slots"] == 20
+    assert fifth["shared_slots"] == k - 4 and fifth["shared"]["great"] == 1
+    assert fifth["added"]["great"] == 2 and fifth["removed"]["great"] == 1
+    net = fifth["challenger_minus_baseline"]
+    assert net == dict(great=1, keep=-2, dull=1, drop=1, fix=-1, playable=-1)
+    assert fifth["score_ties"]["net_bounds"]["playable"] == [-1, -1]
+    assert not fifth["score_ties"]["splits_tie"]
+    assert (
+        fifth["p_more_great_given_frozen_order"]
+        == ev.exact_discordant_permutation_test(
+            set(revised[:k]),
+            set(ids[:k]),
+            {i for i, g in labels.items() if g == "great"},
+        )["p_value_one_sided"]
+    )
+
+
+def test_tied_order_only_shows_conditional_yield_and_preserves_policy_order():
+    labels = {str(i): "great" if i < 20 else "keep" for i in range(40)}
+    old = [(k, 1) for k in reversed(labels)]
+    new = old[::-1]
+    result = ev.paired_yield(labels, {"old": old, "new": new})["comparisons"][1]
+    assert result["challenger_minus_baseline"]["great"] == 20
+    assert result["score_ties"]["splits_tie"]
+    assert result["score_ties"]["net_bounds"]["great"] == [-20, 20]
+    # Every item is playable, including under any other resolution of the ties.
+    assert result["score_ties"]["net_bounds"]["playable"] == [0, 0]
+    old[1] = (old[1][0], 2)
+    policy = ev.paired_yield(labels, {"old": old, "new": new})["comparisons"][1]
+    assert policy["score_ties"] is None
+    assert policy["challenger_minus_baseline"]["great"] == 20
+
+
+def test_paired_yield_rejects_incomparable_inputs():
+    labels = {str(i): "dull" for i in range(19)}
+    valid = [(k, 0.5) for k in labels]
+    assert len(ev.paired_yield(labels, {"m": valid, "n": valid})["comparisons"]) == 1
+    for wrong in (
+        valid[:-1],
+        valid[:-1] + valid[:1],
+        valid[:-1] + [("other", 0.5)],
+        valid[:-1] + [("18", float("nan"))],
+    ):
+        with pytest.raises(ValueError):
+            ev.paired_yield(labels, {"m": valid, "n": wrong})
+    with pytest.raises(ValueError, match="ordinal"):
+        ev.paired_yield(dict(labels, **{"0": "both"}), {"m": valid, "n": valid})

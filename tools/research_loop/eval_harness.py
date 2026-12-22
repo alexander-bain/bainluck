@@ -100,6 +100,98 @@ def exact_discordant_permutation_test(
     }
 
 
+def paired_yield(labels, rankings):
+    """Compare frozen orders on one already checked grader, shape and pool.
+
+    Compare one pooled top fifth and the top twenty. Keep the realized order,
+    even at a tie. Bounds vary the two cutoffs independently and do not make
+    assumptions about how either method breaks ties.
+    """
+    from itertools import combinations
+
+    n = len(labels)
+    grades = ("great", "keep", "dull", "fix", "drop")
+    if any(g not in grades for g in labels.values()):
+        raise ValueError("expected only ordinal judgments")
+    for order in rankings.values():
+        if len(order) != n or {key for key, _ in order} != labels.keys():
+            raise ValueError("paired ranks require one complete common pool")
+        if not all(type(s) in (int, float) and math.isfinite(s) for _, s in order):
+            raise ValueError("invalid frozen score")
+
+    def counts(keys):
+        by_grade = Counter(labels[key] for key in keys)
+        return {
+            **{g: by_grade[g] for g in grades},
+            "playable": by_grade["great"] + by_grade["keep"],
+        }
+
+    def bounds(order, k):
+        # A diversity policy can override score order. Never re-rank it.
+        if any(x[1] < y[1] for x, y in zip(order, order[1:])):
+            return None
+        boundary = order[k - 1][1]
+        above = [key for key, s in order if s > boundary]
+        tied = [key for key, s in order if s == boundary]
+        sure, possible = counts(above), counts(tied)
+        room = k - len(above)
+        return {
+            "splits_tie": room < len(tied),
+            "range": {
+                g: [
+                    sure[g] + max(0, room - (len(tied) - possible[g])),
+                    sure[g] + min(room, possible[g]),
+                ]
+                for g in sure
+            },
+        }
+
+    comparisons = []
+    great = {key for key, grade in labels.items() if grade == "great"}
+    for cutoff, k in (("top_fifth_floor", n // 5), ("top20", 20)):
+        if not 0 < k <= n:
+            continue
+        picks = {
+            name: {key for key, _ in order[:k]} for name, order in rankings.items()
+        }
+        ranges = {name: bounds(order, k) for name, order in rankings.items()}
+        for base, candidate in combinations(rankings, 2):
+            old, new = picks[base], picks[candidate]
+            added, removed = counts(new - old), counts(old - new)
+            old_bounds, new_bounds = ranges[base], ranges[candidate]
+            sensitivity = None
+            if old_bounds is not None and new_bounds is not None:
+                sensitivity = {
+                    "splits_tie": old_bounds["splits_tie"] or new_bounds["splits_tie"],
+                    "net_bounds": {
+                        g: [
+                            new_bounds["range"][g][0] - old_bounds["range"][g][1],
+                            new_bounds["range"][g][1] - old_bounds["range"][g][0],
+                        ]
+                        for g in added
+                    },
+                }
+            exact = exact_discordant_permutation_test(new, old, great)
+            comparisons.append(
+                {
+                    "baseline": base,
+                    "challenger": candidate,
+                    "cutoff": cutoff,
+                    "slots": k,
+                    "shared_slots": len(new & old),
+                    "shared": counts(new & old),
+                    "added": added,
+                    "removed": removed,
+                    "challenger_minus_baseline": {
+                        g: added[g] - removed[g] for g in added
+                    },
+                    "score_ties": sensitivity,
+                    "p_more_great_given_frozen_order": exact["p_value_one_sided"],
+                }
+            )
+    return {"judged_pool_n": n, "comparisons": comparisons}
+
+
 def hajek_ipw_estimate(
     values: Sequence[float],
     propensities: Sequence[float],

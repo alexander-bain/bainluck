@@ -6,7 +6,12 @@ import math
 from collections import Counter
 from decimal import Decimal
 
-from .eval_harness import _roc_auc, judged_prefixes, exact_discordant_permutation_test
+from .eval_harness import (
+    _roc_auc,
+    judged_prefixes,
+    exact_discordant_permutation_test,
+    paired_yield,
+)
 from .schema import sha256_json
 from .split_guard import subject_keys
 from .topic_priors import features
@@ -292,9 +297,13 @@ def report(rows):
         result = {"n": len(group), "counts": dict(Counter(g for c, g in group))}
         great = {c["target_key"] for c, g in group if g == "great"}
         picks = {}
+        rankings = {}
         for name in METHODS:
             order = sorted(group, key=lambda pair: pair[0]["fresh_v1"]["ranks"][name])
             ordered = [(g, c["fresh_v1"]["scores"][name]) for c, g in order]
+            rankings[name] = [
+                (c["target_key"], c["fresh_v1"]["scores"][name]) for c, _ in order
+            ]
             gk = [(g, s) for g, s in ordered if g in {"great", "keep"}]
             result[name] = dict(
                 great_auc=_roc_auc(
@@ -323,7 +332,12 @@ def report(rows):
                     precision_at_20=hit / 20,
                     recall_at_20=hit / len(great) if great else None,
                 )
+        result["paired_yield"] = paired_yield(
+            {c["target_key"]: grade for c, grade in group}, rankings
+        )
         result["top20_vs_prior"] = {}
+        if len(group) < 20:
+            return result
         for method in METHODS[1:]:
             # Preserve the original A/B ordering for earlier readers. Explicit
             # challenger numbers prevent a negative A-minus-B being read as a loss.
@@ -338,19 +352,18 @@ def report(rows):
                 p_prior_greater=comparison["p_value_one_sided"],
                 p_challenger_greater=comparison["p_value_lower_tail"],
             )
-            if len(group) >= 20:
-                # The exact tails condition on the actual frozen picks. A key
-                # tie-break can change them even with identical model scores.
-                lo, hi = result[method]["top20_great_range"]
-                prior_lo, prior_hi = result["prior"]["top20_great_range"]
-                comparison.update(
-                    challenger_great_range=[lo, hi],
-                    prior_great_range=[prior_lo, prior_hi],
-                    challenger_minus_prior_bounds=[lo - prior_hi, hi - prior_lo],
-                    cutoff_tie_sensitive=(
-                        result["prior"]["top20_tied"] or result[method]["top20_tied"]
-                    ),
-                )
+            # The exact tails condition on the actual frozen picks. A key
+            # tie-break can change them even with identical model scores.
+            lo, hi = result[method]["top20_great_range"]
+            prior_lo, prior_hi = result["prior"]["top20_great_range"]
+            comparison.update(
+                challenger_great_range=[lo, hi],
+                prior_great_range=[prior_lo, prior_hi],
+                challenger_minus_prior_bounds=[lo - prior_hi, hi - prior_lo],
+                cutoff_tie_sensitive=(
+                    result["prior"]["top20_tied"] or result[method]["top20_tied"]
+                ),
+            )
             result["top20_vs_prior"][method] = comparison
         return result
 
@@ -359,7 +372,9 @@ def report(rows):
             [
                 (c, g)
                 for c, g in rows
-                if not c.get("match") and c["generator"] != "matched_random_control"
+                if not c.get("match")
+                and c["generator"] != "matched_random_control"
+                and c.get("acquisition_arm") != "matched_random_control"
             ]
         ),
         "all_including_controls": metrics(rows),

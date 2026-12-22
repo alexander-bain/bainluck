@@ -164,6 +164,7 @@ def member_test_report(group):
         _roc_auc,
         exact_discordant_permutation_test,
         judged_prefixes,
+        paired_yield,
     )
 
     covered = [(c, g) for c, g in group if "member_test_v1" in c]
@@ -176,6 +177,7 @@ def member_test_report(group):
     great = {c["target_key"] for c, g in covered if g == "great"}
     report["great"] = len(great)
     picks = {}
+    rankings = {}
     for name in ("prior", "whole", "with_e1"):
 
         def forecast(card, method=name):
@@ -186,6 +188,7 @@ def member_test_report(group):
         )
         if [forecast(c)["rank"] for c, g in ranked] != list(range(1, n + 1)):
             raise ValueError("inconsistent precommitted comparison ranks")
+        rankings[name] = [(c["target_key"], forecast(c)["score"]) for c, _ in ranked]
         gk = [(c, g) for c, g in ranked if g in {"great", "keep"}]
         metrics = {
             "great_rest_auc": _roc_auc(
@@ -217,6 +220,9 @@ def member_test_report(group):
                 "great_cutoff_range"
             ]
         report[name] = metrics
+    report["paired_yield"] = paired_yield(
+        {c["target_key"]: grade for c, grade in covered}, rankings
+    )
     if picks:
         report["whole_vs_with_e1"] = exact_discordant_permutation_test(
             picks["whole"], picks["with_e1"], great

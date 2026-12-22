@@ -32,6 +32,7 @@ from .eval_harness import (
     exact_discordant_permutation_test,
     hajek_ipw_estimate,
     judged_prefixes,
+    paired_yield,
 )
 from .reconcile import _ordinal_flags, decode_grade
 from .schema import sha256_json
@@ -998,6 +999,7 @@ def _measure(rows):
     great = {k for k, g in labels.items() if g == "great"}
     scores = {}
     picks = {}
+    rankings = {}
     for model in models:
         ordered = sorted(
             rows,
@@ -1006,6 +1008,9 @@ def _measure(rows):
                 x[0]["card_id"],
             ),
         )
+        rankings[model] = [
+            (c["card_id"], c["predictions"][model]["utility_score"]) for c, _ in ordered
+        ]
         calls = {
             c["card_id"]: c["predictions"][model]["predicted_grade"] for c, g in ordered
         }
@@ -1057,6 +1062,7 @@ def _measure(rows):
         )
         scores[model] = score
     result["models"] = scores
+    result["paired_yield"] = paired_yield(labels, rankings)
     # The credited lists above are restricted to the judged pool. Separately
     # compare complete ORIGINAL prefixes, where a duplicate credits both lists.
     # Membership in an acquisition arm is never a substitute for original rank.
@@ -1102,6 +1108,17 @@ def _measure(rows):
         for a, b in combinations(picks, 2)
     ]
     return result
+
+
+def _grade_cells(counts):
+    """Only emit observed cells. A missing control is not a zero success rate."""
+    return {
+        size: {
+            arm: {"n": sum(hist.values()), "counts": {g: hist[g] for g in GRADES}}
+            for arm, hist in groups.items()
+        }
+        for size, groups in counts.items()
+    }
 
 
 def _report(conn, batch, answers):
@@ -1213,6 +1230,20 @@ def _report(conn, batch, answers):
         result["retrospective_combo_ranking"] = {
             shape: leave_pair_out(group) for shape, group in structured.items() if group
         }
+        # Keep the full ranked population distinct from the matched subset.
+        # An absent control group has no rate, even when all direct grades exist.
+        anchors = {c["match"]["anchor"] for c, _ in answers if c.get("match")}
+        direct_keys = {
+            c["target_key"] for group in structured.values() for c, _ in group
+        }
+        counts = defaultdict(lambda: defaultdict(Counter))
+        for c, g in answers:
+            by_size = counts[str(len(c["atom_ids"]))]
+            name = "model" if c["target_key"] in direct_keys else "controls"
+            by_size[name][g] += 1
+            if c["target_key"] in anchors:
+                by_size["matched_anchors"][g] += 1
+        result["whole_by_option_count"] = _grade_cells(counts)
         great = {c["target_key"]: int(g == "great") for c, g in answers}
         paired = [
             (great[c["match"]["anchor"]], great[c["target_key"]])
@@ -1237,6 +1268,7 @@ def _report(conn, batch, answers):
         grades = {c["atom_ids"][0]: g for c, g in answers if not c["right_atom_ids"]}
         synergy = defaultdict(Counter)
         control_synergy = defaultdict(Counter)
+        ordinary = defaultdict(lambda: defaultdict(Counter))
         blocks = {tuple(b) for b in parent["component_sample"]["blocks"]}
         covered = Counter()
         for row in _check_result(conn, parent):
@@ -1246,6 +1278,8 @@ def _report(conn, batch, answers):
             _require(all(k in grades for k in members), "incomplete part responses")
             covered["pair" if len(members) == 2 else "set"] += 1
             if all(grades.get(aid) in ("keep", "dull") for aid in members):
+                arm = "controls" if tuple(members) in controls else "model"
+                ordinary[str(len(members))][arm][row["canonical_grade"]] += 1
                 bucket = control_synergy if tuple(members) in controls else synergy
                 bucket["pair" if len(members) == 2 else "set"][
                     row["canonical_grade"]
@@ -1261,6 +1295,7 @@ def _report(conn, batch, answers):
             "order": "whole_then_parts_then_duel",
             "first_exposure": False,
         }
+        result["ordinary_parts_by_option_count"] = _grade_cells(ordinary)
         result["whole_given_ordinary_parts"] = {k: dict(v) for k, v in synergy.items()}
         result["sampled_controls"] = {
             "n": len(controls & blocks),
