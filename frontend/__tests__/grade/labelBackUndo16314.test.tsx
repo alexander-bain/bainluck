@@ -992,4 +992,143 @@ describe("#16314 Back / Undo on /grade/label", () => {
       container.remove();
     }
   });
+
+  test("Rejects malformed/missing grader fields when verified grader is known and preserves verified grader across same-account renewal", async () => {
+    const items = makeItems();
+    let listGrader = "user:alpha";
+    let answerPayloadOverride: Record<string, unknown> | null = null;
+    let summaryPayloadOverride: Record<string, unknown> | null = null;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({
+          grader: listGrader,
+          batches: [
+            {
+              batch_id: INVENTED_BATCH_ID,
+              title: "Practice Drafts",
+              short_label: "Practice",
+              surface: "label_game_cards",
+              question_kind: "keep_fix_drop",
+              total_items: items.length,
+              completed_count: 0,
+              example_count: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          title: "Practice Drafts",
+          intro: "Grade each practice card.",
+          surface: "label_game_cards",
+          question_kind: "keep_fix_drop",
+          total_items: items.length,
+          already_completed: 0,
+          choices: CHOICES,
+          examples: [],
+          items,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        if (answerPayloadOverride) {
+          return jsonRes({
+            status: "ok",
+            batch_id: INVENTED_BATCH_ID,
+            surface: "label_game_cards",
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+            expert: true,
+            ...answerPayloadOverride,
+          });
+        }
+        return jsonRes({
+          status: "ok",
+          batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+          grader: "user:alpha",
+          expert: true,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/summary")) {
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
+          title: "Practice Drafts",
+          total_items: items.length,
+          done_count: items.length,
+          peer_overlap_items: 2,
+          peer_matched_items: 2,
+          grader: "user:alpha",
+          grader_expert: true,
+          answer_counts: { great: 0, keep: 2, fix: 0, dull: 0, drop: 0 },
+          check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+          ...(summaryPayloadOverride ?? {}),
+        });
+      }
+      return jsonRes({ batches: [], total: 0, graded: 0, held: 0 });
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      await openFirstCard(container);
+
+      // Malformed grader types (null, number, object, omitted) must be rejected.
+      for (const bad of [{ grader: null }, { grader: 123 }, { grader: {} }, { grader: undefined }]) {
+        answerPayloadOverride = bad;
+        await act(async () => {
+          findChoiceButton(container, "Keep").click();
+        });
+        await flushEffects();
+        expect(container.textContent).toContain("Could not verify this answer");
+        expect(container.textContent).toContain("Harbor Ferries On-Time Share");
+      }
+
+      // Same-account token refresh where renewed list claims grader B -> must preserve original verified grader A!
+      listGrader = "user:beta";
+      mockAuthState = { ...mockAuthState, secret: "tok-owner-renewed-keep-a" };
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      answerPayloadOverride = { grader: "user:beta" };
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects();
+      expect(container.textContent).toContain("Could not verify this answer");
+      expect(container.textContent).toContain("Harbor Ferries On-Time Share");
+
+      // Matching grader A advances cleanly; bad summary grader_expert/surface/total_items rejected.
+      answerPayloadOverride = null;
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects();
+      summaryPayloadOverride = { grader_expert: false };
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects(4);
+      expect(container.textContent).toContain("Could not verify these totals");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

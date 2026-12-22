@@ -994,9 +994,9 @@ async def test_ordinary_triage_prefix_uses_latest_and_runtime_check_snapshot_use
             position=2,
             item_key=chk_key,
             grade="interesting",  # "fix"
-            note="Later check",
+            note="Later check missing snapshot",
             graded_at=datetime(2025, 3, 15, 10, 0, 10, tzinfo=timezone.utc),
-            served_card_json=json.dumps({"item_key": chk_key, "check_kind": "planted"}),
+            served_card_json=None,
         ),
     ])
     sync_db.commit()

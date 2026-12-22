@@ -228,6 +228,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     setSessionHistory([]);
     setSessionAnswers({});
     setPendingFixTag(null);
+    expectedServerGraderRef.current = null;
   }, [sessionOwnerKey]);
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
@@ -351,7 +352,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const standard = available.find((b) => b.completed_count < b.total_items);
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
-        if (res.grader && typeof res.grader === "string") {
+        if (typeof res.grader === "string" && res.grader.trim() && !expectedServerGraderRef.current) {
           expectedServerGraderRef.current = res.grader;
         }
         setError((prev) => (prev && stageRef.current === "summary" ? prev : null));
@@ -498,14 +499,34 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
           );
           if (request !== summaryRequest.current) return;
-          if (
-            !res ||
-            res.batch_id !== batchId ||
-            (expectedServerGraderRef.current &&
-              typeof (res as { grader?: unknown }).grader === "string" &&
-              ((res as { grader?: string }).grader || "").toLowerCase() !==
-                expectedServerGraderRef.current.toLowerCase())
-          ) {
+          const rawSummaryGrader = (res as { grader?: unknown })?.grader;
+          const summaryGraderPresent = res !== null && typeof res === "object" && "grader" in res;
+          const summaryGraderBad =
+            (expectedServerGraderRef.current || summaryGraderPresent) &&
+            (typeof rawSummaryGrader !== "string" ||
+              !rawSummaryGrader.trim() ||
+              (expectedServerGraderRef.current !== null &&
+                rawSummaryGrader.toLowerCase() !== expectedServerGraderRef.current.toLowerCase()));
+          const summarySurfaceBad =
+            res !== null &&
+            typeof res === "object" &&
+            "surface" in res &&
+            batchDetail?.surface &&
+            (res as { surface?: unknown }).surface !== batchDetail.surface;
+          const summaryTotalBad =
+            res !== null &&
+            typeof res === "object" &&
+            "total_items" in res &&
+            (typeof (res as { total_items?: unknown }).total_items !== "number" ||
+              !Number.isInteger((res as { total_items?: number }).total_items) ||
+              ((res as { total_items: number }).total_items < 0));
+          const summaryExpertBad =
+            isAccountLabeler &&
+            res !== null &&
+            typeof res === "object" &&
+            "grader_expert" in res &&
+            (res as { grader_expert?: unknown }).grader_expert !== effectiveExpert;
+          if (!res || res.batch_id !== batchId || summaryGraderBad || summarySurfaceBad || summaryTotalBad || summaryExpertBad) {
             setSummary(null);
             setError("Could not verify these totals. Reopen this set to check your progress.");
             return;
@@ -792,20 +813,28 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
         const expectedGraderKey = isAccountLabeler ? expectedServerGraderRef.current : grader;
+        const answerGraderPresent =
+          answerPayload !== null && typeof answerPayload === "object" && "grader" in answerPayload;
         const graderMismatch = Boolean(
-          expectedGraderKey &&
-            typeof answerPayload?.grader === "string" &&
-            answerPayload.grader.toLowerCase() !== expectedGraderKey.toLowerCase(),
+          (expectedGraderKey || answerGraderPresent) &&
+            (typeof answerPayload?.grader !== "string" ||
+              !answerPayload.grader.trim() ||
+              (expectedGraderKey &&
+                answerPayload.grader.toLowerCase() !== expectedGraderKey.toLowerCase())),
         );
+        const surfacePresent =
+          answerPayload !== null && typeof answerPayload === "object" && "surface" in answerPayload;
         const surfaceMismatch = Boolean(
-          batchDetail.surface &&
-            typeof answerPayload?.surface === "string" &&
-            answerPayload.surface !== batchDetail.surface,
+          surfacePresent &&
+            batchDetail.surface &&
+            answerPayload?.surface !== batchDetail.surface,
         );
+        const expertPresent =
+          answerPayload !== null && typeof answerPayload === "object" && "expert" in answerPayload;
         const expertMismatch = Boolean(
           isAccountLabeler &&
-            typeof answerPayload?.expert === "boolean" &&
-            answerPayload.expert !== effectiveExpert,
+            expertPresent &&
+            answerPayload?.expert !== effectiveExpert,
         );
         if (graderMismatch || surfaceMismatch || expertMismatch) {
           setError("Could not verify this answer. Try again or reload the inbox.");

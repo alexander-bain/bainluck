@@ -154,6 +154,7 @@ describe("Call 375 (#14562): Fix asks for its note when tapped", () => {
           item_key: body.item_key,
           position: body.position,
           answer: body.answer,
+          grader: "Maya",
         });
       }
       return jsonRes({

@@ -169,6 +169,7 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
           item_key: body.item_key,
           position: body.position,
           answer: body.answer,
+          grader: "Maya",
         });
       }
       return jsonRes({
@@ -406,6 +407,7 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
           item_key: body.item_key,
           position: body.position,
           answer: body.answer,
+          grader: "Devon",
         });
       }
       return jsonRes({

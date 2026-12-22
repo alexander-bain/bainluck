@@ -150,6 +150,7 @@ describe("#14562 guide shows choices and live count left for the active card", (
           item_key: body.item_key,
           position: body.position,
           answer: body.answer,
+          grader: "Maya",
         });
       }
       return jsonRes({

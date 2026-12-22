@@ -706,11 +706,18 @@ def grades_for_label_scoring(
 ) -> list[dict]:
     """Use first answer for hidden check cards and latest answer for real cards (#14562)."""
     chk_set = {str(k) for k in check_keys}
+    sorted_rows = sorted(rows, key=lambda r: (r.graded_at, r.id or 0))
+    snapshot_check_keys = {
+        (r.slate_id, str(r.grader or "").lower(), str(r.item_key or ""))
+        for r in sorted_rows
+        if _row_is_check_snapshot(r)
+    }
     selected: dict[tuple, dict] = {}
-    for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
+    for r in sorted_rows:
         key = (r.slate_id, r.grader, r.item_key)
+        snap_key = (r.slate_id, str(r.grader or "").lower(), str(r.item_key or ""))
         item_key = str(r.item_key or "")
-        is_chk = item_key in chk_set or _row_is_check_snapshot(r) or item_key.startswith("chk-")
+        is_chk = item_key in chk_set or snap_key in snapshot_check_keys or item_key.startswith("chk-")
         if is_chk and key in selected:
             continue
         selected[key] = _decode_grade_row(r, item_kinds_by_key=item_kinds_by_key)
@@ -5981,6 +5988,11 @@ async def export_unified_label_answers_with_keys(
     check_keys_by_batch_grader: dict[tuple[str, str], set[str]] = {}
     export_slate_cache: dict[str, dict[str, Any] | None] = {}
     export_owner_kept: list[dict[str, Any]] | None = None
+    snapshot_check_keys = {
+        (str(r.slate_id or ""), str(r.grader or "").lower(), str(r.item_key or ""))
+        for r in rows
+        if _row_is_check_snapshot(r)
+    }
     for r in rows:
         sid = str(r.slate_id or "")
         ikey = str(r.item_key or "")
@@ -6026,12 +6038,15 @@ async def export_unified_label_answers_with_keys(
                             )
                             if chk.get("item_key")
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        # Unit tests with fake DB adapters or archived slates fall back to row snapshots.
+                        logging.getLogger(__name__).debug(
+                            "Could not load daily slate check keys for %s: %s", sid, exc
+                        )
             check_keys_by_batch_grader[ck_cache_key] = resolved_checks
         is_check_key = (
             ikey in check_keys_by_batch_grader[ck_cache_key]
-            or _row_is_check_snapshot(r)
+            or (sid, row_grader.lower(), ikey) in snapshot_check_keys
             or ikey.startswith("chk-")
         )
         item_kind = (
