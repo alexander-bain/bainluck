@@ -155,6 +155,8 @@ export default function EvalsPage() {
         {COMBINATIONS_STUDY && <CombiningPicture study={COMBINATIONS_STUDY} />}
       </Chapter>
 
+      <Chapter id="finding" {...STORY_COPY.finding} />
+
       <Chapter id="coming-true" {...STORY_COPY.comingTrue}>
         <KindsPicture state={forward} />
       </Chapter>

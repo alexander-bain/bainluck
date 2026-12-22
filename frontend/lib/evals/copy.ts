@@ -305,6 +305,14 @@ export const STORY_COPY = {
       "We also combine separate markets into grouped cards when they read better together than apart. The picture below shows selected round counts for those combinations alongside a descriptive check comparing each checked combination to its parts on their own.",
     ],
   },
+  finding: {
+    title: "Finding standout markets and surprising pairs",
+    paragraphs: [
+      "We search the full open catalog rather than cutting it down to only the busiest yes-or-no markets. Multi-outcome fields and long-shot markets stay in the pool alongside everyday favorites, so standout options remain open to a look.",
+      "We look for combinations two ways: clean parallel groups where distinct subjects face the same test, and surprising pairs linked by one shared person, place, number, or matching chance across different parts of life. Duplicates and overlapping rungs of the same outcome are filtered out before anything is compared.",
+      "We separate finding a candidate, ordering the same pool, and testing how a finished card reads. Each model saves its predictions before a person grades the cards, and related markets stay grouped together whenever we split examples for tuning and scoring.",
+    ],
+  },
   comingTrue: {
     title: "When we say 70%, does it happen 70% of the time?",
     paragraphs: [
