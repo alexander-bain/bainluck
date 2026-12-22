@@ -68,6 +68,39 @@ def identities(row):
         yield "venue", (row["source"], row["external_id"])
 
 
+def fresh_components(conn, components, excluded, historical=frozenset()):
+    """Connect current stories through every identity, including ineligible bridges."""
+    from .atomize import _UnionFind
+
+    names = list(dict.fromkeys(components.values()))
+    index = {name: i for i, name in enumerate(names)}
+    links = _UnionFind(len(names))
+    seen = {}
+    blocked = set(excluded)
+    stories = {}
+    rows = conn.execute(
+        """SELECT m.atom_id,m.story_cluster_id,m.market_id,m.source,m.external_id,m.parent_group_id,
+        m.twin_equivalence_id,m.entailment_group_id,m.alias_subject_id,m.raw_title,m.canonical_proposition,
+        s.primary_entity,s.secondary_entity FROM market_atoms m LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id"""
+    )
+    for row in rows:
+        a = dict(row)
+        story = stories[a["atom_id"]] = a["story_cluster_id"]
+        group = index[components[story]]
+        for key in identities(a):
+            if key in historical:
+                blocked.add(story)
+            links.union(group, seen.setdefault(key, group))
+
+    # Resolve the roots only after all bridges are known. This same partition
+    # also keeps two new offers from reusing an as yet ungraded proposition.
+    groups = {
+        story: names[links.find(index[name])] for story, name in components.items()
+    }
+    denied = {groups[story] for story in blocked}
+    return {s for s, group in groups.items() if group in denied}, groups, stories
+
+
 class FreshTrial:
     """Apply roster and exposure checks before selecting either deck."""
 
@@ -107,39 +140,14 @@ class FreshTrial:
                 ):
                     raise ValueError("unresolved previous member")
                 deny.update(keys)
-        # Include all current members of blocked components. Secondary
-        # names and exact wordings can bridge otherwise unrelated stories.
-        rows = conn.execute(
-            """SELECT m.atom_id,m.story_cluster_id,m.market_id,m.source,m.external_id,m.parent_group_id,
-            m.twin_equivalence_id,m.entailment_group_id,m.alias_subject_id,m.raw_title,m.canonical_proposition,
-            s.primary_entity,s.secondary_entity FROM market_atoms m LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id"""
+        self.excluded, self.components, stories = fresh_components(
+            conn, components, excluded, deny
         )
-        links = {}
-        adjacent = {}
-        by_id = {}
-        for row in rows:
-            a = dict(row)
-            component = components[a["story_cluster_id"]]
-            by_id[a["atom_id"]] = component
-            keys = set(identities(a))
-            if a["story_cluster_id"] in excluded:
-                deny.update(keys)
-            links.setdefault(component, set()).update(keys)
-            for key in keys:
-                adjacent.setdefault(key, set()).add(component)
-        # Compute connectivity once, not a catalog-square similarity search.
-        blocked = set()
-        while deny:
-            key = deny.pop()
-            for component in adjacent.pop(key, ()):
-                if component not in blocked:
-                    blocked.add(component)
-                    deny.update(links[component])
         self.allowed = {
             k
             for k, stamp0 in evidence["first_public_at"].items()
-            if k in by_id
-            and by_id[k] not in blocked
+            if k in stories
+            and stories[k] not in self.excluded
             and _time("2026-12-20T00:00:00Z") <= _time(stamp0) <= _time(stamp)
         }
         self.scores = evidence["scores"]

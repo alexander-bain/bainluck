@@ -1410,6 +1410,36 @@ def test_factorial_requires_independent_visible_treatments(
             design(cards)
 
 
+def test_generator_yield_uses_exact_anchor_and_ignores_display_order():
+    a = dict(card(1, ["1", "2"]), generator="G5a_contested_yardstick")
+    b = dict(card(2, ["3", "4"]), generator="G5b_longshot_yardstick")
+    unmatched = dict(a, target_key="third")
+    larger = dict(b, atom_ids=["5", "6", "7"], target_key="fourth")
+
+    def control(anchor):
+        return dict(generator="matched_random_control", match={"anchor": anchor})
+
+    rows = [
+        (control("key2"), "great"),
+        (a, "great"),
+        (b, "dull"),
+        (unmatched, "keep"),
+        (larger, "drop"),
+        (control("key1"), "fix"),
+    ]
+    groups = pro._generator_yield(rows)
+    assert groups == pro._generator_yield(rows[::-1])
+    group = groups["2"]["G5a"]
+    assert group["model"]["n"] == 2 and group["model"]["counts"]["keep"] == 1
+    assert group["matched_anchors"]["n"] == 1
+    assert group["matched_anchors"]["counts"]["great"] == 1
+    assert group["controls"]["counts"]["fix"] == 1
+    assert groups["2"]["G5b"]["controls"]["counts"]["great"] == 1
+    assert groups["2"]["G5b"]["matched_anchors"]["counts"]["dull"] == 1
+    assert groups["3"]["G5b"]["model"]["counts"]["drop"] == 1
+    assert set(groups["3"]["G5b"]) == {"model"}
+
+
 def test_control_success_cannot_improve_structured_ranking_or_coverage():
     first = card(1, ["1", "2"])
     second = card(2, ["3", "4"])
@@ -1442,6 +1472,7 @@ def test_control_success_cannot_improve_structured_ranking_or_coverage():
     assert pairs["models"]["model"]["accuracy"] == 0.5
     assert after["matched_pairs"]["n"] == 1
     by_size = after["whole_by_option_count"]
+    assert after["selected_by_size_and_generator"]["2"]["G2"] == by_size["2"]
     assert by_size["2"]["model"]["n"] == 2
     assert by_size["2"]["matched_anchors"]["n"] == by_size["2"]["controls"]["n"] == 1
     assert by_size["2"]["matched_anchors"]["counts"]["great"] == 1
@@ -1556,6 +1587,8 @@ def test_ranked_yield_counts_and_tie_bounds_are_judged_pool_only():
         assert set(stats["cutoffs"]) == {"5"}
         cut = stats["cutoffs"]["5"]
         assert cut["great_cutoff_range"] == [1, 3]
+        assert cut["great_pool_ceiling"] == 3
+        assert cut["great_reorder_headroom"] == 3 - cut["counts"]["great"]
         achieved.append(cut["counts"]["great"])
         assert cut["great_recall"] == achieved[-1] / 3
         assert cut["great_precision"] == achieved[-1] / 5
@@ -1563,7 +1596,12 @@ def test_ranked_yield_counts_and_tie_bounds_are_judged_pool_only():
     no_great = judged_prefixes([("keep", 0.2)] * 10)
     assert no_great["great_mean_midrank"] is None
     assert no_great["cutoffs"]["10"]["great_recall"] is None
-    assert judged_prefixes([("great", 1)] * 7)["great_mean_midrank"] == 4
+    assert no_great["cutoffs"]["10"]["great_pool_ceiling"] == 0
+    assert no_great["cutoffs"]["10"]["great_reorder_headroom"] == 0
+    all_great = judged_prefixes([("great", 1)] * 7)
+    assert all_great["great_mean_midrank"] == 4
+    assert all_great["cutoffs"]["5"]["great_pool_ceiling"] == 5
+    assert all_great["cutoffs"]["5"]["great_reorder_headroom"] == 0
 
 
 @pytest.mark.parametrize("grader", ["unknown", "grader:unknown", "fixture-a"])

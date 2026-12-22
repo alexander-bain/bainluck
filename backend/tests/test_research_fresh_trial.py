@@ -296,6 +296,90 @@ def test_fresh_precommitted_model_only_comparison(warehouse):
         trial.report(answers)
 
 
+def late_comparison(warehouse, member, *, reverse=False, grader="test-grader"):
+    """Replay history on a copy so a rejected check cannot affect the next one."""
+    from tempfile import mkdtemp
+    from tests.test_research_grade_checks import _comparison
+    from tools.research_loop import atomize
+    from tools.research_loop.reconcile import reconcile_all_grades
+
+    folder = Path(mkdtemp(dir=warehouse.parent))
+    copy = folder / warehouse.name
+    with closing(init_warehouse(warehouse)) as original, closing(
+        init_warehouse(copy)
+    ) as db, db:
+        original.backup(db)
+        title = db.execute(
+            "SELECT raw_title FROM market_atoms WHERE atom_id=?", (member,)
+        ).fetchone()[0]
+        other = title.replace(" ", "_")
+        assert other != title and trial.subject_keys(other) & trial.subject_keys(title)
+        db.execute(
+            """INSERT INTO market_atoms
+            (atom_id,snapshot_id,source,external_id,atom_kind,raw_title,canonical_proposition,
+            book_valid,taste_valid,twin_equivalence_id,entailment_group_id,alias_subject_id,story_cluster_id,cv_fold)
+            VALUES('earlier','fixture','fixture','alternate','binary_market',?,?,0,0,?,?,?,'other-story',1)""",
+            (
+                other,
+                other,
+                atomize._make_twin_equivalence_id(other),
+                atomize._make_entailment_group_id(other),
+                atomize._make_alias_subject_id(other),
+            ),
+        )
+    row = _comparison()
+    row["grader_id"] = grader
+    left, right = "fun:fixture:alternate", "fun:fixture:unresolved"
+    if reverse:
+        left, right = right, left
+    row["shown"]["comparison"].update(left_keys=[left], right_keys=[right])
+    page = write(
+        folder / "early.json",
+        dict(grades=[row], count=1, total=1, offset=0, limit=50, has_more=False),
+    )
+    reconcile_all_grades(
+        copy,
+        folder / "missing.sqlite",
+        sources_config={"comparisons_861": page},
+        founder_id="test-grader",
+    )
+    with closing(init_warehouse(copy)) as db:
+        assert (
+            db.execute(
+                "SELECT atom_id FROM comparison_exposure WHERE grader_id=?", (grader,)
+            ).fetchone()[0]
+            == "earlier"
+        )
+    return copy
+
+
+def check_late_history(warehouse, plan, members, stage, answers=None):
+    from tools.research_loop.push_to_grade import verify_handoff
+
+    n = plan["batch"]
+    for i, member in enumerate(members):
+        db = late_comparison(warehouse, member, reverse=bool(i % 2))
+        with pytest.raises(ValueError, match="ineligible"):
+            if stage == "freeze":
+                pro.freeze_batch(
+                    db, db.parent, batch=n, plan_path=write(db.parent / "plan", plan)
+                )
+            elif stage == "handoff":
+                with closing(init_warehouse(db)) as conn:
+                    verify_handoff(
+                        conn, n, pro._read(warehouse.parent / f"study_{n}_blind.json")
+                    )
+            else:
+                pro.evaluate_batch(
+                    db, batch=n, grades_path=write(db.parent / "return", answers)
+                )
+    if stage == "freeze":
+        db = late_comparison(warehouse, members[0], grader="another-grader")
+        pro.freeze_batch(
+            db, db.parent, batch=n, plan_path=write(db.parent / "plan", plan)
+        )
+
+
 def test_fresh_singles_freeze_replay_and_grade_join(warehouse, tmp_path):
     e = evidence(warehouse)
     ranks = {
@@ -317,6 +401,11 @@ def test_fresh_singles_freeze_replay_and_grade_join(warehouse, tmp_path):
             require_verified=True,
         )
 
+    # Two otherwise unrelated high-ranked stories share wording via an
+    # unrankable row. Use only one, and refill from the untouched inventory.
+    with closing(init_warehouse(warehouse)) as conn, conn:
+        conn.execute("""UPDATE market_atoms SET book_valid=0,raw_title='item_99',
+            canonical_proposition='item 98' WHERE atom_id='70'""")
     first = offer()
     assert first["batch_1"]["count"] == 50
     assert first["predictions_logged"] == 200
@@ -334,12 +423,17 @@ def test_fresh_singles_freeze_replay_and_grade_join(warehouse, tmp_path):
             stages.resume_proposal(conn, tmp_path, 1)
         conn.rollback()
     key = json.loads(f.read_text())
+    assert len({"98", "99"} & {c["atom_id"] for c in key["entries"]}) == 1
     plan = make_plan(1, proposal=key["proposal_sha256"])
+    chosen = [key["entries"][0]["atom_id"]]
+    check_late_history(warehouse, plan, chosen, "freeze")
     pro.freeze_batch(
         warehouse, tmp_path, batch=1, plan_path=write(tmp_path / "plan", plan)
     )
     assert "fresh_v1" not in (tmp_path / "study_1_blind.json").read_text()
+    check_late_history(warehouse, plan, chosen, "handoff")
     grades = export(warehouse, 1, ["great", "keep", "dull", "keep", "dull"] * 10)
+    check_late_history(warehouse, plan, chosen, "evaluate", grades)
     report = pro.evaluate_batch(
         warehouse, batch=1, grades_path=write(tmp_path / "grades", grades)
     )
@@ -578,12 +672,23 @@ def test_frozen_pairs_through_both_study_joins(
                 prior = pro._get(db, pro._study(1) + ":result")
             for receipt in plan["receipts"].values():
                 receipt["prior_result_sha256"] = pro.sha256_json(prior)
+            chosen = [
+                next(c for c in key["entries"] if bool(c.get("match")) == control)[
+                    "atom_ids"
+                ][int(interrupted)]
+                for control in (False, True)
+            ]
+            check_late_history(warehouse, plan, chosen, "freeze")
         pro.freeze_batch(
             warehouse, tmp_path, batch=n, plan_path=write(tmp_path / "plan", plan)
         )
         assert "fresh_v1" not in (tmp_path / f"study_{n}_blind.json").read_text()
         assert "b1_input_v1" not in (tmp_path / f"study_{n}_blind.json").read_text()
+        if n == 2:
+            check_late_history(warehouse, plan, chosen, "handoff")
         answers = export(warehouse, n, ["great", "dull", "keep", "dull", "dull"] * 10)
+        if n == 2:
+            check_late_history(warehouse, plan, chosen, "evaluate", answers)
         report = pro.evaluate_batch(
             warehouse, batch=n, grades_path=write(tmp_path / "return", answers)
         )

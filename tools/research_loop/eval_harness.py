@@ -270,6 +270,10 @@ def judged_prefixes(ordered):
         counts = Counter(g for g, _ in ordered[:k])
         out = {
             "counts": dict(counts),
+            # Upper bound if the selector could reorder this judged pool
+            # perfectly. It says nothing about unseen inventory.
+            "great_pool_ceiling": min(k, positives),
+            "great_reorder_headroom": min(k, positives) - counts["great"],
             "great_precision": counts["great"] / k,
             "great_recall": counts["great"] / positives if positives else None,
         }

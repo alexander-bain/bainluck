@@ -34,7 +34,7 @@ from .eval_harness import (
     judged_prefixes,
     paired_yield,
 )
-from .fresh_trial import is_control, validate as validate_trial
+from .fresh_trial import fresh_components, is_control, validate as validate_trial
 from .reconcile import _ordinal_flags, decode_grade
 from .schema import sha256_json
 from .split_guard import excluded_stories
@@ -510,6 +510,13 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
     excluded, components = offer_components(
         conn, plan["grader_id"], current_batch=batch, component_parent=parent
     )
+
+    # Earlier comparisons can arrive after selection. Reapply the fresh
+    # inventory's wording links to newly known exclusions at every check,
+    # including the component study of a fresh pair deck.
+    origin = parent["cards"] if parent else cards
+    if batch in (1, 2, 3) and any("fresh_v1" in c for c in origin):
+        excluded, components, _ = fresh_components(conn, components, excluded)
 
     def groups(members):
         marks = _marks(conn, snapshot, members, excluded, at=now)
@@ -1271,6 +1278,26 @@ def _grade_cells(counts):
     }
 
 
+def _generator_yield(answers):
+    """Separate selected yield from the paired comparison within size and family."""
+    # Use the frozen anchor, never the shuffled question's own generator,
+    # display position or predicted grade. Do not publish arbitrary source keys.
+    families = {"G1", "G1b", "G2", "G3", "G4", "G5", "G5a", "G5b", "G6"}
+    controls = {c["match"]["anchor"]: g for c, g in answers if c.get("match")}
+    counts = defaultdict(lambda: defaultdict(lambda: defaultdict(Counter)))
+    for c, grade in answers:
+        if is_control(c):
+            continue
+        family = (c.get("generator") or "").partition("_")[0]
+        size = str(len(c["atom_ids"]))
+        group = counts[size][family if family in families else "other"]
+        group["model"][grade] += 1
+        if c["target_key"] in controls:
+            group["matched_anchors"][grade] += 1
+            group["controls"][controls[c["target_key"]]] += 1
+    return {size: _grade_cells(by_family) for size, by_family in counts.items()}
+
+
 def _component_yield(complete, no_great, ordinary):
     """Keep the full denominator even if every group has a Great part."""
     report = _grade_cells(complete)
@@ -1411,6 +1438,7 @@ def _report(conn, batch, answers):
             if c["target_key"] in anchors:
                 by_size["matched_anchors"][g] += 1
         result["whole_by_option_count"] = _grade_cells(counts)
+        result["selected_by_size_and_generator"] = _generator_yield(answers)
         great = {c["target_key"]: int(g == "great") for c, g in answers}
         paired = [
             (great[c["match"]["anchor"]], great[c["target_key"]])

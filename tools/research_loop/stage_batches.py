@@ -752,6 +752,7 @@ def stage_batches_1_and_2(
                 grader_id,
                 datetime.now(UTC),
             )
+            seen_clusters, components = trial.excluded, trial.components
 
         def eligible(a: dict[str, Any]) -> bool:
             return (
