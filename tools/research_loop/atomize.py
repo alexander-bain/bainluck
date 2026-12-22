@@ -770,7 +770,7 @@ def atomize_catalog(
                 # Keep the complete board for the display decision. The model
                 # still gets its original raw score, never the opposite quote.
                 "source_quotes_json": json.dumps({
-                    "exclusive": str(m["mutually_exclusive"]).lower() in ("true", "1"),
+                    "exclusive": str(m["mutually_exclusive"]).lower() in ("true", "t", "1"),
                     "rows": [(name.strip(), price) for _, name, price in outs],
                 }, allow_nan=False) if book_valid else None,
                 "raw_title": title,

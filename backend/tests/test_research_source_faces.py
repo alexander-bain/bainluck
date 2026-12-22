@@ -1,5 +1,7 @@
 """Reproduce the side, complement and visible-date checks with invented rows."""
 
+import csv
+import json
 import sqlite3
 import sys
 from collections import Counter
@@ -72,9 +74,9 @@ def _quote_cases():
     return panels
 
 
-def feed_values(outcomes, labels):
+def feed_values(outcomes, labels, *, exclusive=True):
     """Run the feed's full-field allocation and preview stages offline."""
-    from app.routes.feed import _normalize_feed_probabilities, _apply_card_percents
+    from app.routes.feed import _apply_card_percents, _normalize_feed_probabilities
 
     full = [
         SimpleNamespace(name=name, id=i, current_probability=price)
@@ -84,10 +86,78 @@ def feed_values(outcomes, labels):
     preview = [
         {"name": r.name, "id": r.id, "probability": r.current_probability} for r in full
     ]
-    _normalize_feed_probabilities(preview, full, mutually_exclusive=True)
-    _apply_card_percents(preview, mutually_exclusive=True)
+    _normalize_feed_probabilities(preview, full, mutually_exclusive=exclusive)
+    _apply_card_percents(preview, mutually_exclusive=exclusive)
     by_name = {r["name"]: r["rendered_percent"] for r in preview}
     return [by_name[name] for name in labels]
+
+
+@pytest.mark.parametrize(
+    ("spelling", "exclusive"), [("t", True), ("f", False), ("true", True), ("1", True)]
+)
+def test_copy_boolean_survives_export_to_reader(tmp_path, spelling, exclusive):
+    """PostgreSQL COPY emits t/f. Test the CSV boundary and the rendered rows."""
+    from tools.research_loop.bainluck_export_v2 import FIELDS, build_sqlite_from_csv
+
+    path = tmp_path / "export.csv"
+    catalog = tmp_path / "catalog.sqlite"
+    warehouse = tmp_path / "atoms.sqlite"
+    # Distinct fixture stories keep every panel represented outside the sealed split.
+    panels = _quote_cases()
+    examples = list(panels.items()) * 8
+    as_of = "2000-01-01T00:00:00Z"
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, FIELDS, restval=r"\N")
+        writer.writeheader()
+        for i, (_, (sides, _)) in enumerate(examples, 1):
+            for j, (label, price) in enumerate(sides):
+                writer.writerow(
+                    {
+                        "read_at": as_of,
+                        "all_market_rows": len(examples),
+                        "event_linked_rows": 0,
+                        "explicit_prop_rows": 0,
+                        "market_id": i,
+                        "market_external_id": i,
+                        "source": "kalshi",
+                        "market_title": f"Which dye wins contest {i}?",
+                        "category": "culture",
+                        "market_type": "binary",
+                        "status": "open",
+                        "event_linked": 0,
+                        "mutually_exclusive": spelling,
+                        "resolution_date": "2000-09-17",
+                        "outcome_id": 10 * i + j,
+                        "outcome_external_id": j,
+                        "outcome_title": label,
+                        "raw_probability": price if price is not None else r"\N",
+                    }
+                )
+    build_sqlite_from_csv(path, catalog)
+    atomize.atomize_catalog(catalog, warehouse, as_of_iso=as_of)
+    with closing(init_warehouse(warehouse)) as conn:
+        excluded = excluded_stories(conn)
+        legs = leg_index(conn, excluded)
+        seen = set()
+        for row in conn.execute(
+            "SELECT * FROM market_atoms WHERE atom_kind!='field_outcome_leg'"
+        ):
+            name, (sides, _) = examples[row["market_id"] - 1]
+            if row["story_cluster_id"] in excluded or name in seen:
+                continue
+            assert json.loads(row["source_quotes_json"])["exclusive"] is exclusive
+            rows = from_market(dict(row), legs)["preview_rows"]
+            labels = (
+                ["Yes", "No"]
+                if row["atom_kind"] == "binary_market"
+                else [s for s, p in sides if (p or 0) >= 0.015]
+            )
+            assert [r["label"] for r in rows] == labels
+            assert [r["percent"] for r in rows] == feed_values(
+                sides, labels, exclusive=exclusive
+            )
+            seen.add(name)
+        assert seen == panels.keys()
 
 
 def _cases(i):
