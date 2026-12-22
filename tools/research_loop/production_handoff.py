@@ -15,6 +15,7 @@ from hashlib import sha256
 
 from .grade_checks import _utc
 from .schema import sha256_json
+from .split_guard import subject_keys
 
 
 def require(ok):
@@ -105,6 +106,7 @@ def seal_body(batch, blind, manifest, receipt, *, manifest_pin, receipt_pin, at)
         and roles.keys() == forecasts.keys() == receipt["pairs"].keys()
     )
     used = set()
+    require(len({r["display_hash"] for r in forecasts.values()}) == 175)
     for k, r in forecasts.items():
         approval = receipt["pairs"][k]
         require(approval["members"] == r["members"] and len(r["members"]) == 2)
@@ -212,9 +214,34 @@ def pool_counts(a, files, *, through):
     """Historical sibling inventory. Never treat a raw market as a clearance."""
     g = deepcopy(a.groups)
     rows = files("fresh_pools_and_clearance/w9_candidate_pool_raw.json")["markets"]
-    for x in rows:
+    # Include even filtered, unavailable and exposure-only connectors.
+    # subject_keys is deliberately conservative and is never match evidence.
+    for x in [*a.atoms.values(), *rows]:
         g.add(x)
+        identities = [("atom", x["atom_id"])]
+        for field in (
+            "sem__primary_entity",
+            "sem__secondary_entity",
+            "primary_entity",
+            "secondary_entity",
+            "entity_key",
+            "normalized_subject_key",
+            "alias_subject_id",
+            "entity_key_struct",
+        ):
+            v = x.get(field)
+            if isinstance(v, str):
+                identities.extend(("deny_alias", q) for q in subject_keys(v))
+        g.join(identities)
+    for identity in list(g.parent):
+        if identity[0] == "entity":
+            g.join([identity] + [("deny_alias", q) for q in subject_keys(identity[1])])
     denied = {g.find(k) for k in a.seen | a.reserved}
+    denied.update(
+        g.find(("atom", x["atom_id"]))
+        for x in [*a.atoms.values(), *rows]
+        if x.get("is_sealed_eval")
+    )
     keys = {
         (c["source"], c["market_external_id"])
         for c in files("fresh_pools_and_clearance/dec19_market_clearance.jsonl")
@@ -232,18 +259,19 @@ def pool_counts(a, files, *, through):
     )
     deadline = _utc(through)
 
-    def clears_time(x):
+    def resolution(x):
         try:
-            return _utc(x["resolution_date"]) > deadline
+            return _utc(x.get("resolution_date"))
         except (TypeError, ValueError):
-            return False
+            return None
 
+    result["missing_or_naive_resolution"] = sum(resolution(x) is None for x in rows)
     viable = [
         x
         for x in rows
         if (x.get("volume_24h") or 0) > 0
-        and x.get("resolution_date")
-        and clears_time(x)
+        and (end := resolution(x)) is not None
+        and end > deadline
         and 0.15 <= x["p_market"] <= 0.85
     ]
     result.update(

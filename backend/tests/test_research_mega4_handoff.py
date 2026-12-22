@@ -207,3 +207,68 @@ def test_daily_split():
     rows[-1]["monotone"] = True
     with pytest.raises(ValueError):
         h.reserve_daily(rows, days=days, blocked=set())
+
+
+@pytest.mark.parametrize("subject", ["sem__primary_entity", "sem__secondary_entity"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "alias_subject_id",
+        "primary_entity",
+        "normalized_subject_key",
+        "entity_key",
+        "entity_key_struct",
+    ],
+)
+@pytest.mark.parametrize("reserved", [True, False])
+def test_exposure_connectors(subject, field, reserved):
+    from types import SimpleNamespace
+
+    class Links:
+        def __init__(self):
+            self.parent = {}
+
+        def find(self, k):
+            while self.parent.setdefault(k, k) != k:
+                k = self.parent[k]
+            return k
+
+        def join(self, keys):
+            roots = {self.find(k) for k in keys}
+            for r in roots:
+                self.parent[r] = min(roots)
+
+        def add(self, x):
+            self.find(("atom", x["atom_id"]))
+
+    block = {("atom", "a")}
+    a = SimpleNamespace(
+        atoms={"a": {"atom_id": "a", subject: "Alpha Beta"}},
+        groups=Links(),
+        seen=set() if reserved else block,
+        reserved=block if reserved else set(),
+    )
+    for alias in ("Alpha Beta", "ALPHA-BETA", "ent_will_alpha_beta"):
+        rows = [{"atom_id": "b", field: alias}, {"atom_id": "c", field: "other"}]
+        for _ in range(2):
+            rows.reverse()
+
+            def files(path, rows=rows):
+                if path.endswith(".jsonl"):
+                    return []
+                return {
+                    "markets": [
+                        {
+                            **v,
+                            "source": "synthetic",
+                            "external_id": v["atom_id"],
+                            "volume_24h": 1,
+                            "p_market": 0.3,
+                            "resolution_date": END,
+                        }
+                        for v in rows
+                    ]
+                }
+
+            r = h.pool_counts(a, files, through=START)
+            assert r["outside_known"] == r["window_groups"] == 1 and r["certified"] == 0
