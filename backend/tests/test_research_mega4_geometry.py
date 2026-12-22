@@ -108,3 +108,11 @@ def test_grade_coverage_is_exact_and_order_free():
     rows[0].entry["rank"] = 3
     with pytest.raises(ValueError):
         m.page_coverage(rows, rows, "rank")
+
+
+def test_missing_leg_is_distinct_from_a_zero_prior():
+    for priors in ((0.0, None), (None, 0.4), (None, None)):
+        assert "intuition" not in m.features((0.3, 0.5), priors, (None, None))
+    assert m.features((0.3, 0.5), (0.0, 0.4), (None, None))["intuition"][
+        :2
+    ] == pytest.approx((0.2, 0.3))

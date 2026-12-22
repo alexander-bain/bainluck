@@ -60,12 +60,13 @@ def features(probs, priors, vec, *, cross=False, bridge=False, polarity=0):
         check(all(type(v) in (float, int) and 0 <= v <= 1 for v in priors))
         gap = [abs(p - v) for p, v in zip(probs, priors)]
         out["intuition"] = (sum(gap) / len(gap),)
+        if len(probs) == 2:
+            reversal = (probs[0] - probs[1]) * (priors[0] - priors[1])
+            out["intuition"] += (max(gap), -reversal * out["uncertainty"][0])
     if len(probs) == 2:
         p, q = probs
         entropy = out["uncertainty"][0]
         out["tension"] = (entropy * abs(p - q) * (1 - abs(p - q)) ** 4,)
-        if "intuition" in out:
-            out["intuition"] += (max(gap), -(p - q) * (priors[0] - priors[1]) * entropy)
         if all(v is not None for v in vec):
             d = math.acos(max(-1.0, min(1.0, float(vec[0] @ vec[1])))) / math.pi
             arc = 4 * d * (1 - d)
