@@ -16,6 +16,7 @@ from statistics import median
 
 from tools.ranking.arena import read_turn
 
+from .exposure import choice_identity
 from .grade_checks import _unique_keys, _utc
 from .reconcile import _FUN_CHOICE_RAW_TO_CANON
 
@@ -390,13 +391,68 @@ def _choice(r):
     )
 
 
-def warehouse(rows):
+class Exclusions(set):
+    """Carry structural bindings independently of any accepted or scorable vote.
+
+    Replay against each later catalog, even if the other side never resolves.
+    Only the exclusion set is extended. No labels or ordering are inferred.
+    """
+
+    def __init__(self, choices=()):
+        super().__init__()
+        self.choices = set(choices)
+        self.resolved = set()
+
+    def resolve(self, atoms):
+        if not self.choices:
+            return set()
+        for a in atoms:
+            if a.get("atom_kind") not in ("binary_market", "field_market"):
+                continue
+            if not a.get("source") or not a.get("external_id"):
+                continue
+            key = choice_identity(f"fun:{a['source']}:{a['external_id']}")
+            if key in self.choices:
+                self.add(a["atom_id"])
+                self.resolved.add(key)
+        return self.choices - self.resolved
+
+
+def _shown_bindings(row):
+    shown = parse(row.get("shown_text_json") or "{}")
+    require(isinstance(shown, dict), "bad comparison structure")
+    for field_name in ("left_keys", "right_keys"):
+        side = shown.get(field_name, [])
+        require(
+            isinstance(side, list)
+            and all(isinstance(key, str) and key.startswith("fun:") for key in side),
+            "invalid choice history",
+        )
+        yield {choice_identity(key) for key in side}
+
+
+def warehouse(rows, *, atoms=(), comparison_keys=None, comparison_exposure=None):
     index(rows, "judgment_uid")
     counts = Counter()
-    exposed = set()
-    reserved = set()
+    exposed = Exclusions()
+    reserved = Exclusions()
+    for r in comparison_keys or ():
+        key = r["identity"]
+        require(
+            isinstance(key, str) and key.startswith("fun:") and len(key) == 68,
+            "invalid choice binding",
+        )
+        exposed.choices.add(key)
+    for r in comparison_exposure or ():
+        require(
+            isinstance(r["atom_id"], str) and r["atom_id"].strip(),
+            "invalid structural exposure",
+        )
+        exposed.add(r["atom_id"])
+    partial = unkeyed = 0
     for r in rows:
         ids = set()
+        side_sizes = []
         for field_name in ("atom_ids_json", "right_atom_ids_json"):
             side = parse(r.get(field_name) or "[]")
             require(
@@ -404,7 +460,15 @@ def warehouse(rows):
                 and all(isinstance(x, str) and x.strip() for x in side),
                 "invalid member list",
             )
+            side_sizes.append(len(side))
             ids.update(side)
+        if r.get("surface") == "label_fun_choice":
+            left, right = _shown_bindings(r)
+            exposed.choices.update(left, right)
+            if r["is_sealed_eval"]:
+                reserved.choices.update(left, right)
+            partial += int(not all(side_sizes))
+            unkeyed += int(not left or not right)
         exposed.update(ids)
         if r["is_sealed_eval"]:
             reserved.update(ids)
@@ -422,9 +486,25 @@ def warehouse(rows):
             counts["ordinal"] += 1
         else:
             counts["unclassified"] += 1
+    catalog = list(atoms.values() if isinstance(atoms, dict) else atoms)
+    unresolved = exposed.resolve(catalog)
+    reserved.resolve(catalog)
     return (
         {
             "rows": len(rows),
+            "comparison_history": {
+                "both_structural_tables": comparison_keys is not None
+                and comparison_exposure is not None,
+                "missing_resolved_side": partial,
+                "missing_key_side": unkeyed,
+                "unresolved_bindings": len(unresolved),
+                "complete": comparison_keys is not None
+                and comparison_exposure is not None
+                and not unresolved
+                and not unkeyed
+                and not partial
+                and not exposed.difference(x["atom_id"] for x in catalog),
+            },
             "partitions": len({r["grader_id"] for r in rows}),
             **counts,
         },
@@ -443,11 +523,19 @@ class Archive:
         self.arena = list(
             arena_rows(files("arena/taste_arena_live_export_20261221.json")["rows"])
         )
+        self.atoms = index(files("tables/referenced_and_active_atoms.jsonl"), "atom_id")
+
+        def optional(name):
+            path = f"tables/warehouse__{name}.jsonl"
+            return files(path) if path in files.hashes else None
+
         self.warehouse, self.extra, reserved = warehouse(
-            files("tables/warehouse__unified_judgments.jsonl")
+            files("tables/warehouse__unified_judgments.jsonl"),
+            atoms=self.atoms,
+            comparison_keys=optional("comparison_keys"),
+            comparison_exposure=optional("comparison_exposure"),
         )
         self.legacy = len(files("tables/warehouse__prospective_predictions.jsonl"))
-        self.atoms = index(files("tables/referenced_and_active_atoms.jsonl"), "atom_id")
         self.meta = self.atoms.copy()
         self.groups = g = Closure()
         for a in self.atoms.values():
@@ -486,6 +574,8 @@ class Archive:
                         ("arena", str(t["card_" + side + "_id"])),
                     ]
                 )
+        self.extra.resolve(self.meta.values())
+        reserved.resolve(self.meta.values())
         self.reserved = self.roots(reserved)
         self.prior = {}
         exposed = set()
