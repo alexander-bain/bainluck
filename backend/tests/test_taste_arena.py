@@ -1178,6 +1178,96 @@ def test_served_duels_evicts_by_explicit_insertion_order_under_sorted_keys_json(
     assert dealt_ids[1] in payload["served_duels"]
 
 
+def test_cold_worker_prelock_unavailable_recomputes_quip_from_recovered_offer():
+    orig_card_a = {
+        "id": 940,
+        "title": "Pre-lock outage card A",
+        "category": "Sports",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "out_a", "label": "Alpha", "pct": 63},
+            {"index": 1, "id": "out_b", "label": "Beta", "pct": 27},
+            {"index": 2, "id": "out_c", "label": "Gamma", "pct": 10},
+        ],
+    }
+    orig_card_b = {
+        "id": 941,
+        "title": "Pre-lock outage card B",
+        "category": "Tech",
+        "date_line": "Open",
+        "kind": "binary",
+        "options": [
+            {"index": 0, "id": "yes", "label": "Yes", "pct": 60},
+            {"index": 1, "id": "no", "label": "No", "pct": 40},
+        ],
+    }
+    changed_card_a = {
+        "id": 940,
+        "title": "Pre-lock outage card A",
+        "category": "Sports",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "out_b", "label": "Beta", "pct": 60},
+            {"index": 1, "id": "out_a", "label": "Alpha", "pct": 20},
+            {"index": 2, "id": "out_c", "label": "Gamma", "pct": 20},
+        ],
+    }
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    db = _make_mock_db()
+    app, _ = _build_test_app(level="labeler", user_id=154, db=db)
+    read_calls = {"n": 0}
+
+    async def _fake_deal(_db, *, exclude_ids):
+        return [orig_card_a, orig_card_b]
+
+    async def _fake_lookup(_db, card_id, cached):
+        return changed_card_a if int(card_id) == 940 else orig_card_b
+
+    async def _flaky_prelock_load_profile(*args, **kwargs):
+        read_calls["n"] += 1
+        if read_calls["n"] == 1:
+            raise svc.DurableWriteError("temporary pre-lock read outage")
+        return await svc.load_profile_with_generation(*args, **kwargs)
+
+    with (
+        _patch_store(fake_read, fake_publish, fake_cas),
+        patch.object(svc, "_load_live_candidate_cards", side_effect=_fake_deal),
+        patch.object(svc, "_resolve_card_for_turn", side_effect=_fake_lookup),
+        patch.object(svc.random, "sample", side_effect=lambda pool, k: [orig_card_a, orig_card_b]),
+        patch.object(svc.secrets, "token_hex", return_value="1234567890abcdef"),
+    ):
+        client = TestClient(app)
+        duel = client.get("/api/admin/taste-arena/next-duel").json()
+        svc._PENDING_DUELS.clear()
+        with patch.object(svc, "load_profile", side_effect=_flaky_prelock_load_profile):
+            res = client.post(
+                "/api/admin/taste-arena/turn",
+                json={
+                    "duel_id": duel["duel_id"],
+                    "card_a_id": 940,
+                    "card_b_id": 941,
+                    "guess_a": "out_a",
+                    "guess_b": 60,
+                    "verdict": "a_better",
+                    "play_ms": 1500,
+                    "enable_llm_quip": False,
+                },
+            )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["accuracy_a_pts"] == 0
+    expected_quip = svc._deterministic_quip(
+        accuracy_a_pts=0,
+        accuracy_b_pts=0,
+        verdict="a_better",
+        streak=1,
+        duel_id=duel["duel_id"],
+    )
+    assert body["quip"] == expected_quip
+
+
 def test_first_play_ms_preserved_across_revision_crossing_800ms():
     _store, fake_read, fake_publish, fake_cas = _make_fake_store()
     added: list = []

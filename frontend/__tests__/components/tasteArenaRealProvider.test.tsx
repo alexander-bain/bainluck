@@ -190,4 +190,75 @@ describe("TasteArenaPage with REAL AdminAuthProvider", () => {
     expect(postedTurns[0].guess_a).toBeNull();
     expect(postedTurns[0].issue_tags).toEqual([]);
   });
+
+  it("hides the previous grader's pair while verifying a new Firebase UID", async () => {
+    let holdSecondVerify = false;
+    let resolveSecondVerify!: (res: Response) => void;
+
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      const tok = (headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+      const uid = tok === "token-user-2" ? 602 : 601;
+
+      if (url.includes("/api/admin/access-levels/me")) {
+        if (uid === 602 && holdSecondVerify) {
+          return new Promise<Response>((resolve) => {
+            resolveSecondVerify = resolve;
+          });
+        }
+        return Promise.resolve(
+          jsonRes({
+            authorized: true,
+            user_id: uid,
+            email: null,
+            display_name: null,
+            access_level: "labeler",
+          }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: uid, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return Promise.resolve(jsonRes(uid === 601 ? pairOne : pairTwo));
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    expect(container.textContent).toContain("Real Pair One A");
+
+    // Switch UID while holding verification response -> previous pair MUST NOT stay mounted!
+    holdSecondVerify = true;
+    mockAuthUid = "firebase-uid-2";
+    mockIdToken = "token-user-2";
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    expect(container.textContent).not.toContain("Real Pair One A");
+    expect(container.querySelector('[data-testid="verdict-a_better"]')).toBeNull();
+    expect(container.textContent).toContain("Loading admin...");
+
+    // Release verification -> pair two mounts cleanly.
+    await act(async () => {
+      resolveSecondVerify(
+        jsonRes({
+          authorized: true,
+          user_id: 602,
+          email: null,
+          display_name: null,
+          access_level: "labeler",
+        }),
+      );
+    });
+    await flushEffects();
+    expect(container.textContent).toContain("Real Pair Two A");
+  });
 });

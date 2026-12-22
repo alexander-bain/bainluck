@@ -50,6 +50,8 @@ final class TasteArenaViewModel: ObservableObject {
     private var stashedNextDuel: TasteArenaStashedDuel?
     private var duelStartedAt: Date = Date()
     private var elapsedMsSoFar = 0
+    private static let pendingPayoutDefaultsKey = "taste_arena_pending_payout_keys"
+    private var currentUserId: Int?
     private var pendingPayoutKeys: [String: String] = [:]
     private var nextDuelGeneration = 0
     private var submitGeneration = 0
@@ -68,6 +70,7 @@ final class TasteArenaViewModel: ObservableObject {
             async let stateTask = APIClient.shared.fetchTasteArenaState()
             async let duelTask = APIClient.shared.fetchTasteArenaNextDuel()
             let (state, duel) = try await (stateTask, duelTask)
+            currentUserId = state.userId
             clover = state.clover
             wallet = state.wallet
             isOwner = state.isOwner
@@ -224,6 +227,8 @@ final class TasteArenaViewModel: ObservableObject {
                 )
             } catch {
                 guard nextDuelGeneration == backGen else { return }
+                elapsedMsSoFar = elapsedBeforeBack
+                duelStartedAt = Date()
                 errorMessage = "Could not restore the previous duel."
             }
         }
@@ -295,6 +300,10 @@ final class TasteArenaViewModel: ObservableObject {
             )
         } catch {
             guard submitGeneration == targetGen, activeDuelId == targetDuelId else { return }
+            if !isRevising {
+                elapsedMsSoFar = elapsedMs
+                duelStartedAt = Date()
+            }
             selectedVerdict = isRevising ? priorVerdict : nil
             errorMessage = "Could not save that round. Try again."
         }
@@ -324,12 +333,23 @@ final class TasteArenaViewModel: ObservableObject {
         }
     }
 
+    private func readStoredPayoutKeys() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: Self.pendingPayoutDefaultsKey) as? [String: String] ?? [:]
+    }
+
+    private func writeStoredPayoutKeys(_ map: [String: String]) {
+        UserDefaults.standard.set(map, forKey: Self.pendingPayoutDefaultsKey)
+    }
+
     @MainActor
     func markHelperPaid(userId: Int, amountCents: Int) async {
         guard amountCents > 0 else { return }
-        let slot = "\(userId):\(amountCents)"
-        let idemKey = pendingPayoutKeys[slot] ?? "pay-\(UUID().uuidString)"
+        let slot = "\(currentUserId ?? 0):\(userId)"
+        var stored = readStoredPayoutKeys()
+        let idemKey = pendingPayoutKeys[slot] ?? stored[slot] ?? "pay-\(UUID().uuidString)"
         pendingPayoutKeys[slot] = idemKey
+        stored[slot] = idemKey
+        writeStoredPayoutKeys(stored)
         do {
             _ = try await APIClient.shared.markTasteArenaHelperPaid(
                 TasteArenaMarkPaidRequest(
@@ -339,7 +359,14 @@ final class TasteArenaViewModel: ObservableObject {
                     idempotencyKey: idemKey
                 )
             )
-            pendingPayoutKeys.removeValue(forKey: slot)
+            if pendingPayoutKeys[slot] == idemKey {
+                pendingPayoutKeys.removeValue(forKey: slot)
+            }
+            var latest = readStoredPayoutKeys()
+            if latest[slot] == idemKey {
+                latest.removeValue(forKey: slot)
+                writeStoredPayoutKeys(latest)
+            }
             await loadOwnerOverview()
         } catch {
             overviewError = "Could not record that payout."

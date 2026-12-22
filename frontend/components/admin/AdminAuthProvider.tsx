@@ -70,6 +70,7 @@ export default function AdminAuthProvider({
   const authUserUid = authCtx?.user?.uid ?? null;
   const authUserEmail = authCtx?.user?.email ?? null;
   const [auth, setAuth] = useState(ADMIN_AUTH_INITIAL);
+  const [verifiedUid, setVerifiedUid] = useState<string | null>(null);
   const [pendingAccount, setPendingAccount] = useState<{
     signedIn: boolean;
     email: string | null;
@@ -140,6 +141,7 @@ export default function AdminAuthProvider({
         if (!cancelled) {
           if (session && accessLevelMeets(session.accessLevel, minLevel)) {
             setPendingAccount({ signedIn: false, email: null });
+            setVerifiedUid(authUserUid);
             setAuth(
               adminAuthAccount(
                 session.token,
@@ -151,6 +153,7 @@ export default function AdminAuthProvider({
             );
           } else {
             const signedIn = Boolean(session || authUserUid);
+            setVerifiedUid(null);
             setPendingAccount({
               signedIn,
               email: session?.email ?? authUserEmail ?? null,
@@ -208,7 +211,9 @@ export default function AdminAuthProvider({
     };
   }, [auth.mode, auth.secret]);
 
-  if (checking) {
+  const identityPending = auth.mode === "account" && verifiedUid !== authUserUid;
+
+  if (checking || identityPending) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-surface-deep">
         <div className="text-sm text-text-muted animate-pulse">

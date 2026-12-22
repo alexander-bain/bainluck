@@ -342,6 +342,11 @@ function TasteArenaShell() {
         if (sGen !== submitGenRef.current || targetDuelId !== activeDuelIdRef.current) {
           return;
         }
+        // Exclude failed network wait from play_ms on the next retry.
+        if (!isRevisionSubmit) {
+          elapsedMsSoFarRef.current = playMs;
+          duelStartRef.current = Date.now();
+        }
         setError(err instanceof Error ? err.message : "Could not save this round.");
       } finally {
         if (sGen === submitGenRef.current) {
@@ -451,6 +456,9 @@ function TasteArenaShell() {
         }
       } catch (err) {
         if (backGen !== nextDuelGenRef.current) return;
+        // Exclude failed /undo wait from play_ms on the current unplayed duel.
+        elapsedMsSoFarRef.current = elapsedBeforeBack;
+        duelStartRef.current = Date.now();
         setError(err instanceof Error ? err.message : "Could not restore the previous duel.");
       } finally {
         if (backGen === nextDuelGenRef.current) {
@@ -526,9 +534,11 @@ function TasteArenaShell() {
       }),
     });
 
-    // Only clear the matching key in this exact identity slot so a late reply
-    // from account 1 never wipes account 2's pending retry key.
-    if (identityKeyRef.current === reqIdentity && pendingPayoutKeysRef.current.get(keySlot) === idempotencyKey) {
+    // Delete the exact completed key in its identity-scoped slot even if the
+    // user switched accounts before the 2xx reply arrived, so returning to
+    // account A without remount generates a fresh key for the next payout
+    // while account B's disjoint slot remains untouched.
+    if (pendingPayoutKeysRef.current.get(keySlot) === idempotencyKey) {
       pendingPayoutKeysRef.current.delete(keySlot);
     }
     const latestStored = readStoredPayoutKeys();

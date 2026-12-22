@@ -1104,6 +1104,7 @@ async def submit_duel_turn(
         pre_profile = await load_profile(db, user_id, today_str=day)
     except DurableWriteError:
         pre_profile = None
+    pre_offer_recovered = False
     if isinstance(pre_profile, dict):
         pre_last_turn = pre_profile.get("last_turn")
         pre_served_duels = pre_profile.get("served_duels")
@@ -1118,13 +1119,17 @@ async def submit_duel_turn(
             ob = pre_offer.get("card_b")
             if isinstance(oa, dict) and int(oa.get("id", -1)) == int(card_a_id):
                 pre_card_a = oa
+                pre_offer_recovered = True
             if isinstance(ob, dict) and int(ob.get("id", -1)) == int(card_b_id):
                 pre_card_b = ob
+                pre_offer_recovered = True
         if isinstance(pre_last_turn, dict) and str(pre_last_turn.get("duel_id")) == str(duel_id):
             if isinstance(pre_last_turn.get("card_a_full"), dict):
                 pre_card_a = pre_last_turn["card_a_full"]
+                pre_offer_recovered = True
             if isinstance(pre_last_turn.get("card_b_full"), dict):
                 pre_card_b = pre_last_turn["card_b_full"]
+                pre_offer_recovered = True
 
     _pre_actual_a, pre_acc_a, _pre_line_a = _score_guess(pre_card_a, guess_a)
     _pre_actual_b, pre_acc_b, _pre_line_b = _score_guess(pre_card_b, guess_b)
@@ -1201,6 +1206,32 @@ async def submit_duel_turn(
 
             actual_a, acc_a, reveal_line_a = _score_guess(card_a, guess_a)
             actual_b, acc_b, reveal_line_b = _score_guess(card_b, guess_b)
+
+            # If the pre-lock profile read failed and the locked read recovered the
+            # original offer, recompute deterministic companion feedback so saved gap
+            # and companion reply always agree.
+            recovered_locked = served_offer is not None or (
+                is_revision and matches_last_turn and last_turn is not None
+            )
+            if (
+                not pre_offer_recovered
+                and recovered_locked
+                and (
+                    acc_a != pre_acc_a
+                    or acc_b != pre_acc_b
+                    or str(card_a.get("title", "")) != str(pre_card_a.get("title", ""))
+                    or str(card_b.get("title", "")) != str(pre_card_b.get("title", ""))
+                )
+            ):
+                turn_quip = _deterministic_quip(
+                    accuracy_a_pts=acc_a,
+                    accuracy_b_pts=acc_b,
+                    verdict=verdict,
+                    streak=1,
+                    duel_id=duel_id,
+                )
+            else:
+                turn_quip = quip
 
             old_xp = int(profile.get("xp", 0))
             old_stage = compute_clover_stage(old_xp)["stage"]
@@ -1341,7 +1372,7 @@ async def submit_duel_turn(
                 "xp_gained": xp_gained,
                 "stage_up": stage_up,
                 "revised": is_revision,
-                "quip": quip,
+                "quip": turn_quip,
             }
 
             profile.update(
@@ -1356,7 +1387,7 @@ async def submit_duel_turn(
                     "unpaid_balance_cents": unpaid_balance_cents,
                     "last_active_at": now_iso,
                     "mood": mood,
-                    "last_quip": quip,
+                    "last_quip": turn_quip,
                     "checks_seen": checks_seen,
                     "checks_attentive": checks_attentive,
                     "check_duel_ids": check_duel_ids[-100:],

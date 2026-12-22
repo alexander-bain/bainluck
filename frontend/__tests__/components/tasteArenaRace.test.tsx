@@ -1302,5 +1302,109 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
     });
     await flushEffects();
     expect(paidCalls[3].key).toBe(paidCalls[2].key);
+
+    // Return to owner 401 WITHOUT remount -> owner 401's completed key was cleared, so a FRESH key is generated!
+    mockUserId = 401;
+    mockEmail = "owner1@example.com";
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    await openHelpersAndPay();
+    expect(paidCalls[4].key).toBeTruthy();
+    expect(paidCalls[4].key).not.toBe(paidCalls[0].key);
+  });
+
+  it("excludes failed /undo and failed /turn network waits from play_ms on retry", async () => {
+    const nowSpy = jest.spyOn(Date, "now");
+    let currentTime = 1_700_000_000_000;
+    nowSpy.mockImplementation(() => currentTime);
+
+    let rejectUndo!: (err: Error) => void;
+    let rejectTurn!: (err: Error) => void;
+    let turnAttempt = 0;
+    const postedTurns: Array<{ duel_id: string; play_ms: number }> = [];
+
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: mockUserId, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: true }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return Promise.resolve(jsonRes(pairTwo));
+      }
+      if (url.includes("/api/admin/taste-arena/undo")) {
+        return new Promise<Response>((_resolve, reject) => {
+          rejectUndo = reject;
+        });
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        turnAttempt += 1;
+        postedTurns.push(JSON.parse(String(init?.body || "{}")));
+        if (turnAttempt === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            rejectTurn = reject;
+          });
+        }
+        return Promise.resolve(
+          jsonRes({
+            actual_a: 62,
+            actual_b: 38,
+            options_a: [{ label: "Yes", pct: 62 }, { label: "No", pct: 38 }],
+            options_b: [{ label: "Yes", pct: 38 }, { label: "No", pct: 62 }],
+            reveal_line_a: "62% Yes",
+            reveal_line_b: "38% Yes",
+            accuracy_a_pts: 8,
+            accuracy_b_pts: 8,
+            earned_cents: 25,
+            xp_gained: 20,
+            stage_up: false,
+            revised: false,
+            clover_state: cloverState,
+            wallet: walletState,
+            quip: "Saved.",
+          }),
+        );
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+
+    // Spend 100ms, failed /undo hangs 900ms
+    currentTime += 100;
+    await act(async () => {
+      (container.querySelector('[data-testid="back-duel-btn"]') as HTMLButtonElement).click();
+    });
+    currentTime += 900;
+    await act(async () => {
+      rejectUndo(new Error("undo 500"));
+    });
+    await flushEffects();
+
+    // Spend 50ms, failed /turn hangs 900ms
+    currentTime += 50;
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    currentTime += 900;
+    await act(async () => {
+      rejectTurn(new Error("turn 500"));
+    });
+    await flushEffects();
+
+    // Spend 50ms and retry -> MUST send 200ms (100 + 50 + 50), NOT 2000ms!
+    currentTime += 50;
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(postedTurns[0].play_ms).toBe(150);
+    expect(postedTurns[1].play_ms).toBe(200);
   });
 });

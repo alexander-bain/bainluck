@@ -39,6 +39,7 @@ nonisolated struct TasteArenaWalletState: Codable, Sendable, Equatable {
 }
 
 nonisolated struct TasteArenaStateResponse: Codable, Sendable, Equatable {
+    let userId: Int?
     let clover: TasteArenaCloverState
     let wallet: TasteArenaWalletState
     let isOwner: Bool
