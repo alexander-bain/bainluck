@@ -2360,6 +2360,9 @@ export default function ChanceGame({
   const [conflictName, setConflictName] = useState("");
   const [conflictOldName, setConflictOldName] = useState("");
   const [refusedBoardName, setRefusedBoardName] = useState<RefusedBoardName | null>(null);
+  const refusedBoardNameRef = useRef<RefusedBoardName | null>(null);
+  refusedBoardNameRef.current = refusedBoardName;
+  const ownerRefusedBoardNameRef = useRef<Record<string, RefusedBoardName>>({});
   const [boardNameDraft, setBoardNameDraft] = useState("");
   const [boardNickname, setBoardNickname] = useState<string | null>(null);
   const [boardEntryId, setBoardEntryId] = useState<number | null>(null);
@@ -4978,7 +4981,14 @@ export default function ChanceGame({
                   ),
                 }));
               }
-              setRefusedBoardName({ groupCode: code, name: fallbackName, error: safeConflictError });
+              const refusedPayload: RefusedBoardName = {
+                groupCode: code,
+                name: fallbackName,
+                error: safeConflictError,
+                ownerUid: startOwnerUid,
+              };
+              ownerRefusedBoardNameRef.current[startOwnerUid ?? "__guest__"] = refusedPayload;
+              setRefusedBoardName(refusedPayload);
               setSaveStatus("conflict");
               setSaveError(safeConflictError);
               setConflictOldName(fallbackName);
@@ -5651,6 +5661,16 @@ export default function ChanceGame({
             setGroupEntries(prunedEntries);
           }
         }
+        if (refusedBoardNameRef.current) {
+          const prevRefused = refusedBoardNameRef.current;
+          ownerRefusedBoardNameRef.current[prevRefused.ownerUid ?? "__guest__"] = prevRefused;
+          if (prevRefused.ownerUid !== authUserKey) {
+            setRefusedBoardName(null);
+            setConflictOldName("");
+            setConflictName("");
+            setSaveError(null);
+          }
+        }
         pendingJoinBoardRef.current = true;
         setPendingJoinBoard(true);
         setSaveStatus("idle");
@@ -6094,6 +6114,24 @@ export default function ChanceGame({
     };
   }, [showDailyEmailReminder, isLegacyPack, game.phase, auth?.isAuthenticated, persistOddlyFunReminder]);
 
+  const activeRefusedBoardName = useMemo(() => {
+    if (!groupCode || !refusedBoardName || refusedBoardName.groupCode !== groupCode) {
+      return null;
+    }
+    const ownerMatches =
+      refusedBoardName.ownerUid === undefined
+        ? resultOwnerUid === currentAuthUidForPublic
+        : refusedBoardName.ownerUid === currentAuthUidForPublic;
+    if (!ownerMatches) return null;
+    const refusedKey = refusedBoardName.name.trim().toLowerCase();
+    const refusedEntryId =
+      groupEntries[groupCode]?.playerEntryIds?.[refusedKey] ?? savedEntryIds[refusedKey];
+    const stillUnconfirmed = game.here.some(
+      (p) => p.name.trim().toLowerCase() === refusedKey && !refusedEntryId,
+    );
+    return stillUnconfirmed ? refusedBoardName : null;
+  }, [groupCode, refusedBoardName, resultOwnerUid, currentAuthUidForPublic, groupEntries, savedEntryIds, game.here]);
+
   // Wait for any initial group board read to settle before picking a default
   // `Player NNNN` nickname, so we avoid collisions with names already on that board.
   useEffect(() => {
@@ -6110,23 +6148,15 @@ export default function ChanceGame({
       (p) => p.guesses.length === pack.cards.length && p.guesses.every((g) => typeof g === "number"),
     );
     const firstPlayer = completedPlayers[0];
-    if (groupCode && refusedBoardName && refusedBoardName.groupCode === groupCode) {
-      const refusedKey = refusedBoardName.name.trim().toLowerCase();
-      const refusedEntryId =
-        groupEntries[groupCode]?.playerEntryIds?.[refusedKey] ?? savedEntryIds[refusedKey];
-      const stillRefused = game.here.some(
-        (p) => p.name.trim().toLowerCase() === refusedKey && !refusedEntryId,
-      );
-      if (stillRefused) {
-        const key = `${groupCode}:${game.here.map((p) => p.name).join(",")}`;
-        autoSubmittedRef.current = key;
-        if (saveStatusRef.current !== "conflict") {
-          setSaveStatus("conflict");
-          setConflictOldName(refusedBoardName.name);
-          setSaveError(refusedBoardName.error || "Pick another name to put this score on the board.");
-        }
-        return;
+    if (groupCode && activeRefusedBoardName && activeRefusedBoardName.groupCode === groupCode) {
+      const key = `${groupCode}:${game.here.map((p) => p.name).join(",")}`;
+      autoSubmittedRef.current = key;
+      if (saveStatusRef.current !== "conflict") {
+        setSaveStatus("conflict");
+        setConflictOldName(activeRefusedBoardName.name);
+        setSaveError(activeRefusedBoardName.error || "Pick another name to put this score on the board.");
       }
+      return;
     }
     if (firstPlayer) {
       const recoveryAuth = latestAuthRef.current;
@@ -7747,7 +7777,7 @@ export default function ChanceGame({
           groupCode &&
           !foreignOrPendingJoinedOwner &&
           saveStatus !== "conflict" &&
-          refusedBoardName?.groupCode !== groupCode && (
+          !activeRefusedBoardName && (
           <section className={PANEL} data-testid="add-my-game-panel">
               <div className="text-sm font-black text-text-primary">
                 {isUnnamedSolo

@@ -38,6 +38,7 @@ export interface RefusedBoardName {
   groupCode: string;
   name: string;
   error?: string;
+  ownerUid?: string | null;
 }
 
 export interface SavedGame {
