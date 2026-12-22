@@ -19,6 +19,7 @@ import hashlib
 import logging
 import os
 import random
+import re
 import secrets
 from collections import Counter, OrderedDict
 from copy import deepcopy
@@ -27,7 +28,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
@@ -330,6 +331,7 @@ def _default_profile() -> dict[str, Any]:
         "check_duel_ids": [],
         "served_duels": {},
         "served_duel_order": [],
+        "seen_card_ids": [],
         "last_turn": None,
     }
 
@@ -350,6 +352,8 @@ def _normalize_profile(raw: Any, *, today_str: str) -> dict[str, Any]:
         base["served_duels"] = {}
     if not isinstance(base["served_duel_order"], list):
         base["served_duel_order"] = []
+    if not isinstance(base["seen_card_ids"], list):
+        base["seen_card_ids"] = []
     if base["last_played_day"] != today_str:
         base["duels_today"] = int(base["daily_counts"].get(today_str, 0))
         base["earned_today_cents"] = 0
@@ -552,11 +556,181 @@ def _format_category(market: FuturesMarket) -> str:
     return raw.replace("_", " ").title()
 
 
+_STAGED_ID_BASE = 800_000_000
+_STAGED_ID_SPAN = 100_000_000
+_MAX_SEEN_CARD_IDS = 600
+# Chips are [10, 30, 50, 70, 90] (20 pts apart), so max error of the nearest chip is 10 pts.
+SPOT_ON_PTS = 10
+_WAVE_BATCH_RE = re.compile(r"-w(\d+)(b)?-", re.IGNORECASE)
+
+_CUMULATIVE_TITLE_RE = re.compile(
+    r"^\s*(?:when\s+will|by\s+when|how\s+soon)\b",
+    re.IGNORECASE,
+)
+_CUMULATIVE_OUTCOME_RE = re.compile(
+    r"^\s*(?:before|by|prior\s+to|on\s+or\s+before|no\s+later\s+than|through|above|over|"
+    r"at\s+least|more\s+than|under|below|at\s+most|less\s+than|fewer\s+than)\b|"
+    r"^\s*[<>≥≤]=?\s*\$?\d|^\s*\$?\d[\d,.]*\+",
+    re.IGNORECASE,
+)
+
+_GAME_MATCHUP_TITLE_RE = re.compile(
+    r"(?:\bvs\.?\b|\sv\.?\s|\s@\s|\b1st\s+half\b|\b2nd\s+half\b|\bfirst\s+half\b|\bsecond\s+half\b|"
+    r"\brace\s+to\s+\d+\b|\bspread\b|\bmoneyline\b|\bover/under\b|\bo/u\b|\btotal\s+points\b|"
+    r"\bmargin\s+of\s+victory\b|\bpoint\s+spread\b|\bfirst\s+to\s+score\b|\bexact\s+score\b)",
+    re.IGNORECASE,
+)
+_PROP_OUTCOME_RE = re.compile(
+    r"(?:\bo/u\b|\bover/under\b|\bover\s+\d|\bunder\s+\d|\bpoints\s+o/u\b|\brebounds\s+o/u\b|"
+    r"\bassists\s+o/u\b|\b3-pointers\b|\bthree-pointers\b|\bthrees\s+made\b|\bstrikeouts\b|"
+    r"\brushing\s+yards\b|\bpassing\s+yards\b|\breceiving\s+yards\b|\btouchdowns?\s+o/u\b|"
+    r"\bshots\s+on\s+goal\b|\bsaves\s+o/u\b|\bhome\s+runs?\s+o/u\b)",
+    re.IGNORECASE,
+)
+_ARENA_JUNK_TITLE_RE = re.compile(
+    r"(?:\b(bitcoin|btc|ethereum|eth|solana|sol|xrp|ripple|dogecoin|doge|sui|cardano|ada|bnb|"
+    r"avax|polkadot|chainlink|litecoin|memecoin|altcoin|stablecoin|tether|usdc|crypto|token\s+launch|"
+    r"\bfdv\b|airdrop|market\s+cap\s+above)\b|"
+    r"\b(stock\s+price|share\s+price|close\s+above|close\s+below|week\s+of\s+|hit\s*\(high\)|"
+    r"hit\s*\(low\)|spot\s+silver|spot\s+gold|crude\s+oil|natural\s+gas|wti|brent|s&p\s*500\s+(above|below|close)|"
+    r"nasdaq\s+(above|below|close)|dow\s+jones\s+(above|below|close)|eur/usd|usd/jpy|treasury\s+yield)\b|"
+    r"\b(esports?|e-sports?|league\s+of\s+legends|valorant|cs2|cs:go|counter-strike|dota\s*2?|lck|lpl|lcs)\b|"
+    r"\b(darts|pdc\s+world|europa\s+league|conference\s+league|premier\s+league|la\s+liga|serie\s+a|"
+    r"bundesliga|ligue\s+1|champions\s+league|efl\s+cup|mls\s+cup)\b|"
+    r"\b(mayor\s+of|mayoral|governor\s+of|gubernatorial|city\s+council|school\s+board|ballot\s+measure|"
+    r"state\s+senate|state\s+house|district\s+attorney|ca-\d+|ny-\d+|tx-\d+|fl-\d+|pa-\d+|oh-\d+|"
+    r"ga-\d+|nc-\d+|va-\d+|il-\d+|mi-\d+|az-\d+|nv-\d+|wi-\d+|mn-\d+|co-\d+|wa-\d+)\b|"
+    r"\b(high\s+temp(?:erature)?|low\s+temp(?:erature)?|temperature\s+of\s+\d+|degrees?\s*[cf]\b|\d+\s*°[cf])\b|"
+    r"\b(?:french|france|uk|britain|british|german|germany|italian|italy|spanish|spain|canadian|canada|"
+    r"australian|australia|brazilian|brazil|mexican|mexico|argentine|argentina|japanese|japan|"
+    r"south\s+korean|korean|indian|india|turkish|turkey|polish|poland|hungarian|hungary|romanian|romania|"
+    r"dutch|netherlands|taiwanese|taiwan|venezuelan|venezuela|colombian|colombia|chilean|chile|"
+    r"peruvian|peru|philippine|thai|irish|scottish)\b.*"
+    r"\b(?:presidential|election|prime\s+minister|chancellor|parliament|parliamentary|coalition|"
+    r"mayor|governor|premier|referendum|party\s+leader)\b|"
+    r"\b(?:prime\s+minister|chancellor|premier)\s+of\b|"
+    r"\bbetween\s+\$?\d[\d,]*\s+and\s+\$?\d[\d,]*\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_prop_outcome_label(label: str) -> bool:
+    return bool(_PROP_OUTCOME_RE.search(label or ""))
+
+
+def _is_disallowed_arena_market_title(title: str, category: str = "") -> bool:
+    text = f"{title or ''}".strip()
+    if not text or len(text) < 10:
+        return True
+    cat_low = (category or "").strip().lower()
+    if cat_low in ("crypto", "esports", "soccer"):
+        return True
+    if _GAME_MATCHUP_TITLE_RE.search(text):
+        return True
+    if _CUMULATIVE_TITLE_RE.search(text):
+        return True
+    if _ARENA_JUNK_TITLE_RE.search(text):
+        return True
+    return False
+
+
+def _draft_card_id(batch_id: str, item_key: str) -> int:
+    digest = hashlib.sha256(f"{batch_id}:{item_key}".encode("utf-8")).digest()
+    return _STAGED_ID_BASE + (int.from_bytes(digest[:8], "big") % _STAGED_ID_SPAN)
+
+
+def _extract_wave_rank(batch_id: str) -> Optional[tuple[int, int]]:
+    match = _WAVE_BATCH_RE.search(batch_id or "")
+    if match is None:
+        return None
+    return (int(match.group(1)), 1 if match.group(2) else 0)
+
+
+def _draft_item_to_duel_card(
+    batch_id: str, item: dict[str, Any]
+) -> Optional[dict[str, Any]]:
+    card = item.get("card") if isinstance(item.get("card"), dict) else None
+    if not card:
+        return None
+    item_key = str(item.get("item_key") or "").strip()
+    if not item_key:
+        return None
+    title = str(card.get("headline") or card.get("title") or "").strip()
+    if not title:
+        return None
+    raw_rows = list(card.get("preview_rows") or [])
+    options: list[dict[str, Any]] = []
+    for idx, row in enumerate(raw_rows[:4]):
+        if not isinstance(row, dict):
+            continue
+        label = str(row.get("label") or "").strip()
+        if not label:
+            continue
+        pct_val: Optional[int] = None
+        if isinstance(row.get("percent"), (int, float)):
+            pct_val = max(1, min(99, int(round(row["percent"]))))
+        else:
+            dv = str(row.get("display_value") or "").strip().replace("%", "")
+            if dv.startswith("<"):
+                pct_val = 1
+            elif dv.startswith(">"):
+                pct_val = 99
+            elif dv.isdigit():
+                pct_val = max(1, min(99, int(dv)))
+        if pct_val is None:
+            continue
+        options.append(
+            {
+                "index": idx,
+                "id": f"opt_{idx}",
+                "label": label[:240],
+                "pct": pct_val,
+            }
+        )
+    if len(options) < 2:
+        return None
+    layout = str(card.get("layout") or "").strip().lower()
+    is_binary = layout == "binary" or (
+        len(options) == 2 and {o["label"].lower() for o in options} == {"yes", "no"}
+    )
+    if is_binary and len(options) == 2:
+        yes_opt = next((o for o in options if o["label"].lower() == "yes"), options[0])
+        no_opt = next((o for o in options if o is not yes_opt), options[1])
+        options = [
+            {"index": 0, "id": "yes", "label": "Yes", "pct": int(yes_opt["pct"])},
+            {"index": 1, "id": "no", "label": "No", "pct": int(no_opt["pct"])},
+        ]
+        kind = "binary"
+    else:
+        kind = "multi"
+    category = str(card.get("category") or "Discover").strip()[:40]
+    date_line = str(card.get("date_line") or "Open market").strip()[:40]
+    footer_note = str(card.get("footer_note") or "").strip()[:400] or None
+    return {
+        "id": _draft_card_id(batch_id, item_key),
+        "title": title[:160],
+        "category": category,
+        "date_line": date_line,
+        "kind": kind,
+        "options": options,
+        "footer_note": footer_note,
+        "draft_batch_id": batch_id,
+        "draft_item_key": item_key,
+    }
+
+
 def _build_card_record_from_market(
-    market: FuturesMarket, outcomes: list[FuturesOutcome]
+    market: FuturesMarket,
+    outcomes: list[FuturesOutcome],
+    *,
+    enforce_quality: bool = True,
 ) -> Optional[dict[str, Any]]:
     valid: list[tuple[str, int, str]] = []
+    total_fprob = 0.0
     for idx, outcome in enumerate(outcomes):
+        name = (outcome.name or "").strip()
+        if enforce_quality and _is_prop_outcome_label(name):
+            return None
         prob = outcome.current_probability
         if prob is None:
             continue
@@ -566,8 +740,8 @@ def _build_card_record_from_market(
             continue
         if fprob <= 0 or fprob >= 1:
             continue
+        total_fprob += fprob
         pct = max(1, min(99, round(fprob * 100)))
-        name = (outcome.name or "").strip()
         if not name:
             continue
         raw_oid = getattr(outcome, "id", None)
@@ -579,6 +753,8 @@ def _build_card_record_from_market(
     # Binary when 1 Yes/No outcome or 2 outcomes summing near 100
     if len(valid) == 1:
         yes_pct = valid[0][1]
+        if enforce_quality and not (8 <= yes_pct <= 92):
+            return None
         options = [
             {"index": 0, "id": "yes", "label": "Yes", "pct": yes_pct},
             {"index": 1, "id": "no", "label": "No", "pct": max(1, min(99, 100 - yes_pct))},
@@ -586,6 +762,8 @@ def _build_card_record_from_market(
         kind = "binary"
     elif len(valid) == 2 and valid[0][0].lower() in ("yes", "no"):
         yes_row = next((p for p in valid if p[0].lower() == "yes"), valid[0])
+        if enforce_quality and not (8 <= yes_row[1] <= 92):
+            return None
         no_pct = max(1, min(99, 100 - yes_row[1]))
         options = [
             {"index": 0, "id": "yes", "label": "Yes", "pct": yes_row[1]},
@@ -593,6 +771,15 @@ def _build_card_record_from_market(
         ]
         kind = "binary"
     else:
+        if enforce_quality:
+            if sum(1 for name, _, _ in valid if _CUMULATIVE_OUTCOME_RE.search(name)) >= 2:
+                return None
+            if len(valid) == 2 and not (0.80 <= total_fprob <= 1.20):
+                return None
+            if len(valid) >= 3 and not (0.45 <= total_fprob <= 1.45):
+                return None
+            if not (10 <= valid[0][1] <= 88):
+                return None
         top = valid[:4]
         options = [
             {"index": i, "id": oid, "label": name[:160], "pct": pct}
@@ -629,23 +816,159 @@ def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _load_staged_draft_cards(
+    db: AsyncSession,
+    *,
+    seen_ids: set[int],
+    target_card_id: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Deal curated unarchived research draft cards (preferring latest wave, e.g. Wave 9).
+
+    Returns unseen cards from the first active batch that still has >= 2 unseen cards
+    so every duel compares apples-to-apples (Combo vs Combo, Discover vs Discover).
+    When ``target_card_id`` is provided, scans all unarchived batches to resolve an
+    already-dealt card cleanly across workers.
+    """
+    try:
+        from app.routes import admin_utils
+        from app.services import private_card_drafts as drafts_svc
+
+        owner_ids = admin_utils.DEFAULT_ADMIN_USER_IDS
+        if len(owner_ids) != 1:
+            return []
+        owner_uid = next(iter(owner_ids))
+        batches_res = await read_snapshot(
+            db,
+            drafts_svc._identity(owner_uid),
+            expected_version=drafts_svc.VERSION,
+            max_age_s=float("inf"),
+        )
+        if not batches_res.ok or batches_res.envelope is None:
+            return []
+        batches = batches_res.envelope.payload
+        if not isinstance(batches, dict) or not batches:
+            return []
+
+        archived_keys: set[str] = set()
+        arch_res = await read_snapshot(
+            db,
+            drafts_svc._archive_identity(owner_uid),
+            expected_version=drafts_svc.ARCHIVE_VERSION,
+            max_age_s=float("inf"),
+        )
+        if arch_res.ok and arch_res.envelope is not None and isinstance(arch_res.envelope.payload, dict):
+            arch_map = arch_res.envelope.payload.get("archived")
+            if isinstance(arch_map, dict):
+                archived_keys = {str(k) for k in arch_map}
+
+        active_batch_ids = sorted(
+            str(b) for b in batches if str(b) not in archived_keys and isinstance(batches[b], list)
+        )
+        if not active_batch_ids:
+            return []
+
+        graded_keys_by_batch: dict[str, set[str]] = {b: set() for b in active_batch_ids}
+        if target_card_id is None:
+            try:
+                g_res = await db.execute(
+                    select(RankingGrade.slate_id, RankingGrade.item_key).where(
+                        RankingGrade.surface == drafts_svc.SURFACE,
+                        RankingGrade.expert.is_(True),
+                        RankingGrade.slate_id.in_(active_batch_ids),
+                    )
+                )
+                for slate_id, item_key in g_res.all():
+                    sb = str(slate_id or "")
+                    if sb in graded_keys_by_batch and item_key:
+                        graded_keys_by_batch[sb].add(str(item_key).strip())
+            except Exception:  # noqa: BLE001 — test mocks may omit query rows
+                pass
+
+        ungraded_by_batch: dict[str, list[dict[str, Any]]] = {}
+        for bid in active_batch_ids:
+            cards: list[dict[str, Any]] = []
+            for raw_item in batches[bid]:
+                if not isinstance(raw_item, dict):
+                    continue
+                ik = str(raw_item.get("item_key") or "").strip()
+                if target_card_id is None and ik in graded_keys_by_batch.get(bid, set()):
+                    continue
+                converted = _draft_item_to_duel_card(bid, raw_item)
+                if converted is None:
+                    continue
+                if target_card_id is not None:
+                    if int(converted["id"]) == int(target_card_id):
+                        return [converted]
+                    continue
+                cards.append(converted)
+            if len(cards) >= 2:
+                ungraded_by_batch[bid] = cards
+
+        if target_card_id is not None or not ungraded_by_batch:
+            return []
+
+        wave_ranks = {
+            bid: wr for bid in ungraded_by_batch if (wr := _extract_wave_rank(bid)) is not None
+        }
+        max_wave = max(wave_ranks.values()) if wave_ranks else None
+        if max_wave is not None and max_wave[0] >= 8:
+            # Skip superseded earlier wave batches (e.g. w7-*) once a newer wave (>=8) is staged.
+            eligible_batches = [
+                bid
+                for bid in sorted(ungraded_by_batch)
+                if wave_ranks.get(bid) == max_wave or bid not in wave_ranks
+            ]
+        else:
+            eligible_batches = sorted(ungraded_by_batch)
+
+        # Prefer combos before discover within the active wave for maximum play-first delight.
+        eligible_batches.sort(
+            key=lambda b: (
+                0 if "combo" in b.lower() else 1,
+                -(wave_ranks[b][0] if b in wave_ranks else -1),
+                -(wave_ranks[b][1] if b in wave_ranks else 0),
+                b,
+            )
+        )
+        for bid in eligible_batches:
+            unseen = [c for c in ungraded_by_batch[bid] if int(c["id"]) not in seen_ids]
+            if len(unseen) >= 2:
+                return unseen
+        return []
+    except Exception as exc:  # noqa: BLE001 — fall back cleanly to live futures pool
+        logger.debug("taste_arena staged draft load skipped: %s", type(exc).__name__)
+        return []
+
+
 async def _load_live_candidate_cards(
     db: AsyncSession, *, exclude_ids: set[int]
 ) -> list[dict[str, Any]]:
     try:
+        tier_priority = case((FuturesMarket.market_tier <= 3, 0), else_=1)
         stmt = (
             select(FuturesMarket)
-            .where(FuturesMarket.status == "open")
-            .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.desc())
-            .limit(40)
+            .where(FuturesMarket.status == "open", FuturesMarket.event_id.is_(None))
+            .order_by(
+                tier_priority.asc(),
+                FuturesMarket.volume_24h.desc().nullslast(),
+                FuturesMarket.id.desc(),
+            )
+            .limit(250)
         )
         res = await db.execute(stmt)
         markets = list(res.scalars().all())
         if not markets:
             return []
-        market_ids = [int(m.id) for m in markets if int(m.id) not in exclude_ids]
+        clean_markets = [
+            m
+            for m in markets
+            if not _is_disallowed_arena_market_title(m.name or "", _format_category(m))
+        ]
+        if not clean_markets:
+            return []
+        market_ids = [int(m.id) for m in clean_markets if int(m.id) not in exclude_ids]
         if not market_ids:
-            market_ids = [int(m.id) for m in markets]
+            market_ids = [int(m.id) for m in clean_markets]
         out_res = await db.execute(
             select(FuturesOutcome).where(FuturesOutcome.market_id.in_(market_ids))
         )
@@ -653,17 +976,30 @@ async def _load_live_candidate_cards(
         for outcome in out_res.scalars().all():
             grouped.setdefault(int(outcome.market_id), []).append(outcome)
         cards: list[dict[str, Any]] = []
-        for market in markets:
+        for market in clean_markets:
             mid = int(market.id)
             if mid not in grouped:
                 continue
-            built = _build_card_record_from_market(market, grouped[mid])
+            built = _build_card_record_from_market(
+                market, grouped[mid], enforce_quality=True
+            )
             if built and built["title"]:
                 cards.append(built)
         return cards
     except Exception as exc:  # noqa: BLE001 — fall back cleanly if DB sparse/unavailable
         logger.debug("taste_arena live card query failed, using fallback deck: %s", exc)
         return []
+
+
+def _pick_same_kind_pair(pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prefer apples-to-apples duels (binary vs binary, or multi vs multi)."""
+    if len(pool) < 2:
+        return [_FALLBACK_CARDS[0], _FALLBACK_CARDS[1]]
+    binaries = [c for c in pool if c.get("kind") == "binary"]
+    multis = [c for c in pool if c.get("kind") != "binary"]
+    eligible_groups = [grp for grp in (binaries, multis) if len(grp) >= 2]
+    chosen_pool = random.choice(eligible_groups) if eligible_groups else pool
+    return random.sample(chosen_pool, 2)
 
 
 def _shuffle_multi_options(card: dict[str, Any], *, seed: str) -> dict[str, Any]:
@@ -684,15 +1020,28 @@ def _shuffle_multi_options(card: dict[str, Any], *, seed: str) -> dict[str, Any]
 
 
 async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
-    graded_ids: set[int] = set()
+    day = today_pt_str()
+    profile_seen: set[int] = set()
+    try:
+        pre_profile = await load_profile(db, user_id, today_str=day)
+        for raw_cid in pre_profile.get("seen_card_ids") or []:
+            if isinstance(raw_cid, int) or (isinstance(raw_cid, str) and raw_cid.isdigit()):
+                profile_seen.add(int(raw_cid))
+    except Exception:  # noqa: BLE001 — dealt fallback persists durably below
+        pass
+
+    graded_ids: set[int] = set(profile_seen)
     try:
         res = await db.execute(
-            select(RankingGrade.item_key)
+            select(RankingGrade.item_key, RankingGrade.served_card_json)
             .where(RankingGrade.surface == TASTE_ARENA_SURFACE)
             .order_by(RankingGrade.graded_at.desc())
-            .limit(60)
+            .limit(200)
         )
-        for key in res.scalars().all():
+        for key, served in res.all():
+            if isinstance(served, dict) and served.get("user_id") is not None:
+                if int(served["user_id"]) != int(user_id):
+                    continue
             if not key or ":" not in key:
                 continue
             for part in key.split(":"):
@@ -701,14 +1050,15 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
 
-    live_cards = await _load_live_candidate_cards(db, exclude_ids=graded_ids)
-    pool = live_cards if len(live_cards) >= 2 else list(_FALLBACK_CARDS)
-    unseen = [c for c in pool if c["id"] not in graded_ids]
-    source_pool = unseen if len(unseen) >= 2 else pool
-    chosen = random.sample(source_pool, 2) if len(source_pool) >= 2 else [
-        _FALLBACK_CARDS[0],
-        _FALLBACK_CARDS[1],
-    ]
+    staged_cards = await _load_staged_draft_cards(db, seen_ids=graded_ids)
+    if len(staged_cards) >= 2:
+        chosen = _pick_same_kind_pair(staged_cards)
+    else:
+        live_cards = await _load_live_candidate_cards(db, exclude_ids=graded_ids)
+        pool = live_cards if len(live_cards) >= 2 else list(_FALLBACK_CARDS)
+        unseen = [c for c in pool if c["id"] not in graded_ids]
+        source_pool = unseen if len(unseen) >= 2 else pool
+        chosen = _pick_same_kind_pair(source_pool)
     duel_id = f"duel_{secrets.token_hex(8)}"
     card_a = _shuffle_multi_options(chosen[0], seed=f"{duel_id}:a")
     card_b = _shuffle_multi_options(chosen[1], seed=f"{duel_id}:b")
@@ -718,7 +1068,6 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
     # cross-worker submits always score against the exact original ordered offer
     # and evaluate the true attention-check denominator. Fail closed (503) if
     # durable registration cannot persist safely.
-    day = today_pt_str()
     compact_offer = {
         "card_a": deepcopy(card_a),
         "card_b": deepcopy(card_b),
@@ -811,6 +1160,12 @@ async def _resolve_card_for_turn(
         return cached
     if card_id in _FALLBACK_BY_ID:
         return _FALLBACK_BY_ID[card_id]
+    if _STAGED_ID_BASE <= int(card_id) < (_STAGED_ID_BASE + _STAGED_ID_SPAN):
+        matched = await _load_staged_draft_cards(
+            db, seen_ids=set(), target_card_id=int(card_id)
+        )
+        if matched:
+            return matched[0]
     try:
         m_res = await db.execute(
             select(FuturesMarket).where(FuturesMarket.id == int(card_id))
@@ -820,7 +1175,9 @@ async def _resolve_card_for_turn(
             o_res = await db.execute(
                 select(FuturesOutcome).where(FuturesOutcome.market_id == int(card_id))
             )
-            built = _build_card_record_from_market(market, list(o_res.scalars().all()))
+            built = _build_card_record_from_market(
+                market, list(o_res.scalars().all()), enforce_quality=False
+            )
             if built is not None:
                 return built
     except Exception as exc:  # noqa: BLE001
@@ -840,6 +1197,17 @@ async def _resolve_card_for_turn(
     }
 
 
+def _append_footer_context(line: str, card: dict[str, Any]) -> str:
+    raw = str(card.get("footer_note") or "").strip()
+    if not raw:
+        return line
+    if raw.lower().startswith("at the reveal:"):
+        raw = raw[len("at the reveal:") :].strip()
+    if not raw:
+        return line
+    return f"{line} {raw}"[:420]
+
+
 def _score_guess(card: dict[str, Any], guess: Any) -> tuple[int, Optional[int], str]:
     """Return ``(actual_pct, accuracy_pts_off, reveal_line)``."""
     options = card.get("options") or [{"label": "Yes", "pct": 50}, {"label": "No", "pct": 50}]
@@ -853,14 +1221,14 @@ def _score_guess(card: dict[str, Any], guess: Any) -> tuple[int, Optional[int], 
         if isinstance(guess, (int, float)):
             g_pct = max(0, min(100, int(round(guess))))
             diff = abs(g_pct - actual_pct)
-            if diff <= 8:
+            if diff <= SPOT_ON_PTS:
                 line = f"Spot on · {diff} pts off — market is {actual_pct}% Yes."
             elif diff <= 20:
                 line = f"Close read · {diff} pts off — market is {actual_pct}% Yes."
             else:
                 line = f"Plot twist · {diff} pts off — market is {actual_pct}% Yes."
-            return actual_pct, diff, line
-        return actual_pct, None, f"Market sits at {actual_pct}% Yes."
+            return actual_pct, diff, _append_footer_context(line, card)
+        return actual_pct, None, _append_footer_context(f"Market sits at {actual_pct}% Yes.", card)
 
     # Multi-option: prefer stable option index/id (avoids 60-char prefix collisions);
     # fall back to exact full label equality for backwards compatibility.
@@ -906,10 +1274,17 @@ def _score_guess(card: dict[str, Any], guess: Any) -> tuple[int, Optional[int], 
             line = f"Nailed the favorite · {leader_label} leads at {leader_pct}%."
         else:
             line = f"Plot twist · {diff} pts off — {leader_label} leads at {leader_pct}%."
-        return actual_pct, diff, line
+        return actual_pct, diff, _append_footer_context(line, card)
     if guess is not None:
-        return actual_pct, leader_pct, f"Plot twist · {leader_pct} pts off — {leader_label} leads at {leader_pct}%."
-    return actual_pct, None, f"{leader_label} leads at {leader_pct}%."
+        return (
+            actual_pct,
+            leader_pct,
+            _append_footer_context(
+                f"Plot twist · {leader_pct} pts off — {leader_label} leads at {leader_pct}%.",
+                card,
+            ),
+        )
+    return actual_pct, None, _append_footer_context(f"{leader_label} leads at {leader_pct}%.", card)
 
 
 def _deterministic_quip(
@@ -921,7 +1296,7 @@ def _deterministic_quip(
     duel_id: str,
 ) -> str:
     diffs = [d for d in (accuracy_a_pts, accuracy_b_pts) if d is not None]
-    if diffs and min(diffs) <= 8:
+    if diffs and min(diffs) <= SPOT_ON_PTS:
         bucket = "spot_on"
     elif diffs and max(diffs) >= 28:
         bucket = "plot_twist"
@@ -946,7 +1321,7 @@ def _pick_mood(
     streak: int,
 ) -> str:
     diffs = [d for d in (accuracy_a_pts, accuracy_b_pts) if d is not None]
-    if diffs and min(diffs) <= 8:
+    if diffs and min(diffs) <= SPOT_ON_PTS:
         return "delighted"
     if diffs and max(diffs) >= 28:
         return "roasted"
@@ -979,12 +1354,21 @@ async def generate_clover_quip(
     if not enable_llm_quip or not api_key:
         return fallback
 
+    def _acc_label(pts: Optional[int]) -> str:
+        if pts is None:
+            return "unanswered"
+        if pts <= SPOT_ON_PTS:
+            return f"spot-on hit ({pts} pts off)"
+        if pts <= 20:
+            return f"close read ({pts} pts off)"
+        return f"missed ({pts} pts off)"
+
     prompt = (
         "You are Clover, the dry, witty, wire-service companion inside Bain Luck "
         "(a probability discovery app — zero betting slang, never mention odds prices or dollar volume). "
         "React in ONE crisp sentence (max 16 words) to a player completing a Card A vs Card B duel.\n"
-        f"Card A: {card_a_title[:100]} (off by {accuracy_a_pts} pts)\n"
-        f"Card B: {card_b_title[:100]} (off by {accuracy_b_pts} pts)\n"
+        f"Card A: {card_a_title[:100]} — {_acc_label(accuracy_a_pts)}\n"
+        f"Card B: {card_b_title[:100]} — {_acc_label(accuracy_b_pts)}\n"
         f"Verdict: {verdict}, Streak: {streak}."
     )
     payload = {
@@ -1240,7 +1624,7 @@ async def submit_duel_turn(
             raw_turn_xp = 20
             if guess_a is not None and guess_b is not None:
                 raw_turn_xp += 10
-            if any(d is not None and d <= 8 for d in (acc_a, acc_b)):
+            if any(d is not None and d <= SPOT_ON_PTS for d in (acc_a, acc_b)):
                 raw_turn_xp += 15
 
             if is_revision:
@@ -1376,6 +1760,17 @@ async def submit_duel_turn(
                 "quip": turn_quip,
             }
 
+            seen_card_ids = [
+                int(x)
+                for x in (profile.get("seen_card_ids") or [])
+                if isinstance(x, int) or (isinstance(x, str) and x.isdigit())
+            ]
+            seen_set = set(seen_card_ids)
+            for cid in (int(card_a_id), int(card_b_id)):
+                if cid not in seen_set:
+                    seen_card_ids.append(cid)
+                    seen_set.add(cid)
+
             profile.update(
                 {
                     "xp": new_xp,
@@ -1392,6 +1787,7 @@ async def submit_duel_turn(
                     "checks_seen": checks_seen,
                     "checks_attentive": checks_attentive,
                     "check_duel_ids": check_duel_ids[-100:],
+                    "seen_card_ids": seen_card_ids[-_MAX_SEEN_CARD_IDS:],
                     "last_turn": {
                         "duel_id": duel_id,
                         "card_a_public": _strip_odds_for_client(card_a),
@@ -1434,6 +1830,12 @@ async def submit_duel_turn(
                 "earned_cents": original_earned_cents,
                 "revised": is_revision,
             }
+            if card_a.get("draft_batch_id"):
+                served_card_payload["draft_batch_a"] = str(card_a["draft_batch_id"])
+                served_card_payload["draft_key_a"] = str(card_a.get("draft_item_key") or "")
+            if card_b.get("draft_batch_id"):
+                served_card_payload["draft_batch_b"] = str(card_b["draft_batch_id"])
+                served_card_payload["draft_key_b"] = str(card_b.get("draft_item_key") or "")
 
             if existing_row is not None:
                 existing_row.grade = VERDICT_TO_RANKING_GRADE[verdict]

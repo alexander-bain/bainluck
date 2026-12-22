@@ -551,6 +551,10 @@ function TasteArenaShell() {
     }
   };
 
+  const rateCents = arena?.wallet.rate_cents ?? 0;
+  const showWalletPill = Boolean(
+    arena && (arena.wallet.rate_cents > 0 || arena.wallet.unpaid_balance_cents > 0),
+  );
   const rateLabel = arena ? formatCents(arena.wallet.rate_cents) : "$0.25";
 
   return (
@@ -570,16 +574,22 @@ function TasteArenaShell() {
               </Link>
             </div>
             <p className="mt-0.5 text-xs text-text-secondary">
-              Play both cards, pick which one is better, earn{" "}
-              <span className="font-mono font-semibold text-text-primary tabular-nums">
-                {rateLabel}
-              </span>{" "}
-              a duel.
+              {arena && rateCents === 0 ? (
+                "Play both cards, then pick which one belongs higher."
+              ) : (
+                <>
+                  Play both cards, pick which one is better, earn{" "}
+                  <span className="font-mono font-semibold text-text-primary tabular-nums">
+                    {rateLabel}
+                  </span>{" "}
+                  a duel.
+                </>
+              )}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {arena && (
+            {showWalletPill && arena && (
               <div
                 data-testid="wallet-pill"
                 className="flex items-center gap-2 rounded-full border border-surface-border bg-surface-card px-3 py-1.5 shadow-card"

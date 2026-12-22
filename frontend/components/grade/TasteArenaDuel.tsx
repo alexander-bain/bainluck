@@ -103,7 +103,7 @@ function DuelCardView({
   const isRevealed = Boolean(revealedOptions && revealedOptions.length > 0);
   const emoji = categoryEmoji(card.category);
   const topBorder = categoryTopBorder(card.category);
-  const isHit = accuracyPts !== null && accuracyPts !== undefined && accuracyPts <= 8;
+  const isHit = accuracyPts !== null && accuracyPts !== undefined && accuracyPts <= 10;
   const deltaBadgeClass = isHit
     ? "bg-accent-live/15 text-accent-live"
     : accuracyPts !== undefined && accuracyPts !== null && accuracyPts <= 20
@@ -176,6 +176,32 @@ function DuelCardView({
                       </button>
                     );
                   })}
+                </div>
+                <div className="mt-3 flex items-center gap-2.5">
+                  <label
+                    htmlFor={`${duelId}-${side}-slider`}
+                    className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-text-muted"
+                  >
+                    Fine-tune
+                  </label>
+                  <input
+                    id={`${duelId}-${side}-slider`}
+                    data-testid={`guess-slider-${side.toLowerCase()}`}
+                    type="range"
+                    min={1}
+                    max={99}
+                    step={1}
+                    disabled={disabled}
+                    value={typeof guess === "number" ? Math.max(1, Math.min(99, guess)) : 50}
+                    onChange={(event) => onSelectGuess(Number(event.target.value))}
+                    className="h-1.5 flex-1 cursor-pointer accent-accent-brand disabled:cursor-default disabled:opacity-60"
+                  />
+                  <span
+                    data-testid={`guess-readout-${side.toLowerCase()}`}
+                    className="w-9 shrink-0 text-right font-mono text-xs font-bold text-text-primary tabular-nums"
+                  >
+                    {typeof guess === "number" ? `${guess}%` : "—"}
+                  </span>
                 </div>
               </>
             ) : (
@@ -509,7 +535,9 @@ export default function TasteArenaDuel({
                     : "Round saved & revealed"
                   : bothGuessed
                     ? "Guesses locked — which card was better?"
-                    : "Which card belongs higher on Discover? (Keys 1–4)"}
+                    : cardA.date_line === "versus" && cardB.date_line === "versus"
+                      ? "Which card is more fun to play? (Keys 1–4)"
+                      : "Which card belongs higher on Discover? (Keys 1–4)"}
             </p>
           </div>
           {result && !isRevising ? (

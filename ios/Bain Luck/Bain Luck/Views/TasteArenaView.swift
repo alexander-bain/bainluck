@@ -19,7 +19,11 @@ struct TasteArenaView: View {
                         )
                     }
 
-                    Text("Play both cards, pick which one is better, earn \(TasteArenaFormatting.usd(model.wallet?.rateCents ?? 25)) a duel.")
+                    Text(
+                        (model.wallet?.rateCents ?? 25) > 0
+                            ? "Play both cards, pick which one is better, earn \(TasteArenaFormatting.usd(model.wallet?.rateCents ?? 25)) a duel."
+                            : "Play both cards, then pick which one belongs higher."
+                    )
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -141,7 +145,7 @@ struct TasteArenaView: View {
         onGuess: @escaping (TasteArenaGuessValue) -> Void
     ) -> some View {
         let isRevealed = revealedOptions != nil
-        let isHit = (accuracyPts ?? 99) <= 8
+        let isHit = (accuracyPts ?? 99) <= 10
         let leaderPct = revealedOptions?.map(\.pct).max() ?? 0
         let isVersus = !card.isBinary && card.options.count == 2
 
@@ -201,6 +205,32 @@ struct TasteArenaView: View {
                                 .disabled(model.submitting || model.loadingNext || model.undoing)
                             }
                         }
+                        HStack(spacing: 8) {
+                            Text("FINE-TUNE")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            Slider(
+                                value: Binding(
+                                    get: {
+                                        if case let .percent(val) = guess { return Double(max(1, min(99, val))) }
+                                        return 50
+                                    },
+                                    set: { onGuess(.percent(Int($0.rounded()))) }
+                                ),
+                                in: 1...99,
+                                step: 1
+                            )
+                            .tint(DS.emerald)
+                            .disabled(model.submitting || model.loadingNext || model.undoing)
+                            Text({
+                                if case let .percent(val) = guess { return "\(val)%" }
+                                return "—"
+                            }())
+                            .font(.caption.weight(.bold))
+                            .monospacedDigit()
+                            .frame(width: 34, alignment: .trailing)
+                            .foregroundStyle(DS.textPrimary)
+                        }
                     }
                 } else if let actualPct {
                     VStack(alignment: .leading, spacing: 8) {
@@ -216,7 +246,7 @@ struct TasteArenaView: View {
                                 .foregroundStyle(DS.textSecondaryReadable)
                             Spacer()
                             if let pts = accuracyPts {
-                                let label = pts <= 8 ? "Spot on" : pts <= 20 ? "Close" : "Plot twist"
+                                let label = pts <= 10 ? "Spot on" : pts <= 20 ? "Close" : "Plot twist"
                                 Text("\(label) · \(pts) pts off")
                                     .font(.caption2.weight(.semibold))
                                     .monospacedDigit()

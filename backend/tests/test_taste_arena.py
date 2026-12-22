@@ -1373,3 +1373,226 @@ def test_mark_helper_paid_dedup_survives_20_intervening_records():
         assert replay.json()["paid_cents"] == 100
         assert store[svc.profile_identity(144)].payload["lifetime_paid_cents"] == 2600
 
+
+def test_nearest_chip_and_slider_scoring_spot_on_at_10_pts():
+    card = {
+        "id": 910001,
+        "title": "Sample low-chance binary card?",
+        "category": "Politics",
+        "date_line": "Open market",
+        "kind": "binary",
+        "options": [{"label": "Yes", "pct": 1}, {"label": "No", "pct": 99}],
+    }
+    actual_chip, diff_chip, line_chip = svc._score_guess(card, 10)
+    assert actual_chip == 1 and diff_chip == 9
+    assert line_chip.startswith("Spot on · 9 pts off")
+    assert svc._pick_mood(accuracy_a_pts=9, accuracy_b_pts=25, verdict="both_dull", streak=1) == "delighted"
+
+    actual_slider, diff_slider, line_slider = svc._score_guess(card, 2)
+    assert actual_slider == 1 and diff_slider == 1
+    assert line_slider.startswith("Spot on · 1 pts off")
+
+
+def test_live_market_quality_and_prop_ladder_foreign_vetoes():
+    def _mkt(mid, name, category="Sports", event_id=None):
+        return SimpleNamespace(
+            id=mid,
+            name=name,
+            category=category,
+            llm_sport_category=category,
+            llm_league=None,
+            event_id=event_id,
+            resolution_date=None,
+            commence_time=None,
+        )
+
+    def _out(oid, name, prob):
+        return SimpleNamespace(id=oid, name=name, current_probability=prob)
+
+    assert svc._is_disallowed_arena_market_title("Bucks vs. Spurs", "Basketball") is True
+    assert svc._is_disallowed_arena_market_title("Trail Blazers vs. Nets", "Basketball") is True
+    assert svc._is_disallowed_arena_market_title("When will DHS be funded again?", "Politics") is True
+    assert svc._is_disallowed_arena_market_title("French Presidential Election Winner", "Politics") is True
+    assert svc._is_disallowed_arena_market_title("Will Sui reach $1.40?", "Markets") is True
+    assert svc._is_disallowed_arena_market_title("Will Tesla and SpaceX merge?", "Tech") is False
+
+    # Bundled player-prop container rejected
+    prop_card = svc._build_card_record_from_market(
+        _mkt(1, "Trail Blazers special"),
+        [
+            _out(1, "Nets", 0.60),
+            _out(2, "Toumani Camara: 3-Pointers Made O/U 2.5", 0.52),
+            _out(3, "Ja Morant: Points O/U 9.5", 0.55),
+        ],
+    )
+    assert prop_card is None
+
+    # Non-mutually-exclusive probability sum (> 1.45) rejected
+    non_excl = svc._build_card_record_from_market(
+        _mkt(2, "NBA milestone bundle"),
+        [
+            _out(1, "Team Alpha wins 50 games", 0.60),
+            _out(2, "Team Beta wins 50 games", 0.60),
+            _out(3, "Team Gamma wins 50 games", 0.60),
+        ],
+    )
+    assert non_excl is None
+
+    # Cumulative deadline ladder rejected
+    cum_ladder = svc._build_card_record_from_market(
+        _mkt(3, "DHS funding resolution", category="Politics"),
+        [
+            _out(1, "Before Month A", 0.25),
+            _out(2, "Before Month B", 0.45),
+            _out(3, "Before Month C", 0.70),
+        ],
+    )
+    assert cum_ladder is None
+
+    # Near-settled 1% binary rejected in live fallback (but allowed when enforce_quality=False)
+    dead_bin = svc._build_card_record_from_market(
+        _mkt(4, "Rare political upset?", category="Politics"),
+        [_out(1, "Yes", 0.01), _out(2, "No", 0.99)],
+        enforce_quality=True,
+    )
+    assert dead_bin is None
+    dead_bin_resolved = svc._build_card_record_from_market(
+        _mkt(4, "Rare political upset?", category="Politics"),
+        [_out(1, "Yes", 0.01), _out(2, "No", 0.99)],
+        enforce_quality=False,
+    )
+    assert dead_bin_resolved is not None and dead_bin_resolved["options"][0]["pct"] == 1
+
+
+def test_staged_latest_wave_drafts_dealt_first_with_footer_context_and_per_user_seen():
+    from app.routes import admin_utils
+    from app.services import private_card_drafts as drafts_svc
+
+    owner_uid = next(iter(admin_utils.DEFAULT_ADMIN_USER_IDS))
+    w7_batch = "label-drafts-research-w7-combos-50"
+    w9_combos = "label-drafts-research-w9-combos-50"
+    w9_discover = "label-drafts-research-w9-discover-50"
+
+    draft_payload = {
+        w7_batch: [
+            {
+                "item_key": "w7c:01",
+                "card": {
+                    "title": "Old wave card",
+                    "category": "Daily · Culture",
+                    "date_line": "versus",
+                    "layout": "rows",
+                    "preview_rows": [{"label": "Opt A", "percent": 60}, {"label": "Opt B", "percent": 40}],
+                },
+            },
+            {
+                "item_key": "w7c:02",
+                "card": {
+                    "title": "Old wave card 2",
+                    "category": "Daily · Culture",
+                    "date_line": "versus",
+                    "layout": "rows",
+                    "preview_rows": [{"label": "Opt C", "percent": 55}, {"label": "Opt D", "percent": 45}],
+                },
+            },
+        ],
+        w9_combos: [
+            {
+                "item_key": "w9c:01",
+                "card": {
+                    "title": "Which is more likely?",
+                    "category": "Daily · Culture",
+                    "date_line": "versus",
+                    "layout": "rows",
+                    "preview_rows": [
+                        {"label": "OpenAI runs a Super Bowl ad", "percent": 78},
+                        {"label": "Blackpink drops a new song", "percent": 49},
+                    ],
+                    "footer_note": "At the reveal: Tech firms love Super Bowl airtime.",
+                },
+            },
+            {
+                "item_key": "w9c:02",
+                "card": {
+                    "title": "Which is more likely?",
+                    "category": "Daily · Tech & AI",
+                    "date_line": "versus",
+                    "layout": "rows",
+                    "preview_rows": [
+                        {"label": "SpaceX docks two Starships in orbit", "percent": 72},
+                        {"label": "GTA VI PC port launches early", "percent": 61},
+                    ],
+                    "footer_note": "At the reveal: Orbital refueling is key for Artemis.",
+                },
+            },
+        ],
+        w9_discover: [
+            {
+                "item_key": "w9d:01",
+                "card": {
+                    "title": "Will Tesla and SpaceX merge?",
+                    "category": "Tech & AI",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 24}, {"label": "No", "percent": 76}],
+                },
+            },
+            {
+                "item_key": "w9d:02",
+                "card": {
+                    "title": "Will Beyoncé drop a rock album?",
+                    "category": "Culture",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 68}, {"label": "No", "percent": 32}],
+                },
+            },
+        ],
+    }
+
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload=draft_payload,
+        source="labeling",
+    )
+
+    owner_app, _ = _build_test_app(level="owner", user_id=owner_uid, db=_make_mock_db())
+    helper_app, _ = _build_test_app(level="labeler", user_id=777, db=_make_mock_db())
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        owner_client = TestClient(owner_app)
+        duel = owner_client.get("/api/admin/taste-arena/next-duel").json()
+        assert duel["card_a"]["date_line"] == "versus"
+        assert duel["card_b"]["date_line"] == "versus"
+        # Odds stay stripped pre-guess
+        for opt in duel["card_a"]["options"]:
+            assert "pct" not in opt
+
+        turn = owner_client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel["duel_id"],
+                "card_a_id": duel["card_a"]["id"],
+                "card_b_id": duel["card_b"]["id"],
+                "guess_a": 0,
+                "guess_b": 0,
+                "verdict": "both_great",
+                "play_ms": 2200,
+                "enable_llm_quip": False,
+            },
+        ).json()
+        assert "Super Bowl" in turn["reveal_line_a"] or "Artemis" in turn["reveal_line_a"]
+        assert "Super Bowl" in turn["reveal_line_b"] or "Artemis" in turn["reveal_line_b"]
+
+        # Owner now advances from exhausted w9_combos (2/2 seen) to w9_discover!
+        duel2 = owner_client.get("/api/admin/taste-arena/next-duel").json()
+        assert duel2["card_a"]["kind"] == "binary"
+        assert duel2["card_b"]["kind"] == "binary"
+
+        # Separate helper still gets full untouched w9_combos!
+        helper_duel = TestClient(helper_app).get("/api/admin/taste-arena/next-duel").json()
+        assert helper_duel["card_a"]["date_line"] == "versus"
+
+

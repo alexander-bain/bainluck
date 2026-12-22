@@ -557,4 +557,58 @@ describe("OwnerArenaCockpit", () => {
     });
     expect(onMarkPaid).toHaveBeenCalledWith(sampleOverview.helpers[0], 250);
   });
+
+  it("treats 9 pts off as Spot on and supports 1%-99% fine-tune slider", async () => {
+    const onGuessA = jest.fn();
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_slider_test"
+        cardA={cardA}
+        cardB={cardB}
+        guessA={10}
+        guessB={null}
+        selectedTags={[]}
+        result={null}
+        submitting={false}
+        onGuessA={onGuessA}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={jest.fn()}
+        onNextDuel={jest.fn()}
+      />,
+    );
+    const slider = container.querySelector('[data-testid="guess-slider-a"]') as HTMLInputElement;
+    expect(slider).not.toBeNull();
+    expect(container.querySelector('[data-testid="guess-readout-a"]')?.textContent).toBe("10%");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(slider, "2");
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      slider.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(onGuessA).toHaveBeenCalledWith(2);
+
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_hit_9"
+        cardA={cardA}
+        cardB={cardB}
+        guessA={10}
+        guessB={0}
+        selectedTags={[]}
+        result={{
+          ...sampleResult,
+          actual_a: 1,
+          accuracy_a_pts: 9,
+          reveal_line_a: "Spot on · 9 pts off — market is 1% Yes.",
+        }}
+        submitting={false}
+        onGuessA={jest.fn()}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={jest.fn()}
+        onNextDuel={jest.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-testid="delta-a"]')?.textContent).toContain("Spot on · 9 pts off");
+  });
 });

@@ -77,7 +77,7 @@ struct CloverCompanionView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(DS.kalshiGreen)
                         }
-                        if let wallet {
+                        if let wallet, wallet.rateCents > 0 || wallet.unpaidBalanceCents > 0 {
                             Spacer(minLength: 0)
                             HStack(spacing: 4) {
                                 Text(TasteArenaFormatting.usd(wallet.unpaidBalanceCents))
