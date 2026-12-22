@@ -56,7 +56,9 @@ import { saveGame } from "@/lib/guess/storage";
 import {
   attachConfirmedGroupToPendingDailySave,
   enqueuePendingGuessSave,
+  loadPendingDailyGroupLink,
   loadPendingGuessSaves,
+  savePendingDailyGroupLink,
   type GuessUserGameSavePayload,
 } from "@/lib/guess/sync";
 import type { GamePack } from "@/lib/guess/types";
@@ -71,6 +73,11 @@ function mockJsonResponse(status: number, body: unknown): Response {
     status,
     json: async () => body,
   } as unknown as Response;
+}
+
+function urlPath(input: RequestInfo | URL): string {
+  const raw = typeof input === "string" ? input : input.toString();
+  return new URL(raw, "http://localhost").pathname;
 }
 
 function getHeader(headers: HeadersInit | undefined, name: string): string | undefined {
@@ -439,7 +446,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
 
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+      if (urlPath(url) === "/api/guess/me/games" || urlPath(url) === "/api/guess/my/games") {
         return mockJsonResponse(200, sim.readMeGames());
       }
       if (url.includes(`/api/guess/groups/${groupCode}`)) {
@@ -486,7 +493,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
       globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input.toString();
         const method = (init?.method ?? "GET").toUpperCase();
-        if (url.includes("/api/guess/me/games/carry-in") && method === "POST") {
+        if (urlPath(url) === "/api/guess/me/games/carry-in" && method === "POST") {
           const authHeader = getHeader(init?.headers, "Authorization");
           const body = JSON.parse(String(init?.body ?? "{}")) as { games?: Array<Record<string, unknown>> };
           const g = body.games?.[0] ?? {};
@@ -499,7 +506,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
             results: [{ status: res.status, client_game_id: res.game.client_game_id, game_kind: "daily", day_pt: DAY_TEST.id, game: res.game }],
           });
         }
-        if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+        if (urlPath(url) === "/api/guess/me/games" || urlPath(url) === "/api/guess/my/games") {
           if (method === "POST") {
             const authHeader = getHeader(init?.headers, "Authorization");
             const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -589,7 +596,13 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+      if (urlPath(url) === "/api/guess/me/games/carry-in" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { games?: Array<Record<string, unknown>> };
+        const g = body.games?.[0] ?? {};
+        sim.accountPosts.push({ path: "carry-in", body: g, authHeader: getHeader(init?.headers, "Authorization") });
+        return mockJsonResponse(503, { detail: "skip carry-in to test direct POST" });
+      }
+      if (urlPath(url) === "/api/guess/me/games" || urlPath(url) === "/api/guess/my/games") {
         if (method === "POST") {
           const authHeader = getHeader(init?.headers, "Authorization");
           const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -643,6 +656,12 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
     await triggerAddIfOffered(host);
     await waitForCondition(() => Boolean(host.querySelector('[data-testid="save-retry-button"]')) && meGameArrived);
 
+    // Verify exact path and flat pending payload (never carry-in envelope).
+    const directPosts = sim.accountPosts.filter((c) => c.path === "me/games");
+    expect(directPosts.length).toBeGreaterThanOrEqual(1);
+    expect(directPosts[0].body.day_pt).toBe(DAY_TEST.id);
+    expect(directPosts[0].body.games).toBeUndefined();
+
     // Retry finishes BEFORE the held unlinked POST /me/games enters the handler.
     const retryBtn = host.querySelector('[data-testid="save-retry-button"]') as HTMLButtonElement | null;
     expect(retryBtn).not.toBeNull();
@@ -687,7 +706,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.includes("/api/guess/me/games/carry-in") && method === "POST") {
+      if (urlPath(url) === "/api/guess/me/games/carry-in" && method === "POST") {
         const authHeader = getHeader(init?.headers, "Authorization");
         const body = JSON.parse(String(init?.body ?? "{}")) as { games?: Array<Record<string, unknown>> };
         const g = body.games?.[0] ?? {};
@@ -702,7 +721,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
           results: [{ status: res.status, client_game_id: res.game.client_game_id, game_kind: "daily", day_pt: DAY_TEST.id, game: res.game }],
         });
       }
-      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+      if (urlPath(url) === "/api/guess/me/games" || urlPath(url) === "/api/guess/my/games") {
         if (method === "POST") {
           // Simulate direct POST /me/games failing transiently so the held unlinked carry-in
           // is what actually creates the server row AFTER retry finished.
@@ -808,7 +827,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+      if (urlPath(url) === "/api/guess/me/games" || urlPath(url) === "/api/guess/my/games") {
         if (method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
           const res = sim.commitAccountSave(body);
@@ -901,7 +920,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+      if (urlPath(url) === "/api/guess/me/games" || urlPath(url) === "/api/guess/my/games") {
         return mockJsonResponse(200, sim.readMeGames());
       }
       if (url.includes("/api/guess/groups/crew222222/entries") && method === "POST") {
@@ -1042,7 +1061,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+      if (urlPath(url) === "/api/guess/me/games" || urlPath(url) === "/api/guess/my/games") {
         if (method === "POST") return mockJsonResponse(201, { ok: true });
         return mockJsonResponse(200, { day: DAY_TEST.id, daily_streak: 1, daily_played: false, daily_game: null, games: [] });
       }
@@ -1113,7 +1132,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+      if (urlPath(url) === "/api/guess/me/games" || urlPath(url) === "/api/guess/my/games") {
         return mockJsonResponse(200, { day: DAY_TEST.id, daily_streak: 1, daily_played: false, daily_game: null, games: [] });
       }
       if (url.includes("/api/guess/groups/crew222222/entries") && method === "POST") {
@@ -1242,7 +1261,7 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+      if (urlPath(url) === "/api/guess/me/games" || urlPath(url) === "/api/guess/my/games") {
         return mockJsonResponse(200, sim.readMeGames());
       }
       if (url.includes("/api/guess/groups/crew333333/entries") && method === "POST") {
@@ -1292,5 +1311,236 @@ describe("Call 565 — optional Authorization: Bearer and pending first-write or
     // Original first link preserved on server.
     expect(sim.savedDaily?.board_entry_id).toBe(101);
     expect(sim.savedDaily?.meta_json.group_code).toBe("crew222222");
+  });
+
+  it.each(["unnamed", "named"] as const)(
+    "reload before unlinked direct reply (%s): persisted link repairs both fields on reload and clears after fresh read",
+    async (mode) => {
+      const fx = buildFixtures();
+      const sim = createServerSim(fx);
+      const releaseDirect = deferred<void>();
+      let heldUnlinkedBody: Record<string, unknown> | null = null;
+      let entryAttempts = 0;
+
+      // Mark carry-in already done so the exact direct POST /api/guess/me/games path runs.
+      window.localStorage.setItem(`bainluck_guess_carry_in_v1:devon-uid`, JSON.stringify([DAY_TEST.id]));
+      saveGame({
+        packId: DAY_TEST.id,
+        phase: "results",
+        index: DAY_TEST.cards.length - 1,
+        turn: 0,
+        here: [mode === "unnamed" ? fx.devonUnnamed : fx.devonNamed],
+        link: [],
+        groupCode: "crew222222",
+      });
+
+      const makeFetch = (opts: { holdFirstDirect: boolean }) =>
+        jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const path = urlPath(input);
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (path === "/api/guess/me/games/carry-in" && method === "POST") {
+            throw new Error("carry-in must not run in direct reload test");
+          }
+          if (path === "/api/guess/me/games" || path === "/api/guess/my/games") {
+            if (method === "POST") {
+              const authHeader = getHeader(init?.headers, "Authorization");
+              const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+              sim.accountPosts.push({ path: "me/games", body, authHeader });
+              if (opts.holdFirstDirect && !heldUnlinkedBody) {
+                heldUnlinkedBody = body;
+                await releaseDirect.promise;
+                return mockJsonResponse(500, { detail: "reply lost after reload" });
+              }
+              const res = sim.commitAccountSave(body);
+              return mockJsonResponse(201, { game: res.game });
+            }
+            return mockJsonResponse(200, sim.readMeGames());
+          }
+          if (path === "/api/guess/groups/crew222222/entries" && method === "POST") {
+            entryAttempts += 1;
+            const body = JSON.parse(String(init?.body ?? "{}")) as { nickname: string };
+            const authHeader = getHeader(init?.headers, "Authorization");
+            sim.entryPosts.push({ groupCode: "crew222222", nickname: body.nickname, authHeader });
+            if (entryAttempts === 1) {
+              sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
+              throw new TypeError("Failed to fetch");
+            }
+            const rows = sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
+            return mockJsonResponse(200, {
+              day: DAY_TEST.id,
+              edition_code: DAY_TEST.code,
+              group_code: "crew222222",
+              entry_id: 101,
+              entries: rows,
+            });
+          }
+          if (path === "/api/guess/groups/crew222222") {
+            return mockJsonResponse(200, {
+              day: DAY_TEST.id,
+              edition_code: DAY_TEST.code,
+              group_code: "crew222222",
+              entries: sim.groupRows.get("crew222222") ?? [fx.mayaBoardRow],
+            });
+          }
+          if (path === "/api/guess/board") {
+            const u = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+            return mockJsonResponse(200, fx.makePublicBoard(u.searchParams.get("entry_id")));
+          }
+          return mockJsonResponse(200, {});
+        });
+
+      globalThis.fetch = makeFetch({ holdFirstDirect: true });
+      await act(async () => {
+        root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
+      });
+      await triggerAddIfOffered(host);
+      await waitForCondition(() => Boolean(host.querySelector('[data-testid="save-retry-button"]')) && Boolean(heldUnlinkedBody));
+
+      // Verify exact flat direct POST /api/guess/me/games payload.
+      expect(heldUnlinkedBody).not.toBeNull();
+      expect(heldUnlinkedBody!.day_pt).toBe(DAY_TEST.id);
+      expect(heldUnlinkedBody!.games).toBeUndefined();
+
+      // Click real Try saving again button while unlinked direct save is held.
+      const retryBtn = host.querySelector('[data-testid="save-retry-button"]') as HTMLButtonElement | null;
+      expect(retryBtn).not.toBeNull();
+      await act(async () => {
+        retryBtn!.click();
+      });
+      await waitForCondition(() => sim.entryPosts.length >= 2);
+
+      // Pending daily save and persisted group link both carry the confirmed ID + group.
+      const pending = loadPendingGuessSaves("devon-uid");
+      expect(pending).toHaveLength(1);
+      expect(pending[0].board_entry_id).toBe(101);
+      expect(pending[0].meta_json?.group_code).toBe("crew222222");
+      expect(loadPendingDailyGroupLink("devon-uid", DAY_TEST.id)?.groupCode).toBe("crew222222");
+
+      // Original unlinked direct write commits on server BEFORE reload, while reply stays unreturned.
+      sim.commitAccountSave(heldUnlinkedBody!);
+      expect(sim.savedDaily?.board_entry_id).toBeNull();
+      expect(sim.savedDaily?.meta_json.group_code).toBeUndefined();
+
+      // Reload SAME browser (keep localStorage, clear in-memory refs).
+      await act(async () => {
+        root?.unmount();
+      });
+      releaseDirect.resolve();
+      root = createRoot(host);
+      globalThis.fetch = makeFetch({ holdFirstDirect: false });
+
+      await act(async () => {
+        root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
+      });
+      await waitForCondition(
+        () =>
+          sim.savedDaily?.board_entry_id === 101 &&
+          sim.savedDaily?.meta_json.group_code === "crew222222" &&
+          loadPendingDailyGroupLink("devon-uid", DAY_TEST.id) === null,
+      );
+      expect(sim.savedDaily?.board_entry_id).toBe(101);
+      expect(sim.savedDaily?.meta_json.group_code).toBe("crew222222");
+      expect(loadPendingDailyGroupLink("devon-uid", DAY_TEST.id)).toBeNull();
+
+      // Empty second device reads BOTH fields from server state with one self everywhere and no Add.
+      await reopenFreshDevice(fx, sim);
+      assertSingleSelfOnBoardsAndGraphs(host);
+    },
+  );
+
+  it("failed repair POST keeps persisted link until online reconnect succeeds and fresh read confirms both fields", async () => {
+    const fx = buildFixtures();
+    const sim = createServerSim(fx);
+    // Server has ID-only saved Daily (unrepaired group_code).
+    sim.savedDaily = {
+      id: 501,
+      game_kind: "daily",
+      day_pt: DAY_TEST.id,
+      client_game_id: `web-daily-${DAY_TEST.id}`,
+      edition_code: DAY_TEST.code,
+      board_entry_id: 101,
+      score: 225,
+      correct_count: 15,
+      cards_count: 15,
+      avg_miss: 0,
+      step_times: [4, 5, 6],
+      meta_json: { source: "live" },
+      completed_at: `${DAY_TEST.id}T12:00:00Z`,
+      answers: fx.devonAnswers,
+    };
+    sim.groupRows.set("crew222222", [fx.devonBoardRow, fx.mayaBoardRow]);
+    savePendingDailyGroupLink("devon-uid", {
+      day: DAY_TEST.id,
+      groupCode: "crew222222",
+      entryId: 101,
+      nickname: "Devon",
+      answers: fx.devonGuesses,
+      stepTimes: [4, 5, 6],
+      packVersion: null,
+    });
+
+    let repairAttempts = 0;
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = urlPath(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (path === "/api/guess/me/games" || path === "/api/guess/my/games") {
+        return mockJsonResponse(200, sim.readMeGames());
+      }
+      if (path === "/api/guess/groups/crew222222/entries" && method === "POST") {
+        repairAttempts += 1;
+        const authHeader = getHeader(init?.headers, "Authorization");
+        if (repairAttempts === 1) {
+          throw new TypeError("offline during repair");
+        }
+        const rows = sim.commitGroupEntry("crew222222", "Devon", 101, authHeader);
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          group_code: "crew222222",
+          entry_id: 101,
+          entries: rows,
+        });
+      }
+      if (path === "/api/guess/groups/crew222222") {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          group_code: "crew222222",
+          entries: sim.groupRows.get("crew222222") ?? [fx.mayaBoardRow],
+        });
+      }
+      if (path === "/api/guess/board") {
+        const u = new URL(typeof input === "string" ? input : input.toString(), "http://localhost");
+        return mockJsonResponse(200, fx.makePublicBoard(u.searchParams.get("entry_id")));
+      }
+      return mockJsonResponse(200, {});
+    });
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
+    });
+    await waitForCondition(() => repairAttempts === 1);
+    await flushUi(6);
+
+    // Failed repair MUST keep the persisted pending link for retry on reconnect.
+    expect(loadPendingDailyGroupLink("devon-uid", DAY_TEST.id)?.groupCode).toBe("crew222222");
+    expect(sim.savedDaily?.meta_json.group_code).toBeUndefined();
+
+    // Online reconnect retries repair even though main pendingDaily queue is empty.
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitForCondition(
+      () =>
+        repairAttempts >= 2 &&
+        sim.savedDaily?.meta_json.group_code === "crew222222" &&
+        loadPendingDailyGroupLink("devon-uid", DAY_TEST.id) === null,
+    );
+    expect(sim.savedDaily?.board_entry_id).toBe(101);
+    expect(sim.savedDaily?.meta_json.group_code).toBe("crew222222");
+    expect(loadPendingDailyGroupLink("devon-uid", DAY_TEST.id)).toBeNull();
+
+    await reopenFreshDevice(fx, sim);
+    assertSingleSelfOnBoardsAndGraphs(host);
   });
 });

@@ -110,6 +110,111 @@ export interface CarryInResponse {
 
 const CARRY_IN_PREFIX = "bainluck_guess_carry_in_v1:";
 const PENDING_SYNC_PREFIX = "bainluck_guess_pending_sync_v1:";
+const PENDING_GROUP_LINK_PREFIX = "bainluck_guess_pending_group_link_v1:";
+
+export interface PendingDailyGroupLink {
+  day: string;
+  groupCode: string;
+  entryId: number;
+  nickname: string;
+  answers: number[];
+  stepTimes: number[];
+  packVersion: string | null;
+}
+
+export function hasCompleteDailyGroupLink(game: SyncedGuessGame | null | undefined): boolean {
+  if (!game) return false;
+  const hasEntryId = typeof game.board_entry_id === "number" && game.board_entry_id > 0;
+  const hasGroupCode =
+    typeof game.meta_json?.group_code === "string" && game.meta_json.group_code.trim().length > 0;
+  return hasEntryId && hasGroupCode;
+}
+
+function pendingGroupLinkKey(userId: string): string {
+  return `${PENDING_GROUP_LINK_PREFIX}${userId}`;
+}
+
+export function loadPendingDailyGroupLink(userId: string, dayPt: string): PendingDailyGroupLink | null {
+  if (typeof window === "undefined" || !window.localStorage || !userId || !dayPt) return null;
+  try {
+    const raw = window.localStorage.getItem(pendingGroupLinkKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const entry = parsed?.[dayPt] as Partial<PendingDailyGroupLink> | undefined;
+    if (
+      !entry ||
+      entry.day !== dayPt ||
+      typeof entry.groupCode !== "string" ||
+      !entry.groupCode.trim() ||
+      typeof entry.entryId !== "number" ||
+      !Number.isInteger(entry.entryId) ||
+      entry.entryId <= 0 ||
+      typeof entry.nickname !== "string" ||
+      !Array.isArray(entry.answers) ||
+      !Array.isArray(entry.stepTimes)
+    ) {
+      return null;
+    }
+    return {
+      day: entry.day,
+      groupCode: entry.groupCode.trim(),
+      entryId: entry.entryId,
+      nickname: entry.nickname,
+      answers: entry.answers,
+      stepTimes: entry.stepTimes,
+      packVersion: typeof entry.packVersion === "string" ? entry.packVersion : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePendingDailyGroupLink(userId: string, link: PendingDailyGroupLink): void {
+  const cleanGroup = link.groupCode.trim();
+  if (
+    typeof window === "undefined" ||
+    !window.localStorage ||
+    !userId ||
+    !link.day ||
+    !cleanGroup ||
+    !Number.isInteger(link.entryId) ||
+    link.entryId <= 0
+  ) {
+    return;
+  }
+  try {
+    const raw = window.localStorage.getItem(pendingGroupLinkKey(userId));
+    const parsed = raw ? (JSON.parse(raw) as Record<string, PendingDailyGroupLink>) : {};
+    const store = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    // Preserve the first confirmed link for this account + day.
+    if (loadPendingDailyGroupLink(userId, link.day)) return;
+    store[link.day] = {
+      ...link,
+      groupCode: cleanGroup,
+    };
+    window.localStorage.setItem(pendingGroupLinkKey(userId), JSON.stringify(store));
+  } catch {
+    // Best-effort device storage; network/quota failures never throw.
+  }
+}
+
+export function clearPendingDailyGroupLink(userId: string, dayPt: string): void {
+  if (typeof window === "undefined" || !window.localStorage || !userId || !dayPt) return;
+  try {
+    const raw = window.localStorage.getItem(pendingGroupLinkKey(userId));
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, PendingDailyGroupLink>;
+    if (!parsed || typeof parsed !== "object" || !(dayPt in parsed)) return;
+    delete parsed[dayPt];
+    if (Object.keys(parsed).length === 0) {
+      window.localStorage.removeItem(pendingGroupLinkKey(userId));
+    } else {
+      window.localStorage.setItem(pendingGroupLinkKey(userId), JSON.stringify(parsed));
+    }
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
 
 /** Call 248 / Call 259 copy shared with card-rating retries when an account write cannot save. */
 export const ACCOUNT_SAVE_RETRY_COPY = "Not saved. Tap again.";
