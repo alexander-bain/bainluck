@@ -45,6 +45,7 @@ final class TasteArenaViewModel: ObservableObject {
     @Published private(set) var hasPreviousDuel = false
     @Published private(set) var isRevising = false
     @Published private(set) var priorVerdict: String?
+    @Published private(set) var freePlayMode = false
 
     private var previousTurn: TasteArenaCompletedSnapshot?
     private var stashedNextDuel: TasteArenaStashedDuel?
@@ -82,13 +83,21 @@ final class TasteArenaViewModel: ObservableObject {
     }
 
     @MainActor
-    func loadNextDuel() async {
+    func startFreePlay() async {
+        freePlayMode = true
+        stashedNextDuel = nil
+        await loadNextDuel(forceFreePlay: true)
+    }
+
+    @MainActor
+    func loadNextDuel(forceFreePlay: Bool = false) async {
         guard !submitting && !undoing && !loadingNext else { return }
+        let useFreePlay = forceFreePlay || freePlayMode
         errorMessage = nil
         nextDuelGeneration &+= 1
         let targetNextGen = nextDuelGeneration
         submitGeneration &+= 1
-        if let stashed = stashedNextDuel {
+        if let stashed = stashedNextDuel, !forceFreePlay {
             stashedNextDuel = nil
             currentDuel = stashed.duel
             activeDuelId = stashed.duel.duelId
@@ -110,7 +119,7 @@ final class TasteArenaViewModel: ObservableObject {
         loadingNext = true
         defer { if nextDuelGeneration == targetNextGen { loadingNext = false } }
         do {
-            let next = try await APIClient.shared.fetchTasteArenaNextDuel()
+            let next = try await APIClient.shared.fetchTasteArenaNextDuel(freePlay: useFreePlay)
             guard nextDuelGeneration == targetNextGen else { return }
             resetDuelState(with: next)
         } catch {
@@ -188,7 +197,8 @@ final class TasteArenaViewModel: ObservableObject {
                 let restoredDuel = TasteArenaNextDuelResponse(
                     duelId: restored.duelId,
                     cardA: restored.cardA,
-                    cardB: restored.cardB
+                    cardB: restored.cardB,
+                    deck: nil
                 )
                 let snap = restored.result
                 let fullResult = TasteArenaTurnResponse(

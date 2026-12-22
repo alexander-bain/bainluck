@@ -119,6 +119,7 @@ function TasteArenaShell() {
   const [loadingNext, setLoadingNext] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const [nextLoadFailed, setNextLoadFailed] = useState(false);
+  const [freePlayMode, setFreePlayMode] = useState(false);
   const nextDuelGenRef = useRef(0);
   const submitGenRef = useRef(0);
   const overviewGenRef = useRef(0);
@@ -134,13 +135,17 @@ function TasteArenaShell() {
 
   const isOwner = Boolean(arena?.is_owner || accessLevel === "owner");
 
-  const loadDuel = useCallback(async () => {
+  const loadDuel = useCallback(async (opts?: { freePlay?: boolean }) => {
     if (submitting || undoing) return;
+    const useFreePlay = opts?.freePlay ?? freePlayMode;
+    if (opts?.freePlay === true) {
+      setFreePlayMode(true);
+    }
     const gen = ++nextDuelGenRef.current;
     submitGenRef.current += 1;
     setNextLoadFailed(false);
     setError(null);
-    if (stashedNextDuel) {
+    if (stashedNextDuel && opts?.freePlay !== true) {
       setDuel(stashedNextDuel.duel);
       activeDuelIdRef.current = stashedNextDuel.duel.duel_id;
       setGuessA(stashedNextDuel.guessA);
@@ -160,8 +165,11 @@ function TasteArenaShell() {
     }
     setLoadingNext(true);
     try {
+      const nextUrl = useFreePlay
+        ? "/api/admin/taste-arena/next-duel?free_play=true"
+        : "/api/admin/taste-arena/next-duel";
       const next = await adminFetchJSON<NextDuelResponse>(
-        "/api/admin/taste-arena/next-duel",
+        nextUrl,
         secretRef.current,
         { cache: "no-store" },
       );
@@ -190,7 +198,7 @@ function TasteArenaShell() {
         setLoadingNext(false);
       }
     }
-  }, [stashedNextDuel, submitting, undoing]);
+  }, [freePlayMode, stashedNextDuel, submitting, undoing]);
 
   const resetSessionState = useCallback(() => {
     nextDuelGenRef.current += 1;
@@ -210,6 +218,7 @@ function TasteArenaShell() {
     setIsRevising(false);
     setPriorVerdict(null);
     setNextLoadFailed(false);
+    setFreePlayMode(false);
     setLoadingNext(false);
     setUndoing(false);
     setSubmitting(false);
@@ -628,6 +637,53 @@ function TasteArenaShell() {
           />
         )}
 
+        {/* Deck progress / open practice indicator */}
+        {duel?.deck?.mode === "staged_wave" &&
+          typeof duel.deck.completed_cards === "number" &&
+          typeof duel.deck.total_cards === "number" &&
+          duel.deck.total_cards > 0 && (
+            <div
+              data-testid="arena-wave-progress"
+              className="rounded-card border border-surface-border bg-surface-card px-4 py-3 shadow-card"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-text-primary">{duel.deck.batch_label}</span>
+                <span className="font-mono text-[11px] font-semibold text-text-secondary tabular-nums">
+                  {duel.deck.completed_cards}/{duel.deck.total_cards} done
+                  {typeof duel.deck.remaining_cards === "number"
+                    ? ` · ${duel.deck.remaining_cards} left`
+                    : ""}
+                </span>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-elevated">
+                <div
+                  className="h-full rounded-full bg-accent-brand transition-all ease-out"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        4,
+                        Math.round((duel.deck.completed_cards / duel.deck.total_cards) * 100),
+                      ),
+                    )}%`,
+                    transitionDuration: "300ms",
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+        {duel?.deck?.mode === "live_pool" && (
+          <div className="flex items-center">
+            <span
+              data-testid="arena-open-practice-pill"
+              className="inline-flex items-center rounded-full border border-surface-border bg-surface-card px-3 py-1 text-[11px] font-semibold text-text-secondary"
+            >
+              Open Practice · Live Markets
+            </span>
+          </div>
+        )}
+
         {error && (
           <div className="rounded-card border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm text-accent-danger">
             {error}
@@ -637,6 +693,46 @@ function TasteArenaShell() {
         {loading ? (
           <div className="rounded-card border border-surface-border bg-surface-card p-8 text-center text-sm text-text-muted">
             Dealing your next duel…
+          </div>
+        ) : duel?.deck?.wave_complete && !freePlayMode ? (
+          <div
+            data-testid="arena-wave-complete"
+            className="rounded-card border border-surface-border bg-surface-card p-6 text-center shadow-card"
+          >
+            <p className="text-base font-semibold text-text-primary">
+              {duel.deck.wave_label ?? "Wave"} complete!
+            </p>
+            <p className="mt-1 text-sm text-text-secondary">
+              {typeof duel.deck.total_cards === "number"
+                ? `You finished all ${duel.deck.total_cards} staged cards in this wave.`
+                : "You finished every staged card in this wave."}
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                data-testid="practice-live-markets-btn"
+                onClick={() => void loadDuel({ freePlay: true })}
+                className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90"
+              >
+                Practice on live markets
+              </button>
+              <Link
+                href="/grade/label"
+                className="rounded-full border border-surface-border bg-surface-elevated px-4 py-2 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand"
+              >
+                Open Classic Inbox
+              </Link>
+              {(previousTurn || hasPreviousDuel) && (
+                <button
+                  type="button"
+                  data-testid="wave-complete-back-btn"
+                  onClick={() => void handleBack()}
+                  className="rounded-full border border-surface-border bg-surface-card px-4 py-2 text-xs font-semibold text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
+                >
+                  Back
+                </button>
+              )}
+            </div>
           </div>
         ) : duel ? (
           <TasteArenaDuel

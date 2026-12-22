@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CloverCompanionView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let clover: TasteArenaCloverState
     let wallet: TasteArenaWalletState?
     let xpPulse: Int?
@@ -114,7 +115,7 @@ struct CloverCompanionView: View {
                                 Capsule()
                                     .fill(DS.emerald)
                                     .frame(width: geo.size.width * clover.progressFraction)
-                                    .animation(.easeOut(duration: 0.3), value: clover.progressFraction)
+                                    .motionAnimation(.easeOut(duration: 0.3), value: clover.progressFraction, reduceMotion: reduceMotion)
                             }
                         }
                         .frame(height: 6)

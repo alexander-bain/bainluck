@@ -332,6 +332,7 @@ def _default_profile() -> dict[str, Any]:
         "served_duels": {},
         "served_duel_order": [],
         "seen_card_ids": [],
+        "offered_draft_keys": [],
         "last_turn": None,
     }
 
@@ -354,6 +355,8 @@ def _normalize_profile(raw: Any, *, today_str: str) -> dict[str, Any]:
         base["served_duel_order"] = []
     if not isinstance(base["seen_card_ids"], list):
         base["seen_card_ids"] = []
+    if not isinstance(base["offered_draft_keys"], list):
+        base["offered_draft_keys"] = []
     if base["last_played_day"] != today_str:
         base["duels_today"] = int(base["daily_counts"].get(today_str, 0))
         base["earned_today_cents"] = 0
@@ -559,6 +562,7 @@ def _format_category(market: FuturesMarket) -> str:
 _STAGED_ID_BASE = 800_000_000
 _STAGED_ID_SPAN = 100_000_000
 _MAX_SEEN_CARD_IDS = 600
+_MAX_OFFERED_DRAFT_KEYS = 2000
 # Chips are [10, 30, 50, 70, 90] (20 pts apart), so max error of the nearest chip is 10 pts.
 SPOT_ON_PTS = 10
 _WAVE_BATCH_RE = re.compile(r"-w(\d+)(b)?-", re.IGNORECASE)
@@ -819,125 +823,224 @@ def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
 async def _load_staged_draft_cards(
     db: AsyncSession,
     *,
+    user_id: int,
+    level: str,
     seen_ids: set[int],
+    prior_offered_draft_keys: set[str],
+    eligibility_known: bool = True,
     target_card_id: Optional[int] = None,
-) -> list[dict[str, Any]]:
-    """Deal curated unarchived research draft cards (preferring latest wave, e.g. Wave 9).
+) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
+    """Deal curated wave-matched draft cards strictly scoped to the designated owner.
 
-    Returns unseen cards from the first active batch that still has >= 2 unseen cards
-    so every duel compares apples-to-apples (Combo vs Combo, Discover vs Discover).
-    When ``target_card_id`` is provided, scans all unarchived batches to resolve an
-    already-dealt card cleanly across workers.
+    Fails closed (returns ``([], None)``) whenever eligibility is unknown, the
+    caller is not the designated owner, or any snapshot/grade check fails.
     """
+    if not eligibility_known:
+        return [], None
+    if str(level or "").strip().lower() != "owner":
+        return [], None
     try:
-        from app.routes import admin_utils
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return [], None
+    if uid <= 0:
+        return [], None
+
+    try:
         from app.services import private_card_drafts as drafts_svc
 
-        owner_ids = admin_utils.DEFAULT_ADMIN_USER_IDS
-        if len(owner_ids) != 1:
-            return []
-        owner_uid = next(iter(owner_ids))
+        if not drafts_svc.designated(uid):
+            return [], None
+
+        batches_identity = drafts_svc._identity(uid)
         batches_res = await read_snapshot(
             db,
-            drafts_svc._identity(owner_uid),
+            batches_identity,
             expected_version=drafts_svc.VERSION,
             max_age_s=float("inf"),
         )
-        if not batches_res.ok or batches_res.envelope is None:
-            return []
+        if batches_res.missing:
+            return [], None
+        if (
+            not batches_res.ok
+            or batches_res.envelope is None
+            or batches_res.envelope.identity != batches_identity
+            or not isinstance(batches_res.envelope.payload, dict)
+        ):
+            return [], None
         batches = batches_res.envelope.payload
-        if not isinstance(batches, dict) or not batches:
-            return []
+        if not batches:
+            return [], None
 
-        archived_keys: set[str] = set()
+        archive_identity = drafts_svc._archive_identity(uid)
         arch_res = await read_snapshot(
             db,
-            drafts_svc._archive_identity(owner_uid),
+            archive_identity,
             expected_version=drafts_svc.ARCHIVE_VERSION,
             max_age_s=float("inf"),
         )
-        if arch_res.ok and arch_res.envelope is not None and isinstance(arch_res.envelope.payload, dict):
-            arch_map = arch_res.envelope.payload.get("archived")
-            if isinstance(arch_map, dict):
-                archived_keys = {str(k) for k in arch_map}
+        if arch_res.missing:
+            archived_keys: set[str] = set()
+        elif (
+            arch_res.ok
+            and arch_res.envelope is not None
+            and arch_res.envelope.identity == archive_identity
+            and isinstance(arch_res.envelope.payload, dict)
+            and isinstance(arch_res.envelope.payload.get("archived"), dict)
+        ):
+            archived_keys = {str(k) for k in arch_res.envelope.payload["archived"]}
+        else:
+            return [], None
 
-        active_batch_ids = sorted(
-            str(b) for b in batches if str(b) not in archived_keys and isinstance(batches[b], list)
+        wave_ranks: dict[str, tuple[int, int]] = {}
+        for raw_bid, raw_items in batches.items():
+            bid = str(raw_bid)
+            if bid in archived_keys or not isinstance(raw_items, list):
+                continue
+            wr = _extract_wave_rank(bid)
+            if wr is None or wr[0] < 8:
+                continue
+            wave_ranks[bid] = wr
+
+        if not wave_ranks:
+            return [], None
+
+        active_batch_ids = sorted(wave_ranks)
+
+        if target_card_id is not None:
+            for bid in active_batch_ids:
+                for raw_item in batches[bid]:
+                    if not isinstance(raw_item, dict):
+                        continue
+                    converted = _draft_item_to_duel_card(bid, raw_item)
+                    if converted is not None and int(converted["id"]) == int(target_card_id):
+                        return [converted], None
+            return [], None
+
+        max_wave = max(wave_ranks.values())
+        eligible_batches = [bid for bid in active_batch_ids if wave_ranks[bid] == max_wave]
+        # Prefer combos before discover within the active wave for maximum play-first delight.
+        eligible_batches.sort(key=lambda b: (0 if "combo" in b.lower() else 1, b))
+
+        # Fail-closed per-grader grade & prior-offer checks (no swallowed exceptions).
+        draft_excluded_by_batch: dict[str, set[str]] = {b: set() for b in eligible_batches}
+        owner_grader_tag = f"user:{uid}"
+        g_res = await db.execute(
+            select(RankingGrade.slate_id, RankingGrade.item_key, RankingGrade.grader).where(
+                RankingGrade.surface == drafts_svc.SURFACE,
+                RankingGrade.slate_id.in_(eligible_batches),
+            )
         )
-        if not active_batch_ids:
-            return []
+        for slate_id, item_key, grader in g_res.all():
+            sb = str(slate_id or "")
+            ik = str(item_key or "").strip()
+            if sb not in draft_excluded_by_batch or not ik:
+                continue
+            grader_str = str(grader or "").strip()
+            if not grader_str or not grader_str.startswith("user:") or grader_str == owner_grader_tag:
+                draft_excluded_by_batch[sb].add(ik)
 
-        graded_keys_by_batch: dict[str, set[str]] = {b: set() for b in active_batch_ids}
-        if target_card_id is None:
-            try:
-                g_res = await db.execute(
-                    select(RankingGrade.slate_id, RankingGrade.item_key).where(
-                        RankingGrade.surface == drafts_svc.SURFACE,
-                        RankingGrade.expert.is_(True),
-                        RankingGrade.slate_id.in_(active_batch_ids),
-                    )
-                )
-                for slate_id, item_key in g_res.all():
-                    sb = str(slate_id or "")
-                    if sb in graded_keys_by_batch and item_key:
-                        graded_keys_by_batch[sb].add(str(item_key).strip())
-            except Exception:  # noqa: BLE001 — test mocks may omit query rows
-                pass
+        arena_excluded_ids: set[int] = set()
+        arena_excluded_draft_keys: set[str] = set()
+        a_res = await db.execute(
+            select(RankingGrade.item_key, RankingGrade.served_card_json).where(
+                RankingGrade.surface == TASTE_ARENA_SURFACE
+            )
+        )
+        for item_key, served in a_res.all():
+            exclude_row = False
+            if not isinstance(served, dict) or served.get("user_id") is None:
+                exclude_row = True
+            else:
+                try:
+                    if int(served["user_id"]) == uid:
+                        exclude_row = True
+                except (TypeError, ValueError):
+                    exclude_row = True
+            if not exclude_row:
+                continue
+            if item_key:
+                for part in str(item_key).split(":"):
+                    if part.isdigit():
+                        arena_excluded_ids.add(int(part))
+            if isinstance(served, dict):
+                for cid_key in ("card_a_id", "card_b_id"):
+                    raw_cid = served.get(cid_key)
+                    if isinstance(raw_cid, int) or (isinstance(raw_cid, str) and raw_cid.isdigit()):
+                        arena_excluded_ids.add(int(raw_cid))
+                for b_key, k_key in (
+                    ("draft_batch_a", "draft_key_a"),
+                    ("draft_batch_b", "draft_key_b"),
+                ):
+                    b_val = str(served.get(b_key) or "").strip()
+                    k_val = str(served.get(k_key) or "").strip()
+                    if b_val and k_val:
+                        arena_excluded_draft_keys.add(f"{b_val}:{k_val}")
 
-        ungraded_by_batch: dict[str, list[dict[str, Any]]] = {}
-        for bid in active_batch_ids:
-            cards: list[dict[str, Any]] = []
+        all_by_batch: dict[str, list[dict[str, Any]]] = {}
+        unseen_by_batch: dict[str, list[dict[str, Any]]] = {}
+        for bid in eligible_batches:
+            valid_cards: list[dict[str, Any]] = []
+            unseen_cards: list[dict[str, Any]] = []
             for raw_item in batches[bid]:
                 if not isinstance(raw_item, dict):
-                    continue
-                ik = str(raw_item.get("item_key") or "").strip()
-                if target_card_id is None and ik in graded_keys_by_batch.get(bid, set()):
                     continue
                 converted = _draft_item_to_duel_card(bid, raw_item)
                 if converted is None:
                     continue
-                if target_card_id is not None:
-                    if int(converted["id"]) == int(target_card_id):
-                        return [converted]
+                valid_cards.append(converted)
+                ik = str(converted["draft_item_key"])
+                pair_key = f"{bid}:{ik}"
+                if (
+                    ik in draft_excluded_by_batch[bid]
+                    or pair_key in prior_offered_draft_keys
+                    or pair_key in arena_excluded_draft_keys
+                    or int(converted["id"]) in seen_ids
+                    or int(converted["id"]) in arena_excluded_ids
+                ):
                     continue
-                cards.append(converted)
-            if len(cards) >= 2:
-                ungraded_by_batch[bid] = cards
+                unseen_cards.append(converted)
+            all_by_batch[bid] = valid_cards
+            unseen_by_batch[bid] = unseen_cards
 
-        if target_card_id is not None or not ungraded_by_batch:
-            return []
+        total_cards = sum(len(v) for v in all_by_batch.values())
+        if total_cards == 0:
+            return [], None
 
-        wave_ranks = {
-            bid: wr for bid in ungraded_by_batch if (wr := _extract_wave_rank(bid)) is not None
-        }
-        max_wave = max(wave_ranks.values()) if wave_ranks else None
-        if max_wave is not None and max_wave[0] >= 8:
-            # Skip superseded earlier wave batches (e.g. w7-*) once a newer wave (>=8) is staged.
-            eligible_batches = [
-                bid
-                for bid in sorted(ungraded_by_batch)
-                if wave_ranks.get(bid) == max_wave or bid not in wave_ranks
-            ]
-        else:
-            eligible_batches = sorted(ungraded_by_batch)
-
-        # Prefer combos before discover within the active wave for maximum play-first delight.
-        eligible_batches.sort(
-            key=lambda b: (
-                0 if "combo" in b.lower() else 1,
-                -(wave_ranks[b][0] if b in wave_ranks else -1),
-                -(wave_ranks[b][1] if b in wave_ranks else 0),
-                b,
-            )
+        wave_label = f"Wave {max_wave[0]}{'B' if max_wave[1] else ''}"
+        remaining_cards = sum(
+            len(v) if len(v) >= 2 else 0 for v in unseen_by_batch.values()
         )
+        completed_cards = total_cards - remaining_cards
+
         for bid in eligible_batches:
-            unseen = [c for c in ungraded_by_batch[bid] if int(c["id"]) not in seen_ids]
+            unseen = unseen_by_batch[bid]
             if len(unseen) >= 2:
-                return unseen
-        return []
-    except Exception as exc:  # noqa: BLE001 — fall back cleanly to live futures pool
+                kind_label = "Combos" if "combo" in bid.lower() else "Discover"
+                return unseen, {
+                    "mode": "staged_wave",
+                    "wave_label": wave_label,
+                    "batch_id": bid,
+                    "batch_label": f"{wave_label} · {kind_label}",
+                    "completed_cards": completed_cards,
+                    "total_cards": total_cards,
+                    "remaining_cards": remaining_cards,
+                    "wave_complete": False,
+                }
+
+        return [], {
+            "mode": "wave_complete",
+            "wave_label": wave_label,
+            "batch_id": None,
+            "batch_label": f"{wave_label} Complete",
+            "completed_cards": total_cards,
+            "total_cards": total_cards,
+            "remaining_cards": 0,
+            "wave_complete": True,
+        }
+    except Exception as exc:  # noqa: BLE001 — fail closed on any unknown eligibility error
         logger.debug("taste_arena staged draft load skipped: %s", type(exc).__name__)
-        return []
+        return [], None
 
 
 async def _load_live_candidate_cards(
@@ -1019,16 +1122,58 @@ def _shuffle_multi_options(card: dict[str, Any], *, seed: str) -> dict[str, Any]
     return out
 
 
-async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
+def _collect_draft_key_from_card(card: Any, target: set[str]) -> None:
+    if not isinstance(card, dict):
+        return
+    bid = str(card.get("draft_batch_id") or "").strip()
+    ik = str(card.get("draft_item_key") or "").strip()
+    if bid and ik:
+        target.add(f"{bid}:{ik}")
+
+
+def _collect_card_id_from_card(card: Any, target: set[int]) -> None:
+    if not isinstance(card, dict):
+        return
+    raw_cid = card.get("id")
+    if isinstance(raw_cid, int) or (isinstance(raw_cid, str) and raw_cid.isdigit()):
+        target.add(int(raw_cid))
+
+
+async def build_next_duel(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    level: str = "labeler",
+    free_play: bool = False,
+) -> dict[str, Any]:
     day = today_pt_str()
+    eligibility_known = True
     profile_seen: set[int] = set()
+    prior_offered_draft_keys: set[str] = set()
     try:
         pre_profile = await load_profile(db, user_id, today_str=day)
         for raw_cid in pre_profile.get("seen_card_ids") or []:
             if isinstance(raw_cid, int) or (isinstance(raw_cid, str) and raw_cid.isdigit()):
                 profile_seen.add(int(raw_cid))
-    except Exception:  # noqa: BLE001 — dealt fallback persists durably below
-        pass
+        for raw_dk in pre_profile.get("offered_draft_keys") or []:
+            dk = str(raw_dk or "").strip()
+            if dk:
+                prior_offered_draft_keys.add(dk)
+        served_duels_map = pre_profile.get("served_duels")
+        if isinstance(served_duels_map, dict):
+            for offer in served_duels_map.values():
+                if not isinstance(offer, dict):
+                    continue
+                for side_key in ("card_a", "card_b"):
+                    _collect_card_id_from_card(offer.get(side_key), profile_seen)
+                    _collect_draft_key_from_card(offer.get(side_key), prior_offered_draft_keys)
+        last_turn = pre_profile.get("last_turn")
+        if isinstance(last_turn, dict):
+            for side_key in ("card_a_full", "card_b_full"):
+                _collect_card_id_from_card(last_turn.get(side_key), profile_seen)
+                _collect_draft_key_from_card(last_turn.get(side_key), prior_offered_draft_keys)
+    except Exception:  # noqa: BLE001 — fail closed for private staged drafts below
+        eligibility_known = False
 
     graded_ids: set[int] = set(profile_seen)
     try:
@@ -1039,18 +1184,41 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
             .limit(200)
         )
         for key, served in res.all():
-            if isinstance(served, dict) and served.get("user_id") is not None:
+            if not isinstance(served, dict) or served.get("user_id") is None:
+                continue
+            try:
                 if int(served["user_id"]) != int(user_id):
                     continue
+            except (TypeError, ValueError):
+                continue
             if not key or ":" not in key:
                 continue
             for part in key.split(":"):
                 if part.isdigit():
                     graded_ids.add(int(part))
     except Exception:  # noqa: BLE001
-        pass
+        eligibility_known = False
 
-    staged_cards = await _load_staged_draft_cards(db, seen_ids=graded_ids)
+    staged_cards: list[dict[str, Any]] = []
+    deck_meta: Optional[dict[str, Any]] = None
+    if not free_play:
+        staged_cards, deck_meta = await _load_staged_draft_cards(
+            db,
+            user_id=user_id,
+            level=level,
+            seen_ids=profile_seen,
+            prior_offered_draft_keys=prior_offered_draft_keys,
+            eligibility_known=eligibility_known,
+        )
+
+    if deck_meta is not None and deck_meta.get("wave_complete"):
+        return {
+            "duel_id": f"wave_done_{secrets.token_hex(4)}",
+            "card_a": _strip_odds_for_client(_FALLBACK_CARDS[0]),
+            "card_b": _strip_odds_for_client(_FALLBACK_CARDS[1]),
+            "deck": deck_meta,
+        }
+
     if len(staged_cards) >= 2:
         chosen = _pick_same_kind_pair(staged_cards)
     else:
@@ -1059,10 +1227,26 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
         unseen = [c for c in pool if c["id"] not in graded_ids]
         source_pool = unseen if len(unseen) >= 2 else pool
         chosen = _pick_same_kind_pair(source_pool)
+        deck_meta = {
+            "mode": "live_pool",
+            "wave_label": None,
+            "batch_id": None,
+            "batch_label": "Open Practice · Live Markets",
+            "completed_cards": None,
+            "total_cards": None,
+            "remaining_cards": None,
+            "wave_complete": False,
+        }
     duel_id = f"duel_{secrets.token_hex(8)}"
     card_a = _shuffle_multi_options(chosen[0], seed=f"{duel_id}:a")
     card_b = _shuffle_multi_options(chosen[1], seed=f"{duel_id}:b")
     is_check = random.random() < 0.15
+    dealt_draft_keys: list[str] = []
+    for dealt_card in (card_a, card_b):
+        bid = str(dealt_card.get("draft_batch_id") or "").strip()
+        ik = str(dealt_card.get("draft_item_key") or "").strip()
+        if bid and ik:
+            dealt_draft_keys.append(f"{bid}:{ik}")
 
     # Persist served duel offer AND attention-check registration durably so
     # cross-worker submits always score against the exact original ordered offer
@@ -1101,6 +1285,17 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
             served_duels = {k: v for k, v in served_duels.items() if k in keep_keys}
             profile["served_duels"] = served_duels
             profile["served_duel_order"] = raw_order
+
+            if dealt_draft_keys:
+                offered_keys = [
+                    str(k) for k in (profile.get("offered_draft_keys") or []) if str(k).strip()
+                ]
+                seen_offered = set(offered_keys)
+                for dk in dealt_draft_keys:
+                    if dk not in seen_offered:
+                        offered_keys.append(dk)
+                        seen_offered.add(dk)
+                profile["offered_draft_keys"] = offered_keys[-_MAX_OFFERED_DRAFT_KEYS:]
 
             if is_check:
                 check_ids = list(profile.get("check_duel_ids") or [])
@@ -1150,19 +1345,31 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
         "duel_id": duel_id,
         "card_a": _strip_odds_for_client(card_a),
         "card_b": _strip_odds_for_client(card_b),
+        "deck": deck_meta,
     }
 
 
 async def _resolve_card_for_turn(
-    db: AsyncSession, card_id: int, cached: Optional[dict[str, Any]]
+    db: AsyncSession,
+    card_id: int,
+    cached: Optional[dict[str, Any]],
+    *,
+    user_id: int = 0,
+    level: str = "labeler",
 ) -> dict[str, Any]:
     if cached and int(cached.get("id", -1)) == int(card_id):
         return cached
     if card_id in _FALLBACK_BY_ID:
         return _FALLBACK_BY_ID[card_id]
     if _STAGED_ID_BASE <= int(card_id) < (_STAGED_ID_BASE + _STAGED_ID_SPAN):
-        matched = await _load_staged_draft_cards(
-            db, seen_ids=set(), target_card_id=int(card_id)
+        matched, _meta = await _load_staged_draft_cards(
+            db,
+            user_id=user_id,
+            level=level,
+            seen_ids=set(),
+            prior_offered_draft_keys=set(),
+            eligibility_known=True,
+            target_card_id=int(card_id),
         )
         if matched:
             return matched[0]
@@ -1483,8 +1690,12 @@ async def submit_duel_turn(
     # feedback (without holding _USER_LOCKS across an optional Gemini HTTP call)
     # so cold workers produce the exact same reply as warm workers.
     day = today_pt_str()
-    pre_card_a = await _resolve_card_for_turn(db, card_a_id, pending.get("card_a"))
-    pre_card_b = await _resolve_card_for_turn(db, card_b_id, pending.get("card_b"))
+    pre_card_a = await _resolve_card_for_turn(
+        db, card_a_id, pending.get("card_a"), user_id=user_id, level=level
+    )
+    pre_card_b = await _resolve_card_for_turn(
+        db, card_b_id, pending.get("card_b"), user_id=user_id, level=level
+    )
     try:
         pre_profile = await load_profile(db, user_id, today_str=day)
     except DurableWriteError:

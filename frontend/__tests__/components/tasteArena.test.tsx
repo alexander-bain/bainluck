@@ -1,6 +1,29 @@
 /** @jest-environment jsdom */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("@/components/admin/AdminAuthProvider", () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) =>
+    React.createElement(React.Fragment, null, children),
+  useAdminAuth: () => ({
+    secret: "tok-owner",
+    mode: "account",
+    email: "owner@example.com",
+    userId: 1,
+    displayName: "Alex",
+    accessLevel: "owner",
+    clearSecret: jest.fn(),
+  }),
+}));
+
+import TasteArenaPage from "@/app/grade/arena/page";
 import CloverCompanion from "@/components/grade/CloverCompanion";
 import OwnerArenaCockpit from "@/components/grade/OwnerArenaCockpit";
 import TasteArenaDuel from "@/components/grade/TasteArenaDuel";
@@ -610,5 +633,170 @@ describe("OwnerArenaCockpit", () => {
       />,
     );
     expect(container.querySelector('[data-testid="delta-a"]')?.textContent).toContain("Spot on · 9 pts off");
+  });
+
+  it("renders Wave 9 progress bar and Wave 9 complete stop state switching to live markets", async () => {
+    const requestedUrls: string[] = [];
+    let duelStep = 0;
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            user_id: 1,
+            clover: makeClover(1, 20),
+            wallet: {
+              rate_cents: 0,
+              earned_today_cents: 0,
+              unpaid_balance_cents: 0,
+              lifetime_paid_cents: 0,
+              recent_payouts: [],
+            },
+            is_owner: true,
+            has_previous_duel: false,
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        duelStep += 1;
+        if (duelStep === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              duel_id: "duel_w9_1",
+              card_a: cardA,
+              card_b: cardB,
+              deck: {
+                mode: "staged_wave",
+                wave_label: "Wave 9",
+                batch_id: "label-drafts-w9-combos-20261221",
+                batch_label: "Wave 9 · Combos",
+                completed_cards: 2,
+                total_cards: 10,
+                remaining_cards: 8,
+                wave_complete: false,
+              },
+            }),
+            text: async () => "{}",
+          } as unknown as Response);
+        }
+        if (duelStep === 2) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              duel_id: "wave_done_1",
+              card_a: cardA,
+              card_b: cardB,
+              deck: {
+                mode: "wave_complete",
+                wave_label: "Wave 9",
+                batch_id: null,
+                batch_label: "Wave 9 Complete",
+                completed_cards: 10,
+                total_cards: 10,
+                remaining_cards: 0,
+                wave_complete: true,
+              },
+            }),
+            text: async () => "{}",
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            duel_id: "duel_free_1",
+            card_a: cardA,
+            card_b: cardB,
+            deck: {
+              mode: "live_pool",
+              wave_label: null,
+              batch_id: null,
+              batch_label: "Open Practice · Live Markets",
+              completed_cards: null,
+              total_cards: null,
+              remaining_cards: null,
+              wave_complete: false,
+            },
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...sampleResult,
+            earned_cents: 0,
+            clover_state: makeClover(1, 40),
+            wallet: {
+              rate_cents: 0,
+              earned_today_cents: 0,
+              unpaid_balance_cents: 0,
+              lifetime_paid_cents: 0,
+              recent_payouts: [],
+            },
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => "{}",
+      } as unknown as Response);
+    }) as unknown as typeof fetch;
+
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    await renderNode(<TasteArenaPage />);
+    await flush();
+
+    // Initial staged wave request keeps exact path without ?free_play=true.
+    expect(requestedUrls.some((u) => u.endsWith("/api/admin/taste-arena/next-duel"))).toBe(true);
+    const progress = container.querySelector('[data-testid="arena-wave-progress"]');
+    expect(progress?.textContent).toContain("Wave 9 · Combos");
+    expect(progress?.textContent).toContain("2/10 done · 8 left");
+
+    // Complete duel -> Next duel hits Wave 9 complete stop card
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const stopCard = container.querySelector('[data-testid="arena-wave-complete"]');
+    expect(stopCard?.textContent).toContain("Wave 9 complete!");
+    expect(container.querySelector('[data-testid="taste-arena-duel"]')).toBeNull();
+
+    // Tap "Practice on live markets" -> calls ?free_play=true and shows Open Practice pill
+    await act(async () => {
+      (container.querySelector('[data-testid="practice-live-markets-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    expect(requestedUrls.some((u) => u.includes("/api/admin/taste-arena/next-duel?free_play=true"))).toBe(true);
+    expect(container.querySelector('[data-testid="arena-open-practice-pill"]')?.textContent).toContain(
+      "Open Practice · Live Markets",
+    );
+    expect(container.querySelector('[data-testid="taste-arena-duel"]')).not.toBeNull();
   });
 });

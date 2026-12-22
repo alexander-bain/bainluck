@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TasteArenaView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var model = TasteArenaViewModel()
     @Environment(\.dismiss) private var dismiss
     @State private var showOwnerSheet = false
@@ -28,6 +29,50 @@ struct TasteArenaView: View {
                         .foregroundStyle(DS.textSecondaryReadable)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
+                    if let deck = model.currentDuel?.deck {
+                        if deck.mode == "staged_wave",
+                           let completed = deck.completedCards,
+                           let total = deck.totalCards,
+                           total > 0 {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(deck.batchLabel)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DS.textPrimary)
+                                    Spacer()
+                                    Text("\(completed)/\(total) done\(deck.remainingCards.map { " · \($0) left" } ?? "")")
+                                        .font(.caption2.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                }
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(DS.trackBg)
+                                        Capsule()
+                                            .fill(DS.emerald)
+                                            .frame(width: geo.size.width * max(0.04, min(1.0, Double(completed) / Double(total))))
+                                            .motionAnimation(.easeOut(duration: 0.3), value: completed, reduceMotion: reduceMotion)
+                                    }
+                                }
+                                .frame(height: 6)
+                            }
+                            .padding(12)
+                            .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
+                        } else if deck.mode == "live_pool" {
+                            HStack {
+                                Text("Open Practice · Live Markets")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(DS.cardBg, in: Capsule())
+                                    .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                Spacer()
+                            }
+                        }
+                    }
+
                     if let error = model.errorMessage {
                         Text(error)
                             .font(.caption.weight(.medium))
@@ -40,6 +85,36 @@ struct TasteArenaView: View {
                     if model.loading && model.currentDuel == nil {
                         ProgressView("Dealing your next duel…")
                             .padding(.vertical, 40)
+                    } else if let deck = model.currentDuel?.deck, deck.waveComplete && !model.freePlayMode {
+                        VStack(spacing: 12) {
+                            Text("\(deck.waveLabel ?? "Wave") complete!")
+                                .font(.headline)
+                                .foregroundStyle(DS.textPrimary)
+                            Text(
+                                deck.totalCards.map { "You finished all \($0) staged cards in this wave." }
+                                    ?? "You finished every staged card in this wave."
+                            )
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .multilineTextAlignment(.center)
+                            HStack(spacing: 10) {
+                                Button("Practice on live markets") {
+                                    Task { await model.startFreePlay() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(DS.emerald)
+                                if model.canGoBack {
+                                    Button("Back") {
+                                        Task { await model.goBackToPreviousDuel() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
                     } else if let duel = model.currentDuel {
                         duelCardView(
                             side: "A",
@@ -276,7 +351,7 @@ struct TasteArenaView: View {
                                     Capsule()
                                         .fill(DS.trackBg)
                                 }
-                                .animation(.easeOut(duration: 0.4), value: actualPct)
+                                .motionAnimation(.easeOut(duration: 0.4), value: actualPct, reduceMotion: reduceMotion)
                             }
                             .frame(height: 10)
                         }
@@ -365,7 +440,7 @@ struct TasteArenaView: View {
                                 RoundedRectangle(cornerRadius: 14)
                                     .fill(isLeader ? DS.emerald.opacity(0.18) : DS.trackBg)
                                     .frame(width: geo.size.width * max(0.05, Double(pct) / 100.0))
-                                    .animation(.easeOut(duration: 0.4), value: pct)
+                                    .motionAnimation(.easeOut(duration: 0.4), value: pct, reduceMotion: reduceMotion)
                             }
                             HStack(alignment: .top, spacing: 8) {
                                 if picked {

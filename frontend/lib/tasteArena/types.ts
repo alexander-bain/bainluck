@@ -67,10 +67,22 @@ export interface RevealedOption {
   pct: number;
 }
 
+export interface DeckProgress {
+  mode: "staged_wave" | "wave_complete" | "live_pool";
+  wave_label: string | null;
+  batch_id: string | null;
+  batch_label: string;
+  completed_cards: number | null;
+  total_cards: number | null;
+  remaining_cards: number | null;
+  wave_complete: boolean;
+}
+
 export interface NextDuelResponse {
   duel_id: string;
   card_a: DuelCard;
   card_b: DuelCard;
+  deck?: DeckProgress;
 }
 
 export interface TurnResponse {

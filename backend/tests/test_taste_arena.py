@@ -970,7 +970,7 @@ def test_cross_worker_original_offer_preserved_when_live_card_reorders_or_evicts
     async def _fake_deal_cards(_db, *, exclude_ids):
         return [original_card_a, original_card_b]
 
-    async def _fake_changed_lookup(_db, card_id, cached):
+    async def _fake_changed_lookup(_db, card_id, cached, **_kwargs):
         if int(card_id) == 910:
             return reordered_card_a
         return original_card_b
@@ -1052,7 +1052,7 @@ def test_cold_worker_companion_quip_matches_warm_worker_when_live_card_changes()
         async def _fake_deal(_db, *, exclude_ids):
             return [orig_card_a, orig_card_b]
 
-        async def _fake_lookup(_db, card_id, cached):
+        async def _fake_lookup(_db, card_id, cached, **_kwargs):
             if cached and int(cached.get("id", -1)) == int(card_id):
                 return cached
             return changed_card_a if int(card_id) == 920 else orig_card_b
@@ -1222,7 +1222,7 @@ def test_cold_worker_prelock_unavailable_recomputes_quip_from_recovered_offer():
     async def _fake_deal(_db, *, exclude_ids):
         return [orig_card_a, orig_card_b]
 
-    async def _fake_lookup(_db, card_id, cached):
+    async def _fake_lookup(_db, card_id, cached, **_kwargs):
         return changed_card_a if int(card_id) == 940 else orig_card_b
 
     async def _flaky_prelock_load_profile(*args, **kwargs):
@@ -1591,8 +1591,346 @@ def test_staged_latest_wave_drafts_dealt_first_with_footer_context_and_per_user_
         assert duel2["card_a"]["kind"] == "binary"
         assert duel2["card_b"]["kind"] == "binary"
 
-        # Separate helper still gets full untouched w9_combos!
-        helper_duel = TestClient(helper_app).get("/api/admin/taste-arena/next-duel").json()
-        assert helper_duel["card_a"]["date_line"] == "versus"
+        # Separate helper MUST NOT receive owner's private drafts -> gets live_pool!
+        helper_client = TestClient(helper_app)
+        helper_duel = helper_client.get("/api/admin/taste-arena/next-duel").json()
+        assert helper_duel["deck"]["mode"] == "live_pool"
+        assert helper_duel["deck"]["wave_complete"] is False
+        assert helper_duel["card_a"]["id"] < svc._STAGED_ID_BASE
+        assert helper_duel["card_b"]["id"] < svc._STAGED_ID_BASE
+
+        # Helper cannot resolve an owner's staged draft card ID via POST /turn.
+        owner_staged_id = duel["card_a"]["id"]
+        helper_turn = helper_client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": "duel_helper_probe",
+                "card_a_id": owner_staged_id,
+                "card_b_id": duel2["card_a"]["id"],
+                "guess_a": 0,
+                "guess_b": 50,
+                "verdict": "both_dull",
+                "play_ms": 1200,
+                "enable_llm_quip": False,
+            },
+        ).json()
+        assert "Super Bowl" not in helper_turn["reveal_line_a"]
+        assert "Artemis" not in helper_turn["reveal_line_a"]
+
+
+def test_staged_draft_two_graders_prior_offers_wave_complete_and_free_play():
+    from app.routes import admin_utils
+    from app.services import private_card_drafts as drafts_svc
+
+    owner_uid = next(iter(admin_utils.DEFAULT_ADMIN_USER_IDS))
+    other_owner_uid = owner_uid + 500
+    w9_combos = "label-drafts-w9-combos-20261221"
+    w9_discover = "label-drafts-w9-discover-20261221"
+    waveless = "label-drafts-no-wave-extra"
+
+    draft_payload = {
+        waveless: [
+            {
+                "item_key": "nw:01",
+                "card": {
+                    "title": "Waveless card 1",
+                    "category": "Tech",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 50}, {"label": "No", "percent": 50}],
+                },
+            },
+            {
+                "item_key": "nw:02",
+                "card": {
+                    "title": "Waveless card 2",
+                    "category": "Tech",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 60}, {"label": "No", "percent": 40}],
+                },
+            },
+        ],
+        w9_combos: [
+            {
+                "item_key": "w9c:1",
+                "card": {
+                    "title": "Wave 9 Combo A",
+                    "category": "Sports",
+                    "date_line": "versus",
+                    "layout": "rows",
+                    "preview_rows": [{"label": "Opt A", "percent": 62}, {"label": "Opt B", "percent": 38}],
+                },
+            },
+            {
+                "item_key": "w9c:2",
+                "card": {
+                    "title": "Wave 9 Combo B",
+                    "category": "Tech",
+                    "date_line": "versus",
+                    "layout": "rows",
+                    "preview_rows": [{"label": "Opt C", "percent": 55}, {"label": "Opt D", "percent": 45}],
+                },
+            },
+        ],
+        w9_discover: [
+            {
+                "item_key": "w9d:1",
+                "card": {
+                    "title": "Wave 9 Discover A",
+                    "category": "Culture",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 40}, {"label": "No", "percent": 60}],
+                },
+            },
+            {
+                "item_key": "w9d:2",
+                "card": {
+                    "title": "Wave 9 Discover B",
+                    "category": "Economics",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 70}, {"label": "No", "percent": 30}],
+                },
+            },
+        ],
+    }
+
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload=draft_payload,
+        source="labeling",
+    )
+
+    owner_app, _ = _build_test_app(level="owner", user_id=owner_uid, db=_make_mock_db())
+    other_owner_app, _ = _build_test_app(level="owner", user_id=other_owner_uid, db=_make_mock_db())
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        owner_client = TestClient(owner_app)
+        other_client = TestClient(other_owner_app)
+
+        # Non-designated owner account NEVER reads owner's drafts.
+        other_duel = other_client.get("/api/admin/taste-arena/next-duel").json()
+        assert other_duel["deck"]["mode"] == "live_pool"
+
+        # 1st deal offers w9_combos (2/4 remaining -> 0/4 completed before submit)
+        d1 = owner_client.get("/api/admin/taste-arena/next-duel").json()
+        assert d1["deck"]["mode"] == "staged_wave"
+        assert d1["deck"]["wave_label"] == "Wave 9"
+        assert d1["deck"]["batch_id"] == w9_combos
+        assert d1["deck"]["total_cards"] == 4
+        assert d1["deck"]["completed_cards"] == 0
+        assert d1["deck"]["remaining_cards"] == 4
+        # Prior offers persisted immediately even BEFORE POST /turn!
+        offered = store[svc.profile_identity(owner_uid)].payload["offered_draft_keys"]
+        assert f"{w9_combos}:w9c:1" in offered
+        assert f"{w9_combos}:w9c:2" in offered
+
+        # 2nd deal WITHOUT submitting d1 MUST NOT repeat w9_combos -> advances to w9_discover!
+        d2 = owner_client.get("/api/admin/taste-arena/next-duel").json()
+        assert d2["deck"]["mode"] == "staged_wave"
+        assert d2["deck"]["batch_id"] == w9_discover
+        assert d2["deck"]["completed_cards"] == 2
+        assert d2["deck"]["remaining_cards"] == 2
+
+        # 3rd deal reaches finite wave_complete stop state (never loops into waveless or live junk!).
+        d3 = owner_client.get("/api/admin/taste-arena/next-duel").json()
+        assert d3["deck"]["mode"] == "wave_complete"
+        assert d3["deck"]["wave_complete"] is True
+        assert d3["deck"]["wave_label"] == "Wave 9"
+        assert d3["deck"]["completed_cards"] == 4
+        assert d3["deck"]["total_cards"] == 4
+        assert d3["deck"]["remaining_cards"] == 0
+
+        # Explicit ?free_play=true enters open practice on live pool!
+        d4 = owner_client.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert d4["deck"]["mode"] == "live_pool"
+        assert d4["deck"]["wave_complete"] is False
+
+
+def test_staged_draft_waveless_only_excluded_and_unknown_eligibility_fails_closed():
+    from app.routes import admin_utils
+    from app.services import private_card_drafts as drafts_svc
+
+    owner_uid = next(iter(admin_utils.DEFAULT_ADMIN_USER_IDS))
+    w9_batch = "label-drafts-w9-only-20261221"
+    waveless_only = {
+        "label-drafts-no-wave-only": [
+            {
+                "item_key": "x:1",
+                "card": {
+                    "title": "Waveless 1",
+                    "category": "Tech",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 50}, {"label": "No", "percent": 50}],
+                },
+            },
+            {
+                "item_key": "x:2",
+                "card": {
+                    "title": "Waveless 2",
+                    "category": "Tech",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 60}, {"label": "No", "percent": 40}],
+                },
+            },
+        ]
+    }
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload=waveless_only,
+        source="labeling",
+    )
+    owner_app, _ = _build_test_app(level="owner", user_id=owner_uid, db=_make_mock_db())
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        res = TestClient(owner_app).get("/api/admin/taste-arena/next-duel").json()
+        assert res["deck"]["mode"] == "live_pool"
+
+    # Now stage a valid Wave 9 batch and verify every fail-closed condition.
+    w9_payload = {
+        w9_batch: [
+            {
+                "item_key": "k:1",
+                "card": {
+                    "title": "W9 Card 1",
+                    "category": "Tech",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 50}, {"label": "No", "percent": 50}],
+                },
+            },
+            {
+                "item_key": "k:2",
+                "card": {
+                    "title": "W9 Card 2",
+                    "category": "Tech",
+                    "date_line": "Open",
+                    "layout": "binary",
+                    "preview_rows": [{"label": "Yes", "percent": 60}, {"label": "No", "percent": 40}],
+                },
+            },
+        ]
+    }
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload=w9_payload,
+        source="labeling",
+    )
+
+    # 1. Corrupt archive snapshot -> fail closed (live_pool)
+    store[drafts_svc._archive_identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._archive_identity(owner_uid),
+        schema_version=drafts_svc.ARCHIVE_VERSION,
+        payload={"not_archived": True},
+        source="labeling",
+    )
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        res = TestClient(owner_app).get("/api/admin/taste-arena/next-duel").json()
+        assert res["deck"]["mode"] == "live_pool"
+    store.pop(drafts_svc._archive_identity(owner_uid), None)
+
+    # 2. Failed profile read -> eligibility_known=False -> live_pool (no private drafts)
+    async def _run_failed_profile():
+        with (
+            _patch_store(fake_read, fake_publish, fake_cas),
+            patch.object(svc, "load_profile", side_effect=RuntimeError("db down")),
+        ):
+            cards, meta = await svc._load_staged_draft_cards(
+                _make_mock_db(),
+                user_id=owner_uid,
+                level="owner",
+                seen_ids=set(),
+                prior_offered_draft_keys=set(),
+                eligibility_known=False,
+            )
+            assert cards == [] and meta is None
+
+    asyncio.run(_run_failed_profile())
+
+    # 3. Failed RankingGrade lookup on either surface -> fail closed (returns [], None)
+    class _FailOnDraftQueryDB:
+        async def execute(self, stmt):
+            text = str(stmt)
+            if "ranking_grades" in text:
+                raise RuntimeError("ranking_grades unavailable")
+            return await _make_mock_db().execute(stmt)
+
+    async def _run_failed_grades():
+        with _patch_store(fake_read, fake_publish, fake_cas):
+            cards, meta = await svc._load_staged_draft_cards(
+                _FailOnDraftQueryDB(),
+                user_id=owner_uid,
+                level="owner",
+                seen_ids=set(),
+                prior_offered_draft_keys=set(),
+                eligibility_known=True,
+            )
+            assert cards == [] and meta is None
+
+    asyncio.run(_run_failed_grades())
+
+    # 4. Unattributed row (user_id=None on TASTE_ARENA_SURFACE) excludes the draft card -> wave_complete!
+    class _UnattributedArenaDB:
+        async def execute(self, stmt):
+            text = str(stmt)
+            res = MagicMock()
+            if "ranking_grades" in text and "served_card_json" in text:
+                res.all.return_value = [
+                    ("1:2", {"draft_batch_a": w9_batch, "draft_key_a": "k:1", "user_id": None})
+                ]
+                return res
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            return res
+
+    async def _run_unattributed():
+        with _patch_store(fake_read, fake_publish, fake_cas):
+            cards, meta = await svc._load_staged_draft_cards(
+                _UnattributedArenaDB(),
+                user_id=owner_uid,
+                level="owner",
+                seen_ids=set(),
+                prior_offered_draft_keys=set(),
+                eligibility_known=True,
+            )
+            assert cards == []
+            assert meta is not None and meta["wave_complete"] is True
+
+    asyncio.run(_run_unattributed())
+
+    # 5. Blank/legacy grader on drafts_svc.SURFACE excludes the draft card -> wave_complete!
+    class _LegacyDraftGraderDB:
+        async def execute(self, stmt):
+            text = str(stmt)
+            res = MagicMock()
+            if "ranking_grades" in text and "served_card_json" not in text:
+                res.all.return_value = [(w9_batch, "k:1", "legacy-display-name")]
+                return res
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            return res
+
+    async def _run_legacy_grader():
+        with _patch_store(fake_read, fake_publish, fake_cas):
+            cards, meta = await svc._load_staged_draft_cards(
+                _LegacyDraftGraderDB(),
+                user_id=owner_uid,
+                level="owner",
+                seen_ids=set(),
+                prior_offered_draft_keys=set(),
+                eligibility_known=True,
+            )
+            assert cards == []
+            assert meta is not None and meta["wave_complete"] is True
+
+    asyncio.run(_run_legacy_grader())
 
 
