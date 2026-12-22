@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from .pair_history import PREFIX, PairHistory
 from .schema import sha256_json
 from .split_guard import story_components
 
@@ -31,6 +32,16 @@ def _choice_exposures(conn):
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='comparison_keys'"
     ).fetchone():
         yield from conn.execute("SELECT grader_key,identity FROM comparison_keys")
+    # Older imports stored pair keys as unlinked singles. Recover structural
+    # exclusions on read without altering those judgments or reading grades.
+    history = PairHistory(conn)
+    for grader, slate, item in conn.execute(
+        """SELECT grader_id,slate_id,item_key FROM unified_judgments
+           WHERE slate_id LIKE ?""",
+        (PREFIX + "%",),
+    ):
+        for ref in history.keys(slate, item):
+            yield _grader_key(grader), choice_identity(ref)
     for grader, left, right in conn.execute(
         """SELECT grader_id, json_extract(shown_text_json,'$.left_keys'),
                   json_extract(shown_text_json,'$.right_keys')
@@ -53,12 +64,13 @@ def _resolved_choices(conn, bindings):
         if identity.startswith("fun:"):
             choices.setdefault(identity, set()).add(grader)
     if choices:
-        for source, external, story in conn.execute(
-            """SELECT source,external_id,story_cluster_id FROM market_atoms
+        for source, external, mid, story in conn.execute(
+            """SELECT source,external_id,market_id,story_cluster_id FROM market_atoms
                WHERE atom_kind IN ('binary_market','field_market')"""
         ):
-            for grader in choices.get(choice_identity(f"fun:{source}:{external}"), ()):
-                yield grader, story
+            for ref in (f"fun:{source}:{external}", f"market:{mid}"):
+                for grader in choices.get(choice_identity(ref), ()):
+                    yield grader, story
 
 
 def inherited_exposures(conn):
