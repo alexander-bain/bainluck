@@ -35,7 +35,6 @@ PRIVATE = {"Cache-Control": "private, no-store"}
 MAX_BYTES = 1024 * 1024
 _FIRST_SHOWN_MAX_CAS_RETRIES = 3
 _BATCH_ID_RE = re.compile(r"^label-drafts-[a-z0-9][a-z0-9_-]{0,49}$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class _Input(BaseModel):
