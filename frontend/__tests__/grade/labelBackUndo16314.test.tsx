@@ -1380,6 +1380,8 @@ describe("#16314 Back / Undo on /grade/label", () => {
       { total_items: 2, done_count: 0 },
       { total_items: 2, done_count: 1, answer_counts: { keep: 1 } }, // contradicts 2 acknowledged cards
       { total_items: 2, done_count: 3 },
+      { total_items: 4, done_count: 3, answer_counts: { keep: 3 } }, // exceeds known eligible count
+      { total_items: 4, done_count: 4, answer_counts: { keep: 4 } }, // exceeds known eligible count
       { total_items: 1, done_count: 1 }, // smaller than eligible count
     ];
     for (const override of badSummaries) {
@@ -1471,6 +1473,8 @@ describe("#16314 Back / Undo on /grade/label", () => {
         expect(text).not.toContain("1.5 of 2");
         expect(text).not.toContain("1 of 2");
         expect(text).not.toContain("3 of 2");
+        expect(text).not.toContain("3 of 3");
+        expect(text).not.toContain("4 of 4");
         expect(text).not.toContain("No saved answers yet");
         expect(container.querySelector('[data-testid="label-summary-back-button"]')).not.toBeNull();
       } finally {
@@ -1481,10 +1485,12 @@ describe("#16314 Back / Undo on /grade/label", () => {
       }
     }
 
-    // Reopening a completed 2/2 set via View summary rejects 0/2 and 1/2, accepts raw 4/2 as "2 of 2".
+    // Reopening a completed 2/2 set via View summary rejects 0/2, 1/2, 3/4, and 4/4, accepts raw 4/2 as "2 of 2".
     for (const reopenCase of [
       { total_items: 2, done_count: 0, expectOk: false },
       { total_items: 2, done_count: 1, expectOk: false },
+      { total_items: 4, done_count: 3, expectOk: false },
+      { total_items: 4, done_count: 4, expectOk: false },
       { total_items: 4, done_count: 2, expectOk: true },
     ]) {
       global.fetch = jest.fn(async (input: RequestInfo | URL) => {
@@ -1562,6 +1568,130 @@ describe("#16314 Back / Undo on /grade/label", () => {
           expect(text).not.toContain("All saved");
           expect(text).not.toContain("Saved.");
         }
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    }
+  });
+
+  test("Pending summary GET never shows Finished, All saved, or Saved. for active or reopened sets", async () => {
+    const items = makeItems();
+    for (const mode of ["active", "reopen"] as const) {
+      let resolveSummary!: (res: Response) => void;
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/admin/ranking/label/batches")) {
+          return jsonRes({
+            grader: "user:owner-1",
+            batches: [
+              {
+                batch_id: INVENTED_BATCH_ID,
+                title: "Practice Drafts",
+                short_label: "Practice",
+                surface: "label_game_cards",
+                question_kind: "keep_fix_drop",
+                total_items: 2,
+                completed_count: mode === "reopen" ? 2 : 0,
+                example_count: 0,
+              },
+            ],
+          });
+        }
+        if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+          return jsonRes({
+            batch_id: INVENTED_BATCH_ID,
+            title: "Practice Drafts",
+            intro: "Grade each practice card.",
+            surface: "label_game_cards",
+            question_kind: "keep_fix_drop",
+            total_items: 2,
+            already_completed: mode === "reopen" ? 2 : 0,
+            choices: CHOICES,
+            examples: [],
+            items: mode === "reopen" ? [] : items,
+          });
+        }
+        if (url.includes("/api/admin/ranking/label/answers")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          return jsonRes({
+            status: "ok",
+            batch_id: INVENTED_BATCH_ID,
+            surface: "label_game_cards",
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+            grader: "user:owner-1",
+            expert: true,
+          });
+        }
+        if (url.includes("/api/admin/ranking/label/summary")) {
+          return new Promise<Response>((resolve) => {
+            resolveSummary = resolve;
+          });
+        }
+        return jsonRes({});
+      }) as typeof fetch;
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(<UnifiedLabelPage />);
+        });
+        await flushEffects();
+        if (mode === "active") {
+          await openFirstCard(container);
+          await act(async () => {
+            findChoiceButton(container, "Keep").click();
+          });
+          await flushEffects();
+          await act(async () => {
+            findChoiceButton(container, "Keep").click();
+          });
+          await flushEffects(3);
+        } else {
+          const viewBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+            b.textContent?.includes("View summary"),
+          ) as HTMLButtonElement | undefined;
+          expect(viewBtn).toBeDefined();
+          await act(async () => {
+            viewBtn!.click();
+          });
+          await flushEffects(3);
+        }
+        const pendingText = container.textContent || "";
+        expect(pendingText).toContain("Checking totals");
+        expect(pendingText).toContain(
+          mode === "active" ? "Answers saved. Checking totals…" : "Checking set totals…",
+        );
+        expect(pendingText).not.toContain("Finished");
+        expect(pendingText).not.toContain("All saved");
+        expect(pendingText).not.toContain("Saved.");
+
+        await act(async () => {
+          resolveSummary(
+            jsonRes({
+              batch_id: INVENTED_BATCH_ID,
+              surface: "label_game_cards",
+              grader: "user:owner-1",
+              grader_expert: true,
+              title: "Practice Drafts",
+              total_items: 2,
+              done_count: 2,
+              answer_counts: { keep: 2 },
+              check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+            }),
+          );
+        });
+        await flushEffects(4);
+        const doneText = container.textContent || "";
+        expect(doneText).toContain("Finished");
+        expect(doneText).toContain("2 of 2 cards finished");
+        expect(doneText).toContain("Saved.");
       } finally {
         await act(async () => {
           root.unmount();

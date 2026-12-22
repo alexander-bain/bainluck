@@ -539,6 +539,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             (typeof rawSummaryDone !== "number" ||
               !Number.isInteger(rawSummaryDone) ||
               rawSummaryDone < minSummaryDone ||
+              rawSummaryDone > detail.total_items ||
               (typeof rawSummaryTotal === "number" &&
                 Number.isInteger(rawSummaryTotal) &&
                 rawSummaryDone > rawSummaryTotal));
@@ -2170,6 +2171,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const showPeerResults = summary && !inInbox && !comparing;
   const searchesNext = !nextWaitingBatch && secret ? searchRemaining ?? 0 : 0;
 
+  const summaryPending = !summary && !error;
   const summaryUnverified = !summary && Boolean(error);
   const hasAcknowledgedAnswers = sessionSaved > 0 || sessionHistory.length > 0;
 
@@ -2177,7 +2179,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     <Shell balance={balance}>
       <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-          {summaryUnverified ? "Totals unverified" : "Finished"}
+          {summaryUnverified ? "Totals unverified" : summaryPending ? "Checking totals" : "Finished"}
         </p>
         <h1 className="mt-1 text-xl font-semibold text-text-primary">
           {summaryUnverified
@@ -2188,13 +2190,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               : hasAcknowledgedAnswers
               ? "Answers saved. Totals could not be verified."
               : "Could not verify set totals."
+            : summaryPending
+            ? comparing
+              ? "Choices saved. Checking totals…"
+              : hasAcknowledgedAnswers
+              ? "Answers saved. Checking totals…"
+              : "Checking set totals…"
             : comparing
-            ? summary ? `${summary.done_count} choice${summary.done_count === 1 ? "" : "s"} saved` : "Choices saved"
-            : summary
-            ? inInbox && summary.answered_count !== undefined && summary.skipped_count !== undefined
-              ? `${summary.answered_count} answered · ${summary.skipped_count} skipped`
-              : `${summary.done_count} of ${finishTotalItems} cards finished, ${grader}.`
-            : inInbox ? "Set complete" : `All saved, ${grader}.`}
+            ? `${summary!.done_count} choice${summary!.done_count === 1 ? "" : "s"} saved`
+            : inInbox && summary!.answered_count !== undefined && summary!.skipped_count !== undefined
+            ? `${summary!.answered_count} answered · ${summary!.skipped_count} skipped`
+            : `${summary!.done_count} of ${finishTotalItems} cards finished, ${grader}.`}
         </h1>
 
         {consistency && <p className="mt-3 text-sm text-text-primary">{consistency}</p>}
@@ -2295,6 +2301,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ? hasAcknowledgedAnswers
               ? "Your answers were acknowledged, but the set totals could not be verified yet."
               : "Set totals could not be verified yet. Reopen this set to check your progress."
+            : summaryPending
+            ? hasAcknowledgedAnswers
+              ? "Your answers were acknowledged. Waiting for the set summary."
+              : "Waiting for the set summary."
             : wording && summary?.answered_count === 0
             ? "Skips saved."
             : "Saved."}
