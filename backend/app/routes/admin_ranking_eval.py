@@ -4861,13 +4861,26 @@ async def post_unified_label_answer(
     if body.revise:
         if not existing_rows:
             raise HTTPException(status_code=409, detail="No previous grade to revise.")
-        changed = False
-        for row in existing_rows:
-            if row.grade != encoded_grade or row.note != note:
-                row.grade = encoded_grade
-                row.note = note
-                changed = True
-        if changed:
+        latest = existing_rows[0]
+        if latest.grade != encoded_grade or latest.note != note:
+            first_row = existing_rows[-1]
+            preserved_card = (
+                first_row.served_card_json
+                if isinstance(first_row.served_card_json, dict)
+                else item
+            )
+            revised_grade = build_ranking_grade(
+                slate_id=body.batch_id,
+                surface=surface,
+                grader=grader,
+                expert=is_expert,
+                position=body.position,
+                item_key=body.item_key,
+                grade=encoded_grade,
+                note=note,
+                served_card=preserved_card,
+            )
+            db.add(revised_grade)
             await cu_inbox_service.commit_answer(db)
     elif existing_rows:
         if is_check_item:
