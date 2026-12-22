@@ -105,7 +105,7 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
     );
     expect(labelPageSrc).toContain("left");
     expect(labelPageSrc).not.toContain("examples ·");
-    expect(labelPageSrc).toContain("aria-pressed={false}");
+    expect(labelPageSrc).toContain("aria-pressed={Boolean(selected)}");
     expect(labelPageSrc).toContain("[@media(hover:hover)]:hover:bg-surface-elevated");
   });
 
