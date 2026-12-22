@@ -3713,19 +3713,37 @@ async def _load_owner_kept_triage_cards(
         SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["keep"],
         SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["great"],
     )
+    ranked_kept = (
+        select(
+            RankingGrade.item_key,
+            RankingGrade.grade,
+            RankingGrade.graded_at,
+            RankingGrade.id,
+            func.row_number()
+            .over(
+                partition_by=(RankingGrade.grader, RankingGrade.item_key),
+                order_by=(RankingGrade.graded_at.desc(), RankingGrade.id.desc()),
+            )
+            .label("recency"),
+        )
+        .where(
+            RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+            or_(
+                RankingGrade.slate_id == "label-triage-v1",
+                RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
+            ),
+            RankingGrade.expert.is_(True),
+        )
+        .subquery()
+    )
     kept_keys_rows = (
         await db.execute(
-            select(RankingGrade.item_key)
+            select(ranked_kept.c.item_key)
             .where(
-                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                or_(
-                    RankingGrade.slate_id == "label-triage-v1",
-                    RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
-                ),
-                RankingGrade.expert.is_(True),
-                RankingGrade.grade.in_(keep_grades),
+                ranked_kept.c.recency == 1,
+                ranked_kept.c.grade.in_(keep_grades),
             )
-            .order_by(RankingGrade.graded_at.desc())
+            .order_by(ranked_kept.c.graded_at.desc(), ranked_kept.c.id.desc())
             .limit(120)
         )
     ).scalars().all()
@@ -4861,13 +4879,26 @@ async def post_unified_label_answer(
     if body.revise:
         if not existing_rows:
             raise HTTPException(status_code=409, detail="No previous grade to revise.")
-        changed = False
-        for row in existing_rows:
-            if row.grade != encoded_grade or row.note != note:
-                row.grade = encoded_grade
-                row.note = note
-                changed = True
-        if changed:
+        latest = existing_rows[0]
+        if latest.grade != encoded_grade or latest.note != note:
+            first_row = existing_rows[-1]
+            preserved_card = (
+                first_row.served_card_json
+                if isinstance(first_row.served_card_json, dict)
+                else item
+            )
+            revised_grade = build_ranking_grade(
+                slate_id=body.batch_id,
+                surface=surface,
+                grader=grader,
+                expert=is_expert,
+                position=body.position,
+                item_key=body.item_key,
+                grade=encoded_grade,
+                note=note,
+                served_card=preserved_card,
+            )
+            db.add(revised_grade)
             await cu_inbox_service.commit_answer(db)
     elif existing_rows:
         if is_check_item:
@@ -6004,7 +6035,7 @@ async def export_unified_label_answers_with_keys(
         ck_cache_key = (sid, row_grader.lower())
         if ck_cache_key not in check_keys_by_batch_grader:
             resolved_checks: set[str] = set()
-            if clean_batch is not None and r.surface != SURFACE_LABEL_OUTSIDE_100:
+            if sid and r.surface != SURFACE_LABEL_OUTSIDE_100:
                 try:
                     batch_items = get_mixed_batch_items(sid)
                 except KeyError:
@@ -6076,16 +6107,13 @@ async def export_unified_label_answers_with_keys(
         game_meta = _parse_game_card_answer_meta(sid, ikey)
         if game_meta is not None:
             entry.update(game_meta)
-        if clean_batch is not None and r.surface != SURFACE_LABEL_OUTSIDE_100:
-            dedupe_key = (str(r.surface or ""), sid, str(r.grader or "").lower(), ikey)
-            prev_idx = deduped_indices.get(dedupe_key)
-            if prev_idx is not None:
-                if not is_check_key:
-                    exported[prev_idx] = entry
-            else:
-                deduped_indices[dedupe_key] = len(exported)
-                exported.append(entry)
+        dedupe_key = (str(r.surface or ""), sid, str(r.grader or "").lower(), ikey)
+        prev_idx = deduped_indices.get(dedupe_key)
+        if prev_idx is not None:
+            if not is_check_key:
+                exported[prev_idx] = entry
         else:
+            deduped_indices[dedupe_key] = len(exported)
             exported.append(entry)
 
     return {

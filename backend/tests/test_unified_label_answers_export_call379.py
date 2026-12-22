@@ -135,26 +135,29 @@ def test_call379_item5_outside_100_decodes_by_kind() -> None:
         get_mixed_batch_items,
     )
 
-    items_by_kind = {}
+    items_by_kind: dict[str, list[str]] = {
+        "keep_fix_drop": [],
+        "compare_pair": [],
+        "grouping_judge": [],
+    }
     for it in get_mixed_batch_items(BATCH_OUTSIDE_TEST_100):
         kind = str(it.get("kind") or "")
-        if (
-            kind in {"keep_fix_drop", "compare_pair", "grouping_judge"}
-            and kind not in items_by_kind
-        ):
-            items_by_kind[kind] = str(it["item_key"])
-    assert set(items_by_kind) == {"keep_fix_drop", "compare_pair", "grouping_judge"}
+        ikey = str(it.get("item_key") or "")
+        if kind in items_by_kind and ikey and ikey not in items_by_kind[kind]:
+            if len(items_by_kind[kind]) < 3:
+                items_by_kind[kind].append(ikey)
+    assert all(len(keys) == 3 for keys in items_by_kind.values())
 
     now = datetime(2025, 1, 10, 15, 0, tzinfo=timezone.utc)
     rows = []
     idx = 1
     for kind in ("keep_fix_drop", "compare_pair", "grouping_judge"):
-        for grade in ("shareable", "interesting", "neither"):
+        for grade_idx, grade in enumerate(("shareable", "interesting", "neither")):
             rows.append(
                 SimpleNamespace(
                     id=idx,
                     slate_id="label-outside-test-100",
-                    item_key=items_by_kind[kind],
+                    item_key=items_by_kind[kind][grade_idx],
                     surface="label_outside_100",
                     grade=grade,
                     note=f"note-{idx}",
