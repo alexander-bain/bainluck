@@ -242,6 +242,7 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
     expect(pictures).toEqual([
       ["sources", "example"],
       ["matching", "exam"],
+      ["combining", "combining"],
       ["coming-true", "kinds"],
       ["code", "breakages"],
       ["code", "reviewer"],

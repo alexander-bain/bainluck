@@ -364,8 +364,28 @@ async def _any_saved_grade_count(db: AsyncSession, batch: str) -> int:
     return len(rows)
 
 
-async def archive_batch(db: AsyncSession, uid: int, batch: str) -> dict:
-    """Owner-only archive for a superseded unanswered 0/50 draft batch."""
+async def _distinct_answered_item_count(db: AsyncSession, batch: str) -> int:
+    rows = (
+        await db.execute(
+            select(RankingGrade.item_key)
+            .where(
+                RankingGrade.surface == SURFACE,
+                RankingGrade.slate_id == batch,
+            )
+            .distinct()
+        )
+    ).all()
+    return len(rows)
+
+
+async def archive_batch(
+    db: AsyncSession,
+    uid: int,
+    batch: str,
+    *,
+    force: bool = False,
+) -> dict:
+    """Owner-only archive for a superseded unanswered 0/50 (or explicit force=true partial) draft batch."""
     _require(uid)
     await _lock(db, uid)
     batches, _ = await _load(db, uid)
@@ -373,29 +393,48 @@ async def archive_batch(db: AsyncSession, uid: int, batch: str) -> dict:
         raise HTTPException(404, "No such batch.", headers=PRIVATE)
     items = batches[batch]
     archived, version = await _load_archive(db, uid)
+    saved_count = await _any_saved_grade_count(db, batch)
     if batch in archived:
-        return {
+        resp = {
             "batch_id": batch,
             "archived": True,
             "already_archived": True,
             "count": len(items),
-            "saved_answers": 0,
+            "saved_answers": saved_count,
         }
+        if archived[batch].get("forced"):
+            resp["forced"] = True
+        return resp
     if len(items) != ARCHIVE_BATCH_SIZE:
         raise HTTPException(
             409,
             "Only unanswered 50-card draft batches can be archived.",
             headers=PRIVATE,
         )
-    saved_count = await _any_saved_grade_count(db, batch)
+    is_forced = False
     if saved_count > 0:
-        raise HTTPException(
-            409,
-            "Cannot archive a batch with saved answers.",
-            headers=PRIVATE,
-        )
+        if not force:
+            raise HTTPException(
+                409,
+                "Cannot archive a batch with saved answers.",
+                headers=PRIVATE,
+            )
+        distinct_answered = await _distinct_answered_item_count(db, batch)
+        if distinct_answered >= len(items):
+            raise HTTPException(
+                409,
+                "Cannot archive a completed batch.",
+                headers=PRIVATE,
+            )
+        is_forced = True
     now = inbox.utc_now()
-    entry = {"archived_at": now.isoformat(), "archived_by": f"user:{uid}"}
+    entry: dict[str, Any] = {
+        "archived_at": now.isoformat(),
+        "archived_by": f"user:{uid}",
+    }
+    if is_forced:
+        entry["forced"] = True
+        entry["saved_answers_at_archive"] = saved_count
     env = DurableEnvelope.build(
         identity=_archive_identity(uid),
         schema_version=ARCHIVE_VERSION,
@@ -414,12 +453,15 @@ async def archive_batch(db: AsyncSession, uid: int, batch: str) -> dict:
             headers=PRIVATE,
         )
     await inbox.commit_answer(db)
-    return {
+    resp = {
         "batch_id": batch,
         "archived": True,
         "count": len(items),
-        "saved_answers": 0,
+        "saved_answers": saved_count,
     }
+    if is_forced:
+        resp["forced"] = True
+    return resp
 
 
 async def _batch(db: AsyncSession, uid: int, batch: str):
@@ -487,7 +529,29 @@ async def submit(db: AsyncSession, uid: int, body: Any) -> dict:
     prior = grades.get(body.item_key)
     if prior is not None:
         if (prior["grade"], prior["note"]) != (body.answer, note):
-            raise HTTPException(409, "Draft already graded.", headers=PRIVATE)
+            if not body.revise:
+                raise HTTPException(409, "Draft already graded.", headers=PRIVATE)
+            existing_rows = (
+                await db.execute(
+                    select(RankingGrade)
+                    .where(
+                        RankingGrade.surface == SURFACE,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == f"user:{uid}",
+                        RankingGrade.expert.is_(True),
+                        RankingGrade.item_key == body.item_key,
+                    )
+                    .order_by(RankingGrade.graded_at.desc(), RankingGrade.id.desc())
+                )
+            ).scalars().all()
+            if not existing_rows:
+                raise HTTPException(409, "Draft already graded.", headers=PRIVATE)
+            for row in existing_rows:
+                row.grade = code
+                row.note = note
+            await inbox.commit_answer(db)
+    elif body.revise:
+        raise HTTPException(409, "No previous grade to revise.", headers=PRIVATE)
     else:
         db.add(
             build_ranking_grade(

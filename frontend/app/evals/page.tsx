@@ -1,5 +1,6 @@
 "use client";
 
+import CombinationsSection from "@/components/evals/CombinationsSection";
 import ContentUnderstandingSection from "@/components/evals/ContentUnderstandingSection";
 import EvalsSection from "@/components/evals/EvalsSection";
 import ExamSection from "@/components/evals/ExamSection";
@@ -16,7 +17,7 @@ import SourceList from "@/components/evals/SourceList";
 import TestLibrary from "@/components/evals/TestLibrary";
 import TestsForTheTests, { BiteMeter } from "@/components/evals/TestsForTheTests";
 import TopScreen from "@/components/evals/TopScreen";
-import { BreakagesPicture, Chapter, ChecksPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture } from "@/components/evals/Topics";
+import { BreakagesPicture, Chapter, ChecksPicture, CombiningPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture } from "@/components/evals/Topics";
 import Watchers from "@/components/evals/Watchers";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
@@ -24,6 +25,7 @@ import { useEvalsLadderGrades } from "@/components/evals/useEvalsLadderGrades";
 import { useEvalsSearch } from "@/components/evals/useEvalsSearch";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import {
+  COMBINATIONS_COPY,
   CONFUSION_COPY,
   CU_SCORECARD_COPY,
   EVALS_PAGE_TITLE,
@@ -38,6 +40,7 @@ import {
   STORY_COPY,
   WATCHERS_COPY,
 } from "@/lib/evals/copy";
+import { loadCombinationsStudy } from "@/lib/evals/combinationsStudy";
 import { loadCuScorecard } from "@/lib/evals/contentUnderstanding";
 import { loadFunBoard } from "@/lib/evals/funScoreboard";
 import { GAPS, GAPS_REVIEWED_AT } from "@/lib/evals/gaps";
@@ -78,6 +81,7 @@ import { sourcesFor, type EvalsSectionId } from "@/lib/evals/sources";
 /** The sections on the page, in order. Sources list only what these read. */
 const EXAM = loadExam();
 const SIBLING_EXAM = loadSiblingFamilyExam();
+const COMBINATIONS_STUDY = loadCombinationsStudy();
 const RUNS = loadRuns();
 const SCOREBOARD = loadScoreboard();
 const REVIEWER_STUDY = loadReviewerStudy();
@@ -89,6 +93,7 @@ const SECTIONS_ON_PAGE: readonly EvalsSectionId[] = [
   "fun-picks",
   "forward-record",
   ...(EXAM ? (["exam", "confusion"] as const) : []),
+  ...(COMBINATIONS_STUDY ? (["combinations-study"] as const) : []),
   ...(CU_SCORECARD ? (["market-understanding"] as const) : []),
   "timeline",
   ...(REVIEWER_STUDY ? (["tests-for-tests"] as const) : []),
@@ -101,6 +106,7 @@ const SECTION_TITLES: Record<EvalsSectionId, string> = {
   "fun-picks": FUN_TITLE,
   exam: EXAM_COPY.title,
   confusion: CONFUSION_COPY.title,
+  "combinations-study": COMBINATIONS_COPY.title,
   "market-understanding": CU_SCORECARD_COPY.title,
   timeline: TIMELINE_COPY.title,
   "forward-record": FORWARD_COPY.title,
@@ -145,7 +151,9 @@ export default function EvalsPage() {
         {EXAM && <ExamPicture exam={EXAM} />}
       </Chapter>
 
-      <Chapter id="combining" {...STORY_COPY.combining} />
+      <Chapter id="combining" {...STORY_COPY.combining}>
+        {COMBINATIONS_STUDY && <CombiningPicture study={COMBINATIONS_STUDY} />}
+      </Chapter>
 
       <Chapter id="coming-true" {...STORY_COPY.comingTrue}>
         <KindsPicture state={forward} />
@@ -184,6 +192,7 @@ export default function EvalsPage() {
             {EXAM && <ExamSection exam={EXAM} />}
             {EXAM && <RelationReportCard exam={EXAM} />}
             {SIBLING_EXAM && <SiblingFamilyExamSection exam={SIBLING_EXAM} />}
+            {COMBINATIONS_STUDY && <CombinationsSection study={COMBINATIONS_STUDY} />}
             {CU_SCORECARD && <ContentUnderstandingSection scorecard={CU_SCORECARD} />}
             <EvalsSection
               id="timeline"

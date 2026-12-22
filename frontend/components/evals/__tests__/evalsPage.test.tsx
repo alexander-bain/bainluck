@@ -180,6 +180,7 @@ describe("/evals S1 renders the shell", () => {
       "forward-record",
       "exam",
       "confusion",
+      "combinations-study",
       "market-understanding",
       "timeline",
       "tests-for-tests",
@@ -332,11 +333,94 @@ describe("/evals S1 renders the shell", () => {
     const listed = Array.from(page.querySelectorAll("[data-source-id]")).map((s) =>
       s.getAttribute("data-source-id")
     );
-    const onPage = ["fun-picks", "exam", "confusion", "market-understanding", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
+    const onPage = ["fun-picks", "exam", "confusion", "combinations-study", "market-understanding", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
     expect(listed).toEqual(
       EVALS_SOURCES.filter((s) => s.usedBy.some((id) => onPage.includes(id))).map((s) => s.id)
     );
     expect(listed.length).toBe(EVALS_SOURCES.length);
+  });
+
+  it("every Wave 3, Wave 4, Wave 5, and Wave 6 figure attributes to its own wave readback comment, never another wave", async () => {
+    const page = await mountPage();
+    const w3Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-three] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-three"] [data-evals-figure]')),
+    ];
+    expect(w3Nodes.length).toBeGreaterThan(50);
+    for (const fig of w3Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7925935308");
+    }
+
+    const w4Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-four] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-four"] [data-evals-figure]')),
+    ];
+    expect(w4Nodes.length).toBeGreaterThan(50);
+    for (const fig of w4Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7926566975");
+    }
+
+    const w5Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-five] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-five"] [data-evals-figure]')),
+    ];
+    expect(w5Nodes.length).toBeGreaterThan(50);
+    for (const fig of w5Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927062938");
+    }
+
+    const w6FreshnessTable = page.querySelector('[data-testid="evals-wave-six-combos-freshness"]')!;
+    const w6SizeNodes = Array.from(w6FreshnessTable.querySelectorAll('[data-w6-cohort-size] [data-evals-figure]'));
+    expect(w6SizeNodes).toHaveLength(4);
+    for (const fig of w6SizeNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7928311647");
+    }
+    const w6OutcomeNodes = Array.from(w6FreshnessTable.querySelectorAll('[data-w6-cohort-outcome] [data-evals-figure]'));
+    expect(w6OutcomeNodes).toHaveLength(12);
+    for (const fig of w6OutcomeNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");
+    }
+    const freshCtrlRow = w6FreshnessTable.querySelector('[data-w6-combo-cohort="control-fresh"]')!;
+    expect(freshCtrlRow.querySelector('[data-w6-cohort-size]')?.textContent?.trim()).toBe("0");
+    expect(freshCtrlRow.textContent).toContain("No observations");
+    expect(freshCtrlRow.textContent).not.toContain("0 of 10");
+    const archivedCtrlRow = w6FreshnessTable.querySelector('[data-w6-combo-cohort="control-archived"]')!;
+    expect(archivedCtrlRow.querySelector('[data-w6-cohort-size]')?.textContent?.trim()).toBe("10");
+    expect(archivedCtrlRow.textContent).toContain("0 of 10");
+    expect(archivedCtrlRow.textContent).not.toContain("10 of 10");
+
+    const w6Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-six] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-six"] [data-evals-figure]')),
+    ].filter((fig) => !fig.closest('[data-w6-cohort-size]'));
+    expect(w6Nodes.length).toBeGreaterThan(50);
+    for (const fig of w6Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");
+    }
+
+    const w7bExactNodes = Array.from(
+      page.querySelectorAll('[data-w7b-exact-addendum] [data-evals-figure]')
+    );
+    expect(w7bExactNodes).toHaveLength(3);
+    for (const fig of w7bExactNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7933749571");
+    }
+
+    const w7bNodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-seven-b] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-seven-b"] [data-evals-figure]')),
+    ].filter((fig) => !fig.closest('[data-w7b-exact-addendum]'));
+    expect(w7bNodes.length).toBeGreaterThan(50);
+    for (const fig of w7bNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7932730929");
+    }
+
+    const trajectoryText = page.querySelector('[data-testid="evals-three-wave-summary"]')?.textContent ?? "";
+    expect(trajectoryText).toContain("0.717");
+    expect(trajectoryText).toContain("0.815");
+    expect(trajectoryText).toContain("0.928");
+    expect(trajectoryText).toContain("0.417");
+    expect(trajectoryText).toContain("0.936");
   });
 
   it("the words a render assembles pass the bans too", async () => {

@@ -684,6 +684,20 @@ def first_grades(
     return list(first.values())
 
 
+def _row_is_check_snapshot(row) -> bool:
+    """Return True when a stored RankingGrade snapshot explicitly marks a check card."""
+    raw = getattr(row, "served_card_json", None)
+    if not raw:
+        return False
+    try:
+        card = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(card, dict):
+        return False
+    return card.get("is_check") is True or card.get("check_kind") in ("planted", "known_clean")
+
+
 def grades_for_label_scoring(
     rows,
     check_keys: Iterable[str] = (),
@@ -692,11 +706,18 @@ def grades_for_label_scoring(
 ) -> list[dict]:
     """Use first answer for hidden check cards and latest answer for real cards (#14562)."""
     chk_set = {str(k) for k in check_keys}
+    sorted_rows = sorted(rows, key=lambda r: (r.graded_at, r.id or 0))
+    snapshot_check_keys = {
+        (r.slate_id, str(r.grader or "").lower(), str(r.item_key or ""))
+        for r in sorted_rows
+        if _row_is_check_snapshot(r)
+    }
     selected: dict[tuple, dict] = {}
-    for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
+    for r in sorted_rows:
         key = (r.slate_id, r.grader, r.item_key)
+        snap_key = (r.slate_id, str(r.grader or "").lower(), str(r.item_key or ""))
         item_key = str(r.item_key or "")
-        is_chk = item_key in chk_set or item_key.startswith(("triage:", "chk-"))
+        is_chk = item_key in chk_set or snap_key in snapshot_check_keys or item_key.startswith("chk-")
         if is_chk and key in selected:
             continue
         selected[key] = _decode_grade_row(r, item_kinds_by_key=item_kinds_by_key)
@@ -4199,11 +4220,12 @@ async def archive_private_drafts(
     batch_id: str,
     request: Request,
     response: Response,
+    force: bool = Query(False),
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict:
-    """Owner-only archive for a superseded unanswered 0/50 draft batch."""
+    """Owner-only archive for a superseded unanswered (or explicit force=true partial) 50-card draft batch."""
     response.headers.update(drafts.PRIVATE)
-    return await drafts.archive_batch(db, _label_owner(request), batch_id)
+    return await drafts.archive_batch(db, _label_owner(request), batch_id, force=force)
 
 
 @router.post("/label/guess-ideas")
@@ -4268,6 +4290,7 @@ class UnifiedLabelAnswerIn(BaseModel):
     item_key: str = Field(..., min_length=1, max_length=120)
     answer: str = Field(..., min_length=1, max_length=32)
     note: str | None = Field(None, max_length=300)
+    revise: bool = False
 
 
 @router.post("/label/search-preview")
@@ -4752,11 +4775,15 @@ async def post_unified_label_answer(
 
     allowed_categories = await _caller_allowed_categories(db, request)
     if body.batch_id == fun_choices.BATCH:
+        if body.revise:
+            raise HTTPException(422, "Revising a previous answer is not supported for this set.")
         _label_owner(request)
         return await choice_service.submit(db, request, body)
     if body.comparison_omit is not None:
         raise HTTPException(422, "Only a group comparison accepts a marked member.")
     if body.batch_id.startswith(cu_inbox_types.PREFIX):
+        if body.revise:
+            raise HTTPException(422, "Revising a previous answer is not supported for this set.")
         return await cu_inbox_service.submit(db, request, body, allowed_categories)
     if body.played_reason is not None:
         raise HTTPException(422, "This assignment has no card rating.")
@@ -4810,20 +4837,67 @@ async def post_unified_label_answer(
         else bool(body.expert)
     )
 
-    grade = build_ranking_grade(
-        slate_id=body.batch_id,
-        surface=surface,
-        grader=grader,
-        expert=is_expert,
-        position=body.position,
-        item_key=body.item_key,
-        grade=encoded_grade,
-        note=(body.note or "").strip() or None,
-        served_card=item,
+    note = (body.note or "").strip() or None
+    credit: dict[str, Any] = {}
+    stored_answer = answer
+    stored_note = note
+    is_check_item = bool(
+        item.get("is_check") or item.get("check_kind") in ("planted", "known_clean")
     )
-    credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
-    db.add(grade)
-    await cu_inbox_service.commit_answer(db)
+    if body.revise and is_check_item:
+        raise HTTPException(status_code=422, detail="Check cards cannot be revised.")
+    existing_rows = (
+        await db.execute(
+            select(RankingGrade)
+            .where(
+                RankingGrade.surface == surface,
+                RankingGrade.slate_id == body.batch_id,
+                RankingGrade.grader == grader,
+                RankingGrade.item_key == body.item_key,
+            )
+            .order_by(RankingGrade.graded_at.desc(), RankingGrade.id.desc())
+        )
+    ).scalars().all()
+    if body.revise:
+        if not existing_rows:
+            raise HTTPException(status_code=409, detail="No previous grade to revise.")
+        changed = False
+        for row in existing_rows:
+            if row.grade != encoded_grade or row.note != note:
+                row.grade = encoded_grade
+                row.note = note
+                changed = True
+        if changed:
+            await cu_inbox_service.commit_answer(db)
+    elif existing_rows:
+        if is_check_item:
+            first_row = existing_rows[-1]
+            stored_answer = decode_label_grade(surface, first_row.grade, item_kind=item_kind)
+            stored_note = first_row.note
+            if first_row.grade == encoded_grade and first_row.note == note:
+                credit = await cu_inbox_service.ordinary_credit(db, request, body, item, first_row)
+        else:
+            latest = existing_rows[0]
+            if latest.grade == encoded_grade and latest.note == note:
+                stored_note = latest.note
+                credit = await cu_inbox_service.ordinary_credit(db, request, body, item, latest)
+            else:
+                raise HTTPException(status_code=409, detail="Card already graded.")
+    else:
+        grade = build_ranking_grade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=is_expert,
+            position=body.position,
+            item_key=body.item_key,
+            grade=encoded_grade,
+            note=note,
+            served_card=item,
+        )
+        credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
+        db.add(grade)
+        await cu_inbox_service.commit_answer(db)
 
     item_kinds = (
         {str(it["item_key"]): str(it.get("kind") or "") for it in mixed}
@@ -4866,7 +4940,8 @@ async def post_unified_label_answer(
         "surface": surface,
         "item_key": body.item_key,
         "position": body.position,
-        "answer": answer,
+        "answer": stored_answer,
+        "note": stored_note,
         "grader": grader,
         "expert": is_expert,
         "check_feedback": check_feedback,
@@ -5910,12 +5985,73 @@ async def export_unified_label_answers_with_keys(
     }
 
     exported: list[dict[str, Any]] = []
+    deduped_indices: dict[tuple[str, str, str, str], int] = {}
+    check_keys_by_batch_grader: dict[tuple[str, str], set[str]] = {}
+    export_slate_cache: dict[str, dict[str, Any] | None] = {}
+    export_owner_kept: list[dict[str, Any]] | None = None
+    snapshot_check_keys = {
+        (str(r.slate_id or ""), str(r.grader or "").lower(), str(r.item_key or ""))
+        for r in rows
+        if _row_is_check_snapshot(r)
+    }
     for r in rows:
         sid = str(r.slate_id or "")
         ikey = str(r.item_key or "")
+        row_grader = str(r.grader or "")
         bspec = get_batch_spec(sid) or {}
         if fun_reserved(sid, ikey):
             continue
+        ck_cache_key = (sid, row_grader.lower())
+        if ck_cache_key not in check_keys_by_batch_grader:
+            resolved_checks: set[str] = set()
+            if clean_batch is not None and r.surface != SURFACE_LABEL_OUTSIDE_100:
+                try:
+                    batch_items = get_mixed_batch_items(sid)
+                except KeyError:
+                    batch_items = []
+                resolved_checks.update(
+                    str(it["item_key"])
+                    for it in batch_items
+                    if it.get("item_key")
+                    and (it.get("is_check") or it.get("check_kind") in ("planted", "known_clean"))
+                )
+                if not resolved_checks and sid.startswith("label-triage-daily-"):
+                    try:
+                        if export_owner_kept is None:
+                            export_owner_kept = await _load_owner_kept_triage_cards(
+                                db, slate_cache=export_slate_cache
+                            )
+                        spec_exp, _ = await _resolve_label_batch_spec(
+                            db,
+                            sid,
+                            owner=False,
+                            request=request,
+                            clean_grader=row_grader,
+                            allowed_categories=None,
+                            owner_kept_cards=export_owner_kept,
+                            slate_cache=export_slate_cache,
+                        )
+                        resolved_checks.update(
+                            str(chk.get("item_key") or "")
+                            for chk in (
+                                *(spec_exp.get("planted_items") or ()),
+                                *(spec_exp.get("known_clean_items") or ()),
+                            )
+                            if chk.get("item_key")
+                        )
+                    except Exception as exc:
+                        # Unit tests with fake DB adapters or archived slates fall back to row snapshots.
+                        logging.getLogger(__name__).warning(
+                            "Could not load daily slate check keys for %s (%s); falling back to row snapshots.",
+                            sid,
+                            type(exc).__name__,
+                        )
+            check_keys_by_batch_grader[ck_cache_key] = resolved_checks
+        is_check_key = (
+            ikey in check_keys_by_batch_grader[ck_cache_key]
+            or (sid, row_grader.lower(), ikey) in snapshot_check_keys
+            or ikey.startswith("chk-")
+        )
         item_kind = (
             outside_item_kinds.get(ikey)
             if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)
@@ -5940,7 +6076,17 @@ async def export_unified_label_answers_with_keys(
         game_meta = _parse_game_card_answer_meta(sid, ikey)
         if game_meta is not None:
             entry.update(game_meta)
-        exported.append(entry)
+        if clean_batch is not None and r.surface != SURFACE_LABEL_OUTSIDE_100:
+            dedupe_key = (str(r.surface or ""), sid, str(r.grader or "").lower(), ikey)
+            prev_idx = deduped_indices.get(dedupe_key)
+            if prev_idx is not None:
+                if not is_check_key:
+                    exported[prev_idx] = entry
+            else:
+                deduped_indices[dedupe_key] = len(exported)
+                exported.append(entry)
+        else:
+            exported.append(entry)
 
     return {
         "grader": clean_grader,
