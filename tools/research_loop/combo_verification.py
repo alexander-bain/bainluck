@@ -22,6 +22,7 @@ from .combo_engine import (
     _pick_representative_per_twin,
     _semantic_atoms,
 )
+from .competitive import selection_input
 from .gemini_adapter import GeminiAdapter, SpendCapExceeded
 from .schema import ComboCandidate, sha256_json
 
@@ -134,8 +135,6 @@ async def verify_combinations(
         raise ValueError("Tier 2 shortlist limit must be between 1 and 300")
     traded_only = evidence is not None
     if traded_only:
-        from .competitive import selection_input
-
         if development_panel:
             raise ValueError("cannot change a historical panel")
         selection_input(evidence)

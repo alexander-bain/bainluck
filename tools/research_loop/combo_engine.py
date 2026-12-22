@@ -27,6 +27,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .competitive import (
+    _lineup_relation,
+    bridge_window,
+    has_trading_volume,
+    screen_member,
+    selection_input,
+)
 from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
 from .split_guard import excluded_stories, subject_key, subject_keys
@@ -959,8 +966,6 @@ def _pick_representative_per_twin(
     atoms: list[dict[str, Any]], *, traded_only: bool = False
 ) -> list[dict[str, Any]]:
     """Apply the fresh volume floor before comparing familiarity within a twin."""
-    from .competitive import has_trading_volume
-
     best: dict[str, dict[str, Any]] = {}
     for a in atoms:
         if traded_only and not has_trading_volume(a):
@@ -1991,12 +1996,6 @@ def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=Tr
             probes += 1
 
 
-def _lineup_relation(generator, group):
-    if generator == "G1_parallel_family" and len({m["atom_kind"] for m in group}) > 1:
-        return "G1b_cross_format"
-    return generator
-
-
 def _frame_candidates(
     atoms,
     single_scores,
@@ -2057,8 +2056,6 @@ def _frame_candidates(
         # away in price. Replaying an earlier research panel is immutable.
         bucket.sort(key=lambda a: (_atom_prob(a), a["atom_id"]))
         if bridges_only:
-            from .competitive import bridge_window
-
             bridge_window(gen, bucket, propose)
             continue
         # Original development panels retain their exact search. Full
@@ -2258,9 +2255,8 @@ def semantic_shortlist(
             _semantic_atoms(conn, development_panel), traded_only=evidence is not None
         )
         if evidence is not None:
-            from .competitive import selection_input, screen_member
-            from .fresh_trial import FreshTrial
             from .exposure import offer_components
+            from .fresh_trial import FreshTrial
 
             if development_panel:
                 raise ValueError("cannot change a historical panel")
