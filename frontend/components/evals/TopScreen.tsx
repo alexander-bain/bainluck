@@ -62,7 +62,7 @@ function Card({
       data-evals-top-card={id}
       data-truth-scope={scope}
       aria-labelledby={`evals-top-${id}`}
-      className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-2"
+      className="min-w-0 bg-surface-card rounded-xl border border-surface-border p-4 space-y-2"
     >
       <h2 id={`evals-top-${id}`} className="text-body-strong text-text-primary">
         {title}
@@ -255,9 +255,9 @@ export function ReviewerMarks({
   const page = large ? "h-7 w-7" : "h-[18px] w-[18px]";
   return (
     <Exhibit truth={truth} label={COPY.reviewerChartLabel}>
-      <div className={`flex items-center ${large ? "flex-wrap gap-x-4 gap-y-2" : "gap-x-2.5"}`} aria-hidden="true">
+      <div className={`flex flex-wrap items-center ${large ? "gap-x-4 gap-y-2" : "gap-x-2.5 gap-y-1"}`} aria-hidden="true">
         {/* Large, the bugs sit in rows of five, so ten read as two even rows instead of nine and a straggler. */}
-        <span className={large ? "grid w-fit grid-cols-5 gap-1.5" : "flex gap-0.5"} data-review-marks="mistakes">
+        <span className={large ? "grid w-fit grid-cols-5 gap-1.5" : "flex flex-wrap gap-0.5"} data-review-marks="mistakes">
           {caseMarks(results, study, "defect").map((m, i) => (
             <Bug key={i} data-review-mark={m} className={`${bug} shrink-0 ${MARK_TONE[m]}`} strokeWidth={2.25} />
           ))}
@@ -332,7 +332,7 @@ export function WatcherAlarms({ list, large = false }: { list: WatcherList; larg
   return (
     <Exhibit truth={truth} label={COPY.watchersChartLabel}>
       {/* Large, the alarms sit in rows of six, so a dozen read as two even rows. */}
-      <div className={large ? "grid w-fit grid-cols-6 gap-2" : "flex gap-1"} aria-hidden="true">
+      <div className={large ? "grid w-fit grid-cols-6 gap-2" : "flex flex-wrap gap-1"} aria-hidden="true">
         {list.watchers.map((w) => {
           const dot = dotOf(w.verdict?.state ?? null);
           return (
