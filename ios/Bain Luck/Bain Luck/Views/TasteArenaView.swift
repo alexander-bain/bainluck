@@ -129,7 +129,7 @@ struct TasteArenaView: View {
                                 .multilineTextAlignment(.center)
                             HStack(spacing: 10) {
                                 Button("Check again") {
-                                    Task { await model.loadNextDuel(forceFreePlay: true) }
+                                    Task { await model.loadNextDuel(freePlay: true) }
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(DS.emerald)
@@ -163,7 +163,7 @@ struct TasteArenaView: View {
                                 .multilineTextAlignment(.center)
                             VStack(spacing: 8) {
                                 Button(model.loadingNext ? "Checking…" : "Check for new wave") {
-                                    Task { await model.loadNextDuel(forceFreePlay: false) }
+                                    Task { await model.loadNextDuel(freePlay: false) }
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(DS.emerald)

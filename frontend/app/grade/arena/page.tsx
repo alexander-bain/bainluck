@@ -141,13 +141,16 @@ function TasteArenaShell() {
     if (submitting || undoing) return;
     if (opts?.freePlay === true) {
       freePlayIntentRef.current = true;
+    } else if (opts?.freePlay === false) {
+      freePlayIntentRef.current = false;
+      setFreePlayMode(false);
     }
     const useFreePlay = opts?.freePlay ?? (freePlayMode || freePlayIntentRef.current);
     const gen = ++nextDuelGenRef.current;
     submitGenRef.current += 1;
     setNextLoadFailed(false);
     setError(null);
-    if (stashedNextDuel && opts?.freePlay !== true) {
+    if (stashedNextDuel && opts?.freePlay === undefined) {
       setDuel(stashedNextDuel.duel);
       activeDuelIdRef.current = stashedNextDuel.duel.duel_id;
       setGuessA(stashedNextDuel.guessA);
@@ -182,10 +185,13 @@ function TasteArenaShell() {
         next.deck?.mode === "wave_complete" ||
         next.deck?.mode === "no_pairs_left" ||
         next.deck?.mode === "practice_exhausted";
-      if (
-        opts?.freePlay === true &&
-        (!isStopResponse || next.deck?.mode === "practice_exhausted")
-      ) {
+      if (!useFreePlay) {
+        freePlayIntentRef.current = false;
+        setFreePlayMode(false);
+        if (opts?.freePlay === false) {
+          setStashedNextDuel(null);
+        }
+      } else if (!isStopResponse || next.deck?.mode === "practice_exhausted") {
         setFreePlayMode(true);
       }
       setDuel(next);
