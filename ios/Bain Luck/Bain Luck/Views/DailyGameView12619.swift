@@ -3219,6 +3219,7 @@ struct DailyGameView12619: View {
     private func addPendingGameToBoard858A(groupCode targetCode: String) async {
         guard !vm.isPracticeReplay, let pack = vm.pack else { return }
         let dayPT = vm.edition?.day ?? pack.id
+        let hadSubmittedBefore = groupStore.hasSubmitted(groupCode: targetCode, dayPT: dayPT)
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         groupBoardVM.clearSubmissionError()
         if let explicit = savedBoardNameState ?? groupStore.boardName {
@@ -3245,7 +3246,8 @@ struct DailyGameView12619: View {
                 syncBoardEntryIdToAccountIfNeeded(
                     pack: pack,
                     groupCode: targetCode,
-                    entryId: groupStore.submittedEntryId(groupCode: targetCode, dayPT: dayPT)
+                    entryId: groupStore.submittedEntryId(groupCode: targetCode, dayPT: dayPT),
+                    isFreshSubmission: !hadSubmittedBefore
                 )
                 await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
             }
@@ -3266,7 +3268,8 @@ struct DailyGameView12619: View {
                 syncBoardEntryIdToAccountIfNeeded(
                     pack: pack,
                     groupCode: result.groupCode,
-                    entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT)
+                    entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT),
+                    isFreshSubmission: !hadSubmittedBefore
                 )
                 await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
             }
@@ -3488,13 +3491,17 @@ struct DailyGameView12619: View {
         )
     }
 
-    private func syncBoardEntryIdToAccountIfNeeded(
+    func syncBoardEntryIdToAccountIfNeeded(
         pack: DailyGamePack12619,
         groupCode: String,
-        entryId: Int?
+        entryId: Int?,
+        isFreshSubmission: Bool = false
     ) {
-        guard isSignedIn, !vm.isPracticeReplay,
-              vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
+        guard isSignedIn, !vm.isPracticeReplay else { return }
+        if vm.restoredAccountGame != nil && !isFreshSubmission {
+            return
+        }
+        guard vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
         let resolvedEntryId: Int? = {
             if let entryId, entryId > 0 { return entryId }
             guard vm.restoredAccountGame == nil else { return nil }
@@ -4187,6 +4194,8 @@ struct DailyGameView12619: View {
 
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
+        let preSubmitCode = incoming ?? groupStore.keptGroupCode
+        let hadSubmittedBefore = preSubmitCode.map { groupStore.hasSubmitted(groupCode: $0, dayPT: dayPT) } ?? false
         let result = await groupBoardVM.commitSendName15642(
             dayPT: dayPT,
             answers: cleanAnswers,
@@ -4212,7 +4221,8 @@ struct DailyGameView12619: View {
         syncBoardEntryIdToAccountIfNeeded(
             pack: pack,
             groupCode: result.groupCode,
-            entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT)
+            entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT),
+            isFreshSubmission: !hadSubmittedBefore && result.posted
         )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
 
@@ -4552,7 +4562,8 @@ struct DailyGameView12619: View {
             syncBoardEntryIdToAccountIfNeeded(
                 pack: pack,
                 groupCode: syncedCode,
-                entryId: explicitEntryId
+                entryId: explicitEntryId,
+                isFreshSubmission: !wasAlreadySent
             )
         }
         if wasAlreadySent {
@@ -4571,7 +4582,7 @@ struct DailyGameView12619: View {
     }
 
     @MainActor
-    private func joinFriendBoard(rawInput: String, pack: DailyGamePack12619) async -> String? {
+    func joinFriendBoard(rawInput: String, pack: DailyGamePack12619) async -> String? {
         guard let parsed = DailyGameGroupBoardLogic12619.parseJoinInput(rawInput) else {
             return DailyGameCopy12619.boardJoinInvalidError
         }
@@ -4587,6 +4598,7 @@ struct DailyGameView12619: View {
         if let sender = parsed.senderNickname {
             groupStore.saveSenderNickname(sender, forGroupCode: parsed.groupCode)
         }
+        let hadSubmittedBefore = groupStore.hasSubmitted(groupCode: parsed.groupCode, dayPT: dayPT)
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let result = await groupBoardVM.autoAddFinishedScore(
             dayPT: dayPT,
@@ -4607,7 +4619,8 @@ struct DailyGameView12619: View {
         syncBoardEntryIdToAccountIfNeeded(
             pack: pack,
             groupCode: result.groupCode,
-            entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT)
+            entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT),
+            isFreshSubmission: !hadSubmittedBefore && result.posted
         )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
         return nil
@@ -4625,8 +4638,11 @@ struct DailyGameView12619: View {
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
+        let preSubmitCode = incoming ?? groupStore.keptGroupCode
+        let hadSubmittedBefore = preSubmitCode.map { groupStore.hasSubmitted(groupCode: $0, dayPT: dayPT) } ?? false
         let shareCode: String
         let shareNickname: String?
+        let postedFresh: Bool
         if persistExplicitName {
             let result = await groupBoardVM.prepareChallengeSend(
                 dayPT: dayPT,
@@ -4644,6 +4660,7 @@ struct DailyGameView12619: View {
             savedBoardNameState = groupStore.boardName
             shareCode = result.groupCode
             shareNickname = groupStore.boardName
+            postedFresh = !hadSubmittedBefore && result.posted
         } else {
             let result = await groupBoardVM.autoAddFinishedScore(
                 dayPT: dayPT,
@@ -4655,6 +4672,7 @@ struct DailyGameView12619: View {
             keptGroupCodeState = result.groupCode
             shareCode = result.groupCode
             shareNickname = result.nickname
+            postedFresh = !hadSubmittedBefore && result.posted
         }
         activeBoardNicknameState = shareNickname
         canReloadExistingBoard = true
@@ -4663,7 +4681,8 @@ struct DailyGameView12619: View {
         syncBoardEntryIdToAccountIfNeeded(
             pack: pack,
             groupCode: shareCode,
-            entryId: groupStore.submittedEntryId(groupCode: shareCode, dayPT: dayPT)
+            entryId: groupStore.submittedEntryId(groupCode: shareCode, dayPT: dayPT),
+            isFreshSubmission: postedFresh
         )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
 
@@ -4688,6 +4707,7 @@ struct DailyGameView12619: View {
         guard !vm.isPracticeReplay else { return }
         guard let pack = vm.pack else { return }
         let dayPT = vm.edition?.day ?? pack.id
+        let hadSubmittedBefore = groupStore.hasSubmitted(groupCode: targetGroupCode, dayPT: dayPT)
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let result = await groupBoardVM.addScoreToBoard(
             dayPT: dayPT,
@@ -4710,7 +4730,8 @@ struct DailyGameView12619: View {
         syncBoardEntryIdToAccountIfNeeded(
             pack: pack,
             groupCode: targetGroupCode,
-            entryId: groupStore.submittedEntryId(groupCode: targetGroupCode, dayPT: dayPT)
+            entryId: groupStore.submittedEntryId(groupCode: targetGroupCode, dayPT: dayPT),
+            isFreshSubmission: !hadSubmittedBefore && result.posted
         )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
         boardNamePromptPurpose = nil

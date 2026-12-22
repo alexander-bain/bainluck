@@ -665,6 +665,87 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
         XCTAssertTrue(flat.contains("You finished 1st of 30"), "Fresh alias must display place banner: \(flat)")
         XCTAssertEqual(strings.filter { $0 == "More row actions" }.count, 1, "Only rival Devon (910) should be reportable — canonical alias 900 is self: \(strings)")
     }
+
+    // MARK: - 9. STANDALONE_MANUAL_JOIN after account switch (Checker 7932508763 / Coordinator 7932583456)
+
+    func testManualSameGroupRejoinAfterAccountSwitchNeverPromotesPriorLocalId555() async throws {
+        final class EntryIdRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [Int?] = []
+            func append(_ v: Int?) { lock.lock(); values.append(v); lock.unlock() }
+            func last() -> Int? { lock.lock(); defer { lock.unlock() }; return values.last ?? nil }
+            func count() -> Int { lock.lock(); defer { lock.unlock() }; return values.count }
+        }
+        final class PostCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func inc() { lock.lock(); value += 1; lock.unlock() }
+            func get() -> Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+
+        let edition = try makeEdition(day: dayPT)
+        let ownPicks = DailyGameScoring12619.submissionAnswers(pack: edition.pack, answers: sampleAnswers)
+        let diffPicks = [ownPicks[0] == 0 ? 1 : 0, ownPicks[1], ownPicks[2]]
+        let priorEntry = makeEntry(id: 901, nickname: "Mina", answers: diffPicks, points: 130, seconds: 31)
+        let peerEntry = makeEntry(id: 902, nickname: "Devon", answers: ownPicks, points: 180, seconds: 22)
+        let pubRows = [
+            makePublicEntry(id: 901, rank: 1, nickname: "Mina", points: 130, seconds: 31),
+            makePublicEntry(id: 902, rank: 2, nickname: "Devon", points: 180, seconds: 22),
+            makePublicEntry(id: 903, rank: 3, nickname: "Amber", points: 110, seconds: 40),
+        ]
+
+        for (label, orderedEntries) in [("prior_first", [priorEntry, peerEntry]), ("peer_first", [peerEntry, priorEntry])] {
+            let groupBoard = DailyGameGroupBoardResponse12619(
+                day: dayPT, editionCode: "555M", groupCode: groupCode, entries: orderedEntries
+            )
+            let pubBoard = DailyGamePublicBoardResponse12619(
+                day: dayPT, editionCode: "555M", totalCount: 3, page: 1, totalPages: 1,
+                entries: pubRows, me: pubRows[0]
+            )
+            let posts = PostCounter()
+            let pubEntryIds = EntryIdRecorder()
+            let groupVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in groupBoard },
+                submitter: { _, _ in
+                    posts.inc()
+                    return groupBoard
+                }
+            )
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, entryId in
+                pubEntryIds.append(entryId)
+                return pubBoard
+            })
+            await groupVM.load(groupCode: groupCode, day: dayPT)
+            await pubVM.load(day: dayPT, page: 1, entryId: nil)
+
+            let vm = try await makeRestoredVM(edition: edition, boardEntryId: nil, groupCode: groupCode)
+            let store = DailyGameGroupStore12619(defaults: makeDefaults("Call555Man.\(label)"))
+            store.saveBoardName("Sora")
+            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: nil, entryId: 901, entryKey: "prior-key")
+
+            let view = makeView(vm: vm, groupBoardVM: groupVM, groupStore: store, publicBoardVM: pubVM)
+            let joinErr = await view.joinFriendBoard(rawInput: groupCode, pack: edition.pack)
+            XCTAssertNil(joinErr, "\(label): cached manual rejoin returns nil")
+            XCTAssertEqual(posts.get(), 0, "\(label): cached manual rejoin must make 0 new board submissions")
+            XCTAssertNil(pubEntryIds.last(), "\(label): public board request after cached manual rejoin must NOT send prior local entryId 901")
+
+            let strings = renderStrings(view, height: 1800)
+            XCTAssertEqual(
+                strings.filter { $0 == "More row actions" }.count,
+                5,
+                "\(label): prior Mina (901) and peer Devon (902) must both remain reportable on group+public plus Amber: \(strings)"
+            )
+            let graphLegends = strings.filter {
+                $0.contains("Mina") && $0.contains("Devon") && !$0.contains("Pure Luck")
+                    && ($0.contains("Sora") || $0.contains("You"))
+            }
+            XCTAssertGreaterThanOrEqual(
+                graphLegends.count,
+                2,
+                "\(label): both Points and Chance graphs must keep both peers (Mina, Devon) distinct from self (Sora/You), omitting Pure Luck (coinOn = people.count <= 2): \(strings)"
+            )
+        }
+    }
 }
 
 private nonisolated final class Call555AccountOrigin: URLProtocol, @unchecked Sendable {
