@@ -2677,8 +2677,11 @@ extension APIClient: ShowdownLinkRoundServiceProtocol15350 {
         return try await fetch("/api/admin/taste-arena/state", cacheTTL: nil)
     }
 
-    func fetchTasteArenaNextDuel() async throws -> TasteArenaNextDuelResponse {
-        return try await fetch("/api/admin/taste-arena/next-duel", cacheTTL: nil)
+    func fetchTasteArenaNextDuel(freePlay: Bool = false) async throws -> TasteArenaNextDuelResponse {
+        let path = freePlay
+            ? "/api/admin/taste-arena/next-duel?free_play=true"
+            : "/api/admin/taste-arena/next-duel"
+        return try await fetch(path, cacheTTL: nil)
     }
 
     func submitTasteArenaTurn(_ body: TasteArenaTurnRequest) async throws -> TasteArenaTurnResponse {

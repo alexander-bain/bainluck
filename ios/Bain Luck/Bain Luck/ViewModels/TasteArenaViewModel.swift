@@ -45,6 +45,7 @@ final class TasteArenaViewModel: ObservableObject {
     @Published private(set) var hasPreviousDuel = false
     @Published private(set) var isRevising = false
     @Published private(set) var priorVerdict: String?
+    @Published private(set) var freePlayMode = false
 
     private var previousTurn: TasteArenaCompletedSnapshot?
     private var stashedNextDuel: TasteArenaStashedDuel?
@@ -82,13 +83,19 @@ final class TasteArenaViewModel: ObservableObject {
     }
 
     @MainActor
-    func loadNextDuel() async {
+    func startFreePlay() async {
+        await loadNextDuel(forceFreePlay: true)
+    }
+
+    @MainActor
+    func loadNextDuel(forceFreePlay: Bool = false) async {
         guard !submitting && !undoing && !loadingNext else { return }
+        let useFreePlay = forceFreePlay || freePlayMode
         errorMessage = nil
         nextDuelGeneration &+= 1
         let targetNextGen = nextDuelGeneration
         submitGeneration &+= 1
-        if let stashed = stashedNextDuel {
+        if let stashed = stashedNextDuel, !forceFreePlay {
             stashedNextDuel = nil
             currentDuel = stashed.duel
             activeDuelId = stashed.duel.duelId
@@ -110,8 +117,17 @@ final class TasteArenaViewModel: ObservableObject {
         loadingNext = true
         defer { if nextDuelGeneration == targetNextGen { loadingNext = false } }
         do {
-            let next = try await APIClient.shared.fetchTasteArenaNextDuel()
+            let next = try await APIClient.shared.fetchTasteArenaNextDuel(freePlay: useFreePlay)
             guard nextDuelGeneration == targetNextGen else { return }
+            let isStopResponse =
+                next.duelId.hasPrefix("stop_")
+                || next.deck?.mode == "wave_complete"
+                || next.deck?.mode == "no_pairs_left"
+                || next.deck?.mode == "practice_exhausted"
+            if forceFreePlay && (!isStopResponse || next.deck?.mode == "practice_exhausted") {
+                freePlayMode = true
+                stashedNextDuel = nil
+            }
             resetDuelState(with: next)
         } catch {
             guard nextDuelGeneration == targetNextGen else { return }
@@ -143,7 +159,10 @@ final class TasteArenaViewModel: ObservableObject {
         // Case 2: Restore previous duel from memory and stash the current unplayed duel
         if let prev = previousTurn {
             submitGeneration &+= 1
-            if let current = currentDuel, turnResult == nil, current.duelId != prev.duel.duelId {
+            if let current = currentDuel,
+               !current.duelId.hasPrefix("stop_"),
+               turnResult == nil,
+               current.duelId != prev.duel.duelId {
                 let accumulated = min(600_000, elapsedMsSoFar + max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
                 stashedNextDuel = TasteArenaStashedDuel(
                     duel: current,
@@ -176,7 +195,7 @@ final class TasteArenaViewModel: ObservableObject {
             do {
                 let restored = try await APIClient.shared.undoTasteArenaTurn()
                 guard nextDuelGeneration == backGen else { return }
-                if let current = currentDuel, turnResult == nil {
+                if let current = currentDuel, !current.duelId.hasPrefix("stop_"), turnResult == nil {
                     stashedNextDuel = TasteArenaStashedDuel(
                         duel: current,
                         guessA: guessA,
@@ -188,7 +207,8 @@ final class TasteArenaViewModel: ObservableObject {
                 let restoredDuel = TasteArenaNextDuelResponse(
                     duelId: restored.duelId,
                     cardA: restored.cardA,
-                    cardB: restored.cardB
+                    cardB: restored.cardB,
+                    deck: nil
                 )
                 let snap = restored.result
                 let fullResult = TasteArenaTurnResponse(

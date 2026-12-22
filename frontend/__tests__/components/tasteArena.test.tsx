@@ -1,6 +1,29 @@
 /** @jest-environment jsdom */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("@/components/admin/AdminAuthProvider", () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) =>
+    React.createElement(React.Fragment, null, children),
+  useAdminAuth: () => ({
+    secret: "tok-owner",
+    mode: "account",
+    email: "owner@example.com",
+    userId: 1,
+    displayName: "Alex",
+    accessLevel: "owner",
+    clearSecret: jest.fn(),
+  }),
+}));
+
+import TasteArenaPage from "@/app/grade/arena/page";
 import CloverCompanion from "@/components/grade/CloverCompanion";
 import OwnerArenaCockpit from "@/components/grade/OwnerArenaCockpit";
 import TasteArenaDuel from "@/components/grade/TasteArenaDuel";
@@ -557,4 +580,736 @@ describe("OwnerArenaCockpit", () => {
     });
     expect(onMarkPaid).toHaveBeenCalledWith(sampleOverview.helpers[0], 250);
   });
+
+  it("treats 9 pts off as Spot on and supports 1%-99% fine-tune slider", async () => {
+    const onGuessA = jest.fn();
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_slider_test"
+        cardA={cardA}
+        cardB={cardB}
+        guessA={10}
+        guessB={null}
+        selectedTags={[]}
+        result={null}
+        submitting={false}
+        onGuessA={onGuessA}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={jest.fn()}
+        onNextDuel={jest.fn()}
+      />,
+    );
+    const slider = container.querySelector('[data-testid="guess-slider-a"]') as HTMLInputElement;
+    expect(slider).not.toBeNull();
+    expect(container.querySelector('[data-testid="guess-readout-a"]')?.textContent).toBe("10%");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(slider, "2");
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      slider.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(onGuessA).toHaveBeenCalledWith(2);
+
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_hit_9"
+        cardA={cardA}
+        cardB={cardB}
+        guessA={10}
+        guessB={0}
+        selectedTags={[]}
+        result={{
+          ...sampleResult,
+          actual_a: 1,
+          accuracy_a_pts: 9,
+          reveal_line_a: "Spot on · 9 pts off — market is 1% Yes.",
+        }}
+        submitting={false}
+        onGuessA={jest.fn()}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={jest.fn()}
+        onNextDuel={jest.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-testid="delta-a"]')?.textContent).toContain("Spot on · 9 pts off");
+  });
+
+  it("renders Wave 9 progress bar and Wave 9 complete stop state switching to live markets", async () => {
+    const requestedUrls: string[] = [];
+    let duelStep = 0;
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            user_id: 1,
+            clover: makeClover(1, 20),
+            wallet: {
+              rate_cents: 0,
+              earned_today_cents: 0,
+              unpaid_balance_cents: 0,
+              lifetime_paid_cents: 0,
+              recent_payouts: [],
+            },
+            is_owner: true,
+            has_previous_duel: false,
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        duelStep += 1;
+        if (duelStep === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              duel_id: "duel_w9_1",
+              card_a: cardA,
+              card_b: cardB,
+              deck: {
+                mode: "staged_wave",
+                wave_label: "Wave 9",
+                batch_id: "label-drafts-w9-combos-20261221",
+                batch_label: "Wave 9 · Combos",
+                completed_cards: 2,
+                total_cards: 10,
+                remaining_cards: 8,
+                wave_complete: false,
+              },
+            }),
+            text: async () => "{}",
+          } as unknown as Response);
+        }
+        if (duelStep === 2) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              duel_id: "wave_done_1",
+              card_a: cardA,
+              card_b: cardB,
+              deck: {
+                mode: "wave_complete",
+                wave_label: "Wave 9",
+                batch_id: null,
+                batch_label: "Wave 9 Complete",
+                completed_cards: 10,
+                total_cards: 10,
+                remaining_cards: 0,
+                wave_complete: true,
+              },
+            }),
+            text: async () => "{}",
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            duel_id: "duel_free_1",
+            card_a: cardA,
+            card_b: cardB,
+            deck: {
+              mode: "live_pool",
+              wave_label: null,
+              batch_id: null,
+              batch_label: "Open Practice · Live Markets",
+              completed_cards: null,
+              total_cards: null,
+              remaining_cards: null,
+              wave_complete: false,
+            },
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...sampleResult,
+            earned_cents: 0,
+            clover_state: makeClover(1, 40),
+            wallet: {
+              rate_cents: 0,
+              earned_today_cents: 0,
+              unpaid_balance_cents: 0,
+              lifetime_paid_cents: 0,
+              recent_payouts: [],
+            },
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => "{}",
+      } as unknown as Response);
+    }) as unknown as typeof fetch;
+
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    await renderNode(<TasteArenaPage />);
+    await flush();
+
+    // Initial staged wave request keeps exact path without ?free_play=true.
+    expect(requestedUrls.some((u) => u.endsWith("/api/admin/taste-arena/next-duel"))).toBe(true);
+    const progress = container.querySelector('[data-testid="arena-wave-progress"]');
+    expect(progress?.textContent).toContain("Wave 9 · Combos");
+    expect(progress?.textContent).toContain("2 of 10 answered · 8 pairable");
+
+    // Complete duel -> Next duel hits Wave 9 complete stop card
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const stopCard = container.querySelector('[data-testid="arena-wave-complete"]');
+    expect(stopCard?.textContent).toContain("Wave 9 complete!");
+    expect(container.querySelector('[data-testid="taste-arena-duel"]')).toBeNull();
+
+    // Tap "Practice on live markets" -> calls ?free_play=true and shows Open Practice pill
+    await act(async () => {
+      (container.querySelector('[data-testid="practice-live-markets-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    expect(requestedUrls.some((u) => u.includes("/api/admin/taste-arena/next-duel?free_play=true"))).toBe(true);
+    expect(container.querySelector('[data-testid="arena-open-practice-pill"]')?.textContent).toContain(
+      "Open Practice · Live Markets",
+    );
+    expect(container.querySelector('[data-testid="taste-arena-duel"]')).not.toBeNull();
+  });
+
+  it("renders distinct no_pairs_left stop card with answered, unpaired, and unanswered-offer counts", async () => {
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            user_id: 1,
+            clover: makeClover(1, 20),
+            wallet: {
+              rate_cents: 0,
+              earned_today_cents: 0,
+              unpaid_balance_cents: 0,
+              lifetime_paid_cents: 0,
+              recent_payouts: [],
+            },
+            is_owner: true,
+            has_previous_duel: true,
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            duel_id: "wave_stop_1",
+            card_a: cardA,
+            card_b: cardB,
+            deck: {
+              mode: "no_pairs_left",
+              wave_label: "Wave 9",
+              batch_id: null,
+              batch_label: "Wave 9 · No pairs left",
+              completed_cards: 48,
+              answered_cards: 48,
+              offered_unanswered_cards: 1,
+              unpaired_cards: 1,
+              total_cards: 50,
+              remaining_cards: 0,
+              all_answered: false,
+              no_pairs_available: true,
+              wave_complete: false,
+            },
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => "{}",
+      } as unknown as Response);
+    }) as unknown as typeof fetch;
+
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    await renderNode(<TasteArenaPage />);
+    await flush();
+
+    expect(container.querySelector('[data-testid="arena-wave-complete"]')).toBeNull();
+    const noPairs = container.querySelector('[data-testid="arena-no-pairs-left"]');
+    expect(noPairs).not.toBeNull();
+    expect(noPairs?.textContent).toContain("No compatible pairs left in Wave 9");
+    expect(noPairs?.textContent).toContain("48 of 50 cards answered.");
+    expect(noPairs?.textContent).toContain("left without a partner");
+    expect(noPairs?.textContent).toContain("previously opened without a saved answer");
+    expect(container.querySelector('[data-testid="no-pairs-back-btn"]')).not.toBeNull();
+  });
+
+  it.each(["wave_complete", "no_pairs_left"] as const)(
+    "keeps %s stop card visible on free_play 503 with zero turns sent",
+    async (stopMode) => {
+      let freePlayAttempts = 0;
+      let turnCalls = 0;
+
+      global.fetch = jest.fn((input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/admin/taste-arena/turn")) {
+          turnCalls += 1;
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" } as unknown as Response);
+        }
+        if (url.includes("/api/admin/taste-arena/state")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              user_id: 1,
+              clover: makeClover(1, 20),
+              wallet: {
+                rate_cents: 0,
+                earned_today_cents: 0,
+                unpaid_balance_cents: 0,
+                lifetime_paid_cents: 0,
+                recent_payouts: [],
+              },
+              is_owner: true,
+              has_previous_duel: false,
+            }),
+            text: async () => "{}",
+          } as unknown as Response);
+        }
+        if (url.includes("/api/admin/taste-arena/next-duel?free_play=true")) {
+          freePlayAttempts += 1;
+          if (freePlayAttempts === 1) {
+            return Promise.resolve({
+              ok: false,
+              status: 503,
+              json: async () => ({ detail: "temporary outage" }),
+              text: async () => "temporary outage",
+            } as unknown as Response);
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              duel_id: "duel_practice_recovered",
+              card_a: cardA,
+              card_b: cardB,
+              deck: {
+                mode: "live_pool",
+                wave_label: null,
+                batch_id: null,
+                batch_label: "Open Practice · Live Markets",
+                completed_cards: null,
+                total_cards: null,
+                remaining_cards: null,
+                wave_complete: false,
+              },
+            }),
+            text: async () => "{}",
+          } as unknown as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            duel_id: `stop_${stopMode}`,
+            card_a: cardA,
+            card_b: cardB,
+            deck: {
+              mode: stopMode,
+              wave_label: "Wave 9",
+              batch_id: null,
+              batch_label: stopMode === "wave_complete" ? "Wave 9 Complete" : "Wave 9 · No pairs left",
+              completed_cards: stopMode === "wave_complete" ? 50 : 48,
+              answered_cards: stopMode === "wave_complete" ? 50 : 48,
+              offered_unanswered_cards: stopMode === "wave_complete" ? 0 : 2,
+              unpaired_cards: 0,
+              total_cards: 50,
+              remaining_cards: 0,
+              all_answered: stopMode === "wave_complete",
+              no_pairs_available: stopMode === "no_pairs_left",
+              wave_complete: stopMode === "wave_complete",
+            },
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }) as unknown as typeof fetch;
+
+      const flush = async () => {
+        for (let i = 0; i < 6; i++) {
+          await act(async () => {
+            await Promise.resolve();
+          });
+        }
+      };
+
+      await renderNode(<TasteArenaPage />);
+      await flush();
+
+      const stopTestId = stopMode === "wave_complete" ? "arena-wave-complete" : "arena-no-pairs-left";
+      expect(container.querySelector(`[data-testid="${stopTestId}"]`)).not.toBeNull();
+
+      // First Practice click fails with 503 -> stop card stays visible, zero duel mounted, zero turns sent!
+      await act(async () => {
+        (container.querySelector('[data-testid="practice-live-markets-btn"]') as HTMLButtonElement).click();
+      });
+      await flush();
+      expect(container.querySelector(`[data-testid="${stopTestId}"]`)).not.toBeNull();
+      expect(container.querySelector('[data-testid="taste-arena-duel"]')).toBeNull();
+      expect(turnCalls).toBe(0);
+
+      // Retry succeeds with 200 live_pool -> transitions cleanly into Practice duel!
+      await act(async () => {
+        (container.querySelector('[data-testid="practice-live-markets-btn"]') as HTMLButtonElement).click();
+      });
+      await flush();
+      expect(container.querySelector('[data-testid="arena-open-practice-pill"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="taste-arena-duel"]')).not.toBeNull();
+      expect(turnCalls).toBe(0);
+    }
+  );
+
+  it("renders practice_exhausted stop card and Back restores completed round without stashing stop_", async () => {
+    let nextCall = 0;
+    const practiceTurnRes: TurnResponse = {
+      actual_a: 62,
+      actual_b: 12,
+      options_a: [
+        { label: "Yes", pct: 62 },
+        { label: "No", pct: 38 },
+      ],
+      options_b: [
+        { label: "Yes", pct: 12 },
+        { label: "No", pct: 88 },
+      ],
+      reveal_line_a: "Close read · 12 pts off — market is 62% Yes.",
+      reveal_line_b: "Plot twist · 38 pts off — market is 12% Yes.",
+      accuracy_a_pts: 12,
+      accuracy_b_pts: 38,
+      earned_cents: 0,
+      xp_gained: 30,
+      stage_up: false,
+      revised: false,
+      clover_state: makeClover(1, 50),
+      wallet: {
+        rate_cents: 0,
+        earned_today_cents: 0,
+        unpaid_balance_cents: 0,
+        lifetime_paid_cents: 0,
+        recent_payouts: [],
+      },
+      quip: "Logged.",
+    };
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            user_id: 1,
+            clover: makeClover(1, 20),
+            wallet: {
+              rate_cents: 0,
+              earned_today_cents: 0,
+              unpaid_balance_cents: 0,
+              lifetime_paid_cents: 0,
+              recent_payouts: [],
+            },
+            is_owner: true,
+            has_previous_duel: false,
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => practiceTurnRes,
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      nextCall += 1;
+      if (nextCall === 1) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            duel_id: "duel_practice_1",
+            card_a: cardA,
+            card_b: cardB,
+            deck: {
+              mode: "live_pool",
+              wave_label: null,
+              batch_id: null,
+              batch_label: "Open Practice · Live Markets",
+              completed_cards: null,
+              total_cards: null,
+              remaining_cards: null,
+              wave_complete: false,
+            },
+          }),
+          text: async () => "{}",
+        } as unknown as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          duel_id: "stop_exhausted1",
+          card_a: { id: 0, title: "", category: "", date_line: "", kind: "binary", options: [] },
+          card_b: { id: 0, title: "", category: "", date_line: "", kind: "binary", options: [] },
+          deck: {
+            mode: "practice_exhausted",
+            wave_label: "Open Practice",
+            batch_id: null,
+            batch_label: "Open Practice · No eligible pairs left",
+            completed_cards: null,
+            answered_cards: null,
+            offered_unanswered_cards: null,
+            unpaired_cards: null,
+            total_cards: null,
+            remaining_cards: 0,
+            all_answered: false,
+            no_pairs_available: true,
+            wave_complete: false,
+          },
+        }),
+        text: async () => "{}",
+      } as unknown as Response);
+    }) as unknown as typeof fetch;
+
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    await renderNode(<TasteArenaPage />);
+    await flush();
+
+    // Submit the live practice duel
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    // Next duel returns stop_exhausted1 / practice_exhausted
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const exhausted = container.querySelector('[data-testid="arena-practice-exhausted"]');
+    expect(exhausted).not.toBeNull();
+    expect(exhausted?.textContent).toContain("No eligible live market pairs left right now");
+    expect(container.querySelector('[data-testid="taste-arena-duel"]')).toBeNull();
+    expect(container.querySelector('[data-testid="verdict-a_better"]')).toBeNull();
+
+    // Back restores completed round for revision without stashing stop_exhausted1
+    await act(async () => {
+      (container.querySelector('[data-testid="practice-exhausted-back-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="arena-practice-exhausted"]')).toBeNull();
+    expect(container.querySelector('[data-testid="taste-arena-duel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="verdict-a_better"]')).not.toBeNull();
+  });
+
+  it.each(["wave_complete", "no_pairs_left"] as const)(
+    "Check again after %s -> practice_exhausted (and initial 503) always passes free_play=true",
+    async (stopMode) => {
+      const nextUrls: string[] = [];
+      let freePlayAttempt = 0;
+
+      global.fetch = jest.fn((input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/admin/taste-arena/state")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              user_id: 1,
+              clover: makeClover(1, 20),
+              wallet: {
+                rate_cents: 0,
+                earned_today_cents: 0,
+                unpaid_balance_cents: 0,
+                lifetime_paid_cents: 0,
+                recent_payouts: [],
+              },
+              is_owner: true,
+              has_previous_duel: false,
+            }),
+            text: async () => "{}",
+          } as unknown as Response);
+        }
+        if (url.includes("/api/admin/taste-arena/next-duel")) {
+          nextUrls.push(url);
+          if (url.includes("free_play=true")) {
+            freePlayAttempt += 1;
+            if (freePlayAttempt === 1) {
+              return Promise.resolve({
+                ok: false,
+                status: 503,
+                json: async () => ({ detail: "temporary outage" }),
+                text: async () => "temporary outage",
+              } as unknown as Response);
+            }
+            if (freePlayAttempt === 2) {
+              return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                  duel_id: "stop_empty_practice",
+                  card_a: { id: 0, title: "", category: "", date_line: "", kind: "binary", options: [] },
+                  card_b: { id: 0, title: "", category: "", date_line: "", kind: "binary", options: [] },
+                  deck: {
+                    mode: "practice_exhausted",
+                    wave_label: "Open Practice",
+                    batch_id: null,
+                    batch_label: "Open Practice · No eligible pairs left",
+                    completed_cards: null,
+                    answered_cards: null,
+                    offered_unanswered_cards: null,
+                    unpaired_cards: null,
+                    total_cards: null,
+                    remaining_cards: 0,
+                    all_answered: false,
+                    no_pairs_available: true,
+                    wave_complete: false,
+                  },
+                }),
+                text: async () => "{}",
+              } as unknown as Response);
+            }
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: async () => ({
+                duel_id: "duel_replenished_practice",
+                card_a: cardA,
+                card_b: cardB,
+                deck: {
+                  mode: "live_pool",
+                  wave_label: null,
+                  batch_id: null,
+                  batch_label: "Open Practice · Live Markets",
+                  completed_cards: null,
+                  total_cards: null,
+                  remaining_cards: null,
+                  wave_complete: false,
+                },
+              }),
+              text: async () => "{}",
+            } as unknown as Response);
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              duel_id: `stop_${stopMode}`,
+              card_a: { id: 0, title: "", category: "", date_line: "", kind: "binary", options: [] },
+              card_b: { id: 0, title: "", category: "", date_line: "", kind: "binary", options: [] },
+              deck: {
+                mode: stopMode,
+                wave_label: "Wave 9",
+                batch_id: null,
+                batch_label: stopMode === "wave_complete" ? "Wave 9 Complete" : "Wave 9 · No pairs left",
+                completed_cards: 50,
+                answered_cards: 50,
+                offered_unanswered_cards: 0,
+                unpaired_cards: 0,
+                total_cards: 50,
+                remaining_cards: 0,
+                all_answered: stopMode === "wave_complete",
+                no_pairs_available: stopMode === "no_pairs_left",
+                wave_complete: stopMode === "wave_complete",
+              },
+            }),
+            text: async () => "{}",
+          } as unknown as Response);
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" } as unknown as Response);
+      }) as unknown as typeof fetch;
+
+      const flush = async () => {
+        for (let i = 0; i < 6; i++) {
+          await act(async () => {
+            await Promise.resolve();
+          });
+        }
+      };
+
+      await renderNode(<TasteArenaPage />);
+      await flush();
+
+      const stopTestId = stopMode === "wave_complete" ? "arena-wave-complete" : "arena-no-pairs-left";
+      expect(container.querySelector(`[data-testid="${stopTestId}"]`)).not.toBeNull();
+
+      // 1st click: 503 keeps the wave stop card visible.
+      await act(async () => {
+        (container.querySelector('[data-testid="practice-live-markets-btn"]') as HTMLButtonElement).click();
+      });
+      await flush();
+      expect(container.querySelector(`[data-testid="${stopTestId}"]`)).not.toBeNull();
+
+      // 2nd click: 200 practice_exhausted renders arena-practice-exhausted.
+      await act(async () => {
+        (container.querySelector('[data-testid="practice-live-markets-btn"]') as HTMLButtonElement).click();
+      });
+      await flush();
+      expect(container.querySelector('[data-testid="arena-practice-exhausted"]')).not.toBeNull();
+
+      // 3rd click ("Check again"): MUST send ?free_play=true and render Practice duel!
+      await act(async () => {
+        (container.querySelector('[data-testid="practice-retry-btn"]') as HTMLButtonElement).click();
+      });
+      await flush();
+      expect(container.querySelector('[data-testid="arena-open-practice-pill"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="taste-arena-duel"]')).not.toBeNull();
+      expect(nextUrls.length).toBe(4);
+      expect(nextUrls[1]).toContain("free_play=true");
+      expect(nextUrls[2]).toContain("free_play=true");
+      expect(nextUrls[3]).toContain("free_play=true");
+    }
+  );
 });

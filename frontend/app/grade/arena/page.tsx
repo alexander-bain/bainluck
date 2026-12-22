@@ -119,9 +119,11 @@ function TasteArenaShell() {
   const [loadingNext, setLoadingNext] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const [nextLoadFailed, setNextLoadFailed] = useState(false);
+  const [freePlayMode, setFreePlayMode] = useState(false);
   const nextDuelGenRef = useRef(0);
   const submitGenRef = useRef(0);
   const overviewGenRef = useRef(0);
+  const freePlayIntentRef = useRef(false);
   const lastUserIdRef = useRef<number | null>(null);
   const pendingPayoutKeysRef = useRef<Map<string, string>>(new Map());
   const activeDuelIdRef = useRef<string | null>(null);
@@ -134,13 +136,17 @@ function TasteArenaShell() {
 
   const isOwner = Boolean(arena?.is_owner || accessLevel === "owner");
 
-  const loadDuel = useCallback(async () => {
+  const loadDuel = useCallback(async (opts?: { freePlay?: boolean }) => {
     if (submitting || undoing) return;
+    if (opts?.freePlay === true) {
+      freePlayIntentRef.current = true;
+    }
+    const useFreePlay = opts?.freePlay ?? (freePlayMode || freePlayIntentRef.current);
     const gen = ++nextDuelGenRef.current;
     submitGenRef.current += 1;
     setNextLoadFailed(false);
     setError(null);
-    if (stashedNextDuel) {
+    if (stashedNextDuel && opts?.freePlay !== true) {
       setDuel(stashedNextDuel.duel);
       activeDuelIdRef.current = stashedNextDuel.duel.duel_id;
       setGuessA(stashedNextDuel.guessA);
@@ -160,12 +166,27 @@ function TasteArenaShell() {
     }
     setLoadingNext(true);
     try {
+      const nextUrl = useFreePlay
+        ? "/api/admin/taste-arena/next-duel?free_play=true"
+        : "/api/admin/taste-arena/next-duel";
       const next = await adminFetchJSON<NextDuelResponse>(
-        "/api/admin/taste-arena/next-duel",
+        nextUrl,
         secretRef.current,
         { cache: "no-store" },
       );
       if (gen !== nextDuelGenRef.current) return;
+      const isStopResponse =
+        !next.duel_id ||
+        next.duel_id.startsWith("stop_") ||
+        next.deck?.mode === "wave_complete" ||
+        next.deck?.mode === "no_pairs_left" ||
+        next.deck?.mode === "practice_exhausted";
+      if (
+        opts?.freePlay === true &&
+        (!isStopResponse || next.deck?.mode === "practice_exhausted")
+      ) {
+        setFreePlayMode(true);
+      }
       setDuel(next);
       activeDuelIdRef.current = next.duel_id;
       setGuessA(null);
@@ -190,7 +211,7 @@ function TasteArenaShell() {
         setLoadingNext(false);
       }
     }
-  }, [stashedNextDuel, submitting, undoing]);
+  }, [freePlayMode, stashedNextDuel, submitting, undoing]);
 
   const resetSessionState = useCallback(() => {
     nextDuelGenRef.current += 1;
@@ -198,6 +219,7 @@ function TasteArenaShell() {
     overviewGenRef.current += 1;
     activeDuelIdRef.current = null;
     elapsedMsSoFarRef.current = 0;
+    freePlayIntentRef.current = false;
     setArena(null);
     setDuel(null);
     setGuessA(null);
@@ -210,6 +232,7 @@ function TasteArenaShell() {
     setIsRevising(false);
     setPriorVerdict(null);
     setNextLoadFailed(false);
+    setFreePlayMode(false);
     setLoadingNext(false);
     setUndoing(false);
     setSubmitting(false);
@@ -375,7 +398,13 @@ function TasteArenaShell() {
     }
     // Case 2: On a fresh next duel (or cancelled pending Next) — restore previous duel
     if (previousTurn) {
-      if (duel && !result && !wasLoadingNext && previousTurn.duel.duel_id !== duel.duel_id) {
+      if (
+        duel &&
+        !duel.duel_id.startsWith("stop_") &&
+        !result &&
+        !wasLoadingNext &&
+        previousTurn.duel.duel_id !== duel.duel_id
+      ) {
         setStashedNextDuel({
           duel,
           guessA,
@@ -414,7 +443,7 @@ function TasteArenaShell() {
           { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
         );
         if (backGen !== nextDuelGenRef.current) return;
-        if (duel && !result && !wasLoadingNext) {
+        if (duel && !duel.duel_id.startsWith("stop_") && !result && !wasLoadingNext) {
           setStashedNextDuel({
             duel,
             guessA,
@@ -551,6 +580,10 @@ function TasteArenaShell() {
     }
   };
 
+  const rateCents = arena?.wallet.rate_cents ?? 0;
+  const showWalletPill = Boolean(
+    arena && (arena.wallet.rate_cents > 0 || arena.wallet.unpaid_balance_cents > 0),
+  );
   const rateLabel = arena ? formatCents(arena.wallet.rate_cents) : "$0.25";
 
   return (
@@ -570,16 +603,22 @@ function TasteArenaShell() {
               </Link>
             </div>
             <p className="mt-0.5 text-xs text-text-secondary">
-              Play both cards, pick which one is better, earn{" "}
-              <span className="font-mono font-semibold text-text-primary tabular-nums">
-                {rateLabel}
-              </span>{" "}
-              a duel.
+              {arena && rateCents === 0 ? (
+                "Play both cards, then pick which one belongs higher."
+              ) : (
+                <>
+                  Play both cards, pick which one is better, earn{" "}
+                  <span className="font-mono font-semibold text-text-primary tabular-nums">
+                    {rateLabel}
+                  </span>{" "}
+                  a duel.
+                </>
+              )}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {arena && (
+            {showWalletPill && arena && (
               <div
                 data-testid="wallet-pill"
                 className="flex items-center gap-2 rounded-full border border-surface-border bg-surface-card px-3 py-1.5 shadow-card"
@@ -618,6 +657,60 @@ function TasteArenaShell() {
           />
         )}
 
+        {/* Deck progress / open practice indicator */}
+        {duel?.deck?.mode === "staged_wave" &&
+          typeof (duel.deck.answered_cards ?? duel.deck.completed_cards) === "number" &&
+          typeof duel.deck.total_cards === "number" &&
+          duel.deck.total_cards > 0 && (() => {
+            const answered = duel.deck.answered_cards ?? duel.deck.completed_cards ?? 0;
+            const total = duel.deck.total_cards;
+            const unpaired = duel.deck.unpaired_cards ?? 0;
+            const offeredUnanswered = duel.deck.offered_unanswered_cards ?? 0;
+            return (
+              <div
+                data-testid="arena-wave-progress"
+                className="rounded-card border border-surface-border bg-surface-card px-4 py-3 shadow-card"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-text-primary">{duel.deck.batch_label}</span>
+                  <span className="font-mono text-[11px] font-semibold text-text-secondary tabular-nums">
+                    {answered} of {total} answered
+                    {typeof duel.deck.remaining_cards === "number"
+                      ? ` · ${duel.deck.remaining_cards} pairable`
+                      : ""}
+                    {unpaired > 0 ? ` · ${unpaired} unpaired` : ""}
+                    {offeredUnanswered > 0
+                      ? ` · ${offeredUnanswered} unanswered offer${offeredUnanswered === 1 ? "" : "s"}`
+                      : ""}
+                  </span>
+                </div>
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-elevated">
+                  <div
+                    className="h-full rounded-full bg-accent-brand transition-all ease-out"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(4, Math.round((answered / total) * 100)),
+                      )}%`,
+                      transitionDuration: "300ms",
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })()}
+
+        {duel?.deck?.mode === "live_pool" && (
+          <div className="flex items-center">
+            <span
+              data-testid="arena-open-practice-pill"
+              className="inline-flex items-center rounded-full border border-surface-border bg-surface-card px-3 py-1 text-[11px] font-semibold text-text-secondary"
+            >
+              Open Practice · Live Markets
+            </span>
+          </div>
+        )}
+
         {error && (
           <div className="rounded-card border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm text-accent-danger">
             {error}
@@ -628,7 +721,141 @@ function TasteArenaShell() {
           <div className="rounded-card border border-surface-border bg-surface-card p-8 text-center text-sm text-text-muted">
             Dealing your next duel…
           </div>
-        ) : duel ? (
+        ) : duel?.deck?.mode === "practice_exhausted" ||
+          (duel?.deck?.no_pairs_available && freePlayMode) ? (
+          <div
+            data-testid="arena-practice-exhausted"
+            className="rounded-card border border-surface-border bg-surface-card p-6 text-center shadow-card"
+          >
+            <p className="text-base font-semibold text-text-primary">
+              No eligible live market pairs left right now
+            </p>
+            <p className="mt-1 text-sm text-text-secondary">
+              No fresh pair was found among the markets checked. Check again as new markets arrive.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                data-testid="practice-retry-btn"
+                onClick={() => void loadDuel({ freePlay: true })}
+                className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90"
+              >
+                Check again
+              </button>
+              <Link
+                href="/grade/label"
+                className="rounded-full border border-surface-border bg-surface-elevated px-4 py-2 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand"
+              >
+                Open Classic Inbox
+              </Link>
+              {(previousTurn || hasPreviousDuel) && (
+                <button
+                  type="button"
+                  data-testid="practice-exhausted-back-btn"
+                  onClick={() => void handleBack()}
+                  className="rounded-full border border-surface-border bg-surface-card px-4 py-2 text-xs font-semibold text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
+                >
+                  Back
+                </button>
+              )}
+            </div>
+          </div>
+        ) : duel?.deck?.wave_complete && !freePlayMode ? (
+          <div
+            data-testid="arena-wave-complete"
+            className="rounded-card border border-surface-border bg-surface-card p-6 text-center shadow-card"
+          >
+            <p className="text-base font-semibold text-text-primary">
+              {duel.deck.wave_label ?? "Wave"} complete!
+            </p>
+            <p className="mt-1 text-sm text-text-secondary">
+              {typeof duel.deck.total_cards === "number"
+                ? `You answered all ${duel.deck.total_cards} staged cards in this wave.`
+                : "You answered every staged card in this wave."}
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                data-testid="practice-live-markets-btn"
+                onClick={() => void loadDuel({ freePlay: true })}
+                className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90"
+              >
+                Practice on live markets
+              </button>
+              <Link
+                href="/grade/label"
+                className="rounded-full border border-surface-border bg-surface-elevated px-4 py-2 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand"
+              >
+                Open Classic Inbox
+              </Link>
+              {(previousTurn || hasPreviousDuel) && (
+                <button
+                  type="button"
+                  data-testid="wave-complete-back-btn"
+                  onClick={() => void handleBack()}
+                  className="rounded-full border border-surface-border bg-surface-card px-4 py-2 text-xs font-semibold text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
+                >
+                  Back
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (duel?.deck?.mode === "no_pairs_left" || duel?.deck?.no_pairs_available) && !freePlayMode ? (() => {
+          const answered = duel.deck.answered_cards ?? duel.deck.completed_cards ?? 0;
+          const total = duel.deck.total_cards ?? 0;
+          const unpaired = duel.deck.unpaired_cards ?? 0;
+          const offeredUnanswered = duel.deck.offered_unanswered_cards ?? 0;
+          return (
+            <div
+              data-testid="arena-no-pairs-left"
+              className="rounded-card border border-surface-border bg-surface-card p-6 text-center shadow-card"
+            >
+              <p className="text-base font-semibold text-text-primary">
+                No compatible pairs left in {duel.deck.wave_label ?? "this wave"}
+              </p>
+              <p className="mt-1 text-sm text-text-secondary">
+                {answered} of {total} cards answered.
+              </p>
+              {(unpaired > 0 || offeredUnanswered > 0) && (
+                <p className="mt-1 text-xs text-text-muted">
+                  {unpaired > 0
+                    ? `${unpaired} ${unpaired === 1 ? "card" : "cards"} left without a partner — finish single cards in Classic Inbox.`
+                    : null}
+                  {unpaired > 0 && offeredUnanswered > 0 ? " " : null}
+                  {offeredUnanswered > 0
+                    ? `${offeredUnanswered} ${offeredUnanswered === 1 ? "card" : "cards"} previously opened without a saved answer.`
+                    : null}
+                </p>
+              )}
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <Link
+                  href="/grade/label"
+                  className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90"
+                >
+                  Open Classic Inbox
+                </Link>
+                <button
+                  type="button"
+                  data-testid="practice-live-markets-btn"
+                  onClick={() => void loadDuel({ freePlay: true })}
+                  className="rounded-full border border-surface-border bg-surface-elevated px-4 py-2 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand"
+                >
+                  Practice on live markets
+                </button>
+                {(previousTurn || hasPreviousDuel) && (
+                  <button
+                    type="button"
+                    data-testid="no-pairs-back-btn"
+                    onClick={() => void handleBack()}
+                    className="rounded-full border border-surface-border bg-surface-card px-4 py-2 text-xs font-semibold text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
+                  >
+                    Back
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })() : duel && !duel.duel_id.startsWith("stop_") ? (
           <TasteArenaDuel
             duelId={duel.duel_id}
             cardA={duel.card_a}

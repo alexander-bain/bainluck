@@ -95,10 +95,27 @@ nonisolated struct TasteArenaDuelCard: Codable, Sendable, Equatable, Identifiabl
     var isBinary: Bool { kind == "binary" }
 }
 
+nonisolated struct TasteArenaDeckProgress: Codable, Sendable, Equatable {
+    let mode: String
+    let waveLabel: String?
+    let batchId: String?
+    let batchLabel: String
+    let completedCards: Int?
+    let answeredCards: Int?
+    let offeredUnansweredCards: Int?
+    let unpairedCards: Int?
+    let totalCards: Int?
+    let remainingCards: Int?
+    let allAnswered: Bool?
+    let noPairsAvailable: Bool?
+    let waveComplete: Bool
+}
+
 nonisolated struct TasteArenaNextDuelResponse: Codable, Sendable, Equatable {
     let duelId: String
     let cardA: TasteArenaDuelCard
     let cardB: TasteArenaDuelCard
+    let deck: TasteArenaDeckProgress?
 }
 
 nonisolated enum TasteArenaGuessValue: Codable, Sendable, Equatable {

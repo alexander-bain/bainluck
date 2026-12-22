@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CloverCompanionView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let clover: TasteArenaCloverState
     let wallet: TasteArenaWalletState?
     let xpPulse: Int?
@@ -77,7 +78,7 @@ struct CloverCompanionView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(DS.kalshiGreen)
                         }
-                        if let wallet {
+                        if let wallet, wallet.rateCents > 0 || wallet.unpaidBalanceCents > 0 {
                             Spacer(minLength: 0)
                             HStack(spacing: 4) {
                                 Text(TasteArenaFormatting.usd(wallet.unpaidBalanceCents))
@@ -114,7 +115,7 @@ struct CloverCompanionView: View {
                                 Capsule()
                                     .fill(DS.emerald)
                                     .frame(width: geo.size.width * clover.progressFraction)
-                                    .animation(.easeOut(duration: 0.3), value: clover.progressFraction)
+                                    .motionAnimation(.easeOut(duration: 0.3), value: clover.progressFraction, reduceMotion: reduceMotion)
                             }
                         }
                         .frame(height: 6)

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TasteArenaView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var model = TasteArenaViewModel()
     @Environment(\.dismiss) private var dismiss
     @State private var showOwnerSheet = false
@@ -19,10 +20,65 @@ struct TasteArenaView: View {
                         )
                     }
 
-                    Text("Play both cards, pick which one is better, earn \(TasteArenaFormatting.usd(model.wallet?.rateCents ?? 25)) a duel.")
+                    Text(
+                        (model.wallet?.rateCents ?? 25) > 0
+                            ? "Play both cards, pick which one is better, earn \(TasteArenaFormatting.usd(model.wallet?.rateCents ?? 25)) a duel."
+                            : "Play both cards, then pick which one belongs higher."
+                    )
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
                         .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let deck = model.currentDuel?.deck {
+                        if deck.mode == "staged_wave",
+                           let answered = deck.answeredCards ?? deck.completedCards,
+                           let total = deck.totalCards,
+                           total > 0 {
+                            let unpaired = deck.unpairedCards ?? 0
+                            let offeredUnanswered = deck.offeredUnansweredCards ?? 0
+                            let suffix = [
+                                deck.remainingCards.map { "\($0) pairable" },
+                                unpaired > 0 ? "\(unpaired) unpaired" : nil,
+                                offeredUnanswered > 0 ? "\(offeredUnanswered) unanswered \(offeredUnanswered == 1 ? "offer" : "offers")" : nil,
+                            ].compactMap { $0 }.joined(separator: " · ")
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(deck.batchLabel)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DS.textPrimary)
+                                    Spacer()
+                                    Text("\(answered) of \(total) answered\(suffix.isEmpty ? "" : " · \(suffix)")")
+                                        .font(.caption2.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                }
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(DS.trackBg)
+                                        Capsule()
+                                            .fill(DS.emerald)
+                                            .frame(width: geo.size.width * max(0.04, min(1.0, Double(answered) / Double(total))))
+                                            .motionAnimation(.easeOut(duration: 0.3), value: answered, reduceMotion: reduceMotion)
+                                    }
+                                }
+                                .frame(height: 6)
+                            }
+                            .padding(12)
+                            .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
+                        } else if deck.mode == "live_pool" {
+                            HStack {
+                                Text("Open Practice · Live Markets")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(DS.cardBg, in: Capsule())
+                                    .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                Spacer()
+                            }
+                        }
+                    }
 
                     if let error = model.errorMessage {
                         Text(error)
@@ -36,7 +92,109 @@ struct TasteArenaView: View {
                     if model.loading && model.currentDuel == nil {
                         ProgressView("Dealing your next duel…")
                             .padding(.vertical, 40)
-                    } else if let duel = model.currentDuel {
+                    } else if let deck = model.currentDuel?.deck,
+                              deck.mode == "practice_exhausted" || (model.freePlayMode && deck.noPairsAvailable == true) {
+                        VStack(spacing: 12) {
+                            Text("No eligible live market pairs left right now")
+                                .font(.headline)
+                                .foregroundStyle(DS.textPrimary)
+                                .multilineTextAlignment(.center)
+                            Text("No fresh pair was found among the markets checked. Check again as new markets arrive.")
+                                .font(.subheadline)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .multilineTextAlignment(.center)
+                            HStack(spacing: 10) {
+                                Button("Check again") {
+                                    Task { await model.loadNextDuel(forceFreePlay: true) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(DS.emerald)
+                                if model.canGoBack {
+                                    Button("Back") {
+                                        Task { await model.goBackToPreviousDuel() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
+                    } else if let deck = model.currentDuel?.deck, deck.waveComplete && !model.freePlayMode {
+                        VStack(spacing: 12) {
+                            Text("\(deck.waveLabel ?? "Wave") complete!")
+                                .font(.headline)
+                                .foregroundStyle(DS.textPrimary)
+                            Text(
+                                deck.totalCards.map { "You answered all \($0) staged cards in this wave." }
+                                    ?? "You answered every staged card in this wave."
+                            )
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .multilineTextAlignment(.center)
+                            HStack(spacing: 10) {
+                                Button("Practice on live markets") {
+                                    Task { await model.startFreePlay() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(DS.emerald)
+                                if model.canGoBack {
+                                    Button("Back") {
+                                        Task { await model.goBackToPreviousDuel() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
+                    } else if let deck = model.currentDuel?.deck,
+                              (deck.mode == "no_pairs_left" || deck.noPairsAvailable == true) && !model.freePlayMode {
+                        let answered = deck.answeredCards ?? deck.completedCards ?? 0
+                        let total = deck.totalCards ?? 0
+                        let unpaired = deck.unpairedCards ?? 0
+                        let offeredUnanswered = deck.offeredUnansweredCards ?? 0
+                        VStack(spacing: 12) {
+                            Text("No compatible pairs left in \(deck.waveLabel ?? "this wave")")
+                                .font(.headline)
+                                .foregroundStyle(DS.textPrimary)
+                                .multilineTextAlignment(.center)
+                            Text("\(answered) of \(total) cards answered.")
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            if unpaired > 0 || offeredUnanswered > 0 {
+                                let parts = [
+                                    unpaired > 0 ? "\(unpaired) left without a partner — finish single cards in Classic Inbox." : nil,
+                                    offeredUnanswered > 0 ? "\(offeredUnanswered) previously opened without a saved answer." : nil,
+                                ].compactMap { $0 }.joined(separator: " ")
+                                Text(parts)
+                                    .font(.caption)
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .multilineTextAlignment(.center)
+                            }
+                            HStack(spacing: 10) {
+                                Button("Practice on live markets") {
+                                    Task { await model.startFreePlay() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(DS.emerald)
+                                if model.canGoBack {
+                                    Button("Back") {
+                                        Task { await model.goBackToPreviousDuel() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
+                    } else if let duel = model.currentDuel, !duel.duelId.hasPrefix("stop_") {
                         duelCardView(
                             side: "A",
                             card: duel.cardA,
@@ -141,7 +299,7 @@ struct TasteArenaView: View {
         onGuess: @escaping (TasteArenaGuessValue) -> Void
     ) -> some View {
         let isRevealed = revealedOptions != nil
-        let isHit = (accuracyPts ?? 99) <= 8
+        let isHit = (accuracyPts ?? 99) <= 10
         let leaderPct = revealedOptions?.map(\.pct).max() ?? 0
         let isVersus = !card.isBinary && card.options.count == 2
 
@@ -201,6 +359,32 @@ struct TasteArenaView: View {
                                 .disabled(model.submitting || model.loadingNext || model.undoing)
                             }
                         }
+                        HStack(spacing: 8) {
+                            Text("FINE-TUNE")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            Slider(
+                                value: Binding(
+                                    get: {
+                                        if case let .percent(val) = guess { return Double(max(1, min(99, val))) }
+                                        return 50
+                                    },
+                                    set: { onGuess(.percent(Int($0.rounded()))) }
+                                ),
+                                in: 1...99,
+                                step: 1
+                            )
+                            .tint(DS.emerald)
+                            .disabled(model.submitting || model.loadingNext || model.undoing)
+                            Text({
+                                if case let .percent(val) = guess { return "\(val)%" }
+                                return "—"
+                            }())
+                            .font(.caption.weight(.bold))
+                            .monospacedDigit()
+                            .frame(width: 34, alignment: .trailing)
+                            .foregroundStyle(DS.textPrimary)
+                        }
                     }
                 } else if let actualPct {
                     VStack(alignment: .leading, spacing: 8) {
@@ -216,7 +400,7 @@ struct TasteArenaView: View {
                                 .foregroundStyle(DS.textSecondaryReadable)
                             Spacer()
                             if let pts = accuracyPts {
-                                let label = pts <= 8 ? "Spot on" : pts <= 20 ? "Close" : "Plot twist"
+                                let label = pts <= 10 ? "Spot on" : pts <= 20 ? "Close" : "Plot twist"
                                 Text("\(label) · \(pts) pts off")
                                     .font(.caption2.weight(.semibold))
                                     .monospacedDigit()
@@ -246,7 +430,7 @@ struct TasteArenaView: View {
                                     Capsule()
                                         .fill(DS.trackBg)
                                 }
-                                .animation(.easeOut(duration: 0.4), value: actualPct)
+                                .motionAnimation(.easeOut(duration: 0.4), value: actualPct, reduceMotion: reduceMotion)
                             }
                             .frame(height: 10)
                         }
@@ -335,7 +519,7 @@ struct TasteArenaView: View {
                                 RoundedRectangle(cornerRadius: 14)
                                     .fill(isLeader ? DS.emerald.opacity(0.18) : DS.trackBg)
                                     .frame(width: geo.size.width * max(0.05, Double(pct) / 100.0))
-                                    .animation(.easeOut(duration: 0.4), value: pct)
+                                    .motionAnimation(.easeOut(duration: 0.4), value: pct, reduceMotion: reduceMotion)
                             }
                             HStack(alignment: .top, spacing: 8) {
                                 if picked {
