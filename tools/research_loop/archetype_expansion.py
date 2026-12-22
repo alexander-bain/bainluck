@@ -85,7 +85,12 @@ def distinct(a, b):
     )
 
 
-def families(a, b, *, links=frozenset()):
+def families(a, b, *, links=frozenset()) -> tuple[str, ...]:
+    """Collect all eligible families in priority order for a single packed edge."""
+    return tuple(_matches(a, b, links))
+
+
+def _matches(a, b, links):
     if not distinct(a, b) or not all(
         token(x.domain)
         and token(x.predicate)
@@ -93,39 +98,38 @@ def families(a, b, *, links=frozenset()):
         and 0 <= x.probability <= 1
         for x in (a, b)
     ):
-        return ()
+        return
     cross = a.domain != b.domain
     gap = abs(Decimal(str(a.probability)) - Decimal(str(b.probability)))
     if gap <= Decimal(".04") and cross:
-        return (FAMILIES[4],)
+        yield FAMILIES[4]
+        return
     if not Decimal(".08") <= gap <= Decimal(".30"):
-        return ()
+        return
 
     def shared(k):
         return token(getattr(a, k)) and token(getattr(a, k)) == token(getattr(b, k))
 
-    found = []
     if shared("theme") and a.predicate != b.predicate and a.polarity * b.polarity < 0:
-        found.append(FAMILIES[0])
+        yield FAMILIES[0]
     if cross and shared("geo") and shared("window"):
-        found.append(FAMILIES[1])
+        yield FAMILIES[1]
     if (
         shared("theme")
         and a.domain == b.domain
         and a.predicate == b.predicate
         and a.predicate in PEERS
     ):
-        found.append(FAMILIES[2])
+        yield FAMILIES[2]
     if (
         cross
         and ((a.predicate in WALLET) != (b.predicate in WALLET))
         and shared("unit")
     ):
-        found.append(FAMILIES[3])
+        yield FAMILIES[3]
     # Only externally verified non-entailing relations, never inferred from wording.
     if frozenset((a.key, b.key)) in links:
-        found.append(FAMILIES[5])
-    return tuple(found)
+        yield FAMILIES[5]
 
 
 def lineups(markets, *, safe):

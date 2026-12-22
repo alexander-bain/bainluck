@@ -56,6 +56,14 @@ def test_all_six_reachable_and_cross_arena_boundary():
     assert not m.families(a, replace(b, probability=0.24))
 
 
+def test_multiple_matches_keep_stable_priority():
+    a, b = market(1), market(2, 0.4)
+    links = {frozenset((a.key, b.key))}
+    expected = (m.FAMILIES[2], m.FAMILIES[5])
+    assert m.families(a, b, links=links) == m.families(b, a, links=links) == expected
+    assert m.families(a, a, links=links) == ()
+
+
 @pytest.mark.parametrize(
     "field", ["key", "event", "subject", "group", "entailment", "proposition"]
 )
