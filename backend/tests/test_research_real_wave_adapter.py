@@ -177,3 +177,59 @@ def test_choice_decoded_once_and_whole_exposure(slot, answer, encoding, reversed
         )
     with pytest.raises(ValueError, match="encoding"):
         wave.warehouse([dict(r, shown_text_json="{}")])
+
+
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("group", [False, True])
+def test_partial_sides_survive_and_resolve_later(swap, group):
+    def atom(k):
+        return {
+            "atom_id": k,
+            "atom_kind": "binary_market",
+            "source": "venue",
+            "external_id": k,
+        }
+
+    left = ["fun:venue:a"]
+    right = ["fun:venue:a", "fun:venue:b", "fun:venue:c"] if group else ["fun:venue:c"]
+    if swap:
+        left, right = right, left
+    doc = {"left_keys": left, "right_keys": right, "grade_encoding": "canonical"}
+    r = {
+        "judgment_uid": "entry",
+        "grader_id": "example",
+        "surface": "label_fun_choice",
+        "is_sealed_eval": 0,
+        "judgment_type": "group_vs_single" if group else "pairwise_pref",
+        "raw_grade": "neither",
+        "canonical_grade": "neither",
+        "atom_ids_json": "[]",
+        "right_atom_ids_json": "[]",
+        "shown_text_json": json.dumps(doc),
+    }
+    cat = [atom("a"), atom("b")]
+    counts, seen, held = wave.warehouse([r], atoms=cat)
+    assert seen == ({"a", "b"} if group else {"a"}) and not held
+    assert counts["preferences"] == 1 and not counts["comparison_history"]["complete"]
+    assert counts["comparison_history"]["unresolved_bindings"] == 1
+    _, seen2, held2 = wave.warehouse([dict(r, is_sealed_eval=1)], atoms=cat)
+    assert seen == seen2 == held2
+    for carry in (seen, seen2, held2):
+        assert carry.resolve([atom("c")]) == set()
+        assert carry == ({"a", "b", "c"} if group else {"a", "c"})
+    # A damaged display can leave no judgment. The structural indexes still apply.
+    counts, blocked, _ = wave.warehouse(
+        [],
+        atoms=cat,
+        comparison_exposure=[{"atom_id": "a"}],
+        comparison_keys=[
+            {"identity": wave.choice_identity("fun:venue:b")},
+            {"identity": wave.choice_identity("fun:venue:c")},
+        ],
+    )
+    assert (
+        counts["rows"] == 0
+        and blocked == {"a", "b"}
+        and not counts["comparison_history"]["complete"]
+    )
+    assert not blocked.resolve([atom("c")]) and blocked == {"a", "b", "c"}
