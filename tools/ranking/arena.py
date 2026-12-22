@@ -51,6 +51,12 @@ def is_turn(row):
     return False
 
 
+def evidence_json(value):
+    """Use the same equality as stored evidence, including JSON scalar types."""
+    # Dict equality conflates True, 1 and 1.0, even inside a nested guess.
+    return json.dumps(value, sort_keys=True, allow_nan=False)
+
+
 def read_turn(row):
     """Validate both API envelopes and the exported document against the saved turn."""
     envelopes = [
@@ -61,7 +67,7 @@ def read_turn(row):
     if (
         not envelopes
         or not isinstance(envelopes[0], dict)
-        or any(s != envelopes[0] for s in envelopes)
+        or len({evidence_json(s) for s in envelopes}) != 1
     ):
         raise ValueError("Arena requires the original served turn")
     original = envelopes[0]
@@ -128,7 +134,7 @@ def document_rows(doc):
     if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
         raise ValueError("Expected one response per Arena turn")
     if any(
-        k in items[0] and items[0][k] != doc.get(k)
+        k in items[0] and evidence_json(items[0][k]) != evidence_json(doc.get(k))
         for k in ("surface", "slate_id", "expert", "grader")
     ):
         raise ValueError("Contradictory Arena document")
@@ -184,7 +190,7 @@ def store_turns(conn, turns):
         evidence = (
             item["grade"],
             int(expert),
-            json.dumps(payload, sort_keys=True, allow_nan=False),
+            evidence_json(payload),
         )
         prior = conn.execute(
             "SELECT verdict,expert,served_json FROM arena_turns_v1 WHERE grader_key=? AND duel=? AND graded_at=?",

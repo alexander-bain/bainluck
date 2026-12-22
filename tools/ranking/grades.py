@@ -150,7 +150,8 @@ def export_documents(grades: list[dict], *, adults_only: bool = False) -> list[d
                 date=pt_date(item["graded_at"]),
                 items=[item],
             )
-            if docs.setdefault(key, doc) != doc:
+            prior = docs.setdefault(key, doc)
+            if prior is not doc and arena.evidence_json(prior) != arena.evidence_json(doc):
                 raise ValueError("Conflicting Arena responses at the same instant")
             continue
         # A kid's typed name never reaches the public repo: it becomes a pseudonym.

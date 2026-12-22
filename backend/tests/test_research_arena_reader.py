@@ -433,3 +433,29 @@ def test_unresolved_reference_does_not_mask_an_observed_change(tmp_path):
     assert save(tmp_path, {"grades": data})["arena_history"] == dict(
         duels=1, observed_versions=3, changed_basis=1, unresolved_pick_mapping=1
     )
+
+
+@pytest.mark.parametrize("first,second", [(1, True), (1, 1.0), (False, 0.0)])
+def test_arena_preserves_guess_types_before_collapsing_retries(tmp_path, first, second):
+    row = turn()
+    row["served_card"]["guess_b"] = {"option_index": first}
+    other = deepcopy(row)
+    other["served_card"]["guess_b"]["option_index"] = second
+    other["graded_at"] = "2001-02-02T16:00:00-08:00"
+    for a, b in ((row, other), (other, row)):
+        with pytest.raises(ValueError, match="Conflicting Arena responses"):
+            grades.export_documents([a, b])
+        both = dict(a, shown=b["served_card"])
+        with pytest.raises(ValueError, match="original served turn"):
+            grades.export_documents([both])
+        with pytest.raises(ValueError, match="original served turn"):
+            save(tmp_path, {"grades": [both]})
+    other["served_card"] = dict(reversed(list(row["served_card"].items())))
+    assert grades.export_documents([row, other]) == grades.export_documents([row])
+
+
+def test_arena_expert_flag_cannot_be_replaced_by_numeric_metadata():
+    doc = grades.export_documents([turn()])[0]
+    doc["items"][0]["expert"] = 0
+    with pytest.raises(ValueError, match="Contradictory Arena document"):
+        arena.document_rows(doc)
