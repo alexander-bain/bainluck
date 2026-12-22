@@ -4564,6 +4564,22 @@ export default function ChanceGame({
       inFlightSaveOwnerRef.current = startOwnerUid;
       setSaveStatus("saving");
       setSaveError(null);
+      const getPrimarySubmitToken = async (): Promise<string | null> => {
+        if (!startOwnerUid) return null;
+        const live = latestAuthRef.current;
+        if (!live?.isAuthenticated) return null;
+        if ((live.user?.uid || "signed-in") !== startOwnerUid) return null;
+        if (resultOwnerUidRef.current !== null && resultOwnerUidRef.current !== startOwnerUid) return null;
+        if (reqGen !== submitGenRef.current) return null;
+        const tok = await live.getToken().catch(() => null);
+        const after = latestAuthRef.current;
+        if (!after?.isAuthenticated) return null;
+        if ((after.user?.uid || "signed-in") !== startOwnerUid) return null;
+        if (resultOwnerUidRef.current !== null && resultOwnerUidRef.current !== startOwnerUid) return null;
+        if (reqGen !== submitGenRef.current) return null;
+        const trimmed = typeof tok === "string" ? tok.trim() : "";
+        return trimmed || null;
+      };
       try {
         for (const player of unsaved) {
           const isReplacement = Boolean(conflictReplacement && player.name === conflictReplacement.oldName);
@@ -4592,13 +4608,17 @@ export default function ChanceGame({
             let savedOk = false;
             for (let attempt = 0; attempt < 5; attempt += 1) {
               try {
-                const resp = await submitGroupEntry(code, {
-                  day: pack.id,
-                  nickname: candidateNick,
-                  answers,
-                  step_times: roundedTimes,
-                  ...(playedPackVersionRef.current ? { pack_version: playedPackVersionRef.current } : {}),
-                });
+                const resp = await submitGroupEntry(
+                  code,
+                  {
+                    day: pack.id,
+                    nickname: candidateNick,
+                    answers,
+                    step_times: roundedTimes,
+                    ...(playedPackVersionRef.current ? { pack_version: playedPackVersionRef.current } : {}),
+                  },
+                  startOwnerUid ? { getToken: getPrimarySubmitToken } : undefined,
+                );
                 const completionOwnerUid = latestAuthRef.current?.isAuthenticated
                   ? (latestAuthRef.current.user?.uid || "signed-in")
                   : null;
@@ -4792,13 +4812,17 @@ export default function ChanceGame({
           const submittedNick = isReplacementTarget ? conflictReplacement!.newName : player.name;
           const submittedKey = submittedNick.trim().toLowerCase();
           try {
-            const resp = await submitGroupEntry(code, {
-              day: pack.id,
-              nickname: submittedNick,
-              answers,
-              step_times: roundedTimes,
-              ...(playedPackVersionRef.current ? { pack_version: playedPackVersionRef.current } : {}),
-            });
+            const resp = await submitGroupEntry(
+              code,
+              {
+                day: pack.id,
+                nickname: submittedNick,
+                answers,
+                step_times: roundedTimes,
+                ...(playedPackVersionRef.current ? { pack_version: playedPackVersionRef.current } : {}),
+              },
+              isPrimarySlot && startOwnerUid ? { getToken: getPrimarySubmitToken } : undefined,
+            );
             const completionOwnerUid = latestAuthRef.current?.isAuthenticated
               ? (latestAuthRef.current.user?.uid || "signed-in")
               : null;

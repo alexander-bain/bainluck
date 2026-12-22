@@ -416,7 +416,15 @@ export async function adminUnhideGuessEntry(entryId: number, token: string): Pro
   }
 }
 
-export async function submitGroupEntry(groupCode: string, payload: GroupEntrySubmissionPayload): Promise<GroupBoardResponse> {
+export interface SubmitGroupEntryOptions {
+  getToken?: () => Promise<string | null>;
+}
+
+export async function submitGroupEntry(
+  groupCode: string,
+  payload: GroupEntrySubmissionPayload,
+  options?: SubmitGroupEntryOptions,
+): Promise<GroupBoardResponse> {
   // Send ONLY day, nickname, answers, step_times, and optional displayed pack_version — never a client-computed score or identifier.
   const body: Record<string, unknown> = {
     day: payload.day,
@@ -427,9 +435,17 @@ export async function submitGroupEntry(groupCode: string, payload: GroupEntrySub
   if (typeof payload.pack_version === "string" && payload.pack_version.trim()) {
     body.pack_version = payload.pack_version.trim();
   }
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (options?.getToken) {
+    const rawToken = await options.getToken().catch(() => null);
+    const token = typeof rawToken === "string" ? rawToken.trim() : "";
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
   const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}/entries`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(body),
   });
   if (!res.ok) {
