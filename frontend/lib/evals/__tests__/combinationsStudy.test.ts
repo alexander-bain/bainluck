@@ -312,5 +312,21 @@ describe("loadCombinationsStudy", () => {
     badGreatKeepSwap.wave_six_prospective.combinations.fresh_vs_archived_model.archived.great += 1;
     badGreatKeepSwap.wave_six_prospective.combinations.fresh_vs_archived_model.archived.keep -= 1;
     expect(loadCombinationsStudy(badGreatKeepSwap)).toBeNull();
+
+    // Shifting 1 model Dull + total (29 fresh / 11 archived) must fail.
+    const badDullShift = cloneRaw();
+    badDullShift.wave_six_prospective.combinations.fresh_vs_archived_model.fresh.total -= 1;
+    badDullShift.wave_six_prospective.combinations.fresh_vs_archived_model.fresh.dull -= 1;
+    badDullShift.wave_six_prospective.combinations.fresh_vs_archived_model.archived.total += 1;
+    badDullShift.wave_six_prospective.combinations.fresh_vs_archived_model.archived.dull += 1;
+    expect(loadCombinationsStudy(badDullShift)).toBeNull();
+
+    // Keeping 30/10 and 4/0 Great fixed while swapping 1 fresh plain Keep for 1 archived Dull (14/30 vs 3/10) must fail.
+    const badKeepDullSwap = cloneRaw();
+    badKeepDullSwap.wave_six_prospective.combinations.fresh_vs_archived_model.fresh.keep -= 1;
+    badKeepDullSwap.wave_six_prospective.combinations.fresh_vs_archived_model.fresh.dull += 1;
+    badKeepDullSwap.wave_six_prospective.combinations.fresh_vs_archived_model.archived.keep += 1;
+    badKeepDullSwap.wave_six_prospective.combinations.fresh_vs_archived_model.archived.dull -= 1;
+    expect(loadCombinationsStudy(badKeepDullSwap)).toBeNull();
   });
 });

@@ -1159,10 +1159,22 @@ function isWaveSixCombos(row: unknown): row is WaveSixComboProspective {
   ) {
     return false;
   }
-  // All reported Wave 6 Great combinations came from the fresh cohort (archived.great === 0).
+  // Bind the loader to the exact reported Wave 6 model freshness readback
+  // (#14083#issuecomment-7927740810 + addendum #14083#issuecomment-7928311647)
+  // so shifting a Dull between cohorts or swapping a fresh Keep for an archived Dull fails.
+  const freshModel = row.fresh_vs_archived_model.fresh;
+  const archivedModel = row.fresh_vs_archived_model.archived;
   if (
-    row.fresh_vs_archived_model.fresh.great !== g.model_candidates.great ||
-    row.fresh_vs_archived_model.archived.great !== 0
+    freshModel.total !== 30 ||
+    freshModel.great !== 4 ||
+    freshModel.keep !== 11 ||
+    freshModel.dull !== 15 ||
+    archivedModel.total !== 10 ||
+    archivedModel.great !== 0 ||
+    archivedModel.keep !== 2 ||
+    archivedModel.dull !== 8 ||
+    freshModel.great !== g.model_candidates.great ||
+    archivedModel.great !== 0
   ) {
     return false;
   }
