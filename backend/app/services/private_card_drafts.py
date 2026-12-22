@@ -290,19 +290,17 @@ async def _load_first_shown(
 async def _record_first_shown(
     db: AsyncSession, uid: int, batch_id: str, item_keys: list[str]
 ) -> None:
-    """Write-once server UTC stamp for each item the first time it is served to the grader."""
+    """Write-once server UTC stamp for each item the first time it is served to the grader.
+
+    Fails closed with HTTP 503 if first-shown state cannot be read or persisted so
+    no newly exposed card is ever served without a durable server timestamp.
+    """
     ordered_keys = [k for k in dict.fromkeys(item_keys) if k]
     if not ordered_keys:
         return
     identity = _first_shown_identity(uid, batch_id)
     for _ in range(_FIRST_SHOWN_MAX_CAS_RETRIES):
-        try:
-            shown_map, gen = await _load_first_shown(db, uid, batch_id)
-        except HTTPException:
-            logger.warning(
-                "Could not read first-shown state; serving cards without update."
-            )
-            return
+        shown_map, gen = await _load_first_shown(db, uid, batch_id)
         missing = [k for k in ordered_keys if k not in shown_map]
         if not missing:
             return
@@ -324,8 +322,10 @@ async def _record_first_shown(
             await inbox.commit_answer(db)
             return
         if saved["status"] != "cas-miss":
-            logger.warning("First-shown CAS write failed; continuing.")
-            return
+            logger.warning("First-shown CAS write failed.")
+            raise HTTPException(503, "First-shown state unavailable.", headers=PRIVATE)
+    logger.warning("First-shown CAS retries exhausted.")
+    raise HTTPException(503, "First-shown state unavailable.", headers=PRIVATE)
 
 
 async def seal_manifest(
