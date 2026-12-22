@@ -765,7 +765,7 @@ def test_mark_helper_paid_idempotent_retry_after_lost_reply():
         client = TestClient(owner_app)
         first = client.post(
             "/api/admin/taste-arena/owner/mark-paid",
-            json={"user_id": 120, "amount_cents": 50, "idempotency_key": "pay_req_abc123"},
+            json={"user_id": 120, "amount_cents": 50, "idempotency_key": "payout-1"},
         )
         assert first.status_code == 200
         assert first.json()["idempotent_replay"] is False
@@ -775,7 +775,7 @@ def test_mark_helper_paid_idempotent_retry_after_lost_reply():
         # Retrying the EXACT same key after a lost reply returns the recorded receipt
         retry = client.post(
             "/api/admin/taste-arena/owner/mark-paid",
-            json={"user_id": 120, "amount_cents": 50, "client_request_id": "pay_req_abc123"},
+            json={"user_id": 120, "amount_cents": 50, "client_request_id": "payout-1"},
         )
         assert retry.status_code == 200
         assert retry.json()["idempotent_replay"] is True
@@ -786,7 +786,7 @@ def test_mark_helper_paid_idempotent_retry_after_lost_reply():
         # A DIFFERENT request on the zero balance is still strictly refused
         non_matching = client.post(
             "/api/admin/taste-arena/owner/mark-paid",
-            json={"user_id": 120, "amount_cents": 50, "idempotency_key": "pay_req_new999"},
+            json={"user_id": 120, "amount_cents": 50, "idempotency_key": "payout-2"},
         )
         assert non_matching.status_code == 422
 
@@ -876,4 +876,48 @@ def test_score_guess_distinguishes_options_sharing_60_char_prefix():
 
     actual_oid, diff_oid, _ = svc._score_guess(card, "out_2")
     assert actual_oid == 70 and diff_oid == 50
+
+
+def test_two_choice_non_yes_no_market_keeps_both_names_as_multi():
+    from types import SimpleNamespace
+
+    market = SimpleNamespace(
+        id=888,
+        name="Who wins tonight's opener?",
+        resolution_date=None,
+        commence_time=None,
+        llm_sport_category="nba",
+        llm_league="NBA",
+        category="game",
+    )
+    outcomes = [
+        SimpleNamespace(id=101, name="Boston Celtics", current_probability=0.58),
+        SimpleNamespace(id=102, name="New York Knicks", current_probability=0.42),
+    ]
+    built = svc._build_card_record_from_market(market, outcomes)
+    assert built is not None
+    assert built["kind"] == "multi"
+    assert [o["label"] for o in built["options"]] == ["Boston Celtics", "New York Knicks"]
+    assert [o["id"] for o in built["options"]] == ["out_101", "out_102"]
+
+
+def test_reordered_worker_options_credit_stable_option_id_never_index():
+    worker_b_card = {
+        "id": 900,
+        "title": "Reordered market",
+        "category": "Sports",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "out_b", "label": "Beta", "pct": 53},
+            {"index": 1, "id": "out_a", "label": "Alpha", "pct": 28},
+            {"index": 2, "id": "out_c", "label": "Gamma", "pct": 19},
+        ],
+    }
+    # Player picked out_a (was leader on worker A, now #2 on worker B at 28%)
+    actual, diff, line = svc._score_guess(worker_b_card, "out_a")
+    assert actual == 53
+    assert diff == 25  # |53 - 28| — NOT 0!
+    assert "Plot twist" in line
+    assert "Beta leads at 53%" in line
 

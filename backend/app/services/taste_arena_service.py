@@ -588,7 +588,8 @@ def _build_card_record_from_market(
             {"index": i, "id": oid, "label": name[:160], "pct": pct}
             for i, (name, pct, oid) in enumerate(top)
         ]
-        kind = "multi" if len(options) >= 3 else "binary"
+        # Preserve both option names for non-Yes/No two-choice markets (e.g. Celtics vs Knicks)
+        kind = "multi" if len(options) >= 2 else "binary"
     return {
         "id": int(market.id),
         "title": (market.name or "").strip()[:160],

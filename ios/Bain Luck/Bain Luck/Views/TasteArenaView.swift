@@ -268,7 +268,7 @@ struct TasteArenaView: View {
                                 .font(.caption2.weight(.black))
                                 .foregroundStyle(DS.textSecondaryReadable)
                         }
-                        let pickValue: TasteArenaGuessValue = option.index.map { .optionIndex($0) } ?? .contender(option.id)
+                        let pickValue: TasteArenaGuessValue = option.optionId.map { .contender($0) } ?? option.index.map { .optionIndex($0) } ?? .contender(option.label)
                         let selected = guess == pickValue || guess == .contender(option.label)
                         Button {
                             onGuess(pickValue)
@@ -300,13 +300,11 @@ struct TasteArenaView: View {
                 }
             } else {
                 VStack(spacing: 8) {
-                    ForEach(Array(card.options.enumerated()), id: \.offset) { idx, option in
-                        let pct = revealedOptions?.first(where: {
-                            ($0.optionId != nil && $0.optionId == option.optionId) ||
-                            ($0.index != nil && $0.index == option.index)
-                        })?.pct ?? (revealedOptions?.indices.contains(idx) == true ? revealedOptions![idx].pct : 0)
+                    let rows = revealedOptions ?? []
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, revealed in
+                        let pct = revealed.pct
                         let isLeader = pct == leaderPct && leaderPct > 0
-                        let picked = guess == option.index.map { .optionIndex($0) } || guess == .contender(option.label)
+                        let picked = revealed.optionId.map { guess == .contender($0) } ?? (guess == .contender(revealed.label))
                         ZStack(alignment: .leading) {
                             GeometryReader { geo in
                                 RoundedRectangle(cornerRadius: 14)
@@ -314,13 +312,14 @@ struct TasteArenaView: View {
                                     .frame(width: geo.size.width * max(0.05, Double(pct) / 100.0))
                                     .animation(.easeOut(duration: 0.4), value: pct)
                             }
-                            HStack(spacing: 8) {
+                            HStack(alignment: .top, spacing: 8) {
                                 if picked {
                                     Image(systemName: isLeader ? "checkmark.circle.fill" : "xmark.circle.fill")
                                         .foregroundStyle(isLeader ? DS.emerald : DS.danger)
                                 }
-                                Text(option.label)
+                                Text(revealed.label)
                                     .font(.caption.weight(.semibold))
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .foregroundStyle(DS.textPrimary)
                                 Spacer()
                                 Text("\(pct)%")

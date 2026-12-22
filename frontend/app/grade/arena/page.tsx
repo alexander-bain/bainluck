@@ -35,6 +35,7 @@ interface StashedDuelSnapshot {
   guessA: number | string | null;
   guessB: number | string | null;
   selectedTags: IssueTag[];
+  elapsedMsSoFar: number;
 }
 
 export default function TasteArenaPage() {
@@ -93,6 +94,7 @@ function TasteArenaShell() {
   const submitGenRef = useRef(0);
   const activeDuelIdRef = useRef<string | null>(null);
   const duelStartRef = useRef<number>(Date.now());
+  const elapsedMsSoFarRef = useRef<number>(0);
 
   useEffect(() => {
     activeDuelIdRef.current = duel?.duel_id ?? null;
@@ -112,6 +114,7 @@ function TasteArenaShell() {
       setGuessA(stashedNextDuel.guessA);
       setGuessB(stashedNextDuel.guessB);
       setSelectedTags(stashedNextDuel.selectedTags);
+      elapsedMsSoFarRef.current = stashedNextDuel.elapsedMsSoFar;
       setStashedNextDuel(null);
       setResult(null);
       setIsRevising(false);
@@ -142,6 +145,7 @@ function TasteArenaShell() {
       setStageUp(false);
       setXpPulse(null);
       setWalletPulse(null);
+      elapsedMsSoFarRef.current = 0;
       duelStartRef.current = Date.now();
     } catch (err) {
       if (gen !== nextDuelGenRef.current) return;
@@ -158,6 +162,33 @@ function TasteArenaShell() {
 
   useEffect(() => {
     let cancelled = false;
+    // Atomically reset ALL session state whenever the signed-in account changes
+    // (same-account token refresh keeps identityKey unchanged, so active duels survive).
+    nextDuelGenRef.current += 1;
+    submitGenRef.current += 1;
+    activeDuelIdRef.current = null;
+    elapsedMsSoFarRef.current = 0;
+    setArena(null);
+    setDuel(null);
+    setGuessA(null);
+    setGuessB(null);
+    setSelectedTags([]);
+    setResult(null);
+    setPreviousTurn(null);
+    setHasPreviousDuel(false);
+    setStashedNextDuel(null);
+    setIsRevising(false);
+    setPriorVerdict(null);
+    setNextLoadFailed(false);
+    setLoadingNext(false);
+    setUndoing(false);
+    setSubmitting(false);
+    setXpPulse(null);
+    setStageUp(false);
+    setWalletPulse(null);
+    setCockpitOpen(false);
+    setOverview(null);
+    setOverviewError(null);
     setLoading(true);
     setError(null);
     Promise.all([
@@ -174,6 +205,7 @@ function TasteArenaShell() {
         setHasPreviousDuel(Boolean(stateRes.has_previous_duel));
         setDuel(duelRes);
         activeDuelIdRef.current = duelRes.duel_id;
+        elapsedMsSoFarRef.current = 0;
         duelStartRef.current = Date.now();
       })
       .catch((err) => {
@@ -200,7 +232,10 @@ function TasteArenaShell() {
       const targetDuel = duel;
       const targetDuelId = targetDuel.duel_id;
       const sGen = ++submitGenRef.current;
-      const playMs = Math.min(600_000, Math.max(0, Date.now() - duelStartRef.current));
+      const playMs = Math.min(
+        600_000,
+        elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
+      );
       setSubmitting(true);
       setError(null);
       try {
@@ -284,6 +319,10 @@ function TasteArenaShell() {
           guessA,
           guessB,
           selectedTags,
+          elapsedMsSoFar: Math.min(
+            600_000,
+            elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
+          ),
         });
       }
       setDuel(previousTurn.duel);
@@ -313,6 +352,10 @@ function TasteArenaShell() {
             guessA,
             guessB,
             selectedTags,
+            elapsedMsSoFar: Math.min(
+              600_000,
+              elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
+            ),
           });
         }
         const restoredDuel: NextDuelResponse = {

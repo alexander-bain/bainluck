@@ -113,23 +113,21 @@ function DuelCardView({
   const isVersus = card.kind !== "binary" && card.options.length === 2;
   const isFourGrid = card.kind !== "binary" && card.options.length >= 3;
 
-  const findRevealed = (opt: { index?: number; id?: string; label: string }, idx: number) => {
+  const findRevealed = (opt: { index?: number; id?: string; label: string }) => {
     if (!revealedOptions) return undefined;
     if (opt.id) {
-      const byId = revealedOptions.find((r) => r.id && r.id === opt.id);
-      if (byId) return byId;
+      return revealedOptions.find((r) => r.id && r.id === opt.id);
     }
-    if (typeof opt.index === "number") {
-      const byIdx = revealedOptions.find((r) => typeof r.index === "number" && r.index === opt.index);
-      if (byIdx) return byIdx;
-    }
-    if (revealedOptions[idx]) return revealedOptions[idx];
     return revealedOptions.find((r) => r.label === opt.label);
   };
 
   const leaderPct = revealedOptions
     ? Math.max(...revealedOptions.map((r) => Number(r.pct) || 0))
     : 0;
+
+  // On reveal, render server-returned options directly so reordered or replaced
+  // leaders across workers never duplicate rows or sum above 100%.
+  const revealRows = revealedOptions ?? [];
 
   return (
     <article
@@ -257,12 +255,12 @@ function DuelCardView({
                   }
                 >
                   {card.options.map((opt, idx) => {
-                    const pickValue = typeof opt.index === "number" ? opt.index : opt.id ?? opt.label;
+                    const pickValue = opt.id ?? (typeof opt.index === "number" ? opt.index : opt.label);
                     const active =
                       guess === pickValue ||
-                      (typeof opt.index === "number" && guess === opt.index) ||
                       (opt.id !== undefined && guess === opt.id) ||
-                      guess === opt.label;
+                      (opt.id === undefined && typeof opt.index === "number" && guess === opt.index) ||
+                      (opt.id === undefined && guess === opt.label);
                     return (
                       <Fragment key={`${duelId}:${side}:${idx}`}>
                         {isVersus && idx === 1 && (
@@ -307,17 +305,18 @@ function DuelCardView({
               </>
             ) : (
               <div className="space-y-2">
-                {card.options.map((opt, idx) => {
-                  const revealed = findRevealed(opt, idx);
-                  const pct = revealed?.pct ?? 0;
+                {revealRows.map((revealed, idx) => {
+                  const pct = revealed.pct ?? 0;
                   const isLeader = pct === leaderPct && leaderPct > 0;
-                  const pickedThis =
-                    guess === opt.index ||
-                    (opt.id !== undefined && guess === opt.id) ||
-                    guess === opt.label;
+                  const pickedThis = revealed.id
+                    ? guess === revealed.id
+                    : guess === revealed.label ||
+                      (typeof revealed.index === "number" &&
+                        guess === revealed.index &&
+                        findRevealed(revealed)?.label === revealed.label);
                   return (
                     <div
-                      key={`${duelId}:${side}:rev:${idx}`}
+                      key={`${duelId}:${side}:rev:${revealed.id ?? idx}`}
                       className={`relative overflow-hidden rounded-2xl border px-3.5 py-2.5 ${
                         isLeader
                           ? "border-accent-brand/40 bg-accent-brand/5"
@@ -333,11 +332,11 @@ function DuelCardView({
                           transitionDuration: "400ms",
                         }}
                       />
-                      <div className="relative flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
+                      <div className="relative flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-start gap-2">
                           {pickedThis ? <ResultCircleMark isHit={isLeader} /> : null}
-                          <span className="truncate text-sm font-semibold text-text-primary">
-                            {opt.label}
+                          <span className="break-words text-sm font-semibold leading-snug text-text-primary">
+                            {revealed.label}
                           </span>
                         </div>
                         <span className="shrink-0 font-mono text-sm font-bold text-text-primary tabular-nums">

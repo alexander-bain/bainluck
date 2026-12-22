@@ -464,7 +464,55 @@ describe("TasteArenaDuel", () => {
     await act(async () => {
       (container.querySelector('[data-testid="opt-a-1"]') as HTMLButtonElement).click();
     });
-    expect(onGuessA).toHaveBeenCalledWith(1);
+    expect(onGuessA).toHaveBeenCalledWith("out_20");
+  });
+
+  it("renders reordered worker reveal probabilities directly without duplicating leader pct (>100%)", async () => {
+    const prefix = "Q".repeat(65);
+    const reorderedCard: DuelCard = {
+      id: 502,
+      title: "Who leads the race?",
+      category: "Sports",
+      date_line: "Open",
+      kind: "multi",
+      options: [
+        { index: 0, id: "out_a", label: `${prefix} Alpha` },
+        { index: 1, id: "out_b", label: `${prefix} Beta` },
+        { index: 2, id: "out_c", label: `${prefix} Gamma` },
+      ],
+    };
+
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_reordered"
+        cardA={reorderedCard}
+        cardB={cardA}
+        guessA="out_a"
+        guessB={null}
+        selectedTags={[]}
+        result={{
+          ...sampleResult,
+          options_a: [
+            { index: 0, id: "out_b", label: `${prefix} Beta`, pct: 53 },
+            { index: 1, id: "out_a", label: `${prefix} Alpha`, pct: 28 },
+            { index: 2, id: "out_c", label: `${prefix} Gamma`, pct: 19 },
+          ],
+        }}
+        submitting={false}
+        onGuessA={jest.fn()}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={jest.fn()}
+        onNextDuel={jest.fn()}
+      />,
+    );
+
+    const cardAText = container.querySelector('[data-testid="duel-card-a"]')?.textContent ?? "";
+    expect(cardAText.match(/53%/g)).toHaveLength(1);
+    expect(cardAText.match(/28%/g)).toHaveLength(1);
+    expect(cardAText.match(/19%/g)).toHaveLength(1);
+    expect(cardAText).toContain(`${prefix} Alpha`);
+    expect(cardAText).toContain(`${prefix} Beta`);
   });
 });
 

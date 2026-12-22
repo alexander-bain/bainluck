@@ -18,6 +18,7 @@ private struct TasteArenaStashedDuel {
     let guessA: TasteArenaGuessValue?
     let guessB: TasteArenaGuessValue?
     let selectedTags: Set<String>
+    let elapsedMsSoFar: Int
 }
 
 final class TasteArenaViewModel: ObservableObject {
@@ -46,6 +47,8 @@ final class TasteArenaViewModel: ObservableObject {
     private var previousTurn: TasteArenaCompletedSnapshot?
     private var stashedNextDuel: TasteArenaStashedDuel?
     private var duelStartedAt: Date = Date()
+    private var elapsedMsSoFar = 0
+    private var nextDuelGeneration = 0
     private var submitGeneration = 0
     private var activeDuelId: String?
 
@@ -76,6 +79,8 @@ final class TasteArenaViewModel: ObservableObject {
     func loadNextDuel() async {
         guard !submitting else { return }
         errorMessage = nil
+        nextDuelGeneration &+= 1
+        let targetNextGen = nextDuelGeneration
         submitGeneration &+= 1
         if let stashed = stashedNextDuel {
             stashedNextDuel = nil
@@ -84,6 +89,7 @@ final class TasteArenaViewModel: ObservableObject {
             guessA = stashed.guessA
             guessB = stashed.guessB
             selectedTags = stashed.selectedTags
+            elapsedMsSoFar = stashed.elapsedMsSoFar
             selectedVerdict = nil
             priorVerdict = nil
             isRevising = false
@@ -96,8 +102,10 @@ final class TasteArenaViewModel: ObservableObject {
         }
         do {
             let next = try await APIClient.shared.fetchTasteArenaNextDuel()
+            guard nextDuelGeneration == targetNextGen else { return }
             resetDuelState(with: next)
         } catch {
+            guard nextDuelGeneration == targetNextGen else { return }
             errorMessage = "Could not deal the next duel."
         }
     }
@@ -106,6 +114,8 @@ final class TasteArenaViewModel: ObservableObject {
     func goBackToPreviousDuel() async {
         guard canGoBack else { return }
         errorMessage = nil
+        nextDuelGeneration &+= 1
+        let backGen = nextDuelGeneration
         #if os(iOS)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif
@@ -113,6 +123,7 @@ final class TasteArenaViewModel: ObservableObject {
         // Case 1: Reopen the just-submitted duel for 1-tap verdict switch
         if let current = currentDuel, turnResult != nil,
            let prev = previousTurn, prev.duel.duelId == current.duelId {
+            submitGeneration &+= 1
             isRevising = true
             priorVerdict = prev.verdict
             selectedVerdict = prev.verdict
@@ -123,11 +134,13 @@ final class TasteArenaViewModel: ObservableObject {
         if let prev = previousTurn {
             submitGeneration &+= 1
             if let current = currentDuel, turnResult == nil, current.duelId != prev.duel.duelId {
+                let accumulated = min(600_000, elapsedMsSoFar + max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
                 stashedNextDuel = TasteArenaStashedDuel(
                     duel: current,
                     guessA: guessA,
                     guessB: guessB,
-                    selectedTags: selectedTags
+                    selectedTags: selectedTags,
+                    elapsedMsSoFar: accumulated
                 )
             }
             currentDuel = prev.duel
@@ -147,12 +160,15 @@ final class TasteArenaViewModel: ObservableObject {
             submitGeneration &+= 1
             do {
                 let restored = try await APIClient.shared.undoTasteArenaTurn()
+                guard nextDuelGeneration == backGen else { return }
                 if let current = currentDuel, turnResult == nil {
+                    let accumulated = min(600_000, elapsedMsSoFar + max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
                     stashedNextDuel = TasteArenaStashedDuel(
                         duel: current,
                         guessA: guessA,
                         guessB: guessB,
-                        selectedTags: selectedTags
+                        selectedTags: selectedTags,
+                        elapsedMsSoFar: accumulated
                     )
                 }
                 let restoredDuel = TasteArenaNextDuelResponse(
@@ -234,7 +250,7 @@ final class TasteArenaViewModel: ObservableObject {
         errorMessage = nil
         defer { if submitGeneration == targetGen { submitting = false } }
 
-        let elapsedMs = min(600_000, max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
+        let elapsedMs = min(600_000, elapsedMsSoFar + max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
         let payload = TasteArenaTurnRequest(
             duelId: targetDuelId,
             cardAId: duel.cardA.id,
@@ -327,6 +343,7 @@ final class TasteArenaViewModel: ObservableObject {
         xpPulse = nil
         walletPulseCents = nil
         didStageUp = false
+        elapsedMsSoFar = 0
         duelStartedAt = Date()
     }
 }

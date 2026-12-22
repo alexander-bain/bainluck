@@ -190,6 +190,36 @@ nonisolated struct TasteArenaUndoResponse: Codable, Sendable, Equatable {
     let verdict: String
     let issueTags: [String]
     let result: TasteArenaUndoResultSnapshot
+
+    enum CodingKeys: String, CodingKey {
+        case duelId, cardA, cardB, guessA, guessB, verdict, issueTags, result
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        duelId = try c.decode(String.self, forKey: .duelId)
+        cardA = try c.decode(TasteArenaDuelCard.self, forKey: .cardA)
+        cardB = try c.decode(TasteArenaDuelCard.self, forKey: .cardB)
+        verdict = try c.decode(String.self, forKey: .verdict)
+        issueTags = try c.decode([String].self, forKey: .issueTags)
+        result = try c.decode(TasteArenaUndoResultSnapshot.self, forKey: .result)
+        guessA = Self.decodeGuess(from: c, forKey: .guessA, isBinary: cardA.isBinary)
+        guessB = Self.decodeGuess(from: c, forKey: .guessB, isBinary: cardB.isBinary)
+    }
+
+    private static func decodeGuess(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys,
+        isBinary: Bool
+    ) -> TasteArenaGuessValue? {
+        if let intVal = try? container.decodeIfPresent(Int.self, forKey: key) {
+            return isBinary ? .percent(intVal) : .optionIndex(intVal)
+        }
+        if let strVal = try? container.decodeIfPresent(String.self, forKey: key) {
+            return .contender(strVal)
+        }
+        return nil
+    }
 }
 
 nonisolated struct TasteArenaImpactSummary: Codable, Sendable, Equatable {

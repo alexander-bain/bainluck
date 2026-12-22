@@ -9,6 +9,7 @@ jest.mock("@/hooks", () => ({
 }));
 
 let mockSecret = "tok-labeler";
+let mockEmail = "helper@example.com";
 
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
@@ -17,7 +18,7 @@ jest.mock("@/components/admin/AdminAuthProvider", () => ({
   useAdminAuth: () => ({
     secret: mockSecret,
     mode: "account",
-    email: "helper@example.com",
+    email: mockEmail,
     displayName: "Maya",
     accessLevel: "labeler",
     clearSecret: jest.fn(),
@@ -111,6 +112,7 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
 
   beforeEach(() => {
     mockSecret = "tok-labeler";
+    mockEmail = "helper@example.com";
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -624,5 +626,95 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
     expect(
       (container.querySelector('[data-testid="guess-a-90"]') as HTMLButtonElement).getAttribute("aria-pressed"),
     ).toBe("true");
+  });
+
+  it("accumulates play_ms across Back->Next on stashed duel and resets all state when switching accounts", async () => {
+    const nowSpy = jest.spyOn(Date, "now");
+    let currentTime = 1_700_000_000_000;
+    nowSpy.mockImplementation(() => currentTime);
+
+    let duelCalls = 0;
+    const postedTurns: Array<{ duel_id: string; play_ms: number }> = [];
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        duelCalls += 1;
+        return Promise.resolve(jsonRes(duelCalls === 1 ? pairOne : duelCalls === 2 ? pairTwo : pairOne));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        postedTurns.push(JSON.parse(String(init?.body || "{}")));
+        return Promise.resolve(
+          jsonRes({
+            actual_a: 62,
+            actual_b: 38,
+            options_a: [{ label: "Yes", pct: 62 }, { label: "No", pct: 38 }],
+            options_b: [{ label: "Yes", pct: 38 }, { label: "No", pct: 62 }],
+            reveal_line_a: "62% Yes",
+            reveal_line_b: "38% Yes",
+            accuracy_a_pts: 8,
+            accuracy_b_pts: 8,
+            earned_cents: 25,
+            xp_gained: 30,
+            stage_up: false,
+            revised: false,
+            clover_state: cloverState,
+            wallet: walletState,
+            quip: "Saved.",
+          }),
+        );
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+
+    // Save pairOne and advance to pairTwo
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+
+    // Spend 2000ms on pairTwo, go Back to pairOne, return to pairTwo, wait 150ms, vote!
+    currentTime += 2000;
+    await act(async () => {
+      (container.querySelector('[data-testid="back-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    currentTime += 5000; // time spent revising pairOne should NOT count toward pairTwo
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    currentTime += 150;
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-b_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+
+    expect(postedTurns[1].duel_id).toBe("duel_pair_2");
+    expect(postedTurns[1].play_ms).toBe(2150);
+
+    // Now switch to a DISTINCT account at the same accessLevel -> full reset & fresh fetch!
+    mockEmail = "other-helper@example.com";
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+
+    expect(duelCalls).toBe(3);
+    expect(container.textContent).toContain("Pair One Card A");
+    expect(container.querySelector('[data-testid="back-duel-btn"]')).toBeNull();
   });
 });
