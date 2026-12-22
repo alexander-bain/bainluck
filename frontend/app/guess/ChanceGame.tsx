@@ -217,6 +217,7 @@ import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
 import { buildOutgoingShareUrl } from "@/lib/share";
 import {
   ACCOUNT_SAVE_RETRY_COPY,
+  attachConfirmedGroupToPendingDailySave,
   buildDailySyncPayload,
   carryInMyGuessGames,
   fetchMyGuessGames,
@@ -226,6 +227,7 @@ import {
   loadPendingGuessSaves,
   markCarriedInDay,
   saveOrQueueGuessGame,
+  type SyncedGuessGame,
 } from "@/lib/guess/sync";
 import {
   addBlockedBoardName,
@@ -2605,6 +2607,107 @@ export default function ChanceGame({
   const [dailyAccountSyncPending, setDailyAccountSyncPending] = useState(false);
   const [returnForecastSyncPending, setReturnForecastSyncPending] = useState(false);
   const syncedDailyKeyRef = useRef<string | null>(null);
+  const confirmedPrimaryGroupSubmissionRef = useRef<{
+    day: string;
+    ownerUid: string | null;
+    groupCode: string;
+    entryId: number;
+    nickname: string;
+    answers: number[];
+    stepTimes: number[];
+    packVersion: string | null;
+  } | null>(null);
+  const replayedGroupLinkKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    confirmedPrimaryGroupSubmissionRef.current = null;
+    replayedGroupLinkKeysRef.current.clear();
+  }, [pack.id, authUserKey]);
+
+  const recordConfirmedPrimaryGroupSubmission = useCallback(
+    (entry: {
+      ownerUid: string | null;
+      groupCode: string;
+      entryId: number | null;
+      nickname: string;
+      answers: number[];
+      stepTimes: number[];
+      packVersion: string | null;
+    }) => {
+      if (!entry.entryId || !Number.isInteger(entry.entryId) || entry.entryId <= 0) return;
+      const cleanGroup = entry.groupCode.trim();
+      if (!cleanGroup) return;
+      const prev = confirmedPrimaryGroupSubmissionRef.current;
+      // Preserve the first confirmed submission for this day + owner so a later second group never overwrites it.
+      if (!prev || prev.day !== pack.id || prev.ownerUid !== entry.ownerUid) {
+        confirmedPrimaryGroupSubmissionRef.current = {
+          day: pack.id,
+          ownerUid: entry.ownerUid,
+          groupCode: cleanGroup,
+          entryId: entry.entryId,
+          nickname: entry.nickname,
+          answers: entry.answers,
+          stepTimes: entry.stepTimes,
+          packVersion: entry.packVersion,
+        };
+      }
+      if (entry.ownerUid) {
+        attachConfirmedGroupToPendingDailySave(entry.ownerUid, pack.id, entry.entryId, cleanGroup);
+      }
+    },
+    [pack.id],
+  );
+
+  const replayConfirmedGroupLinkAfterAccountWrite = useCallback(
+    async (targetUid: string, savedGame: SyncedGuessGame | null | undefined) => {
+      if (!targetUid || !savedGame) return;
+      const hasEntryId = typeof savedGame.board_entry_id === "number" && savedGame.board_entry_id > 0;
+      const hasGroupCode =
+        typeof savedGame.meta_json?.group_code === "string" &&
+        savedGame.meta_json.group_code.trim().length > 0;
+      if (hasEntryId && hasGroupCode) return;
+      const sub = confirmedPrimaryGroupSubmissionRef.current;
+      if (!sub || sub.day !== pack.id) return;
+      if (sub.ownerUid !== null && sub.ownerUid !== targetUid) return;
+      const live = latestAuthRef.current;
+      if (!live?.isAuthenticated) return;
+      if ((live.user?.uid || "signed-in") !== targetUid) return;
+      if (resultOwnerUidRef.current !== null && resultOwnerUidRef.current !== targetUid) return;
+      const replayKey = `${targetUid}:${sub.day}:${sub.groupCode}:${sub.entryId}`;
+      if (replayedGroupLinkKeysRef.current.has(replayKey)) return;
+      replayedGroupLinkKeysRef.current.add(replayKey);
+      try {
+        await submitGroupEntry(
+          sub.groupCode,
+          {
+            day: sub.day,
+            nickname: sub.nickname,
+            answers: sub.answers,
+            step_times: sub.stepTimes,
+            ...(sub.packVersion ? { pack_version: sub.packVersion } : {}),
+          },
+          {
+            getToken: async () => {
+              const before = latestAuthRef.current;
+              if (!before?.isAuthenticated) return null;
+              if ((before.user?.uid || "signed-in") !== targetUid) return null;
+              if (resultOwnerUidRef.current !== null && resultOwnerUidRef.current !== targetUid) return null;
+              const tok = await before.getToken().catch(() => null);
+              const after = latestAuthRef.current;
+              if (!after?.isAuthenticated) return null;
+              if ((after.user?.uid || "signed-in") !== targetUid) return null;
+              if (resultOwnerUidRef.current !== null && resultOwnerUidRef.current !== targetUid) return null;
+              const trimmed = typeof tok === "string" ? tok.trim() : "";
+              return trimmed || null;
+            },
+          },
+        );
+      } catch {
+        replayedGroupLinkKeysRef.current.delete(replayKey);
+      }
+    },
+    [pack.id],
+  );
   const gameRef = useRef(game);
   gameRef.current = game;
   const boardEntryIdRef = useRef(boardEntryId);
@@ -4713,6 +4816,15 @@ export default function ChanceGame({
                 if (startOwnerUid) {
                   rememberOwnedGroupReceipt(startOwnerUid, code, nextGroupMeta);
                 }
+                recordConfirmedPrimaryGroupSubmission({
+                  ownerUid: startOwnerUid,
+                  groupCode: code,
+                  entryId: finalId,
+                  nickname: finalNick,
+                  answers,
+                  stepTimes: roundedTimes,
+                  packVersion: playedPackVersionRef.current,
+                });
                 setBoardNickname(finalNick);
                 boardNicknameRef.current = finalNick;
                 setBoardEntryId(finalId);
@@ -4960,6 +5072,15 @@ export default function ChanceGame({
                 boardEntryIdRef.current = savedEntryId;
                 setBoardNickname(submittedNick);
                 boardNicknameRef.current = submittedNick;
+                recordConfirmedPrimaryGroupSubmission({
+                  ownerUid: startOwnerUid,
+                  groupCode: code,
+                  entryId: savedEntryId,
+                  nickname: submittedNick,
+                  answers,
+                  stepTimes: roundedTimes,
+                  packVersion: playedPackVersionRef.current,
+                });
               }
             }
             if (isReplacementTarget) {
@@ -6032,8 +6153,11 @@ export default function ChanceGame({
           const carryResp = await carryInMyGuessGames([payload], { getToken: auth.getToken });
           if (cancelled || !carryResp) return;
           markCarriedInDay(authUserKey, pack.id);
-          syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
+          syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${payload.board_entry_id ?? 0}`;
           const item = carryResp.results?.[0];
+          if (item?.status === "saved" || item?.status === "already_saved") {
+            void replayConfirmedGroupLinkAfterAccountWrite(authUserKey, item.game);
+          }
           if (item?.status === "kept_existing_daily") {
             const refreshed = await fetchMyGuessGames(pack.id, {
               includeAnswers: true,
@@ -6120,6 +6244,11 @@ export default function ChanceGame({
     if (flushRes.flushed.some((g) => g.day_pt === pack.id)) {
       markCarriedInDay(authUserKey, pack.id);
       syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
+      for (const flushedGame of flushRes.flushed) {
+        if (flushedGame.day_pt === pack.id) {
+          void replayConfirmedGroupLinkAfterAccountWrite(authUserKey, flushedGame);
+        }
+      }
       void refreshAccountStreak();
       void refreshMyStats();
     }
@@ -6129,7 +6258,7 @@ export default function ChanceGame({
       getToken: auth.getToken,
     });
     setReturnForecastSyncPending(rfRes.pending);
-  }, [isLegacyPack, isToday, auth, authUserKey, pack.id, refreshAccountStreak, refreshMyStats]);
+  }, [isLegacyPack, isToday, auth, authUserKey, pack.id, refreshAccountStreak, refreshMyStats, replayConfirmedGroupLinkAfterAccountWrite]);
 
   useEffect(() => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey || typeof window === "undefined") return;
@@ -6203,6 +6332,7 @@ export default function ChanceGame({
           }
         }
         markCarriedInDay(authUserKey, pack.id);
+        void replayConfirmedGroupLinkAfterAccountWrite(authUserKey, res.game);
         setDailyAccountSyncPending(false);
         void refreshAccountStreak();
         void refreshMyStats();

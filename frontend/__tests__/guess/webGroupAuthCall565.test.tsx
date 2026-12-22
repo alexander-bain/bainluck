@@ -53,6 +53,12 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveGame } from "@/lib/guess/storage";
+import {
+  attachConfirmedGroupToPendingDailySave,
+  enqueuePendingGuessSave,
+  loadPendingGuessSaves,
+  type GuessUserGameSavePayload,
+} from "@/lib/guess/sync";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -78,6 +84,14 @@ function getHeader(headers: HeadersInit | undefined, name: string): string | und
   return key ? (headers as Record<string, string>)[key] : undefined;
 }
 
+function deferred<T = void>() {
+  let resolve!: (val: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 async function flushUi(rounds = 6): Promise<void> {
   for (let i = 0; i < rounds; i += 1) {
     await act(async () => {
@@ -88,11 +102,126 @@ async function flushUi(rounds = 6): Promise<void> {
   }
 }
 
-async function waitForCondition(predicate: () => boolean, maxRounds = 45): Promise<void> {
+async function waitForCondition(predicate: () => boolean, maxRounds = 60): Promise<void> {
   for (let i = 0; i < maxRounds; i += 1) {
     if (predicate()) return;
     await flushUi(1);
   }
+}
+
+interface StoredDailyGame {
+  id: number;
+  game_kind: "daily";
+  day_pt: string;
+  client_game_id: string;
+  edition_code: string;
+  board_entry_id: number | null;
+  score: number;
+  correct_count: number;
+  cards_count: number;
+  avg_miss: number;
+  step_times: number[];
+  meta_json: Record<string, unknown>;
+  completed_at: string;
+  answers: Array<{
+    card_index: number;
+    card_id: string;
+    step_index: number;
+    guess_value: number;
+    abs_error: number;
+    signed_bias: number;
+    is_correct: boolean;
+    points: number;
+  }>;
+}
+
+/**
+ * Stateful in-test mirror of #16329's server contract:
+ * - POST /me/games and /me/carry-in create the Daily row with whatever fields arrived.
+ * - Repeat POST /me/games fills only board_entry_id (never meta_json.group_code).
+ * - POST /groups/{code}/entries attaches board_entry_id + meta_json.group_code
+ *   ONLY when Authorization: Bearer is present AND the Daily row already exists
+ *   AND it does not already hold a group_code.
+ */
+function createServerSim(fx: ReturnType<typeof buildFixtures>) {
+  let savedDaily: StoredDailyGame | null = null;
+  const groupRows = new Map<string, Array<typeof fx.devonBoardRow>>();
+  const entryPosts: Array<{ groupCode: string; nickname: string; authHeader: string | undefined }> = [];
+  const accountPosts: Array<{ path: string; body: Record<string, unknown>; authHeader: string | undefined }> = [];
+
+  const toStored = (body: Record<string, unknown>): StoredDailyGame => ({
+    id: 501,
+    game_kind: "daily",
+    day_pt: String(body.day_pt ?? DAY_TEST.id),
+    client_game_id: String(body.client_game_id ?? `web-daily-${DAY_TEST.id}`),
+    edition_code: String(body.edition_code ?? DAY_TEST.code),
+    board_entry_id: typeof body.board_entry_id === "number" ? body.board_entry_id : null,
+    score: 225,
+    correct_count: 15,
+    cards_count: 15,
+    avg_miss: 0,
+    step_times: Array.isArray(body.step_times) ? (body.step_times as number[]) : [4, 5, 6],
+    meta_json:
+      body.meta_json && typeof body.meta_json === "object" && !Array.isArray(body.meta_json)
+        ? { ...(body.meta_json as Record<string, unknown>) }
+        : {},
+    completed_at: `${DAY_TEST.id}T12:00:00Z`,
+    answers: fx.devonAnswers,
+  });
+
+  const commitAccountSave = (body: Record<string, unknown>): { status: "saved" | "already_saved"; game: StoredDailyGame } => {
+    if (!savedDaily) {
+      savedDaily = toStored(body);
+      return { status: "saved", game: { ...savedDaily, meta_json: { ...savedDaily.meta_json } } };
+    }
+    // Mirror guess_sync.py: repeat save fills only board_entry_id when empty, never group_code.
+    if (savedDaily.board_entry_id === null && typeof body.board_entry_id === "number" && body.board_entry_id > 0) {
+      savedDaily.board_entry_id = body.board_entry_id;
+    }
+    return { status: "already_saved", game: { ...savedDaily, meta_json: { ...savedDaily.meta_json } } };
+  };
+
+  const commitGroupEntry = (groupCode: string, nickname: string, entryId: number, authHeader: string | undefined) => {
+    const rows = groupRows.get(groupCode) ?? [fx.mayaBoardRow];
+    const already = rows.find((r) => r.entry_id === entryId);
+    if (!already) {
+      rows.unshift({ ...fx.devonBoardRow, entry_id: entryId, nickname });
+    }
+    groupRows.set(groupCode, rows);
+    if (authHeader === "Bearer tok-devon-565" && savedDaily) {
+      const existingGroup = typeof savedDaily.meta_json.group_code === "string" ? savedDaily.meta_json.group_code : "";
+      if (savedDaily.board_entry_id === null || (savedDaily.board_entry_id === entryId && !existingGroup)) {
+        savedDaily.board_entry_id = entryId;
+        if (!existingGroup) {
+          savedDaily.meta_json = { ...savedDaily.meta_json, group_code: groupCode };
+        }
+      }
+    }
+    return rows;
+  };
+
+  const readMeGames = () => ({
+    day: DAY_TEST.id,
+    daily_streak: savedDaily ? 1 : 0,
+    daily_played: Boolean(savedDaily),
+    daily_game: savedDaily ? { ...savedDaily, meta_json: { ...savedDaily.meta_json } } : null,
+    games: [],
+  });
+
+  return {
+    get savedDaily() {
+      return savedDaily;
+    },
+    set savedDaily(v: StoredDailyGame | null) {
+      savedDaily = v;
+    },
+    groupRows,
+    entryPosts,
+    accountPosts,
+    commitAccountSave,
+    commitGroupEntry,
+    readMeGames,
+  };
 }
 
 function buildFixtures() {
@@ -215,7 +344,7 @@ function buildFixtures() {
   };
 }
 
-describe("Call 565 — optional Authorization: Bearer on Web Daily group submits", () => {
+describe("Call 565 — optional Authorization: Bearer and pending first-write ordering on Web Daily group submits", () => {
   const origFetch = globalThis.fetch;
   const origScrollTo = window.scrollTo;
   let host: HTMLDivElement;
@@ -295,13 +424,55 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
     expect(chanceLabels.filter((t) => /^You(\s|$)/.test(t))).toHaveLength(1);
   }
 
+  async function reopenFreshDevice(
+    fx: ReturnType<typeof buildFixtures>,
+    sim: ReturnType<typeof createServerSim>,
+    groupCode = "crew222222",
+  ) {
+    await act(async () => {
+      root?.unmount();
+    });
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", `/guess?g=${groupCode}`);
+    root = createRoot(host);
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+        return mockJsonResponse(200, sim.readMeGames());
+      }
+      if (url.includes(`/api/guess/groups/${groupCode}`)) {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          group_code: groupCode,
+          entries: sim.groupRows.get(groupCode) ?? [fx.mayaBoardRow],
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        const u = new URL(url, "http://localhost");
+        return mockJsonResponse(200, fx.makePublicBoard(u.searchParams.get("entry_id")));
+      }
+      return mockJsonResponse(200, {});
+    });
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode={groupCode} />);
+    });
+    await waitForCondition(() => Boolean(host.querySelector('[data-testid="public-board-row-me"]')));
+    await flushUi(6);
+  }
+
   it.each(["unnamed", "named"] as const)(
-    "signed-in lost-201 retry (%s) attaches Authorization: Bearer and fresh device shows one self everywhere",
+    "signed-in lost-201 retry (%s) clicks save-retry-button, sends 2 signed requests, and fresh device derives both fields from server state",
     async (mode) => {
       const fx = buildFixtures();
-      const postCalls: Array<{ nickname: string; authHeader: string | undefined }> = [];
+      const sim = createServerSim(fx);
       let entryAttempts = 0;
 
+      // Save without pre-joining so mount auto-submits once (Wait: pass groupCode WITHOUT initialGroupCode on first load so auto-submit runs and fails into save-retry-button!).
+      window.history.replaceState(null, "", "/guess?g=crew222222");
       saveGame({
         packId: DAY_TEST.id,
         phase: "results",
@@ -315,27 +486,46 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
       globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input.toString();
         const method = (init?.method ?? "GET").toUpperCase();
+        if (url.includes("/api/guess/me/games/carry-in") && method === "POST") {
+          const authHeader = getHeader(init?.headers, "Authorization");
+          const body = JSON.parse(String(init?.body ?? "{}")) as { games?: Array<Record<string, unknown>> };
+          const g = body.games?.[0] ?? {};
+          sim.accountPosts.push({ path: "carry-in", body: g, authHeader });
+          const res = sim.commitAccountSave(g);
+          return mockJsonResponse(200, {
+            saved_count: res.status === "saved" ? 1 : 0,
+            already_saved_count: res.status === "already_saved" ? 1 : 0,
+            kept_existing_daily_count: 0,
+            results: [{ status: res.status, client_game_id: res.game.client_game_id, game_kind: "daily", day_pt: DAY_TEST.id, game: res.game }],
+          });
+        }
         if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
-          if (method === "POST") return mockJsonResponse(201, { ok: true });
-          return mockJsonResponse(200, { day: DAY_TEST.id, daily_streak: 1, daily_played: false, daily_game: null, games: [] });
+          if (method === "POST") {
+            const authHeader = getHeader(init?.headers, "Authorization");
+            const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+            sim.accountPosts.push({ path: "me/games", body, authHeader });
+            const res = sim.commitAccountSave(body);
+            return mockJsonResponse(201, { game: res.game });
+          }
+          return mockJsonResponse(200, sim.readMeGames());
         }
         if (url.includes("/api/guess/groups/crew222222/entries") && method === "POST") {
           entryAttempts += 1;
           const body = JSON.parse(String(init?.body ?? "{}")) as { nickname: string };
-          postCalls.push({
-            nickname: body.nickname,
-            authHeader: getHeader(init?.headers, "Authorization"),
-          });
+          const authHeader = getHeader(init?.headers, "Authorization");
+          sim.entryPosts.push({ groupCode: "crew222222", nickname: body.nickname, authHeader });
           if (entryAttempts === 1) {
-            // Simulate lost 201 reply on first attempt.
+            // Simulate lost 201 reply on first attempt (entry committed on server, network reply lost).
+            sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
             throw new TypeError("Failed to fetch");
           }
+          const rows = sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
           return mockJsonResponse(200, {
             day: DAY_TEST.id,
             edition_code: DAY_TEST.code,
             group_code: "crew222222",
             entry_id: 101,
-            entries: [fx.devonBoardRow, fx.mayaBoardRow],
+            entries: rows,
           });
         }
         if (url.includes("/api/guess/groups/crew222222")) {
@@ -356,129 +546,80 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
       await act(async () => {
         root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
       });
-      await waitForCondition(() => Boolean(host.querySelector('[data-testid="add-my-game-btn"]')) || postCalls.length >= 1);
-      const addFirst = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
-      if (addFirst) { await act(async () => { addFirst.click(); }); }
-      await waitForCondition(() => postCalls.length >= 1);
-      await waitForCondition(() => Boolean(host.querySelector('[data-testid="try-save-again-btn"]')) || postCalls.length >= 2);
+      await triggerAddIfOffered(host);
+      await waitForCondition(() => Boolean(host.querySelector('[data-testid="save-retry-button"]')));
 
-      const retryBtn = host.querySelector('[data-testid="try-save-again-btn"]') as HTMLButtonElement | null;
-      if (retryBtn) {
-        await act(async () => {
-          retryBtn.click();
-        });
-        await waitForCondition(() => postCalls.length >= 2);
-      }
+      const retryBtn = host.querySelector('[data-testid="save-retry-button"]') as HTMLButtonElement | null;
+      expect(retryBtn).not.toBeNull();
+      await act(async () => {
+        retryBtn!.click();
+      });
+      await waitForCondition(() => sim.entryPosts.length >= 2);
+      await flushUi(8);
 
-      expect(postCalls.length).toBeGreaterThanOrEqual(1);
-      for (const call of postCalls) {
+      expect(sim.entryPosts.length).toBeGreaterThanOrEqual(2);
+      for (const call of sim.entryPosts) {
         expect(call.authHeader).toBe("Bearer tok-devon-565");
       }
+      expect(sim.savedDaily?.board_entry_id).toBe(101);
+      expect(sim.savedDaily?.meta_json.group_code).toBe("crew222222");
 
-      // Now simulate fresh-device reopen reading back #16329's persisted board_entry_id + group_code.
-      await act(async () => {
-        root?.unmount();
-      });
-      window.localStorage.clear();
-      window.sessionStorage.clear();
-      root = createRoot(host);
-
-      globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
-        const url = typeof input === "string" ? input : input.toString();
-        if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
-          return mockJsonResponse(200, {
-            day: DAY_TEST.id,
-            daily_streak: 1,
-            daily_played: true,
-            daily_game: {
-              id: 501,
-              game_kind: "daily",
-              day_pt: DAY_TEST.id,
-              client_game_id: `web-daily-${DAY_TEST.id}`,
-              edition_code: DAY_TEST.code,
-              board_entry_id: 101,
-              score: 225,
-              correct_count: 15,
-              cards_count: 15,
-              avg_miss: 0,
-              step_times: [4, 5, 6],
-              meta_json: { source: "live", group_code: "crew222222" },
-              completed_at: `${DAY_TEST.id}T12:00:00Z`,
-              answers: fx.devonAnswers,
-            },
-            games: [],
-          });
-        }
-        if (url.includes("/api/guess/groups/crew222222")) {
-          return mockJsonResponse(200, {
-            day: DAY_TEST.id,
-            edition_code: DAY_TEST.code,
-            group_code: "crew222222",
-            entries: [fx.devonBoardRow, fx.mayaBoardRow],
-          });
-        }
-        if (url.includes("/api/guess/board")) {
-          const u = new URL(url, "http://localhost");
-          return mockJsonResponse(200, fx.makePublicBoard(u.searchParams.get("entry_id")));
-        }
-        return mockJsonResponse(200, {});
-      });
-
-      await act(async () => {
-        root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
-      });
-      await waitForCondition(() => Boolean(host.querySelector('[data-testid="public-board-row-me"]')));
-      await flushUi(6);
-
+      await reopenFreshDevice(fx, sim);
       assertSingleSelfOnBoardsAndGraphs(host);
     },
   );
 
-  it("signed-in Add after restore attaches Authorization: Bearer and fresh device shows one self everywhere", async () => {
+  it("held before handler (direct POST /me/games): retry finishes first, releasing unlinked save triggers replay, fresh device restores both fields", async () => {
     const fx = buildFixtures();
-    const postCalls: Array<{ authHeader: string | undefined }> = [];
-    let linkedOnServer = false;
+    const sim = createServerSim(fx);
+    const releaseMeGame = deferred<void>();
+    let meGameArrived = false;
+    let entryAttempts = 0;
+
+    saveGame({
+      packId: DAY_TEST.id,
+      phase: "results",
+      index: DAY_TEST.cards.length - 1,
+      turn: 0,
+      here: [fx.devonNamed],
+      link: [],
+      groupCode: "crew222222",
+    });
 
     globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
       if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
-        return mockJsonResponse(200, {
-          day: DAY_TEST.id,
-          daily_streak: 1,
-          daily_played: true,
-          daily_game: {
-            id: 501,
-            game_kind: "daily",
-            day_pt: DAY_TEST.id,
-            client_game_id: `web-daily-${DAY_TEST.id}`,
-            edition_code: DAY_TEST.code,
-            board_entry_id: linkedOnServer ? 101 : null,
-            score: 225,
-            correct_count: 15,
-            cards_count: 15,
-            avg_miss: 0,
-            step_times: [4, 5, 6],
-            meta_json: linkedOnServer ? { source: "live", group_code: "crew222222" } : { source: "live" },
-            completed_at: `${DAY_TEST.id}T12:00:00Z`,
-            answers: fx.devonAnswers,
-          },
-          games: [],
-        });
+        if (method === "POST") {
+          const authHeader = getHeader(init?.headers, "Authorization");
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          sim.accountPosts.push({ path: "me/games", body, authHeader });
+          if (!meGameArrived) {
+            meGameArrived = true;
+            // Hold BEFORE server handler runs so retry finishes while GuessUserGame does not yet exist!
+            await releaseMeGame.promise;
+          }
+          const res = sim.commitAccountSave(body);
+          return mockJsonResponse(201, { game: res.game });
+        }
+        return mockJsonResponse(200, sim.readMeGames());
       }
       if (url.includes("/api/guess/groups/crew222222/entries") && method === "POST") {
+        entryAttempts += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as { nickname: string };
         const authHeader = getHeader(init?.headers, "Authorization");
-        postCalls.push({ authHeader });
-        if (authHeader === "Bearer tok-devon-565") {
-          linkedOnServer = true;
+        sim.entryPosts.push({ groupCode: "crew222222", nickname: body.nickname, authHeader });
+        if (entryAttempts === 1) {
+          sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
+          throw new TypeError("Failed to fetch");
         }
-        return mockJsonResponse(201, {
+        const rows = sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
+        return mockJsonResponse(200, {
           day: DAY_TEST.id,
           edition_code: DAY_TEST.code,
           group_code: "crew222222",
           entry_id: 101,
-          entry_key: "k101",
-          entries: [fx.devonBoardRow, fx.mayaBoardRow],
+          entries: rows,
         });
       }
       if (url.includes("/api/guess/groups/crew222222")) {
@@ -486,7 +627,7 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
           day: DAY_TEST.id,
           edition_code: DAY_TEST.code,
           group_code: "crew222222",
-          entries: linkedOnServer ? [fx.devonBoardRow, fx.mayaBoardRow] : [fx.mayaBoardRow],
+          entries: [fx.mayaBoardRow],
         });
       }
       if (url.includes("/api/guess/board")) {
@@ -499,40 +640,340 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
     await act(async () => {
       root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
     });
-    await waitForCondition(() => Boolean(host.querySelector('[data-testid="add-my-game-btn"]')));
+    await triggerAddIfOffered(host);
+    await waitForCondition(() => Boolean(host.querySelector('[data-testid="save-retry-button"]')) && meGameArrived);
 
-    const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement;
+    // Retry finishes BEFORE the held unlinked POST /me/games enters the handler.
+    const retryBtn = host.querySelector('[data-testid="save-retry-button"]') as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
     await act(async () => {
-      addBtn.click();
+      retryBtn!.click();
     });
-    await waitForCondition(() => postCalls.length === 1);
-    expect(postCalls[0].authHeader).toBe("Bearer tok-devon-565");
-    expect(linkedOnServer).toBe(true);
+    await waitForCondition(() => sim.entryPosts.length >= 2);
+    expect(sim.savedDaily).toBeNull();
 
-    // Reopen on an empty device against the updated server readback.
+    // Now release the held unlinked first POST /me/games.
     await act(async () => {
-      root?.unmount();
+      releaseMeGame.resolve();
     });
-    window.localStorage.clear();
-    window.sessionStorage.clear();
-    root = createRoot(host);
+    await waitForCondition(
+      () => sim.savedDaily?.board_entry_id === 101 && sim.savedDaily?.meta_json.group_code === "crew222222",
+    );
+    expect(sim.savedDaily?.board_entry_id).toBe(101);
+    expect(sim.savedDaily?.meta_json.group_code).toBe("crew222222");
+
+    await reopenFreshDevice(fx, sim);
+    assertSingleSelfOnBoardsAndGraphs(host);
+  });
+
+  it("held before handler (sign-in transfer carry-in): retry finishes first, releasing transfer triggers replay, fresh device restores both fields", async () => {
+    const fx = buildFixtures();
+    const sim = createServerSim(fx);
+    const releaseCarryIn = deferred<void>();
+    let carryInArrived = false;
+    let entryAttempts = 0;
+
+    // Guest finished game first, then signs in so carry-in fires on mount.
+    saveGame({
+      packId: DAY_TEST.id,
+      phase: "results",
+      index: DAY_TEST.cards.length - 1,
+      turn: 0,
+      here: [fx.devonNamed],
+      link: [],
+      groupCode: "crew222222",
+    });
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/me/games/carry-in") && method === "POST") {
+        const authHeader = getHeader(init?.headers, "Authorization");
+        const body = JSON.parse(String(init?.body ?? "{}")) as { games?: Array<Record<string, unknown>> };
+        const g = body.games?.[0] ?? {};
+        sim.accountPosts.push({ path: "carry-in", body: g, authHeader });
+        carryInArrived = true;
+        await releaseCarryIn.promise;
+        const res = sim.commitAccountSave(g);
+        return mockJsonResponse(200, {
+          saved_count: res.status === "saved" ? 1 : 0,
+          already_saved_count: res.status === "already_saved" ? 1 : 0,
+          kept_existing_daily_count: 0,
+          results: [{ status: res.status, client_game_id: res.game.client_game_id, game_kind: "daily", day_pt: DAY_TEST.id, game: res.game }],
+        });
+      }
+      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+        if (method === "POST") {
+          // Simulate direct POST /me/games failing transiently so the held unlinked carry-in
+          // is what actually creates the server row AFTER retry finished.
+          return mockJsonResponse(503, { detail: "temporarily unavailable" });
+        }
+        return mockJsonResponse(200, sim.readMeGames());
+      }
+      if (url.includes("/api/guess/groups/crew222222/entries") && method === "POST") {
+        entryAttempts += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as { nickname: string };
+        const authHeader = getHeader(init?.headers, "Authorization");
+        sim.entryPosts.push({ groupCode: "crew222222", nickname: body.nickname, authHeader });
+        if (entryAttempts === 1) {
+          sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
+          throw new TypeError("Failed to fetch");
+        }
+        const rows = sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          group_code: "crew222222",
+          entry_id: 101,
+          entries: rows,
+        });
+      }
+      if (url.includes("/api/guess/groups/crew222222")) {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          group_code: "crew222222",
+          entries: [fx.mayaBoardRow],
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        const u = new URL(url, "http://localhost");
+        return mockJsonResponse(200, fx.makePublicBoard(u.searchParams.get("entry_id")));
+      }
+      return mockJsonResponse(200, {});
+    });
+
+    // Mount as guest first so signing in triggers carry-in (transfer).
+    mockAuthState = { ...mockAuthState, user: null, isAuthenticated: false };
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
+    });
+    await triggerAddIfOffered(host);
+    await waitForCondition(() => Boolean(host.querySelector('[data-testid="save-retry-button"]')));
+
+    // Now sign in so carry-in fires and is held before the handler runs.
+    mockAuthState = {
+      ...mockAuthState,
+      user: { uid: "devon-uid", email: "devon@example.com", displayName: "Devon" },
+      isAuthenticated: true,
+    };
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
+    });
+    await waitForCondition(() => carryInArrived);
+    expect(carryInArrived).toBe(true);
+
+    // Retry succeeds BEFORE carry-in enters handler.
+    const retryBtn = host.querySelector('[data-testid="save-retry-button"]') as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn!.click();
+    });
+    await waitForCondition(() => sim.entryPosts.length >= 2);
+    expect(sim.savedDaily).toBeNull();
+
+    // Release held carry-in -> replay attaches both fields onto the saved Daily row.
+    await act(async () => {
+      releaseCarryIn.resolve();
+    });
+    await waitForCondition(
+      () => sim.savedDaily?.board_entry_id === 101 && sim.savedDaily?.meta_json.group_code === "crew222222",
+    );
+    expect(sim.accountPosts[0]?.path).toBe("carry-in");
+    expect(sim.entryPosts.length).toBeGreaterThanOrEqual(3);
+    expect(sim.savedDaily?.board_entry_id).toBe(101);
+    expect(sim.savedDaily?.meta_json.group_code).toBe("crew222222");
+
+    await reopenFreshDevice(fx, sim);
+    assertSingleSelfOnBoardsAndGraphs(host);
+  });
+
+  it("held reply after commit: retry attaches both fields before the unlinked reply returns, fresh device restores both", async () => {
+    const fx = buildFixtures();
+    const sim = createServerSim(fx);
+    const releaseReply = deferred<void>();
+    let committedOnServer = false;
+    let entryAttempts = 0;
+
+    saveGame({
+      packId: DAY_TEST.id,
+      phase: "results",
+      index: DAY_TEST.cards.length - 1,
+      turn: 0,
+      here: [fx.devonNamed],
+      link: [],
+      groupCode: "crew222222",
+    });
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+        if (method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          const res = sim.commitAccountSave(body);
+          if (!committedOnServer) {
+            committedOnServer = true;
+            // Reply held AFTER commit so retry hits the committed row.
+            await releaseReply.promise;
+          }
+          return mockJsonResponse(201, { game: res.game });
+        }
+        return mockJsonResponse(200, sim.readMeGames());
+      }
+      if (url.includes("/api/guess/groups/crew222222/entries") && method === "POST") {
+        entryAttempts += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as { nickname: string };
+        const authHeader = getHeader(init?.headers, "Authorization");
+        sim.entryPosts.push({ groupCode: "crew222222", nickname: body.nickname, authHeader });
+        if (entryAttempts === 1) {
+          sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
+          throw new TypeError("Failed to fetch");
+        }
+        const rows = sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          group_code: "crew222222",
+          entry_id: 101,
+          entries: rows,
+        });
+      }
+      if (url.includes("/api/guess/groups/crew222222")) {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          group_code: "crew222222",
+          entries: [fx.mayaBoardRow],
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        const u = new URL(url, "http://localhost");
+        return mockJsonResponse(200, fx.makePublicBoard(u.searchParams.get("entry_id")));
+      }
+      return mockJsonResponse(200, {});
+    });
 
     await act(async () => {
       root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
     });
-    await waitForCondition(() => Boolean(host.querySelector('[data-testid="public-board-row-me"]')));
-    await flushUi(6);
+    await triggerAddIfOffered(host);
+    await waitForCondition(() => Boolean(host.querySelector('[data-testid="save-retry-button"]')) && committedOnServer);
 
+    const retryBtn = host.querySelector('[data-testid="save-retry-button"]') as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn!.click();
+    });
+    await waitForCondition(() => sim.entryPosts.length >= 2);
+    await act(async () => {
+      releaseReply.resolve();
+    });
+    await flushUi(8);
+
+    expect(sim.savedDaily?.board_entry_id).toBe(101);
+    expect(sim.savedDaily?.meta_json.group_code).toBe("crew222222");
+
+    await reopenFreshDevice(fx, sim);
     assertSingleSelfOnBoardsAndGraphs(host);
+  });
+
+  it("signed-in Add after restore attaches Authorization: Bearer and fresh device derives both fields from server state", async () => {
+    const fx = buildFixtures();
+    const sim = createServerSim(fx);
+    sim.savedDaily = {
+      id: 501,
+      game_kind: "daily",
+      day_pt: DAY_TEST.id,
+      client_game_id: `web-daily-${DAY_TEST.id}`,
+      edition_code: DAY_TEST.code,
+      board_entry_id: null,
+      score: 225,
+      correct_count: 15,
+      cards_count: 15,
+      avg_miss: 0,
+      step_times: [4, 5, 6],
+      meta_json: { source: "live" },
+      completed_at: `${DAY_TEST.id}T12:00:00Z`,
+      answers: fx.devonAnswers,
+    };
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
+        return mockJsonResponse(200, sim.readMeGames());
+      }
+      if (url.includes("/api/guess/groups/crew222222/entries") && method === "POST") {
+        const authHeader = getHeader(init?.headers, "Authorization");
+        const body = JSON.parse(String(init?.body ?? "{}")) as { nickname: string };
+        sim.entryPosts.push({ groupCode: "crew222222", nickname: body.nickname, authHeader });
+        const rows = sim.commitGroupEntry("crew222222", body.nickname, 101, authHeader);
+        return mockJsonResponse(201, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          group_code: "crew222222",
+          entry_id: 101,
+          entry_key: "k101",
+          entries: rows,
+        });
+      }
+      if (url.includes("/api/guess/groups/crew222222")) {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          group_code: "crew222222",
+          entries: sim.groupRows.get("crew222222") ?? [fx.mayaBoardRow],
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        const u = new URL(url, "http://localhost");
+        return mockJsonResponse(200, fx.makePublicBoard(u.searchParams.get("entry_id")));
+      }
+      return mockJsonResponse(200, {});
+    });
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew222222" />);
+    });
+    await triggerAddIfOffered(host);
+    await waitForCondition(() => sim.entryPosts.length === 1);
+    expect(sim.entryPosts[0].authHeader).toBe("Bearer tok-devon-565");
+    expect(sim.savedDaily?.board_entry_id).toBe(101);
+    expect(sim.savedDaily?.meta_json.group_code).toBe("crew222222");
+
+    await reopenFreshDevice(fx, sim);
+    assertSingleSelfOnBoardsAndGraphs(host);
+  });
+
+  it("attachConfirmedGroupToPendingDailySave enriches an unlinked pending save and never overwrites an existing first link", () => {
+    const base: GuessUserGameSavePayload = {
+      game_kind: "daily",
+      day_pt: DAY_TEST.id,
+      client_game_id: "c-unlinked",
+      edition_code: DAY_TEST.code,
+      board_entry_id: null,
+      score: 225,
+      correct_count: 15,
+      cards_count: 15,
+      avg_miss: 0,
+      step_times: [4, 5, 6],
+      meta_json: { source: "live" },
+      answers: [],
+    };
+    enqueuePendingGuessSave("devon-uid", base);
+    attachConfirmedGroupToPendingDailySave("devon-uid", DAY_TEST.id, 101, "crew222222");
+    attachConfirmedGroupToPendingDailySave("devon-uid", DAY_TEST.id, 301, "crew333333");
+
+    const saved = loadPendingGuessSaves("devon-uid");
+    expect(saved).toHaveLength(1);
+    expect(saved[0].board_entry_id).toBe(101);
+    expect(saved[0].meta_json?.group_code).toBe("crew222222");
   });
 
   it("guest (signed-out) group submit sends NO Authorization header", async () => {
     const fx = buildFixtures();
-    mockAuthState = {
-      ...mockAuthState,
-      user: null,
-      isAuthenticated: false,
-    };
+    mockAuthState = { ...mockAuthState, user: null, isAuthenticated: false };
     const postCalls: Array<{ authHeader: string | undefined }> = [];
 
     saveGame({
@@ -707,7 +1148,6 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
     await triggerAddIfOffered(host);
     await waitForCondition(() => mockAuthState.getToken.mock.calls.length === 1);
 
-    // Switch active auth to Account B before getToken resolves.
     mockAuthState = {
       ...mockAuthState,
       user: { uid: "sam-uid", email: "sam@example.com", displayName: "Sam" },
@@ -726,7 +1166,6 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
       expect(call.authHeader).toBeUndefined();
     }
 
-    // Token rejection still allows anonymous submit without throwing.
     await act(async () => {
       root?.unmount();
     });
@@ -759,7 +1198,23 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
 
   it("second-group submit sends Authorization: Bearer while keeping existing first link", async () => {
     const fx = buildFixtures();
-    const postCalls: Array<{ url: string; authHeader: string | undefined }> = [];
+    const sim = createServerSim(fx);
+    sim.savedDaily = {
+      id: 501,
+      game_kind: "daily",
+      day_pt: DAY_TEST.id,
+      client_game_id: `web-daily-${DAY_TEST.id}`,
+      edition_code: DAY_TEST.code,
+      board_entry_id: 101,
+      score: 225,
+      correct_count: 15,
+      cards_count: 15,
+      avg_miss: 0,
+      step_times: [4, 5, 6],
+      meta_json: { source: "live", group_code: "crew222222" },
+      completed_at: `${DAY_TEST.id}T12:00:00Z`,
+      answers: fx.devonAnswers,
+    };
     window.history.replaceState(null, "", "/guess?g=crew333333");
 
     saveGame({
@@ -788,38 +1243,20 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
       if (url.includes("/api/guess/me/games") || url.includes("/api/guess/my/games")) {
-        return mockJsonResponse(200, {
-          day: DAY_TEST.id,
-          daily_streak: 1,
-          daily_played: true,
-          daily_game: {
-            id: 501,
-            game_kind: "daily",
-            day_pt: DAY_TEST.id,
-            client_game_id: `web-daily-${DAY_TEST.id}`,
-            edition_code: DAY_TEST.code,
-            board_entry_id: 101,
-            score: 225,
-            correct_count: 15,
-            cards_count: 15,
-            avg_miss: 0,
-            step_times: [4, 5, 6],
-            meta_json: { source: "live", group_code: "crew222222" },
-            completed_at: `${DAY_TEST.id}T12:00:00Z`,
-            answers: fx.devonAnswers,
-          },
-          games: [],
-        });
+        return mockJsonResponse(200, sim.readMeGames());
       }
       if (url.includes("/api/guess/groups/crew333333/entries") && method === "POST") {
-        postCalls.push({ url, authHeader: getHeader(init?.headers, "Authorization") });
+        const authHeader = getHeader(init?.headers, "Authorization");
+        const body = JSON.parse(String(init?.body ?? "{}")) as { nickname: string };
+        sim.entryPosts.push({ groupCode: "crew333333", nickname: body.nickname, authHeader });
+        const rows = sim.commitGroupEntry("crew333333", body.nickname, 301, authHeader);
         return mockJsonResponse(201, {
           day: DAY_TEST.id,
           edition_code: DAY_TEST.code,
           group_code: "crew333333",
           entry_id: 301,
           entry_key: "k301",
-          entries: [{ ...fx.devonBoardRow, entry_id: 301 }, fx.mayaBoardRow],
+          entries: rows,
         });
       }
       if (url.includes("/api/guess/groups/crew333333")) {
@@ -848,14 +1285,12 @@ describe("Call 565 — optional Authorization: Bearer on Web Daily group submits
     await act(async () => {
       root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="crew333333" />);
     });
-    await waitForCondition(() => Boolean(host.querySelector('[data-testid="add-my-game-btn"]')));
-
-    const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement;
-    await act(async () => {
-      addBtn.click();
-    });
-    await waitForCondition(() => postCalls.length === 1);
-    expect(postCalls[0].url).toContain("/api/guess/groups/crew333333/entries");
-    expect(postCalls[0].authHeader).toBe("Bearer tok-devon-565");
+    await triggerAddIfOffered(host);
+    await waitForCondition(() => sim.entryPosts.length === 1);
+    expect(sim.entryPosts[0].groupCode).toBe("crew333333");
+    expect(sim.entryPosts[0].authHeader).toBe("Bearer tok-devon-565");
+    // Original first link preserved on server.
+    expect(sim.savedDaily?.board_entry_id).toBe(101);
+    expect(sim.savedDaily?.meta_json.group_code).toBe("crew222222");
   });
 });

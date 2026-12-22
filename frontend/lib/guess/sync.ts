@@ -631,6 +631,41 @@ export function clearPendingGuessSave(userId: string, clientGameId: string): voi
   writePendingGuessSaves(userId, next);
 }
 
+/**
+ * Enrich an unlinked pending Daily save with the confirmed group link so a
+ * later flush/retry carries both fields without overwriting an existing first link.
+ */
+export function attachConfirmedGroupToPendingDailySave(
+  userId: string,
+  dayPt: string,
+  boardEntryId: number,
+  groupCode: string,
+): void {
+  const cleanGroup = groupCode.trim();
+  if (!userId || !dayPt || !Number.isInteger(boardEntryId) || boardEntryId <= 0 || !cleanGroup) return;
+  const existing = loadPendingGuessSaves(userId);
+  let changed = false;
+  const updated = existing.map((item) => {
+    if (item.game_kind !== "daily" || item.day_pt !== dayPt) return item;
+    const hasEntryId = typeof item.board_entry_id === "number" && item.board_entry_id > 0;
+    const existingGroup =
+      typeof item.meta_json?.group_code === "string" ? item.meta_json.group_code.trim() : "";
+    if (hasEntryId || existingGroup) return item;
+    changed = true;
+    return {
+      ...item,
+      board_entry_id: boardEntryId,
+      meta_json: {
+        ...(item.meta_json ?? {}),
+        group_code: cleanGroup,
+      },
+    };
+  });
+  if (changed) {
+    writePendingGuessSaves(userId, updated);
+  }
+}
+
 export async function saveOrQueueGuessGame(
   userId: string,
   payload: GuessUserGameSavePayload,
