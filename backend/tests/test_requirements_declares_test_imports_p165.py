@@ -142,11 +142,25 @@ def _toplevel_module_names(root: Path) -> set[str]:
     }
 
 
+def _repo_packages(root: Path) -> set[str]:
+    """Tests also put the repository root on sys.path for tools.research_loop.
+
+    Only direct, regular packages count. Walking subtrees would misclassify
+    third-party imports that happen to share a name with a nested module.
+    """
+    return {
+        init.parent.name
+        for init in root.glob("*/__init__.py")
+        if init.is_file() and init.parent.name.isidentifier()
+    }
+
+
 @lru_cache(maxsize=1)
 def _cached_local_import_names() -> frozenset[str]:
     return frozenset(
         _local_module_names(*SIBLING_IMPORT_ROOTS)
         | _toplevel_module_names(BACKEND_TOPLEVEL_ROOT)
+        | _repo_packages(REPO_ROOT)
     )
 
 
@@ -478,3 +492,14 @@ def test_comments_and_blank_lines_are_not_read_as_dependencies(tmp_path):
     path = tmp_path / "requirements.txt"
     path.write_text("# Development\n\n   \npytest>=7.4.4\n")
     assert declared_distributions(path) == {"pytest"}
+
+
+def test_repo_packages_require_a_direct_package_marker(tmp_path):
+    assert "tools" in _repo_packages(REPO_ROOT)
+    nested = tmp_path / "tools" / "inner"
+    nested.mkdir(parents=True)
+    (nested / "__init__.py").touch()
+    (nested / "vendor.py").touch()
+    assert _repo_packages(tmp_path) == set()
+    (nested.parent / "__init__.py").touch()
+    assert _repo_packages(tmp_path) == {"tools"}

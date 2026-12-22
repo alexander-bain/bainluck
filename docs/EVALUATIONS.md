@@ -4,7 +4,7 @@
 
 A reader should be able to find what they came for, discover something they would never have thought to look for, trust the number and want to play again. Each of those promises can fail independently. Keep a history for each one.
 
-[Product goals](https://github.com/alexander-bain/bainluck/blob/master/docs/PRD.md) · [Grouping primitives](https://github.com/alexander-bain/bainluck/blob/master/docs/design/grouping-primitives.md) · [Evaluation program](https://github.com/alexander-bain/bainluck/issues/14083) · [Current work](https://github.com/alexander-bain/bainluck/issues/11852) · [Ruling 870 A](https://github.com/alexander-bain/bainluck/issues/12538#issuecomment-7859095773)
+[Product goals](https://github.com/alexander-bain/bainluck/blob/master/docs/PRD.md) · [Grouping primitives](https://github.com/alexander-bain/bainluck/blob/master/docs/design/grouping-primitives.md) · [Discovery & combinations program](discovery-and-combinations-program.md) · [Evaluation program](https://github.com/alexander-bain/bainluck/issues/14083) · [Current work](https://github.com/alexander-bain/bainluck/issues/11852) · [Ruling 870 A](https://github.com/alexander-bain/bainluck/issues/12538#issuecomment-7859095773)
 
 This is the living measurement guide. The program issue connects each question to the work. The public `/evals` page shows dated totals. The [decision log](https://github.com/alexander-bain/bainluck/issues/12538) governs serving, promotion and approvals. The experiments below are designs. A proposed measure is never a result or a new release gate.
 
@@ -48,6 +48,16 @@ A wrong relationship can make a wonderfully surprising card. Check the truth of 
 **Keep two kinds of Content Understanding separate.** Identity, role, organization, work, place, date and settlement scope require evidence. Nationality, affiliation and residence can differ. Record ambiguity and abstain when the link cannot be proved. Familiarity, surprise, stakes, intuition, novelty and conversation value are hypotheses about taste. Test which predict independent human judgments. A repeated answer can be consistently wrong.
 
 Only verified equivalents may share one blended number. For a comparison, show each side’s own chance. Never add overlapping chances. [839 A](https://github.com/alexander-bain/bainluck/issues/12538#issuecomment-7782800148) governs play. The exact unordered pair needs the owner's Great judgment. The Daily limit is one including spares. Discovery experiments confer no serving rights.
+
+### Program safeguards for the discovery and combinations engine
+
+See [`docs/discovery-and-combinations-program.md`](discovery-and-combinations-program.md) for full architecture, warehouse schema, and runbook details. Five safeguards govern every new run:
+
+- **Permissive atom pool.** Search the full open catalog (`binary_market`, `field_market`, and individual `field_outcome_leg` atoms) rather than pre-cutting to short `"Will"` titles or a high-volume subset—keeping multi-outcome field legs, `<5%` iconic longshots, and low-rank sleepers eligible for both standalone discovery and pairing.
+- **Stage 0 anti-redundancy quotient.** Before any relational generator proposes a pair, collapse equivalent twins, entailed ladder rungs, and duplicate phrasings so combination budgets buy genuinely distinct juxtapositions rather than mirrors of one outcome.
+- **Alias-aware cluster splitting.** Inherit prior split assignments, quarantine stories connected to the vault and check both sides of every preference. Fit B2 within each training fold before using its raw logit in E1.
+- **Continuous repeatability and trait gating.** Require 200 matched development stories, Spearman correlation of at least 0.72 and quadratic weighted kappa of at least 0.70 per field. Keep partially observed traits out of scoring. Source-family retrieval tests measure relatedness separately from human judgments.
+- **Prospective pre-offer forecasts.** Bind each prediction and the exact ordered display in a SHA-256 manifest before the first offer. Keep W1 rubric checks distinct from calibrated probabilities. Compare one grader’s first answers on the same eligible pool. Show distinct list sizes, shared hits and discordant counts. Test retrieval, ranking and presentation separately.
 
 ## The rest of the scorecard
 
