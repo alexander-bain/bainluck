@@ -152,6 +152,25 @@ def benchmark(conn, *, grader, atoms, catalog, offers, pins):
 
     if not checks._text(grader) or grader.casefold() in ("unknown", "grader:unknown"):
         raise ValueError("exact grader required")
+    # Start from the independently pinned offer universe. A missing response
+    # is not an exposure exemption, a rejection or a short ranking.
+    entries, roots = rs.components(catalog)
+    held = {roots[k] for k, v in entries.items() if v.reserved}
+    expected = {
+        uid: o
+        for uid, o in offers.items()
+        if o.grader == grader
+        and o.uid == uid
+        and pins.get(uid) == o.digest()
+        and all(
+            k in roots
+            and roots[k] not in held
+            and k in atoms
+            and atoms[k].is_sealed_eval == 0
+            for k in o.pair.key
+        )
+    }
+    saved = set()
     singles = []
     candidates = []
     rejected = 0
@@ -166,6 +185,7 @@ def benchmark(conn, *, grader, atoms, catalog, offers, pins):
             singles.append((row, json.loads(row["atom_ids_json"]), []))
             continue
         uid = row["judgment_uid"]
+        saved.add(uid)
         try:
             offer = offers[uid]
             grade = _read(row, offer, pins[uid], atoms, grader)
@@ -180,8 +200,7 @@ def benchmark(conn, *, grader, atoms, catalog, offers, pins):
     candidates.sort(key=lambda x: x[0].pair.key)
     rows = [rs.Judgment(o.pair, g == "great", grader) for o, g in candidates]
     labels = [g for _, g in candidates]
-    entries, roots = rs.components(catalog)
-    occupied = {roots[k] for k, v in entries.items() if v.reserved}
+    occupied = set(held)
     assignments = set()
     ordinary = []
     missing_parts = 0
@@ -214,9 +233,38 @@ def benchmark(conn, *, grader, atoms, catalog, offers, pins):
                     for f, r in zip(folds, rows, strict=True)
                 ],
             }
+    verified = {o.uid for o, _ in candidates}
+    if verified - expected.keys():
+        raise ValueError("unbound whole response")
+
+    def coverage(ids):
+        missing = len(ids - saved)
+        denied = len((ids & saved) - verified)
+        return {
+            "offered": len(ids),
+            "verified": len(ids & verified),
+            "missing": missing,
+            "rejected": denied,
+            "conditional": bool(missing or denied),
+        }
+
+    whole = coverage(set(expected))
+    ordinary_ids = {
+        uid
+        for uid, o in expected.items()
+        if all(parts.get(k) in ("keep", "dull") for k in o.pair.key)
+    }
     return {
+        "whole": whole,
+        "outside_pinned_offers": len(saved - expected.keys()),
         "unverified": rejected,
         "missing_part_grades": missing_parts,
-        "overall": _slice(rows, folds, scores, labels, range(len(rows))),
-        "ordinary": _slice(rows, folds, scores, labels, ordinary),
+        "overall": {
+            **_slice(rows, folds, scores, labels, range(len(rows))),
+            "whole": whole,
+        },
+        "ordinary": {
+            **_slice(rows, folds, scores, labels, ordinary),
+            "whole": coverage(ordinary_ids),
+        },
     }

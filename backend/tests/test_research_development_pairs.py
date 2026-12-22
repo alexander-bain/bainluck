@@ -158,3 +158,60 @@ def test_frozen_and_reserved():
     )
     with pytest.raises(ValueError, match="held"):
         dev.benchmark(**data)
+
+
+def test_missing_rejected_and_out_of_scope_are_distinct():
+    pytest.importorskip("numpy")
+    data = fixture(150)
+    data["conn"].execute(
+        "delete from unified_judgments where target_kind='combination' and cast(substr(judgment_uid,5) as integer)>=110"
+    )
+    partial = dev.benchmark(**data)
+    assert partial["whole"] == {
+        "offered": 150,
+        "verified": 110,
+        "missing": 40,
+        "rejected": 0,
+        "conditional": True,
+    }
+    assert partial["overall"]["missing_slots"] == 0
+    assert partial["overall"]["comparable_folds"] == 5
+    assert partial["ordinary"]["whole"]["missing"] == 40
+    for i in range(110, 150):
+        data["pins"].pop(f"slot{i}")
+        data["offers"].pop(f"slot{i}")
+    full = dev.benchmark(**data)
+    assert full["overall"]["methods"] == partial["overall"]["methods"]
+    assert full["whole"] == {
+        "offered": 110,
+        "verified": 110,
+        "missing": 0,
+        "rejected": 0,
+        "conditional": False,
+    }
+    data["conn"].execute(
+        "update unified_judgments set shown_text_json='{}' where judgment_uid='slot5'"
+    )
+    assert dev.benchmark(**data)["whole"] == {
+        "offered": 110,
+        "verified": 109,
+        "missing": 0,
+        "rejected": 1,
+        "conditional": True,
+    }
+
+
+def test_whole_nonresponse_keeps_denominator():
+    pytest.importorskip("numpy")
+    data = fixture(150)
+    data["conn"].execute(
+        "delete from unified_judgments where target_kind='combination' and canonical_grade='dull'"
+    )
+    report = dev.benchmark(**data)
+    assert report["whole"]["missing"] == 50 and report["whole"]["conditional"]
+    assert report["overall"]["missing_slots"] == 0
+    for i in (2, 5):
+        uid = f"slot{i}"
+        data["offers"][uid] = replace(data["offers"][uid], grader="someone-else")
+        data["pins"][uid] = data["offers"][uid].digest()
+    assert dev.benchmark(**data)["whole"]["missing"] == 48
