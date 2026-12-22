@@ -551,6 +551,56 @@ def mixed_panel(temp, seed):
     return rows
 
 
+def test_pair_replay_uses_only_existing_same_generator_candidates(templates):
+    rows = list(parallel_options(templates, 1))
+    pool = engine._frame_candidates(rows, None, [])
+    triple = next(c for c in pool if len(c.atom_ids) == 3)
+    nested = next(
+        c
+        for c in pool
+        if len(c.atom_ids) == 2 and set(c.atom_ids) < set(triple.atom_ids)
+    )
+    different = replace(nested, generator="G6_llm_scout")
+    outside = next(
+        c
+        for c in pool
+        if len(c.atom_ids) == 2 and set(c.atom_ids).isdisjoint(triple.atom_ids)
+    )
+
+    def audit(*choices):
+        available = {(c.generator, frozenset(c.atom_ids)): c for c in choices}
+        return list(retrieval_audit._nested_pairs([triple, outside], available))
+
+    assert audit(different, outside) == [outside]
+    assert audit(different, outside, nested) == [nested, outside]
+    assert audit(nested, outside, different) == [nested, outside]
+
+
+def test_pair_replay_does_not_change_the_full_slate(templates):
+    rows = mixed_panel(templates, 5520)
+    full = engine._shortlist_atoms(rows, 60, 0)
+    available = {}
+    assert engine._shortlist_atoms(rows[::-1], 60, 0, audit_pairs=available) == full
+    paired = list(retrieval_audit._nested_pairs(full, available))
+    assert len(paired) <= len(full)
+    assert all(c in paired for c in full if len(c.atom_ids) == 2)
+    assert len({k for c in paired for k in c.atom_ids}) == 2 * len(paired)
+    result = retrieval_audit._pair_supply(rows, full, available)
+    assert result["additional_pairs"] == result["larger_sets"] == 16
+    assert result["added"] == 4
+    arms = result["by_family"]
+    assert sum(a["quota"] for a in arms.values()) == 40
+    assert sum(a["selected"] for a in arms.values()) == result["original_picks"]
+    assert all(
+        a["selected"] <= a["shortlisted"] <= a["before_shortlist"]
+        and a["selected_with_nested"] <= min(a["quota"], a["before_shortlist"])
+        for a in arms.values()
+    )
+    assert arms["G1"]["selected_with_nested"] - arms["G1"]["selected"] == 4
+    assert result["original_matches"] == 10
+    assert not result["displaced"] and not result["matches_displaced"]
+
+
 def test_protecting_selected_questions_from_the_control_draw(templates):
     from collections import Counter
     from tools.research_loop.stage_batches import _select_batch_2_combos

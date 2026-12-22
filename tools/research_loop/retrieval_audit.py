@@ -340,6 +340,89 @@ def study_supply(conn: sqlite3.Connection) -> dict:
     }
 
 
+def _nested_pairs(shortlist, available):
+    """Shadow pairs-only path. Use at most one existing pair per dropped set."""
+    from itertools import combinations
+
+    for card in shortlist:
+        if len(card.atom_ids) == 2:
+            yield card
+            continue
+        options = [
+            available[key]
+            for pair in combinations(card.atom_ids, 2)
+            if (key := (card.generator, frozenset(pair))) in available
+        ]
+        if options:
+            yield min(options, key=lambda c: (-c.score, -c.w1_score, c.combo_id))
+
+
+def _pair_supply(atoms, shortlist, available):
+    """Provisional quota coverage only. No evidence of freshness, taste or verification."""
+    import random
+    from collections import Counter
+
+    from .fresh_trial import PAIR_QUOTAS
+    from .stage_batches import _select_batch_2_combos
+
+    def draw(cards):
+        rows = _select_batch_2_combos(
+            cards,
+            [],
+            atoms,
+            random.Random(472),
+            require_verified=True,
+            fresh_pairs=True,
+        )
+        picks = {r["candidate"].combo_id for r in rows if not r["match"]}
+        controls = {
+            (r["candidate"].combo_id, r["match"]["anchor"], r["match"]["method"])
+            for r in rows
+            if r["match"]
+        }
+        return picks, controls
+
+    base = [c for c in shortlist if len(c.atom_ids) == 2]
+    nested = list(_nested_pairs(shortlist, available))
+    old, matches = draw(base)
+    new, revised = draw(nested)
+
+    def families(cards):
+        return Counter(
+            "G5" if c.generator.startswith("G5") else c.generator.partition("_")[0]
+            for c in cards
+        )
+
+    # The pre-cut pool can contain overlapping candidates. It is an upper
+    # bound on supply, not a promise of enough disjoint questions.
+    generated = families(available.values())
+    shortlisted = families(base)
+    before = families(c for c in base if c.combo_id in old)
+    after = families(c for c in nested if c.combo_id in new)
+    return {
+        "by_family": {
+            name: {
+                "quota": quota,
+                "before_shortlist": generated[name],
+                "shortlisted": shortlisted[name],
+                "selected": before[name],
+                "selected_with_nested": after[name],
+            }
+            for name, quota in PAIR_QUOTAS.items()
+            if name != "matched_random_control"
+        },
+        "shortlisted_pairs_including_controls": len(base),
+        "larger_sets": len(shortlist) - len(base),
+        "additional_pairs": len(nested) - len(base),
+        "original_picks": len(old),
+        "added": len(new - old),
+        "displaced": len(old - new),
+        "original_matches": len(matches),
+        "matches_added": len(revised - matches),
+        "matches_displaced": len(matches - revised),
+    }
+
+
 def _window_comparison(atoms, limit):
     """Paired development replay on one fixed list of eligible frames.
 
@@ -358,6 +441,7 @@ def _window_comparison(atoms, limit):
     seen = {}
     summary = {}
     controls = {}
+    pairs = {}
     for label, refill, lineups, contrast in (
         ("previous", False, False, False),
         ("refill", True, False, False),
@@ -375,6 +459,7 @@ def _window_comparison(atoms, limit):
             contrast=contrast,
             stable=label in ("stable", "lexical"),
             lexical=label == "lexical",
+            audit_pairs=pairs if label == "lexical" else None,
         )
         selected = _select_batch_2_combos(
             candidates, [], atoms, random.Random(472), require_verified=True
@@ -391,6 +476,8 @@ def _window_comparison(atoms, limit):
             "structured_by_size": dict(Counter(len(c.atom_ids) for c in direct)),
             "operators": dict(Counter(c.generator for c in direct)),
         }
+        if label == "lexical":
+            summary[label]["pair_only_replay"] = _pair_supply(atoms, candidates, pairs)
     first, second = seen["previous"], seen["refill"]
     return {
         "limit_per_method": limit,

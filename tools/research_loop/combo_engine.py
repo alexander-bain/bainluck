@@ -2261,6 +2261,7 @@ def _shortlist_atoms(
     protect=True,
     stable=True,
     lexical=True,
+    audit_pairs=None,
 ):
     """Pure Stage 0 selection. No receipts, grades or provider calls."""
     from .stage_batches import _build_matched_random_controls, _select_batch_2_combos
@@ -2279,6 +2280,7 @@ def _shortlist_atoms(
         top_k=limit,
         hybrid=not development_panel,
         protect_study=not development_panel,
+        audit_pairs=audit_pairs,
         refill=refill,
         alternatives=alternatives,
         contrast=contrast,
@@ -2459,6 +2461,7 @@ def _rank_atoms(
     lexical=True,
     alternatives=None,
     protect_study=False,
+    audit_pairs=None,
 ):
     all_atoms = [a for a in all_atoms if _eligible_member(a)]
     if len(all_atoms) < 2:
@@ -2517,6 +2520,14 @@ def _rank_atoms(
         ranked = leaders + rest
         if protect_study:
             ranked = _study_priority(ranked, all_atoms, alternatives=alternatives)
+            if audit_pairs is not None:
+                # Capture only real, reader-valid Stage 0 candidates. The audit
+                # cannot turn a subset of a longer question into a verified pair.
+                audit_pairs.update(
+                    ((c.generator, frozenset(c.atom_ids)), c)
+                    for c in ranked
+                    if len(c.atom_ids) == 2
+                )
     ranked = ranked[:max_candidates]
 
     # Diversity selection: soft cap max_appearances_per_entity = 2 in top 50,
