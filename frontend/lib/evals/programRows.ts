@@ -70,6 +70,29 @@ export function formatExpectedDate(isoDate: string | null): string {
   return label ?? isoDate;
 }
 
+export function pacificIsoDay(dateOrIso: Date | string | null | undefined): string | null {
+  if (!dateOrIso) return null;
+  if (typeof dateOrIso === "string") {
+    const trimmed = dateOrIso.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Los_Angeles",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(parsed);
+  }
+  if (Number.isNaN(dateOrIso.getTime())) return null;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(dateOrIso);
+}
+
 export function formatMeasuredStamp(isoOrDay: string | null | undefined): string {
   if (!isoOrDay) return "—";
   if (/^\d{4}-\d{2}-\d{2}$/.test(isoOrDay)) {
@@ -270,6 +293,8 @@ export interface AdminEvalRowView {
     | "Loading"
     | "Could not be read";
   lastMeasured: string;
+  measuredDate?: string | null;
+  measuredToday?: boolean;
   sincePriorDay: string;
   sinceLastWeek: string;
   issue: number;
@@ -448,6 +473,7 @@ export interface BuildAdminEvalsInput {
   reviewerResults?: ReviewerResults | null;
   reviewerStudy?: ReviewerStudy | null;
   watchers?: WatcherList | null;
+  now?: Date;
 }
 
 const CALIBRATION_BAR_PP = 2.0;
@@ -476,6 +502,8 @@ function unmeasuredRow(
     status: "unmeasured",
     statusLabel,
     lastMeasured: "—",
+    measuredDate: null,
+    measuredToday: false,
     sincePriorDay: "—",
     sinceLastWeek: "—",
     issue: spec.issue,
@@ -499,7 +527,8 @@ function resolveReadStatus<T>(
 
 function buildCalibrationRow(
   spec: ProgramRowSpec,
-  forward: BuildAdminEvalsInput["forward"]
+  forward: BuildAdminEvalsInput["forward"],
+  todayPt: string | null
 ): AdminEvalRowView {
   if (forward.status === "loading") {
     return unmeasuredRow(spec, "loading");
@@ -529,6 +558,7 @@ function buildCalibrationRow(
             : undefined,
   }));
 
+  const measuredDate = pacificIsoDay(generatedAt);
   return {
     id: spec.id,
     promise: spec.promise,
@@ -537,6 +567,8 @@ function buildCalibrationRow(
     status: met ? "met" : "missed",
     statusLabel: met ? "Met" : "Missed",
     lastMeasured: formatMeasuredStamp(generatedAt),
+    measuredDate,
+    measuredToday: Boolean(measuredDate && todayPt && measuredDate === todayPt),
     sincePriorDay: "Not saved yet",
     sinceLastWeek: "Not saved yet",
     issue: spec.issue,
@@ -553,15 +585,18 @@ function buildCalibrationRow(
   };
 }
 
-function buildSourceCoverageRow(spec: ProgramRowSpec): AdminEvalRowView {
+function buildSourceCoverageRow(spec: ProgramRowSpec, todayPt: string | null): AdminEvalRowView {
   const { games, held, listed, shown, pregameMarks, missingFromPlayerRows, stats, truth } =
     KALSHI_NBA_COVERAGE;
+  const measuredDate = pacificIsoDay(truth.asOf);
   return {
     ...unmeasuredRow(spec),
     todayText: `${shown.toLocaleString("en-US")} of ${listed.toLocaleString("en-US")} shown before tip-off`,
     status: "no_bar",
     statusLabel: "No bar set",
     lastMeasured: formatMeasuredStamp(truth.asOf),
+    measuredDate,
+    measuredToday: Boolean(measuredDate && todayPt && measuredDate === todayPt),
     breakdown: {
       summary: `NBA player lines across ${games} games`,
       items: [
@@ -588,13 +623,16 @@ function buildCodeChecksRow(
   scoreboard: Scoreboard | null | undefined,
   reviewerResults: ReviewerResults | null | undefined,
   reviewerStudy: ReviewerStudy | null | undefined,
-  watchers: WatcherList | null | undefined
+  watchers: WatcherList | null | undefined,
+  now: Date = new Date(),
+  todayPt: string | null = pacificIsoDay(now)
 ): AdminEvalRowView {
   if (!scoreboard && !watchers) {
     return unmeasuredRow(spec);
   }
   const items: BreakdownItem[] = [];
   let failingWatchers = 0;
+  let overdueWatchers = 0;
   let stoppedWatchers = 0;
   let biteMisses = 0;
 
@@ -611,6 +649,13 @@ function buildCodeChecksRow(
       value: `${scoreboard.golden.passing} / ${scoreboard.golden.total} passing`,
       tone: scoreboard.golden.passing === scoreboard.golden.total ? "good" : "warning",
     });
+  } else {
+    items.push({
+      label: "Planted breakages caught",
+      value: "Unavailable",
+      tone: "danger",
+      note: "Test scoreboard could not be read; missing evidence cannot meet the bar",
+    });
   }
   if (reviewerResults && reviewerStudy) {
     const tally = reviewerTally(reviewerResults, reviewerStudy);
@@ -622,32 +667,62 @@ function buildCodeChecksRow(
       note: `${tally.harmless.right}/${tally.harmless.reviewed} harmless passed`,
     });
   }
+  let watcherSummaryText: string | null = null;
   if (watchers) {
-    const health = watcherHealth(watchers);
+    const health = watcherHealth(watchers, now);
     failingWatchers = health.stopped;
+    overdueWatchers = health.overdue;
     stoppedWatchers = health.unknown;
+    watcherSummaryText =
+      health.overdue > 0
+        ? `${health.working}/${health.total} watchers (${health.overdue} overdue)`
+        : `${health.working}/${health.total} watchers`;
     items.push({
       label: "Live site watchers",
       value: `${health.working} / ${health.total} reporting`,
-      tone: health.stopped > 0 ? "danger" : health.unknown > 0 ? "warning" : "good",
-      note: `${health.foundProblems} filing issues · ${health.stopped} stopped · ${health.unknown} unknown`,
+      tone:
+        health.stopped > 0
+          ? "danger"
+          : health.overdue > 0 || health.unknown > 0
+          ? "warning"
+          : "good",
+      note:
+        health.overdue > 0
+          ? `${health.foundProblems} filing issues · ${health.overdue} overdue · ${health.stopped} stopped · ${health.unknown} unknown`
+          : `${health.foundProblems} filing issues · ${health.stopped} stopped · ${health.unknown} unknown`,
+    });
+  } else {
+    items.push({
+      label: "Live site watchers",
+      value: "Unavailable",
+      tone: "danger",
+      note: "Watcher source could not be read; missing evidence cannot meet the bar",
     });
   }
 
-  const met = biteMisses === 0 && failingWatchers === 0 && stoppedWatchers === 0;
+  const met =
+    Boolean(scoreboard) &&
+    Boolean(watchers) &&
+    biteMisses === 0 &&
+    failingWatchers === 0 &&
+    overdueWatchers === 0 &&
+    stoppedWatchers === 0;
   const dateStamp =
     watchers?.reviewedAt ?? (scoreboard ? recordedDate(scoreboard.recordedAtPt) : null);
+  const measuredDate = pacificIsoDay(dateStamp);
 
   return {
     id: spec.id,
     promise: spec.promise,
     bar: spec.bar,
     todayText: scoreboard
-      ? `${scoreboard.bite.caught}/${scoreboard.bite.total} breakages caught · ${watchers ? `${watcherHealth(watchers).working}/${watcherHealth(watchers).total} watchers` : "recorded"}`
-      : `${watcherHealth(watchers!).working}/${watcherHealth(watchers!).total} watchers reporting`,
+      ? `${scoreboard.bite.caught}/${scoreboard.bite.total} breakages caught · ${watcherSummaryText ?? "watcher record unavailable"}`
+      : `${watcherSummaryText!} reporting · scoreboard unavailable`,
     status: met ? "met" : "missed",
     statusLabel: met ? "Met" : "Missed",
     lastMeasured: formatMeasuredStamp(dateStamp),
+    measuredDate,
+    measuredToday: Boolean(measuredDate && todayPt && measuredDate === todayPt),
     sincePriorDay: "Not saved yet",
     sinceLastWeek: "Not saved yet",
     issue: spec.issue,
@@ -688,7 +763,8 @@ function formatDayDelta(todayVal: number, yesterdayVal: number | undefined): str
 function buildGuessRow(
   spec: ProgramRowSpec,
   guess: GuessEvalSummaryInput | null | undefined,
-  explicitStatus?: "loading" | "ready" | "unavailable"
+  explicitStatus: "loading" | "ready" | "unavailable" | undefined,
+  todayPt: string | null
 ): AdminEvalRowView {
   const readStatus = resolveReadStatus(explicitStatus, guess);
   if (readStatus === "loading") {
@@ -741,6 +817,8 @@ function buildGuessRow(
     },
   ];
 
+  const measuredStamp = guess.generated_at ?? guess.end_day;
+  const measuredDate = pacificIsoDay(measuredStamp);
   return {
     id: spec.id,
     promise: spec.promise,
@@ -748,7 +826,9 @@ function buildGuessRow(
     todayText: `${guess.window_days} days: ${guess.finished_games_in_window} finished games · ${guess.boards_with_two_or_more_in_window} boards 2+ (today ${guess.today.finished_games_joined_board})`,
     status: "no_bar",
     statusLabel: "No bar set",
-    lastMeasured: formatMeasuredStamp(guess.generated_at ?? guess.end_day),
+    lastMeasured: formatMeasuredStamp(measuredStamp),
+    measuredDate,
+    measuredToday: Boolean(measuredDate && todayPt && measuredDate === todayPt),
     sincePriorDay: formatDayDelta(
       guess.today.finished_games_joined_board,
       guess.yesterday?.finished_games_joined_board
@@ -767,24 +847,28 @@ function buildGuessRow(
 }
 
 export function buildAdminEvalRows(input: BuildAdminEvalsInput): AdminEvalRowView[] {
+  const now = input.now ?? new Date();
+  const todayPt = pacificIsoDay(now);
   return PROGRAM_ROWS.map((spec) => {
     switch (spec.id) {
       case "comes-true":
-        return buildCalibrationRow(spec, input.forward);
+        return buildCalibrationRow(spec, input.forward, todayPt);
       case "at-least-once":
-        return buildSourceCoverageRow(spec);
+        return buildSourceCoverageRow(spec, todayPt);
       case "code-checks":
         return buildCodeChecksRow(
           spec,
           input.scoreboard,
           input.reviewerResults,
           input.reviewerStudy,
-          input.watchers
+          input.watchers,
+          now,
+          todayPt
         );
       case "pages-open-fast":
         return buildSpeedRow(spec, input.latency, input.latencyStatus);
       case "guessing-game":
-        return buildGuessRow(spec, input.guessSummary, input.guessStatus);
+        return buildGuessRow(spec, input.guessSummary, input.guessStatus, todayPt);
       default:
         return unmeasuredRow(spec);
     }

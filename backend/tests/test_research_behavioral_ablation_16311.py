@@ -8,6 +8,7 @@ import sqlite3
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
+from math import comb
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from tools.research_loop import behavioral_ablation as ba  # noqa: E402
-from tools.research_loop import behavioral_export as bx  # noqa: E402
-from tools.research_loop import single_engine as engine  # noqa: E402
-from tools.research_loop.schema import init_warehouse  # noqa: E402
+from tools.research_loop import behavioral_ablation as ba
+from tools.research_loop import behavioral_export as bx
+from tools.research_loop import single_engine as engine
+from tools.research_loop.schema import init_warehouse
 
 AS_OF = datetime(2026, 1, 15, tzinfo=UTC)
 GRADES = ("great", "keep", "keep", "dull", "dull")
@@ -399,8 +400,33 @@ def test_legacy_unfrozen_export_withholds_cards_preserves_other_streams_and_froz
 # ---------------------------------------------------------------------------
 
 
-def test_short_fold_never_turns_more_great_and_more_dull_tradeoff_into_a_win() -> None:
-    """Checker #16340 case 1: short fold 4 must not turn +17 Great / +12 Dull into a win."""
+class _FixedBlindScores(engine.BaseRanker):
+    """Use only the synthetic index so training-set size cannot move another fold."""
+
+    def fit(self, train_items, pairwise_pairs=None):
+        return self
+
+    def predict(self, items):
+        scores = []
+        for it in items:
+            assert it.canonical_grade is None and it.ordinal_target is None
+            index = int(it.atom_id.removeprefix("atom-"))
+            scores.append(
+                engine.ScoreOutput(
+                    atom_id=it.atom_id,
+                    item_key=it.effective_key(),
+                    utility_score=0.5 + 0.00001 * index,
+                    p_playable=0.5,
+                    p_great_given_playable=0.5,
+                    p_great=0.25,
+                    predicted_grade="keep",
+                    blind_spot_score=0.0,
+                )
+            )
+        return scores
+
+
+def _tradeoff_runs(base_factory):
     items, by_atom = _world(400)
     cards, discover = {}, {}
     for it in items:
@@ -422,20 +448,46 @@ def test_short_fold_never_turns_more_great_and_more_dull_tradeoff_into_a_win() -
             kept.append(it)
         return kept
 
-    rep_20 = ba.run_ablation(_trim_fold4(20), [], market_by_atom=by_atom, profiles=profiles)
-    rep_19 = ba.run_ablation(_trim_fold4(19), [], market_by_atom=by_atom, profiles=profiles)
-    assert rep_20["verdict"] == "mixed_more_great_and_more_dull_offline"
-    assert rep_20["comparison"]["eligible_top_k_folds"] == 5
-    assert rep_20["comparison"]["eligible_top_k_slots"] == 100
+    return tuple(
+        ba.run_ablation(
+            _trim_fold4(limit), [], market_by_atom=by_atom, profiles=profiles, base_factory=base_factory
+        )
+        for limit in (20, 19)
+    )
 
-    cmp_19 = rep_19["comparison"]
-    assert cmp_19["eligible_top_k_folds"] == 4
-    assert cmp_19["eligible_top_k_slots"] == 80
-    assert cmp_19["delta_great_at_20"] is not None and cmp_19["delta_great_at_20"] > 0
-    assert cmp_19["delta_dull_at_20"] is not None and cmp_19["delta_dull_at_20"] > 0
-    assert cmp_19["exact_discordant_test"]["p_value_one_sided"] < 0.05
-    assert rep_19["verdict"] == "mixed_more_great_and_more_dull_offline"
-    assert [r["included_in_top_k"] for r in rep_19["per_fold"]] == [True, True, True, True, False]
+
+def test_short_fold_never_turns_more_great_and_more_dull_tradeoff_into_a_win() -> None:
+    """Only the final fold changes eligibility. It contributes no changed slots at 20."""
+    full, short = _tradeoff_runs(_FixedBlindScores)
+    assert full["per_fold"][:4] == short["per_fold"][:4]
+    for report, folds in ((full, 5), (short, 4)):
+        comparison = report["comparison"]
+        assert comparison["eligible_top_k_folds"] == folds
+        assert comparison["eligible_top_k_slots"] == 20 * folds
+        assert [r["included_in_top_k"] for r in report["per_fold"]] == [True] * 4 + [folds == 5]
+        assert comparison["delta_great_at_20"] == 8
+        assert comparison["delta_dull_at_20"] == 24
+        # All eight discordant Greats landed in one arm of 32 slots.
+        exact = comparison["exact_discordant_test"]
+        assert exact["slots_per_arm"] == 20 * folds
+        assert exact["discordant_a"] == exact["discordant_b"] == 32
+        assert exact["p_value_one_sided"] == pytest.approx(comb(32, 8) / comb(64, 8))
+        assert report["verdict"] == "mixed_more_great_and_more_dull_offline"
+
+
+def test_refitted_tradeoff_never_claims_a_win() -> None:
+    """Removing a training row can change the other folds' fitted order and significance."""
+    full, short = _tradeoff_runs(engine.E1_SingleStack)
+    for report, folds in ((full, 5), (short, 4)):
+        comparison = report["comparison"]
+        assert comparison["eligible_top_k_folds"] == folds
+        assert comparison["eligible_top_k_slots"] == 20 * folds
+        assert comparison["delta_great_at_20"] > 0
+        assert comparison["delta_dull_at_20"] > 0
+        if comparison["exact_discordant_test"]["p_value_one_sided"] < ba.AblationConfig().alpha:
+            assert report["verdict"] == "mixed_more_great_and_more_dull_offline"
+        else:
+            assert report["verdict"] == "no_detectable_difference"
 
 
 def test_missing_dull_change_withholds_win(monkeypatch) -> None:
@@ -464,7 +516,7 @@ def test_read_only_program_shape() -> None:
     assert lines[-1] == "ROLLBACK;"
     assert program.count("\\copy (") == 2
     assert "guess_card_ratings" not in program
-    assert not re.search(r"\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE|GRANT)\b", program, re.I)
+    assert not re.search(r"\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE|GRANT)\b", program, re.IGNORECASE)
     for forbidden in ("email", "item_name", "session_id", "card_a_title", "note"):
         assert forbidden not in program
     assert "provenance" in program and "'2026-01-15 00:00:00+00'" in program
@@ -478,7 +530,7 @@ def test_read_only_program_shape() -> None:
     assert "updated_at < TIMESTAMPTZ '2026-01-15 00:00:00+00'" in freeze_program
     assert "created_at >= TIMESTAMPTZ '2026-01-15 00:00:00+00'" in freeze_program
     assert not re.search(
-        r"\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE|GRANT)\b", freeze_program, re.I
+        r"\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE|GRANT)\b", freeze_program, re.IGNORECASE
     )
 
 

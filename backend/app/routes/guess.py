@@ -1373,13 +1373,16 @@ async def submit_guess_group_entry(
         db, GROUP_LOCK_NS, group_lock_key(edition.day_pt, clean_code)
     )
 
-    async def _existing_entry_response(entry_id: int) -> dict[str, Any]:
-        if current_user is not None:
+    async def _existing_entry_response(entry: GuessGroupEntry) -> dict[str, Any]:
+        entry_id = int(entry.id)
+        # Equal picks and rounded times deduplicate the board. Only a
+        # same-nickname retry may also fill the account's empty link.
+        if current_user is not None and entry.nickname_lower == nickname.lower():
             if await _attach_group_entry_to_existing_daily_game(
                 db,
                 user_id=int(current_user.id),
                 day_pt=edition.day_pt,
-                board_entry_id=int(entry_id),
+                board_entry_id=entry_id,
             ):
                 await db.commit()
                 await _invalidate_public_board_cache(edition.day_pt.isoformat())
@@ -1387,7 +1390,7 @@ async def submit_guess_group_entry(
         board_payload = await build_group_board_payload(db, edition, clean_code)
         return {
             **board_payload,
-            "entry_id": int(entry_id),
+            "entry_id": entry_id,
         }
 
     existing = await db.scalar(
@@ -1403,7 +1406,7 @@ async def submit_guess_group_entry(
             and list(existing.answers) == scored["answers"]
             and list(existing.step_times) == scored["step_times"]
         ):
-            return await _existing_entry_response(int(existing.id))
+            return await _existing_entry_response(existing)
         raise HTTPException(
             status_code=409,
             detail="That nickname already finished in this group today.",
@@ -1425,7 +1428,7 @@ async def submit_guess_group_entry(
             list(prior.answers) == scored["answers"]
             and list(prior.step_times) == scored["step_times"]
         ):
-            return await _existing_entry_response(int(prior.id))
+            return await _existing_entry_response(prior)
 
     entry_count = await db.scalar(
         select(func.count(GuessGroupEntry.id)).where(

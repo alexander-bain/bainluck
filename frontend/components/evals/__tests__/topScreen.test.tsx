@@ -518,6 +518,94 @@ describe("each picture is drawn from its record", () => {
     expect(notice?.querySelector("time")?.getAttribute("dateTime")).toBe(expected.stagedAt);
   });
 
+  it("step three shows inline unavailable with zero numbers for dated empty or never-moved responses, keeps retry on refresh error, and keeps real 0.0 rows", async () => {
+    // 1. Dated empty buckets response
+    fetchCalibrationMock.mockResolvedValue(calibrationFixture({ buckets: [] }));
+    let page = await mountPage();
+    let card = page.querySelector('[data-evals-chapter="combining"] [data-chapter-picture="sources-accuracy"]');
+    expect(card?.getAttribute("data-sources-accuracy-slot")).toBe("unavailable");
+    expect(card?.textContent).toContain(TOP_COPY.truthUnavailable);
+    expect(card?.querySelectorAll("[data-source-row]")).toHaveLength(0);
+    expect(card?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
+    expect(card?.textContent).not.toMatch(/\d/);
+    expect(scanEvalsDom(page)).toEqual({ bareNumbers: [], figuresOutsideScope: [], figuresInPlanned: [] });
+
+    await act(async () => root?.unmount());
+    host?.remove();
+
+    // 2. Dated never-moved / all-withheld buckets only (no measured row, no pooled figure)
+    const neverMovedOnly = [
+      { bucket_idx: 4, source: "datagolf", category: "golf", price_moved: false, n: 171, winners: 80, avg_prob: 0.45, sum_prob: 76.95, sum_sq_err: 42.1 },
+    ];
+    fetchCalibrationMock.mockResolvedValue(calibrationFixture({ buckets: neverMovedOnly }));
+    page = await mountPage();
+    card = page.querySelector('[data-evals-chapter="combining"] [data-chapter-picture="sources-accuracy"]');
+    expect(card?.getAttribute("data-sources-accuracy-slot")).toBe("unavailable");
+    expect(card?.textContent).toContain(TOP_COPY.truthUnavailable);
+    expect(card?.querySelectorAll("[data-source-row]")).toHaveLength(0);
+    expect(card?.textContent).not.toMatch(/\d/);
+
+    await act(async () => root?.unmount());
+    host?.remove();
+
+    // 3. Empty dated + refreshError keeps single-flight retry action
+    const onRetry = jest.fn();
+    const emptyView = forwardRecordView(calibrationFixture({ buckets: [] }));
+    expect(emptyView.proof).toBeNull();
+    page = await mount(
+      <SourcesAccuracyPicture
+        state={{
+          status: "ready",
+          view: emptyView,
+          truth: { kind: "last_run", asOf: emptyView.generatedAt!, source: { label: "live", href: "https://api.bainluck.com/api/calibration" } },
+          refreshError: "Could not refresh calibration. Showing last saved record.",
+          onRetry,
+        }}
+      />
+    );
+    expect(page.querySelector("[data-sources-accuracy-slot]")?.getAttribute("data-sources-accuracy-slot")).toBe("unavailable");
+    expect(page.textContent).toContain(TOP_COPY.truthUnavailable);
+    expect(page.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
+    expect(page.textContent).not.toMatch(/\d/);
+    const retryBtn = page.querySelector('[data-testid="sources-accuracy-retry"]') as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn?.click();
+      retryBtn?.click();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(2);
+
+    await act(async () => root?.unmount());
+    host?.remove();
+
+    // 4. Real 0.0 measured provider row remains visible
+    const zeroMissBuckets = [
+      { bucket_idx: 4, source: "kalshi", category: "politics", price_moved: true, n: 100, winners: 45, avg_prob: 0.45, sum_prob: 45, sum_sq_err: 24.75 },
+    ];
+    fetchCalibrationMock.mockResolvedValue(calibrationFixture({ buckets: zeroMissBuckets }));
+    page = await mountPage();
+    card = page.querySelector('[data-evals-chapter="combining"] [data-chapter-picture="sources-accuracy"]');
+    expect(card?.getAttribute("data-sources-accuracy-slot")).toBeNull();
+    const kalshiRow = card?.querySelector('[data-source-row="kalshi"]');
+    expect(kalshiRow?.getAttribute("data-row-state")).toBe("measured");
+    expect(kalshiRow?.textContent).toContain("0.0");
+    expect(scanEvalsDom(page)).toEqual({ bareNumbers: [], figuresOutsideScope: [], figuresInPlanned: [] });
+  });
+
+  it("step four combining picture shows separate readable Great and Keep counts in text", async () => {
+    const page = await mountPage();
+    const curating = page.querySelector('[data-evals-chapter="curating"] [data-chapter-picture="combining"]');
+    const firstTry = curating?.querySelector('[data-combining-round="first_try"]');
+    const roundOne = curating?.querySelector('[data-combining-round="round_one"]');
+    const roundTwo = curating?.querySelector('[data-combining-round="round_two"]');
+    expect(firstTry?.textContent).toMatch(/\d+\s+Great\s*·\s*\d+\s+Keep\s*·\s*\d+\s+Fix, Dull, or Drop\s*\(of\s+\d+\)/);
+    expect(roundOne?.textContent).toMatch(/\d+\s+Great\s*·\s*\d+\s+Keep\s*·\s*\d+\s+Fix, Dull, or Drop\s*\(of\s+\d+\)/);
+    expect(roundTwo?.textContent).toMatch(/\d+\s+Great\s*·\s*\d+\s+Keep\s*·\s*\d+\s+Fix, Dull, or Drop\s*\(of\s+\d+\)/);
+    expect(aboveTheFold(page).match(BANNED_JARGON) ?? []).toEqual([]);
+    expect((everywhereButTheGlossary(page).match(INTERNAL_NAMES) ?? []).map((w) => w.toLowerCase())).toEqual([]);
+    expect(scanEvalsDom(page)).toEqual({ bareNumbers: [], figuresOutsideScope: [], figuresInPlanned: [] });
+  });
+
   it("step three source accuracy card renders measured rows, pooled summary, /calibration link, and withholds censored or empty rows", async () => {
     const base = calibrationFixture();
     const buckets = [
@@ -623,8 +711,9 @@ describe("each picture is drawn from its record", () => {
     expect(card?.querySelectorAll("[data-watcher-dot]").length).toBe(list.watchers.length);
     expect(card?.querySelectorAll('[data-watcher-dot="unknown"]').length).toBe(health.unknown);
     expect(card?.querySelectorAll('[data-watcher-dot="problems"]').length).toBe(health.foundProblems);
+    expect(card?.querySelectorAll('[data-watcher-dot="overdue"]').length).toBe(health.overdue);
     expect(card?.querySelector("[data-watchers-working]")?.getAttribute("data-watchers-working")).toBe(String(health.working));
-    expect(health.working + health.stopped + health.unknown).toBe(health.total);
+    expect(health.working + health.overdue + health.stopped + health.unknown).toBe(health.total);
     expect(card?.querySelector('[data-truth-chip][data-truth="reviewed"]')).not.toBeNull();
   });
 

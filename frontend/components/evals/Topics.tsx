@@ -10,11 +10,11 @@ import ResultChip from "@/components/evals/ResultChip";
 import TruthChip from "@/components/evals/TruthChip";
 import { DOT_CLASS, ReviewerMarks, WatcherAlarms, type Dot } from "@/components/evals/TopScreen";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
+import { useNow } from "@/components/evals/useNow";
 import { stalenessHeadline, stalenessInputSentence } from "@/lib/calibrationStaleness";
 import {
   COMBINATION_ROUND_ORDER,
   combinationsStudyTruth,
-  greatOrKeepCount,
   otherCount,
   waveSevenBStudyTruth,
   waveSixStudyTruth,
@@ -144,6 +144,38 @@ function pacificMoment(iso: string | null): string | null {
 /** Per-source accuracy summary inside Step three, paired with the pooled live record. */
 export function SourcesAccuracyPicture({ state }: { state: ForwardRecordState }) {
   const C = TOPIC_COPY.sourcesAccuracy;
+  const renderUnavailable = (retry?: (() => void) | null, refreshError?: string | null) => (
+    <div
+      data-chapter-picture="sources-accuracy"
+      data-sources-accuracy-slot="unavailable"
+      className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-3"
+    >
+      <div className="space-y-1">
+        <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
+        <p className="text-caption text-text-secondary" data-sources-accuracy-unavailable="">
+          {TOP_COPY.truthUnavailable}
+        </p>
+      </div>
+      {refreshError && retry ? (
+        <EvalsRefreshNotice
+          message={refreshError}
+          onRetry={retry}
+          testId="sources-accuracy-retry"
+        />
+      ) : (
+        retry && (
+          <button
+            type="button"
+            onClick={retry}
+            data-sources-accuracy-retry=""
+            className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+          >
+            Try again
+          </button>
+        )
+      )}
+    </div>
+  );
   if (state.status === "loading") {
     return (
       <div
@@ -156,35 +188,14 @@ export function SourcesAccuracyPicture({ state }: { state: ForwardRecordState })
     );
   }
   if (state.status === "unavailable") {
-    return (
-      <div
-        data-chapter-picture="sources-accuracy"
-        data-sources-accuracy-slot="unavailable"
-        className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-3"
-      >
-        <div className="space-y-1">
-          <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
-          <p className="text-caption text-text-secondary" data-sources-accuracy-unavailable="">
-            {TOP_COPY.truthUnavailable}
-          </p>
-        </div>
-        {state.reason === "error" && state.onRetry && (
-          <button
-            type="button"
-            onClick={state.onRetry}
-            data-sources-accuracy-retry=""
-            className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
-          >
-            Try again
-          </button>
-        )}
-      </div>
-    );
+    return renderUnavailable(state.reason === "error" ? state.onRetry : null);
   }
   const measuredRows = state.view.sourceRows.filter((r) => r.state === "measured" && r.ece !== null);
   const withheldRows = state.view.sourceRows.filter((r) => r.state !== "measured");
   const { proof, staleness } = state.view;
-  if (measuredRows.length === 0 && !proof) return null;
+  if (measuredRows.length === 0 && !proof) {
+    return renderUnavailable(state.refreshError ? state.onRetry : null, state.refreshError);
+  }
   const { truth } = state;
   const staged = staleness ? pacificMoment(staleness.stagedAt) : null;
   const built = staleness ? pacificMoment(staleness.generatedAt) : null;
@@ -481,7 +492,6 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
         <div className="space-y-3">
           {COMBINATION_ROUND_ORDER.map((roundId) => {
             const row = study.rounds[roundId];
-            const good = greatOrKeepCount(row);
             const other = otherCount(row);
             const greatPct = row.total > 0 ? (100 * row.great) / row.total : 0;
             const keepPct = row.total > 0 ? (100 * row.keep) / row.total : 0;
@@ -490,8 +500,9 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-caption">
                   <span className="font-medium text-text-primary">{C.roundLabels[roundId]}</span>
                   <span className="text-text-secondary">
-                    {n(good, "font-semibold text-accent-brand")} {C.ofWord} {n(row.total)} {C.greatKeepSuffix} ·{" "}
-                    {n(other)} {C.otherSuffix}
+                    {n(row.great, "font-semibold text-accent-brand")} {C.legendGreat} ·{" "}
+                    {n(row.keep, "font-semibold text-text-primary")} {C.legendKeep} ·{" "}
+                    {n(other)} {C.otherSuffix} ({C.ofWord} {n(row.total)})
                   </span>
                 </div>
                 <div
@@ -569,7 +580,8 @@ export function BreakagesPicture({ board }: { board: Scoreboard }) {
 
 /** The checks, larger: one alarm per check, the working count, and a legend with counts. */
 export function ChecksPicture({ list }: { list: WatcherList }) {
-  const health = watcherHealth(list);
+  const now = useNow();
+  const health = watcherHealth(list, now);
   const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
   const C = TOPIC_COPY.checks;
   const n = (value: number, className = "") => (
@@ -580,10 +592,15 @@ export function ChecksPicture({ list }: { list: WatcherList }) {
   const counts: Record<Dot, number> = {
     problems: health.foundProblems,
     fixed: health.foundFixed,
+    overdue: health.overdue,
     stopped: health.stopped,
     unknown: health.unknown,
   };
-  const order: Dot[] = ["problems", "fixed", "stopped", "unknown"];
+  const order: Dot[] = ["problems", "fixed", "overdue", "stopped", "unknown"];
+  const legendLabel: Record<Dot, string> = {
+    ...C.legend,
+    overdue: "overdue (last recorded run is too old)",
+  };
   return (
     <PictureCard name="checks" scope={truth.kind} footer={<TruthChip truth={truth} />}>
       <p className="text-body text-text-primary">
@@ -597,7 +614,7 @@ export function ChecksPicture({ list }: { list: WatcherList }) {
             <li key={d} className="flex items-center gap-2" data-checks-legend-row={d}>
               <span aria-hidden="true" className={`inline-block h-3 w-3 shrink-0 rounded-full bg-current ${DOT_CLASS[d]}`} />
               <span>
-                {n(counts[d])} {C.legend[d]}
+                {n(counts[d])} {legendLabel[d]}
                 {d === "unknown" && (
                   <>
                     {" "}
