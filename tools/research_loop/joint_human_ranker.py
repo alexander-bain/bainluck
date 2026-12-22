@@ -224,6 +224,7 @@ def arena(archive, strict):
 
 def split(items, n=5):
     """Co-locate transitive connected members. Hash ties independently of labels."""
+    require(type(n) is int and n > 0, "invalid fold count")
     links = Closure()
     for x in items:
         require(bool(x.groups), "no groups")
@@ -269,11 +270,14 @@ def reduced(train, test):
     return T @ w
 
 
-def benchmark(archive, *, novel=False, draws=1000):
+def benchmark(
+    archive, *, novel=False, draws=1000, time_ordered=False, exploratory=False
+):
     """Descriptive same-pool OOF. Saved component forecasts are different vintages.
 
     Main AUC compares only scores from the same wave and fitted fold. Pooled
-    OOF cutoffs are descriptive. The unmatched Arena sensitivity cannot
+    OOF cutoffs are descriptive. With time_ordered, reserve the final wave
+    entirely and fit on earlier disjoint rows only. The unmatched Arena sensitivity cannot
     certify story disjointness beyond known links. Never select on these runs.
     """
     require(archive.linked, "explicit audience confirmation required")
@@ -288,18 +292,25 @@ def benchmark(archive, *, novel=False, draws=1000):
         and len(archive.components(c)) == 2
         and None not in archive.components(c)
     ]
+    previous = []
+    if time_ordered:
+        previous = [c for c in target if c.wave != "w9"]
+        target = [c for c in target if c.wave == "w9"]
     target.sort(key=lambda c: (c.wave, c.entry["draft_id"]))
     items = [design(c, archive) for c in target]
-    folds, roots = split(items)
+    nfolds = 1 if time_ordered else 5
+    folds, roots = split(items, nfolds)
     # Exclude an auxiliary row if any member touches a held component.
     aux = [
         (design(c, archive), c.answer)
         for c in source
-        if c.kind != "combos" or c.wave not in ("w4", "w5", "w9")
+        if (not time_ordered or c.wave != "w9")
+        and (c.kind != "combos" or c.wave not in ("w4", "w5", "w9"))
     ]
     duelsets = {
         k: list(arena(archive, strict))
         for k, strict in (("ordinal_arena", True), ("unresolved_sensitivity", False))
+        if strict or exploratory
     }
     scores = [
         {
@@ -309,16 +320,23 @@ def benchmark(archive, *, novel=False, draws=1000):
         for c, x in zip(target, items, strict=True)
     ]
     support = []
-    for fold in range(5):
+    for fold in range(nfolds):
         take = [i for i, j in enumerate(folds) if j == fold]
         test = [items[i] for i in take]
         held = frozenset().union(*(x.groups for x in test))
         train = [(items[i], c.answer) for i, c in enumerate(target) if folds[i] != fold]
+        if time_ordered:
+            train = [
+                (design(c, archive), c.answer)
+                for c in previous
+                if archive.roots(c.ids).isdisjoint(held)
+            ]
         require(all(x.groups.isdisjoint(held) for x, _ in train), "group crossing")
         for i, v in zip(take, reduced(train, test), strict=True):
             scores[i]["residual_tension"] = float(v)
+        residual_n = len(train)
         train.extend((x, y) for x, y in aux if x.groups.isdisjoint(held))
-        info = {"held": len(take), "ordinal": len(train)}
+        info = {"held": len(take), "ordinal": len(train), "residual": residual_n}
         for name, turns in {"ordinal": [], **duelsets}.items():
             valid = [
                 t
@@ -330,7 +348,7 @@ def benchmark(archive, *, novel=False, draws=1000):
             for i in take:
                 scores[i][name] = float(model.great(items[i]))
         support.append(info)
-    result = {"training": support, "groups": len(set(roots)), "folds": 5}
+    result = {"training": support, "groups": len(set(roots)), "folds": nfolds}
     for mode in ("all", "model", "ordinary", "ordinary_model", "w9_model"):
         ids = [
             i

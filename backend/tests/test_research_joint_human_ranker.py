@@ -106,3 +106,53 @@ def test_auc_cannot_compare_different_fits_or_waves():
 def test_require_linkage():
     with pytest.raises(ValueError, match="audience"):
         rank.benchmark(SimpleNamespace(linked=False))
+
+
+def test_final_wave_withholds_other_cards_and_shared_training_legs():
+    pytest.importorskip("scipy.optimize")
+    from tools.research_loop.real_wave_adapter import Archive, Card, Closure
+
+    a = Archive.__new__(Archive)
+    a.cards = []
+    a.linked = True
+    a.arena = []
+    a.atoms = {}
+    a.groups = Closure()
+    a.reserved = set()
+    a.screen = {}
+    for wave in ("w4", "w9"):
+        for i in range(25):
+            key = f"{wave}-{i}"
+            ids = [key + "a", key + "b"]
+            p = 0.1 + i * 0.02
+            if wave == "w9":
+                a.screen.update({k: {"e1_v9": p} for k in ids})
+            entry = {
+                "draft_id": key,
+                "atom_ids": ids,
+                "probabilities": [0.2, 0.4],
+                "e2_v3_p_great": p,
+                "e2_v8_p_great": p,
+                "member_e1_v4": [p, p],
+            }
+            a.cards.append(
+                Card(wave, "combos", entry, {}, "great" if i % 2 else "keep")
+            )
+    a.cards.extend(
+        [
+            Card("w4", "singles", {"atom_id": "w9-1a"}, {}, "dull"),
+            Card("w9", "singles", {"atom_id": "unused"}, {}, "great"),
+        ]
+    )
+    result = rank.benchmark(a, time_ordered=True, draws=32)
+    assert result["training"] == [
+        {
+            "held": 25,
+            "ordinal": 25,
+            "residual": 25,
+            "ordinal_duels": 0,
+            "ordinal_arena_duels": 0,
+        }
+    ]
+    assert "unresolved_sensitivity" not in result["all"]
+    assert result["all"]["ordinal_arena"]["vs_ordinal"]["delta_auc"] == 0
