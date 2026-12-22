@@ -282,7 +282,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
           </dl>
         </div>
 
-        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-three">
+        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-three" data-combining-wave-three="">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-caption-strong text-text-primary">{W3.heading}</h3>
             <a
@@ -529,7 +529,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
           </div>
         </div>
 
-        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-four">
+        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-four" data-combining-wave-four="">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-caption-strong text-text-primary">{W4.heading}</h3>
             <a
@@ -852,7 +852,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
           </div>
         </div>
 
-        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-five">
+        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-five" data-combining-wave-five="">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-caption-strong text-text-primary">{W5.heading}</h3>
             <a
@@ -1171,7 +1171,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
           </div>
         </div>
 
-        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-six">
+        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-six" data-combining-wave-six="">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-caption-strong text-text-primary">{W6.heading}</h3>
             <a
@@ -1638,7 +1638,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
           </div>
         </div>
 
-        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-seven-b">
+        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-seven-b" data-combining-wave-seven-b="">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-caption-strong text-text-primary">{W7B.heading}</h3>
             <a
@@ -1927,7 +1927,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
           </div>
         </div>
 
-        <div className="space-y-2 rounded-lg border border-surface-border bg-surface-elevated p-4" data-testid="evals-three-wave-summary">
+        <div className="space-y-2 rounded-lg border border-surface-border bg-surface-elevated p-4" data-testid="evals-three-wave-summary" data-combining-trajectory="">
           <h3 className="text-caption-strong text-text-primary">{W5.trajectoryHeading}</h3>
           <p className="text-caption text-text-primary">
             {W5.trajectoryWaveThree}: {f3.dec(w3c.ranking.auc_great_model)} ·{" "}

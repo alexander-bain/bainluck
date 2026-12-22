@@ -60,7 +60,6 @@ import Watchers from "@/components/evals/Watchers";
 import { fetchCalibration } from "@/lib/api";
 import { compactOutcomeCount, proofCohortFigures } from "@/lib/calibrationProofFigures";
 import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, findBannedCopy } from "@/lib/copyBans";
-import { PROGRAM_TOP_COPY } from "@/lib/evals/copy";
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import { calibrationFixture, calibrationFixtureBuckets } from "@/lib/evals/fixtures/calibration";
 import { forwardRecordView } from "@/lib/evals/forwardRecord";
@@ -173,10 +172,10 @@ describe("/evals S1 renders the shell", () => {
     const sections = Array.from(page.querySelectorAll("[data-evals-section]")).map((s) =>
       s.getAttribute("data-evals-section")
     );
-    // The fresh picks and the gaps stay visible above the full record.
+    // The gaps stay visible above the full record; dense record tables sit inside the fold.
     expect(sections).toEqual([
-      "fun-picks",
       "gaps",
+      "fun-picks",
       "forward-record",
       "exam",
       "confusion",
@@ -221,38 +220,19 @@ describe("/evals S1 renders the shell", () => {
         expect(targetEl?.textContent).toContain("Not scheduled yet");
       }
     }
-    const expectedPlans: Record<(typeof allProgramPlanned)[number], string> = {
-      "pages-open-fast": PROGRAM_TOP_COPY.speedPlan,
-      "search-finds-it": PROGRAM_TOP_COPY.searchPlan,
-      "matching-audit": PROGRAM_TOP_COPY.plannedRows["matching-audit"].plan,
-      "biggest-first": PROGRAM_TOP_COPY.plannedRows["biggest-first"].plan,
-      "discover-mix": PROGRAM_TOP_COPY.plannedRows["discover-mix"].plan,
-      "numbers-fresh": PROGRAM_TOP_COPY.plannedRows["numbers-fresh"].plan,
-      "combined-probability": PROGRAM_TOP_COPY.plannedRows["combined-probability"].plan,
-    };
-    for (const id of allProgramPlanned) {
-      const entry = GAP_TARGETS.gaps[id];
-      expect(entry).toBeDefined();
-      const row = page.querySelector(`[data-evals-program-row="${id}"]`);
-      expect(row).not.toBeNull();
-      const planText = expectedPlans[id];
-      expect(planText.length).toBeGreaterThan(10);
-      expect(planText.endsWith(".")).toBe(false);
-      expect(row?.textContent).toContain(planText);
-      const link = row?.querySelector("a[data-evals-ref]");
-      expect(link?.getAttribute("href")).toBe(
-        `https://github.com/alexander-bain/bainluck/issues/${entry.issue}`
-      );
-      if (entry.target) {
-        const timeEl = row?.querySelector("time");
-        expect(timeEl?.getAttribute("dateTime")).toBe(entry.target);
-        expect(timeEl?.textContent).toBe(pacificDayLabel(`${entry.target}T12:00:00Z`));
-        expect(row?.textContent).toContain(`${planText} · Expected ${timeEl?.textContent} · #${entry.issue}`);
-      } else {
-        expect(row?.textContent).toContain("Not scheduled yet");
-        expect(row?.textContent).toContain(`${planText} · Not scheduled yet · #${entry.issue}`);
-      }
-    }
+    // Screen 1 shows no grey PLANNED boxes; it links calmly to #gaps instead.
+    const programTop = page.querySelector("[data-evals-program-top]");
+    expect(programTop?.querySelectorAll("[data-planned-item]")).toHaveLength(0);
+    expect(programTop?.querySelector('a[data-evals-gaps-link]')?.getAttribute("href")).toBe("#gaps");
+    const speedRow = programTop?.querySelector('[data-evals-program-row="pages-open-fast"]');
+    expect(speedRow?.textContent).toContain("8.8%");
+    expect(speedRow?.textContent).toContain("0.3%");
+    expect(speedRow?.textContent).toContain("50.0%");
+    expect(speedRow?.querySelector('[data-truth-chip][data-truth="last_run"]')).not.toBeNull();
+    const cardQualityRow = programTop?.querySelector('[data-evals-program-row="card-quality"]');
+    expect(cardQualityRow?.textContent).toContain("98.1%");
+    expect(cardQualityRow?.textContent).toContain("98.6%");
+    expect(cardQualityRow?.querySelector('[data-truth-chip][data-truth="last_run"]')).not.toBeNull();
   });
 
   it("program top rows show live calibration, dated coverage and code checks (#14082)", async () => {
