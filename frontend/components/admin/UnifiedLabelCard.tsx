@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { VerdictCircleMark } from "@/app/guess/CardReveal";
 import { QuietFillPercentBox } from "@/components/discover/QuietFillPercentBox";
 import { formatDeclaredOrInstantDate } from "@/lib/gameTimeLabel";
@@ -51,6 +51,7 @@ interface UnifiedLabelCardProps {
   kind: QuestionKind;
   prompt: string;
   card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
+  itemKey?: string;
 }
 
 function kindBadgeText(kind: QuestionKind): string {
@@ -140,7 +141,12 @@ function formatCardPercent(percent: number): string {
   return percent < 1 ? BELOW_ONE_PERCENT : `${percent}%`;
 }
 
-export default function UnifiedLabelCard({ kind, prompt, card }: UnifiedLabelCardProps) {
+export default function UnifiedLabelCard({
+  kind,
+  prompt,
+  card,
+  itemKey,
+}: UnifiedLabelCardProps) {
   if (
     (kind === "keep_fix_drop" || kind === "assigned_card") &&
     isGameCardLabelFace({
@@ -149,7 +155,13 @@ export default function UnifiedLabelCard({ kind, prompt, card }: UnifiedLabelCar
       category: "category" in card ? card.category : undefined,
     })
   ) {
-    return <PlayableGameLabelCard prompt={prompt} card={card as KeepFixDropCardData} />;
+    return (
+      <PlayableGameLabelCard
+        prompt={prompt}
+        card={card as KeepFixDropCardData}
+        itemKey={itemKey}
+      />
+    );
   }
 
   if (isDiscoverSourceFace(kind, card)) {
@@ -187,7 +199,7 @@ export default function UnifiedLabelCard({ kind, prompt, card }: UnifiedLabelCar
   );
 }
 
-type GameFaceMode = "binary" | "versus" | "leader" | "side";
+type GameFaceMode = "binary" | "versus" | "leader" | "side" | "four" | "chance" | "plain";
 
 function isMetaPromptRow(row: ReaderCardRow): boolean {
   const lower = row.label.trim().toLowerCase();
@@ -197,106 +209,211 @@ function isMetaPromptRow(row: ReaderCardRow): boolean {
 function classifyGameCard(card: KeepFixDropCardData): {
   mode: GameFaceMode;
   options: ReaderCardRow[];
+  fourOptions: number[];
   singleAnswerPercent: number | null;
 } {
   const rows = card.preview_rows ?? [];
+  const metaActionRow = rows.find((r) => r.label.trim().toLowerCase() === "what the player does");
   const answerRow = rows.find((r) => r.label.trim().toLowerCase() === "the answer");
   const optionRows = rows.filter((r) => !isMetaPromptRow(r));
+  const actionText = (metaActionRow?.display_value ?? "").trim();
+  const singleAnswerPercent = typeof answerRow?.percent === "number" ? answerRow.percent : null;
 
   if (optionRows.length === 0) {
+    const pctMatches = Array.from(actionText.matchAll(/(\d+)\s*%/g), (m) => Number(m[1]));
+    if (pctMatches.length >= 2 && pctMatches.length <= 4) {
+      return {
+        mode: "four",
+        options: [],
+        fourOptions: pctMatches,
+        singleAnswerPercent,
+      };
+    }
+    if (/slide\s*0/i.test(actionText)) {
+      return {
+        mode: "chance",
+        options: [],
+        fourOptions: [],
+        singleAnswerPercent,
+      };
+    }
+    if (singleAnswerPercent !== null) {
+      return {
+        mode: "side",
+        options: [],
+        fourOptions: [],
+        singleAnswerPercent,
+      };
+    }
     return {
-      mode: "side",
+      mode: "plain",
       options: [],
-      singleAnswerPercent: typeof answerRow?.percent === "number" ? answerRow.percent : null,
+      fourOptions: [],
+      singleAnswerPercent: null,
     };
   }
-  if (card.layout === "binary") {
-    return { mode: "binary", options: optionRows, singleAnswerPercent: null };
+  if (card.layout === "binary" && optionRows.length >= 2) {
+    return { mode: "binary", options: optionRows, fourOptions: [], singleAnswerPercent: null };
   }
   if (optionRows.length === 2) {
-    return { mode: "versus", options: optionRows, singleAnswerPercent: null };
+    return { mode: "versus", options: optionRows, fourOptions: [], singleAnswerPercent: null };
   }
   if (optionRows.length >= 3) {
-    return { mode: "leader", options: optionRows, singleAnswerPercent: null };
+    return { mode: "leader", options: optionRows, fourOptions: [], singleAnswerPercent: null };
   }
   const singlePct =
-    typeof optionRows[0]?.percent === "number"
-      ? optionRows[0].percent
-      : typeof answerRow?.percent === "number"
-        ? answerRow.percent
-        : null;
-  return { mode: "side", options: optionRows, singleAnswerPercent: singlePct };
+    typeof optionRows[0]?.percent === "number" ? optionRows[0].percent : singleAnswerPercent;
+  if (/slide\s*0/i.test(actionText)) {
+    return { mode: "chance", options: optionRows, fourOptions: [], singleAnswerPercent: singlePct };
+  }
+  if (singlePct !== null) {
+    return { mode: "side", options: optionRows, fourOptions: [], singleAnswerPercent: singlePct };
+  }
+  return { mode: "plain", options: optionRows, fourOptions: [], singleAnswerPercent: null };
 }
+
+type ActiveChoice = number | "below" | "above" | "slider" | null;
 
 function PlayableGameLabelCard({
   prompt,
   card,
+  itemKey,
 }: {
   prompt: string;
   card: KeepFixDropCardData;
+  itemKey?: string;
 }) {
   const rows = card.preview_rows ?? [];
   const resetKey = JSON.stringify([
+    itemKey ?? "",
     prompt,
     card.source ?? "",
     card.category,
     card.date_line,
     card.title,
     card.headline ?? "",
-    rows.map((r) => r.label),
+    card.layout ?? "",
+    card.footer_note ?? "",
+    card.probability_text ?? "",
+    card.issue_context ?? "",
+    card.outcomes ?? [],
+    card.what_to_check ?? [],
+    rows.map((r) => [r.label, r.percent ?? null, r.display_value ?? null]),
   ]);
 
-  const [selectedChoice, setSelectedChoice] = useState<number | "below" | "above" | null>(null);
-  const [peeked, setPeeked] = useState(false);
+  const [playState, setPlayState] = useState<{
+    key: string;
+    choice: ActiveChoice;
+    peeked: boolean;
+    sliderValue: number;
+  }>({ key: resetKey, choice: null, peeked: false, sliderValue: 50 });
 
-  useEffect(() => {
-    setSelectedChoice(null);
-    setPeeked(false);
-  }, [resetKey]);
+  const selectedChoice: ActiveChoice = playState.key === resetKey ? playState.choice : null;
+  const peeked = playState.key === resetKey ? playState.peeked : false;
+  const sliderValue = playState.key === resetKey ? playState.sliderValue : 50;
 
-  const { mode, options, singleAnswerPercent } = classifyGameCard(card);
+  const setChoice = (choice: ActiveChoice) => {
+    setPlayState((prev) => ({
+      key: resetKey,
+      choice,
+      peeked: false,
+      sliderValue: prev.key === resetKey ? prev.sliderValue : 50,
+    }));
+  };
+
+  const setPeeked = (nextPeeked: boolean) => {
+    setPlayState((prev) => ({
+      key: resetKey,
+      choice: null,
+      peeked: nextPeeked,
+      sliderValue: prev.key === resetKey ? prev.sliderValue : 50,
+    }));
+  };
+
+  const setSliderValue = (nextValue: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(nextValue)));
+    setPlayState((prev) => ({
+      key: resetKey,
+      choice: prev.key === resetKey ? prev.choice : null,
+      peeked: prev.key === resetKey ? prev.peeked : false,
+      sliderValue: clamped,
+    }));
+  };
+
+  const { mode, options, fourOptions, singleAnswerPercent } = classifyGameCard(card);
   const hasHeadline = Boolean(card.headline && card.headline.trim());
   const primaryLine = hasHeadline ? card.headline! : card.title;
   const secondaryLine = hasHeadline ? card.title : null;
   const formattedDate = formatLabelCardEyebrowDate(card.date_line);
   const emoji = categoryEmoji(card.category);
   const topBorder = categoryTopBorder(card.category);
-  const isRevealed = selectedChoice !== null || peeked;
+
+  const allOptionsNumeric =
+    options.length >= 2 && options.every((o) => typeof o.percent === "number");
+  let bestOptionIdx = 0;
+  if (allOptionsNumeric) {
+    options.forEach((opt, idx) => {
+      if ((opt.percent as number) > (options[bestOptionIdx].percent as number)) {
+        bestOptionIdx = idx;
+      }
+    });
+  }
+
+  const revealRows: Array<{ label: string; percent: number | null; display_value?: string | null; isWinner: boolean }> =
+    mode === "side" || mode === "four" || mode === "chance"
+      ? singleAnswerPercent !== null
+        ? [{ label: "The world says", percent: singleAnswerPercent, isWinner: true }]
+        : []
+      : mode === "plain"
+        ? []
+        : options
+            .map((row, idx) => ({
+              label: row.label,
+              percent: typeof row.percent === "number" ? row.percent : null,
+              display_value: "display_value" in row ? row.display_value : null,
+              isWinner: allOptionsNumeric && idx === bestOptionIdx,
+            }))
+            .sort((a, b) => {
+              if (mode === "versus" || mode === "binary") return 0;
+              return (b.percent ?? -1) - (a.percent ?? -1);
+            });
+
+  const hasRevealContent =
+    revealRows.length > 0 || Boolean(card.footer_note && card.footer_note.trim());
+  const isRevealed = hasRevealContent && (selectedChoice !== null || peeked);
   const played = selectedChoice !== null;
 
-  const numericOptionValues = options
-    .map((o) => (typeof o.percent === "number" ? o.percent : null))
-    .filter((v): v is number => v !== null);
-  const hasOptionPercents = numericOptionValues.length > 0;
-  const maxOptionPercent = hasOptionPercents ? Math.max(...numericOptionValues) : 0;
-
   let isRight: boolean | null = null;
+  let sliderMiss: number | null = null;
   if (played) {
     if (mode === "side" && singleAnswerPercent !== null) {
+      // Match frontend/lib/guess/engine.ts:84 — strictly > 50 is Above; <= 50 (incl. 50) is Below.
       isRight =
-        (selectedChoice === "above" && singleAnswerPercent >= 50) ||
-        (selectedChoice === "below" && singleAnswerPercent < 50);
-    } else if (typeof selectedChoice === "number" && hasOptionPercents) {
-      const picked = options[selectedChoice];
-      if (picked && typeof picked.percent === "number") {
-        isRight = picked.percent === maxOptionPercent;
-      }
+        (selectedChoice === "above" && singleAnswerPercent > 50) ||
+        (selectedChoice === "below" && singleAnswerPercent <= 50);
+    } else if (
+      mode === "four" &&
+      typeof selectedChoice === "number" &&
+      singleAnswerPercent !== null &&
+      fourOptions.includes(singleAnswerPercent)
+    ) {
+      isRight = fourOptions[selectedChoice] === singleAnswerPercent;
+    } else if (mode === "chance" && selectedChoice === "slider" && singleAnswerPercent !== null) {
+      sliderMiss = Math.abs(sliderValue - singleAnswerPercent);
+    } else if (
+      (mode === "versus" || mode === "leader" || mode === "binary") &&
+      typeof selectedChoice === "number" &&
+      allOptionsNumeric
+    ) {
+      // Match frontend/lib/guess/engine.ts:86-91 — first maximum wins ties.
+      isRight = selectedChoice === bestOptionIdx;
     }
   }
 
-  const revealRows =
-    mode === "side"
-      ? singleAnswerPercent !== null
-        ? [{ label: "The world says", percent: singleAnswerPercent }]
-        : []
-      : [...options].sort((a, b) => {
-          if (mode === "versus" || mode === "binary") return 0;
-          return (b.percent ?? -1) - (a.percent ?? -1);
-        });
-
   const tapBase =
-    "min-h-[60px] w-full rounded-3xl border-2 px-3.5 py-2.5 text-left transition-transform active:scale-95";
-  const tapOff = "border-surface-border bg-surface-card text-text-primary hover:border-text-primary/40";
+    "min-h-[60px] min-w-0 w-full overflow-hidden rounded-3xl border-2 px-3 py-2.5 text-left transition-transform active:scale-95";
+  const tapOff =
+    "border-surface-border bg-surface-card text-text-primary hover:border-text-primary/40";
 
   return (
     <div data-testid="label-playable-game-card">
@@ -304,31 +421,30 @@ function PlayableGameLabelCard({
         <h2 className="text-sm font-semibold leading-snug text-text-secondary-strong">
           {prompt}
         </h2>
-        <button
-          type="button"
-          data-testid="label-card-peek-toggle"
-          aria-pressed={peeked}
-          onClick={() => {
-            if (isRevealed) {
-              setSelectedChoice(null);
-              setPeeked(false);
-            } else {
-              setPeeked(true);
-            }
-          }}
-          className="shrink-0 rounded-full border border-surface-border bg-surface-card px-2.5 py-1 text-xs font-semibold text-text-secondary-strong transition-colors [@media(hover:hover)]:hover:bg-surface-elevated"
-        >
-          {isRevealed ? "Hide reveal" : "Peek reveal"}
-        </button>
+        {hasRevealContent && (
+          <button
+            type="button"
+            data-testid="label-card-peek-toggle"
+            aria-pressed={peeked}
+            onClick={() => {
+              if (isRevealed) {
+                setPeeked(false);
+              } else {
+                setPeeked(true);
+              }
+            }}
+            className="shrink-0 rounded-full border border-surface-border bg-surface-card px-2.5 py-1 text-xs font-semibold text-text-secondary-strong transition-colors [@media(hover:hover)]:hover:bg-surface-elevated"
+          >
+            {isRevealed ? "Hide reveal" : "Peek reveal"}
+          </button>
+        )}
       </div>
 
       <article
         className={`overflow-hidden rounded-3xl border border-t-4 border-surface-border bg-surface-card p-4 shadow-sm ${topBorder}`}
       >
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <span
-            className="inline-flex items-center gap-1.5 rounded-full bg-surface-elevated px-2.5 py-0.5 text-xs font-bold text-text-primary"
-          >
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-elevated px-2.5 py-0.5 text-xs font-bold text-text-primary">
             <span aria-hidden="true">{emoji}</span>
             <span>{card.category || "Game"}</span>
           </span>
@@ -337,97 +453,183 @@ function PlayableGameLabelCard({
           )}
         </div>
 
-        <h2 className="text-xl font-bold leading-snug text-text-primary">{primaryLine}</h2>
+        <h2 className="text-xl font-bold leading-snug text-text-primary [overflow-wrap:anywhere]">
+          {primaryLine}
+        </h2>
         {secondaryLine && secondaryLine.trim() && (
-          <p className="mt-1 text-sm leading-snug text-text-secondary-strong">{secondaryLine}</p>
+          <p className="mt-1 text-sm leading-snug text-text-secondary-strong [overflow-wrap:anywhere]">
+            {secondaryLine}
+          </p>
         )}
 
         {!isRevealed ? (
-          <div className="mt-4" data-testid="label-game-front-face">
-            {mode === "versus" && (
-              <div className="space-y-1.5" data-testid="label-game-versus">
-                {options.map((opt, idx) => (
-                  <div key={`${opt.label}-${idx}`}>
-                    {idx === 1 && (
-                      <div
-                        className="py-0.5 text-center text-sm font-black uppercase tracking-wide text-text-secondary"
-                        aria-hidden="true"
+          mode !== "plain" && (
+            <div className="mt-4" data-testid="label-game-front-face">
+              {mode === "versus" && (
+                <div className="space-y-1.5" data-testid="label-game-versus">
+                  {options.map((opt, idx) => (
+                    <div key={`${opt.label}-${idx}`}>
+                      {idx === 1 && (
+                        <div
+                          className="py-0.5 text-center text-sm font-black uppercase tracking-wide text-text-secondary"
+                          aria-hidden="true"
+                        >
+                          or
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        data-testid={`label-game-option-${idx}`}
+                        onClick={() => setChoice(idx)}
+                        className={`${tapBase} ${tapOff}`}
                       >
-                        or
-                      </div>
-                    )}
+                        <span className="block min-w-0 break-words text-base font-black leading-snug [overflow-wrap:anywhere]">
+                          {opt.label}
+                        </span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {mode === "leader" && (
+                <div className="grid grid-cols-2 gap-2" data-testid="label-game-leader">
+                  {options.map((opt, idx) => (
                     <button
+                      key={`${opt.label}-${idx}`}
                       type="button"
                       data-testid={`label-game-option-${idx}`}
-                      onClick={() => setSelectedChoice(idx)}
-                      className={`${tapBase} ${tapOff}`}
+                      onClick={() => setChoice(idx)}
+                      className={`${tapBase} ${tapOff} text-center`}
                     >
-                      <span className="block text-base font-black leading-snug">{opt.label}</span>
+                      <span className="block min-w-0 break-words text-sm font-black leading-tight [overflow-wrap:anywhere]">
+                        {opt.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {mode === "binary" && (
+                <div className="grid grid-cols-2 gap-2" data-testid="label-game-binary">
+                  {options.map((opt, idx) => (
+                    <button
+                      key={`${opt.label}-${idx}`}
+                      type="button"
+                      data-testid={`label-game-option-${idx}`}
+                      onClick={() => setChoice(idx)}
+                      className={`${tapBase} ${tapOff} text-center`}
+                    >
+                      <span className="block min-w-0 break-words text-base font-black leading-tight [overflow-wrap:anywhere]">
+                        {opt.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {mode === "four" && (
+                <div className="space-y-2" data-testid="label-game-four">
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {fourOptions.map((pct, idx) => (
+                      <button
+                        key={`${pct}-${idx}`}
+                        type="button"
+                        data-testid={`label-game-four-option-${idx}`}
+                        onClick={() => setChoice(idx)}
+                        className={`${tapBase} ${tapOff} px-1.5 text-center`}
+                      >
+                        <span className="block text-lg font-black tabular-nums">{pct}%</span>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-center text-xs font-semibold text-text-secondary">
+                    One of these four is what the world says.
+                  </p>
+                </div>
+              )}
+
+              {mode === "chance" && (
+                <div className="space-y-2.5" data-testid="label-game-chance">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      aria-label="Down 5"
+                      onClick={() => setSliderValue(sliderValue - 5)}
+                      className="min-h-[44px] min-w-[44px] rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                    >
+                      −5
+                    </button>
+                    <div
+                      data-testid="label-game-slider-value"
+                      className="text-4xl font-black tabular-nums text-text-primary"
+                    >
+                      {sliderValue}%
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Up 5"
+                      onClick={() => setSliderValue(sliderValue + 5)}
+                      className="min-h-[44px] min-w-[44px] rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                    >
+                      +5
                     </button>
                   </div>
-                ))}
-              </div>
-            )}
-
-            {mode === "leader" && (
-              <div className="grid grid-cols-2 gap-2" data-testid="label-game-leader">
-                {options.map((opt, idx) => (
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={sliderValue}
+                    onChange={(e) => setSliderValue(Number(e.target.value))}
+                    aria-label="Your guess"
+                    data-testid="label-game-slider"
+                    className="h-10 w-full touch-none accent-accent-brand"
+                  />
+                  <div className="flex justify-between text-xs font-semibold text-text-secondary">
+                    <span>0% never</span>
+                    <span>50% even chance</span>
+                    <span>100% certain</span>
+                  </div>
                   <button
-                    key={`${opt.label}-${idx}`}
                     type="button"
-                    data-testid={`label-game-option-${idx}`}
-                    onClick={() => setSelectedChoice(idx)}
+                    data-testid="label-game-slider-lock"
+                    onClick={() => setChoice("slider")}
+                    className="min-h-[48px] w-full rounded-2xl bg-text-primary px-4 py-2 text-sm font-black text-white active:scale-95"
+                  >
+                    Lock in
+                  </button>
+                </div>
+              )}
+
+              {mode === "side" && (
+                <div className="grid grid-cols-2 gap-2" data-testid="label-game-side">
+                  <button
+                    type="button"
+                    data-testid="label-game-side-below"
+                    onClick={() => setChoice("below")}
                     className={`${tapBase} ${tapOff} text-center`}
                   >
-                    <span className="block text-sm font-black leading-tight">{opt.label}</span>
+                    <span className="block text-base font-black">Below 50%</span>
+                    <span className="block text-xs font-semibold text-text-secondary">
+                      less likely than not
+                    </span>
                   </button>
-                ))}
-              </div>
-            )}
-
-            {mode === "binary" && (
-              <div className="grid grid-cols-2 gap-2" data-testid="label-game-binary">
-                {options.map((opt, idx) => (
                   <button
-                    key={`${opt.label}-${idx}`}
                     type="button"
-                    data-testid={`label-game-option-${idx}`}
-                    onClick={() => setSelectedChoice(idx)}
+                    data-testid="label-game-side-above"
+                    onClick={() => setChoice("above")}
                     className={`${tapBase} ${tapOff} text-center`}
                   >
-                    <span className="block text-base font-black leading-tight">{opt.label}</span>
+                    <span className="block text-base font-black">Above 50%</span>
+                    <span className="block text-xs font-semibold text-text-secondary">
+                      more likely than not
+                    </span>
                   </button>
-                ))}
-              </div>
-            )}
-
-            {mode === "side" && (
-              <div className="grid grid-cols-2 gap-2" data-testid="label-game-side">
-                <button
-                  type="button"
-                  data-testid="label-game-side-below"
-                  onClick={() => setSelectedChoice("below")}
-                  className={`${tapBase} ${tapOff} text-center`}
-                >
-                  <span className="block text-base font-black">Below 50%</span>
-                  <span className="block text-xs font-semibold text-text-secondary">
-                    less likely than not
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="label-game-side-above"
-                  onClick={() => setSelectedChoice("above")}
-                  className={`${tapBase} ${tapOff} text-center`}
-                >
-                  <span className="block text-base font-black">Above 50%</span>
-                  <span className="block text-xs font-semibold text-text-secondary">
-                    more likely than not
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
+                </div>
+              )}
+            </div>
+          )
         ) : (
           <div className="mt-4 space-y-3" data-testid="label-game-reveal-face">
             {played && isRight !== null && (
@@ -444,55 +646,56 @@ function PlayableGameLabelCard({
               </div>
             )}
 
+            {played && mode === "chance" && sliderMiss !== null && (
+              <div
+                className="text-base font-black text-text-primary"
+                data-testid="label-game-slider-miss"
+              >
+                {sliderMiss === 0 ? "Exact!" : `${sliderMiss} points away`} · Your guess:{" "}
+                <span className="tabular-nums">{sliderValue}%</span>
+              </div>
+            )}
+
             {revealRows.length > 0 && (
               <div className="space-y-2 rounded-2xl border border-surface-border bg-surface-deep p-3">
-                {revealRows.map((row, idx) => {
-                  const pct = typeof row.percent === "number" ? row.percent : null;
-                  const isLeader =
-                    mode === "side"
-                      ? true
-                      : pct !== null && hasOptionPercents && pct === maxOptionPercent;
-                  return (
-                    <div key={`${row.label}-${idx}`} className="space-y-1">
-                      <div className="flex items-center justify-between gap-2 text-sm">
-                        <span
-                          className={`min-w-0 [overflow-wrap:anywhere] text-text-primary ${
-                            isLeader ? "font-bold" : "font-medium"
-                          }`}
-                        >
-                          {row.label}
-                        </span>
-                        <span className="shrink-0 font-black tabular-nums text-text-primary">
-                          {pct !== null
-                            ? formatCardPercent(pct)
-                            : "display_value" in row
-                              ? (row.display_value ?? "")
-                              : ""}
-                        </span>
-                      </div>
-                      {pct !== null && (
-                        <div
-                          aria-hidden="true"
-                          className="h-2.5 w-full overflow-hidden rounded-full bg-surface-elevated"
-                        >
-                          <div
-                            className={`h-full rounded-full ${
-                              isLeader ? "bg-accent-brand" : "bg-text-muted"
-                            }`}
-                            style={{ width: `${Math.max(2, Math.min(100, pct))}%` }}
-                          />
-                        </div>
-                      )}
+                {revealRows.map((row, idx) => (
+                  <div key={`${row.label}-${idx}`} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <span
+                        className={`min-w-0 break-words text-text-primary [overflow-wrap:anywhere] ${
+                          row.isWinner ? "font-bold" : "font-medium"
+                        }`}
+                      >
+                        {row.label}
+                      </span>
+                      <span className="shrink-0 font-black tabular-nums text-text-primary">
+                        {row.percent !== null
+                          ? formatCardPercent(row.percent)
+                          : (row.display_value ?? "")}
+                      </span>
                     </div>
-                  );
-                })}
+                    {row.percent !== null && (
+                      <div
+                        aria-hidden="true"
+                        className="h-2.5 w-full overflow-hidden rounded-full bg-surface-elevated"
+                      >
+                        <div
+                          className={`h-full rounded-full ${
+                            row.isWinner ? "bg-accent-brand" : "bg-text-muted"
+                          }`}
+                          style={{ width: `${Math.max(2, Math.min(100, row.percent))}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
 
             {card.footer_note && (
               <p
                 data-testid="label-game-reveal-context"
-                className="text-xs leading-relaxed text-text-secondary-strong"
+                className="text-xs leading-relaxed text-text-secondary-strong [overflow-wrap:anywhere]"
               >
                 {card.footer_note}
               </p>
@@ -518,6 +721,10 @@ function DiscoverFaceLabelCard({
     formattedDate && !/^(resolves|final|as it looked)/i.test(formattedDate)
       ? `Resolves ${formattedDate}`
       : formattedDate;
+  // Match backend _card_render_fields(prompt_text, sub_text): headline holds the main question when present.
+  const hasHeadline = Boolean(card.headline && card.headline.trim());
+  const primaryQuestion = hasHeadline ? card.headline!.trim() : card.title;
+  const secondarySubtext = hasHeadline ? card.title : null;
   const rows = card.preview_rows ?? [];
   const cardStyle: ReaderCardLayout = card.layout || "rows";
   const firstRow = rows[0];
@@ -538,26 +745,30 @@ function DiscoverFaceLabelCard({
           )}
         </div>
 
-        <h2 className="text-lg font-bold leading-snug text-text-primary">{card.title}</h2>
-        {card.headline && card.headline.trim() && (
-          <p className="mt-1 text-sm leading-snug text-text-secondary-strong">{card.headline}</p>
+        <h2 className="text-lg font-bold leading-snug text-text-primary [overflow-wrap:anywhere]">
+          {primaryQuestion}
+        </h2>
+        {secondarySubtext && secondarySubtext.trim() && (
+          <p className="mt-1 text-sm leading-snug text-text-secondary-strong [overflow-wrap:anywhere]">
+            {secondarySubtext}
+          </p>
         )}
 
         {cardStyle === "binary" && firstRow && (
           <div className="mt-3.5 space-y-1.5">
             {typeof firstRow.percent === "number" ? (
               <>
-                <div className="flex items-baseline justify-between gap-2">
-                  <div className="flex items-baseline gap-1.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
                     <span className="text-2xl font-black tabular-nums text-text-primary">
                       {formatCardPercent(firstRow.percent)}
                     </span>
-                    <span className="text-sm font-semibold text-text-secondary-strong">
+                    <span className="min-w-0 break-words text-sm font-semibold text-text-secondary-strong [overflow-wrap:anywhere]">
                       {firstRow.label}
                     </span>
                   </div>
                   {secondRow && typeof secondRow.percent === "number" && (
-                    <span className="text-sm font-semibold tabular-nums text-text-secondary">
+                    <span className="min-w-0 break-words text-sm font-semibold tabular-nums text-text-secondary [overflow-wrap:anywhere]">
                       {secondRow.label} {formatCardPercent(secondRow.percent)}
                     </span>
                   )}
@@ -574,10 +785,10 @@ function DiscoverFaceLabelCard({
                 {rows.map((r) => (
                   <div
                     key={r.label}
-                    className="flex flex-1 items-center justify-between rounded-lg border border-surface-border bg-surface-deep px-2.5 py-1.5 text-xs font-semibold text-text-primary"
+                    className="flex min-w-0 flex-1 items-center justify-between gap-1 rounded-lg border border-surface-border bg-surface-deep px-2.5 py-1.5 text-xs font-semibold text-text-primary"
                   >
-                    <span>{r.label}</span>
-                    <span>{r.display_value ?? ""}</span>
+                    <span className="min-w-0 break-words [overflow-wrap:anywhere]">{r.label}</span>
+                    <span className="shrink-0">{r.display_value ?? ""}</span>
                   </div>
                 ))}
               </div>
@@ -592,7 +803,7 @@ function DiscoverFaceLabelCard({
                 key={r.label}
                 className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border border-surface-border/70 bg-surface-deep px-2.5 py-1.5"
               >
-                <span className="text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
+                <span className="min-w-0 break-words text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
                   {r.label}
                 </span>
                 {typeof r.percent === "number" ? (
@@ -623,7 +834,9 @@ function DiscoverFaceLabelCard({
         )}
 
         {card.footer_note && (
-          <p className="mt-3 text-xs font-medium text-text-secondary-strong">{card.footer_note}</p>
+          <p className="mt-3 text-xs font-medium text-text-secondary-strong [overflow-wrap:anywhere]">
+            {card.footer_note}
+          </p>
         )}
       </article>
 
