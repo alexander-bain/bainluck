@@ -1,0 +1,135 @@
+"""All evidence here is invented. Never open the private warehouse in CI."""
+
+import json
+from hashlib import sha256
+
+import pytest
+
+from tools.research_loop import real_wave_adapter as wave
+
+
+def fixture():
+    batch = "batch"
+    key = {
+        "batch_id": batch,
+        "manifest_sha256": "deck",
+        "entries": [
+            {"draft_id": "d", "combo_id": "c", "atom_ids": ["a", "b"], "arm": "model"}
+        ],
+    }
+    deck = {"batch_id": batch, "drafts": [{"draft_id": "d"}]}
+    at = "2001-01-01T00:00:01+00:00"
+    pred = {
+        "batch_id": batch,
+        "manifest_sha256": "deck",
+        "target_kind": "combination",
+        "target_key": "c",
+        "acquisition_arm": "model",
+        "meta_json": json.dumps({"draft_id": "d", "atom_ids": ["a", "b"]}),
+        "frozen_at": "2001-01-01T00:00:00Z",
+    }
+    receipt = {
+        "hashes": {"w9_test_blind_sha256": "deck", "w9_test_private_key_sha256": "key"},
+        "imports": {
+            batch: {
+                "http_status": 200,
+                "receipt": {"batch_id": batch, "count": 1},
+                "imported_at_utc": at,
+            }
+        },
+        "readback_checks": {
+            batch: {"http_status": 200, "count": 0, "checked_at_utc": at}
+        },
+    }
+    return key, deck, [pred], receipt, "w9_test", "deck", "key"
+
+
+def test_preimport_only():
+    args = fixture()
+    assert wave.verify(*args) == ({"d": args[2][0]}, True)
+    del args[3]["hashes"]["w9_test_private_key_sha256"]
+    assert wave.verify(*args)[1] is False
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda k, d, p, r: p.update(frozen_at="2000-12-31T19:00:01-05:00"),
+        lambda k, d, p, r: p.update(frozen_at="2001-01-01"),
+        lambda k, d, p, r: p.update(target_key="other"),
+        lambda k, d, p, r: p.update(manifest_sha256="old"),
+        lambda k, d, p, r: p.update(acquisition_arm="other"),
+        lambda k, d, p, r: k["entries"][0]["atom_ids"].reverse(),
+        lambda k, d, p, r: r["hashes"].update(w9_test_private_key_sha256="old"),
+        lambda k, d, p, r: r["readback_checks"]["batch"].update(count=1),
+        lambda k, d, p, r: d["drafts"].append(d["drafts"][0]),
+        lambda k, d, p, r: r["imports"]["batch"].update(http_status=409),
+    ],
+)
+def test_binding_mutations(mutation):
+    args = fixture()
+    mutation(args[0], args[1], args[2][0], args[3])
+    with pytest.raises(ValueError):
+        wave.verify(*args)
+
+
+def test_identity_and_complete_answers():
+    r = {"set": "batch", "item_key": "x", "draft_id": "x", "answer": "great"}
+    e = {"batch_id": "batch", "count": 1, "rows": [r]}
+    assert wave.answers(e, "batch", {"x": 1}) == {"x": "great"}
+    for rows in (
+        [],
+        [r, r],
+        [dict(r, set="other")],
+        [dict(r, item_key="b")],
+        [dict(r, answer="pass")],
+    ):
+        with pytest.raises(ValueError):
+            wave.answers(dict(e, rows=rows), "batch", {"x": 1})
+
+
+def test_transitive_seal_and_unanswered():
+    a = wave.Archive.__new__(wave.Archive)
+    a.groups = g = wave.Closure()
+    g.add({"atom_id": "x", "story_cluster_id": "s", "alias_subject_id": "t"})
+    g.add({"atom_id": "y", "alias_subject_id": "t", "parent_group_id": "p"})
+    g.add({"atom_id": "z", "parent_group_id": "p"})
+    c = wave.Card("w8", "combos", {"atom_ids": ["f", "z"]}, {}, "dull")
+    a.reserved = a.roots(["x"])
+    assert not a.development(c)
+    a.reserved = set()
+    a.prior = {"w8": a.roots(["y"])}
+    assert a.development(c) and not a.novel(c)
+    c.answer = None
+    assert not a.development(c)
+
+
+def test_manifest_requires_pin_and_individual_hashes(tmp_path):
+    doc = json.dumps({"sha256": {"a": sha256(b"[]").hexdigest()}}).encode()
+    (tmp_path / "MANIFEST.json").write_bytes(doc)
+    pin = sha256(doc).hexdigest()
+    (tmp_path / "a").write_bytes(b"[]")
+    assert wave.Files(tmp_path, pin)("a") == []
+    with pytest.raises(ValueError):
+        wave.Files(tmp_path, "other")
+    (tmp_path / "a").write_bytes(b"{}")
+    with pytest.raises(ValueError):
+        wave.Files(tmp_path, pin)
+
+
+def test_preferences_and_claims():
+    row = {
+        "judgment_uid": "a",
+        "grader_id": "one",
+        "surface": "label_fun_choice",
+        "raw_grade": "neither",
+        "canonical_grade": "both",
+        "judgment_type": "pairwise_pref",
+        "is_sealed_eval": 0,
+    }
+    counts, _, _ = wave.warehouse(
+        [row, dict(row, judgment_uid="b", surface="label_claim")]
+    )
+    assert counts["preferences"] == counts["claims"] == 1
+    with pytest.raises(ValueError):
+        wave.warehouse([dict(row, canonical_grade="neither")])
