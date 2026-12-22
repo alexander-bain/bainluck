@@ -1265,3 +1265,146 @@ class TestBridge2JunkSalienceAndRelationalBundles:
         assert "discover_junk_v9_penalty" in feed_src
         assert "discover_non_fresh_salience" in feed_src
         assert 'os.getenv("DISCOVER_BRIDGE2_SCORING", "") == "1"' in feed_src
+
+
+class TestCloudCourierWorkflowPrivacy:
+    """Offline regressions verifying courier outputs omit answer histograms."""
+
+    @staticmethod
+    def _extract_export_script() -> str:
+        from pathlib import Path
+        import textwrap
+        import yaml
+
+        wf_path = (
+            Path(__file__).resolve().parents[2]
+            / ".github"
+            / "workflows"
+            / "research-cloud-courier.yml"
+        )
+        wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        steps = wf["jobs"]["cloud-courier"]["steps"]
+        export_steps = [s for s in steps if s.get("id") == "courier"]
+        assert len(export_steps) == 1
+        # Keep feed capture in a separate step.
+        feed_steps = [s for s in steps if "feed snapshot" in str(s.get("name", "")).lower()]
+        assert len(feed_steps) == 1
+        assert feed_steps[0] is not export_steps[0]
+
+        run_block = str(export_steps[0]["run"])
+        marker_start = "python - <<'PY'\n"
+        marker_end = "\nPY"
+        start = run_block.index(marker_start) + len(marker_start)
+        end = run_block.rindex(marker_end)
+        return textwrap.dedent(run_block[start:end])
+
+    @staticmethod
+    def _run_export_script(
+        script: str,
+        payload: dict[str, object],
+        tmp_path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> tuple[str, str, dict[str, object]]:
+        import io
+        import json
+        import urllib.request
+
+        out_dir = tmp_path / "courier_out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        step_summary = tmp_path / "step_summary.md"
+
+        class _FakeResp(io.BytesIO):
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        def _fake_urlopen(req, timeout=30):
+            assert "/answers-export" in req.full_url
+            return _FakeResp(json.dumps(payload).encode("utf-8"))
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ADMIN_READONLY_TOKEN", "synthetic-test-token")
+        monkeypatch.setenv("BATCH_ID", "label-drafts-synthetic")
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(step_summary))
+        monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+        exec(compile(script, "<research-cloud-courier>", "exec"), {})
+        stdout = capsys.readouterr().out
+        summary_md = step_summary.read_text(encoding="utf-8")
+        artifact = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+        assert not (out_dir / "feed_snapshot.json").exists()
+        return stdout, summary_md, artifact
+
+    def test_single_row_export_omits_answer_breakdown(
+        self,
+        tmp_path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        script = self._extract_export_script()
+        payload = {
+            "count": 1,
+            "rows": [{"answer": "drop", "grader": "grader-alpha"}],
+        }
+        stdout, summary_md, artifact = self._run_export_script(
+            script, payload, tmp_path, monkeypatch, capsys
+        )
+        export_out = artifact["answers_export"]
+        assert export_out == {
+            "status": "ok",
+            "ok": True,
+            "http_status": 200,
+            "batch_filter_applied": True,
+            "total_rows": 1,
+            "answered_count": 1,
+            "unanswered_count": 0,
+            "grader_count": 1,
+        }
+        assert "feed_snapshot" not in artifact
+        for text in (stdout, summary_md, str(artifact)):
+            low = text.lower()
+            assert "answer_counts" not in low
+            assert "drop" not in low
+            assert "grader-alpha" not in low
+
+    def test_mixed_grader_export_omits_merged_answer_histogram(
+        self,
+        tmp_path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        script = self._extract_export_script()
+        payload = {
+            "count": 2,
+            "rows": [
+                {"answer": "great", "grader": "grader-alpha"},
+                {"answer": "dull", "grader": "grader-beta"},
+            ],
+        }
+        stdout, summary_md, artifact = self._run_export_script(
+            script, payload, tmp_path, monkeypatch, capsys
+        )
+        export_out = artifact["answers_export"]
+        assert export_out == {
+            "status": "ok",
+            "ok": True,
+            "http_status": 200,
+            "batch_filter_applied": True,
+            "total_rows": 2,
+            "answered_count": 2,
+            "unanswered_count": 0,
+            "grader_count": 2,
+        }
+        assert "feed_snapshot" not in artifact
+        for text in (stdout, summary_md, str(artifact)):
+            low = text.lower()
+            assert "answer_counts" not in low
+            for grade_word in ("great", "keep", "fix", "dull", "drop"):
+                assert grade_word not in low
+            assert "grader-alpha" not in low
+            assert "grader-beta" not in low

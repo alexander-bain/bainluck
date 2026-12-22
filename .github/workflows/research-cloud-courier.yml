@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       batch_id:
-        description: "Optional batch_id filter for aggregate answers-export count check"
+        description: "Optional batch_id filter for operational answers-export totals check"
         required: false
         default: ""
         type: string
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   cloud-courier:
-    name: Gate, aggregate export check, and Discover snapshot
+    name: Gate, operational export totals, and Discover snapshot
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -51,7 +51,7 @@ jobs:
             tests/test_startup.py \
             -v
 
-      - name: Fetch aggregate export counts and Discover snapshot (optional, secret-gated)
+      - name: Fetch operational export totals and Discover snapshot (optional, secret-gated)
         id: courier
         if: ${{ inputs.dry_run == false }}
         env:
@@ -61,7 +61,6 @@ jobs:
         run: |
           mkdir -p courier_out
           python - <<'PY'
-          import collections
           import datetime as dt
           import json
           import os
@@ -90,37 +89,84 @@ jobs:
           if batch_id:
               export_url += "?" + urllib.parse.urlencode({"batch_id": batch_id})
 
-          export_summary = {"skipped": False}
+          export_summary = {"status": "skipped", "ok": False}
           try:
               status, payload = fetch_json(export_url, auth=True)
               rows = payload.get("rows") if isinstance(payload, dict) else []
               if not isinstance(rows, list):
                   rows = []
-              answer_counts = dict(
-                  sorted(
-                      collections.Counter(
-                          str(r.get("answer") or "unknown")
-                          for r in rows
-                          if isinstance(r, dict)
-                      ).items()
-                  )
+              total_rows = (
+                  int(payload.get("count", len(rows)))
+                  if isinstance(payload, dict)
+                  else len(rows)
+              )
+              answered_count = sum(
+                  1
+                  for r in rows
+                  if isinstance(r, dict) and str(r.get("answer") or "").strip()
+              )
+              unanswered_count = max(0, len(rows) - answered_count)
+              grader_count = len(
+                  {
+                      str(r.get("grader") or "").strip()
+                      for r in rows
+                      if isinstance(r, dict) and str(r.get("grader") or "").strip()
+                  }
               )
               export_summary = {
+                  "status": "ok",
+                  "ok": True,
                   "http_status": status,
                   "batch_filter_applied": bool(batch_id),
-                  "total_count": int(payload.get("count", len(rows)))
-                  if isinstance(payload, dict)
-                  else len(rows),
-                  "answer_counts": answer_counts,
+                  "total_rows": total_rows,
+                  "answered_count": answered_count,
+                  "unanswered_count": unanswered_count,
+                  "grader_count": grader_count,
               }
           except urllib.error.HTTPError as exc:
-              export_summary = {"http_status": exc.code, "error": "export_fetch_failed"}
+              export_summary = {
+                  "status": "error",
+                  "ok": False,
+                  "http_status": exc.code,
+                  "error": "export_fetch_failed",
+              }
               print(f"answers-export returned HTTP {exc.code} (no rows printed).")
 
+          summary = {
+              "generated_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+              "answers_export": export_summary,
+          }
+          with open("courier_out/summary.json", "w", encoding="utf-8") as fh:
+              json.dump(summary, fh, indent=2)
+          print(json.dumps(summary, indent=2))
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as sf:
+                  sf.write("### Research Cloud Courier Summary\n\n")
+                  sf.write("```json\n" + json.dumps(summary, indent=2) + "\n```\n")
+          PY
+
+      - name: Capture Discover feed snapshot (separate from export totals)
+        if: ${{ inputs.dry_run == false }}
+        env:
+          BL_AGENT: ci-research-cloud-courier
+        run: |
+          mkdir -p courier_out
+          python - <<'PY'
+          import collections
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          agent = os.environ.get("BL_AGENT", "ci-research-cloud-courier")
           feed_url = "https://api.bainluck.com/api/feed?limit=20&event_pct=0.15"
-          feed_summary = {}
+          headers = {"Accept": "application/json", "X-BL-Agent": agent}
+          req = urllib.request.Request(feed_url, headers=headers, method="GET")
           try:
-              feed_status, feed_payload = fetch_json(feed_url, auth=False)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  feed_status = resp.status
+                  feed_payload = json.loads(resp.read().decode("utf-8"))
               with open("courier_out/feed_snapshot.json", "w", encoding="utf-8") as fh:
                   json.dump(feed_payload, fh, indent=2)
               items = feed_payload.get("items") if isinstance(feed_payload, dict) else []
@@ -140,23 +186,9 @@ jobs:
                   "item_count": len(items),
                   "type_counts": type_counts,
               }
+              print(json.dumps(feed_summary, indent=2))
           except urllib.error.HTTPError as exc:
-              feed_summary = {"http_status": exc.code, "error": "feed_fetch_failed"}
               print(f"feed snapshot returned HTTP {exc.code}.")
-
-          summary = {
-              "generated_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
-              "answers_export": export_summary,
-              "feed_snapshot": feed_summary,
-          }
-          with open("courier_out/summary.json", "w", encoding="utf-8") as fh:
-              json.dump(summary, fh, indent=2)
-          print(json.dumps(summary, indent=2))
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as sf:
-                  sf.write("### Research Cloud Courier Summary\n\n")
-                  sf.write("```json\n" + json.dumps(summary, indent=2) + "\n```\n")
           PY
 
       - name: Upload Discover snapshot artifact
