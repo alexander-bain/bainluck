@@ -259,3 +259,47 @@ def test_a_capped_read_says_it_covers_fewer_days_than_asked():
     assert whole["truncated_at_max_runs"] is False
     assert whole["runs"] == 5
     assert "capped" not in m.render_markdown(whole)
+
+
+def _github_with_inclusive_days(runs: list[dict]):
+    """A fake that filters by the query's ``created=lo..hi``, both ends inclusive.
+
+    That is GitHub's rule, so a run created exactly on a day boundary comes back
+    from both of the days that share it.
+    """
+    queries: list[str] = []
+
+    def get(path: str):
+        if "/runs?" in path:
+            queries.append(path)
+            lo, hi = path.split("created=")[1].split("&")[0].split("..")
+            return {"workflow_runs": [r for r in runs if lo <= r["created_at"] <= hi]}
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        return {"jobs": [_job(run_id, SHARD, "success")]}
+
+    return get, queries
+
+
+def test_the_cap_counts_distinct_runs_when_days_share_a_boundary():
+    now = dt.datetime(2020, 2, 10, tzinfo=dt.UTC)
+    runs = [
+        {**_run(i, f"s{i}"), "created_at": m._iso(now - dt.timedelta(days=i))}
+        for i in (1, 2, 3)
+    ]
+
+    # Runs 1 and 2 fill three ROWS after two days; run 3 is still unread.
+    get, queries = _github_with_inclusive_days(runs)
+    capped = m.measure(get, now=now, days=4, max_runs=2)
+    assert capped["truncated_at_max_runs"] is True
+    assert capped["runs"] == 2
+    assert capped["first_run_created_at"] == runs[1]["created_at"]
+    assert capped["last_run_created_at"] == runs[0]["created_at"]
+    assert "capped at 2 newest runs" in m.render_markdown(capped)
+    assert len(queries) == 3  # the extra distinct run is found, then reading stops
+
+    # A cap that fits all three is complete, and each run is counted once.
+    get, queries = _github_with_inclusive_days(runs)
+    whole = m.measure(get, now=now, days=4, max_runs=3)
+    assert whole["truncated_at_max_runs"] is False
+    assert whole["runs"] == 3
+    assert len(queries) == 4

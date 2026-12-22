@@ -215,9 +215,12 @@ def list_master_runs(
 
     An empty ``branch`` reads every completed run of the workflow (pull-request
     runs included), which is where most re-runs happen.
+
+    ``created=lo..hi`` includes both ends, so a run on a shared day boundary
+    comes back twice. ``max_runs`` counts distinct runs, never rows.
     """
     scope = f"branch={branch}&event=push&" if branch else ""
-    runs: list[dict] = []
+    runs: dict[int, dict] = {}
     for d in range(days):
         hi, lo = now - dt.timedelta(days=d), now - dt.timedelta(days=d + 1)
         page = 1
@@ -227,19 +230,17 @@ def list_master_runs(
                 f"status=completed&created={_iso(lo)}..{_iso(hi)}&per_page=100&page={page}"
             )
             batch = (body or {}).get("workflow_runs", [])
-            runs.extend(batch)
+            for r in batch:
+                runs.setdefault(r["id"], r)
             if len(batch) < 100:
                 break
             page += 1
         if len(runs) >= max_runs:
             break
-    seen: set[int] = set()
-    unique = []
-    for r in sorted(runs, key=lambda r: r.get("created_at") or "", reverse=True):
-        if r["id"] not in seen:
-            seen.add(r["id"])
-            unique.append(r)
-    return unique[:max_runs]
+    newest = sorted(
+        runs.values(), key=lambda r: r.get("created_at") or "", reverse=True
+    )
+    return newest[:max_runs]
 
 
 def jobs_for_run(get: Callable[[str], Any], run_id: int) -> list[dict]:
