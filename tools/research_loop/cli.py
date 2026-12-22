@@ -241,6 +241,10 @@ def _provider(args: argparse.Namespace) -> dict:
                     if size
                     else {"limit": 300}
                 )
+                if args.evidence is not None:
+                    from .prospective import _read
+
+                    scope["evidence"] = _read(_private_file(args.evidence))
                 candidates = semantic_shortlist(db, **scope)
                 if not candidates:
                     raise StageError("No Stage 0 candidates to verify")
@@ -394,6 +398,10 @@ def _rank(
     single_rankings: dict[str, list[dict[str, Any]]] = {}
     for mname, model in models.items():
         model.fit(train_items, pairwise_pairs)
+        if mname == "E1_SingleStack":
+            from .competitive import check_features
+
+            check_features(model.feature_names)
         preds = model.predict(catalog_items)
         # Attach metadata needed by stage_batches & preview
         by_id = {it.atom_id: it for it in catalog_items}
@@ -471,7 +479,8 @@ def _propose(
 
     verified = []
     if semantic_status(conn)["status"] == "complete":
-        verified = verified_combinations(db, semantic_shortlist(db, limit=300))
+        scope = {"evidence": fresh_evidence} if fresh_evidence is not None else {}
+        verified = verified_combinations(db, semantic_shortlist(db, limit=300, **scope))
     controls = [c for c in verified if c.generator == "matched_random_control"]
     ranked = [c for c in verified if c.generator != "matched_random_control"]
     result = stage_batches_1_and_2(
@@ -505,6 +514,7 @@ def run_all(
     prior_warehouse: Path | None = None,
     resume: bool = False,
     grader_id: str | None = None,
+    fresh_evidence: dict | None = None,
 ) -> dict[str, Any]:
     """Offline-only convenience path. Provider operations are never implicit."""
     report = prepare(
@@ -520,16 +530,22 @@ def run_all(
         if not skip_stage:
             if report["single_cv"].get("status") != "ok":
                 report["staged_batches"] = {"status": "pending_benchmark"}
+            elif fresh_evidence is None:
+                report["staged_batches"] = {"status": "pending_selection_evidence"}
             else:
+                from .competitive import selection_input
+
+                selection_input(fresh_evidence)
                 report["staged_batches"] = stage(
                     conn,
-                    "propose",
+                    "propose-fresh",
                     lambda: _propose(
                         db,
                         conn,
                         max_combo_candidates=max_combo_candidates,
                         top_k_combos=top_k_combos,
                         grader_id=grader_id,
+                        fresh_evidence=fresh_evidence,
                     ),
                 )
     return report
@@ -587,6 +603,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
             "--sources", type=Path, help="Explicit private historical sources JSON map"
         )
     run.add_argument("--skip-stage", action="store_true")
+    run.add_argument("--evidence", type=Path, help="Required to propose a new wave")
     run.add_argument("--max-combo-candidates", type=_positive, default=2500)
     run.add_argument("--top-k-combos", type=_positive, default=300)
 
@@ -602,6 +619,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
             "--paid", action="store_true", help="Explicitly allow capped provider calls"
         )
         p.add_argument("--run-id", help="Stable ledger run identifier. Reuse on resume")
+    verify.add_argument("--evidence", type=Path, help="Screen for the next prospective wave")
     verify.add_argument(
         "--development-panel",
         type=_panel_size,
@@ -674,9 +692,11 @@ def _dispatch(args: argparse.Namespace) -> dict:
         with writer(args.out_dir) as (db, conn):
             return resume_proposal(conn, db.parent, args.batch)
     if args.cmd == "propose-fresh":
+        from .competitive import selection_input
         from .prospective import _read
 
         evidence = _read(_private_file(args.evidence))
+        selection_input(evidence)
         with writer(args.out_dir) as (db, conn):
             return stage(
                 conn,
@@ -702,6 +722,8 @@ def _dispatch(args: argparse.Namespace) -> dict:
             grader_id=_grader(args.grader_file),
         )
     if args.cmd == "run-all":
+        from .prospective import _read
+
         return run_all(
             args.catalog,
             args.out_dir,
@@ -711,6 +733,7 @@ def _dispatch(args: argparse.Namespace) -> dict:
             resume=args.resume,
             max_haystack=args.max_haystack,
             skip_stage=args.skip_stage,
+            fresh_evidence=_read(_private_file(args.evidence)) if args.evidence else None,
             max_combo_candidates=args.max_combo_candidates,
             grader_id=_grader(args.grader_file),
             top_k_combos=args.top_k_combos,

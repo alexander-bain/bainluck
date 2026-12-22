@@ -225,7 +225,9 @@ def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
     A punctuation variant cannot create another contender or get another
     exposure. The display name remains useful when either alias is missing.
     """
-    return frozenset(
+    cluster = member.get("_screen_cluster")
+    extra = frozenset({"entity_cluster:" + cluster}) if cluster else frozenset()
+    return extra | frozenset(
         token
         for key in ("alias_subject_id", "primary_entity")
         for token in subject_keys(member.get(key)) if token != "unknown"
@@ -1997,6 +1999,7 @@ def _frame_candidates(
     contrast=True,
     stable=True,
     lexical=True,
+    bridges_only=False,
 ):
     """Slot joins and dense retrieval. Bound both fan-out and retained proposals."""
     by_id = {a["atom_id"]: a for a in atoms}
@@ -2045,6 +2048,11 @@ def _frame_candidates(
         # search across the cohort, even when the closest analogy is far
         # away in price. Replaying an earlier research panel is immutable.
         bucket.sort(key=lambda a: (_atom_prob(a), a["atom_id"]))
+        if bridges_only:
+            from .competitive import bridge_window
+
+            bridge_window(gen, bucket, propose)
+            continue
         # Original development panels retain their exact search. Full
         # yardsticks may skip same-domain or tied runs inside the same
         # price margin. The full relation check still applies to each pair.
@@ -2067,11 +2075,12 @@ def _frame_candidates(
                 relation = _lineup_relation(gen, [*group, b])
                 if propose(relation, group + [b]):
                     group.append(b)
-    for a, b in _dense_neighbors(
-        atoms, contrast=hybrid and refill and contrast, stable=stable, lexical=lexical
-    ):
-        propose("G6_llm_scout", [a, b])
-    for prop in g6_proposals or []:
+    if not bridges_only:
+        for a, b in _dense_neighbors(
+            atoms, contrast=hybrid and refill and contrast, stable=stable, lexical=lexical
+        ):
+            propose("G6_llm_scout", [a, b])
+    for prop in (() if bridges_only else g6_proposals or []):
         ids = prop.get("atom_ids") or []
         if len(ids) == 2 and all(aid in by_id for aid in ids):
             # Untrusted notes or claimed causal links are never forwarded.
@@ -2228,26 +2237,52 @@ def _study_priority(ranked, atoms, *, alternatives=None):
 
 
 def semantic_shortlist(
-    path: Path, *, limit: int = 300, development_panel: int = 0
+    path: Path, *, limit: int = 300, development_panel: int = 0, evidence=None
 ) -> list[ComboCandidate]:
     """Blind Stage 0 pool, including matched control slots within the cap."""
     if not 1 <= limit <= 300:
         raise ValueError("Tier 2 requires a shortlist of at most 300")
     with closing(sqlite3.connect(str(path))) as conn:
         conn.row_factory = sqlite3.Row
+        # Tier 2 binds the original twin representative and exact source keys.
+        # Keep screen metadata out of the verification digest for older receipts.
         atoms = _pick_representative_per_twin(_semantic_atoms(conn, development_panel))
+        if evidence is not None:
+            from .competitive import selection_input, screen_member
+            from .fresh_trial import FreshTrial
+            from .exposure import offer_components
+            from datetime import datetime, UTC
+
+            if development_panel:
+                raise ValueError("cannot change a historical panel")
+            screen = selection_input(evidence)
+            grader = evidence["grader_id"]
+            excluded, components = offer_components(conn, grader)
+            trial = FreshTrial(conn, evidence, components, excluded, grader, datetime.now(UTC))
+            crypto = {r[0] for r in conn.execute(
+                "SELECT atom_id FROM market_atoms WHERE is_crypto=1"
+            )}
+            atoms = [
+                dict(a, _screen_cluster=cluster)
+                for a in atoms
+                if a["atom_id"] in trial.allowed and a["atom_id"] not in crypto
+                and (cluster := screen_member(a, screen))
+            ]
         if not atoms:
             return []
         if not development_panel:
             from .split_guard import story_components
 
-            _, components = story_components(conn)
+            if evidence is None:
+                _, components = story_components(conn)
+            else:
+                components = trial.components
             for a in atoms:
                 a["exposure_component"] = components[a["story_cluster_id"]]
         limit = min(
             limit, _available_slots(conn, atoms[0]["snapshot_id"], development_panel)
         )
-    return _shortlist_atoms(atoms, limit, development_panel)
+    return _shortlist_atoms(atoms, limit, development_panel, bridges_only=evidence is not None)
 
 
 def _shortlist_atoms(
@@ -2262,6 +2297,7 @@ def _shortlist_atoms(
     stable=True,
     lexical=True,
     audit_pairs=None,
+    bridges_only=False,
 ):
     """Pure Stage 0 selection. No receipts, grades or provider calls."""
     from .stage_batches import _build_matched_random_controls, _select_batch_2_combos
@@ -2273,7 +2309,7 @@ def _shortlist_atoms(
         # Same order for representatives, anchors and both seeded control pools.
         atoms = sorted(atoms, key=lambda a: a["atom_id"])
     reserved = min(12, limit // 5)
-    alternatives = [] if refill and lineups and not development_panel else None
+    alternatives = [] if refill and lineups and not development_panel and not bridges_only else None
     proposals = _rank_atoms(
         atoms,
         require_semantics=True,
@@ -2281,6 +2317,7 @@ def _shortlist_atoms(
         hybrid=not development_panel,
         protect_study=not development_panel,
         audit_pairs=audit_pairs,
+        bridges_only=bridges_only,
         refill=refill,
         alternatives=alternatives,
         contrast=contrast,
@@ -2305,6 +2342,7 @@ def _shortlist_atoms(
             n_fam_matched=reserved // 2,
             n_prob_matched=reserved - reserved // 2,
             check_shortlist=not development_panel,
+            competitive_only=bridges_only,
         )
         by_id = {a["atom_id"]: a for a in atoms}
         exposures = Counter()
@@ -2462,6 +2500,7 @@ def _rank_atoms(
     alternatives=None,
     protect_study=False,
     audit_pairs=None,
+    bridges_only=False,
 ):
     all_atoms = [a for a in all_atoms if _eligible_member(a)]
     if len(all_atoms) < 2:
@@ -2482,6 +2521,7 @@ def _rank_atoms(
             contrast=contrast,
             stable=stable,
             lexical=lexical,
+            bridges_only=bridges_only,
         )
     else:
         candidates = _legacy_candidates(

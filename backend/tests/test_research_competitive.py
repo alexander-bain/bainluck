@@ -1,0 +1,228 @@
+"""Contract fixtures for the offline selection screen, never grading evidence."""
+
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tests import test_research_combos as fixtures
+from tests.test_research_fresh_trial import evidence
+from tools.research_loop import competitive as policy
+from tools.research_loop.combo_engine import (
+    _load_valid_atoms,
+    _shortlist_atoms,
+    semantic_shortlist,
+)
+from tools.research_loop.schema import init_warehouse
+
+db = fixtures.db
+
+
+def annotation(cluster="main", **changes):
+    return dict(
+        {
+            "asset": "none",
+            "sport": "none",
+            "politics": "none",
+            "weather": "none",
+            "entity_cluster": cluster,
+            "salience_0_4": 3,
+        },
+        **changes,
+    )
+
+
+@pytest.mark.parametrize(
+    ("scope", "value"),
+    [
+        ("asset", "crypto_token"),
+        ("asset", "fdv"),
+        ("asset", "single_stock_strike"),
+        ("asset", "commodity_strike"),
+        ("sport", "micro_game"),
+        ("sport", "obscure_sports"),
+        ("politics", "foreign"),
+        ("politics", "district"),
+        ("politics", "regional"),
+        ("weather", "daily_city_temperature"),
+        ("weather", None),
+        ("salience_0_4", 2.99),
+        ("salience_0_4", float("nan")),
+        ("entity_cluster", "unknown"),
+    ],
+)
+def test_vetoes_do_not_depend_on_title_or_rubric(scope, value):
+    m = {"atom_id": "one", "volume_24h": 42}
+    assert policy.screen_member(m, {"one": annotation()}) == "main"
+    assert policy.screen_member(m, {"one": annotation(**{scope: value})}) is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"volume_24h": 0},
+        {"volume_24h": -1},
+        {"volume_24h": True},
+        {"volume_24h": None},
+        {"volume_24h": float("inf")},
+        {"is_crypto": 1},
+        {"primary_entity_type": "token"},
+        {"asset_class": "fdv"},
+        {"category": "politics", "geo_anchor": "fr:capital"},
+        {"category": "elections", "office_level": "district"},
+        {"predicate_family": "daily_city_temperature"},
+        {"predicate_family": "stock_price"},
+    ],
+)
+def test_structural_veto_overrules_screen(fields):
+    m = dict({"atom_id": "a", "volume_24h": 1}, **fields)
+    assert policy.screen_member(m, {"a": annotation()}) is None
+
+
+def test_freshness_is_never_a_predictor():
+    with pytest.raises(ValueError, match="history"):
+        policy.selection_input({"through_wave": 7, "screen": {"a": annotation()}})
+    for names in ([], None, ["rubric", "is_fresh"], ["cross:is_FRESH"]):
+        with pytest.raises(ValueError, match="freshness"):
+            policy.check_features(names)
+
+
+@pytest.mark.parametrize(
+    "p, expected",
+    [
+        (0.27999, False),
+        (0.28, True),
+        (0.5, True),
+        (0.5001, False),
+        (float("nan"), False),
+        (None, False),
+    ],
+)
+def test_inclusive_unsmoothed_window(p, expected):
+    a, b = {"p_market": 0.2}, {"p_market": p}
+    assert policy.competitive(a, b) is policy.competitive(b, a) is expected
+
+
+def test_global_bridges_search_past_an_entire_tied_rank_chunk(db):
+    fixtures.atom(db, "North launches", "North", p=0.2)
+    for i in range(16):
+        fixtures.atom(db, f"Vessel {i} launches", f"Vessel {i}", p=0.21)
+    fixtures.atom(db, "South launches", "South", p=0.28)
+    fixtures.atom(db, "West launches", "West", p=0.9)
+    with closing(init_warehouse(db)) as conn:
+        atoms = _load_valid_atoms(conn, require_semantics=True)
+    for a in atoms:
+        a["exposure_component"] = a["story_cluster_id"]
+    for rows in (atoms, list(reversed(atoms))):
+        result = _shortlist_atoms(rows, 300, 0, bridges_only=True)
+        assert [(c.generator, set(c.atom_ids)) for c in result] == [
+            ("G1_parallel_family", {"0", "17"})
+        ]
+
+
+def test_semantic_shortlist_checks_history_and_both_members_before_verification(db):
+    fixtures.atom(db, "North launches", "North", p=0.5)
+    fixtures.atom(db, "South launches", "South", p=0.2)
+    info = evidence(db)
+    info.update(
+        through_wave=8,
+        snapshot_id="s",
+        screen={"0": annotation("N"), "1": annotation("S")},
+    )
+    info["waves"]["8"] = [{"atom_id": "unrelated"}]
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute("UPDATE market_atoms SET volume_24h=2")
+    assert len(semantic_shortlist(db, evidence=info)) == 1
+    info["screen"]["1"] = annotation(" n ")
+    assert not semantic_shortlist(db, evidence=info)
+    info["screen"]["1"] = annotation("S", asset="crypto_token")
+    assert not semantic_shortlist(db, evidence=info)
+    info["screen"]["1"] = annotation("S")
+    info["waves"]["8"] = [{"atom_id": "different", "entity_cluster": " n "}]
+    assert not semantic_shortlist(db, evidence=info)
+    info["waves"]["8"] = [{"atom_id": "0"}]
+    assert not semantic_shortlist(db, evidence=info)
+
+
+def test_no_rescue_by_control_or_reuse_across_decks():
+    single = {
+        "atom_ids": ["a"],
+        "acquisition_arm": "exploit_e1",
+        "predictions": {"E1_SingleStack": {"p_great": 0.34}},
+        "fresh_v1": {"selection": {"clusters": ["a"]}},
+    }
+    control = dict(
+        single,
+        acquisition_arm="random_control",
+        predictions={"E1_SingleStack": {"p_great": 0.9}},
+        atom_ids=["b"],
+        fresh_v1={"selection": {"clusters": ["b"]}},
+    )
+    with pytest.raises(ValueError, match="floor"):
+        policy.check_slate([single, control], 1)
+    single["predictions"]["E1_SingleStack"]["p_great"] = 0.35
+    policy.check_slate([single, control], 1)
+    pair = {
+        "atom_ids": ["c", "d"],
+        "acquisition_arm": "G1",
+        "generator": "G1_parallel_family",
+        "fresh_v1": {
+            "selection": {
+                "clusters": ["e", "a"],
+                "features": ["snap"],
+                "legs": [{"p_market": 0.31}, {"p_market": 0.57}],
+                "p_great": 0.35,
+            }
+        },
+    }
+    with pytest.raises(ValueError, match="cluster"):
+        policy.check_slate([pair], 2, [single, control])
+
+
+def test_change_to_either_member_blocks_offer(db):
+    for i, p in enumerate((0.2, 0.4)):
+        fixtures.atom(db, f"Ship {i} launches", f"Ship {i}", p=p)
+    cards = [
+        {
+            "atom_ids": ["0", "1"],
+            "fresh_v1": {
+                "snapshot_id": "s",
+                "selection": {
+                    "clusters": ["x", "y"],
+                    "screen": [annotation("x"), annotation("y")],
+                    "legs": [{"p_market": 0.2}, {"p_market": 0.4}],
+                },
+            },
+        }
+    ]
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute("UPDATE market_atoms SET volume_24h=2")
+        policy.recheck_inventory(conn, cards)
+        conn.execute("UPDATE market_atoms SET p_market=.71 WHERE atom_id='1'")
+        with pytest.raises(ValueError, match="changed pair odds"):
+            policy.recheck_inventory(conn, cards)
+        conn.execute("UPDATE market_atoms SET is_crypto=1 WHERE atom_id='0'")
+        with pytest.raises(ValueError, match="selection screen"):
+            policy.recheck_inventory(conn, cards)
+
+
+def test_unguarded_convenience_command_cannot_stage_a_fresh_wave(db, monkeypatch):
+    from contextlib import contextmanager
+
+    from tools.research_loop import cli
+
+    @contextmanager
+    def warehouse(_):
+        with closing(init_warehouse(db)) as conn:
+            yield db, conn
+
+    monkeypatch.setattr(cli, "prepare", lambda *a, **kw: {})
+    monkeypatch.setattr(cli, "writer", warehouse)
+    monkeypatch.setattr(cli, "_benchmarks", lambda *a: {"single_cv": {"status": "ok"}})
+    monkeypatch.setattr(
+        cli, "_propose", lambda *a, **kw: pytest.fail("unscreened proposal")
+    )
+    result = cli.run_all(db, db.parent)
+    assert result["staged_batches"]["status"] == "pending_selection_evidence"

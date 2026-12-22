@@ -320,6 +320,7 @@ def _build_matched_random_controls(
     n_fam_matched: int = 3,
     n_prob_matched: int = 3,
     check_shortlist: bool = False,
+    competitive_only: bool = False,
 ) -> list[ComboCandidate]:
     """Generate matched baseline control pairs without a structured bridge."""
     controls: list[ComboCandidate] = []
@@ -400,6 +401,11 @@ def _build_matched_random_controls(
                 a, b = (rng.choice(pool) for pool in pools)
                 if a["atom_id"] == b["atom_id"] or not _no_bridge(a, b):
                     continue
+                if competitive_only:
+                    from .competitive import competitive
+
+                    if not competitive(a, b):
+                        continue
                 c = _build_candidate(
                     "matched_random_control", [a, b], group_cohesion=0.1
                 )
@@ -555,9 +561,21 @@ def _select_batch_2_combos(
 
         if not require_verified:
             raise ValueError("fresh trial needs verified controls")
-        quotas = tuple(
-            (prefix, PAIR_QUOTAS[prefix.rstrip("_")]) for prefix, _ in quotas
-        )
+        if getattr(trial, "screen", None):
+            # Use the same interleave across the global bridge pool. Prior
+            # numerical-only and free scout quotas cannot be backfilled.
+            from .competitive import BRIDGES
+
+            eligible = [c for c in combo_candidates if c.generator in BRIDGES]
+            for c in trial.interleave(eligible, 0):
+                if len(selected) == 40:
+                    break
+                take([c], 1, c.generator.split("_", 1)[0])
+            quotas = ()
+        else:
+            quotas = tuple(
+                (prefix, PAIR_QUOTAS[prefix.rstrip("_")]) for prefix, _ in quotas
+            )
         combo_candidates = [c for c in combo_candidates if len(c.atom_ids) == 2]
 
     def measurable_pair(c):
@@ -818,6 +836,15 @@ def stage_batches_1_and_2(
             if components[a["story_cluster_id"]] not in taken_clusters
             and not taken_subjects & subject_tokens(a)
         ]
+        if trial and trial.screen:
+            from .competitive import screen_member
+
+            all_atoms = [
+                dict(a, _screen_cluster=cluster)
+                for a in all_atoms
+                if (cluster := screen_member(a, trial.screen))
+                and ("entity_cluster:" + cluster) not in taken_subjects
+            ]
         for a in all_atoms:
             a["exposure_component"] = components[a["story_cluster_id"]]
         if trial:

@@ -173,7 +173,9 @@ def record_proposal(conn, proposal, entries, blind, stamp):
         )
     if proposal == BATCH_2_ID:
         validate_trial(cards, 2)
-    elif any("b1_input_v1" in c for c in cards):
+    elif proposal == BATCH_1_ID:
+        validate_trial(cards, 1)
+    if any("b1_input_v1" in c for c in cards):
         _discover_inputs(cards)
     _put(conn, "proposal:" + proposal, cards, stamp)
     return sha256_json(cards)
@@ -561,6 +563,10 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
         fresh = validate_trial(cards, batch)
         if fresh:
             record = cards[0]["fresh_v1"]
+            if "selection" in record:
+                from .competitive import recheck_inventory
+
+                recheck_inventory(conn, cards)
             _require(
                 record["grader_sha256"] == sha256_json(plan["grader_id"])
                 and record["snapshot_id"] == plan["snapshot_id"],
@@ -568,6 +574,10 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
             )
             if batch == 2:
                 first = _get(conn, "proposal:" + BATCH_1_ID) or []
+                if "selection" in record:
+                    from .competitive import check_slate
+
+                    check_slate(cards, batch, first)
                 _require(
                     first
                     and validate_trial(first, 1)
@@ -658,7 +668,12 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
                 == sha256_json({k: v for k, v in c["display"].items() if k != "face"}),
                 "missing matching Tier-2 result",
             )
-        if len(cards) == 50:
+        if len(cards) == 50 and fresh and "selection" in record:
+            _require(
+                sum(is_control(c) for c in cards) == 10,
+                "missing competitive controls",
+            )
+        elif len(cards) == 50:
             _require(
                 Counter(c["acquisition_arm"] for c in cards)
                 == (

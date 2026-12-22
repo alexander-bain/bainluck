@@ -441,9 +441,9 @@ def test_fresh_singles_freeze_replay_and_grade_join(warehouse, tmp_path):
     assert sum(report["by_shape"]["single"]["counts"].values()) == 50
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("interrupted, competitive", [(False, False), (True, False), (True, True)])
 def test_frozen_pairs_through_both_study_joins(
-    warehouse, tmp_path, monkeypatch, interrupted
+    warehouse, tmp_path, monkeypatch, interrupted, competitive
 ):
     """Exercise the real two-study protocol, with fixture-only Tier 2 receipts."""
     from tools.research_loop import combo_verification as verifier
@@ -453,7 +453,18 @@ def test_frozen_pairs_through_both_study_joins(
     candidates = []
     bindings, displays = {}, {}
     with closing(init_warehouse(warehouse)) as db, db:
-        for prefix, count in trial.PAIR_QUOTAS.items():
+        quotas = trial.PAIR_QUOTAS
+        if competitive:
+            quotas = {"G1": 40, "matched_random_control": 10}
+            e["through_wave"] = 8
+            e["waves"]["8"] = [{"atom_id": "past"}]
+            e["pair_features"] = ["snap", "humor", "lift", "play"]
+            e["screen"] = {str(i): dict(
+                asset="none", sport="none", politics="none", weather="none",
+                salience_0_4=3, entity_cluster=str(i),
+            ) for i in range(200)}
+            db.execute("UPDATE market_atoms SET volume_24h=42")
+        for prefix, count in quotas.items():
             for _ in range(count):
                 i = len(candidates)
                 key = f"fixture-{i}"
@@ -469,6 +480,11 @@ def test_frozen_pairs_through_both_study_joins(
                     VALUES(?,'fixture','toy',?,'binary_market',?,?,1,1,?,?,?,1,.41,'culture','2027-04-05T00:00:00Z')""",
                         (k, k, name, name, k, k, k),
                     )
+                    if competitive:
+                        db.execute(
+                            "UPDATE market_atoms SET p_market=?,volume_24h=42 WHERE atom_id=?",
+                            (0.51 if k == ids[1] else 0.41, k),
+                        )
                     e["first_public_at"][k] = "2026-12-20T00:00:01Z"
                     members.append(
                         dict(
@@ -477,13 +493,15 @@ def test_frozen_pairs_through_both_study_joins(
                             event_linked=0,
                             is_sealed_eval=0,
                             category="culture",
-                            p_market=0.41,
+                            p_market=0.51 if competitive and k == ids[1] else 0.41,
                             volume_24h=42,
                             familiarity_score=3,
                         )
                     )
                 control = prefix == "matched_random_control"
                 generator = prefix if control else prefix + "_trial"
+                if competitive and not control:
+                    generator = "G1_parallel_family"
                 bindings[key, ids] = (
                     "control"
                     if control
@@ -495,13 +513,15 @@ def test_frozen_pairs_through_both_study_joins(
                 e["scores"][key] = dict(
                     members=list(ids), rubric=rubric((30 + i % 11) / 10), e2=i / 50
                 )
+                if competitive:
+                    e["scores"][key]["p_great"] = 0.99 if control else 0.2
                 candidates.append(
                     SimpleNamespace(
                         combo_id=key,
                         atom_ids=ids,
                         titles=names,
                         prompt=prompt,
-                        probabilities=(0.41, 0.41),
+                        probabilities=(0.41, 0.51 if competitive else 0.41),
                         entities=names,
                         generator=generator,
                         headline="",
@@ -552,6 +572,17 @@ def test_frozen_pairs_through_both_study_joins(
         )
 
     from tools.research_loop import checkpoints
+
+    if competitive:
+        for row in ranks["E1_SingleStack"]:
+            row["p_great"] = 0.35
+        # Controls cannot rescue a slate. Fail atomically, before any
+        # forecast or deck is published, then rerun with eligible fixtures.
+        with pytest.raises(ValueError, match="Great forecast floor"):
+            propose()
+        with closing(init_warehouse(warehouse)) as db:
+            assert db.execute("SELECT COUNT(*) FROM prospective_predictions").fetchone()[0] == 0
+        e["scores"]["fixture-0"]["p_great"] = 0.35
 
     # A permutation of roles or a self-consistent reversed prior can
     # preserve the original quotas and all displayed evidence.
@@ -699,3 +730,6 @@ def test_frozen_pairs_through_both_study_joins(
     assert report["member_test_v1"]["pair"]["covered"] == 40
     assert report["fresh_trial"]["model_only"]["n"] == 40
     assert report["fresh_trial"]["all_including_controls"]["n"] == 50
+    if competitive:
+        assert report["fresh_trial"]["model_only"]["great_forecast"]["calls"] == 1
+        assert report["fresh_trial"]["all_including_controls"]["great_forecast"]["calls"] == 11

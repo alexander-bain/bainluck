@@ -127,7 +127,11 @@ class FreshTrial:
             or set(history) != {str(i) for i in range(1, through + 1)}
         ):
             raise ValueError("missing earlier wave")
+        from .competitive import cluster_key, selection_input
+
+        self.screen = selection_input(evidence) if through >= 8 else None
         deny = set()
+        prior_clusters = set()
         # Include historical reserve members even when they disappeared
         # before the new inventory, using structural identities only.
         for wave in [evidence["reserved"], *history.values()]:
@@ -140,16 +144,26 @@ class FreshTrial:
                 ):
                     raise ValueError("unresolved previous member")
                 deny.update(keys)
+                if self.screen:
+                    prior_clusters.add(cluster_key(member))
+                    prior_clusters.add(cluster_key(self.screen.get(member.get("atom_id"))))
         self.excluded, self.components, stories = fresh_components(
             conn, components, excluded, deny
         )
+        if self.screen:
+            prior_clusters.update(
+                cluster_key(self.screen.get(k)) for k, story in stories.items()
+                if story in self.excluded
+            )
         self.allowed = {
             k
             for k, stamp0 in evidence["first_public_at"].items()
             if k in stories
             and stories[k] not in self.excluded
+            and (not self.screen or cluster_key(self.screen.get(k)) not in prior_clusters)
             and _time("2026-12-20T00:00:00Z") <= _time(stamp0) <= _time(stamp)
         }
+        self.pair_features = evidence.get("pair_features")
         self.scores = evidence["scores"]
         self.digest = sha256_json(evidence)
         self.grader = grader
@@ -164,6 +178,26 @@ class FreshTrial:
                 continue
             if combo and len(members) != 2:
                 continue
+            selection = {}
+            if self.screen:
+                from .competitive import check_features, competitive, screen_member
+
+                clusters = [screen_member(m, self.screen) for m in members]
+                if not all(clusters) or (combo and not competitive(*members)):
+                    continue
+                for m, cluster in zip(members, clusters, strict=True):
+                    m["_screen_cluster"] = cluster
+                selection = {
+                    "clusters": clusters,
+                    "screen": [self.screen[m["atom_id"]] for m in members],
+                }
+                if combo:
+                    check_features(self.pair_features)
+                    selection.update(
+                        legs=[{"p_market": m["p_market"]} for m in members],
+                        features=self.pair_features,
+                        p_great=self.scores.get(key, {}).get("p_great"),
+                    )
             soft = features(members)
             rare = any(soft.values())
             score = self.scores.get(key)
@@ -187,6 +221,7 @@ class FreshTrial:
                 mainstream.append(key)
             self.extra[key] = {
                 "input_sha256": self.digest,
+                **({"selection": selection} if selection else {}),
                 "features": {
                     **soft,
                     **(
@@ -271,6 +306,7 @@ class FreshTrial:
                 not source
                 or data.get("input_sha256") != self.digest
                 or source["members"] != entry["atom_ids"]
+                or (self.screen and source.get("p_great") != data["selection"]["p_great"])
                 or source["e2"] != data.get("scores", {}).get("e2")
                 or source["rubric"]
                 != {k: data.get("features", {}).get("tier2_" + k) for k in RUBRIC}
@@ -355,6 +391,12 @@ def validate(cards, batch):
             or not all(type(v) is int for v in d["ranks"].values())
         ):
             raise ValueError("incomplete same-pair trial")
+    if any("selection" in d for d in data):
+        from .competitive import check_slate
+
+        if not all("selection" in d for d in data):
+            raise ValueError("incomplete selection evidence")
+        check_slate(cards, batch)
     if batch == 2:
         for name in METHODS:
             ordered = sorted(
@@ -375,6 +417,21 @@ def report(rows):
     def metrics(group):
         result = {"n": len(group), "counts": dict(Counter(g for c, g in group))}
         great = {c["target_key"] for c, g in group if g == "great"}
+        if group and "selection" in group[0][0]["fresh_v1"]:
+            from .competitive import GREAT_FLOOR
+
+            observed = [int(g == "great") for c, g in group]
+            probabilities = [c["fresh_v1"]["selection"]["p_great"] for c, g in group]
+            called = [p >= GREAT_FLOOR for p in probabilities]
+            hits = sum(y for y, call in zip(observed, called, strict=True) if call)
+            result["great_forecast"] = {
+                "threshold": GREAT_FLOOR,
+                "calls": sum(called),
+                "hits": hits,
+                "precision": hits / sum(called) if any(called) else None,
+                "recall": hits / len(great) if great else None,
+                "auc": _roc_auc(observed, probabilities) if 0 < len(great) < len(group) else None,
+            }
         picks = {}
         rankings = {}
         for name in METHODS:
