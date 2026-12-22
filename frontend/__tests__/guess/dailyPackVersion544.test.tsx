@@ -8972,4 +8972,144 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       nowSpy.mockRestore();
     }
   }, 30000);
+
+  test("MASTER_UPGRADE_HIDDEN_ROW_RENAME_PRESERVES_PRIMARY: player 2 rename never hijacks boardEntryId from player 1", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const groupCode = "GRP-MAST-REN";
+      const p1 = makeCompletedEntry(PACK_DAY, "Maya");
+      const p2 = makeCompletedEntry(PACK_DAY, "Devon");
+      const p3 = makeCompletedEntry(PACK_DAY, "Avery");
+      p1.guesses = p1.guesses.map((g, i) => (i === 0 ? (typeof g === "number" ? (g === 0 ? 1 : 0) : 1) : g));
+      const p1Ans = p1.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const p2Ans = p2.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const times = PACK_DAY.steps.map(() => 5);
+      const postedNicks: string[] = [];
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      // Master c1d88bb95b format: no playerEntryIds map; receipts on here[] and boardEntryId/boardNickname.
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        groupCode,
+        joinedGroups: [groupCode],
+        boardNickname: "Maya",
+        boardEntryId: 981,
+        boardEntryKey: "key-981",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [
+          { ...p1, entryId: 981 },
+          { ...p2, entryId: 982 },
+          { ...p3, entryId: 982 },
+        ],
+        link: [],
+      });
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes(`/groups/${groupCode}/entries`) && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}")) as { nickname: string };
+          postedNicks.push(body.nickname);
+          if (body.nickname === "Devon") {
+            return mockJsonResponse(409, { detail: "That name is already on this board.", reason: "nickname_refused" });
+          }
+          // Replacement name gets fresh 201 (984); player 3 gets 200 reusing 984.
+          return mockJsonResponse(body.nickname === "Devon B" ? 201 : 200, {
+            group_code: groupCode,
+            day: PACK_DAY.id,
+            pack_version: "pv-a",
+            entry_id: 984,
+            ...(body.nickname === "Devon B" ? { entry_key: "key-984" } : {}),
+            entries: [
+              {
+                entry_id: 981,
+                nickname: "Maya",
+                answers: p1Ans,
+                step_times: times,
+                points: totalPoints(PACK_DAY, p1),
+                step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p1, s).points),
+                total_time_seconds: 15,
+              },
+              {
+                entry_id: 984,
+                nickname: "Devon B",
+                answers: p2Ans,
+                step_times: times,
+                points: totalPoints(PACK_DAY, p2),
+                step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p2, s).points),
+                total_time_seconds: 15,
+              },
+            ],
+          });
+        }
+        // Group read simulates player 2's old row (982) hidden: returns only player 1 (981).
+        return mockJsonResponse(200, {
+          ...makeBoard(PACK_DAY.id, groupCode),
+          pack_version: "pv-a",
+          entries: [
+            {
+              entry_id: 981,
+              nickname: "Maya",
+              answers: p1Ans,
+              step_times: times,
+              points: totalPoints(PACK_DAY, p1),
+              step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p1, s).points),
+              total_time_seconds: 15,
+            },
+          ],
+        });
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${groupCode}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+      });
+      await flushUi(8);
+      const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+      expect(addBtn).not.toBeNull();
+      await act(async () => {
+        addBtn!.click();
+      });
+      await flushUi(8);
+      // Player 2 got 409; rename to "Devon B" and retry.
+      const renameInput = host.querySelector('[data-testid="conflict-name-input"]') as HTMLInputElement | null;
+      expect(renameInput).not.toBeNull();
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+        setter?.call(renameInput!, "Devon B");
+        renameInput!.dispatchEvent(new Event("input", { bubbles: true }));
+        renameInput!.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await flushUi(4);
+      const retryBtn = host.querySelector('[data-testid="conflict-save-button"]') as HTMLButtonElement | null;
+      expect(retryBtn).not.toBeNull();
+      await act(async () => {
+        retryBtn!.click();
+      });
+      await flushUi(10);
+
+      expect(postedNicks).toEqual(["Devon", "Devon B", "Avery"]);
+      const saved = loadGame(PACK_DAY);
+      expect(saved?.boardEntryId).toBe(981);
+      expect(saved?.boardNickname).toBe("Maya");
+      expect(saved?.groupEntries?.[groupCode]?.entryId).toBe(981);
+      expect(saved?.groupEntries?.[groupCode]?.nickname).toBe("Maya");
+      expect(saved?.groupEntries?.[groupCode]?.playerEntryIds?.maya).toBe(981);
+      expect(saved?.groupEntries?.[groupCode]?.playerEntryIds?.["devon b"]).toBe(984);
+      expect(saved?.groupEntries?.[groupCode]?.playerEntryIds?.avery).toBeUndefined();
+      expect(saved?.joinedGroups ?? []).not.toContain(groupCode);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
 });

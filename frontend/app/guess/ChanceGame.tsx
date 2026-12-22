@@ -3322,10 +3322,12 @@ export default function ChanceGame({
         if (visit.restoreResults) {
           const targetGroupCode = initialGroupCode ?? effectiveLocalGroupCode ?? null;
           const targetGroupMeta = targetGroupCode ? restoredGroupEntries[targetGroupCode] : undefined;
-          const matchesSingleGroupFallback =
-            !visit.needsAddTap &&
+          const matchesSameGroup =
             Boolean(targetGroupCode) &&
             (!effectiveLocalGroupCode || effectiveLocalGroupCode === targetGroupCode);
+          const matchesSingleGroupFallback = !visit.needsAddTap
+            ? matchesSameGroup
+            : Boolean(targetGroupCode && effectiveLocalGroupCode && effectiveLocalGroupCode === targetGroupCode);
           const restoredNick =
             targetGroupMeta?.nickname ?? (matchesSingleGroupFallback ? (effectiveLocal.boardNickname ?? null) : null);
           const restoredEntryId =
@@ -4386,6 +4388,46 @@ export default function ChanceGame({
           alreadyStored.guesses.every((val, idx) => val === p.guesses[idx]) &&
           !storedEntryConflictsWithLocal(alreadyStored, p)
         ) {
+          const matchedStoredId =
+            typeof alreadyStored.entryId === "number" && alreadyStored.entryId > 0
+              ? alreadyStored.entryId
+              : null;
+          if (matchedStoredId) {
+            const prevGroupMeta = groupEntriesRef.current[code];
+            const firstHere = gameRef.current.here[0];
+            const primaryNameKey = firstHere?.name.trim().toLowerCase() ?? "";
+            const isPrimaryMatch =
+              p === firstHere || (primaryNameKey.length > 0 && key === primaryNameKey);
+            const nextPlayerEntryIds: Record<string, number> = {
+              ...(prevGroupMeta?.playerEntryIds ?? {}),
+              [key]: matchedStoredId,
+            };
+            const nextGroupMeta: SavedGroupBoardEntry = {
+              entryId: isPrimaryMatch ? matchedStoredId : (prevGroupMeta?.entryId ?? null),
+              entryKey: prevGroupMeta?.entryKey ?? (isPrimaryMatch ? boardEntryKeyRef.current : null),
+              nickname: isPrimaryMatch ? alreadyStored.name : (prevGroupMeta?.nickname ?? ""),
+              ...(isPrimaryMatch
+                ? { answers: pAnswers }
+                : prevGroupMeta?.answers
+                  ? { answers: prevGroupMeta.answers }
+                  : {}),
+              playerEntryIds: nextPlayerEntryIds,
+              ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
+            };
+            const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
+            groupEntriesRef.current = nextGroupEntries;
+            setGroupEntries(nextGroupEntries);
+            if (isPrimaryMatch) {
+              setBoardEntryId(matchedStoredId);
+              boardEntryIdRef.current = matchedStoredId;
+              setBoardNickname(alreadyStored.name);
+              boardNicknameRef.current = alreadyStored.name;
+            }
+            rememberOwnEntryIds([matchedStoredId]);
+            setSavedEntryIds((prev) =>
+              prev[key] === matchedStoredId ? prev : { ...prev, [key]: matchedStoredId },
+            );
+          }
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
@@ -4816,17 +4858,18 @@ export default function ChanceGame({
               );
               const prevGroupMeta = groupEntriesRef.current[code];
               const primaryNameKey = gameRef.current.here[0]?.name.trim().toLowerCase() ?? "";
-              const isPrimaryPlayer =
-                player === gameRef.current.here[0] ||
-                (primaryNameKey.length > 0 && player.name.trim().toLowerCase() === primaryNameKey);
+              const isPrimaryPlayer = gameRef.current.here[0]
+                ? player === gameRef.current.here[0] ||
+                  (primaryNameKey.length > 0 && player.name.trim().toLowerCase() === primaryNameKey)
+                : false;
               const nextPlayerEntryIds: Record<string, number> = {
                 ...(prevGroupMeta?.playerEntryIds ?? {}),
                 [submittedKey]: savedEntryId,
               };
               const nextGroupMeta: SavedGroupBoardEntry = {
-                entryId: isPrimaryPlayer || !prevGroupMeta?.entryId ? savedEntryId : prevGroupMeta.entryId,
+                entryId: isPrimaryPlayer ? savedEntryId : (prevGroupMeta?.entryId ?? null),
                 entryKey: prevGroupMeta?.entryKey ?? null,
-                nickname: isPrimaryPlayer || !prevGroupMeta?.nickname ? submittedNick : prevGroupMeta.nickname,
+                nickname: isPrimaryPlayer ? submittedNick : (prevGroupMeta?.nickname ?? ""),
                 ...(isPrimaryPlayer ? { answers } : prevGroupMeta?.answers ? { answers: prevGroupMeta.answers } : {}),
                 playerEntryIds: nextPlayerEntryIds,
                 ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
