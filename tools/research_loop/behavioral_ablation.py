@@ -274,17 +274,34 @@ def run_ablation(
             a.item_key != b.item_key
             for a, b in zip(ev._raw_top(control, config.k), ev._raw_top(treatment, config.k))
         )
-        row = {"fold": f, "n": len(held), "top_slots_reordered": moved}
+        included_in_top_k = (
+            cm.get("slots_at_20") == config.k
+            and tm.get("slots_at_20") == config.k
+            and cm.get("great_at_20") is not None
+            and tm.get("great_at_20") is not None
+            and cm.get("dull_at_20") is not None
+            and tm.get("dull_at_20") is not None
+        )
+        row = {
+            "fold": f,
+            "n": len(held),
+            "top_slots_reordered": moved,
+            "included_in_top_k": included_in_top_k,
+        }
         for key in ("great_at_20", "dull_at_20", "roc_auc_great_vs_keep"):
             row[f"control_{key}"] = cm.get(key)
             row[f"treatment_{key}"] = tm.get(key)
         per_fold.append(row)
-        if cm.get("slots_at_20") == config.k and tm.get("slots_at_20") == config.k:
+        if included_in_top_k:
             control_top += _top_keys(control, config.k)
             treatment_top += _top_keys(treatment, config.k)
 
+    eligible_top_k_folds = [r for r in per_fold if r["included_in_top_k"]]
+
     def pooled(arm: str, key: str) -> int | None:
-        values = [r[f"{arm}_{key}"] for r in per_fold]
+        if not eligible_top_k_folds:
+            return None
+        values = [r[f"{arm}_{key}"] for r in eligible_top_k_folds]
         return None if any(v is None for v in values) else int(sum(values))
 
     def wtl(key: str, higher_is_better: bool = True) -> dict[str, int]:
@@ -309,18 +326,20 @@ def run_ablation(
     ]
     exact = (
         ev.exact_discordant_permutation_test(set(treatment_top), set(control_top), great_keys)
-        if treatment_top
+        if eligible_top_k_folds and treatment_top
         else None
     )
     great_c, great_t = pooled("control", "great_at_20"), pooled("treatment", "great_at_20")
     dull_c, dull_t = pooled("control", "dull_at_20"), pooled("treatment", "dull_at_20")
     comparison = {
+        "eligible_top_k_folds": len(eligible_top_k_folds),
+        "eligible_top_k_slots": len(eligible_top_k_folds) * config.k,
         "pooled_control_great_at_20": great_c,
         "pooled_treatment_great_at_20": great_t,
-        "delta_great_at_20": None if great_c is None else great_t - great_c,
+        "delta_great_at_20": None if great_c is None or great_t is None else great_t - great_c,
         "pooled_control_dull_at_20": dull_c,
         "pooled_treatment_dull_at_20": dull_t,
-        "delta_dull_at_20": None if dull_c is None else dull_t - dull_c,
+        "delta_dull_at_20": None if dull_c is None or dull_t is None else dull_t - dull_c,
         "mean_delta_roc_auc_great_vs_keep": sum(aucs) / len(aucs) if aucs else None,
         "fold_wtl_great_at_20": wtl("great_at_20"),
         "fold_wtl_dull_at_20": wtl("dull_at_20", higher_is_better=False),
@@ -330,15 +349,17 @@ def run_ablation(
     report["per_fold"] = per_fold
     report["comparison"] = comparison
     report["status"] = "MEASURED"
-    if exact is None:
+    if exact is None or not eligible_top_k_folds:
         report["verdict"] = "no_full_top_k_folds"
     elif exact["p_value_one_sided"] < config.alpha:
-        # More Greats bought with more Dulls is a tradeoff, never a win.
-        report["verdict"] = (
-            "behavioral_beats_e1_offline"
-            if (comparison["delta_dull_at_20"] or 0) <= 0
-            else "mixed_more_great_and_more_dull_offline"
-        )
+        # More Greats bought with more Dulls is a tradeoff, never a win;
+        # missing Dull change withholds the win as well.
+        if comparison["delta_dull_at_20"] is None:
+            report["verdict"] = "dull_change_unavailable"
+        elif comparison["delta_dull_at_20"] <= 0:
+            report["verdict"] = "behavioral_beats_e1_offline"
+        else:
+            report["verdict"] = "mixed_more_great_and_more_dull_offline"
     elif exact["p_value_lower_tail"] < config.alpha:
         report["verdict"] = "behavioral_worse_than_e1_offline"
     else:

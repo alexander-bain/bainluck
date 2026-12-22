@@ -38,11 +38,14 @@ import tempfile
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 EXPORT_SCHEMA = "behavioral_export_v1"
+CARD_SNAPSHOT_SCHEMA = "card_ratings_snapshot_v1"
+PT_ZONE = ZoneInfo("America/Los_Angeles")
 ACCESS_LEVELS = ("reader", "labeler", "admin", "owner")
 DEFAULT_EXCLUDED_ACCESS_LEVELS = ("labeler", "admin", "owner")
 DOWN_REASONS = (
@@ -80,11 +83,8 @@ def _levels_literal(levels: Iterable[str]) -> str:
     return ",".join(f"'{level}'" for level in chosen)
 
 
-def card_sql(as_of: datetime, excluded_levels: Iterable[str]) -> str:
-    ts, levels = _as_of_literal(as_of), _levels_literal(excluded_levels)
-    reason_sums = ", ".join(
-        f"sum(down_{r}) AS down_{r}" for r in DOWN_REASONS
-    )
+def card_sql(frozen_at: datetime, excluded_levels: Iterable[str]) -> str:
+    ts, levels = _as_of_literal(frozen_at), _levels_literal(excluded_levels)
     grader_reasons = ", ".join(
         f"count(*) FILTER (WHERE v.vote = 'down' AND v.reason = '{r}') AS grader_down_{r}"
         for r in DOWN_REASONS
@@ -93,13 +93,21 @@ def card_sql(as_of: datetime, excluded_levels: Iterable[str]) -> str:
     grader_cols = ", ".join(f"g.grader_down_{r}" for r in DOWN_REASONS)
     return f"""
 WITH agg AS (
-  SELECT card_id, sum(card_up) AS card_up, sum(card_down) AS card_down, {reason_sums}
+  SELECT day_pt, card_id, updated_at, card_up, card_down, {", ".join(f"down_{r}" for r in DOWN_REASONS)}
     FROM guess_card_ratings
    WHERE day_pt < (TIMESTAMPTZ '{ts}' AT TIME ZONE 'America/Los_Angeles')::date
-   GROUP BY card_id
+     AND updated_at < TIMESTAMPTZ '{ts}'
+     AND NOT EXISTS (
+       SELECT 1
+         FROM guess_card_user_ratings p
+        WHERE p.day_pt = guess_card_ratings.day_pt
+          AND p.card_id = guess_card_ratings.card_id
+          AND p.target = 'card'
+          AND p.created_at >= TIMESTAMPTZ '{ts}'
+     )
 ),
 graded AS (
-  SELECT v.card_id,
+  SELECT v.day_pt, v.card_id,
          count(*) FILTER (WHERE v.vote = 'up') AS grader_up,
          count(*) FILTER (WHERE v.vote = 'down') AS grader_down,
          {grader_reasons}
@@ -107,12 +115,13 @@ graded AS (
     JOIN users u ON u.id = v.user_id AND u.access_level IN ({levels})
    WHERE v.target = 'card'
      AND v.day_pt < (TIMESTAMPTZ '{ts}' AT TIME ZONE 'America/Los_Angeles')::date
-   GROUP BY v.card_id
+     AND v.created_at < TIMESTAMPTZ '{ts}'
+   GROUP BY v.day_pt, v.card_id
 )
-SELECT a.card_id, r.market_id, a.card_up, a.card_down, {agg_cols},
+SELECT a.day_pt, a.card_id, r.market_id, a.updated_at, a.card_up, a.card_down, {agg_cols},
        g.grader_up, g.grader_down, {grader_cols}
   FROM agg a
-  LEFT JOIN graded g ON g.card_id = a.card_id
+  LEFT JOIN graded g ON g.day_pt = a.day_pt AND g.card_id = a.card_id
   LEFT JOIN guess_rodeo_cards r ON a.card_id = 'srv-' || r.id::text
 """
 
@@ -134,14 +143,21 @@ counts AS (
   SELECT item_id, provenance, by_grader,
          count(*) FILTER (WHERE action = 'impression') AS impressions,
          count(*) FILTER (WHERE action IN ('detail_click', 'open')) AS detail_clicks,
-         count(DISTINCT user_id) FILTER (WHERE action IN ('dismiss', 'unlike')) AS dismiss_readers
+         count(DISTINCT user_id) FILTER (WHERE action IN ('dismiss', 'unlike')) AS dismiss_readers,
+         count(*) FILTER (
+           WHERE action IN ('like', 'like_undo')
+             AND (provenance <> 'user' OR by_grader)
+         ) AS excluded_like_events
     FROM base
    GROUP BY item_id, provenance, by_grader
 ),
 latest_like AS (
   SELECT DISTINCT ON (user_id, item_id) item_id, provenance, by_grader, action
     FROM base
-   WHERE action IN ('like', 'like_undo') AND user_id IS NOT NULL
+   WHERE action IN ('like', 'like_undo')
+     AND user_id IS NOT NULL
+     AND provenance = 'user'
+     AND NOT by_grader
    ORDER BY user_id, item_id, created_at DESC, id DESC
 ),
 likes AS (
@@ -156,7 +172,8 @@ SELECT COALESCE(c.item_id, l.item_id) AS market_id,
        COALESCE(c.impressions, 0) AS impressions,
        COALESCE(c.detail_clicks, 0) AS detail_clicks,
        COALESCE(c.dismiss_readers, 0) AS dismiss_readers,
-       COALESCE(l.active_like_readers, 0) AS active_like_readers
+       COALESCE(l.active_like_readers, 0) AS active_like_readers,
+       COALESCE(c.excluded_like_events, 0) AS excluded_like_events
   FROM counts c
   FULL OUTER JOIN likes l
     ON l.item_id = c.item_id AND l.provenance = c.provenance AND l.by_grader = c.by_grader
@@ -198,16 +215,7 @@ def _one_line(query: str) -> str:
     return " ".join(line.strip() for line in query.strip().splitlines() if line.strip())
 
 
-def psql_program(as_of: datetime, excluded_levels: Iterable[str]) -> str:
-    levels = tuple(excluded_levels)
-    copies = "".join(
-        f"\\copy ({_one_line(sql)}) TO '{name}' WITH (FORMAT csv, HEADER true, NULL '')\n"
-        for name, sql in (
-            (CARD_FILE, card_sql(as_of, levels)),
-            (DISCOVER_FILE, discover_sql(as_of, levels)),
-            (ARENA_FILE, arena_sql(as_of, levels)),
-        )
-    )
+def _read_only_program(copies: str) -> str:
     return (
         "\\set ON_ERROR_STOP on\n"
         "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
@@ -217,6 +225,34 @@ def psql_program(as_of: datetime, excluded_levels: Iterable[str]) -> str:
         f"{copies}"
         "ROLLBACK;\n"
     )
+
+
+def card_freeze_psql_program(frozen_at: datetime, excluded_levels: Iterable[str]) -> str:
+    """Point-in-time read-only snapshot program for mutable guess_card_ratings."""
+    levels = tuple(excluded_levels)
+    copy = (
+        f"\\copy ({_one_line(card_sql(frozen_at, levels))}) "
+        f"TO '{CARD_FILE}' WITH (FORMAT csv, HEADER true, NULL '')\n"
+    )
+    return _read_only_program(copy)
+
+
+def psql_program(as_of: datetime, excluded_levels: Iterable[str]) -> str:
+    """Read-only export of event-timestamped Discover and Arena streams only.
+
+    Mutable aggregate ``guess_card_ratings`` rows are exported separately via
+    :func:`card_freeze_psql_program` at the cutoff instant and passed in with
+    ``--frozen-cards``; without a frozen snapshot, card thumbs are withheld.
+    """
+    levels = tuple(excluded_levels)
+    copies = "".join(
+        f"\\copy ({_one_line(sql)}) TO '{name}' WITH (FORMAT csv, HEADER true, NULL '')\n"
+        for name, sql in (
+            (DISCOVER_FILE, discover_sql(as_of, levels)),
+            (ARENA_FILE, arena_sql(as_of, levels)),
+        )
+    )
+    return _read_only_program(copies)
 
 
 # ---------------------------------------------------------------------------
@@ -244,6 +280,63 @@ def _flag(value: Any) -> bool:
     raise ValueError(f"invalid boolean {value!r}")
 
 
+def _parse_iso_tz(value: Any) -> datetime | None:
+    if value is None or value == "":
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).strip())
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt
+
+
+def _parse_iso_date(value: Any) -> date | None:
+    if value is None or value == "":
+        return None
+    try:
+        return date.fromisoformat(str(value).strip()[:10])
+    except ValueError:
+        return None
+
+
+@dataclass
+class CardRatingsSnapshot:
+    """Point-in-time snapshot of ``guess_card_ratings`` frozen at or before cutoff."""
+
+    frozen_at: str
+    excluded_access_levels: tuple[str, ...]
+    rows: list[dict[str, Any]] = field(default_factory=list)
+    schema: str = CARD_SNAPSHOT_SCHEMA
+
+    def __post_init__(self) -> None:
+        self.excluded_access_levels = tuple(sorted(set(self.excluded_access_levels)))
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "schema": self.schema,
+            "frozen_at": self.frozen_at,
+            "excluded_access_levels": list(self.excluded_access_levels),
+            "rows": [dict(r) for r in self.rows],
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping[str, Any]) -> CardRatingsSnapshot:
+        if data.get("schema") != CARD_SNAPSHOT_SCHEMA:
+            raise ValueError(f"expected schema {CARD_SNAPSHOT_SCHEMA}")
+        frozen_dt = _parse_iso_tz(data.get("frozen_at"))
+        if frozen_dt is None:
+            raise ValueError("card snapshot frozen_at must be a timezone-aware timestamp")
+        levels = tuple(sorted(set(data["excluded_access_levels"])))
+        _levels_literal(levels)
+        return cls(
+            frozen_at=_as_of_literal(frozen_dt),
+            excluded_access_levels=levels,
+            rows=[dict(r) for r in data.get("rows", [])],
+        )
+
+
 @dataclass
 class BehavioralExport:
     """Per-market aggregate counts plus the excluded mass for each stream."""
@@ -254,7 +347,12 @@ class BehavioralExport:
     discover: dict[str, dict[str, int]] = field(default_factory=dict)
     arena_edges: list[dict[str, Any]] = field(default_factory=list)
     exclusions: dict[str, dict[str, int]] = field(default_factory=dict)
+    cards_status: str = "withheld_unfrozen"
+    cards_frozen_at: str | None = None
     schema: str = EXPORT_SCHEMA
+
+    def __post_init__(self) -> None:
+        self.excluded_access_levels = tuple(sorted(set(self.excluded_access_levels)))
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -272,11 +370,27 @@ class BehavioralExport:
             discover={str(k): dict(v) for k, v in data.get("discover", {}).items()},
             arena_edges=[dict(e) for e in data.get("arena_edges", [])],
             exclusions={k: dict(v) for k, v in data.get("exclusions", {}).items()},
+            cards_status=str(data.get("cards_status", "withheld_unfrozen")),
+            cards_frozen_at=(
+                None if data.get("cards_frozen_at") is None else str(data["cards_frozen_at"])
+            ),
         )
 
 
-def fold_card_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[dict[str, dict[str, int]], Counter]:
-    """Subtract excluded accounts' votes, then sum per market id."""
+def fold_card_rows(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    as_of: datetime | None = None,
+) -> tuple[dict[str, dict[str, int]], Counter]:
+    """Subtract excluded accounts' votes, then sum per market id.
+
+    When ``as_of`` is supplied, every row must prove ``day_pt`` is strictly
+    before the PT date of ``as_of`` and ``updated_at`` is timezone-aware and
+    strictly before ``as_of``; otherwise its votes are excluded as unverifiable.
+    """
+    if as_of is not None and as_of.tzinfo is None:
+        raise ValueError("as_of must be timezone-aware")
+    cutoff_day_pt = as_of.astimezone(PT_ZONE).date() if as_of is not None else None
     out: dict[str, dict[str, int]] = {}
     excluded: Counter = Counter()
     fields = ("up", "down", *DOWN_REASONS)
@@ -287,6 +401,19 @@ def fold_card_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[dict[str, dict[st
             "down": _count(row.get("card_down")),
             **{r: _count(row.get(f"down_{r}")) for r in DOWN_REASONS},
         }
+        if as_of is not None:
+            row_updated_at = _parse_iso_tz(row.get("updated_at"))
+            row_day_pt = _parse_iso_date(row.get("day_pt"))
+            if (
+                row_updated_at is None
+                or row_updated_at >= as_of
+                or row_day_pt is None
+                or row_day_pt >= cutoff_day_pt
+            ):
+                excluded["post_cutoff_or_unverifiable_card_votes"] += max(
+                    0, totals["up"] + totals["down"]
+                )
+                continue
         graders = {
             "up": _count(row.get("grader_up")),
             "down": _count(row.get("grader_down")),
@@ -314,7 +441,7 @@ def fold_discover_rows(
     for row in rows:
         market_id = str(row.get("market_id") or "").strip()
         counts = {k: _count(row.get(k)) for k in fields}
-        mass = sum(counts.values())
+        mass = sum(counts.values()) + _count(row.get("excluded_like_events"))
         provenance = str(row.get("provenance") or "unknown")
         if not _MARKET_ID_RE.match(market_id):
             excluded["non_market_rows"] += mass
@@ -368,10 +495,31 @@ def fold_export(
     *,
     as_of: datetime,
     excluded_levels: Iterable[str] = DEFAULT_EXCLUDED_ACCESS_LEVELS,
+    cards_frozen_at: datetime | None = None,
 ) -> BehavioralExport:
+    if as_of.tzinfo is None:
+        raise ValueError("as_of must be timezone-aware")
     levels = tuple(sorted(set(excluded_levels)))
     _levels_literal(levels)
-    cards, card_ex = fold_card_rows(card_rows)
+    if cards_frozen_at is None:
+        cards: dict[str, dict[str, int]] = {}
+        card_ex: Counter = Counter()
+        withheld = sum(
+            max(0, _count(r.get("card_up")) + _count(r.get("card_down")))
+            for r in card_rows
+        )
+        if withheld:
+            card_ex["withheld_unfrozen_card_votes"] = withheld
+        cards_status = "withheld_unfrozen"
+        frozen_literal: str | None = None
+    else:
+        if cards_frozen_at.tzinfo is None:
+            raise ValueError("cards_frozen_at must be timezone-aware")
+        if cards_frozen_at > as_of:
+            raise ValueError("cards_frozen_at cannot be after as_of")
+        cards, card_ex = fold_card_rows(card_rows, as_of=cards_frozen_at)
+        cards_status = "frozen_snapshot"
+        frozen_literal = _as_of_literal(cards_frozen_at)
     discover, disc_ex = fold_discover_rows(discover_rows)
     edges, arena_ex = fold_arena_rows(arena_rows)
     return BehavioralExport(
@@ -385,6 +533,8 @@ def fold_export(
             "discover": dict(sorted(disc_ex.items())),
             "arena": dict(sorted(arena_ex.items())),
         },
+        cards_status=cards_status,
+        cards_frozen_at=frozen_literal,
     )
 
 
@@ -397,6 +547,8 @@ def summarize(export: BehavioralExport) -> dict[str, Any]:
         "schema": export.schema,
         "as_of": export.as_of,
         "excluded_access_levels": list(export.excluded_access_levels),
+        "cards_status": export.cards_status,
+        "cards_frozen_at": export.cards_frozen_at,
         "card_markets": len(export.cards),
         "card_votes": sum(v["up"] + v["down"] for v in export.cards.values()),
         "discover_markets": len(export.discover),
@@ -417,12 +569,58 @@ def _read_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
-def run_export(as_of: datetime, levels: tuple[str, ...], *, app: str) -> BehavioralExport:
+def run_freeze_cards(
+    frozen_at: datetime, levels: tuple[str, ...], *, app: str
+) -> CardRatingsSnapshot:
     if not shutil.which("heroku") or not shutil.which("psql"):
         raise RuntimeError("Install the Heroku CLI and the PostgreSQL client (psql) first.")
+    clean_levels = tuple(sorted(set(levels)))
+    _levels_literal(clean_levels)
+    with tempfile.TemporaryDirectory(prefix="card-snapshot-") as tmp:
+        work = Path(tmp)
+        (work / "freeze_cards.sql").write_text(
+            card_freeze_psql_program(frozen_at, clean_levels), encoding="utf-8"
+        )
+        result = subprocess.run(
+            ["heroku", "pg:psql", "--app", app, "--file", "freeze_cards.sql"],
+            cwd=work,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=600,
+            check=False,
+        )
+        if result.returncode or not (work / CARD_FILE).exists():
+            raise RuntimeError(f"read-only card snapshot failed (exit {result.returncode})")
+        return CardRatingsSnapshot(
+            frozen_at=_as_of_literal(frozen_at),
+            excluded_access_levels=clean_levels,
+            rows=_read_csv(work / CARD_FILE),
+        )
+
+
+def run_export(
+    as_of: datetime,
+    levels: tuple[str, ...],
+    *,
+    app: str,
+    frozen_cards: CardRatingsSnapshot | None = None,
+) -> BehavioralExport:
+    if not shutil.which("heroku") or not shutil.which("psql"):
+        raise RuntimeError("Install the Heroku CLI and the PostgreSQL client (psql) first.")
+    clean_levels = tuple(sorted(set(levels)))
+    _levels_literal(clean_levels)
+    card_rows: list[dict[str, Any]] = []
+    cards_frozen_at: datetime | None = None
+    if frozen_cards is not None:
+        if frozen_cards.excluded_access_levels != clean_levels:
+            raise ValueError("frozen card snapshot excluded_access_levels do not match export")
+        cards_frozen_at = _parse_iso_tz(frozen_cards.frozen_at)
+        if cards_frozen_at is None or cards_frozen_at > as_of:
+            raise ValueError("frozen card snapshot frozen_at must be <= as_of")
+        card_rows = frozen_cards.rows
     with tempfile.TemporaryDirectory(prefix="behavioral-export-") as tmp:
         work = Path(tmp)
-        (work / "read.sql").write_text(psql_program(as_of, levels), encoding="utf-8")
+        (work / "read.sql").write_text(psql_program(as_of, clean_levels), encoding="utf-8")
         result = subprocess.run(
             ["heroku", "pg:psql", "--app", app, "--file", "read.sql"],
             cwd=work,
@@ -431,18 +629,19 @@ def run_export(as_of: datetime, levels: tuple[str, ...], *, app: str) -> Behavio
             timeout=600,
             check=False,
         )
-        missing = [n for n in (CARD_FILE, DISCOVER_FILE, ARENA_FILE) if not (work / n).exists()]
+        missing = [n for n in (DISCOVER_FILE, ARENA_FILE) if not (work / n).exists()]
         if result.returncode or missing:
             # The server's message can quote values; report the shape only.
             raise RuntimeError(
                 f"read-only export failed (exit {result.returncode}, missing {missing})"
             )
         return fold_export(
-            _read_csv(work / CARD_FILE),
+            card_rows,
             _read_csv(work / DISCOVER_FILE),
             _read_csv(work / ARENA_FILE),
             as_of=as_of,
-            excluded_levels=levels,
+            excluded_levels=clean_levels,
+            cards_frozen_at=cards_frozen_at,
         )
 
 
@@ -461,16 +660,41 @@ def main(argv: list[str] | None = None) -> int:
                         help="private JSON output; never overwritten, never posted")
     parser.add_argument("--app", default="bainluck")
     parser.add_argument("--exclude-access-levels", default=",".join(DEFAULT_EXCLUDED_ACCESS_LEVELS))
+    parser.add_argument("--frozen-cards", type=Path,
+                        help="optional point-in-time CardRatingsSnapshot JSON frozen at <= --as-of")
+    parser.add_argument("--freeze-cards-only", action="store_true",
+                        help="write a point-in-time CardRatingsSnapshot JSON at --as-of and exit")
     parser.add_argument("--print-sql", action="store_true",
                         help="print the read-only program and exit without connecting")
     args = parser.parse_args(argv)
     levels = tuple(x.strip() for x in args.exclude_access_levels.split(",") if x.strip())
     if args.print_sql:
-        print(psql_program(args.as_of, levels))
+        program = (
+            card_freeze_psql_program(args.as_of, levels)
+            if args.freeze_cards_only
+            else psql_program(args.as_of, levels)
+        )
+        print(program)
         return 0
     if args.as_of > datetime.now(UTC):
         parser.error("--as-of is in the future")
-    export = run_export(args.as_of, levels, app=args.app)
+    if args.freeze_cards_only:
+        snapshot = run_freeze_cards(args.as_of, levels, app=args.app)
+        with args.out.open("x", encoding="utf-8") as handle:
+            json.dump(snapshot.to_json(), handle, sort_keys=True)
+        print(json.dumps({
+            "schema": snapshot.schema,
+            "frozen_at": snapshot.frozen_at,
+            "excluded_access_levels": list(snapshot.excluded_access_levels),
+            "card_bucket_rows": len(snapshot.rows),
+        }, sort_keys=True))
+        return 0
+    frozen_cards = (
+        CardRatingsSnapshot.from_json(json.loads(args.frozen_cards.read_text(encoding="utf-8")))
+        if args.frozen_cards is not None
+        else None
+    )
+    export = run_export(args.as_of, levels, app=args.app, frozen_cards=frozen_cards)
     with args.out.open("x", encoding="utf-8") as handle:
         json.dump(export.to_json(), handle, sort_keys=True)
     print(json.dumps(summarize(export), sort_keys=True))
@@ -483,6 +707,8 @@ if __name__ == "__main__":
 
 __all__ = [
     "BehavioralExport",
+    "CardRatingsSnapshot",
+    "card_freeze_psql_program",
     "fold_export",
     "psql_program",
     "summarize",

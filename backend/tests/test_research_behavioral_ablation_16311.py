@@ -254,16 +254,87 @@ def test_warehouse_run_reads_market_ids_and_seals(tmp_path: Path, monkeypatch) -
 # ---------------------------------------------------------------------------
 
 
+def test_short_fold_never_turns_more_great_and_more_dull_tradeoff_into_a_win() -> None:
+    """Checker #16340 case 1: short fold 4 must not turn +17 Great / +12 Dull into a win."""
+    items, by_atom = _world(400)
+    cards, discover = {}, {}
+    for it in items:
+        market = by_atom[it.atom_id]
+        if it.canonical_grade == "keep":
+            cards[market], discover[market] = _card(3, 40, not_interesting=20), _disc(1, 40, 200)
+        else:
+            cards[market], discover[market] = _card(40, 2), _disc(30, 1, 200)
+    profiles = _profiles(_export(cards, discover))
+
+    def _trim_fold4(limit: int):
+        kept = []
+        fold4_seen = 0
+        for it in items:
+            if it.cv_fold == 4:
+                if fold4_seen >= limit:
+                    continue
+                fold4_seen += 1
+            kept.append(it)
+        return kept
+
+    rep_20 = ba.run_ablation(_trim_fold4(20), [], market_by_atom=by_atom, profiles=profiles)
+    rep_19 = ba.run_ablation(_trim_fold4(19), [], market_by_atom=by_atom, profiles=profiles)
+    assert rep_20["verdict"] == "mixed_more_great_and_more_dull_offline"
+    assert rep_20["comparison"]["eligible_top_k_folds"] == 5
+    assert rep_20["comparison"]["eligible_top_k_slots"] == 100
+
+    cmp_19 = rep_19["comparison"]
+    assert cmp_19["eligible_top_k_folds"] == 4
+    assert cmp_19["eligible_top_k_slots"] == 80
+    assert cmp_19["delta_great_at_20"] is not None and cmp_19["delta_great_at_20"] > 0
+    assert cmp_19["delta_dull_at_20"] is not None and cmp_19["delta_dull_at_20"] > 0
+    assert cmp_19["exact_discordant_test"]["p_value_one_sided"] < 0.05
+    assert rep_19["verdict"] == "mixed_more_great_and_more_dull_offline"
+    assert [r["included_in_top_k"] for r in rep_19["per_fold"]] == [True, True, True, True, False]
+
+
+def test_missing_dull_change_withholds_win(monkeypatch) -> None:
+    items, by_atom = _world()
+    orig_metrics = ba.ev._compute_slice_metrics
+
+    def _drop_dull(held, scores, *, k):
+        res = orig_metrics(held, scores, k=k)
+        return {**res, "dull_at_20": None} if held and held[0].cv_fold == 0 else res
+
+    monkeypatch.setattr(ba.ev, "_compute_slice_metrics", _drop_dull)
+    report = ba.run_ablation(
+        items, [], market_by_atom=by_atom,
+        profiles=_profiles(_signal_export(items, by_atom, informative=True)),
+        base_factory=engine.B0_Random,
+    )
+    assert report["comparison"]["eligible_top_k_folds"] == 4
+    assert report["comparison"]["eligible_top_k_slots"] == 80
+    assert report["verdict"] != "no_full_top_k_folds"
+
+
 def test_read_only_program_shape() -> None:
     program = bx.psql_program(AS_OF, bx.DEFAULT_EXCLUDED_ACCESS_LEVELS)
     lines = program.strip().splitlines()
     assert lines[1] == "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;"
     assert lines[-1] == "ROLLBACK;"
-    assert program.count("\\copy (") == 3
+    assert program.count("\\copy (") == 2
+    assert "guess_card_ratings" not in program
     assert not re.search(r"\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE|GRANT)\b", program, re.I)
     for forbidden in ("email", "item_name", "session_id", "card_a_title", "note"):
         assert forbidden not in program
     assert "provenance" in program and "'2026-01-15 00:00:00+00'" in program
+
+    freeze_program = bx.card_freeze_psql_program(AS_OF, bx.DEFAULT_EXCLUDED_ACCESS_LEVELS)
+    flines = freeze_program.strip().splitlines()
+    assert flines[1] == "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;"
+    assert flines[-1] == "ROLLBACK;"
+    assert freeze_program.count("\\copy (") == 1
+    assert "guess_card_ratings" in freeze_program
+    assert "updated_at < TIMESTAMPTZ '2026-01-15 00:00:00+00'" in freeze_program
+    assert "created_at >= TIMESTAMPTZ '2026-01-15 00:00:00+00'" in freeze_program
+    assert not re.search(
+        r"\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE|GRANT)\b", freeze_program, re.I
+    )
 
 
 def test_exporter_rejects_unsafe_parameters() -> None:
@@ -327,27 +398,183 @@ def test_arena_drops_checks_graders_fixtures_and_unattributed_duels() -> None:
                         "non_market_cards": 4, "malformed_duels": 8}
 
 
+def test_card_cutoff_requires_frozen_snapshot_and_blocks_post_cutoff_prior_day_mutations() -> None:
+    """Checker #16340 case 2: Jan 9 bucket mutated at Jan 10 00:01 AM PT."""
+    cutoff = datetime(2026, 1, 10, 0, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+    after_cutoff = cutoff + timedelta(minutes=1)
+
+    pre_cutoff_row = {
+        "day_pt": "2026-01-09",
+        "card_id": "srv-5",
+        "market_id": "101",
+        "updated_at": "2026-01-09T23:55:00-08:00",
+        "card_up": "2",
+        "card_down": "1",
+        "down_confusing": "0",
+        "grader_up": "1",
+        "grader_down": "0",
+    }
+    post_cutoff_mutated_row = {
+        **pre_cutoff_row,
+        "updated_at": "2026-01-10T00:01:00-08:00",
+        "card_up": "3",
+        "down_confusing": "1",
+    }
+
+    # Unfrozen live rows are withheld completely before and after 12:01 AM PT.
+    unfrozen_before = bx.fold_export([pre_cutoff_row], [], [], as_of=cutoff)
+    unfrozen_after = bx.fold_export([post_cutoff_mutated_row], [], [], as_of=cutoff)
+    assert unfrozen_before.cards == {} and unfrozen_before.cards_status == "withheld_unfrozen"
+    assert unfrozen_after.cards == {} and unfrozen_after.cards_status == "withheld_unfrozen"
+    assert unfrozen_after.exclusions["cards"] == {"withheld_unfrozen_card_votes": 4}
+
+    # Frozen at cutoff preserves exact pre-cutoff state (1 up, 1 down, 0 late reason).
+    frozen = bx.fold_export([pre_cutoff_row], [], [], as_of=cutoff, cards_frozen_at=cutoff)
+    assert frozen.cards_status == "frozen_snapshot"
+    assert frozen.cards == {
+        "101": {
+            "up": 1, "down": 1, "unknown_subject": 0, "too_hard": 0,
+            "too_obvious": 0, "confusing": 0, "not_interesting": 0,
+        }
+    }
+
+    # A mutated row stamped at 12:01 AM PT is excluded at the Jan 10 midnight PT cutoff.
+    leaked_attempt, ex = bx.fold_card_rows([post_cutoff_mutated_row], as_of=cutoff)
+    assert leaked_attempt == {}
+    assert ex == {"post_cutoff_or_unverifiable_card_votes": 4}
+
+    # A snapshot stamped after cutoff is rejected outright.
+    with pytest.raises(ValueError):
+        bx.fold_export([post_cutoff_mutated_row], [], [], as_of=cutoff, cards_frozen_at=after_cutoff)
+
+    # Snapshot round-trip validates schema and timezone-aware frozen_at.
+    snap = bx.CardRatingsSnapshot(
+        frozen_at=bx._as_of_literal(cutoff),
+        excluded_access_levels=bx.DEFAULT_EXCLUDED_ACCESS_LEVELS,
+        rows=[pre_cutoff_row],
+    )
+    assert bx.CardRatingsSnapshot.from_json(json.loads(json.dumps(snap.to_json()))) == snap
+
+
+def test_discover_excluded_events_never_erase_valid_reader_like() -> None:
+    """Checker #16340 case 3: unknown-provenance or grader events cannot shadow a user like."""
+    sql = bx.discover_sql(AS_OF, bx.DEFAULT_EXCLUDED_ACCESS_LEVELS)
+    # The eligibility predicate must live inside latest_like BEFORE DISTINCT ON.
+    latest_section = sql.split("latest_like AS (", 1)[1].split("likes AS (", 1)[0]
+    assert "provenance = 'user'" in latest_section
+    assert "NOT by_grader" in latest_section
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        """
+        CREATE TABLE users (id INTEGER PRIMARY KEY, access_level TEXT);
+        CREATE TABLE discover_interactions (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER,
+            item_type TEXT,
+            item_id TEXT,
+            action TEXT,
+            created_at TEXT,
+            provenance TEXT
+        );
+        INSERT INTO users VALUES (1, 'reader'), (2, 'admin');
+        """
+    )
+
+    def _active_likes(events: list[tuple]) -> int:
+        conn.execute("DELETE FROM discover_interactions")
+        conn.executemany(
+            "INSERT INTO discover_interactions VALUES (?, ?, 'futures', '200', ?, ?, ?)",
+            events,
+        )
+        # SQLite equivalent of discover_sql's base + latest_like + likes CTEs.
+        row = conn.execute(
+            """
+            WITH base AS (
+              SELECT d.id, d.user_id, d.item_id, d.action, d.created_at,
+                     COALESCE(d.provenance, 'unknown') AS provenance,
+                     CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END AS by_grader
+                FROM discover_interactions d
+                LEFT JOIN users u ON u.id = d.user_id AND u.access_level IN ('labeler','admin','owner')
+               WHERE d.item_type = 'futures'
+                 AND d.created_at < '2026-01-15T00:00:00+00:00'
+            ),
+            eligible_likes AS (
+              SELECT *
+                FROM base
+               WHERE action IN ('like', 'like_undo')
+                 AND user_id IS NOT NULL
+                 AND provenance = 'user'
+                 AND by_grader = 0
+            ),
+            latest_like AS (
+              SELECT e.item_id, e.action
+                FROM eligible_likes e
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM eligible_likes e2
+                  WHERE e2.user_id = e.user_id AND e2.item_id = e.item_id
+                    AND (e2.created_at > e.created_at OR (e2.created_at = e.created_at AND e2.id > e.id))
+               )
+            )
+            SELECT count(*) FROM latest_like WHERE action = 'like'
+            """
+        ).fetchone()
+        return int(row[0])
+
+    t1 = "2026-01-14T10:00:00+00:00"
+    t2 = "2026-01-14T11:00:00+00:00"
+    t_at_cutoff = "2026-01-15T00:00:00+00:00"
+    assert _active_likes([(1, 1, "like", t1, "user")]) == 1
+    assert _active_likes([(1, 1, "like", t1, "user"), (2, 1, "like", t2, "unknown")]) == 1
+    assert _active_likes([(1, 1, "like", t1, "user"), (2, 1, "like_undo", t2, "unknown")]) == 1
+    assert _active_likes([(1, 1, "like", t1, "user"), (2, 1, "like_undo", t_at_cutoff, "user")]) == 1
+    assert _active_likes([(1, 1, "like", t1, "user"), (2, 1, "like_undo", t2, "user")]) == 0
+    # Excluded grader undo never removes a reader's valid like.
+    assert _active_likes([(1, 1, "like", t1, "user"), (2, 2, "like_undo", t2, "user")]) == 1
+    conn.close()
+
+    # Exclusion accounting tracks excluded_like_events on non-user rows.
+    discover, excluded = bx.fold_discover_rows([
+        {"market_id": "200", "provenance": "unknown", "by_grader": "f",
+         "impressions": "0", "detail_clicks": "0", "dismiss_readers": "0",
+         "active_like_readers": "0", "excluded_like_events": "2"},
+    ])
+    assert discover == {}
+    assert excluded == {"provenance_unknown": 2}
+
+
 def test_export_round_trips_and_its_receipt_names_no_market() -> None:
     export = bx.fold_export(
-        [{"card_id": "srv-5", "market_id": "4242", "card_up": "3", "card_down": "1"}],
+        [{
+            "day_pt": "2026-01-14",
+            "card_id": "srv-5",
+            "market_id": "4242",
+            "updated_at": "2026-01-14T23:00:00+00:00",
+            "card_up": "3",
+            "card_down": "1",
+        }],
         [{"market_id": "4243", "provenance": "user", "by_grader": "f", "impressions": "9",
           "detail_clicks": "0", "dismiss_readers": "0", "active_like_readers": "1"}],
         [{"card_a": "4242", "card_b": "4244", "verdict": "b_better", "is_check": "false",
           "expert": "f", "has_player": "t", "by_grader": "f", "a_is_market": "t",
           "b_is_market": "t", "n": "2"}],
         as_of=AS_OF,
+        cards_frozen_at=AS_OF,
     )
     assert bx.BehavioralExport.from_json(json.loads(json.dumps(export.to_json()))) == export
     receipt = json.dumps(bx.summarize(export))
     assert "4242" not in receipt and "4243" not in receipt and "4244" not in receipt
     assert bx.summarize(export)["arena_duels"] == 2
+    assert bx.summarize(export)["cards_status"] == "frozen_snapshot"
     with pytest.raises(ValueError):
         bx.BehavioralExport.from_json({**export.to_json(), "schema": "other"})
 
 
 EXPORT_READS = {
-    "guess_card_ratings": ("day_pt", "card_id", "card_up", "card_down", *(f"down_{r}" for r in bx.DOWN_REASONS)),
-    "guess_card_user_ratings": ("user_id", "day_pt", "card_id", "target", "vote", "reason"),
+    "guess_card_ratings": (
+        "day_pt", "card_id", "updated_at", "card_up", "card_down", *(f"down_{r}" for r in bx.DOWN_REASONS)
+    ),
+    "guess_card_user_ratings": ("user_id", "day_pt", "card_id", "target", "vote", "reason", "created_at"),
     "guess_rodeo_cards": ("id", "market_id"),
     "discover_interactions": ("id", "user_id", "item_type", "item_id", "action", "created_at", "provenance"),
     "ranking_grades": ("surface", "expert", "graded_at", "served_card_json"),
@@ -360,11 +587,15 @@ def test_every_column_the_exporter_reads_exists_in_the_models() -> None:
     """The four-layer audit went stale against the schema (#12516); this export may not."""
     from app.models.models import Base
 
-    program = bx.psql_program(AS_OF, bx.DEFAULT_EXCLUDED_ACCESS_LEVELS)
+    combined = (
+        bx.psql_program(AS_OF, bx.DEFAULT_EXCLUDED_ACCESS_LEVELS)
+        + "\n"
+        + bx.card_freeze_psql_program(AS_OF, bx.DEFAULT_EXCLUDED_ACCESS_LEVELS)
+    )
     for table, columns in EXPORT_READS.items():
-        assert table in Base.metadata.tables and f" {table} " in program
+        assert table in Base.metadata.tables and f" {table} " in combined
         for column in columns:
             assert column in Base.metadata.tables[table].c, f"{table}.{column}"
-            assert column in program, f"{table}.{column}"
+            assert column in combined, f"{table}.{column}"
     for key in ("card_a_id", "card_b_id", "verdict", "is_check", "user_id"):
-        assert f"served_card_json->>'{key}'" in program
+        assert f"served_card_json->>'{key}'" in combined
