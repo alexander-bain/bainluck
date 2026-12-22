@@ -913,13 +913,21 @@ async def _load_staged_draft_cards(
     prior_offered_draft_keys: set[str],
     eligibility_known: bool = True,
     target_card_id: Optional[int] = None,
+    raise_on_error: bool = False,
 ) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
     """Deal curated wave-matched draft cards strictly scoped to the designated owner.
 
     Fails closed (returns ``([], None)``) whenever eligibility is unknown, the
-    caller is not the designated owner, or any snapshot/grade check fails.
+    caller is not the designated owner, or any snapshot/grade check fails. When
+    ``raise_on_error`` is True, transient/non-missing read failures raise
+    ``DurableWriteError`` so callers return a retryable HTTP 503 instead of
+    falling through to Practice or declaring the pool empty.
     """
     if not eligibility_known:
+        if raise_on_error:
+            raise DurableWriteError(
+                "Taste Arena grading history is temporarily unavailable"
+            )
         return [], None
     if str(level or "").strip().lower() != "owner":
         return [], None
@@ -951,6 +959,10 @@ async def _load_staged_draft_cards(
             or batches_res.envelope.identity != batches_identity
             or not isinstance(batches_res.envelope.payload, dict)
         ):
+            if raise_on_error:
+                raise DurableWriteError(
+                    "Taste Arena staged draft store is temporarily unavailable"
+                )
             return [], None
         batches = batches_res.envelope.payload
         if not batches:
@@ -974,6 +986,10 @@ async def _load_staged_draft_cards(
         ):
             archived_keys = {str(k) for k in arch_res.envelope.payload["archived"]}
         else:
+            if raise_on_error:
+                raise DurableWriteError(
+                    "Taste Arena draft archive store is temporarily unavailable"
+                )
             return [], None
 
         wave_ranks: dict[str, tuple[int, int]] = {}
@@ -1179,8 +1195,16 @@ async def _load_staged_draft_cards(
             "no_pairs_available": True,
             "wave_complete": False,
         }
+    except DurableWriteError:
+        if raise_on_error:
+            raise
+        return [], None
     except Exception as exc:  # noqa: BLE001 — fail closed on any unknown eligibility error
         logger.debug("taste_arena staged draft load skipped: %s", type(exc).__name__)
+        if raise_on_error:
+            raise DurableWriteError(
+                "Taste Arena staged wave history is temporarily unavailable"
+            ) from exc
         return [], None
 
 
@@ -1208,11 +1232,17 @@ def _append_offered_title_keys(profile: dict[str, Any], titles: list[Any]) -> No
 
 
 async def _load_live_candidate_cards(
-    db: AsyncSession, *, exclude_ids: set[int]
+    db: AsyncSession,
+    *,
+    exclude_ids: set[int],
+    seen_title_keys: Optional[set[str]] = None,
+    raise_on_error: bool = False,
 ) -> list[dict[str, Any]]:
+    page_size = 250
+    max_pages = 40
     try:
         tier_priority = case((FuturesMarket.market_tier <= 3, 0), else_=1)
-        stmt = (
+        base_stmt = (
             select(FuturesMarket)
             .where(FuturesMarket.status == "open", FuturesMarket.event_id.is_(None))
             .order_by(
@@ -1220,53 +1250,77 @@ async def _load_live_candidate_cards(
                 FuturesMarket.volume_24h.desc().nullslast(),
                 FuturesMarket.id.desc(),
             )
-            .limit(250)
         )
-        res = await db.execute(stmt)
-        markets = list(res.scalars().all())
-        if not markets:
-            return []
-        clean_markets: list[FuturesMarket] = []
-        for m in markets:
-            if _is_disallowed_arena_market_title(m.name or "", _format_category(m)):
-                continue
-            src = getattr(m, "source", None)
-            ext = getattr(m, "external_id", None)
-            if src and ext:
-                fk = fun_item_key((str(src).strip().lower(), str(ext).strip()))
-                if fun_reserved(FUN_SINGLES, fk):
-                    continue
-            clean_markets.append(m)
-        if not clean_markets:
-            return []
-        market_ids = [int(m.id) for m in clean_markets if int(m.id) not in exclude_ids]
-        if not market_ids:
-            return []
-        out_res = await db.execute(
-            select(FuturesOutcome).where(FuturesOutcome.market_id.in_(market_ids))
-        )
-        grouped: dict[int, list[FuturesOutcome]] = {}
-        for outcome in out_res.scalars().all():
-            grouped.setdefault(int(outcome.market_id), []).append(outcome)
+        queried_raw_ids: set[int] = set()
         cards: list[dict[str, Any]] = []
-        seen_batch_title_keys: set[str] = set()
-        for market in clean_markets:
-            mid = int(market.id)
-            if mid in exclude_ids or mid not in grouped:
-                continue
-            built = _build_card_record_from_market(
-                market, grouped[mid], enforce_quality=True
-            )
-            if not built or not built["title"]:
-                continue
-            tkey = _normalize_arena_title_key(built["title"])
-            if not tkey or tkey in seen_batch_title_keys:
-                continue
-            seen_batch_title_keys.add(tkey)
-            cards.append(built)
+        seen_batch_title_keys: set[str] = set(seen_title_keys or ())
+        for page_idx in range(max_pages):
+            offset = page_idx * page_size
+            res = await db.execute(base_stmt.limit(page_size).offset(offset))
+            markets = list(res.scalars().all())
+            if not markets:
+                break
+            new_markets = [
+                m
+                for m in markets
+                if getattr(m, "id", None) is not None and int(m.id) not in queried_raw_ids
+            ]
+            if not new_markets:
+                # Prevents repeated scans on mock DBs that ignore OFFSET.
+                break
+            queried_raw_ids.update(int(m.id) for m in new_markets)
+            clean_markets: list[FuturesMarket] = []
+            for m in new_markets:
+                mid = int(m.id)
+                if mid in exclude_ids or mid in _FALLBACK_BY_ID:
+                    continue
+                if _is_disallowed_arena_market_title(m.name or "", _format_category(m)):
+                    continue
+                src = getattr(m, "source", None)
+                ext = getattr(m, "external_id", None)
+                if src and ext:
+                    fk = fun_item_key((str(src).strip().lower(), str(ext).strip()))
+                    if fun_reserved(FUN_SINGLES, fk):
+                        continue
+                tkey = _normalize_arena_title_key(m.name)
+                if tkey and tkey in seen_batch_title_keys:
+                    continue
+                clean_markets.append(m)
+            if clean_markets:
+                market_ids = [int(m.id) for m in clean_markets]
+                out_res = await db.execute(
+                    select(FuturesOutcome).where(FuturesOutcome.market_id.in_(market_ids))
+                )
+                grouped: dict[int, list[FuturesOutcome]] = {}
+                for outcome in out_res.scalars().all():
+                    grouped.setdefault(int(outcome.market_id), []).append(outcome)
+                for market in clean_markets:
+                    mid = int(market.id)
+                    if mid in exclude_ids or mid not in grouped:
+                        continue
+                    built = _build_card_record_from_market(
+                        market, grouped[mid], enforce_quality=True
+                    )
+                    if not built or not built["title"]:
+                        continue
+                    tkey = _normalize_arena_title_key(built["title"])
+                    if not tkey or tkey in seen_batch_title_keys:
+                        continue
+                    seen_batch_title_keys.add(tkey)
+                    cards.append(built)
+            if (_has_same_kind_pair(cards) and len(cards) >= 20) or len(markets) < page_size:
+                break
         return cards
+    except DurableWriteError:
+        if raise_on_error:
+            raise
+        return []
     except Exception as exc:  # noqa: BLE001 — fall back cleanly if DB sparse/unavailable
         logger.debug("taste_arena live card query failed, using fallback deck: %s", exc)
+        if raise_on_error:
+            raise DurableWriteError(
+                "Taste Arena market inventory is temporarily unavailable"
+            ) from exc
         return []
 
 
@@ -1617,6 +1671,7 @@ async def build_next_duel(
             seen_ids=profile_seen,
             prior_offered_draft_keys=prior_offered_draft_keys,
             eligibility_known=eligibility_known,
+            raise_on_error=True,
         )
 
     if deck_meta is not None and (
@@ -1636,7 +1691,12 @@ async def build_next_duel(
             raise DurableWriteError(
                 "Taste Arena grading history is temporarily unavailable"
             )
-        live_cards = await _load_live_candidate_cards(db, exclude_ids=graded_ids)
+        live_cards = await _load_live_candidate_cards(
+            db,
+            exclude_ids=graded_ids,
+            seen_title_keys=seen_title_keys,
+            raise_on_error=True,
+        )
         unseen: list[dict[str, Any]] = []
         unseen_title_keys: set[str] = set()
         for c in live_cards:

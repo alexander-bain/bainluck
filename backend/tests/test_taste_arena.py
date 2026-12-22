@@ -1041,7 +1041,7 @@ def test_cross_worker_original_offer_preserved_when_live_card_reorders_or_evicts
         ],
     }
 
-    async def _fake_deal_cards(_db, *, exclude_ids):
+    async def _fake_deal_cards(_db, *, exclude_ids, **_kwargs):
         return [original_card_a, original_card_b]
 
     async def _fake_changed_lookup(_db, card_id, cached, **_kwargs):
@@ -1123,7 +1123,7 @@ def test_cold_worker_companion_quip_matches_warm_worker_when_live_card_changes()
         db = _make_mock_db()
         app, _ = _build_test_app(level="labeler", user_id=151 if cold else 150, db=db)
 
-        async def _fake_deal(_db, *, exclude_ids):
+        async def _fake_deal(_db, *, exclude_ids, **_kwargs):
             return [orig_card_a, orig_card_b]
 
         async def _fake_lookup(_db, card_id, cached, **_kwargs):
@@ -1193,7 +1193,7 @@ def test_build_next_duel_shuffles_multi_option_order_so_favorite_not_always_firs
     db = _make_mock_db()
     app, _ = _build_test_app(level="labeler", user_id=152, db=db)
 
-    async def _fake_deal(_db, *, exclude_ids):
+    async def _fake_deal(_db, *, exclude_ids, **_kwargs):
         return [multi_a, multi_b]
 
     first_ids: set[str] = set()
@@ -1294,7 +1294,7 @@ def test_cold_worker_prelock_unavailable_recomputes_quip_from_recovered_offer():
     app, _ = _build_test_app(level="labeler", user_id=154, db=db)
     read_calls = {"n": 0}
 
-    async def _fake_deal(_db, *, exclude_ids):
+    async def _fake_deal(_db, *, exclude_ids, **_kwargs):
         return [orig_card_a, orig_card_b]
 
     async def _fake_lookup(_db, card_id, cached, **_kwargs):
@@ -1906,7 +1906,7 @@ def test_staged_draft_waveless_only_excluded_and_unknown_eligibility_fails_close
         source="labeling",
     )
 
-    # 1. Corrupt archive snapshot -> fail closed (live_pool)
+    # 1. Corrupt archive snapshot -> fail closed with retryable 503 (never consumes Practice!)
     store[drafts_svc._archive_identity(owner_uid)] = DurableEnvelope.build(
         identity=drafts_svc._archive_identity(owner_uid),
         schema_version=drafts_svc.ARCHIVE_VERSION,
@@ -1914,8 +1914,8 @@ def test_staged_draft_waveless_only_excluded_and_unknown_eligibility_fails_close
         source="labeling",
     )
     with _patch_store(fake_read, fake_publish, fake_cas):
-        res = TestClient(owner_app).get("/api/admin/taste-arena/next-duel").json()
-        assert res["deck"]["mode"] == "live_pool"
+        res = TestClient(owner_app).get("/api/admin/taste-arena/next-duel")
+        assert res.status_code == 503
     store.pop(drafts_svc._archive_identity(owner_uid), None)
 
     # 2. Failed profile read -> eligibility_known=False -> live_pool (no private drafts)
@@ -2306,12 +2306,10 @@ def test_archive_outage_alternating_replay_excludes_drafts_when_unavailable():
         owner_app, _ = _build_test_app(level="owner", user_id=owner_uid, db=_make_mock_db())
         with _patch_store(_alternating_read, fake_publish, fake_cas):
             client = TestClient(owner_app)
-            # 1. ok -> archive missing (empty) -> unavailable excludes drafts cleanly!
+            # 1. ok -> archive missing (empty) -> unavailable returns retryable 503 (never consumes Practice!)
             phase["state"] = "unavailable"
-            outage = client.get("/api/admin/taste-arena/next-duel").json()
-            assert outage["deck"]["mode"] == "live_pool"
-            assert outage["card_a"]["id"] < svc._STAGED_ID_BASE
-            assert outage["card_b"]["id"] < svc._STAGED_ID_BASE
+            outage = client.get("/api/admin/taste-arena/next-duel")
+            assert outage.status_code == 503
 
             # 2. Restored ok -> drafts become eligible again
             phase["state"] = "ok"
@@ -3778,6 +3776,449 @@ def test_practice_history_read_timeout_returns_503_then_retries_cleanly_and_empt
             assert data["duel_id"].startswith("stop_")
             assert data["deck"]["mode"] == "practice_exhausted"
             assert data["deck"]["no_pairs_available"] is True
+
+
+def test_wave_read_failure_returns_503_without_consuming_practice_cards():
+    from app.services import private_card_drafts as drafts_svc
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+
+    def _clean_ext(venue: str, prefix: str) -> str:
+        return next(
+            f"{prefix}-{i}"
+            for i in range(500)
+            if not fun_reserved(FUN_SINGLES, fun_item_key((venue, f"{prefix}-{i}")))
+        )
+
+    owner_uid = 801
+    draft_items = [
+        {
+            "item_key": f"w9-{i:02d}",
+            "draft_id": f"d-{i:02d}",
+            "kind": "binary",
+            "card": {
+                "title": f"Synthetic wave item {i}?",
+                "category": "Tech",
+                "date_line": "Open",
+                "layout": "binary",
+                "preview_rows": [
+                    {"label": "Yes", "percent": 55},
+                    {"label": "No", "percent": 45},
+                ],
+            },
+        }
+        for i in range(50)
+    ]
+    w9_payload = {"research-w9-discover-50": draft_items}
+    live_a = SimpleNamespace(
+        id=805001,
+        name="Will Harbor Bridge reopen ahead of summer schedule?",
+        category="Transit",
+        llm_sport_category=None,
+        llm_league=None,
+        resolution_date=None,
+        commence_time=None,
+        close_time=None,
+        end_date=None,
+        status="open",
+        event_id=None,
+        market_tier=2,
+        volume_24h=3100.0,
+        source="kalshi",
+        external_id=_clean_ext("kalshi", "SYN-WAVE-LIVE-A"),
+        market_metadata=None,
+    )
+    live_b = SimpleNamespace(
+        id=805002,
+        name="Will Pinebrook Museum pass its attendance goal?",
+        category="Culture",
+        llm_sport_category=None,
+        llm_league=None,
+        resolution_date=None,
+        commence_time=None,
+        close_time=None,
+        end_date=None,
+        status="open",
+        event_id=None,
+        market_tier=2,
+        volume_24h=2900.0,
+        source="polymarket",
+        external_id=_clean_ext("polymarket", "SYN-WAVE-LIVE-B"),
+        market_metadata=None,
+    )
+    live_outcomes = [
+        SimpleNamespace(market_id=805001, name="Yes", current_probability=0.61),
+        SimpleNamespace(market_id=805001, name="No", current_probability=0.39),
+        SimpleNamespace(market_id=805002, name="Yes", current_probability=0.42),
+        SimpleNamespace(market_id=805002, name="No", current_probability=0.58),
+    ]
+
+    for answered_count, expected_mode in ((49, "no_pairs_left"), (50, "wave_complete")):
+        draft_grade_rows = [
+            ("research-w9-discover-50", f"w9-{i:02d}", f"user:{owner_uid}")
+            for i in range(answered_count)
+        ]
+
+        class _FaultyWaveDB:
+            def __init__(self):
+                self.fault = None  # "draft_grades" | "arena_grades"
+
+            async def execute(self, stmt):
+                sql = str(stmt)
+                res = MagicMock()
+                res.all.return_value = []
+                res.scalars.return_value.all.return_value = []
+                if "FROM ranking_grades" in sql:
+                    if "ranking_grades.slate_id" in sql:
+                        if self.fault == "draft_grades":
+                            self.fault = None
+                            raise TimeoutError("draft grade read timeout")
+                        res.all.return_value = list(draft_grade_rows)
+                    elif "surface !=" in sql:
+                        res.all.return_value = []
+                    else:
+                        if self.fault == "arena_grades":
+                            self.fault = None
+                            raise TimeoutError("arena grade read timeout")
+                        res.all.return_value = []
+                elif "FROM futures_markets" in sql:
+                    if "SELECT futures_markets.name" in sql:
+                        res.all.return_value = []
+                    else:
+                        res.scalars.return_value.all.return_value = [live_a, live_b]
+                elif "FROM futures_outcomes" in sql:
+                    res.scalars.return_value.all.return_value = list(live_outcomes)
+                return res
+
+        store, fake_read, fake_publish, fake_cas = _make_fake_store()
+        valid_drafts_env = DurableEnvelope.build(
+            identity=drafts_svc._identity(owner_uid),
+            schema_version=drafts_svc.VERSION,
+            payload=w9_payload,
+            source="labeling",
+        )
+        corrupt_archive_env = DurableEnvelope.build(
+            identity=drafts_svc._archive_identity(owner_uid),
+            schema_version=drafts_svc.ARCHIVE_VERSION,
+            payload={"not_archived": True},
+            source="labeling",
+        )
+        db = _FaultyWaveDB()
+        app, _ = _build_test_app(
+            level="owner",
+            user_id=owner_uid,
+            email="owner@example.com",
+            db=db,
+        )
+        with (
+            _patch_store(fake_read, fake_publish, fake_cas),
+            patch.object(drafts_svc, "designated", return_value=True),
+        ):
+            client = TestClient(app)
+
+            # (a) draft grades timeout, (b) arena grades timeout
+            store[drafts_svc._identity(owner_uid)] = valid_drafts_env
+            store.pop(drafts_svc._archive_identity(owner_uid), None)
+            for fault_name in ("draft_grades", "arena_grades"):
+                db.fault = fault_name
+                r = client.get("/api/admin/taste-arena/next-duel?free_play=false")
+                assert r.status_code == 503
+                prof_env = store.get(svc.profile_identity(owner_uid))
+                assert prof_env is None or not prof_env.payload.get("offered_card_ids")
+
+            # (c) failed/non-missing draft snapshot read (ok=False)
+            async def _corrupt_draft_read(db_arg, identity, *, expected_version, max_age_s, now=None):
+                if identity == drafts_svc._identity(owner_uid):
+                    return EnvelopeRead(status="corrupt", tier="durable")
+                return await fake_read(
+                    db_arg, identity, expected_version=expected_version, max_age_s=max_age_s, now=now
+                )
+
+            with patch.object(svc, "read_snapshot", side_effect=_corrupt_draft_read):
+                r_draft = client.get("/api/admin/taste-arena/next-duel?free_play=false")
+            assert r_draft.status_code == 503
+
+            # (d) corrupt non-missing archive snapshot
+            store[drafts_svc._archive_identity(owner_uid)] = corrupt_archive_env
+            r_arch = client.get("/api/admin/taste-arena/next-duel?free_play=false")
+            assert r_arch.status_code == 503
+            store.pop(drafts_svc._archive_identity(owner_uid), None)
+
+            # Fault cleared: reload wave shows wave stop cleanly, NOT Practice consumption.
+            wave_stop = client.get("/api/admin/taste-arena/next-duel?free_play=false")
+            assert wave_stop.status_code == 200
+            assert wave_stop.json()["deck"]["mode"] == expected_mode
+
+            # First explicit Practice request STILL receives the intact live pair!
+            practice = client.get("/api/admin/taste-arena/next-duel?free_play=true")
+            assert practice.status_code == 200
+            body = practice.json()
+            assert body["deck"]["mode"] == "live_pool"
+            assert {body["card_a"]["id"], body["card_b"]["id"]} == {805001, 805002}
+
+
+def test_inventory_market_or_outcome_timeout_returns_503_then_retries_and_empty_control():
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+
+    def _clean_ext(venue: str, prefix: str) -> str:
+        return next(
+            f"{prefix}-{i}"
+            for i in range(500)
+            if not fun_reserved(FUN_SINGLES, fun_item_key((venue, f"{prefix}-{i}")))
+        )
+
+    m_a = SimpleNamespace(
+        id=806001,
+        name="Will Meadowbrook open its botanical dome this spring?",
+        category="Culture",
+        llm_sport_category=None,
+        llm_league=None,
+        resolution_date=None,
+        commence_time=None,
+        close_time=None,
+        end_date=None,
+        status="open",
+        event_id=None,
+        market_tier=2,
+        volume_24h=2200.0,
+        source="kalshi",
+        external_id=_clean_ext("kalshi", "SYN-INV-A"),
+        market_metadata=None,
+    )
+    m_b = SimpleNamespace(
+        id=806002,
+        name="Will Cedarline publish its electric ferry route map?",
+        category="Transit",
+        llm_sport_category=None,
+        llm_league=None,
+        resolution_date=None,
+        commence_time=None,
+        close_time=None,
+        end_date=None,
+        status="open",
+        event_id=None,
+        market_tier=2,
+        volume_24h=2000.0,
+        source="polymarket",
+        external_id=_clean_ext("polymarket", "SYN-INV-B"),
+        market_metadata=None,
+    )
+    outcomes = [
+        SimpleNamespace(market_id=806001, name="Yes", current_probability=0.52),
+        SimpleNamespace(market_id=806001, name="No", current_probability=0.48),
+        SimpleNamespace(market_id=806002, name="Yes", current_probability=0.37),
+        SimpleNamespace(market_id=806002, name="No", current_probability=0.63),
+    ]
+
+    class _FlakyInvDB:
+        def __init__(self, active_markets, active_outcomes):
+            self.active_markets = active_markets
+            self.active_outcomes = active_outcomes
+            self.fail_target = None  # "markets" | "outcomes"
+
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            if "FROM futures_markets" in sql and "SELECT futures_markets.name" not in sql:
+                if self.fail_target == "markets":
+                    self.fail_target = None
+                    raise TimeoutError("markets lookup timeout")
+                res.scalars.return_value.all.return_value = list(self.active_markets)
+            elif "FROM futures_outcomes" in sql:
+                if self.fail_target == "outcomes":
+                    self.fail_target = None
+                    raise TimeoutError("outcomes lookup timeout")
+                res.scalars.return_value.all.return_value = list(self.active_outcomes)
+            return res
+
+    for free_play in ("false", "true"):
+        for fault in ("markets", "outcomes"):
+            store, fake_read, fake_publish, fake_cas = _make_fake_store()
+            db = _FlakyInvDB([m_a, m_b], outcomes)
+            db.fail_target = fault
+            app, _ = _build_test_app(
+                level="labeler",
+                user_id=806,
+                email="inv@example.com",
+                db=db,
+            )
+            with _patch_store(fake_read, fake_publish, fake_cas):
+                client = TestClient(app)
+                first = client.get(f"/api/admin/taste-arena/next-duel?free_play={free_play}")
+                assert first.status_code == 503
+                assert "practice_exhausted" not in first.text
+                second = client.get(f"/api/admin/taste-arena/next-duel?free_play={free_play}")
+                assert second.status_code == 200
+                body = second.json()
+                assert body["deck"]["mode"] == "live_pool"
+                assert {body["card_a"]["id"], body["card_b"]["id"]} == {806001, 806002}
+
+    # Genuinely empty controls (0 markets, and markets with 0 outcomes) stop cleanly twice.
+    for empty_m, empty_o in (([], []), ([m_a, m_b], [])):
+        store, fake_read, fake_publish, fake_cas = _make_fake_store()
+        db = _FlakyInvDB(empty_m, empty_o)
+        app, _ = _build_test_app(
+            level="labeler",
+            user_id=807,
+            email="emptyinv@example.com",
+            db=db,
+        )
+        with _patch_store(fake_read, fake_publish, fake_cas):
+            client = TestClient(app)
+            for _ in range(2):
+                r = client.get("/api/admin/taste-arena/next-duel?free_play=true")
+                assert r.status_code == 200
+                d = r.json()
+                assert d["duel_id"].startswith("stop_")
+                assert d["deck"]["mode"] == "practice_exhausted"
+
+
+def test_practice_scans_past_250_excluded_open_markets_before_declaring_exhausted():
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+
+    clean_exts = []
+    idx = 0
+    while len(clean_exts) < 252:
+        cand = f"SYN-CAP-{idx:04d}"
+        idx += 1
+        if not fun_reserved(FUN_SINGLES, fun_item_key(("kalshi", cand))):
+            clean_exts.append(cand)
+
+    markets = [
+        SimpleNamespace(
+            id=810001 + i,
+            name=f"Will synthetic city project number {i + 1} finish on time?",
+            category="Tech",
+            llm_sport_category=None,
+            llm_league=None,
+            resolution_date=None,
+            commence_time=None,
+            close_time=None,
+            end_date=None,
+            status="open",
+            event_id=None,
+            market_tier=2,
+            volume_24h=10000.0 - i,
+            source="kalshi",
+            external_id=clean_exts[i],
+            market_metadata=None,
+        )
+        for i in range(252)
+    ]
+    outcomes_by_mid = {
+        m.id: [
+            SimpleNamespace(market_id=m.id, name="Yes", current_probability=0.55),
+            SimpleNamespace(market_id=m.id, name="No", current_probability=0.45),
+        ]
+        for m in markets
+    }
+
+    class _PagedDB:
+        def __init__(self, arena_rows):
+            self.arena_rows = arena_rows
+
+        async def execute(self, stmt):
+            sql = str(stmt)
+            try:
+                params = stmt.compile().params
+            except Exception:
+                params = {}
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            if "FROM ranking_grades" in sql:
+                if "surface !=" in sql:
+                    res.all.return_value = []
+                else:
+                    res.all.return_value = list(self.arena_rows)
+            elif "FROM futures_markets" in sql:
+                if "SELECT futures_markets.name" in sql:
+                    wanted = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            wanted.update(int(x) for x in v if isinstance(x, int))
+                    res.all.return_value = [(m.name,) for m in markets if m.id in wanted]
+                else:
+                    limit = int(params.get("param_1") or 250)
+                    offset = int(params.get("param_2") or 0)
+                    # Extract exact LIMIT/OFFSET even when param names differ across SQLAlchemy versions.
+                    if getattr(stmt, "_limit_clause", None) is not None:
+                        limit = int(stmt._limit_clause.value)
+                    if getattr(stmt, "_offset_clause", None) is not None:
+                        offset = int(stmt._offset_clause.value)
+                    res.scalars.return_value.all.return_value = markets[offset : offset + limit]
+            elif "FROM futures_outcomes" in sql:
+                wanted = set()
+                for v in params.values():
+                    if isinstance(v, (list, tuple, set)):
+                        wanted.update(int(x) for x in v if isinstance(x, int))
+                found = []
+                for mid in wanted:
+                    found.extend(outcomes_by_mid.get(mid, []))
+                res.scalars.return_value.all.return_value = found
+            return res
+
+    # Case (a): 125 saved duels covering top 250 markets -> still finds {810251, 810252}.
+    saved_125 = [
+        (
+            f"{810001 + (2 * i)}:{810002 + (2 * i)}",
+            {
+                "user_id": 811,
+                "card_a_id": 810001 + (2 * i),
+                "card_b_id": 810002 + (2 * i),
+                "card_a_title": markets[2 * i].name,
+                "card_b_title": markets[2 * i + 1].name,
+            },
+        )
+        for i in range(125)
+    ]
+    store_a, read_a, pub_a, cas_a = _make_fake_store()
+    app_a, _ = _build_test_app(
+        level="labeler",
+        user_id=811,
+        email="paged_saved@example.com",
+        db=_PagedDB(saved_125),
+    )
+    with _patch_store(read_a, pub_a, cas_a):
+        client_a = TestClient(app_a)
+        deal = client_a.get("/api/admin/taste-arena/next-duel?free_play=true")
+        assert deal.status_code == 200
+        body = deal.json()
+        assert body["deck"]["mode"] == "live_pool"
+        assert {body["card_a"]["id"], body["card_b"]["id"]} == {810251, 810252}
+        for _ in range(2):
+            stop = client_a.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            assert stop["duel_id"].startswith("stop_")
+            assert stop["deck"]["mode"] == "practice_exhausted"
+
+    # Case (b): 250 unanswered offers in profile -> still finds {810251, 810252}.
+    store_b, read_b, pub_b, cas_b = _make_fake_store()
+    prof_b = svc._default_profile()
+    prof_b["offered_card_ids"] = [810001 + i for i in range(250)]
+    store_b[svc.profile_identity(812)] = DurableEnvelope.build(
+        identity=svc.profile_identity(812),
+        schema_version=svc.PROFILE_SCHEMA_VERSION,
+        payload=prof_b,
+        source="taste_arena",
+    )
+    app_b, _ = _build_test_app(
+        level="labeler",
+        user_id=812,
+        email="paged_offered@example.com",
+        db=_PagedDB([]),
+    )
+    with _patch_store(read_b, pub_b, cas_b):
+        client_b = TestClient(app_b)
+        deal_b = client_b.get("/api/admin/taste-arena/next-duel?free_play=true")
+        assert deal_b.status_code == 200
+        body_b = deal_b.json()
+        assert body_b["deck"]["mode"] == "live_pool"
+        assert {body_b["card_a"]["id"], body_b["card_b"]["id"]} == {810251, 810252}
+        for _ in range(2):
+            stop_b = client_b.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            assert stop_b["duel_id"].startswith("stop_")
+            assert stop_b["deck"]["mode"] == "practice_exhausted"
 
 
 
