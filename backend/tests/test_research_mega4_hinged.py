@@ -69,3 +69,18 @@ def test_simulated_size_and_information():
         assert abs(r["simulated"][k] - r["exact"][k]) < 0.025
     assert r["exact"]["size"] <= 0.05
     assert r["exact"]["power"] < 0.30
+
+
+def test_exact_repair_when_top_contrast_blocks_two_comparisons():
+    pytest.importorskip("numpy")
+    pytest.importorskip("scipy.optimize")
+    examples = [
+        h.Candidate(k, k[0], k[1], None, 0.0, (v,))
+        for k, v in [("ab", 1.0), ("ac", 0.7), ("bd", 0.7)]
+    ]
+    g = {s: s for s in "abcd"}
+    design = h.compile_duels(examples, g, set(), seed=1, n=2)
+    assert design == h.compile_duels(examples[::-1], g, set(), seed=1, n=2)
+    assert {k[0] for k in design[1].values()} == {"ac", "bd"}
+    with pytest.raises(ValueError):
+        h.compile_duels(examples, g, {"d"}, seed=1, n=2)

@@ -26,6 +26,50 @@ def _p(x):
     return 1 / (1 + exp(-min(40, max(-40, x))))
 
 
+def _pack(options, n):
+    """Recover a full slate after a greedy dead end. Exact scalar D objective.
+
+    For several axes the fallback maximizes trace under the same constraints,
+    not the determinant. Refuse if the solver cannot certify feasibility.
+    """
+    if len(options) < n:
+        raise ValueError("insufficient disjoint design")
+    import numpy as np
+
+    try:
+        from scipy.optimize import Bounds, LinearConstraint, milp
+        from scipy.sparse import csc_matrix
+    except ImportError as e:
+        raise ValueError("disjoint packing requires offline solver") from e
+    index = {}
+    rows = []
+    cols = []
+    for j, (_, roots, _) in enumerate(options):
+        for k in sorted(roots, key=repr):
+            rows.append(index.setdefault(k, len(index)))
+            cols.append(j)
+    m = len(options)
+    A = csc_matrix((np.ones(len(rows)), (rows, cols)), shape=(len(index), m))
+    fit = milp(
+        -np.array([v @ v for _, _, v in options]),
+        bounds=Bounds(0, 1),
+        integrality=1,
+        constraints=[
+            LinearConstraint(A, -np.inf, 1),
+            LinearConstraint(np.ones((1, m)), n, n),
+        ],
+        options={"mip_rel_gap": 0.0},
+    )
+    if not fit.success:
+        raise ValueError(
+            "insufficient disjoint design" if fit.status == 2 else "packing uncertified"
+        )
+    x = np.rint(fit.x)
+    if sum(x) != n or np.any(A @ x > 1):
+        raise ValueError("invalid packing")
+    return [options[j][0] for j in np.flatnonzero(x)]
+
+
 def compile_duels(pool, groups, blocked, *, seed, n=50, ridge=1.0):
     """Greedy D-optimal design via the matrix determinant lemma.
 
@@ -75,7 +119,8 @@ def compile_duels(pool, groups, blocked, *, seed, n=50, ridge=1.0):
         available = (o for o in options if not used.intersection(o[1]))
         pick = max(available, key=lambda o: o[2] @ inv @ o[2], default=None)
         if pick is None:
-            raise ValueError("insufficient disjoint design")
+            selected = _pack(options, n)
+            break
         c, roots, v = pick
         u = inv @ v
         inv -= np.outer(u, u) / (1 + v @ u)
@@ -100,6 +145,7 @@ def compile_duels(pool, groups, blocked, *, seed, n=50, ridge=1.0):
 def exact_cluster_p(margins):
     """One-sided random sign test, conditional on each independent block magnitude."""
     histogram = Counter({0: 1})
+    margins = tuple(margins)
     for value in margins:
         if type(value) is not int:
             raise ValueError("integer margins required")
