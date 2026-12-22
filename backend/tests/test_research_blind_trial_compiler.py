@@ -191,14 +191,14 @@ def test_monitor_dependence_without_changing_primary():
     assert rejection([2, 2, 1], [(5, 13)]) > 0.8
 
 
-def test_shadow_excludes_unanswered_and_never_certifies():
+def shadow(n):
     pytest.importorskip("scipy.optimize")
     from tools.research_loop.real_wave_adapter import Archive, Card, Closure
 
     a = Archive.__new__(Archive)
     a.groups = Closure()
     a.atoms = {}
-    for i in range(8):
+    for i in range(n):
         k = f"m{i}"
         r = {
             "atom_id": k,
@@ -226,6 +226,11 @@ def test_shadow_excludes_unanswered_and_never_certifies():
     a.bank = [{"atom_id": "m2"}]
     a.seen = a.roots(["m0", "m1", "m2"])
     a.reserved = a.roots(["m3"])
+    return a
+
+
+def test_shadow_excludes_unanswered_and_never_certifies():
+    a = shadow(8)
     report = trial.snapshot_pressure(a)
     assert report["certified"] is False and report["disjoint_up_to_175"] == 2
     a.atoms["m4"]["active_game"] = True
@@ -233,3 +238,52 @@ def test_shadow_excludes_unanswered_and_never_certifies():
     a.seen = a.roots(["m0", "m2"])
     with pytest.raises(ValueError, match="exclusions"):
         trial.snapshot_pressure(a)
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_shadow_invariant_to_side_order_and_choice(monkeypatch, alias):
+    import json
+
+    from tools.research_loop import multi_index_retrieval as retrieval
+    from tools.research_loop.real_wave_adapter import warehouse
+
+    a = shadow(9)
+    if alias:
+        a.groups.add({"atom_id": "m8", "alias_subject_id": "am5"})
+    # Capture the actual membership and graph, not just equal-sized totals.
+    graphs = []
+    original = retrieval.retrieve
+
+    def capture(pop, **kw):
+        edges = original(pop, **kw)
+        graphs.append((set(pop.markets), set(edges)))
+        return edges
+
+    monkeypatch.setattr(retrieval, "retrieve", capture)
+    for grade, (left, right) in itertools.product(
+        ("left", "right", "both", "neither"), ((4, 5), (5, 4))
+    ):
+        row = {
+            "judgment_uid": "row",
+            "grader_id": "one",
+            "surface": "label_fun_choice",
+            "judgment_type": "pairwise_pref",
+            "is_sealed_eval": 0,
+            "raw_grade": grade,
+            "canonical_grade": grade,
+            "shown_text_json": json.dumps({"grade_encoding": "canonical"}),
+            "atom_ids_json": json.dumps([f"m{left}"]),
+            "right_atom_ids_json": json.dumps([f"m{right}"]),
+        }
+        _, seen, _ = warehouse([row])
+        a.seen = a.roots({"m0", "m1", "m2"} | seen)
+        report = trial.snapshot_pressure(a)
+        assert report["disjoint_up_to_175"] == 1
+        assert report["predicate_edges"] == 2 - int(alias)
+        assert not report["certified"] and not report["offers_created"]
+    expected = {"m6", "m7"} if alias else {"m6", "m7", "m8"}
+    assert (
+        len(graphs) == 8
+        and graphs[0][0] == expected
+        and all(g == graphs[0] for g in graphs)
+    )
