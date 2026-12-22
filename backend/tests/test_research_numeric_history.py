@@ -1,4 +1,4 @@
-"""Numeric exposure replay with synthetic history and no product access."""
+"""Single and bundle exposure replay with synthetic history and no product access."""
 
 import json
 import sys
@@ -252,7 +252,164 @@ def test_reversing_stored_ids_never_changes_bundle_exclusions(db, tmp_path):
 
 
 def test_unrelated_opaque_keys_and_other_members_are_untouched(db, tmp_path):
-    ingest(tmp_path, [record("fun:fixture:absent", 1, "ranking_grades")])
+    ingest(tmp_path, [record("opaque:fixture:absent", 1, "ranking_grades")])
     add(db, 4)
     assert not exposure.offer_components(db, "a")[0]
     assert not exposure.snapshot_exposures(db)
+
+
+def venue_record(source, external, pos):
+    from app.utils import fun_label_batch as fun
+
+    market = ("fixture", external)
+    (card,) = fun.single_items({market: external}, [market])
+    row = record(card["item_key"], pos, source)
+    row["slate_id" if source == "ranking_grades" else "set"] = fun.FUN_SINGLES
+    row["served_card"] = dict(card, position=pos)
+    return row
+
+
+@pytest.mark.parametrize("source", ["ranking_grades", "answers_export"])
+@pytest.mark.parametrize("present", [0, 10, 20])
+def test_venue_singles_resolve_for_original_grader(db, tmp_path, source, present):
+    from app.utils import fun_label_batch as fun
+
+    rows = []
+    for i in range(100):
+        row = venue_record(source, f"unit:{i}", len(rows) + 1)
+        if not fun.fun_reserved(fun.FUN_SINGLES, row["item_key"]):
+            rows.append(row)
+        if len(rows) == 20:
+            break
+    assert len(rows) == 20
+    refs = [row["served_card"]["card"]["title"] for row in rows]
+    for pos, ref in enumerate(refs, 1):
+        if pos <= present:
+            add(db, pos, ref=ref)
+        # Same external identifier at a different venue, plus a near miss at this one.
+        add(db, 20 + pos)
+        add(db, 40 + pos, ref=ref.upper())
+        with db:
+            db.execute(
+                "UPDATE market_atoms SET source='other',external_id=? WHERE market_id=?",
+                (ref, 20 + pos),
+            )
+    ingest(tmp_path, rows, source)
+    original = list(db.execute("SELECT * FROM unified_judgments ORDER BY judgment_uid"))
+    assert len(original) == 20
+
+    def check(n):
+        carried = exposure.snapshot_exposures(db)
+        for grader in ("a", "b"):
+            expected = {
+                ref
+                for row, ref in zip(rows[:n], refs[:n], strict=True)
+                if row["grader"] == grader
+            }
+            assert exposure.offer_components(db, grader)[0] == expected
+            assert {
+                story
+                for owner, story in carried
+                if owner == exposure._grader_key(grader)
+                and not story.startswith("fun:")
+            } == expected
+        assert not exposure.offer_components(db, "unrelated")[0]
+        assert len(load_training_dataset(db, grader_id="a")["items"]) == present // 2
+        assert not load_training_dataset(db, grader_id="b")["items"]
+
+    check(present)
+    for pos in range(present, 20):
+        add(db, pos + 1, ref=refs[pos])
+    check(20)
+    for _ in range(2):
+        ingest(tmp_path, rows, source)
+        assert (
+            list(db.execute("SELECT * FROM unified_judgments ORDER BY judgment_uid"))
+            == original
+        )
+        check(20)
+
+
+@pytest.mark.parametrize("source", ["ranking_grades", "answers_export"])
+@pytest.mark.parametrize("present", [0, 10, 20])
+def test_venue_singles_survive_two_missing_catalogs(
+    tmp_path, monkeypatch, source, present
+):
+    from tests.test_research_cli import _grow_catalog
+    from tests.test_research_loop import (
+        _FIXTURE_AS_OF,
+        _build_fixture_catalog,
+        catalog_time,
+    )
+    from tools.research_loop import atomize
+
+    monkeypatch.setattr(atomize, "datetime", catalog_time())
+    rows = [venue_record(source, f"late{i}", i + 1) for i in range(20)]
+    pending = {
+        (exposure._grader_key(row["grader"]), exposure.choice_identity(row["item_key"]))
+        for row in rows
+    }
+    prior = None
+    for i, count in enumerate((present, 0, 0, 20)):
+        catalog = _build_fixture_catalog(tmp_path / f"input{i}")
+        if count:
+            _grow_catalog(catalog, "late", count)
+        wh = tmp_path / ("wh" if not i else f"next{i}")
+        atomize.atomize_catalog(
+            catalog, wh, as_of_iso=_FIXTURE_AS_OF, prior_warehouse=prior
+        )
+        if not i:
+            ingest(tmp_path, rows, source)
+        else:
+            with closing(init_warehouse(wh)) as conn:
+                assert not conn.execute("SELECT 1 FROM unified_judgments").fetchone()
+                assert pending <= exposure.inherited_exposures(conn)
+        prior = wh
+    with closing(init_warehouse(prior)) as conn:
+        stories = dict(
+            conn.execute(
+                "SELECT market_id,story_cluster_id FROM market_atoms WHERE market_id>=100"
+            )
+        )
+        assert len(stories) == 20
+        snapshot = exposure.snapshot_exposures(conn)
+        held, components = exposure.offer_components(conn, "other")
+        for parity, grader in enumerate(("a", "b")):
+            expected = {s for mid, s in stories.items() if mid % 2 == parity}
+            assert {
+                s
+                for g, s in snapshot
+                if g == exposure._grader_key(grader) and s in stories.values()
+            } == expected
+            groups = {components[s] for s in expected}
+            assert exposure.offer_components(conn, grader)[0] == held | {
+                s for s, group in components.items() if group in groups
+            }
+
+
+def test_missing_venue_identity_stops_only_affected_audience(db, tmp_path):
+    ingest(tmp_path, [record("fun:fixture:", 1, "ranking_grades")])
+    assert not exposure.offer_components(db, "b")[0]
+    with pytest.raises(ValueError, match="uncertain venue"):
+        exposure.offer_components(db, "a")
+    with pytest.raises(ValueError, match="uncertain venue"):
+        exposure.snapshot_exposures(db)
+
+
+def test_ambiguous_venue_single_blocks_all_matches_without_training(db, tmp_path):
+    row = record("fun:fixture:absent", 1, "ranking_grades")
+    ingest(tmp_path, [dict(row, grader_id="b")])
+    add(db, 1)
+    assert not exposure.offer_components(db, "a")[0]
+    assert exposure.snapshot_exposures(db) == {
+        ("*", exposure.choice_identity(row["item_key"]))
+    }
+    add(db, 2)
+    add(db, 3)
+    with db:
+        db.execute(
+            "UPDATE market_atoms SET external_id='absent' WHERE market_id IN (2,3)"
+        )
+    for grader in ("a", "b"):
+        assert exposure.offer_components(db, grader)[0] == {"unit-2", "unit-3"}
+        assert not load_training_dataset(db, grader_id=grader)["items"]
