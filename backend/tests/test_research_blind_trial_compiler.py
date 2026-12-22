@@ -287,3 +287,43 @@ def test_shadow_invariant_to_side_order_and_choice(monkeypatch, alias):
         and graphs[0][0] == expected
         and all(g == graphs[0] for g in graphs)
     )
+
+
+@pytest.mark.parametrize("group", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_partial_catalog_pressure(group, reverse):
+    import json
+
+    from tools.research_loop.real_wave_adapter import warehouse
+
+    a = shadow(8)
+    for k, m in a.atoms.items():
+        m.update(source="venue", external_id=k)
+    left = ["fun:venue:m4"]
+    right = ["fun:venue:absent"]
+    if group:
+        right += ["fun:venue:m4", "fun:venue:m5"]
+    if reverse:
+        left, right = right, left
+    row = {
+        "judgment_uid": "row",
+        "grader_id": "one",
+        "surface": "label_fun_choice",
+        "judgment_type": "group_vs_single" if group else "pairwise_pref",
+        "is_sealed_eval": 0,
+        "raw_grade": "both",
+        "canonical_grade": "both",
+        "atom_ids_json": "[]",
+        "right_atom_ids_json": "[]",
+        "shown_text_json": json.dumps(
+            {"grade_encoding": "canonical", "left_keys": left, "right_keys": right}
+        ),
+    }
+    a.warehouse, seen, _ = warehouse([row], atoms=a.atoms)
+    a.seen = a.seen | a.roots(seen)
+    r = trial.snapshot_pressure(a)
+    assert r["comparison_history"]["unresolved_bindings"] == 1
+    assert not r["comparison_history"]["complete"] and not r["unseen_certified"]
+    assert r["funnel"]["outside_known_exclusions"] == 3 - int(group)
+    assert r["predicate_edges"] == 2 - int(group)
+    assert r["disjoint_up_to_175"] == 1

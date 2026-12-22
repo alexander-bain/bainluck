@@ -497,6 +497,9 @@ def snapshot_pressure(archive):
     from .multi_index_retrieval import Population, retrieve
     from .real_wave_adapter import members
 
+    coverage = getattr(archive, "warehouse", {}).get(
+        "comparison_history", {"complete": False}
+    )
     known = {}
     counts = {}
     for wave in sorted(VERSIONS):
@@ -541,7 +544,7 @@ def snapshot_pressure(archive):
             ),
         ),
         (
-            "unseen_development",
+            "outside_known_exclusions",
             lambda a: archive.roots([a["atom_id"]]).isdisjoint(excluded),
         ),
         (
@@ -601,6 +604,8 @@ def snapshot_pressure(archive):
                 raise ValueError("unverified packing")
             lo = mid
     return {
+        "comparison_history": coverage,
+        "unseen_certified": False,
         "history": counts,
         "funnel": stages,
         "predicate_edges": len(usable),
