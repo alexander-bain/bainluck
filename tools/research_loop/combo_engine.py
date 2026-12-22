@@ -2781,6 +2781,40 @@ def _combo_feature_vector(
     return vec
 
 
+def _centered_ridge_python(rows, labels, l2):
+    """Small fixed-width E2 fit for backend-only readers without NumPy."""
+    def dot(a, b):
+        return math.fsum(x * y for x, y in zip(a, b, strict=True))
+
+    n = len(labels)
+    mean_y = sum(labels) / n
+    target = [y - mean_y for y in labels]
+    columns = list(zip(*rows, strict=True))
+    means = [math.fsum(col) / n for col in columns]
+    centered = [[x - mu for x in col] for col, mu in zip(columns, means, strict=True)]
+
+    # Cholesky of X'X + l2 I. Positive ridge keeps even repeated or empty
+    # features nonsingular. Solve L z = X'y as each row of L becomes available.
+    lower, z = [], []
+    for col in centered:
+        row = []
+        for j, prev in enumerate(lower):
+            row.append((dot(col, centered[j]) - dot(row, prev[:-1])) / prev[-1])
+        pivot = dot(col, col) + l2 - dot(row, row)
+        if not math.isfinite(pivot) or pivot <= 0:
+            raise ValueError("invalid combination ridge system")
+        diag = math.sqrt(pivot)
+        z.append((dot(col, target) - dot(row, z)) / diag)
+        lower.append([*row, diag])
+
+    # L' w = z, then restore the unpenalized intercept.
+    weights = [0.0] * len(z)
+    for i in reversed(range(len(z))):
+        rest = math.fsum(lower[j][i] * weights[j] for j in range(i + 1, len(z)))
+        weights[i] = (z[i] - rest) / lower[i][i]
+    return weights, mean_y - dot(means, weights)
+
+
 class E2_ComboRanker:
     """Regularized experimental ranker for a Great whole-question grade."""
 
@@ -2791,26 +2825,42 @@ class E2_ComboRanker:
 
     def fit(self, labeled_rows: list[dict[str, Any]]) -> dict[str, Any]:
         """Fit only. No in-sample or full-label centered validation score."""
-        import numpy as np
         self.weights, self.bias = [], 0.5
-        if any(r.get("surface")=="label_claim" or r.get("is_sealed_eval")
-               or r.get("answer") not in ("great","keep","fix","dull","drop")
-               for r in labeled_rows) or len({r.get("grader_id") for r in labeled_rows})>1:
+        if any(
+            r.get("surface") == "label_claim" or r.get("is_sealed_eval")
+            or r.get("answer") not in ("great", "keep", "fix", "dull", "drop")
+            for r in labeled_rows
+        ) or len({r.get("grader_id") for r in labeled_rows}) > 1:
             raise ValueError("invalid or mixed combination judgments")
-        y = np.array([float(r["answer"]=="great") for r in labeled_rows])
-        if len(y)<6 or not 0<y.sum()<len(y):
-            return {"status":"insufficient_data","n":len(y)}
-        x = np.asarray([_combo_feature_vector(
-            r["generator"],r.get("feature_dict") or {},float(r["w1_score"])
-        ) for r in labeled_rows],dtype=np.float64)
-        if not np.all(np.isfinite(x)):
+        labels = [float(r["answer"] == "great") for r in labeled_rows]
+        n_great = int(sum(labels))
+        if len(labels) < 6 or not 0 < n_great < len(labels):
+            return {"status": "insufficient_data", "n": len(labels)}
+        rows = [
+            _combo_feature_vector(
+                r["generator"], r.get("feature_dict") or {}, float(r["w1_score"])
+            )
+            for r in labeled_rows
+        ]
+        if not all(math.isfinite(x) for row in rows for x in row):
             raise ValueError("invalid combination features")
-        mid = x.mean(axis=0)
-        x -= mid
-        weights = np.linalg.solve(x.T @ x + self.l2*np.eye(x.shape[1]), x.T @ (y-y.mean()))
-        self.weights = weights.tolist()
-        self.bias = float(y.mean() - mid @ weights)
-        return {"status":"ok", "n":len(y), "n_great":int(y.sum())}
+        try:
+            import numpy as np
+        except ModuleNotFoundError as exc:
+            if exc.name != "numpy":
+                raise
+            self.weights, self.bias = _centered_ridge_python(rows, labels, self.l2)
+        else:
+            y = np.array(labels)
+            x = np.asarray(rows, dtype=np.float64)
+            mid = x.mean(axis=0)
+            x -= mid
+            weights = np.linalg.solve(
+                x.T @ x + self.l2 * np.eye(x.shape[1]), x.T @ (y - y.mean())
+            )
+            self.weights = weights.tolist()
+            self.bias = float(y.mean() - mid @ weights)
+        return {"status": "ok", "n": len(labels), "n_great": n_great}
 
     def _raw(self, generator, features, w1):
         values = _combo_feature_vector(generator, features, w1)
