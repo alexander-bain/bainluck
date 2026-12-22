@@ -515,8 +515,15 @@ def snapshot_pressure(archive):
             "snapshot_matches": len(set(ids) & archive.atoms.keys()),
             "roots": len(roots),
         }
-    excluded = archive.seen | archive.reserved
-    if any(not r or not r <= excluded for r in known.values()):
+    # Explicit adverse activity is a graph exclusion. A missing activity
+    # column permits only a noncertifying pressure test.
+    active = archive.roots(
+        k
+        for k, a in archive.atoms.items()
+        if "active_game" in a and a["active_game"] is not False
+    )
+    excluded = archive.seen | archive.reserved | active
+    if any(not r or not r <= archive.seen for r in known.values()):
         raise ValueError("missing exclusions")
     raw = archive.atoms
     stages = {"snapshot": len(raw)}
@@ -601,6 +608,7 @@ def snapshot_pressure(archive):
         "shortfall": 175 - lo,
         "certified": False,
         "active_game_fields": sum("active_game" in a for a in raw.values()),
+        "active_game_excluded_groups": len(active),
         "verified_forecasts": 0,
         "offers_created": 0,
     }

@@ -228,6 +228,8 @@ def test_shadow_excludes_unanswered_and_never_certifies():
     a.reserved = a.roots(["m3"])
     report = trial.snapshot_pressure(a)
     assert report["certified"] is False and report["disjoint_up_to_175"] == 2
+    a.atoms["m4"]["active_game"] = True
+    assert trial.snapshot_pressure(a)["disjoint_up_to_175"] == 1
     a.seen = a.roots(["m0", "m2"])
     with pytest.raises(ValueError, match="exclusions"):
         trial.snapshot_pressure(a)
