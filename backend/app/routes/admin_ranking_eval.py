@@ -4220,11 +4220,12 @@ async def archive_private_drafts(
     batch_id: str,
     request: Request,
     response: Response,
+    force: bool = Query(False),
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict:
-    """Owner-only archive for a superseded unanswered 0/50 draft batch."""
+    """Owner-only archive for a superseded unanswered (or explicit force=true partial) 50-card draft batch."""
     response.headers.update(drafts.PRIVATE)
-    return await drafts.archive_batch(db, _label_owner(request), batch_id)
+    return await drafts.archive_batch(db, _label_owner(request), batch_id, force=force)
 
 
 @router.post("/label/guess-ideas")
