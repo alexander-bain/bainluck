@@ -24049,14 +24049,34 @@ async def test_pending_warning_survives_committed_only_retries_and_clean_window_
     monkeypatch, source: str, warn_field: str
 ):
     """Coordinator 7935305563: retain later_warning while stronger retry is pending (real Lua)."""
-    import fakeredis
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     import app.tasks.redis_state as redis_state_mod
     import app.utils.preview_receipt as pr_mod
+    from app.utils.preview_receipt import merge_preview_receipt_failure
+
+    class _MirrorRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, str] = {}
+
+        def get(self, key: str):
+            return self.store.get(key)
+
+        def eval(self, script, numkeys, *args):
+            assert script == _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+            assert numkeys == 2
+            main_k, fail_k, payload = args[0], args[1], args[2]
+            snap = json.loads(payload)
+            merged_f = merge_preview_receipt_failure(self.store.get(fail_k), snap)
+            if merged_f is not None:
+                self.store[fail_k] = json.dumps(merged_f)
+            if should_replace_preview_receipt(self.store.get(main_k), snap):
+                self.store[main_k] = payload
+                return 1
+            return 0
 
     def _make_receipt(fail_first_n: int):
-        r = fakeredis.FakeRedis(decode_responses=True)
+        r = _MirrorRedis()
         calls: list[dict] = []
         state = {"attempts": 0, "wall": T0.timestamp(), "mono": 100.0}
         counters = {"published": 0, "authority_refused": 0, "publish_errors": 0}
@@ -24278,12 +24298,12 @@ async def test_pending_warning_survives_committed_only_retries_and_clean_window_
 @pytest.mark.asyncio
 async def test_flush_pending_failure_bounds_attempts_when_warning_retries_exhaust():
     """Shutdown remains bounded when primary succeeds and secondary warning keeps failing."""
-    import fakeredis
     from types import SimpleNamespace
     import app.tasks.redis_state as redis_state_mod
     import app.utils.preview_receipt as pr_mod
+    from app.utils.preview_receipt import merge_preview_receipt_failure
 
-    r = fakeredis.FakeRedis(decode_responses=True)
+    store: dict[str, str] = {}
     calls = {"count": 0}
     notified = {"count": 0}
     st = {"wall": T0.timestamp(), "mono": 200.0}
@@ -24291,10 +24311,19 @@ async def test_flush_pending_failure_bounds_attempts_when_warning_retries_exhaus
 
     class _FailAfterFirst:
         def eval(self, script, numkeys, *args):
+            assert script == _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+            assert numkeys == 2
             calls["count"] += 1
-            snap = json.loads(args[2])
+            main_k, fail_k, payload = args[0], args[1], args[2]
+            snap = json.loads(payload)
             if snap.get("published") == 0 and snap.get("committed") == 1:
-                return r.eval(script, numkeys, *args)
+                merged_f = merge_preview_receipt_failure(store.get(fail_k), snap)
+                if merged_f is not None:
+                    store[fail_k] = json.dumps(merged_f)
+                if should_replace_preview_receipt(store.get(main_k), snap):
+                    store[main_k] = payload
+                    return 1
+                return 0
             raise TimeoutError("warning write always times out")
 
     async def _fake_notify(*_a, **_kw):
