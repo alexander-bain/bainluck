@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from itertools import groupby
+from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Any
 
@@ -60,43 +60,66 @@ def exact_discordant_permutation_test(
     Tests ``H0`` that the ``Great`` items appearing in ``(A \\ B) U (B \\ A)`` are
     distributed uniformly at random across the differing slots between A and B.
     """
-    a = set(a_top20)
-    b = set(b_top20)
-    if len(a) != len(a_top20) or len(b) != len(b_top20) or len(a) != len(b) or not a:
-        raise ValueError(
-            "exact test requires nonempty, equal-sized, distinct item sets"
-        )
-    only_a, only_b = a - b, b - a
-    n_a, n_b = len(only_a), len(only_b)
-    n_total = n_a + n_b
-    k_a, k_b = len(only_a & great_keys), len(only_b & great_keys)
-    k_total = k_a + k_b
-    shared, shared_great = len(a & b), len(a & b & great_keys)
+    if len(set(a_top20)) != len(a_top20) or len(set(b_top20)) != len(b_top20):
+        raise ValueError("duplicate item in ranking")
+    return _stratified_discordance([(set(a_top20), set(b_top20))], great_keys)
 
-    # Exact integer weights avoid a floating tolerance swallowing rare outcomes.
-    denom = math.comb(n_total, n_a)
-    weights = {
-        x: math.comb(k_total, x) * math.comb(n_total - k_total, n_a - x)
-        for x in range(max(0, k_total - n_b), min(k_total, n_a) + 1)
-    }
-    p_upper = sum(v for x, v in weights.items() if x >= k_a) / denom
-    p_lower = sum(v for x, v in weights.items() if x <= k_a) / denom
-    p_two = sum(v for v in weights.values() if v <= weights[k_a]) / denom
 
+def _stratified_discordance(
+    cells: list[tuple[set[str], set[str]]], great_keys: set[str]
+) -> dict[str, Any]:
+    """Fixed-list diagnostic assuming exchangeable discordant items within fold.
+
+    Convolve integer hypergeometric weights. Each fold preserves its own
+    overlap and Great count, including a point mass when the arms agree.
+    """
+    seen: set[str] = set()
+    dist = Counter({0: 1})
+    slots = shared = common = exclusive = hits_a = hits_b = 0
+    if not cells:
+        raise ValueError("no rankings")
+    for a, b in cells:
+        if not a or len(a) != len(b) or seen & (a | b):
+            raise ValueError("require disjoint folds and equal nonempty arms")
+        seen.update(a | b)
+        slots += len(a)
+        shared += len(a & b)
+        common += len(a & b & great_keys)
+        n = len(a - b)
+        exclusive += n
+        hits_a += len((a - b) & great_keys)
+        hits_b += len((b - a) & great_keys)
+        successes = len((a ^ b) & great_keys)
+        weights = {
+            x: math.comb(successes, x) * math.comb(2 * n - successes, n - x)
+            for x in range(max(0, successes - n), min(successes, n) + 1)
+        }
+        nxt: Counter[int] = Counter()
+        for previous, mass in dist.items():
+            for x, weight in weights.items():
+                nxt[previous + x] += mass * weight
+        dist = nxt
+
+    denom = sum(dist.values())
     return {
-        "slots_per_arm": len(a),
-        "a_great": len(a & great_keys),
-        "b_great": len(b & great_keys),
-        "delta_great": k_a - k_b,
+        "slots_per_arm": slots,
+        "a_great": common + hits_a,
+        "b_great": common + hits_b,
+        "delta_great": hits_a - hits_b,
         "shared_slots": shared,
-        "shared_great": shared_great,
-        "discordant_a": n_a,
-        "discordant_b": n_b,
-        "discordant_great_a": k_a,
-        "discordant_great_b": k_b,
-        "p_value_one_sided": float(p_upper),
-        "p_value_lower_tail": float(p_lower),
-        "p_value_two_sided": float(p_two),
+        "shared_great": common,
+        "discordant_a": exclusive,
+        "discordant_b": exclusive,
+        "discordant_great_a": hits_a,
+        "discordant_great_b": hits_b,
+        "p_value_one_sided": sum(v for x, v in dist.items() if x >= hits_a) / denom,
+        "p_value_lower_tail": sum(v for x, v in dist.items() if x <= hits_a) / denom,
+        "p_value_two_sided": sum(
+            v
+            for x, v in dist.items()
+            if abs(2 * x - hits_a - hits_b) >= abs(hits_a - hits_b)
+        )
+        / denom,
     }
 
 
@@ -128,7 +151,7 @@ def paired_yield(labels, rankings):
 
     def bounds(order, k):
         # A diversity policy can override score order. Never re-rank it.
-        if any(x[1] < y[1] for x, y in zip(order, order[1:])):
+        if any(x[1] < y[1] for x, y in pairwise(order)):
             return None
         boundary = order[k - 1][1]
         above = [key for key, s in order if s > boundary]
@@ -279,7 +302,7 @@ def judged_prefixes(ordered):
         }
         # Rank policies with explicit diversity constraints need not be
         # monotone in utility. Do not treat them as score-sorted lists.
-        if all(a[1] >= b[1] for a, b in zip(ordered, ordered[1:])):
+        if all(a[1] >= b[1] for a, b in pairwise(ordered)):
             boundary = ordered[k - 1][1]
             above = [g for g, s in ordered if s > boundary]
             tied = [g for g, s in ordered if s == boundary]
@@ -951,6 +974,7 @@ def _compare_models(
     a_scores: list[ScoreOutput],
     b_scores: list[ScoreOutput],
     great_keys: set[str],
+    membership: dict[str, int],
 ) -> dict[str, Any]:
     """Count and test the same unique units. An underfilled arm gets no top-20 test."""
 
@@ -969,30 +993,76 @@ def _compare_models(
     ):
         raise ValueError("paired reports require exactly the same units and folds")
 
+    ids = {atom for atom, _ in units}
+    folds = [row["fold"] for row in a["per_fold"]]
+    if (
+        set(membership) != ids
+        or len(set(folds)) != len(folds)
+        or not folds
+        or set(membership.values()) != set(folds)
+    ):
+        raise ValueError("missing or inconsistent evaluation folds")
+
+    def split(scores):
+        grouped = defaultdict(list)
+        for sc in scores:
+            grouped[membership[sc.atom_id]].append(sc)
+        return grouped
+
+    arms = split(a_scores), split(b_scores)
+    for idx, fold in enumerate(folds):
+        x, y = a["per_fold"][idx], b["per_fold"][idx]
+        actual = arms[0][fold]
+        if (
+            any(x[k] != y[k] for k in ("n", "n_great", "n_keep"))
+            or x["n"] != len(actual)
+            or x["n_great"] != sum(sc.item_key in great_keys for sc in actual)
+        ):
+            raise ValueError("inconsistent fold support")
+
     def test(diverse: bool) -> dict[str, Any]:
         select = select_diverse_topk if diverse else _raw_top
-        left = {sc.item_key for sc in select(a_scores, 20)}
-        right = {sc.item_key for sc in select(b_scores, 20)}
-        if len(left) != 20 or len(right) != 20:
-            return {
-                "status": "insufficient_slots",
-                "slots_a": len(left),
-                "slots_b": len(right),
-            }
-        result = exact_discordant_permutation_test(left, right, great_keys)
         metric = "diverse_great_at_20" if diverse else "great_at_20"
-        if (result["a_great"], result["b_great"]) != (
-            a["pooled_oof"][metric],
-            b["pooled_oof"][metric],
-        ):
-            raise ValueError(
-                "headline and permutation test use different evaluation units"
+        cells = []
+        for idx, fold in enumerate(folds):
+            left, right = (
+                {sc.item_key for sc in select(arm[fold], 20)} for arm in arms
             )
-        return result
+            if len(left) != 20 or len(right) != 20:
+                return {
+                    "status": "insufficient_slots",
+                    "fold": fold,
+                    "slots_a": len(left),
+                    "slots_b": len(right),
+                }
+            for report, chosen in ((a, left), (b, right)):
+                local = report["per_fold"][idx]
+                if local[metric] != len(chosen & great_keys):
+                    raise ValueError("inconsistent fold count or selection")
+            cells.append((left, right))
+        result = _stratified_discordance(cells, great_keys)
+        return {
+            **result,
+            "folds": len(cells),
+            "a_great_per_20": result["a_great"] / len(cells),
+            "b_great_per_20": result["b_great"] / len(cells),
+            "delta_per_20": result["delta_great"] / len(cells),
+        }
 
     def delta(key: str) -> float | None:
-        x, y = a["pooled_oof"][key], b["pooled_oof"][key]
-        return x - y if x is not None and y is not None else None
+        # Count only positive-negative comparisons made by a single fitted ranker.
+        changes = []
+        weights = []
+        for x, y in zip(a["per_fold"], b["per_fold"], strict=True):
+            if x[key] is None or y[key] is None:
+                return None
+            negatives = x["n_keep"] if key.endswith("_keep") else x["n"] - x["n_great"]
+            weight = x["n_great"] * negatives
+            if not weight:
+                return None
+            changes.append(weight * (x[key] - y[key]))
+            weights.append(weight)
+        return math.fsum(changes) / sum(weights)
 
     key = "roc_auc_great_vs_keep"
     comparable = [
@@ -1003,7 +1073,8 @@ def _compare_models(
     return {
         "exact_test_top20_raw": test(False),
         "exact_test_top20_diverse": test(True),
-        "delta_pooled_roc_auc_great_vs_keep": delta(key),
+        "aggregation": "within_fold",
+        "auc_weight": "positive_negative_pairs",
         "delta_roc_auc_great_vs_keep": delta(key),
         "delta_roc_auc_great_vs_all": delta("roc_auc_great_vs_all"),
         "fold_wtl_auc_great_vs_keep": {
@@ -1194,11 +1265,19 @@ def _cv_report(
                 else None
             ),
             "pooled_oof": pooled,
+            "pooled_ranking_use": "diagnostic_only",
             "per_fold": by_fold[name],
             "mean_per_fold": {
-                k: _mean_ignore_none([fm[k] for fm in by_fold[name]]) for k in pooled
+                k: (
+                    None
+                    if k.endswith("_at_20")
+                    and any(fm[k] is None for fm in by_fold[name])
+                    else _mean_ignore_none([fm[k] for fm in by_fold[name]])
+                )
+                for k in pooled
             },
         }
+    evaluation_folds = {it.atom_id: f for it, f in zip(items, folds, strict=True)}
     comparisons = {}
     for primary in (_WITH_TRAITS, _STACK) if supported and supported_rest else ():
         if primary not in reports:
@@ -1214,7 +1293,12 @@ def _cv_report(
                 else f"{primary}_vs_{name}"
             )
             comparisons[key] = _compare_models(
-                reports[primary], reference, ordered[primary], ordered[name], great_keys
+                reports[primary],
+                reference,
+                ordered[primary],
+                ordered[name],
+                great_keys,
+                evaluation_folds,
             )
     result.update(
         status="ok" if supported and supported_rest else "insufficient_class_support",
