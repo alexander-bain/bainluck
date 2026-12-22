@@ -1369,7 +1369,19 @@ def is_discover_junk_v9(
     # 2. Player-prop O/U bags (spare season-wide multi-player field totals).
     if _PLAYER_PROP_OU_RE.search(title_s):
         return True
-    if _PLAYER_PROP_RE.search(title_s) and not _SEASON_FIELD_RE.search(title_s):
+    named_contestant_outcomes = [
+        lbl_s
+        for lbl in outcome_labels
+        if (lbl_s := _collapse_ws(str(lbl or "")))
+        and lbl_s.lower() not in ("yes", "no")
+        and not _OUTCOME_OVER_RE.search(lbl_s)
+        and not _OUTCOME_UNDER_RE.search(lbl_s)
+    ]
+    is_multi_player_season_field = (
+        bool(_SEASON_FIELD_RE.search(title_s))
+        and len(named_contestant_outcomes) >= 2
+    )
+    if _PLAYER_PROP_RE.search(title_s) and not is_multi_player_season_field:
         return True
     if outcome_labels:
         has_over = any(_OUTCOME_OVER_RE.search(str(lbl or "")) for lbl in outcome_labels)

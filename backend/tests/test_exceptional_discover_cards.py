@@ -945,10 +945,53 @@ class TestBridge2JunkSalienceAndRelationalBundles:
         assert is_discover_junk_v9("Josh Allen 275.5 passing yards", "sports") is True
         assert (
             is_discover_junk_v9(
-                "Pro Football: 40+ Passing Touchdowns Season", "sports", volume_24h=250000
+                "Pro Football: 40+ Passing Touchdowns Season",
+                "sports",
+                volume_24h=250000,
+                outcome_labels=("Patrick Mahomes", "Drake Maye", "Joe Burrow"),
             )
             is False
         )
+        # Single-player "this season" prop without >= 2 named contestants stays caught.
+        assert (
+            is_discover_junk_v9(
+                "Quarterback Alpha 40+ passing touchdowns this season?",
+                "sports",
+                outcome_labels=(),
+            )
+            is True
+        )
+        # Checker 12x2 matrix: 3 stat verbs x 4 stat units + "this season".
+        stat_verbs = ("passing", "rushing", "receiving")
+        stat_units = (
+            "100+ {} yards",
+            "250+ {} yds",
+            "20+ {} touchdowns",
+            "10+ {} tds",
+        )
+        binary_caught = 0
+        field_spared = 0
+        for verb in stat_verbs:
+            for unit_tpl in stat_units:
+                title = f"Synthetic League: {unit_tpl.format(verb)} this season?"
+                assert (
+                    is_discover_junk_v9(
+                        title, "sports", outcome_labels=("Yes", "No")
+                    )
+                    is True
+                )
+                binary_caught += 1
+                assert (
+                    is_discover_junk_v9(
+                        title,
+                        "sports",
+                        outcome_labels=("Player One", "Player Two"),
+                    )
+                    is False
+                )
+                field_spared += 1
+        assert binary_caught == 12
+        assert field_spared == 12
         assert (
             is_discover_junk_v9(
                 "Game Total", "sports", outcome_labels=["Over 220.5", "Under 220.5"]
