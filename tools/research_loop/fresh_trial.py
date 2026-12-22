@@ -68,15 +68,28 @@ def identities(row):
         yield "venue", (row["source"], row["external_id"])
 
 
-def fresh_components(conn, components, excluded, historical=frozenset()):
+def fresh_components(
+    conn, components, excluded, historical=frozenset(), *, screen=None, frozen=None
+):
     """Connect current stories through every identity, including ineligible bridges."""
     from .atomize import _UnionFind
+    from .competitive import cluster_key
 
     names = list(dict.fromkeys(components.values()))
     index = {name: i for i, name in enumerate(names)}
     links = _UnionFind(len(names))
     seen = {}
     blocked = set(excluded)
+    # Replay the original graph alongside newly arrived offers and aliases.
+    # Never use a previous partition as a substitute for a fresh exposure check.
+    if frozen is not None:
+        if (frozen.keys() | (set(frozen.values()) - {None})) - components.keys():
+            raise ValueError("missing story from frozen exposure partition")
+        for story, root in frozen.items():
+            if root is None:
+                blocked.add(story)
+            else:
+                links.union(index[components[story]], index[components[root]])
     stories = {}
     rows = conn.execute(
         """SELECT m.atom_id,m.story_cluster_id,m.market_id,m.source,m.external_id,m.parent_group_id,
@@ -87,7 +100,10 @@ def fresh_components(conn, components, excluded, historical=frozenset()):
         a = dict(row)
         story = stories[a["atom_id"]] = a["story_cluster_id"]
         group = index[components[story]]
-        for key in identities(a):
+        keys = list(identities(a))
+        if screen and (cluster := cluster_key(screen.get(a["atom_id"]))):
+            keys.append(("entity_cluster", cluster))
+        for key in keys:
             if key in historical:
                 blocked.add(story)
             links.union(group, seen.setdefault(key, group))
@@ -131,7 +147,6 @@ class FreshTrial:
 
         self.screen = selection_input(evidence) if through >= 8 else None
         deny = set()
-        prior_clusters = set()
         # Include historical reserve members even when they disappeared
         # before the new inventory, using structural identities only.
         for wave in [evidence["reserved"], *history.values()]:
@@ -145,22 +160,33 @@ class FreshTrial:
                     raise ValueError("unresolved previous member")
                 deny.update(keys)
                 if self.screen:
-                    prior_clusters.add(cluster_key(member))
-                    prior_clusters.add(cluster_key(self.screen.get(member.get("atom_id"))))
+                    for row in (member, self.screen.get(member.get("atom_id"))):
+                        if cluster := cluster_key(row):
+                            deny.add(("entity_cluster", cluster))
         self.excluded, self.components, stories = fresh_components(
-            conn, components, excluded, deny
+            conn, components, excluded, deny, screen=self.screen
         )
         if self.screen:
-            prior_clusters.update(
-                cluster_key(self.screen.get(k)) for k, story in stories.items()
-                if story in self.excluded
-            )
+            # Persist connectivity once in the private warehouse. No rubric,
+            # answer, subject text or cluster name is needed for replay.
+            # Union-find representatives depend on scan order. A stable
+            # canonical member keeps retries byte-identical.
+            anchors = {}
+            self.partition = {}
+            for story in sorted(self.components):
+                if story in self.excluded:
+                    self.partition[story] = None
+                else:
+                    anchor = anchors.setdefault(self.components[story], story)
+                    if anchor != story:
+                        self.partition[story] = anchor
+            self.partition_sha256 = sha256_json(self.partition)
         self.allowed = {
             k
             for k, stamp0 in evidence["first_public_at"].items()
             if k in stories
             and stories[k] not in self.excluded
-            and (not self.screen or cluster_key(self.screen.get(k)) not in prior_clusters)
+            and (not self.screen or cluster_key(self.screen.get(k)))
             and _time("2026-12-20T00:00:00Z") <= _time(stamp0) <= _time(stamp)
         }
         self.pair_features = evidence.get("pair_features")
@@ -188,6 +214,7 @@ class FreshTrial:
                 for m, cluster in zip(members, clusters, strict=True):
                     m["_screen_cluster"] = cluster
                 selection = {
+                    "partition_sha256": self.partition_sha256,
                     "clusters": clusters,
                     "screen": [self.screen[m["atom_id"]] for m in members],
                 }

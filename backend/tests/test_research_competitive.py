@@ -2,6 +2,7 @@
 
 import sys
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests import test_research_combos as fixtures
 from tests.test_research_fresh_trial import evidence
-from tools.research_loop import competitive as policy
+from tools.research_loop import combo_engine, competitive as policy
 from tools.research_loop.combo_engine import (
     _load_valid_atoms,
     _shortlist_atoms,
@@ -18,6 +19,17 @@ from tools.research_loop.combo_engine import (
 from tools.research_loop.schema import init_warehouse
 
 db = fixtures.db
+
+
+@pytest.fixture(autouse=True)
+def inventory_clock(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = datetime(2026, 12, 22, tzinfo=UTC)
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(combo_engine, "datetime", Clock)
 
 
 def annotation(cluster="main", **changes):
@@ -226,3 +238,79 @@ def test_unguarded_convenience_command_cannot_stage_a_fresh_wave(db, monkeypatch
     )
     result = cli.run_all(db, db.parent)
     assert result["staged_batches"]["status"] == "pending_selection_evidence"
+
+
+@pytest.mark.parametrize(
+    "origin", ["history", "reserved", "sealed", "unanswered", "clean"]
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_screen_and_catalog_links_form_one_exposure_partition(db, origin, reverse):
+    from tests.test_research_fresh_trial import start
+
+    # Two semantic links joined by a catalog alias. The two middle rows
+    # cannot be proposed themselves, but must still carry exclusions.
+    names = ["first", "middle", "middle", "last", "independent"]
+    clusters = ["X", " x ", "Y", "y", "independent"]
+    order = list(range(len(names)))
+    if reverse:
+        order.reverse()
+    ids = {}
+    for i in order:
+        ids[i] = fixtures.atom(
+            db, f"Fixture {i}", names[i], sealed=int(i == 0 and origin == "sealed")
+        )
+    info = evidence(db)
+    info.update(
+        through_wave=8,
+        snapshot_id="s",
+        screen={ids[i]: annotation(clusters[i]) for i in order},
+    )
+    info["waves"]["8"] = [{"atom_id": "old8"}]
+    if origin == "history":
+        info["waves"]["8"][0]["entity_cluster"] = " X "
+    if origin == "reserved":
+        info["reserved"][0]["entity_cluster"] = "x"
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute(
+            "UPDATE market_atoms SET book_valid=0 WHERE atom_id IN (?,?)",
+            (ids[1], ids[2]),
+        )
+        if origin == "unanswered":
+            from tools.research_loop.prospective import _put
+
+            _put(
+                conn,
+                "prospective_v1_1",
+                {
+                    "grader_id": "test-grader",
+                    "cards": [{"atom_ids": [], "right_atom_ids": [ids[0]]}],
+                },
+                "2026-12-21T02:00:00Z",
+            )
+    trial = start(db, info)
+    assert ids[4] in trial.allowed
+    assert (ids[3] in trial.allowed) == (origin == "clean")
+    assert trial.components[ids[0]] == trial.components[ids[3]]
+    assert trial.components[ids[3]] != trial.components[ids[4]]
+
+
+def test_screen_link_does_not_erase_distinct_outcomes_of_one_protagonist(db):
+    fixtures.atom(db, "North opens a theater", "North", p=0.25)
+    fixtures.atom(
+        db, "North reaches the final", "North", p=0.4, pred="qualify", domain="sports"
+    )
+    info = evidence(db)
+    info.update(
+        through_wave=8,
+        snapshot_id="s",
+        screen={"0": annotation("north"), "1": annotation("NORTH", sport="major_event")},
+    )
+    info["waves"]["8"] = [{"atom_id": "old8"}]
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute("UPDATE market_atoms SET volume_24h=2")
+    cards = semantic_shortlist(db, evidence=info)
+    assert [(c.generator, set(c.atom_ids)) for c in cards] == [
+        ("G2_persona_crossroads", {"0", "1"})
+    ]
+    info["waves"]["8"][0]["entity_cluster"] = "North"
+    assert not semantic_shortlist(db, evidence=info)

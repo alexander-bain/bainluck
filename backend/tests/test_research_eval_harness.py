@@ -739,3 +739,36 @@ def test_paired_yield_rejects_incomparable_inputs():
             ev.paired_yield(labels, {"m": valid, "n": wrong})
     with pytest.raises(ValueError, match="ordinal"):
         ev.paired_yield(dict(labels, **{"0": "both"}), {"m": valid, "n": valid})
+
+
+def test_retrieval_fits_once_per_target_fold_and_excludes_its_entire_group(
+    tmp_path, monkeypatch
+):
+    # Two Great targets in one fold share a fit. The final fold has no target.
+    rows = [
+        replace(
+            _item(i),
+            canonical_grade="great" if i in {0, 1, 2, 3, 5} else "keep",
+            ordinal_target=2 if i in {0, 1, 2, 3, 5} else 1,
+        )
+        for i in range(10)
+    ]
+    path = _fixture(tmp_path, monkeypatch, rows)
+    background = replace(_item(10), item_key=None, ordinal_target=None, canonical_grade=None)
+    monkeypatch.setattr(ev, "fetch_catalog_atoms", lambda conn, **kw: [background])
+    fits = []
+
+    class Spy(engine.B0_Random):
+        def fit(self, items, pairs):
+            fits.append({it.story_cluster_id for it in items})
+            return super().fit(items, pairs)
+
+    monkeypatch.setattr(ev, "_model_factories", lambda **kw: [("spy", Spy)])
+    result = ev.run_losco_89_great_benchmark(path, save_to_db=False)
+    assert result["folds"]["fold_sizes"] == [2] * 5
+    assert result["fold_needle_counts"] == [2, 1, 1, 1, 0]
+    assert result["fold_haystack_sizes"] == [3, 2, 2, 2, None]
+    assert fits == [
+        {it.story_cluster_id for it in rows if it.cv_fold != fold}
+        for fold in range(4)
+    ]

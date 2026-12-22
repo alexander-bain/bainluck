@@ -1,4 +1,4 @@
-"""Evaluation harness: leak-free 5-fold cluster CV, exact tests, and LOSCO benchmark.
+"""Evaluation harness for grouped five-fold ranking and retrieval, plus exact tests.
 
 Public entry points:
   - ``run_single_cv_benchmark(warehouse_db_path, *, include_sealed=False)``
@@ -1285,7 +1285,7 @@ def run_characterized_pool_cv_benchmark(
 
 
 # ---------------------------------------------------------------------------
-# Public Benchmark 2: LOSCO 89-Great Needle-in-a-Haystack
+# Grouped five-fold retrieval. Keep the historical CLI and storage keys.
 # ---------------------------------------------------------------------------
 
 

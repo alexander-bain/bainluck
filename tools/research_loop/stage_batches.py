@@ -1151,6 +1151,13 @@ def stage_batches_1_and_2(
                     rows,
                 )
                 logged += len(rows)
+            if trial and trial.screen:
+                _put(
+                    conn,
+                    "exposure_partition:" + trial.partition_sha256,
+                    trial.partition,
+                    stamp,
+                )
             proposal = record_proposal(conn, batch, entries, cards, stamp)
             if not fixed_baseline and not original:
                 # Transactional recovery after a crash between commit and file publication.

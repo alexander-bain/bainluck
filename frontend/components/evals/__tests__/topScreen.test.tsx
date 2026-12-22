@@ -220,7 +220,7 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
     const order = Array.from(page.querySelectorAll("[data-evals-chapter], #gaps, [data-evals-record]")).map(
       (el) => el.getAttribute("data-evals-chapter") ?? (el.id || "record")
     );
-    expect(order).toEqual(["sources", "matching", "combining", "finding", "coming-true", "code", "live-checks", "gaps", "record"]);
+    expect(order).toEqual(["sources", "matching", "combining", "coming-true", "code", "live-checks", "gaps", "record"]);
   });
 
   it("each chapter is a title and plain sentences, and every picture in it stands outside any fold under its own label", async () => {
@@ -242,6 +242,7 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
     expect(pictures).toEqual([
       ["sources", "example"],
       ["matching", "exam"],
+      ["combining", "combining"],
       ["coming-true", "kinds"],
       ["code", "breakages"],
       ["code", "reviewer"],
@@ -314,7 +315,7 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
       );
     });
     const chapters = Array.from(el.querySelectorAll("[data-evals-chapter]")).map((c) => c.getAttribute("data-evals-chapter"));
-    expect(chapters).toEqual(["sources", "matching", "combining", "finding", "coming-true", "code", "live-checks"]);
+    expect(chapters).toEqual(["sources", "matching", "combining", "coming-true", "code", "live-checks"]);
     const code = el.querySelector('[data-evals-chapter="code"]');
     expect(code?.textContent).toContain(STORY_COPY.code.paragraphs[0]);
     expect(code?.querySelector('[data-chapter-picture="breakages"]')).toBeNull();

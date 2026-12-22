@@ -518,7 +518,23 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
     # including the component study of a fresh pair deck.
     origin = parent["cards"] if parent else cards
     if batch in (1, 2, 3) and any("fresh_v1" in c for c in origin):
-        excluded, components, _ = fresh_components(conn, components, excluded)
+        frozen = None
+        selection = [c.get("fresh_v1", {}).get("selection") for c in origin]
+        if any(s is not None for s in selection):
+            digest = (selection[0] or {}).get("partition_sha256")
+            _require(
+                _text(digest)
+                and all(s and s.get("partition_sha256") == digest for s in selection),
+                "mixed exposure partitions",
+            )
+            frozen = _get(conn, "exposure_partition:" + digest)
+            _require(
+                isinstance(frozen, dict) and sha256_json(frozen) == digest,
+                "missing or changed exposure partition",
+            )
+        excluded, components, _ = fresh_components(
+            conn, components, excluded, frozen=frozen
+        )
 
     def groups(members):
         marks = _marks(conn, snapshot, members, excluded, at=now)

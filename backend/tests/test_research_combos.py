@@ -620,3 +620,30 @@ def test_rare_ingredients_and_renderability_before_paid_shortlist(db):
     assert ranked == [clipped, shared, rare]
     [only] = semantic_shortlist(db)
     assert only.combo_id == rare.combo_id
+
+
+def test_ordinary_bonus_changes_only_final_rank_score(db):
+    atom(db, "North launches", "North")
+    atom(db, "South launches", "South", p=0.47)
+    with closing(init_warehouse(db)) as conn:
+        members = _load_valid_atoms(conn, require_semantics=True)
+    left, right = [m["atom_id"] for m in members]
+
+    def score(scores):
+        return _build_candidate("G1_parallel_family", members, single_scores=scores)
+
+    strong = score({left: 0.99, right: 0.99})
+    assert strong.ordinary_ingredients == 0
+    for scores in ({left: 0.31, right: 0.31}, {left: 0.29, right: 0.30}):
+        assert score(scores).score == strong.score
+        assert score(scores).synergy_score == strong.synergy_score
+
+    ordinary = score({left: 0.29, right: 0.29})
+    assert ordinary.ordinary_ingredients == 1
+    assert ordinary.synergy_score == strong.synergy_score
+    assert ordinary.score == pytest.approx(strong.score + 0.04)
+    # Missing values can also earn this bonus. It cannot stand in for a grade.
+    assert score({left: 0.29}).ordinary_ingredients == 1
+    full = {f"extra-{i}": 0.60 for i in range(150)}
+    assert score({**full, left: 0.59, right: 0.59}).ordinary_ingredients == 1
+    assert score({**full, left: 0.60, right: 0.59}).ordinary_ingredients == 0

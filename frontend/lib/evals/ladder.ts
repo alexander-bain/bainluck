@@ -195,9 +195,9 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     steps: {
       strongModel: {
         status: "not_started",
-        summary: "Not measured: no model finder run yet; round two singles came from code rules and random picks, and the new search covers the full open catalog including fields and long shots.",
+        summary: "Not measured: no model finder run yet; round two singles came from code rules and random picks.",
         issueNumber: 14083,
-        waitsOn: "Strong model finder trial on the full open catalog",
+        waitsOn: "Strong model finder trial",
       },
       humanGrades: {
         status: "under_way",
@@ -263,13 +263,13 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     steps: {
       strongModel: {
         status: "not_started",
-        summary: "Not measured: no strong model finder run yet; early archived-title checks used title clues only. The new search pairs parallel families and cross-domain links with overlap filtering.",
+        summary: "Not measured: no strong model finder run yet; early archived-title checks used title clues only.",
         issueNumber: 14083,
-        waitsOn: "Blind trial comparing combinations against their component parts",
+        waitsOn: "Blind trial comparing combinations against their parts",
       },
       humanGrades: {
         status: "not_started",
-        summary: "Not measured: pair appeal has no published person totals yet; the planned grading compares whole pairs against each part alone.",
+        summary: "Not measured: pair appeal has no published person totals yet.",
         issueNumber: 14083,
         waitsOn: "Person grades on parts and whole combinations",
       },
@@ -292,15 +292,15 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     steps: {
       strongModel: {
         status: "not_started",
-        summary: "Not measured: no model ranker run on a frozen pool yet; new runs save predictions before grading.",
+        summary: "Not measured: no model ranker run on a frozen pool yet.",
         issueNumber: 14083,
-        waitsOn: "Blind same-pool ordering with saved pre-grade predictions",
+        waitsOn: "Blind ranker comparison on identical candidates",
       },
       humanGrades: {
         status: "not_started",
         summary: "Not measured: daily blind ranking totals are not published yet.",
         issueNumber: 14083,
-        waitsOn: "Fresh blind grades on identical candidates with saved predictions",
+        waitsOn: "Fresh blind grades on identical candidates",
       },
       judgeAgreement: {
         status: "not_started",

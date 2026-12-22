@@ -23,6 +23,7 @@ import sys
 from array import array
 from collections import Counter, defaultdict
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -795,7 +796,8 @@ def _build_candidate(
     pols = [int(m.get("polarity") or 0) for m in display_members]
     antipodal_bonus = 1.0 if (len(display_members) == 2 and pols[0] * pols[1] == -1) else 0.0
 
-    # ordinary_ingredients: 1 if every leg is outside standalone top-150 / < 0.30 standalone score
+    # A ranking bonus that missing scores can leave enabled. Whole and part
+    # grades and preferences are measured separately after the offer.
     ordinary_ingredients = 1
     if single_scores:
         threshold = (single_scores if isinstance(single_scores, _SingleScores) else _SingleScores(single_scores)).cutoff
@@ -2251,7 +2253,6 @@ def semantic_shortlist(
             from .competitive import selection_input, screen_member
             from .fresh_trial import FreshTrial
             from .exposure import offer_components
-            from datetime import datetime, UTC
 
             if development_panel:
                 raise ValueError("cannot change a historical panel")

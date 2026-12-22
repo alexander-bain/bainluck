@@ -155,6 +155,7 @@ export function buildDailySyncPayload(
   player: PlayerEntry,
   options: {
     editionCode?: string | null;
+    packVersion?: string | null;
     boardEntryId?: number | null;
     groupCode?: string | null;
     source: "live" | "device";
@@ -247,6 +248,9 @@ export function buildDailySyncPayload(
   const metaJson: Record<string, unknown> = {
     source: options.source,
   };
+  if (typeof options.packVersion === "string" && options.packVersion.trim()) {
+    metaJson.pack_version = options.packVersion.trim();
+  }
   if (options.groupCode && options.groupCode.trim()) {
     metaJson.group_code = options.groupCode.trim();
   }

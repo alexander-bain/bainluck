@@ -481,6 +481,19 @@ def test_frozen_pairs_through_both_study_joins(
                         (k, k, name, name, k, k, k),
                     )
                     if competitive:
+                        # This nonplayable row shares only a screen cluster
+                        # with the selected leg. A future comparison can
+                        # reference its wording without naming the leg.
+                        alias = f"shadow-{k}"
+                        db.execute(
+                            """INSERT INTO market_atoms
+                            (atom_id,snapshot_id,source,external_id,atom_kind,
+                             raw_title,canonical_proposition,book_valid,taste_valid,
+                             twin_equivalence_id,entailment_group_id,story_cluster_id,cv_fold)
+                            VALUES(?,'fixture','toy',?,'binary_market',?,?,0,0,?,?,?,1)""",
+                            (alias, alias, f"shadow {k}", f"shadow {k}", alias, alias, alias),
+                        )
+                        e["screen"][alias] = e["screen"][k]
                         db.execute(
                             "UPDATE market_atoms SET p_market=?,volume_24h=42 WHERE atom_id=?",
                             (0.51 if k == ids[1] else 0.41, k),
@@ -709,6 +722,17 @@ def test_frozen_pairs_through_both_study_joins(
                 ][int(interrupted)]
                 for control in (False, True)
             ]
+            if competitive:
+                chosen = [f"shadow-{k}" for k in chosen]
+                with closing(init_warehouse(warehouse)) as db:
+                    # Roll back damage on close so the original can proceed.
+                    db.execute(
+                        "UPDATE run_metadata SET value_json='{}' "
+                        "WHERE key LIKE 'exposure_partition:%'"
+                    )
+                    cards = pro._get(db, "proposal:" + stages.BATCH_2_ID)
+                    with pytest.raises(ValueError, match="changed exposure partition"):
+                        pro._design(db, warehouse, plan, cards, n)
             check_late_history(warehouse, plan, chosen, "freeze")
         pro.freeze_batch(
             warehouse, tmp_path, batch=n, plan_path=write(tmp_path / "plan", plan)
