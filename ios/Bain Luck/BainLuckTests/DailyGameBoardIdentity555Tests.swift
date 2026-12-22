@@ -15,6 +15,18 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
 
     private var createdSuiteNames: [String] = []
 
+    override class func setUp() {
+        super.setUp()
+        forceAutomationEnabled555()
+    }
+
+    private nonisolated static func forceAutomationEnabled555() {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(1)
+    }
+
     override func tearDown() {
         for suite in createdSuiteNames {
             UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
@@ -122,35 +134,37 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
     }
 
     private func renderStrings<V: View>(_ view: V, height: CGFloat = 1400) -> [String] {
+        Self.forceAutomationEnabled555()
         DailyGameAXTreeCall227.ensureAutomationEnabled()
         let bounds = CGRect(x: 0, y: 0, width: 390, height: height)
-        let host = hostForMeasurement(
-            NavigationStack { view }
-                .environment(\.colorScheme, .light),
-            at: .large
-        )
-        host.view.frame = bounds
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
-        window.frame = bounds
-        window.rootViewController = host
-        window.isHidden = false
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
         var collected: [String] = []
-        for attempt in 0..<20 {
-            let ticks = attempt == 0 ? 8 : 4
-            for _ in 0..<ticks {
+        for mountAttempt in 0..<4 {
+            let host = hostForMeasurement(
+                NavigationStack { view }
+                    .environment(\.colorScheme, .light),
+                at: .large
+            )
+            host.view.frame = bounds
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            for _ in 0..<10 {
                 host.view.setNeedsLayout()
                 host.view.layoutIfNeeded()
-                RunLoop.current.run(until: Date().addingTimeInterval(0.025))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
             }
             collected = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            window.isHidden = true
+            window.rootViewController = nil
             if collected.count > 10 {
                 break
+            }
+            if mountAttempt < 3 {
+                Self.forceAutomationEnabled555()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
             }
         }
         return collected
@@ -448,6 +462,10 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
         let strings = renderStrings(makeView(vm: vm, groupBoardVM: groupVM, groupStore: store, publicBoardVM: pubVM))
         let flat = strings.joined(separator: " | ")
 
+        XCTAssertTrue(
+            flat.contains("Everyone today") && flat.contains("Mina") && flat.contains("Devon") && flat.contains("Amber"),
+            "Intended group and public boards must render before checking identity: \(flat)"
+        )
         XCTAssertFalse(flat.contains("You are 1st of 3"), "Cached stale me must not render place banner: \(flat)")
         XCTAssertFalse(flat.contains("1st of 3"), "Cached stale me must not render day rank link: \(flat)")
         XCTAssertEqual(strings.filter { $0 == "More row actions" }.count, 5, "Cached stale me must stay reportable (plus Amber on public): \(strings)")
