@@ -105,7 +105,7 @@ struct TasteArenaView: View {
                                 .multilineTextAlignment(.center)
                             HStack(spacing: 10) {
                                 Button("Check again") {
-                                    Task { await model.loadNextDuel(forceFreePlay: model.freePlayMode) }
+                                    Task { await model.loadNextDuel(forceFreePlay: true) }
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(DS.emerald)

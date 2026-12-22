@@ -123,6 +123,7 @@ function TasteArenaShell() {
   const nextDuelGenRef = useRef(0);
   const submitGenRef = useRef(0);
   const overviewGenRef = useRef(0);
+  const freePlayIntentRef = useRef(false);
   const lastUserIdRef = useRef<number | null>(null);
   const pendingPayoutKeysRef = useRef<Map<string, string>>(new Map());
   const activeDuelIdRef = useRef<string | null>(null);
@@ -137,7 +138,10 @@ function TasteArenaShell() {
 
   const loadDuel = useCallback(async (opts?: { freePlay?: boolean }) => {
     if (submitting || undoing) return;
-    const useFreePlay = opts?.freePlay ?? freePlayMode;
+    if (opts?.freePlay === true) {
+      freePlayIntentRef.current = true;
+    }
+    const useFreePlay = opts?.freePlay ?? (freePlayMode || freePlayIntentRef.current);
     const gen = ++nextDuelGenRef.current;
     submitGenRef.current += 1;
     setNextLoadFailed(false);
@@ -177,7 +181,10 @@ function TasteArenaShell() {
         next.deck?.mode === "wave_complete" ||
         next.deck?.mode === "no_pairs_left" ||
         next.deck?.mode === "practice_exhausted";
-      if (opts?.freePlay === true && !isStopResponse) {
+      if (
+        opts?.freePlay === true &&
+        (!isStopResponse || next.deck?.mode === "practice_exhausted")
+      ) {
         setFreePlayMode(true);
       }
       setDuel(next);
@@ -212,6 +219,7 @@ function TasteArenaShell() {
     overviewGenRef.current += 1;
     activeDuelIdRef.current = null;
     elapsedMsSoFarRef.current = 0;
+    freePlayIntentRef.current = false;
     setArena(null);
     setDuel(null);
     setGuessA(null);
@@ -730,7 +738,7 @@ function TasteArenaShell() {
               <button
                 type="button"
                 data-testid="practice-retry-btn"
-                onClick={() => void loadDuel(freePlayMode ? { freePlay: true } : undefined)}
+                onClick={() => void loadDuel({ freePlay: true })}
                 className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90"
               >
                 Check again

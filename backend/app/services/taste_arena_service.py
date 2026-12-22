@@ -21,6 +21,7 @@ import os
 import random
 import re
 import secrets
+import unicodedata
 from collections import Counter, OrderedDict
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -47,6 +48,7 @@ from app.services.durable_snapshots import (
     read_snapshot,
 )
 from app.utils.durable_state import DurableEnvelope, generation_for
+from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
 from app.utils.ranking_grade_card import build_ranking_grade, snapshot_card_or_marker
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,7 @@ logger = logging.getLogger(__name__)
 _CAS_MAX_RETRIES = 4
 _MAX_SERVED_DUELS = 20
 _MAX_OFFERED_CARD_IDS = 5000
+_MAX_OFFERED_TITLE_KEYS = 5000
 _MAX_PAYOUT_IDEM_KEYS = 200
 _STOP_PLACEHOLDER_CARD: dict[str, Any] = {
     "id": 0,
@@ -342,6 +345,7 @@ def _default_profile() -> dict[str, Any]:
         "served_duel_order": [],
         "seen_card_ids": [],
         "offered_card_ids": [],
+        "offered_title_keys": [],
         "offered_draft_keys": [],
         "last_turn": None,
     }
@@ -381,6 +385,17 @@ def _normalize_profile(raw: Any, *, today_str: str) -> dict[str, Any]:
                 norm_offered.append(oid)
                 seen_offered_ints.add(oid)
         base["offered_card_ids"] = norm_offered[-_MAX_OFFERED_CARD_IDS:]
+    if not isinstance(base["offered_title_keys"], list):
+        base["offered_title_keys"] = []
+    else:
+        norm_titles: list[str] = []
+        seen_title_set: set[str] = set()
+        for raw_t in base["offered_title_keys"]:
+            tk = _normalize_arena_title_key(raw_t)
+            if tk and tk not in seen_title_set:
+                norm_titles.append(tk)
+                seen_title_set.add(tk)
+        base["offered_title_keys"] = norm_titles[-_MAX_OFFERED_TITLE_KEYS:]
     if not isinstance(base["offered_draft_keys"], list):
         base["offered_draft_keys"] = []
     if base["last_played_day"] != today_str:
@@ -1164,6 +1179,29 @@ async def _load_staged_draft_cards(
         return [], None
 
 
+def _normalize_arena_title_key(title: Any) -> str:
+    """Canonical wording key so punctuation/ampersand variants collapse across venues."""
+    text = unicodedata.normalize("NFKC", str(title or "")).lower()
+    text = text.replace("&", " and ")
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def _append_offered_title_keys(profile: dict[str, Any], titles: list[Any]) -> None:
+    keys: list[str] = []
+    seen: set[str] = set()
+    for raw in profile.get("offered_title_keys") or []:
+        tk = _normalize_arena_title_key(raw)
+        if tk and tk not in seen:
+            keys.append(tk)
+            seen.add(tk)
+    for title in titles:
+        tk = _normalize_arena_title_key(title)
+        if tk and tk not in seen:
+            keys.append(tk)
+            seen.add(tk)
+    profile["offered_title_keys"] = keys[-_MAX_OFFERED_TITLE_KEYS:]
+
+
 async def _load_live_candidate_cards(
     db: AsyncSession, *, exclude_ids: set[int]
 ) -> list[dict[str, Any]]:
@@ -1183,11 +1221,17 @@ async def _load_live_candidate_cards(
         markets = list(res.scalars().all())
         if not markets:
             return []
-        clean_markets = [
-            m
-            for m in markets
-            if not _is_disallowed_arena_market_title(m.name or "", _format_category(m))
-        ]
+        clean_markets: list[FuturesMarket] = []
+        for m in markets:
+            if _is_disallowed_arena_market_title(m.name or "", _format_category(m)):
+                continue
+            src = getattr(m, "source", None)
+            ext = getattr(m, "external_id", None)
+            if src and ext:
+                fk = fun_item_key((str(src).strip().lower(), str(ext).strip()))
+                if fun_reserved(FUN_SINGLES, fk):
+                    continue
+            clean_markets.append(m)
         if not clean_markets:
             return []
         market_ids = [int(m.id) for m in clean_markets if int(m.id) not in exclude_ids]
@@ -1200,6 +1244,7 @@ async def _load_live_candidate_cards(
         for outcome in out_res.scalars().all():
             grouped.setdefault(int(outcome.market_id), []).append(outcome)
         cards: list[dict[str, Any]] = []
+        seen_batch_title_keys: set[str] = set()
         for market in clean_markets:
             mid = int(market.id)
             if mid in exclude_ids or mid not in grouped:
@@ -1207,8 +1252,13 @@ async def _load_live_candidate_cards(
             built = _build_card_record_from_market(
                 market, grouped[mid], enforce_quality=True
             )
-            if built and built["title"]:
-                cards.append(built)
+            if not built or not built["title"]:
+                continue
+            tkey = _normalize_arena_title_key(built["title"])
+            if not tkey or tkey in seen_batch_title_keys:
+                continue
+            seen_batch_title_keys.add(tkey)
+            cards.append(built)
         return cards
     except Exception as exc:  # noqa: BLE001 — fall back cleanly if DB sparse/unavailable
         logger.debug("taste_arena live card query failed, using fallback deck: %s", exc)
@@ -1291,11 +1341,19 @@ def _practice_exhausted_stop_response() -> dict[str, Any]:
     }
 
 
+def _collect_title_key(value: Any, target: set[str]) -> None:
+    if isinstance(value, str):
+        tk = _normalize_arena_title_key(value)
+        if tk:
+            target.add(tk)
+
+
 def _extract_non_arena_grade_refs(
     item_key: Any,
     served: Any,
     direct_ids: set[int],
     venue_ext_pairs: set[tuple[str, str]],
+    title_keys: set[str],
 ) -> None:
     raw_key = str(item_key or "").strip()
     if raw_key:
@@ -1315,6 +1373,14 @@ def _extract_non_arena_grade_refs(
             if suffix.isdigit():
                 direct_ids.add(int(suffix))
     if isinstance(served, dict):
+        _collect_title_key(served.get("title"), title_keys)
+        for nested_key in ("card", "card_a", "card_b"):
+            nested = served.get(nested_key)
+            if isinstance(nested, dict):
+                _collect_title_key(nested.get("title"), title_keys)
+                if nested_key in ("card_a", "card_b") and isinstance(nested.get("titles"), list):
+                    for t_item in nested["titles"]:
+                        _collect_title_key(t_item, title_keys)
         raw_mid = served.get("market_id")
         if not isinstance(raw_mid, bool) and (
             isinstance(raw_mid, int) or (isinstance(raw_mid, str) and raw_mid.strip().isdigit())
@@ -1339,6 +1405,7 @@ async def build_next_duel(
     day = today_pt_str()
     eligibility_known = True
     profile_seen: set[int] = set()
+    seen_title_keys: set[str] = set()
     prior_offered_draft_keys: set[str] = set()
     try:
         pre_profile = await load_profile(db, user_id, today_str=day)
@@ -1352,6 +1419,8 @@ async def build_next_duel(
                 isinstance(raw_cid, int) or (isinstance(raw_cid, str) and raw_cid.isdigit())
             ):
                 profile_seen.add(int(raw_cid))
+        for raw_tk in pre_profile.get("offered_title_keys") or []:
+            _collect_title_key(raw_tk, seen_title_keys)
         for raw_dk in pre_profile.get("offered_draft_keys") or []:
             dk = str(raw_dk or "").strip()
             if dk:
@@ -1362,13 +1431,20 @@ async def build_next_duel(
                 if not isinstance(offer, dict):
                     continue
                 for side_key in ("card_a", "card_b"):
-                    _collect_card_id_from_card(offer.get(side_key), profile_seen)
-                    _collect_draft_key_from_card(offer.get(side_key), prior_offered_draft_keys)
+                    side_card = offer.get(side_key)
+                    _collect_card_id_from_card(side_card, profile_seen)
+                    _collect_draft_key_from_card(side_card, prior_offered_draft_keys)
+                    if isinstance(side_card, dict):
+                        _collect_title_key(side_card.get("title"), seen_title_keys)
         last_turn = pre_profile.get("last_turn")
         if isinstance(last_turn, dict):
-            for side_key in ("card_a_full", "card_b_full"):
-                _collect_card_id_from_card(last_turn.get(side_key), profile_seen)
-                _collect_draft_key_from_card(last_turn.get(side_key), prior_offered_draft_keys)
+            for side_key in ("card_a_full", "card_b_full", "card_a_public", "card_b_public"):
+                side_card = last_turn.get(side_key)
+                if side_key in ("card_a_full", "card_b_full"):
+                    _collect_card_id_from_card(side_card, profile_seen)
+                    _collect_draft_key_from_card(side_card, prior_offered_draft_keys)
+                if isinstance(side_card, dict):
+                    _collect_title_key(side_card.get("title"), seen_title_keys)
     except Exception:  # noqa: BLE001 — fail closed for private staged drafts and practice pool
         eligibility_known = False
 
@@ -1404,6 +1480,8 @@ async def build_next_duel(
                         or (isinstance(raw_cid, str) and raw_cid.isdigit())
                     ):
                         graded_ids.add(int(raw_cid))
+                _collect_title_key(served.get("card_a_title"), seen_title_keys)
+                _collect_title_key(served.get("card_b_title"), seen_title_keys)
 
         non_arena_res = await db.execute(
             select(RankingGrade.item_key, RankingGrade.served_card_json).where(
@@ -1413,18 +1491,28 @@ async def build_next_duel(
         )
         venue_ext_pairs: set[tuple[str, str]] = set()
         for key, served in non_arena_res.all():
-            _extract_non_arena_grade_refs(key, served, graded_ids, venue_ext_pairs)
+            _extract_non_arena_grade_refs(
+                key, served, graded_ids, venue_ext_pairs, seen_title_keys
+            )
         if venue_ext_pairs:
             fm_res = await db.execute(
-                select(FuturesMarket.id).where(
+                select(FuturesMarket.id, FuturesMarket.name).where(
                     tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(
                         sorted(venue_ext_pairs)
                     )
                 )
             )
-            for (fm_id,) in fm_res.all():
+            for fm_id, fm_name in fm_res.all():
                 if fm_id is not None:
                     graded_ids.add(int(fm_id))
+                _collect_title_key(fm_name, seen_title_keys)
+
+        if graded_ids:
+            names_res = await db.execute(
+                select(FuturesMarket.name).where(FuturesMarket.id.in_(sorted(graded_ids)))
+            )
+            for (fm_name,) in names_res.all():
+                _collect_title_key(fm_name, seen_title_keys)
     except Exception:  # noqa: BLE001
         eligibility_known = False
 
@@ -1456,11 +1544,16 @@ async def build_next_duel(
         if not eligibility_known:
             return _practice_exhausted_stop_response()
         live_cards = await _load_live_candidate_cards(db, exclude_ids=graded_ids)
-        unseen = [
-            c
-            for c in live_cards
-            if int(c["id"]) not in graded_ids and int(c["id"]) not in _FALLBACK_BY_ID
-        ]
+        unseen: list[dict[str, Any]] = []
+        unseen_title_keys: set[str] = set()
+        for c in live_cards:
+            if int(c["id"]) in graded_ids or int(c["id"]) in _FALLBACK_BY_ID:
+                continue
+            tkey = _normalize_arena_title_key(c.get("title"))
+            if not tkey or tkey in seen_title_keys or tkey in unseen_title_keys:
+                continue
+            unseen_title_keys.add(tkey)
+            unseen.append(c)
         if not _has_same_kind_pair(unseen):
             return _practice_exhausted_stop_response()
         chosen = _pick_same_kind_pair(unseen)
@@ -1549,6 +1642,7 @@ async def build_next_duel(
                     offered_card_ids.append(dealt_cid)
                     seen_offered_cids.add(dealt_cid)
             profile["offered_card_ids"] = offered_card_ids[-_MAX_OFFERED_CARD_IDS:]
+            _append_offered_title_keys(profile, [card_a.get("title"), card_b.get("title")])
 
             if dealt_draft_keys:
                 offered_keys = [
@@ -2283,6 +2377,7 @@ async def submit_duel_turn(
                 if cid not in seen_set:
                     seen_card_ids.append(cid)
                     seen_set.add(cid)
+            _append_offered_title_keys(profile, [card_a.get("title"), card_b.get("title")])
 
             profile.update(
                 {

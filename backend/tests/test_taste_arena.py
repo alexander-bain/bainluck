@@ -3018,3 +3018,235 @@ def test_live_card_builder_lone_priced_no_and_incomplete_named_contestants():
     )
 
 
+def _mk_live_market(
+    mid: int,
+    name: str,
+    *,
+    source: str = "kalshi",
+    external_id: str | None = None,
+    category: str = "Tech",
+):
+    return SimpleNamespace(
+        id=mid,
+        name=name,
+        source=source,
+        external_id=external_id or f"EXT-{mid}",
+        category=category,
+        llm_sport_category=None,
+        llm_league=None,
+        resolution_date=None,
+        commence_time=None,
+        close_time=None,
+        status="open",
+        event_id=None,
+        market_tier=2,
+        volume_24h=9000.0 - (mid % 100),
+    )
+
+
+def _mk_binary_outcomes(mid: int, yes_prob: float = 0.55):
+    return [
+        SimpleNamespace(id=mid * 10 + 1, market_id=mid, name="Yes", current_probability=yes_prob),
+        SimpleNamespace(
+            id=mid * 10 + 2,
+            market_id=mid,
+            name="No",
+            current_probability=round(1.0 - yes_prob, 4),
+        ),
+    ]
+
+
+def test_cross_venue_equivalent_wording_blocked_after_save_offer_and_classic_grade():
+    # Helper picks a non-fun-reserved external_id deterministically.
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+
+    def _clean_ext(venue: str, prefix: str) -> str:
+        for i in range(100):
+            cand = f"{prefix}-{i}"
+            if not fun_reserved(FUN_SINGLES, fun_item_key((venue, cand))):
+                return cand
+        raise AssertionError("could not find clean external id")
+
+    # 1) Arena saved grade blocks cross-venue punctuation/ampersand variant for Grader 1, NOT Grader 2.
+    m1_a = _mk_live_market(740001, "Will Alpha and Beta merge?", source="kalshi", external_id=_clean_ext("kalshi", "KMA"))
+    m1_b = _mk_live_market(740002, "Will Gamma hit record sales?", source="kalshi", external_id=_clean_ext("kalshi", "KMG"))
+    m2_a = _mk_live_market(740003, "Will Alpha & Beta merge?!", source="polymarket", external_id=_clean_ext("polymarket", "PMA"))
+    m2_b = _mk_live_market(740004, "Will Delta open a second plant?", source="polymarket", external_id=_clean_ext("polymarket", "PMD"))
+    all_markets = [m1_a, m1_b, m2_a, m2_b]
+    all_outcomes = []
+    for m in all_markets:
+        all_outcomes.extend(_mk_binary_outcomes(m.id, 0.55))
+
+    class _WordingDB:
+        def __init__(self, arena_rows, non_arena_rows, active_markets):
+            self.arena_rows = arena_rows
+            self.non_arena_rows = non_arena_rows
+            self.active_markets = active_markets
+            self.added = []
+            self.commit = AsyncMock()
+            self.rollback = AsyncMock()
+
+        def add(self, row):
+            self.added.append(row)
+
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            res.scalar_one_or_none.return_value = None
+            try:
+                params = stmt.compile().params
+            except Exception:
+                params = {}
+            if "FROM futures_markets" in sql:
+                if "SELECT futures_markets.name" in sql:
+                    wanted = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            wanted.update(int(x) for x in v if isinstance(x, int))
+                    res.all.return_value = [(m.name,) for m in all_markets if m.id in wanted]
+                elif "SELECT futures_markets.id, futures_markets.name" in sql:
+                    wanted_pairs = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            for item in v:
+                                if isinstance(item, tuple) and len(item) == 2:
+                                    wanted_pairs.add((str(item[0]).lower(), str(item[1])))
+                    res.all.return_value = [
+                        (m.id, m.name) for m in all_markets if (m.source, m.external_id) in wanted_pairs
+                    ]
+                else:
+                    res.scalars.return_value.all.return_value = list(self.active_markets)
+            elif "FROM futures_outcomes" in sql:
+                res.scalars.return_value.all.return_value = list(all_outcomes)
+            elif "FROM ranking_grades" in sql:
+                if "surface !=" in sql:
+                    res.all.return_value = list(self.non_arena_rows)
+                else:
+                    res.all.return_value = list(self.arena_rows)
+            return res
+
+    # Case A: saved Arena row for Grader 1 on m1_a/m1_b -> m2_a ("Alpha & Beta?!") blocked!
+    saved_arena = [
+        ("740001:740002", {"user_id": 401, "card_a_id": 740001, "card_b_id": 740002, "card_a_title": m1_a.name, "card_b_title": m1_b.name})
+    ]
+    db_saved = _WordingDB(saved_arena, [], [m2_a, m2_b])
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app_1, _ = _build_test_app(level="labeler", user_id=401, email="g1@example.com", db=db_saved)
+    app_2, _ = _build_test_app(level="labeler", user_id=402, email="g2@example.com", db=db_saved)
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        stop_1 = TestClient(app_1).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert stop_1["duel_id"].startswith("stop_") and stop_1["deck"]["mode"] == "practice_exhausted"
+        deal_2 = TestClient(app_2).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert {deal_2["card_a"]["id"], deal_2["card_b"]["id"]} == {740003, 740004}
+
+    # Case B: unanswered Arena offer (after clearing memory!) blocks m2_a for Grader 1, NOT Grader 2!
+    store_b, fake_read_b, fake_publish_b, fake_cas_b = _make_fake_store()
+    db_offer_1 = _WordingDB([], [], [m1_a, m1_b])
+    db_offer_2 = _WordingDB([], [], [m2_a, m2_b])
+    app_o1, _ = _build_test_app(level="labeler", user_id=403, email="o1@example.com", db=db_offer_1)
+    app_o1_next, _ = _build_test_app(level="labeler", user_id=403, email="o1@example.com", db=db_offer_2)
+    app_o2, _ = _build_test_app(level="labeler", user_id=404, email="o2@example.com", db=db_offer_2)
+    with _patch_store(fake_read_b, fake_publish_b, fake_cas_b):
+        first_offer = TestClient(app_o1).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert {first_offer["card_a"]["id"], first_offer["card_b"]["id"]} == {740001, 740002}
+        svc._PENDING_DUELS.clear()
+        stop_offer = TestClient(app_o1_next).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert stop_offer["duel_id"].startswith("stop_") and stop_offer["deck"]["mode"] == "practice_exhausted"
+        deal_o2 = TestClient(app_o2).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert {deal_o2["card_a"]["id"], deal_o2["card_b"]["id"]} == {740003, 740004}
+
+    # Case C: Classic user:{uid} grade (with venue:ext key AND title) blocks m2_a for Grader 1, NOT Grader 2!
+    classic_rows = [
+        (f"fun:{m1_a.source}:{m1_a.external_id}", {"card": {"title": m1_a.name}}),
+    ]
+    db_c1 = _WordingDB([], classic_rows, [m2_a, m2_b])
+    db_c2 = _WordingDB([], [], [m2_a, m2_b])
+    _store_c, fake_read_c, fake_publish_c, fake_cas_c = _make_fake_store()
+    app_c1, _ = _build_test_app(level="labeler", user_id=405, email="c1@example.com", db=db_c1)
+    app_c2, _ = _build_test_app(level="labeler", user_id=406, email="c2@example.com", db=db_c2)
+    with _patch_store(fake_read_c, fake_publish_c, fake_cas_c):
+        stop_c1 = TestClient(app_c1).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert stop_c1["duel_id"].startswith("stop_") and stop_c1["deck"]["mode"] == "practice_exhausted"
+        deal_c2 = TestClient(app_c2).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert {deal_c2["card_a"]["id"], deal_c2["card_b"]["id"]} == {740003, 740004}
+
+
+def test_identical_cross_venue_pair_never_dealt_opposite_each_other():
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+
+    def _clean_ext(venue: str, prefix: str) -> str:
+        for i in range(100):
+            cand = f"{prefix}-{i}"
+            if not fun_reserved(FUN_SINGLES, fun_item_key((venue, cand))):
+                return cand
+        raise AssertionError("could not find clean external id")
+
+    m_a = _mk_live_market(750001, "Will Alpha and Beta merge?", source="kalshi", external_id=_clean_ext("kalshi", "KDUP"))
+    m_b = _mk_live_market(750002, "Will Alpha & Beta merge?!", source="polymarket", external_id=_clean_ext("polymarket", "PDUP"))
+    outcomes = _mk_binary_outcomes(750001, 0.52) + _mk_binary_outcomes(750002, 0.54)
+
+    class _DupDB:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            if "FROM futures_markets" in sql:
+                res.scalars.return_value.all.return_value = [m_a, m_b]
+            elif "FROM futures_outcomes" in sql:
+                res.scalars.return_value.all.return_value = outcomes
+            return res
+
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app, _ = _build_test_app(level="labeler", user_id=410, email="dup@example.com", db=_DupDB())
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        res = TestClient(app).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert res["duel_id"].startswith("stop_")
+        assert res["deck"]["mode"] == "practice_exhausted"
+
+
+def test_fun_reserved_singles_excluded_for_all_graders():
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+
+    reserved_ext = next(
+        f"RES-{i}" for i in range(100) if fun_reserved(FUN_SINGLES, fun_item_key(("kalshi", f"RES-{i}")))
+    )
+    clean_exts = [
+        cand
+        for i in range(100)
+        if not fun_reserved(FUN_SINGLES, fun_item_key(("kalshi", (cand := f"CLN-{i}"))))
+    ][:2]
+    m_res = _mk_live_market(760001, "Will reserved synthetic event resolve?", source="kalshi", external_id=reserved_ext)
+    m_c1 = _mk_live_market(760002, "Will clean synthetic event one resolve?", source="kalshi", external_id=clean_exts[0])
+    m_c2 = _mk_live_market(760003, "Will clean synthetic event two resolve?", source="kalshi", external_id=clean_exts[1])
+    outcomes = (
+        _mk_binary_outcomes(760001, 0.55)
+        + _mk_binary_outcomes(760002, 0.55)
+        + _mk_binary_outcomes(760003, 0.45)
+    )
+
+    class _ReservedDB:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            if "FROM futures_markets" in sql:
+                res.scalars.return_value.all.return_value = [m_res, m_c1, m_c2]
+            elif "FROM futures_outcomes" in sql:
+                res.scalars.return_value.all.return_value = outcomes
+            return res
+
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app_1, _ = _build_test_app(level="labeler", user_id=421, email="r1@example.com", db=_ReservedDB())
+    app_2, _ = _build_test_app(level="labeler", user_id=422, email="r2@example.com", db=_ReservedDB())
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        d1 = TestClient(app_1).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        d2 = TestClient(app_2).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert {d1["card_a"]["id"], d1["card_b"]["id"]} == {760002, 760003}
+        assert {d2["card_a"]["id"], d2["card_b"]["id"]} == {760002, 760003}
+
+
+

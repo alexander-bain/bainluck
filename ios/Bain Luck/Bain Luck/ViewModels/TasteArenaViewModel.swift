@@ -124,7 +124,7 @@ final class TasteArenaViewModel: ObservableObject {
                 || next.deck?.mode == "wave_complete"
                 || next.deck?.mode == "no_pairs_left"
                 || next.deck?.mode == "practice_exhausted"
-            if forceFreePlay && !isStopResponse {
+            if forceFreePlay && (!isStopResponse || next.deck?.mode == "practice_exhausted") {
                 freePlayMode = true
                 stashedNextDuel = nil
             }
