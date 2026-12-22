@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import UIKit
@@ -5318,6 +5319,258 @@ final class DailyGamePackVersion545Tests: XCTestCase {
                 default:
                     XCTAssertEqual(vm.refreshError, DailyGameCopy12619.publicBoardRefreshError, "\(label): network error must survive")
                     XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupA), "\(label): network error must not fake conflict")
+                }
+            }
+        }
+    }
+
+    func testStaleGroupAAutoCallbackAfterLinkToBNeverCancelsBPagination545() async throws {
+        final class ModeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = "aligned_initial"
+            func set(_ v: String) { lock.lock(); value = v; lock.unlock() }
+            func get() -> String { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entered = false
+            private var released = false
+            private var enterCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+            func markEntered() {
+                lock.lock(); entered = true; let c = enterCont; enterCont = nil; lock.unlock(); c?.resume()
+            }
+            func waitEntered() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if entered { lock.unlock(); cont.resume() }
+                    else { enterCont = cont; lock.unlock() }
+                }
+            }
+            func release() {
+                lock.lock(); released = true; let c = releaseCont; releaseCont = nil; lock.unlock(); c?.resume()
+            }
+            func waitRelease() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if released { lock.unlock(); cont.resume() }
+                    else { releaseCont = cont; lock.unlock() }
+                }
+            }
+        }
+        final class CallLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [String] = []
+            func append(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
+            func all() -> [String] { lock.lock(); defer { lock.unlock() }; return items }
+        }
+        final class RouteHostState: ObservableObject {
+            @Published var routeGroup: String?
+            init(routeGroup: String?) { self.routeGroup = routeGroup }
+        }
+        struct WrapperView: View {
+            @ObservedObject var hostState: RouteHostState
+            let vm: DailyGameViewModel12619
+            let grpVM: DailyGameGroupBoardViewModel12619
+            let store: DailyGameGroupStore12619
+            let pubVM: DailyGamePublicBoardViewModel12619
+            let sync: DailyGameAccountSyncController15290
+            let sender: DailyGameBoardAutoSenderCall211
+            var body: some View {
+                DailyGameView12619(
+                    vm: vm,
+                    isSignedIn: false,
+                    accountUserId: nil,
+                    playerName: nil,
+                    groupCode: hostState.routeGroup,
+                    groupBoardVM: grpVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    accountSyncController: sync,
+                    boardAutoSender: sender
+                )
+            }
+        }
+
+        let dayPT = "2026-12-21"
+        let groupA = "stale545a"
+        let groupB = "stale545b"
+        let edition = makeEdition(day: dayPT, packVersion: "pv-1")
+        func makePubEntry(id: Int, name: String, points: Int, steps: [Int]) -> DailyGamePublicBoardEntry12619 {
+            DailyGamePublicBoardEntry12619(
+                entryId: id, rank: 1, nickname: name, points: points,
+                stepPoints: steps, stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 30
+            )
+        }
+        let selfA = makePubEntry(id: 101, name: "SoraA", points: 100, steps: [30, 30, 40])
+        let selfB = makePubEntry(id: 202, name: "SoraB", points: 100, steps: [30, 30, 40])
+        let peer1 = makePubEntry(id: 901, name: "Mina", points: 80, steps: [20, 30, 30])
+        let peer2 = makePubEntry(id: 902, name: "Ren", points: 75, steps: [20, 25, 30])
+        let driftPointsB = makePubEntry(id: 202, name: "SoraB", points: 999, steps: [30, 30, 40])
+        let driftStepsB = makePubEntry(id: 202, name: "SoraB", points: 100, steps: [20, 40, 40])
+
+        let directions: [(name: String, startPage: Int, targetPage: Int)] = [
+            ("Next", 1, 2),
+            ("Previous", 2, 1),
+        ]
+        for dir in directions {
+            for outcome in ["aligned_update", "points_drift", "steps_drift", "network_error"] {
+                let label = "\(dir.name)/\(outcome)"
+                let store = makeIsolatedStore()
+                store.saveKeptGroupCode(groupA)
+                store.recordSubmitted(groupCode: groupA, dayPT: dayPT, nickname: "SoraA", entryId: 101, entryKey: "k-a", packVersion: "pv-1")
+                store.recordSubmitted(groupCode: groupB, dayPT: dayPT, nickname: "SoraB", entryId: 202, entryKey: "k-b", packVersion: "pv-1")
+                store.saveConfirmedSelfSnapshot(
+                    DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                        groupCode: groupA, day: dayPT, packVersion: "pv-1",
+                        entryId: 101, nickname: "SoraA", points: 100, stepPoints: [30, 30, 40]
+                    )
+                )
+                store.saveConfirmedSelfSnapshot(
+                    DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                        groupCode: groupB, day: dayPT, packVersion: "pv-1",
+                        entryId: 202, nickname: "SoraB", points: 100, stepPoints: [30, 30, 40]
+                    )
+                )
+                let vm = DailyGameViewModel12619(
+                    loader: { edition },
+                    tracker: makeIsolatedTracker(),
+                    anonymousBackTomorrowRecorder: { _ in },
+                    runClockLoop: false
+                )
+                await vm.load(restoreSavedCompletion: false, expectedDayPT: dayPT)
+                vm.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
+                XCTAssertEqual(vm.phase, .finished)
+
+                let gateA = Gate()
+                let gatePageB = Gate()
+                let mode = ModeBox()
+                let pubCalls = CallLog()
+                let grpVM = DailyGameGroupBoardViewModel12619(
+                    loader: { code, _ in
+                        if code == groupA {
+                            gateA.markEntered()
+                            await gateA.waitRelease()
+                        }
+                        return self.makeBoardResponse(
+                            groupCode: code,
+                            nickname: code == groupA ? "SoraA" : "SoraB",
+                            entryId: code == groupA ? 101 : 202,
+                            packVersion: "pv-1"
+                        )
+                    },
+                    snapshotStore: store
+                )
+                let pubVM = DailyGamePublicBoardViewModel12619(
+                    loader: { _, reqPage, _, entryId in
+                        pubCalls.append("p\(reqPage):id\(entryId ?? -1)")
+                        let current = mode.get()
+                        let peer = reqPage == 1 ? peer1 : peer2
+                        if current == "aligned_initial" {
+                            let me = entryId == 101 ? selfA : selfB
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peer, me], me: me
+                            )
+                        }
+                        if entryId == 202 {
+                            gatePageB.markEntered()
+                            await gatePageB.waitRelease()
+                        }
+                        switch current {
+                        case "aligned_update":
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peer, selfB], me: selfB
+                            )
+                        case "points_drift":
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peer, driftPointsB], me: driftPointsB
+                            )
+                        case "steps_drift":
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peer, driftStepsB], me: driftStepsB
+                            )
+                        default:
+                            throw URLError(.notConnectedToInternet)
+                        }
+                    },
+                    snapshotStore: store
+                )
+                let syncSuite = "Call545Stale.\(UUID().uuidString)"
+                createdSuiteNames.append(syncSuite)
+                let syncDefaults = UserDefaults(suiteName: syncSuite)!
+                syncDefaults.removePersistentDomain(forName: syncSuite)
+                let sync = DailyGameAccountSyncController15290(store: DailyGameAccountSyncStore15290(defaults: syncDefaults))
+                let sender = DailyGameBoardAutoSenderCall211(
+                    store: store,
+                    tracker: makeIsolatedTracker(),
+                    submitter: { code, submission in
+                        self.makeBoardResponse(groupCode: code, nickname: submission.nickname, entryId: 101, packVersion: "pv-1")
+                    },
+                    codeGenerator: { groupA },
+                    playerNumberGenerator: { 5451 }
+                )
+                let hostState = RouteHostState(routeGroup: nil)
+                let host = hostForMeasurement(
+                    WrapperView(
+                        hostState: hostState, vm: vm, grpVM: grpVM, store: store,
+                        pubVM: pubVM, sync: sync, sender: sender
+                    ),
+                    at: .large
+                )
+                let win = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+                win.rootViewController = host
+                win.isHidden = false
+                win.makeKeyAndVisible()
+                defer { win.isHidden = true; win.rootViewController = nil }
+
+                await gateA.waitEntered()
+
+                // Incoming link switches mounted view A -> B while A's auto group load is held.
+                hostState.routeGroup = groupB
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(80))
+
+                await grpVM.load(groupCode: groupB, day: dayPT)
+                pubVM.setActiveGroupCode545(groupB, day: dayPT, entryId: 202)
+                await pubVM.load(day: dayPT, page: dir.startPage, entryId: 202, groupCode: groupB)
+                let callsBeforePageB = pubCalls.all().count
+
+                // Start explicit Next/Previous on B and hold it.
+                mode.set(outcome)
+                let pageTaskB = Task {
+                    await pubVM.load(day: dayPT, page: dir.targetPage, entryId: 202, groupCode: groupB)
+                }
+                await gatePageB.waitEntered()
+                XCTAssertTrue(pubVM.isRefreshing, "\(label): B pagination must be refreshing")
+
+                // Release stale A load; its autoSyncFinishedBoard callback must skip publicBoardVM.loadIfNeeded for A.
+                gateA.release()
+                try? await Task.sleep(for: .milliseconds(150))
+                let extraCalls = Array(pubCalls.all().dropFirst(callsBeforePageB))
+                XCTAssertFalse(
+                    extraCalls.contains { $0.contains("id101") },
+                    "\(label): stale A callback must NOT call publicBoardVM for A after link switched to B: \(extraCalls)"
+                )
+                XCTAssertTrue(pubVM.isRefreshing, "\(label): stale A callback must NOT cancel B pagination spinner")
+
+                gatePageB.release()
+                await pageTaskB.value
+                XCTAssertFalse(pubVM.isRefreshing, "\(label): B spinner clears after completion")
+                switch outcome {
+                case "aligned_update":
+                    XCTAssertNil(pubVM.refreshError, "\(label): no error expected")
+                    XCTAssertEqual(pubVM.currentPage, dir.targetPage, "\(label): B must land on target page")
+                case "points_drift", "steps_drift":
+                    XCTAssertTrue(pubVM.hasConflict545(day: dayPT, groupCode: groupB), "\(label): B drift conflict must survive")
+                    XCTAssertEqual(pubVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage, "\(label): B drift warning must survive")
+                default:
+                    XCTAssertEqual(pubVM.refreshError, DailyGameCopy12619.publicBoardRefreshError, "\(label): B network error must survive")
                 }
             }
         }

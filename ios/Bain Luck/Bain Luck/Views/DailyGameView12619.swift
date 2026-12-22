@@ -109,6 +109,7 @@ struct DailyGameView12619: View {
     @State private var heldKeptNoteSlotKey: String? = nil
     @State private var deferredLateCrownOfferSlotKey: String? = nil
     @State private var heldUnnamedRenameSlotKey858A: String? = nil
+    @State private var latestRouteGroupCode545: String? = nil
 
     private enum SendNameAskOrigin15642: Equatable {
         case hero
@@ -392,6 +393,7 @@ struct DailyGameView12619: View {
             vm.setGameVisible(scenePhase == .active)
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
             if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : nil {
+                latestRouteGroupCode545 = incoming
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
             }
@@ -427,7 +429,8 @@ struct DailyGameView12619: View {
             if !Task.isCancelled, eligible == true { firstForecastAccountKey = key }
         }
         .onChange(of: groupCode) { _, newCode in
-            if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(newCode) ? newCode : nil {
+            latestRouteGroupCode545 = DailyGameGroupBoardLogic12619.isValidGroupCode(newCode) ? newCode : nil
+            if let incoming = latestRouteGroupCode545 {
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
             }
@@ -4793,6 +4796,15 @@ struct DailyGameView12619: View {
         }
         if !wasAlreadySent || !hasLoadedGroupBoardForDay {
             await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
+        }
+        let liveActiveCode545: String? = latestRouteGroupCode545
+            ?? (DailyGameGroupBoardLogic12619.isValidGroupCode(vm.restoredAccountGame?.metaJson?.groupCode)
+                ? vm.restoredAccountGame?.metaJson?.groupCode
+                : nil)
+            ?? keptGroupCodeState
+            ?? groupStore.keptGroupCode
+        guard liveActiveCode545 == nil || liveActiveCode545 == syncedCode else {
+            return
         }
         syncWinnerCrownFromLoadedBoard()
         syncBoardEntryIdToAccountIfNeeded(
