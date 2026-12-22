@@ -97,7 +97,7 @@ async def test_fun_flag_arena_owner_isolation_explicit_great_only_and_revocation
 ) -> None:
     monkeypatch.setattr(admin_utils, "DEFAULT_ADMIN_USER_IDS", {_DESIGNATED_OWNER_UID})
     Session = _make_session()
-    t0 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    t0 = datetime(2024, 6, 15, 12, 0, tzinfo=timezone.utc)
 
     with Session() as s:
         s.add(
@@ -239,7 +239,7 @@ async def test_fun_pairs_requires_owner_isolation_and_explicit_pair_judgment(
 ) -> None:
     monkeypatch.setattr(admin_utils, "DEFAULT_ADMIN_USER_IDS", {_DESIGNATED_OWNER_UID})
     Session = _make_session()
-    t0 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    t0 = datetime(2024, 6, 15, 12, 0, tzinfo=timezone.utc)
 
     with Session() as s:
         s.add_all(
