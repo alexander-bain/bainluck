@@ -4668,6 +4668,15 @@ struct DailyGameView12619: View {
         }
     }
 
+    private func liveActiveGroupCode545() -> String? {
+        latestRouteGroupCode545
+            ?? (DailyGameGroupBoardLogic12619.isValidGroupCode(vm.restoredAccountGame?.metaJson?.groupCode)
+                ? vm.restoredAccountGame?.metaJson?.groupCode
+                : nil)
+            ?? keptGroupCodeState
+            ?? groupStore.keptGroupCode
+    }
+
     @MainActor
     func autoSyncFinishedBoard(pack: DailyGamePack12619, isExplicitRetry: Bool = false) async {
         guard isExplicitRetry || vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
@@ -4699,7 +4708,15 @@ struct DailyGameView12619: View {
                 syncWinnerCrownFromLoadedBoard()
             } else {
                 await groupBoardVM.load(groupCode: incoming, day: dayPT)
+                let liveActiveCode545 = liveActiveGroupCode545()
+                guard liveActiveCode545 == nil || liveActiveCode545 == incoming else {
+                    return
+                }
                 syncWinnerCrownFromLoadedBoard()
+            }
+            let liveActiveCode545 = liveActiveGroupCode545()
+            guard liveActiveCode545 == nil || liveActiveCode545 == incoming else {
+                return
             }
             await publicBoardVM.loadIfNeeded(
                 day: dayPT,
@@ -4797,12 +4814,7 @@ struct DailyGameView12619: View {
         if !wasAlreadySent || !hasLoadedGroupBoardForDay {
             await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
         }
-        let liveActiveCode545: String? = latestRouteGroupCode545
-            ?? (DailyGameGroupBoardLogic12619.isValidGroupCode(vm.restoredAccountGame?.metaJson?.groupCode)
-                ? vm.restoredAccountGame?.metaJson?.groupCode
-                : nil)
-            ?? keptGroupCodeState
-            ?? groupStore.keptGroupCode
+        let liveActiveCode545 = liveActiveGroupCode545()
         guard liveActiveCode545 == nil || liveActiveCode545 == syncedCode else {
             return
         }

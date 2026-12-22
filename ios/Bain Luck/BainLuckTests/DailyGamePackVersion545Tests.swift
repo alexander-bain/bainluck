@@ -4923,26 +4923,28 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             private let lock = NSLock()
             private var entered = false
             private var released = false
-            private var enterCont: CheckedContinuation<Void, Never>?
-            private var releaseCont: CheckedContinuation<Void, Never>?
+            private var enterConts: [CheckedContinuation<Void, Never>] = []
+            private var releaseConts: [CheckedContinuation<Void, Never>] = []
             func markEntered() {
-                lock.lock(); entered = true; let c = enterCont; enterCont = nil; lock.unlock(); c?.resume()
+                lock.lock(); entered = true; let conts = enterConts; enterConts.removeAll(); lock.unlock()
+                conts.forEach { $0.resume() }
             }
             func waitEntered() async {
                 await withCheckedContinuation { cont in
                     lock.lock()
                     if entered { lock.unlock(); cont.resume() }
-                    else { enterCont = cont; lock.unlock() }
+                    else { enterConts.append(cont); lock.unlock() }
                 }
             }
             func release() {
-                lock.lock(); released = true; let c = releaseCont; releaseCont = nil; lock.unlock(); c?.resume()
+                lock.lock(); released = true; let conts = releaseConts; releaseConts.removeAll(); lock.unlock()
+                conts.forEach { $0.resume() }
             }
             func waitRelease() async {
                 await withCheckedContinuation { cont in
                     lock.lock()
                     if released { lock.unlock(); cont.resume() }
-                    else { releaseCont = cont; lock.unlock() }
+                    else { releaseConts.append(cont); lock.unlock() }
                 }
             }
         }
@@ -5056,26 +5058,28 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             private let lock = NSLock()
             private var entered = false
             private var released = false
-            private var enterCont: CheckedContinuation<Void, Never>?
-            private var releaseCont: CheckedContinuation<Void, Never>?
+            private var enterConts: [CheckedContinuation<Void, Never>] = []
+            private var releaseConts: [CheckedContinuation<Void, Never>] = []
             func markEntered() {
-                lock.lock(); entered = true; let c = enterCont; enterCont = nil; lock.unlock(); c?.resume()
+                lock.lock(); entered = true; let conts = enterConts; enterConts.removeAll(); lock.unlock()
+                conts.forEach { $0.resume() }
             }
             func waitEntered() async {
                 await withCheckedContinuation { cont in
                     lock.lock()
                     if entered { lock.unlock(); cont.resume() }
-                    else { enterCont = cont; lock.unlock() }
+                    else { enterConts.append(cont); lock.unlock() }
                 }
             }
             func release() {
-                lock.lock(); released = true; let c = releaseCont; releaseCont = nil; lock.unlock(); c?.resume()
+                lock.lock(); released = true; let conts = releaseConts; releaseConts.removeAll(); lock.unlock()
+                conts.forEach { $0.resume() }
             }
             func waitRelease() async {
                 await withCheckedContinuation { cont in
                     lock.lock()
                     if released { lock.unlock(); cont.resume() }
-                    else { releaseCont = cont; lock.unlock() }
+                    else { releaseConts.append(cont); lock.unlock() }
                 }
             }
         }
@@ -5191,26 +5195,28 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             private let lock = NSLock()
             private var entered = false
             private var released = false
-            private var enterCont: CheckedContinuation<Void, Never>?
-            private var releaseCont: CheckedContinuation<Void, Never>?
+            private var enterConts: [CheckedContinuation<Void, Never>] = []
+            private var releaseConts: [CheckedContinuation<Void, Never>] = []
             func markEntered() {
-                lock.lock(); entered = true; let c = enterCont; enterCont = nil; lock.unlock(); c?.resume()
+                lock.lock(); entered = true; let conts = enterConts; enterConts.removeAll(); lock.unlock()
+                conts.forEach { $0.resume() }
             }
             func waitEntered() async {
                 await withCheckedContinuation { cont in
                     lock.lock()
                     if entered { lock.unlock(); cont.resume() }
-                    else { enterCont = cont; lock.unlock() }
+                    else { enterConts.append(cont); lock.unlock() }
                 }
             }
             func release() {
-                lock.lock(); released = true; let c = releaseCont; releaseCont = nil; lock.unlock(); c?.resume()
+                lock.lock(); released = true; let conts = releaseConts; releaseConts.removeAll(); lock.unlock()
+                conts.forEach { $0.resume() }
             }
             func waitRelease() async {
                 await withCheckedContinuation { cont in
                     lock.lock()
                     if released { lock.unlock(); cont.resume() }
-                    else { releaseCont = cont; lock.unlock() }
+                    else { releaseConts.append(cont); lock.unlock() }
                 }
             }
         }
@@ -5335,26 +5341,28 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             private let lock = NSLock()
             private var entered = false
             private var released = false
-            private var enterCont: CheckedContinuation<Void, Never>?
-            private var releaseCont: CheckedContinuation<Void, Never>?
+            private var enterConts: [CheckedContinuation<Void, Never>] = []
+            private var releaseConts: [CheckedContinuation<Void, Never>] = []
             func markEntered() {
-                lock.lock(); entered = true; let c = enterCont; enterCont = nil; lock.unlock(); c?.resume()
+                lock.lock(); entered = true; let conts = enterConts; enterConts.removeAll(); lock.unlock()
+                conts.forEach { $0.resume() }
             }
             func waitEntered() async {
                 await withCheckedContinuation { cont in
                     lock.lock()
                     if entered { lock.unlock(); cont.resume() }
-                    else { enterCont = cont; lock.unlock() }
+                    else { enterConts.append(cont); lock.unlock() }
                 }
             }
             func release() {
-                lock.lock(); released = true; let c = releaseCont; releaseCont = nil; lock.unlock(); c?.resume()
+                lock.lock(); released = true; let conts = releaseConts; releaseConts.removeAll(); lock.unlock()
+                conts.forEach { $0.resume() }
             }
             func waitRelease() async {
                 await withCheckedContinuation { cont in
                     lock.lock()
                     if released { lock.unlock(); cont.resume() }
-                    else { releaseCont = cont; lock.unlock() }
+                    else { releaseConts.append(cont); lock.unlock() }
                 }
             }
         }
@@ -5413,13 +5421,16 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             ("Next", 1, 2),
             ("Previous", 2, 1),
         ]
-        for dir in directions {
-            for outcome in ["aligned_update", "points_drift", "steps_drift", "network_error"] {
-                let label = "\(dir.name)/\(outcome)"
-                let store = makeIsolatedStore()
-                store.saveKeptGroupCode(groupA)
-                store.recordSubmitted(groupCode: groupA, dayPT: dayPT, nickname: "SoraA", entryId: 101, entryKey: "k-a", packVersion: "pv-1")
-                store.recordSubmitted(groupCode: groupB, dayPT: dayPT, nickname: "SoraB", entryId: 202, entryKey: "k-b", packVersion: "pv-1")
+        for hasAReceipt in [true, false] {
+            for dir in directions {
+                for outcome in ["aligned_update", "points_drift", "steps_drift", "network_error"] {
+                    let label = "aReceipt=\(hasAReceipt)/\(dir.name)/\(outcome)"
+                    let store = makeIsolatedStore()
+                    store.saveKeptGroupCode(groupA)
+                    if hasAReceipt {
+                        store.recordSubmitted(groupCode: groupA, dayPT: dayPT, nickname: "SoraA", entryId: 101, entryKey: "k-a", packVersion: "pv-1")
+                    }
+                    store.recordSubmitted(groupCode: groupB, dayPT: dayPT, nickname: "SoraB", entryId: 202, entryKey: "k-b", packVersion: "pv-1")
                 store.saveConfirmedSelfSnapshot(
                     DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
                         groupCode: groupA, day: dayPT, packVersion: "pv-1",
@@ -5552,25 +5563,27 @@ final class DailyGamePackVersion545Tests: XCTestCase {
                 // Release stale A load; its autoSyncFinishedBoard callback must skip publicBoardVM.loadIfNeeded for A.
                 gateA.release()
                 try? await Task.sleep(for: .milliseconds(150))
-                let extraCalls = Array(pubCalls.all().dropFirst(callsBeforePageB))
-                XCTAssertFalse(
-                    extraCalls.contains { $0.contains("id101") },
-                    "\(label): stale A callback must NOT call publicBoardVM for A after link switched to B: \(extraCalls)"
-                )
-                XCTAssertTrue(pubVM.isRefreshing, "\(label): stale A callback must NOT cancel B pagination spinner")
+                    let extraCalls = Array(pubCalls.all().dropFirst(callsBeforePageB))
+                    XCTAssertEqual(
+                        extraCalls,
+                        ["p\(dir.targetPage):id202"],
+                        "\(label): stale A callback must emit zero extra public-board reads (neither A nor duplicate B) after link switched to B: \(extraCalls)"
+                    )
+                    XCTAssertTrue(pubVM.isRefreshing, "\(label): stale A callback must NOT cancel B pagination spinner")
 
-                gatePageB.release()
-                await pageTaskB.value
-                XCTAssertFalse(pubVM.isRefreshing, "\(label): B spinner clears after completion")
-                switch outcome {
-                case "aligned_update":
-                    XCTAssertNil(pubVM.refreshError, "\(label): no error expected")
-                    XCTAssertEqual(pubVM.currentPage, dir.targetPage, "\(label): B must land on target page")
-                case "points_drift", "steps_drift":
-                    XCTAssertTrue(pubVM.hasConflict545(day: dayPT, groupCode: groupB), "\(label): B drift conflict must survive")
-                    XCTAssertEqual(pubVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage, "\(label): B drift warning must survive")
-                default:
-                    XCTAssertEqual(pubVM.refreshError, DailyGameCopy12619.publicBoardRefreshError, "\(label): B network error must survive")
+                    gatePageB.release()
+                    await pageTaskB.value
+                    XCTAssertFalse(pubVM.isRefreshing, "\(label): B spinner clears after completion")
+                    switch outcome {
+                    case "aligned_update":
+                        XCTAssertNil(pubVM.refreshError, "\(label): no error expected")
+                        XCTAssertEqual(pubVM.currentPage, dir.targetPage, "\(label): B must land on target page")
+                    case "points_drift", "steps_drift":
+                        XCTAssertTrue(pubVM.hasConflict545(day: dayPT, groupCode: groupB), "\(label): B drift conflict must survive")
+                        XCTAssertEqual(pubVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage, "\(label): B drift warning must survive")
+                    default:
+                        XCTAssertEqual(pubVM.refreshError, DailyGameCopy12619.publicBoardRefreshError, "\(label): B network error must survive")
+                    }
                 }
             }
         }
