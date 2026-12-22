@@ -3249,4 +3249,150 @@ def test_fun_reserved_singles_excluded_for_all_graders():
         assert {d2["card_a"]["id"], d2["card_b"]["id"]} == {760002, 760003}
 
 
+def test_non_arena_headline_and_market_keys_block_per_grader():
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_item_key, fun_reserved
+
+    def _clean_ext(venue: str, prefix: str) -> str:
+        for i in range(100):
+            cand = f"{prefix}-{i}"
+            if not fun_reserved(FUN_SINGLES, fun_item_key((venue, cand))):
+                return cand
+        raise AssertionError("could not find clean external id")
+
+    # 1) Discover draft with non-blank subtitle: card.headline holds the prompt, card.title holds the subtitle.
+    m_head_var = _mk_live_market(
+        770001,
+        "Will Zeta & Omega sign the deal?!",
+        source="polymarket",
+        external_id=_clean_ext("polymarket", "PHV"),
+    )
+    m_other = _mk_live_market(
+        770002,
+        "Will Theta pass the annual audit?",
+        source="kalshi",
+        external_id=_clean_ext("kalshi", "KTH"),
+    )
+    # 2) Two-option game item with _market_keys (mid:<id> and venue:ext, no top-level market_id)
+    #    blocks a completely reworded candidate sharing that market reference!
+    reworded_ext = _clean_ext("polymarket", "PRW")
+    m_reword_mid = _mk_live_market(
+        770003,
+        "Completely different wording for prior game market?",
+        source="kalshi",
+        external_id=_clean_ext("kalshi", "KRM"),
+    )
+    m_reword_ext = _mk_live_market(
+        770004,
+        "Another reworded market matching venue ref?",
+        source="polymarket",
+        external_id=reworded_ext,
+    )
+    m_clean_a = _mk_live_market(
+        770005,
+        "Will unrelated candidate alpha clear review?",
+        source="kalshi",
+        external_id=_clean_ext("kalshi", "KUA"),
+    )
+    m_clean_b = _mk_live_market(
+        770006,
+        "Will unrelated candidate beta clear review?",
+        source="kalshi",
+        external_id=_clean_ext("kalshi", "KUB"),
+    )
+    all_markets = [m_head_var, m_other, m_reword_mid, m_reword_ext, m_clean_a, m_clean_b]
+    all_outcomes = []
+    for m in all_markets:
+        all_outcomes.extend(_mk_binary_outcomes(m.id, 0.54))
+
+    class _NonArenaRefDB:
+        def __init__(self, non_arena_rows):
+            self.non_arena_rows = non_arena_rows
+
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            try:
+                params = stmt.compile().params
+            except Exception:
+                params = {}
+            if "FROM futures_markets" in sql:
+                if "SELECT futures_markets.name" in sql:
+                    wanted = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            wanted.update(int(x) for x in v if isinstance(x, int))
+                    res.all.return_value = [(m.name,) for m in all_markets if m.id in wanted]
+                elif "SELECT futures_markets.id, futures_markets.name" in sql:
+                    wanted_pairs = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            for item in v:
+                                if isinstance(item, tuple) and len(item) == 2:
+                                    wanted_pairs.add((str(item[0]).lower(), str(item[1])))
+                    res.all.return_value = [
+                        (m.id, m.name)
+                        for m in all_markets
+                        if (m.source, m.external_id) in wanted_pairs
+                    ]
+                else:
+                    res.scalars.return_value.all.return_value = list(all_markets)
+            elif "FROM futures_outcomes" in sql:
+                res.scalars.return_value.all.return_value = list(all_outcomes)
+            elif "FROM ranking_grades" in sql and "surface !=" in sql:
+                res.all.return_value = list(self.non_arena_rows)
+            return res
+
+    # Case 1: card.headline matches m_head_var ("Will Zeta and Omega sign the deal?" vs "& ... ?!")
+    headline_rows = [
+        (
+            "daily:draft-1",
+            {
+                "card": {
+                    "headline": "Will Zeta and Omega sign the deal?",
+                    "title": "Closes before spring",
+                }
+            },
+        ),
+        (
+            "game:two-opt-1",
+            {
+                "card": {"title": "Earlier game card prompt"},
+                "_market_keys": ["mid:770003", f"polymarket:{reworded_ext}"],
+            },
+        ),
+    ]
+    _store_1, fake_read_1, fake_publish_1, fake_cas_1 = _make_fake_store()
+    app_g1, _ = _build_test_app(
+        level="labeler",
+        user_id=501,
+        email="g1@example.com",
+        db=_NonArenaRefDB(headline_rows),
+    )
+    app_g2, _ = _build_test_app(
+        level="labeler",
+        user_id=502,
+        email="g2@example.com",
+        db=_NonArenaRefDB([]),
+    )
+
+    with _patch_store(fake_read_1, fake_publish_1, fake_cas_1):
+        # Repeat across 12 draws (clearing profile each time) to prove NONE of 770001/770003/770004 leak to Grader 1.
+        for _ in range(12):
+            _store_1.clear()
+            deal_g1 = TestClient(app_g1).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            ids_g1 = {deal_g1["card_a"]["id"], deal_g1["card_b"]["id"]}
+            assert ids_g1.isdisjoint({770001, 770003, 770004})
+            assert ids_g1.issubset({770002, 770005, 770006})
+
+        # Grader 2 still sees the blocked markets cleanly!
+        seen_g2: set[int] = set()
+        for _ in range(24):
+            _store_1.clear()
+            deal_g2 = TestClient(app_g2).get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            seen_g2.update((deal_g2["card_a"]["id"], deal_g2["card_b"]["id"]))
+        assert {770001, 770003, 770004}.issubset(seen_g2)
+
+
 

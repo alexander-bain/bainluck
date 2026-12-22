@@ -1348,6 +1348,51 @@ def _collect_title_key(value: Any, target: set[str]) -> None:
             target.add(tk)
 
 
+def _collect_market_ref_token(
+    raw_val: Any,
+    direct_ids: set[int],
+    venue_ext_pairs: set[tuple[str, str]],
+) -> None:
+    if isinstance(raw_val, bool) or raw_val is None:
+        return
+    if isinstance(raw_val, int):
+        if raw_val > 0:
+            direct_ids.add(raw_val)
+        return
+    if isinstance(raw_val, (tuple, list)) and len(raw_val) == 2:
+        venue = str(raw_val[0] or "").strip().lower()
+        ext = str(raw_val[1] or "").strip()
+        if venue and ext and venue in ("kalshi", "polymarket"):
+            venue_ext_pairs.add((venue, ext))
+        return
+    raw_key = str(raw_val).strip()
+    if not raw_key:
+        return
+    lower_key = raw_key.lower()
+    if raw_key.isdigit():
+        val = int(raw_key)
+        if val > 0:
+            direct_ids.add(val)
+    elif lower_key.startswith("fun:kalshi:") or lower_key.startswith("fun:polymarket:"):
+        parts = raw_key.split(":", 2)
+        if len(parts) == 3 and parts[2].strip():
+            venue_ext_pairs.add((parts[1].lower(), parts[2].strip()))
+    elif lower_key.startswith("kalshi:") or lower_key.startswith("polymarket:"):
+        parts = raw_key.split(":", 1)
+        if len(parts) == 2 and parts[1].strip():
+            venue_ext_pairs.add((parts[0].lower(), parts[1].strip()))
+    elif (
+        lower_key.startswith("mid:")
+        or lower_key.startswith("fun:")
+        or lower_key.startswith("market:")
+    ):
+        suffix = raw_key.split(":", 1)[1].strip()
+        if suffix.isdigit():
+            val = int(suffix)
+            if val > 0:
+                direct_ids.add(val)
+
+
 def _extract_non_arena_grade_refs(
     item_key: Any,
     served: Any,
@@ -1355,29 +1400,24 @@ def _extract_non_arena_grade_refs(
     venue_ext_pairs: set[tuple[str, str]],
     title_keys: set[str],
 ) -> None:
-    raw_key = str(item_key or "").strip()
-    if raw_key:
-        lower_key = raw_key.lower()
-        if raw_key.isdigit():
-            direct_ids.add(int(raw_key))
-        elif lower_key.startswith("fun:kalshi:") or lower_key.startswith("fun:polymarket:"):
-            parts = raw_key.split(":", 2)
-            if len(parts) == 3 and parts[2].strip():
-                venue_ext_pairs.add((parts[1].lower(), parts[2].strip()))
-        elif lower_key.startswith("kalshi:") or lower_key.startswith("polymarket:"):
-            parts = raw_key.split(":", 1)
-            if len(parts) == 2 and parts[1].strip():
-                venue_ext_pairs.add((parts[0].lower(), parts[1].strip()))
-        elif lower_key.startswith("fun:") or lower_key.startswith("market:"):
-            suffix = raw_key.split(":", 1)[1].strip()
-            if suffix.isdigit():
-                direct_ids.add(int(suffix))
+    _collect_market_ref_token(item_key, direct_ids, venue_ext_pairs)
     if isinstance(served, dict):
         _collect_title_key(served.get("title"), title_keys)
+        _collect_title_key(served.get("headline"), title_keys)
+        raw_top_mkeys = served.get("_market_keys")
+        if isinstance(raw_top_mkeys, (list, tuple, set)):
+            for mk in raw_top_mkeys:
+                _collect_market_ref_token(mk, direct_ids, venue_ext_pairs)
         for nested_key in ("card", "card_a", "card_b"):
             nested = served.get(nested_key)
             if isinstance(nested, dict):
                 _collect_title_key(nested.get("title"), title_keys)
+                _collect_title_key(nested.get("headline"), title_keys)
+                if nested_key == "card":
+                    raw_card_mkeys = nested.get("_market_keys")
+                    if isinstance(raw_card_mkeys, (list, tuple, set)):
+                        for mk in raw_card_mkeys:
+                            _collect_market_ref_token(mk, direct_ids, venue_ext_pairs)
                 if nested_key in ("card_a", "card_b") and isinstance(nested.get("titles"), list):
                     for t_item in nested["titles"]:
                         _collect_title_key(t_item, title_keys)
