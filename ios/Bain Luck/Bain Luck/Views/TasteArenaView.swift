@@ -5,6 +5,7 @@ struct TasteArenaView: View {
     @StateObject private var model = TasteArenaViewModel()
     @Environment(\.dismiss) private var dismiss
     @State private var showOwnerSheet = false
+    @State private var showHowItWorks = false
 
     var body: some View {
         NavigationStack {
@@ -20,14 +21,37 @@ struct TasteArenaView: View {
                         )
                     }
 
-                    Text(
-                        (model.wallet?.rateCents ?? 25) > 0
-                            ? "Play both cards, pick which one is better, earn \(TasteArenaFormatting.usd(model.wallet?.rateCents ?? 25)) a duel."
-                            : "Play both cards, then pick which one belongs higher."
-                    )
-                        .font(.caption)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(
+                            (model.wallet?.rateCents ?? 25) > 0
+                                ? "Play both cards, pick which one is better, earn \(TasteArenaFormatting.usd(model.wallet?.rateCents ?? 25)) a duel."
+                                : "Play both cards, then pick which one belongs higher."
+                        )
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button {
+                            ReduceMotionSupport.withMotion(.easeOut(duration: 0.2), reduceMotion: reduceMotion) {
+                                showHowItWorks.toggle()
+                            }
+                        } label: {
+                            Text(showHowItWorks ? "Hide guide" : "How it works")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(showHowItWorks ? DS.emerald.opacity(0.12) : DS.cardBg, in: Capsule())
+                                .overlay(Capsule().stroke(showHowItWorks ? DS.emerald : DS.border, lineWidth: 1))
+                                .foregroundStyle(showHowItWorks ? DS.emeraldDark : DS.textSecondaryReadable)
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .accessibilityIdentifier("arena-how-it-works-btn")
+                    }
+
+                    if showHowItWorks {
+                        howItWorksPanel
+                    }
 
                     if let deck = model.currentDuel?.deck {
                         if deck.mode == "staged_wave",
@@ -133,6 +157,10 @@ struct TasteArenaView: View {
                             .font(.subheadline)
                             .foregroundStyle(DS.textSecondaryReadable)
                             .multilineTextAlignment(.center)
+                            Text("The next blind wave will appear here automatically once staged — or practice on live markets in the meantime.")
+                                .font(.caption)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .multilineTextAlignment(.center)
                             HStack(spacing: 10) {
                                 Button("Practice on live markets") {
                                     Task { await model.startFreePlay() }
@@ -261,6 +289,66 @@ struct TasteArenaView: View {
             .sheet(isPresented: $showOwnerSheet) {
                 OwnerArenaSheet(model: model)
             }
+        }
+    }
+
+    private var howItWorksPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("How Taste Arena works")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                Spacer()
+                Button {
+                    ReduceMotionSupport.withMotion(.easeOut(duration: 0.2), reduceMotion: reduceMotion) {
+                        showHowItWorks = false
+                    }
+                } label: {
+                    Text("Got it")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(DS.trackBg, in: Capsule())
+                        .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+                .buttonStyle(.plain)
+            }
+
+            howItWorksStep(
+                number: "1",
+                title: "Play both cards first:",
+                body: "Lock in your real guess on Card A and Card B so you feel whether each card is fun, clear, or too obvious before judging."
+            )
+            howItWorksStep(
+                number: "2",
+                title: "Pick which card belongs higher:",
+                body: "Choose Card A, Card B, Both were great, or Skip both (plus optional quick flags). Winning cards promote into Discover, Rodeo, and Daily; duds get filtered out."
+            )
+            howItWorksStep(
+                number: "3",
+                title: "Waves, Live Practice & Rewards:",
+                body: "Staged waves are finite blind 100-card sets. Once a wave finishes, Practice on live markets deals fresh live pairs while the next wave is prepared. Helpers earn per duel in their wallet, and every round grows your Oracle companion."
+            )
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
+        .accessibilityIdentifier("arena-how-it-works-panel")
+    }
+
+    private func howItWorksStep(number: String, title: String, body: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(number)
+                .font(.caption2.weight(.bold))
+                .monospacedDigit()
+                .frame(width: 20, height: 20)
+                .background(DS.emerald.opacity(0.14), in: Circle())
+                .foregroundStyle(DS.emeraldDark)
+            (Text(title).fontWeight(.semibold).foregroundColor(DS.textPrimary) + Text(" \(body)").foregroundColor(DS.textSecondaryReadable))
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

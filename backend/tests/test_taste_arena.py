@@ -4221,4 +4221,156 @@ def test_practice_scans_past_250_excluded_open_markets_before_declaring_exhauste
             assert stop_b["deck"]["mode"] == "practice_exhausted"
 
 
+def test_clover_quip_receives_true_streak_never_hardcoded_one(monkeypatch):
+    """Regression: speech bubble must receive the real next streak (e.g. 49), never hardcoded 1."""
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-streak-test-key-000")
+    captured_prompts: list[str] = []
+
+    class _MockResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"text": "Close on the sweepstakes. Streak at 49."}]
+                        }
+                    }
+                ]
+            }
+
+    class _MockClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            text = json["contents"][0]["parts"][0]["text"]
+            captured_prompts.append(text)
+            return _MockResp()
+
+    today = svc.today_pt_str()
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    profile = svc._default_profile()
+    profile["streak"] = 48
+    profile["last_played_day"] = today
+    profile["duels_today"] = 5
+    profile["duels_total"] = 48
+    store[svc.profile_identity(911)] = DurableEnvelope.build(
+        identity=svc.profile_identity(911),
+        schema_version=svc.PROFILE_SCHEMA_VERSION,
+        payload=profile,
+        source="taste_arena",
+    )
+
+    app, _ = _build_test_app(level="labeler", user_id=911)
+    with _patch_store(fake_read, fake_publish, fake_cas), patch.object(
+        svc.httpx, "AsyncClient", _MockClient
+    ):
+        client = TestClient(app)
+        duel = client.get("/api/admin/taste-arena/next-duel").json()
+        res = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel["duel_id"],
+                "card_a_id": duel["card_a"]["id"],
+                "card_b_id": duel["card_b"]["id"],
+                "guess_a": 50,
+                "guess_b": 50,
+                "verdict": "a_better",
+                "play_ms": 1500,
+                "enable_llm_quip": True,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["clover_state"]["streak"] == 49
+        assert len(captured_prompts) == 1
+        assert "Streak: 49." in captured_prompts[0]
+        assert "Streak: 1." not in captured_prompts[0]
+        assert "never guess or change it" in captured_prompts[0]
+        assert "49" in body["quip"]
+
+        # Revising the same duel keeps streak=49 (neither 50 nor 1).
+        rev = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel["duel_id"],
+                "card_a_id": duel["card_a"]["id"],
+                "card_b_id": duel["card_b"]["id"],
+                "guess_a": 50,
+                "guess_b": 50,
+                "verdict": "b_better",
+                "play_ms": 1500,
+                "enable_llm_quip": True,
+            },
+        )
+        assert rev.status_code == 200
+        assert rev.json()["clover_state"]["streak"] == 49
+        assert len(captured_prompts) == 2
+        assert "Streak: 49." in captured_prompts[1]
+        assert "Streak: 1." not in captured_prompts[1]
+
+    # Pre-lock read outage when locked streak is 49: prompt must omit Streak: (never claim 1)
+    # and the locked loop must replace the LLM quip with deterministic streak=49 fallback.
+    captured_prompts.clear()
+    store2, fake_read2, fake_publish2, fake_cas2 = _make_fake_store()
+    prof2 = svc._default_profile()
+    prof2["streak"] = 48
+    prof2["last_played_day"] = today
+    store2[svc.profile_identity(912)] = DurableEnvelope.build(
+        identity=svc.profile_identity(912),
+        schema_version=svc.PROFILE_SCHEMA_VERSION,
+        payload=prof2,
+        source="taste_arena",
+    )
+    app2, _ = _build_test_app(level="labeler", user_id=912)
+    reads = {"n": 0}
+
+    async def _flaky_prelock(*args, **kwargs):
+        reads["n"] += 1
+        if reads["n"] == 1:
+            raise svc.DurableWriteError("transient read error")
+        return await svc.load_profile_with_generation(*args, **kwargs)
+
+    with _patch_store(fake_read2, fake_publish2, fake_cas2), patch.object(
+        svc.httpx, "AsyncClient", _MockClient
+    ):
+        client2 = TestClient(app2)
+        duel2 = client2.get("/api/admin/taste-arena/next-duel").json()
+        with patch.object(svc, "load_profile", side_effect=_flaky_prelock):
+            res2 = client2.post(
+                "/api/admin/taste-arena/turn",
+                json={
+                    "duel_id": duel2["duel_id"],
+                    "card_a_id": duel2["card_a"]["id"],
+                    "card_b_id": duel2["card_b"]["id"],
+                    "guess_a": 50,
+                    "guess_b": 50,
+                    "verdict": "both_great",
+                    "play_ms": 1500,
+                    "enable_llm_quip": True,
+                },
+            )
+    assert res2.status_code == 200
+    body2 = res2.json()
+    assert body2["clover_state"]["streak"] == 49
+    assert len(captured_prompts) == 1
+    assert "Streak: 1" not in captured_prompts[0]
+    expected_fallback = svc._deterministic_quip(
+        accuracy_a_pts=body2["accuracy_a_pts"],
+        accuracy_b_pts=body2["accuracy_b_pts"],
+        verdict="both_great",
+        streak=49,
+        duel_id=duel2["duel_id"],
+    )
+    assert body2["quip"] == expected_fallback
+
+
 

@@ -24,7 +24,7 @@ import { EarningsStrip, useCardEarnings, validEarning, type EarningsView } from 
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
-import { adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
+import { AdminApiError, adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { describeLoadFailure } from "@/lib/loadFailure";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
@@ -264,6 +264,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     () => !((accessLevel === "admin" || accessLevel === "owner") && Boolean(secret)),
   );
   const [otherGradingFailedCount, setOtherGradingFailedCount] = useState(0);
+  const [confirmArchiveBatchId, setConfirmArchiveBatchId] = useState<string | null>(null);
+  const [archivingBatchId, setArchivingBatchId] = useState<string | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const { notice, startWait, clearNotice } = useRetryNotice();
 
   useEffect(() => {
@@ -1172,6 +1176,61 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     ? accountDisplayName
     : normalizeLabelerName(nameInput);
   const showOwnerResultsLink = accessLevel === "owner";
+  const isOwner = !local && isAccountLabeler && accessLevel === "owner";
+  const handleArchiveDraftBatch = useCallback(
+    async (batchId: string) => {
+      if (!isOwner || archivingBatchId) return;
+      setArchivingBatchId(batchId);
+      setArchiveError(null);
+      setArchiveNotice(null);
+      try {
+        const res = await adminFetchJSON<{
+          batch_id: string;
+          archived: boolean;
+          already_archived?: boolean;
+          count: number;
+          saved_answers: number;
+          forced?: boolean;
+        }>(
+          `/api/admin/ranking/label/drafts/${encodeURIComponent(batchId)}/archive?force=true`,
+          secret,
+          { method: "POST", credentials: "include" },
+        );
+        setConfirmArchiveBatchId(null);
+        if (explicitSelection.current === batchId || pickedBatch === batchId) {
+          explicitSelection.current = "";
+          setPickedBatch("");
+        }
+        const saved = typeof res?.saved_answers === "number" ? res.saved_answers : 0;
+        setArchiveNotice(
+          saved > 0
+            ? `Archived set. ${saved} saved ${saved === 1 ? "answer stays" : "answers stay"} preserved.`
+            : "Archived set. Saved answers stay preserved.",
+        );
+        await loadBatches(listGrader);
+      } catch (e: unknown) {
+        if (isAdminAuthError(e)) {
+          clearSecret({ rejected: true });
+        } else {
+          let detail = "Could not archive this set right now.";
+          if (e instanceof AdminApiError && e.body) {
+            try {
+              const parsed = JSON.parse(e.body) as { detail?: unknown };
+              if (typeof parsed.detail === "string" && parsed.detail.trim()) {
+                detail = parsed.detail.trim();
+              }
+            } catch {
+              // Non-JSON error body; keep plain fallback.
+            }
+          }
+          setArchiveError(detail);
+        }
+      } finally {
+        setArchivingBatchId(null);
+      }
+    },
+    [isOwner, archivingBatchId, secret, pickedBatch, loadBatches, listGrader, clearSecret],
+  );
   const currentBatch =
     batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const updates = isAccountLabeler && !local && changes.length > 0
@@ -1275,9 +1334,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const breakdown = inboxBreakdown(b);
       const progressBadge =
         b.total_items > 0 && remaining === 0 ? "Done" : `${remaining} left`;
-      return (
+      const canArchiveDraft =
+        isOwner &&
+        b.batch_id.startsWith("label-drafts-") &&
+        b.completed_count < b.total_items;
+      const isConfirmingArchive = confirmArchiveBatchId === b.batch_id;
+      const isArchiving = archivingBatchId === b.batch_id;
+      const rowButton = (
         <button
-          key={b.batch_id}
+          key={canArchiveDraft ? undefined : b.batch_id}
           type="button"
           onClick={() => {
             pickBatch(b.batch_id);
@@ -1309,6 +1374,69 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           <p className="mt-1 text-xs text-text-secondary-strong">{b.used_for?.trim() || purposeFor(b.question_kind, b.short_label)}</p>
           {breakdown && <p className="mt-1 text-xs text-text-secondary-strong">{breakdown}</p>}
         </button>
+      );
+      if (!canArchiveDraft) return rowButton;
+      return (
+        <div key={b.batch_id} className="space-y-1.5">
+          {rowButton}
+          {!isConfirmingArchive ? (
+            <div className="flex justify-end px-1">
+              <button
+                type="button"
+                data-testid="archive-draft-batch-btn"
+                data-batch-id={b.batch_id}
+                disabled={Boolean(archivingBatchId)}
+                onClick={() => {
+                  setArchiveError(null);
+                  setArchiveNotice(null);
+                  setConfirmArchiveBatchId(b.batch_id);
+                }}
+                className="rounded-md px-2 py-1 text-xs font-medium text-text-secondary-strong transition-colors hover:bg-surface-elevated hover:text-accent-danger disabled:opacity-50"
+              >
+                Archive set
+              </button>
+            </div>
+          ) : (
+            <div
+              role="region"
+              aria-label="Confirm archive set"
+              data-testid="archive-draft-batch-confirm"
+              className="rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-primary"
+            >
+              <p className="font-medium">
+                Archive this unused set? Saved answers stay preserved.
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="archive-draft-batch-confirm-btn"
+                  disabled={isArchiving}
+                  onClick={() => void handleArchiveDraftBatch(b.batch_id)}
+                  className="min-h-[36px] rounded-lg bg-accent-danger px-3 py-1.5 text-xs font-semibold text-text-inverse disabled:opacity-50"
+                >
+                  {isArchiving ? "Archiving…" : "Confirm archive"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="archive-draft-batch-cancel-btn"
+                  disabled={isArchiving}
+                  onClick={() => {
+                    setConfirmArchiveBatchId(null);
+                    setArchiveError(null);
+                  }}
+                  className="min-h-[36px] rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+              {archiveError && (
+                <p role="alert" className="mt-1.5 text-xs font-medium text-accent-danger">
+                  {archiveError}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
       );
     };
 
@@ -1446,6 +1574,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Waiting for you
           </p>
+          {archiveNotice && (
+            <p
+              role="status"
+              data-testid="archive-draft-batch-notice"
+              className="mt-2 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
+            >
+              {archiveNotice}
+            </p>
+          )}
           <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
             {waitingRows.map(renderSlot)}
             {heldComparison && (

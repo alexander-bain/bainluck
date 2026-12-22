@@ -2052,6 +2052,31 @@ def _pick_mood(
     return "curious"
 
 
+def _compute_next_streak(
+    profile: dict[str, Any],
+    *,
+    day: str,
+    is_revision: bool,
+) -> int:
+    if is_revision:
+        return int(profile.get("streak", 0))
+    last_day = profile.get("last_played_day")
+    if last_day == day:
+        return max(1, int(profile.get("streak", 0)) + 1)
+    if last_day:
+        try:
+            prev_d = datetime.fromisoformat(str(last_day)).date()
+            curr_d = datetime.fromisoformat(day).date()
+            return (
+                int(profile.get("streak", 0)) + 1
+                if (curr_d - prev_d).days == 1
+                else 1
+            )
+        except ValueError:
+            return 1
+    return 1
+
+
 async def generate_clover_quip(
     *,
     card_a_title: str,
@@ -2059,7 +2084,7 @@ async def generate_clover_quip(
     verdict: str,
     accuracy_a_pts: Optional[int],
     accuracy_b_pts: Optional[int],
-    streak: int,
+    streak: Optional[int] = None,
     duel_id: str,
     enable_llm_quip: bool = True,
 ) -> str:
@@ -2067,7 +2092,7 @@ async def generate_clover_quip(
         accuracy_a_pts=accuracy_a_pts,
         accuracy_b_pts=accuracy_b_pts,
         verdict=verdict,
-        streak=streak,
+        streak=streak or 0,
         duel_id=duel_id,
     )
     api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
@@ -2083,13 +2108,17 @@ async def generate_clover_quip(
             return f"close read ({pts} pts off)"
         return f"missed ({pts} pts off)"
 
+    streak_clause = (
+        f", Streak: {streak}" if streak is not None and streak > 0 else ""
+    )
     prompt = (
         "You are Clover, the dry, witty, wire-service companion inside Bain Luck "
         "(a probability discovery app — zero betting slang, never mention odds prices or dollar volume). "
-        "React in ONE crisp sentence (max 16 words) to a player completing a Card A vs Card B duel.\n"
+        "React in ONE crisp sentence (max 16 words) to a player completing a Card A vs Card B duel. "
+        "If mentioning the streak, use the exact Streak number below; never guess or change it.\n"
         f"Card A: {card_a_title[:100]} — {_acc_label(accuracy_a_pts)}\n"
         f"Card B: {card_b_title[:100]} — {_acc_label(accuracy_b_pts)}\n"
-        f"Verdict: {verdict}, Streak: {streak}."
+        f"Verdict: {verdict}{streak_clause}."
     )
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
@@ -2248,6 +2277,22 @@ async def submit_duel_turn(
                 pre_card_b = pre_last_turn["card_b_full"]
                 pre_offer_recovered = True
 
+    pre_streak: Optional[int] = None
+    if isinstance(pre_profile, dict):
+        pre_last_turn_check = pre_profile.get("last_turn")
+        pre_is_revision = bool(
+            isinstance(pre_last_turn_check, dict)
+            and str(pre_last_turn_check.get("duel_id")) == str(duel_id)
+        )
+        if not pre_is_revision:
+            pre_existing_row = await _find_existing_grade_row(
+                db, duel_id=duel_id, user_id=user_id
+            )
+            pre_is_revision = pre_existing_row is not None
+        pre_streak = _compute_next_streak(
+            pre_profile, day=day, is_revision=pre_is_revision
+        )
+
     _pre_actual_a, pre_acc_a, _pre_line_a = _score_guess(pre_card_a, guess_a)
     _pre_actual_b, pre_acc_b, _pre_line_b = _score_guess(pre_card_b, guess_b)
     quip = await generate_clover_quip(
@@ -2256,7 +2301,7 @@ async def submit_duel_turn(
         verdict=verdict,
         accuracy_a_pts=pre_acc_a,
         accuracy_b_pts=pre_acc_b,
-        streak=1,
+        streak=pre_streak,
         duel_id=duel_id,
         enable_llm_quip=enable_llm_quip,
     )
@@ -2351,14 +2396,17 @@ async def submit_duel_turn(
 
             actual_a, acc_a, reveal_line_a = _score_guess(card_a, guess_a)
             actual_b, acc_b, reveal_line_b = _score_guess(card_b, guess_b)
+            locked_streak = _compute_next_streak(
+                profile, day=day, is_revision=is_revision
+            )
 
-            # If the pre-lock profile read failed and the locked read recovered the
-            # original offer, recompute deterministic companion feedback so saved gap
-            # and companion reply always agree.
+            # Recompute deterministic companion feedback when the pre-lock read
+            # missed the original offer OR the locked streak changed (e.g., transient
+            # read outage or concurrent turn), so badge streak and speech bubble agree.
             recovered_locked = served_offer is not None or (
                 is_revision and matches_last_turn and last_turn is not None
             )
-            if (
+            offer_drifted = (
                 not pre_offer_recovered
                 and recovered_locked
                 and (
@@ -2367,12 +2415,14 @@ async def submit_duel_turn(
                     or str(card_a.get("title", "")) != str(pre_card_a.get("title", ""))
                     or str(card_b.get("title", "")) != str(pre_card_b.get("title", ""))
                 )
-            ):
+            )
+            streak_drifted = pre_streak != locked_streak
+            if offer_drifted or streak_drifted:
                 turn_quip = _deterministic_quip(
                     accuracy_a_pts=acc_a,
                     accuracy_b_pts=acc_b,
                     verdict=verdict,
-                    streak=1,
+                    streak=locked_streak,
                     duel_id=duel_id,
                 )
             else:
@@ -2388,7 +2438,7 @@ async def submit_duel_turn(
                 raw_turn_xp += 15
 
             if is_revision:
-                streak = int(profile.get("streak", 0))
+                streak = locked_streak
                 had_streak_bonus = bool(
                     last_turn.get("had_streak_bonus", False)
                     if matches_last_turn and last_turn is not None
@@ -2440,22 +2490,7 @@ async def submit_duel_turn(
                 else:
                     first_play_ms = safe_play_ms
             else:
-                last_day = profile.get("last_played_day")
-                if last_day == day:
-                    streak = max(1, int(profile.get("streak", 0)) + 1)
-                elif last_day:
-                    try:
-                        prev_d = datetime.fromisoformat(str(last_day)).date()
-                        curr_d = datetime.fromisoformat(day).date()
-                        streak = (
-                            int(profile.get("streak", 0)) + 1
-                            if (curr_d - prev_d).days == 1
-                            else 1
-                        )
-                    except ValueError:
-                        streak = 1
-                else:
-                    streak = 1
+                streak = locked_streak
 
                 had_streak_bonus = streak >= 2
                 if had_streak_bonus:
