@@ -300,3 +300,109 @@ def test_officially_graded_finishers_with_cleared_price_remain_in_graded_tournam
             assert "Stale Ungraded" not in all_names, key
             assert "Stale Unauthoritative" not in all_names, key
 
+
+def test_threshold_crossing_preserves_outside_winner_exclusion_without_broadening_sparse_fields():
+    """Coordinator 7931058979: dropping stale rows must not disable the >=20 field filter."""
+    # 19 current + 1 stale opening-only (= 20 pre-drop, 19 post-drop) AND
+    # 20 current + 1 stale opening-only (= 21 pre-drop, 20 post-drop), both source orders.
+    for current_count in (19, 20):
+        for order in (("datagolf", "kalshi"), ("kalshi", "datagolf")):
+            key = (current_count, order)
+            dg_outcomes = [
+                _Outcome(
+                    f"Current Golfer {i:02d}",
+                    external_id=f"dg_cur_{i:02d}",
+                    cur=1.0 if i == 0 else 0.0,
+                    opening=0.05 if i == 0 else 0.02,
+                    is_winner=(i == 0),
+                    resolution_source="datagolf_settlement",
+                )
+                for i in range(current_count)
+            ]
+            dg_outcomes.append(
+                _Outcome(
+                    "Absent Prior Golfer",
+                    external_id="dg_absent",
+                    cur=None,
+                    opening=0.09,
+                    is_winner=None,
+                    resolution_source=None,
+                )
+            )
+            dg_mkt = _Market(9020, "Cutoff Classic - Winner", "datagolf", dg_outcomes)
+            kalshi_mkt = _Market(
+                9021,
+                "Cutoff Classic Winner",
+                "kalshi",
+                [
+                    _Outcome("Absent Prior Golfer", external_id="k_abs", cur=0.0, opening=0.09),
+                    _Outcome(
+                        "Outside Graded Winner",
+                        external_id="k_out_win",
+                        cur=1.0,
+                        opening=0.04,
+                        is_winner=True,
+                        resolution_source="api_settlement",
+                    ),
+                ],
+            )
+            mkts = [dg_mkt, kalshi_mkt] if order == ("datagolf", "kalshi") else [kalshi_mkt, dg_mkt]
+            golfers, *_ = _assemble_completed_winner_field(mkts)
+            names = {g["name"] for g in golfers}
+            assert len(golfers) == current_count, key
+            assert "Absent Prior Golfer" not in names, key
+            assert "Outside Graded Winner" not in names, key
+            winners = [g["name"] for g in golfers if g.get("won")]
+            assert winners == ["Current Golfer 00"], key
+            assert golfers[0]["name"] == "Current Golfer 00", key
+            assert golfers[0]["probability"] == 1.0, key
+
+    # Sparse-field control: 18 current + 1 stale opening-only (= 19 pre-drop < 20).
+    # The stale DataGolf row itself is still dropped, while the >=20 cross-source
+    # filter does NOT broaden to sparse fields (matches master).
+    for order in (("datagolf", "kalshi"), ("kalshi", "datagolf")):
+        key = ("sparse_18", order)
+        dg_outcomes = [
+            _Outcome(
+                f"Sparse Golfer {i:02d}",
+                external_id=f"dg_sp_{i:02d}",
+                cur=1.0 if i == 0 else 0.0,
+                opening=0.05 if i == 0 else 0.02,
+                is_winner=(i == 0),
+                resolution_source="datagolf_settlement",
+            )
+            for i in range(18)
+        ] + [
+            _Outcome(
+                "Sparse Stale Only",
+                external_id="dg_sp_stale",
+                cur=None,
+                opening=0.08,
+                is_winner=None,
+                resolution_source=None,
+            )
+        ]
+        dg_mkt = _Market(9022, "Sparse Classic - Winner", "datagolf", dg_outcomes)
+        kalshi_mkt = _Market(
+            9023,
+            "Sparse Classic Winner",
+            "kalshi",
+            [
+                _Outcome(
+                    "Sparse External Entrant",
+                    external_id="k_sp_ext",
+                    cur=0.0,
+                    opening=0.03,
+                    is_winner=False,
+                    resolution_source="api_settlement",
+                )
+            ],
+        )
+        mkts = [dg_mkt, kalshi_mkt] if order == ("datagolf", "kalshi") else [kalshi_mkt, dg_mkt]
+        golfers, *_ = _assemble_completed_winner_field(mkts)
+        names = {g["name"] for g in golfers}
+        assert "Sparse Stale Only" not in names, key
+        assert "Sparse External Entrant" in names, key
+        assert len(golfers) == 19, key
+
+

@@ -4498,8 +4498,9 @@ def _assemble_completed_winner_field(
         if src not in market_sources:
             market_sources.append(src)
 
-    def _collect(winner_only: bool) -> dict[str, dict]:
+    def _collect(winner_only: bool) -> tuple[dict[str, dict], set[str]]:
         gmap: dict[str, dict] = {}
+        dg_pre_drop_names: set[str] = set()
         for market in tournament_markets:
             src = market.source or "sportsbook"
             # #1625: a market naming a non-golf domain never contributes a golfer,
@@ -4528,6 +4529,9 @@ def _assemble_completed_winner_field(
                 # set the membership corpus grades against.
                 if is_prop_outcome(name) or is_foreign_domain(name):
                     continue
+                prob = _settled_outcome_signal(outcome)
+                if src == "datagolf" and prob is not None:
+                    dg_pre_drop_names.add(name)
                 if (
                     dg_drop_unpriced
                     and outcome.current_probability is None
@@ -4537,7 +4541,6 @@ def _assemble_completed_winner_field(
                     != "settled"
                 ):
                     continue
-                prob = _settled_outcome_signal(outcome)
                 if not winner_only and prob is None:
                     continue  # legacy fallback keeps the old "has a price" guard
                 if name not in gmap:
@@ -4560,13 +4563,13 @@ def _assemble_completed_winner_field(
                 if outcome.is_winner:
                     gmap[name]["won"] = True
                     gmap[name]["is_winner"] = True
-        return gmap
+        return gmap, dg_pre_drop_names
 
-    golfer_map = _collect(winner_only=True)
+    golfer_map, dg_pre_drop_names = _collect(winner_only=True)
     # Never regress to an empty field: an odd tournament with only placement
     # markets still open falls back to the legacy all-market behavior.
     if not golfer_map:
-        golfer_map = _collect(winner_only=False)
+        golfer_map, dg_pre_drop_names = _collect(winner_only=False)
 
     # Restrict to the authoritative DataGolf field when present (mirrors the live
     # invitee filter).
@@ -4579,7 +4582,7 @@ def _assemble_completed_winner_field(
     # a membership failure. A champion outside the field means the field or the
     # linkage is wrong, and crowning them hides exactly that.
     dg_field = {k for k, v in golfer_map.items() if "datagolf" in v.get("sources", {})}
-    if len(dg_field) >= 20:
+    if dg_field and (len(dg_field) >= 20 or len(dg_pre_drop_names) >= 20):
         golfer_map = {k: v for k, v in golfer_map.items() if k in dg_field}
 
     # Champion(s) first, then pre-settlement probability desc, then name — a
