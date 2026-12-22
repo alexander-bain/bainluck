@@ -662,3 +662,69 @@ class TestChecker7930377098Regressions:
             assert set(s_orig) == set(s_mir)
             for key in s_orig:
                 assert math.isclose(s_orig[key], s_mir[key], abs_tol=1e-10)
+
+
+class TestChecker7939222251OrderInvariance:
+    """Regression tests for exact float summation and threshold boundary stability."""
+
+    def test_both_dull_boundary_sum_two_flag_avoid_boring_order_invariant(self):
+        weights = [1.0, 0.2, 0.2, 0.2, 0.2, 0.2]
+        edges_fwd = [
+            ArenaDuelEdge(
+                "item:target",
+                f"opp:{i}",
+                "both_dull",
+                weight=w,
+                evidence_id=f"dull-{i}",
+            )
+            for i, w in enumerate(weights)
+        ]
+        edges_rev = list(reversed(edges_fwd))
+
+        feats_fwd = build_behavioral_taste_profile(
+            "item:target",
+            "arena_item",
+            arena=aggregate_arena_duel_counts(edges_fwd)["item:target"],
+        ).to_feature_dict()
+        feats_rev = build_behavioral_taste_profile(
+            "item:target",
+            "arena_item",
+            arena=aggregate_arena_duel_counts(edges_rev)["item:target"],
+        ).to_feature_dict()
+
+        assert feats_fwd["flag_avoid_boring"] == 1.0
+        assert feats_rev["flag_avoid_boring"] == 1.0
+        assert math.isclose(feats_fwd["arena_n_eff"], 2.0, abs_tol=1e-12)
+        assert math.isclose(feats_rev["arena_n_eff"], 2.0, abs_tol=1e-12)
+        assert feats_fwd == feats_rev
+
+    def test_win_boundary_sum_five_flag_low_sample_order_invariant(self):
+        weights = [1.0] * 4 + [0.1] * 10
+        edges_fwd = [
+            ArenaDuelEdge(
+                "item:target",
+                f"opp:{i}",
+                "a_better",
+                weight=w,
+                evidence_id=f"win-{i}",
+            )
+            for i, w in enumerate(weights)
+        ]
+        edges_rev = list(reversed(edges_fwd))
+
+        feats_fwd = build_behavioral_taste_profile(
+            "item:target",
+            "arena_item",
+            arena=aggregate_arena_duel_counts(edges_fwd)["item:target"],
+        ).to_feature_dict()
+        feats_rev = build_behavioral_taste_profile(
+            "item:target",
+            "arena_item",
+            arena=aggregate_arena_duel_counts(edges_rev)["item:target"],
+        ).to_feature_dict()
+
+        assert feats_fwd["flag_low_sample"] == 0.0
+        assert feats_rev["flag_low_sample"] == 0.0
+        assert math.isclose(feats_fwd["n_eff"], 5.0, abs_tol=1e-12)
+        assert math.isclose(feats_rev["n_eff"], 5.0, abs_tol=1e-12)
+        assert feats_fwd == feats_rev

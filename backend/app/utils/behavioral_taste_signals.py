@@ -83,6 +83,7 @@ BT_DAMPING = 0.85
 BT_LOG_BOUND = 12.0
 
 # Flag thresholds.
+_THRESHOLD_EPS = 1e-12
 FLAG_MIN_REASON_COUNT = 2
 FLAG_MIN_REASON_SHARE = 0.25
 FLAG_MIN_ARENA_DULL_DROP_COUNT = 2
@@ -474,8 +475,8 @@ def fit_bradley_terry_scores(
     safe_tol = max(1e-12, _finite_float(tol, BT_TOL))
 
     nodes_set: set[str] = set()
-    wins: dict[str, float] = {}
-    pair_totals: dict[str, dict[str, float]] = {}
+    win_terms: dict[str, list[float]] = {}
+    pair_terms: dict[str, dict[str, list[float]]] = {}
 
     for edge in deduped_edges:
         a = edge.item_a
@@ -485,36 +486,39 @@ def fit_bradley_terry_scores(
             continue
         nodes_set.add(a)
         nodes_set.add(b)
-        if a not in wins:
-            wins[a] = 0.0
-            pair_totals[a] = {}
-        if b not in wins:
-            wins[b] = 0.0
-            pair_totals[b] = {}
+        if a not in win_terms:
+            win_terms[a] = []
+            pair_terms[a] = {}
+        if b not in win_terms:
+            win_terms[b] = []
+            pair_terms[b] = {}
 
         if edge.outcome == "a_better":
-            wins[a] += w
+            win_terms[a].append(w)
         elif edge.outcome == "b_better":
-            wins[b] += w
+            win_terms[b].append(w)
         else:
             # both_great, both_dull, and tie are symmetric pairwise draws.
             half = 0.5 * w
-            wins[a] += half
-            wins[b] += half
+            win_terms[a].append(half)
+            win_terms[b].append(half)
 
-        pair_totals[a][b] = pair_totals[a].get(b, 0.0) + w
-        pair_totals[b][a] = pair_totals[b].get(a, 0.0) + w
+        pair_terms[a].setdefault(b, []).append(w)
+        pair_terms[b].setdefault(a, []).append(w)
 
     if not nodes_set:
         return {}
 
     nodes = sorted(nodes_set)
-    # Index-based representation keeps updates deterministic and fast.
+    # Index-based representation + math.fsum keeps updates strictly order-invariant.
     idx = {name: i for i, name in enumerate(nodes)}
     n = len(nodes)
-    w_vec = [wins[name] for name in nodes]
+    w_vec = [math.fsum(win_terms[name]) for name in nodes]
     adj: list[list[tuple[int, float]]] = [
-        [(idx[other], pair_totals[name][other]) for other in sorted(pair_totals[name])]
+        [
+            (idx[other], math.fsum(pair_terms[name][other]))
+            for other in sorted(pair_terms[name])
+        ]
         for name in nodes
     ]
     log_p = [0.0] * n
@@ -566,13 +570,13 @@ def aggregate_arena_duel_counts(
     if not bt_scores:
         return {}
 
-    acc: dict[str, dict[str, float]] = {
+    acc: dict[str, dict[str, list[float]]] = {
         key: {
-            "wins": 0.0,
-            "losses": 0.0,
-            "ties": 0.0,
-            "great_tags": 0.0,
-            "dull_tags": 0.0,
+            "wins": [],
+            "losses": [],
+            "ties": [],
+            "great_tags": [],
+            "dull_tags": [],
         }
         for key in bt_scores
     }
@@ -584,32 +588,32 @@ def aggregate_arena_duel_counts(
         a_bucket = acc[edge.item_a]
         b_bucket = acc[edge.item_b]
         if edge.outcome == "a_better":
-            a_bucket["wins"] += w
-            b_bucket["losses"] += w
+            a_bucket["wins"].append(w)
+            b_bucket["losses"].append(w)
         elif edge.outcome == "b_better":
-            a_bucket["losses"] += w
-            b_bucket["wins"] += w
+            a_bucket["losses"].append(w)
+            b_bucket["wins"].append(w)
         elif edge.outcome == "both_great":
-            a_bucket["ties"] += w
-            b_bucket["ties"] += w
-            a_bucket["great_tags"] += w
-            b_bucket["great_tags"] += w
+            a_bucket["ties"].append(w)
+            b_bucket["ties"].append(w)
+            a_bucket["great_tags"].append(w)
+            b_bucket["great_tags"].append(w)
         elif edge.outcome == "both_dull":
-            a_bucket["ties"] += w
-            b_bucket["ties"] += w
-            a_bucket["dull_tags"] += w
-            b_bucket["dull_tags"] += w
+            a_bucket["ties"].append(w)
+            b_bucket["ties"].append(w)
+            a_bucket["dull_tags"].append(w)
+            b_bucket["dull_tags"].append(w)
         else:
-            a_bucket["ties"] += w
-            b_bucket["ties"] += w
+            a_bucket["ties"].append(w)
+            b_bucket["ties"].append(w)
 
     return {
         key: ArenaDuelCounts(
-            wins=bucket["wins"],
-            losses=bucket["losses"],
-            ties=bucket["ties"],
-            great_tags=bucket["great_tags"],
-            dull_tags=bucket["dull_tags"],
+            wins=math.fsum(bucket["wins"]),
+            losses=math.fsum(bucket["losses"]),
+            ties=math.fsum(bucket["ties"]),
+            great_tags=math.fsum(bucket["great_tags"]),
+            dull_tags=math.fsum(bucket["dull_tags"]),
             consensus_weight=consensus_weight,
             bradley_terry_score=bt_scores[key],
         )
@@ -1030,20 +1034,20 @@ def _reason_flag_fires(
     """
     card_hits = (
         card_total > 0.0
-        and card_count >= FLAG_MIN_REASON_COUNT
-        and (card_count / card_total) >= FLAG_MIN_REASON_SHARE
+        and (card_count + _THRESHOLD_EPS) >= FLAG_MIN_REASON_COUNT
+        and (card_count / card_total) + _THRESHOLD_EPS >= FLAG_MIN_REASON_SHARE
     )
     arena_hits = (
         arena_denom > 0.0
-        and arena_count >= FLAG_MIN_REASON_COUNT
-        and (arena_count / arena_denom) >= FLAG_MIN_REASON_SHARE
+        and (arena_count + _THRESHOLD_EPS) >= FLAG_MIN_REASON_COUNT
+        and (arena_count / arena_denom) + _THRESHOLD_EPS >= FLAG_MIN_REASON_SHARE
     )
     pooled_denom = card_total + arena_denom
     pooled_count = card_count + arena_count
     pooled_hits = (
         pooled_denom > 0.0
-        and pooled_count >= FLAG_MIN_REASON_COUNT
-        and (pooled_count / pooled_denom) >= FLAG_MIN_REASON_SHARE
+        and (pooled_count + _THRESHOLD_EPS) >= FLAG_MIN_REASON_COUNT
+        and (pooled_count / pooled_denom) + _THRESHOLD_EPS >= FLAG_MIN_REASON_SHARE
     )
     return card_hits or arena_hits or pooled_hits
 
@@ -1060,12 +1064,12 @@ def _derive_writer_prompt_flags(
 ) -> tuple[str, ...]:
     flags: list[str] = []
 
-    if n_eff < LOW_SAMPLE_N_EFF:
+    if n_eff < LOW_SAMPLE_N_EFF - _THRESHOLD_EPS:
         flags.append("low_sample")
     elif (
-        n_eff >= HIGH_RESONANCE_MIN_N_EFF
-        and taste_score >= HIGH_RESONANCE_TASTE_THRESHOLD
-        and interest_score >= HIGH_RESONANCE_INTEREST_THRESHOLD
+        (n_eff + _THRESHOLD_EPS) >= HIGH_RESONANCE_MIN_N_EFF
+        and (taste_score + _THRESHOLD_EPS) >= HIGH_RESONANCE_TASTE_THRESHOLD
+        and (interest_score + _THRESHOLD_EPS) >= HIGH_RESONANCE_INTEREST_THRESHOLD
     ):
         flags.append("high_resonance")
 
@@ -1091,18 +1095,19 @@ def _derive_writer_prompt_flags(
     # 1. Boring / low-interest subject signal.
     boring_card = (
         card_total > 0
-        and not_interesting >= FLAG_MIN_REASON_COUNT
-        and (not_interesting / card_total) >= FLAG_MIN_REASON_SHARE
+        and (not_interesting + _THRESHOLD_EPS) >= FLAG_MIN_REASON_COUNT
+        and (not_interesting / card_total) + _THRESHOLD_EPS >= FLAG_MIN_REASON_SHARE
     )
     boring_arena = (
         arena_tag_total > 0
-        and arena_dull_drop >= FLAG_MIN_ARENA_DULL_DROP_COUNT
-        and (arena_dull_drop / arena_tag_total) >= FLAG_MIN_ARENA_DULL_DROP_SHARE
+        and (arena_dull_drop + _THRESHOLD_EPS) >= FLAG_MIN_ARENA_DULL_DROP_COUNT
+        and (arena_dull_drop / arena_tag_total) + _THRESHOLD_EPS
+        >= FLAG_MIN_ARENA_DULL_DROP_SHARE
     )
     boring_discover = (
         discover is not None
-        and discover.dismisses >= FLAG_MIN_DISCOVER_DISMISS_COUNT
-        and discover_dismiss_rate >= FLAG_MIN_DISCOVER_DISMISS_RATE
+        and (discover.dismisses + _THRESHOLD_EPS) >= FLAG_MIN_DISCOVER_DISMISS_COUNT
+        and (discover_dismiss_rate + _THRESHOLD_EPS) >= FLAG_MIN_DISCOVER_DISMISS_RATE
     )
     if boring_card or boring_arena or boring_discover:
         flags.append("avoid_boring")
@@ -1122,23 +1127,23 @@ def _derive_writer_prompt_flags(
     # 5. Difficulty calibration signal.
     if (
         card_total > 0
-        and too_hard >= FLAG_MIN_REASON_COUNT
-        and (too_hard / card_total) >= FLAG_MIN_REASON_SHARE
+        and (too_hard + _THRESHOLD_EPS) >= FLAG_MIN_REASON_COUNT
+        and (too_hard / card_total) + _THRESHOLD_EPS >= FLAG_MIN_REASON_SHARE
     ):
         flags.append("recalibrate_difficulty")
 
     # 6. Arena-specific craft tags.
     if (
         arena_denom > 0
-        and arena_stale >= FLAG_MIN_REASON_COUNT
-        and (arena_stale / arena_denom) >= FLAG_MIN_REASON_SHARE
+        and (arena_stale + _THRESHOLD_EPS) >= FLAG_MIN_REASON_COUNT
+        and (arena_stale / arena_denom) + _THRESHOLD_EPS >= FLAG_MIN_REASON_SHARE
     ):
         flags.append("check_stale_odds")
 
     if (
         arena_denom > 0
-        and arena_forced >= FLAG_MIN_REASON_COUNT
-        and (arena_forced / arena_denom) >= FLAG_MIN_REASON_SHARE
+        and (arena_forced + _THRESHOLD_EPS) >= FLAG_MIN_REASON_COUNT
+        and (arena_forced / arena_denom) + _THRESHOLD_EPS >= FLAG_MIN_REASON_SHARE
     ):
         flags.append("avoid_forced_pairing")
 
