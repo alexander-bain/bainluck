@@ -144,6 +144,17 @@ def test_final_wave_withholds_other_cards_and_shared_training_legs():
             Card("w9", "singles", {"atom_id": "unused"}, {}, "great"),
         ]
     )
+    before = "2020-01-01T00:00:00Z"
+    freeze = "2020-01-02T00:00:00Z"
+    after = "2020-01-03T00:00:00Z"
+    assert rank.benchmark(a, time_ordered=True)["missing_cutoff"]
+    for c in a.cards:
+        if c.wave == "w9":
+            c.forecast = {"frozen_at": freeze}
+    assert rank.benchmark(a, time_ordered=True)["eligible_training_pairs"] == 0
+    for c in a.cards:
+        if c.wave == "w4":
+            c.graded_at = before
     result = rank.benchmark(a, time_ordered=True, draws=32)
     assert result["training"] == [
         {
@@ -156,3 +167,36 @@ def test_final_wave_withholds_other_cards_and_shared_training_legs():
     ]
     assert "unresolved_sensitivity" not in result["all"]
     assert result["all"]["ordinal_arena"]["vs_ordinal"]["delta_auc"] == 0
+
+    a.atoms = {
+        "a": {"market_id": 1, "raw_title": "A"},
+        "b": {"market_id": 2, "raw_title": "B"},
+    }
+    t = {
+        "is_check": False,
+        "revised": False,
+        "issue_tags": [],
+        "card_a_id": 1,
+        "card_b_id": 2,
+        "card_a_title": "A",
+        "card_b_title": "B",
+        "verdict": "a_better",
+    }
+    for resolved in (True, False):
+        if not resolved:
+            a.atoms.pop("b")
+        for stamp, n in (
+            (before, 1),
+            (freeze, 0),
+            (after, 0),
+            (None, 0),
+            ("2020-01-01", 0),
+            ("2020-01-01T19:00:00-05:00", 0),
+        ):
+            a.arena = [dict(t, graded_at=stamp)]
+            a.cards[0].graded_at = stamp
+            report = rank.benchmark(a, time_ordered=True, draws=32, exploratory=True)
+            used = report["training"][0]
+            assert used["ordinal_arena_duels"] == int(resolved) * n
+            assert used["unresolved_sensitivity_duels"] == n
+            assert used["residual"] == used["ordinal"] == 24 + n

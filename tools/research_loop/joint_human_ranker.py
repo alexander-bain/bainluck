@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from . import residual_synergy as residual
+from .grade_checks import _utc
 from .real_wave_adapter import GRADES, Closure, norm, require
 
 
@@ -202,11 +203,25 @@ def design(card, archive):
     return Item(features, archive.roots(card.ids))
 
 
-def arena(archive, strict):
+def _instant(stamp):
+    try:
+        return _utc(stamp)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _earlier(stamp, cutoff):
+    t = _instant(stamp)
+    return t is not None and t < cutoff
+
+
+def arena(archive, strict, *, cutoff=None):
     resolved = Counter(
         (a.get("market_id"), norm(a.get("raw_title"))) for a in archive.atoms.values()
     )
     for t in archive.arena:
+        if cutoff is not None and not _earlier(t.get("graded_at"), cutoff):
+            continue
         if t["is_check"] or t["revised"]:
             continue
         items = []
@@ -271,18 +286,45 @@ def reduced(train, test):
 
 
 def benchmark(
-    archive, *, novel=False, draws=1000, time_ordered=False, exploratory=False
+    archive,
+    *,
+    novel=False,
+    draws=1000,
+    time_ordered=False,
+    exploratory=False,
+    leave_last_wave_out=False,
 ):
     """Descriptive same-pool OOF. Saved component forecasts are different vintages.
 
     Main AUC compares only scores from the same wave and fitted fold. Pooled
     OOF cutoffs are descriptive. With time_ordered, reserve the final wave
-    entirely and fit on earlier disjoint rows only. The unmatched Arena sensitivity cannot
+    entirely and fit only on disjoint rows saved before its earliest freeze.
+    leave_last_wave_out is a descriptive ordinal split by wave number when
+    save timestamps are absent. Neither final-wave mode accepts undated duels. The unmatched Arena sensitivity cannot
     certify story disjointness beyond known links. Never select on these runs.
     """
     require(archive.linked, "explicit audience confirmation required")
     eligible = archive.novel if novel else archive.development
     source = [c for c in archive.cards if eligible(c)]
+    holdout = time_ordered or leave_last_wave_out
+    cutoff = None
+    if holdout:
+        dates = [
+            _instant(c.forecast.get("frozen_at"))
+            for c in archive.cards
+            if c.wave == "w9"
+        ]
+        if not dates or None in dates:
+            return {"available": False, "missing_cutoff": True}
+        cutoff = min(dates)
+        source = [
+            c
+            for c in source
+            if c.wave == "w9"
+            or _earlier(c.graded_at, cutoff)
+            or (not time_ordered and c.graded_at is None)
+        ]
+
     target = [
         c
         for c in source
@@ -293,22 +335,22 @@ def benchmark(
         and None not in archive.components(c)
     ]
     previous = []
-    if time_ordered:
+    if holdout:
         previous = [c for c in target if c.wave != "w9"]
         target = [c for c in target if c.wave == "w9"]
     target.sort(key=lambda c: (c.wave, c.entry["draft_id"]))
     items = [design(c, archive) for c in target]
-    nfolds = 1 if time_ordered else 5
+    nfolds = 1 if holdout else 5
     folds, roots = split(items, nfolds)
     # Exclude an auxiliary row if any member touches a held component.
     aux = [
         (design(c, archive), c.answer)
         for c in source
-        if (not time_ordered or c.wave != "w9")
+        if (not holdout or c.wave != "w9")
         and (c.kind != "combos" or c.wave not in ("w4", "w5", "w9"))
     ]
     duelsets = {
-        k: list(arena(archive, strict))
+        k: list(arena(archive, strict, cutoff=cutoff))
         for k, strict in (("ordinal_arena", True), ("unresolved_sensitivity", False))
         if strict or exploratory
     }
@@ -325,13 +367,19 @@ def benchmark(
         test = [items[i] for i in take]
         held = frozenset().union(*(x.groups for x in test))
         train = [(items[i], c.answer) for i, c in enumerate(target) if folds[i] != fold]
-        if time_ordered:
+        if holdout:
             train = [
                 (design(c, archive), c.answer)
                 for c in previous
                 if archive.roots(c.ids).isdisjoint(held)
             ]
         require(all(x.groups.isdisjoint(held) for x, _ in train), "group crossing")
+        if holdout and len({g == "great" for _, g in train}) != 2:
+            return {
+                "available": False,
+                "eligible_training_pairs": len(train),
+                "held": len(take),
+            }
         for i, v in zip(take, reduced(train, test), strict=True):
             scores[i]["residual_tension"] = float(v)
         residual_n = len(train)
