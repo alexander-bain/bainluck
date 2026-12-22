@@ -1427,13 +1427,19 @@ def compute_non_fresh_salience_boost(
     volume_24h: float | None = None,
     top_prob: float | None = None,
     is_fun_flagged: bool = False,
+    outcome_labels: Sequence[str] = (),
 ) -> float:
     """Deterministic Discover salience lift bounded to ``[0.0, 18.0]``.
 
     Deliberately accepts zero freshness/age/created_at inputs so evergreen
     household stories with real decision tension can compete fairly.
     """
-    if is_discover_junk_v9(title, category, volume_24h=volume_24h):
+    if is_discover_junk_v9(
+        title,
+        category,
+        volume_24h=volume_24h,
+        outcome_labels=outcome_labels,
+    ):
         return 0.0
 
     score = 0.0

@@ -1071,6 +1071,25 @@ class TestBridge2JunkSalienceAndRelationalBundles:
         assert high == 18.0
         assert 0.0 <= low_tension < high
 
+        # Season field with 2+ named contestant outcomes receives boost (> 0);
+        # binary Yes/No single-player "this season" prop is caught and receives 0.0.
+        season_field_boost = compute_non_fresh_salience_boost(
+            "Synthetic League: 40+ passing touchdowns this season?",
+            "sports",
+            volume_24h=50000,
+            top_prob=0.50,
+            outcome_labels=("Player One", "Player Two", "Player Three"),
+        )
+        assert season_field_boost > 0.0
+        season_binary_boost = compute_non_fresh_salience_boost(
+            "Synthetic League: 40+ passing touchdowns this season?",
+            "sports",
+            volume_24h=50000,
+            top_prob=0.50,
+            outcome_labels=("Yes", "No"),
+        )
+        assert season_binary_boost == 0.0
+
     def test_expanded_generators_and_relational_pair_bundles(self) -> None:
         for gen in (
             "G1_same_entity_fate",
@@ -1265,6 +1284,176 @@ class TestBridge2JunkSalienceAndRelationalBundles:
         assert "discover_junk_v9_penalty" in feed_src
         assert "discover_non_fresh_salience" in feed_src
         assert 'os.getenv("DISCOVER_BRIDGE2_SCORING", "") == "1"' in feed_src
+        assert "outcome_labels=_v9_outcome_labels" in feed_src
+
+    @pytest.mark.asyncio
+    async def test_feed_opt_in_bridge2_forwards_outcome_labels_and_defaults_off(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from app.routes import feed as feed_mod
+        from app.utils import principal_independent_cache as pic
+
+        frozen_now = datetime(2026, 7, 15, 18, 0, tzinfo=timezone.utc)
+
+        def _make_market(mid: int, title: str, outcome_specs: list[tuple[str, float]]):
+            outs = [
+                SimpleNamespace(
+                    id=mid * 10 + i,
+                    name=name,
+                    display_name=name,
+                    current_probability=prob,
+                    opening_probability=prob,
+                    probability_change_24h=0.0,
+                    probability_change_7d=0.0,
+                    is_winner=None,
+                    resolution_source=None,
+                    rank=i + 1,
+                    team_id=None,
+                    updated_at=frozen_now - timedelta(minutes=10),
+                    last_updated=frozen_now - timedelta(minutes=10),
+                    outcome_metadata=None,
+                    external_outcome_id=None,
+                    current_yes_bid=None,
+                    current_yes_ask=None,
+                )
+                for i, (name, prob) in enumerate(outcome_specs)
+            ]
+            return SimpleNamespace(
+                id=mid,
+                name=title,
+                source="kalshi",
+                sport=None,
+                sport_id=None,
+                sport_name="Sports",
+                llm_sport_category="sports",
+                description="",
+                llm_league=None,
+                llm_gender=None,
+                llm_level=None,
+                category="sports",
+                market_tier=1,
+                market_type="outright",
+                status="open",
+                resolution_date=frozen_now + timedelta(days=120),
+                volume=500000,
+                volume_24h=50000,
+                canonical_market_key=None,
+                group_id=None,
+                group_type="kalshi_event",
+                external_id=f"SYN-{mid}",
+                event_id=None,
+                image_url=None,
+                image_width=None,
+                image_height=None,
+                hook_description=None,
+                hook_generated_at=None,
+                hook_leader_at_generation=None,
+                market_metadata={},
+                curation_score_adj=25,
+                mutually_exclusive=False,
+                updated_at=frozen_now - timedelta(minutes=10),
+                created_at=frozen_now - timedelta(days=30),
+                commence_time=frozen_now + timedelta(days=120),
+                outcomes=outs,
+            )
+
+        field_mkt = _make_market(
+            990101,
+            "Synthetic League: 40+ passing touchdowns this season?",
+            [("Player One", 0.50), ("Player Two", 0.30), ("Player Three", 0.20)],
+        )
+        prop_mkt = _make_market(
+            990102,
+            "Synthetic Player: 40+ passing touchdowns this season?",
+            [("Yes", 0.50), ("No", 0.50)],
+        )
+        markets = [field_mkt, prop_mkt]
+
+        def _make_db():
+            db = AsyncMock()
+
+            def _exec(*_a, **_k):
+                r = MagicMock()
+                scalars = MagicMock()
+                scalars.all.return_value = [m.id for m in markets]
+                unique = MagicMock()
+                unique.all.return_value = markets
+                scalars.unique.return_value = unique
+                r.scalars.return_value = scalars
+                r.all.return_value = []
+                return r
+
+            db.execute = AsyncMock(side_effect=_exec)
+            return db
+
+        async def _run_score(enabled: bool) -> dict[int, dict]:
+            pic.clear_shared_builds("market_load")
+            if enabled:
+                monkeypatch.setenv("DISCOVER_BRIDGE2_SCORING", "1")
+            else:
+                monkeypatch.delenv("DISCOVER_BRIDGE2_SCORING", raising=False)
+            with (
+                patch(
+                    "app.routes.feed._external_curator_recall_market_ids",
+                    new=AsyncMock(return_value=[]),
+                ),
+                patch(
+                    "app.routes.feed._get_canonical_source_counts",
+                    new=AsyncMock(return_value={}),
+                ),
+                patch(
+                    "app.tasks.redis_state.get_async_redis_client",
+                    side_effect=Exception("no redis in test"),
+                ),
+            ):
+                items = await feed_mod._score_futures(
+                    _make_db(),
+                    frozen_now,
+                    None,
+                    feed_mod.PersonalizationContext(),
+                )
+            return {it["data"]["id"]: it for it in items if it.get("type") == "futures"}
+
+        default_items = await _run_score(False)
+        opt_in_items = await _run_score(True)
+
+        # Default off leaves both cards untouched (no Bridge 2 penalty or boost).
+        assert 990101 in default_items and 990102 in default_items
+        # Opt-in boosts the multi-player season field and penalizes the binary prop.
+        assert opt_in_items[990101]["_rank_score"] > default_items[990101]["_rank_score"]
+        assert opt_in_items[990102]["_rank_score"] == pytest.approx(
+            default_items[990102]["_rank_score"] - 20.0
+        )
+        # Verify exact boost value on the multi-player field (zero junk penalty).
+        field_leader_prob = default_items[990101]["data"]["top_outcomes"][0]["probability"]
+        expected_field_boost = compute_non_fresh_salience_boost(
+            field_mkt.name,
+            "sports",
+            volume_24h=50000,
+            top_prob=field_leader_prob,
+            is_fun_flagged=False,
+            outcome_labels=("Player One", "Player Two", "Player Three"),
+        )
+        assert expected_field_boost > 0.0
+        assert opt_in_items[990101]["_rank_score"] - default_items[990101][
+            "_rank_score"
+        ] == pytest.approx(expected_field_boost)
+        # Binary prop receives 0.0 salience boost and takes the -20 penalty.
+        assert (
+            compute_non_fresh_salience_boost(
+                prop_mkt.name,
+                "sports",
+                volume_24h=50000,
+                top_prob=0.50,
+                is_fun_flagged=False,
+                outcome_labels=("Yes", "No"),
+            )
+            == 0.0
+        )
 
 
 class TestCloudCourierWorkflowPrivacy:

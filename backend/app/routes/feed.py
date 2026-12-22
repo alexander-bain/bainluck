@@ -18973,6 +18973,7 @@ async def _score_futures(
                         volume_24h=_v9_vol_24h,
                         top_prob=leader_prob,
                         is_fun_flagged=(_admitted_fun_entry is not None),
+                        outcome_labels=_v9_outcome_labels,
                     )
                     if _v9_salience_boost > 0 and not _awards_gravity_deferred:
                         _v9_boost_int = int(round(_v9_salience_boost))
