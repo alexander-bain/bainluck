@@ -3247,7 +3247,7 @@ struct DailyGameView12619: View {
                     pack: pack,
                     groupCode: targetCode,
                     entryId: groupStore.submittedEntryId(groupCode: targetCode, dayPT: dayPT),
-                    isFreshSubmission: !hadSubmittedBefore
+                    isFreshSubmission: !hadSubmittedBefore && groupBoardVM.lastSubmitVerifiedOwnReceipt555
                 )
                 await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
             }
@@ -3269,7 +3269,7 @@ struct DailyGameView12619: View {
                     pack: pack,
                     groupCode: result.groupCode,
                     entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT),
-                    isFreshSubmission: !hadSubmittedBefore
+                    isFreshSubmission: !hadSubmittedBefore && groupBoardVM.lastSubmitVerifiedOwnReceipt555
                 )
                 await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
             }
@@ -4222,7 +4222,7 @@ struct DailyGameView12619: View {
             pack: pack,
             groupCode: result.groupCode,
             entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT),
-            isFreshSubmission: !hadSubmittedBefore && result.posted
+            isFreshSubmission: !hadSubmittedBefore && result.posted && groupBoardVM.lastSubmitVerifiedOwnReceipt555
         )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
 
@@ -4563,7 +4563,7 @@ struct DailyGameView12619: View {
                 pack: pack,
                 groupCode: syncedCode,
                 entryId: explicitEntryId,
-                isFreshSubmission: !wasAlreadySent
+                isFreshSubmission: !wasAlreadySent && explicitEntryId != nil
             )
         }
         if wasAlreadySent {
@@ -4620,7 +4620,7 @@ struct DailyGameView12619: View {
             pack: pack,
             groupCode: result.groupCode,
             entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT),
-            isFreshSubmission: !hadSubmittedBefore && result.posted
+            isFreshSubmission: !hadSubmittedBefore && result.posted && groupBoardVM.lastSubmitVerifiedOwnReceipt555
         )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
         return nil
@@ -4660,7 +4660,7 @@ struct DailyGameView12619: View {
             savedBoardNameState = groupStore.boardName
             shareCode = result.groupCode
             shareNickname = groupStore.boardName
-            postedFresh = !hadSubmittedBefore && result.posted
+            postedFresh = !hadSubmittedBefore && result.posted && groupBoardVM.lastSubmitVerifiedOwnReceipt555
         } else {
             let result = await groupBoardVM.autoAddFinishedScore(
                 dayPT: dayPT,
@@ -4672,7 +4672,7 @@ struct DailyGameView12619: View {
             keptGroupCodeState = result.groupCode
             shareCode = result.groupCode
             shareNickname = result.nickname
-            postedFresh = !hadSubmittedBefore && result.posted
+            postedFresh = !hadSubmittedBefore && result.posted && groupBoardVM.lastSubmitVerifiedOwnReceipt555
         }
         activeBoardNicknameState = shareNickname
         canReloadExistingBoard = true
@@ -4731,7 +4731,7 @@ struct DailyGameView12619: View {
             pack: pack,
             groupCode: targetGroupCode,
             entryId: groupStore.submittedEntryId(groupCode: targetGroupCode, dayPT: dayPT),
-            isFreshSubmission: !hadSubmittedBefore && result.posted
+            isFreshSubmission: !hadSubmittedBefore && result.posted && groupBoardVM.lastSubmitVerifiedOwnReceipt555
         )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
         boardNamePromptPurpose = nil

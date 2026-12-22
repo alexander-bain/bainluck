@@ -18,7 +18,25 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     @Published private(set) var isSubmitting: Bool = false
     @Published private(set) var submissionError: String?
     @Published private(set) var lastSubmitWasNameRefusal: Bool = false
+    @Published private(set) var lastSubmitVerifiedOwnReceipt555: Bool = false
     private var lastSubmitHTTPStatusCode: Int?
+
+    nonisolated static func isOwnedSubmissionReceipt555(
+        board: DailyGameGroupBoardResponse12619,
+        submittedNickname: String
+    ) -> Bool {
+        if let key = board.entryKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            return true
+        }
+        guard let entryId = board.entryId, entryId > 0 else { return false }
+        let expected = (DailyGameChallengeLink639A.cleanNickname(submittedNickname)
+            ?? submittedNickname.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
+        guard !expected.isEmpty else { return false }
+        guard let matched = board.entries.first(where: { $0.entryId == entryId }) else { return false }
+        let actual = (DailyGameChallengeLink639A.cleanNickname(matched.nickname)
+            ?? matched.nickname.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
+        return actual == expected
+    }
 
     typealias EntryRenamer = @Sendable (String, Int, String, String) async throws -> DailyGameGroupBoardResponse12619
 
@@ -176,6 +194,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         boardName: String,
         store: DailyGameGroupStore12619
     ) async -> (posted: Bool, blockedByNameError: Bool) {
+        lastSubmitVerifiedOwnReceipt555 = false
         guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
             submissionError = "That group link looks invalid."
             return (false, false)
@@ -211,14 +230,18 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         )
         if let board {
             store.saveBoardName(cleanedName)
-            let submittedEntryId = board.entryId ?? submittedEntryIdInLoadedBoard(groupCode: groupCode, nickname: cleanedName)
-            store.recordSubmitted(
-                groupCode: groupCode,
-                dayPT: dayPT,
-                nickname: cleanedName,
-                entryId: submittedEntryId,
-                entryKey: board.entryKey
-            )
+            let isOwned = Self.isOwnedSubmissionReceipt555(board: board, submittedNickname: cleanedName)
+            lastSubmitVerifiedOwnReceipt555 = isOwned
+            if isOwned {
+                let submittedEntryId = board.entryId ?? submittedEntryIdInLoadedBoard(groupCode: groupCode, nickname: cleanedName)
+                store.recordSubmitted(
+                    groupCode: groupCode,
+                    dayPT: dayPT,
+                    nickname: cleanedName,
+                    entryId: submittedEntryId,
+                    entryKey: board.entryKey
+                )
+            }
             return (true, false)
         }
         let rejectedByClientError = lastSubmitHTTPStatusCode.map { (400..<500).contains($0) } ?? false
@@ -241,6 +264,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         codeGenerator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
         playerNumberGenerator: () -> Int = { Int.random(in: 1000...9999) }
     ) async -> (groupCode: String, nickname: String, posted: Bool) {
+        lastSubmitVerifiedOwnReceipt555 = false
         if let incomingGroupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(incomingGroupCode) {
             store.saveKeptGroupCode(incomingGroupCode)
         }
@@ -286,14 +310,18 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             )
         }
         if let board = submittedBoard {
-            let submittedEntryId = board.entryId ?? submittedEntryIdInLoadedBoard(groupCode: code, nickname: nickname)
-            store.recordSubmitted(
-                groupCode: code,
-                dayPT: dayPT,
-                nickname: nickname,
-                entryId: submittedEntryId,
-                entryKey: board.entryKey
-            )
+            let isOwned = Self.isOwnedSubmissionReceipt555(board: board, submittedNickname: nickname)
+            lastSubmitVerifiedOwnReceipt555 = isOwned
+            if isOwned {
+                let submittedEntryId = board.entryId ?? submittedEntryIdInLoadedBoard(groupCode: code, nickname: nickname)
+                store.recordSubmitted(
+                    groupCode: code,
+                    dayPT: dayPT,
+                    nickname: nickname,
+                    entryId: submittedEntryId,
+                    entryKey: board.entryKey
+                )
+            }
             return (code, nickname, true)
         }
         return (code, nickname, false)
@@ -339,6 +367,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             }
             return (res.groupCode, store.boardName ?? cleanedName, res.posted, res.blockedByNameError)
         }
+
+        lastSubmitVerifiedOwnReceipt555 = false
 
         if store.hasSubmitted(groupCode: code, dayPT: dayPT),
            let entryId = store.submittedEntryId(groupCode: code, dayPT: dayPT),

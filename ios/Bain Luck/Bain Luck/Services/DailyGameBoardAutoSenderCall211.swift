@@ -127,6 +127,17 @@ final class DailyGameBoardAutoSenderCall211 {
             )
             do {
                 let board = try await submitter(code, submission)
+                let isOwned = DailyGameGroupBoardViewModel12619.isOwnedSubmissionReceipt555(
+                    board: board,
+                    submittedNickname: candidateNickname
+                )
+                guard isOwned else {
+                    return .sent(
+                        groupCode: code,
+                        nickname: candidateNickname,
+                        entryId: nil
+                    )
+                }
                 let matched = board.entries.first {
                     $0.nickname.caseInsensitiveCompare(candidateNickname) == .orderedSame
                 }

@@ -746,6 +746,130 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
             )
         }
     }
+
+    // MARK: - 10. DISTINCT_PLAYER_DUPLICATE_RECEIPT HTTP 200 (Checker 7933194958 / Coordinator 7933817618)
+
+    func testDistinctPlayerDuplicateReceiptHttp200NeverPromotesOtherPlayerOrDropsPeer555() async throws {
+        final class EntryIdRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [Int?] = []
+            func append(_ v: Int?) { lock.lock(); values.append(v); lock.unlock() }
+            func last() -> Int? { lock.lock(); defer { lock.unlock() }; return values.last ?? nil }
+        }
+
+        let edition = try makeEdition(day: dayPT)
+        let ownPicks = DailyGameScoring12619.submissionAnswers(pack: edition.pack, answers: sampleAnswers)
+        let peerMina = makeEntry(id: 901, nickname: "Mina", answers: ownPicks, points: 180, seconds: 22)
+        let peerDevon = makeEntry(id: 902, nickname: "Devon", answers: ownPicks, points: 180, seconds: 22)
+        let pubRows = [
+            makePublicEntry(id: 901, rank: 1, nickname: "Mina", points: 180, seconds: 22),
+            makePublicEntry(id: 902, rank: 2, nickname: "Devon", points: 180, seconds: 22),
+            makePublicEntry(id: 903, rank: 3, nickname: "Amber", points: 110, seconds: 40),
+        ]
+
+        // (a) HTTP 200 duplicate receipt belonging to a different player (Mina 901, entryKey == nil), submitted as Sora.
+        for (label, orderedEntries) in [("prior_first", [peerMina, peerDevon]), ("peer_first", [peerDevon, peerMina])] {
+            let duplicateBoard = DailyGameGroupBoardResponse12619(
+                day: dayPT, editionCode: "555D", groupCode: groupCode,
+                entries: orderedEntries, entryId: 901, entryKey: nil
+            )
+            XCTAssertFalse(
+                DailyGameGroupBoardViewModel12619.isOwnedSubmissionReceipt555(board: duplicateBoard, submittedNickname: "Sora"),
+                "\(label): HTTP 200 receipt whose entryId 901 belongs to Mina (no entryKey) must NOT be treated as Sora's"
+            )
+            let pubBoard = DailyGamePublicBoardResponse12619(
+                day: dayPT, editionCode: "555D", totalCount: 3, page: 1, totalPages: 1,
+                entries: pubRows, me: pubRows[0]
+            )
+            let pubEntryIds = EntryIdRecorder()
+            let groupVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in duplicateBoard },
+                submitter: { _, _ in duplicateBoard }
+            )
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, entryId in
+                pubEntryIds.append(entryId)
+                return pubBoard
+            })
+            await pubVM.load(day: dayPT, page: 1, entryId: nil)
+
+            let vm = try await makeRestoredVM(edition: edition, boardEntryId: nil, groupCode: groupCode)
+            let store = DailyGameGroupStore12619(defaults: makeDefaults("Call555Dup.\(label)"))
+            store.saveBoardName("Sora")
+
+            let view = makeView(vm: vm, groupBoardVM: groupVM, groupStore: store, publicBoardVM: pubVM)
+            let joinErr = await view.joinFriendBoard(rawInput: groupCode, pack: edition.pack)
+            XCTAssertNil(joinErr, "\(label): HTTP 200 duplicate still loads group board cleanly")
+            XCTAssertFalse(groupVM.lastSubmitVerifiedOwnReceipt555, "\(label): duplicate receipt must not mark verified own receipt")
+            XCTAssertNil(store.submittedEntryId(groupCode: groupCode, dayPT: dayPT), "\(label): must NOT persist Mina's entryId 901 as Sora's")
+            XCTAssertNil(pubEntryIds.last(), "\(label): public board request must NOT send Mina's entryId 901")
+
+            let strings = renderStrings(view, height: 1800)
+            XCTAssertEqual(
+                strings.filter { $0 == "More row actions" }.count,
+                5,
+                "\(label): Mina (901) and Devon (902) must remain reportable on both boards plus Amber: \(strings)"
+            )
+            let graphLegends = strings.filter {
+                $0.contains("Mina") && $0.contains("Devon") && !$0.contains("Pure Luck")
+                    && ($0.contains("Sora") || $0.contains("You"))
+            }
+            XCTAssertGreaterThanOrEqual(
+                graphLegends.count,
+                2,
+                "\(label): both Points and Chance graphs must keep Mina and Devon distinct from self: \(strings)"
+            )
+
+            // Auto-sender path must also refuse to record/promote Mina's entryId 901.
+            let senderStore = DailyGameGroupStore12619(defaults: makeDefaults("Call555DupS.\(label)"))
+            senderStore.saveBoardName("Sora")
+            let sender = DailyGameBoardAutoSenderCall211(
+                store: senderStore,
+                tracker: DailyGameReturnPing12619(
+                    defaults: makeDefaults("Call555DupT.\(label)"),
+                    endpointURLProvider: { nil },
+                    deliveryAllowed: { false }
+                ),
+                submitter: { _, _ in duplicateBoard },
+                codeGenerator: { self.groupCode },
+                playerNumberGenerator: { 5551 }
+            )
+            let outcome = await sender.sendFinishedGame(
+                dayPT: dayPT, answers: ownPicks, stepTimes: [10, 12, 14],
+                preferredNickname: "Sora", incomingGroupCode: groupCode
+            )
+            if case .sent(_, _, let returnedId) = outcome {
+                XCTAssertNil(returnedId, "\(label): auto-sender must return entryId=nil for another player's duplicate receipt")
+            } else {
+                XCTFail("\(label): expected .sent with entryId=nil, got \(outcome)")
+            }
+            XCTAssertNil(senderStore.submittedEntryId(groupCode: groupCode, dayPT: dayPT))
+        }
+
+        // (b) Controls: TRUE_REPLAY_REUSED (same nickname, entryKey == nil) and FRESH_201 (non-empty entryKey).
+        let selfReplayRow = makeEntry(id: 915, nickname: "Sora", answers: ownPicks, points: 180, seconds: 22)
+        let trueReplayBoard = DailyGameGroupBoardResponse12619(
+            day: dayPT, editionCode: "555D", groupCode: groupCode,
+            entries: [peerMina, selfReplayRow], entryId: 915, entryKey: nil
+        )
+        let replayStore = DailyGameGroupStore12619(defaults: makeDefaults("Call555Rep"))
+        let replayVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in trueReplayBoard }, submitter: { _, _ in trueReplayBoard })
+        let replayRes = await replayVM.addScoreToBoard(
+            dayPT: dayPT, answers: ownPicks, stepTimes: [10, 12, 14],
+            groupCode: groupCode, boardName: "Sora", store: replayStore
+        )
+        XCTAssertTrue(replayRes.posted)
+        XCTAssertTrue(replayVM.lastSubmitVerifiedOwnReceipt555, "Genuine replay matching Sora's own nickname must remain accepted")
+        XCTAssertEqual(replayStore.submittedEntryId(groupCode: groupCode, dayPT: dayPT), 915)
+
+        let fresh201Board = DailyGameGroupBoardResponse12619(
+            day: dayPT, editionCode: "555D", groupCode: groupCode,
+            entries: [peerMina, selfReplayRow], entryId: 915, entryKey: "fresh-key-555"
+        )
+        XCTAssertTrue(
+            DailyGameGroupBoardViewModel12619.isOwnedSubmissionReceipt555(board: fresh201Board, submittedNickname: "Sora"),
+            "Fresh 201 receipt with entryKey must always be treated as owned"
+        )
+    }
 }
 
 private nonisolated final class Call555AccountOrigin: URLProtocol, @unchecked Sendable {
