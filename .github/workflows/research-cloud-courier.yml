@@ -95,30 +95,40 @@ jobs:
               rows = payload.get("rows") if isinstance(payload, dict) else []
               if not isinstance(rows, list):
                   rows = []
-              total_rows = (
-                  int(payload.get("count", len(rows)))
-                  if isinstance(payload, dict)
-                  else len(rows)
-              )
-              answered_count = sum(
-                  1
+              answered_rows = [
+                  r
                   for r in rows
                   if isinstance(r, dict) and str(r.get("answer") or "").strip()
-              )
-              unanswered_count = max(0, len(rows) - answered_count)
-              grader_count = len(
-                  {
-                      str(r.get("grader") or "").strip()
-                      for r in rows
-                      if isinstance(r, dict) and str(r.get("grader") or "").strip()
-                  }
+              ]
+              answered_count = len(answered_rows)
+
+              def _explicit_int(value: object) -> int | None:
+                  return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+              unanswered_count: int | str = "unavailable"
+              if isinstance(payload, dict):
+                  explicit_unanswered = _explicit_int(payload.get("unanswered_count"))
+                  explicit_total = _explicit_int(payload.get("total_items"))
+                  if explicit_unanswered is not None and explicit_unanswered >= 0:
+                      unanswered_count = explicit_unanswered
+                  elif explicit_total is not None and explicit_total >= answered_count:
+                      unanswered_count = explicit_total - answered_count
+
+              grader_values = [
+                  str(r.get("grader") or "").strip()
+                  for r in answered_rows
+              ]
+              grader_count: int | str = (
+                  len(set(grader_values))
+                  if answered_count > 0 and all(grader_values)
+                  else "unavailable"
               )
               export_summary = {
                   "status": "ok",
                   "ok": True,
                   "http_status": status,
                   "batch_filter_applied": bool(batch_id),
-                  "total_rows": total_rows,
+                  "exported_rows": len(rows),
                   "answered_count": answered_count,
                   "unanswered_count": unanswered_count,
                   "grader_count": grader_count,

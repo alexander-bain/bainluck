@@ -1549,9 +1549,9 @@ class TestCloudCourierWorkflowPrivacy:
             "ok": True,
             "http_status": 200,
             "batch_filter_applied": True,
-            "total_rows": 1,
+            "exported_rows": 1,
             "answered_count": 1,
-            "unanswered_count": 0,
+            "unanswered_count": "unavailable",
             "grader_count": 1,
         }
         assert "feed_snapshot" not in artifact
@@ -1584,9 +1584,9 @@ class TestCloudCourierWorkflowPrivacy:
             "ok": True,
             "http_status": 200,
             "batch_filter_applied": True,
-            "total_rows": 2,
+            "exported_rows": 2,
             "answered_count": 2,
-            "unanswered_count": 0,
+            "unanswered_count": "unavailable",
             "grader_count": 2,
         }
         assert "feed_snapshot" not in artifact
@@ -1597,3 +1597,45 @@ class TestCloudCourierWorkflowPrivacy:
                 assert grade_word not in low
             assert "grader-alpha" not in low
             assert "grader-beta" not in low
+
+    @pytest.mark.parametrize("saved_count", [0, 1, 50])
+    def test_private_draft_export_empty_partial_and_complete_never_report_false_zeros(
+        self,
+        saved_count: int,
+        tmp_path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        script = self._extract_export_script()
+        rows = [
+            {
+                "set": "label-drafts-synthetic",
+                "item_key": f"draft-key-{idx}",
+                "draft_id": f"draft-key-{idx}",
+                "answer": "keep",
+            }
+            for idx in range(saved_count)
+        ]
+        payload = {
+            "batch_id": "label-drafts-synthetic",
+            "count": len(rows),
+            "rows": rows,
+        }
+        stdout, summary_md, artifact = self._run_export_script(
+            script, payload, tmp_path, monkeypatch, capsys
+        )
+        export_out = artifact["answers_export"]
+        assert export_out == {
+            "status": "ok",
+            "ok": True,
+            "http_status": 200,
+            "batch_filter_applied": True,
+            "exported_rows": saved_count,
+            "answered_count": saved_count,
+            "unanswered_count": "unavailable",
+            "grader_count": "unavailable",
+        }
+        for text in (stdout, summary_md, str(artifact)):
+            low = text.lower()
+            assert "draft-key-" not in low
+            assert "keep" not in low
