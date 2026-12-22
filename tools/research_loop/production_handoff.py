@@ -13,6 +13,7 @@ from copy import deepcopy
 from decimal import Decimal
 from hashlib import sha256
 
+from .exposure import choice_identity
 from .grade_checks import _utc
 from .schema import sha256_json
 from .split_guard import subject_keys
@@ -215,10 +216,29 @@ def pool_counts(a, files, *, through):
     """Historical sibling inventory. Never treat a raw market as a clearance."""
     g = deepcopy(a.groups)
     rows = files("fresh_pools_and_clearance/w9_candidate_pool_raw.json")["markets"]
+    # Recheck both sides in this catalog. An earlier resolution can have a
+    # different atom ID, and unresolved choices have no prior root at all.
+    choices = getattr(getattr(a, "extra", None), "choices", None)
+    require(
+        isinstance(choices, (set, frozenset))
+        and all(
+            isinstance(k, str) and re.fullmatch(r"fun:[0-9a-f]{64}", k) for k in choices
+        )
+    )
+    late = set()
     # Include even filtered, unavailable and exposure-only connectors.
     # subject_keys is deliberately conservative and is never match evidence.
     for x in [*a.atoms.values(), *rows]:
         g.add(x)
+        source = x.get("source") or x.get("venue")
+        external = x.get("external_id")
+        if (
+            choices
+            and source
+            and external is not None
+            and choice_identity(f"fun:{source}:{external}") in choices
+        ):
+            late.add(("atom", x["atom_id"]))
         identities = [("atom", x["atom_id"])]
         for field in (
             "sem__primary_entity",
@@ -237,7 +257,7 @@ def pool_counts(a, files, *, through):
     for identity in list(g.parent):
         if identity[0] == "entity":
             g.join([identity] + [("deny_alias", q) for q in subject_keys(identity[1])])
-    denied = {g.find(k) for k in a.seen | a.reserved}
+    denied = {g.find(k) for k in a.seen | a.reserved | late}
     denied.update(
         g.find(("atom", x["atom_id"]))
         for x in [*a.atoms.values(), *rows]
