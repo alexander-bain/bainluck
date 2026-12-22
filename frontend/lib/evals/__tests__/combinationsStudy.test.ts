@@ -10,6 +10,7 @@ import {
   singlesStudyTruth,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSevenBExactTruth,
   waveSevenBStudyTruth,
   waveSixFreshnessTruth,
   waveSixStudyTruth,
@@ -129,6 +130,11 @@ describe("loadCombinationsStudy", () => {
     expect(w7bTruth.kind).toBe("last_run");
     expect(w7bTruth.asOf).toBe(COMBINATIONS_RAW.as_of);
     expect(w7bTruth.source.href).toContain("/issues/14083#issuecomment-7932730929");
+
+    const w7bExact = waveSevenBExactTruth(study!);
+    expect(w7bExact.kind).toBe("last_run");
+    expect(w7bExact.asOf).toBe(COMBINATIONS_RAW.as_of);
+    expect(w7bExact.source.href).toContain("/issues/14083#issuecomment-7933749571");
   });
 
   it("formats aggregate percentages and small p-values accurately", () => {
@@ -367,5 +373,26 @@ describe("loadCombinationsStudy", () => {
     const badCum = cloneRaw();
     badCum.wave_seven_b_prospective.cumulative_cards = 700;
     expect(loadCombinationsStudy(badCum)).toBeNull();
+
+    // Alternative model_trio outcomes must be rejected (pinned to 1/0/0/1).
+    const badTrioGreat = cloneRaw();
+    badTrioGreat.wave_seven_b_prospective.combinations.groups.model_trio = { total: 1, great: 1, keep: 0, dull: 0 };
+    expect(loadCombinationsStudy(badTrioGreat)).toBeNull();
+
+    const badTrioKeep = cloneRaw();
+    badTrioKeep.wave_seven_b_prospective.combinations.groups.model_trio = { total: 1, great: 0, keep: 1, dull: 0 };
+    expect(loadCombinationsStudy(badTrioKeep)).toBeNull();
+
+    // Mismatched exact-match counts must be rejected on both decks.
+    for (const badDiscoverExact of [0, 11, 13]) {
+      const copy = cloneRaw();
+      copy.wave_seven_b_prospective.discover.ranking.exact_correct = badDiscoverExact;
+      expect(loadCombinationsStudy(copy)).toBeNull();
+    }
+    for (const badComboExact of [0, 5, 7]) {
+      const copy = cloneRaw();
+      copy.wave_seven_b_prospective.combinations.ranking.exact_correct = badComboExact;
+      expect(loadCombinationsStudy(copy)).toBeNull();
+    }
   });
 });

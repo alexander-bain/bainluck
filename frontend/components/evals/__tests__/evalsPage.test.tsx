@@ -398,14 +398,29 @@ describe("/evals S1 renders the shell", () => {
       expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");
     }
 
+    const w7bExactNodes = Array.from(
+      page.querySelectorAll('[data-w7b-exact-addendum] [data-evals-figure]')
+    );
+    expect(w7bExactNodes).toHaveLength(3);
+    for (const fig of w7bExactNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7933749571");
+    }
+
     const w7bNodes = [
       ...Array.from(page.querySelectorAll('[data-combining-wave-seven-b] [data-evals-figure]')),
       ...Array.from(page.querySelectorAll('[data-testid="evals-wave-seven-b"] [data-evals-figure]')),
-    ];
+    ].filter((fig) => !fig.closest('[data-w7b-exact-addendum]'));
     expect(w7bNodes.length).toBeGreaterThan(50);
     for (const fig of w7bNodes) {
       expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7932730929");
     }
+
+    const trajectoryText = page.querySelector('[data-testid="evals-three-wave-summary"]')?.textContent ?? "";
+    expect(trajectoryText).toContain("0.717");
+    expect(trajectoryText).toContain("0.815");
+    expect(trajectoryText).toContain("0.928");
+    expect(trajectoryText).toContain("0.417");
+    expect(trajectoryText).toContain("0.936");
   });
 
   it("the words a render assembles pass the bans too", async () => {

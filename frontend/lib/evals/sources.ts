@@ -343,6 +343,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     usedBy: ["combinations-study"],
   },
   {
+    id: "wave-seven-b-exact-addendum",
+    label: "Wave seven B exact-match and missing-score addendum",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7933749571`,
+    usedBy: ["combinations-study"],
+  },
+  {
     id: "behavioral-taste-flywheel",
     label: "Plan to connect play and feed signals to global ranking",
     date: "2026-12-21",

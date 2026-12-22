@@ -20,7 +20,7 @@ import {
   waveThreeStudyTruth,
   type CombinationsStudy,
 } from "@/lib/evals/combinationsStudy";
-import { STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
+import { COMBINATIONS_COPY, STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
 import { EXAMPLE_AMERICAN_ODDS, EXAMPLE_CONTRACT_CENTS, americanOddsText, americanToPercent } from "@/lib/evals/example";
 import { UNGRADED_OUTCOMES_ISSUE, barPointsText } from "@/lib/evals/forwardRecord";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
@@ -469,7 +469,9 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
       <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-seven-b="">
         <h4 className="text-caption-strong text-text-primary">{C.waveSevenBHeading}</h4>
         <p className="text-caption text-text-secondary">
-          {C.waveSevenBLeadBefore} {n7b(w7b.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveSevenBLeadBefore}{" "}
+          {n7b(w7b.discover.overall.total + w7b.combinations.overall.total, "text-text-primary")}{" "}
+          {C.waveSevenBLeadMiddle} {n7b(w7b.cumulative_cards, "text-text-primary")}
           {C.waveSevenBLeadAfter}
         </p>
         <ul className="space-y-1 text-caption text-text-secondary">
@@ -494,10 +496,23 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
       <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1" data-combining-trajectory="">
         <h4 className="text-caption-strong text-text-primary">{C.waveFiveTrajectoryHeading}</h4>
         <p className="text-caption text-text-secondary">
-          {renderDec(w3Truth, w3.combinations.ranking.auc_great_model, "text-text-primary font-medium")} →{" "}
-          {renderDec(w4Truth, w4.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} →{" "}
-          {renderDec(w5Truth, w5.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} →{" "}
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveThree}:{" "}
+          {renderDec(w3Truth, w3.combinations.ranking.auc_great_model, "text-text-primary font-medium")} ·{" "}
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveFour}:{" "}
+          {renderDec(w4Truth, w4.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} ·{" "}
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveFive}:{" "}
+          {renderDec(w5Truth, w5.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} ·{" "}
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveSix}:{" "}
+          {renderDec(w6Truth, w6.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} ·{" "}
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveSevenB}:{" "}
           {renderDec(w7bTruth, w7b.combinations.ranking.rubric_auc_great_model, "text-accent-brand font-semibold")}
+        </p>
+        <p className="text-micro text-text-secondary">
+          {C.waveFiveTrajectoryNoteBefore}{" "}
+          {n7b(w7b.combinations.groups.model_pairs.great + w7b.combinations.groups.model_trio.great, "text-text-primary")}{" "}
+          {C.waveFiveTrajectoryNoteMiddle}{" "}
+          {n7b(w7b.combinations.groups.model_pairs.total + w7b.combinations.groups.model_trio.total, "text-text-primary")}{" "}
+          {C.waveFiveTrajectoryNoteAfter}
         </p>
       </div>
     </PictureCard>

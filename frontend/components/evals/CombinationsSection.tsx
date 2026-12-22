@@ -29,6 +29,7 @@ import {
   singlesStudyTruth,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSevenBExactTruth,
   waveSevenBStudyTruth,
   waveSixFreshnessTruth,
   waveSixStudyTruth,
@@ -113,6 +114,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const w6Truth = waveSixStudyTruth(study);
   const w6FreshnessTruth = waveSixFreshnessTruth(study);
   const w7bTruth = waveSevenBStudyTruth(study);
+  const w7bExactTruth = waveSevenBExactTruth(study);
   const c = study.component_check;
   const w3 = study.wave_three_prospective;
   const w3d = w3.discover;
@@ -140,6 +142,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const f6 = makeFormatters(w6Truth);
   const f6f = makeFormatters(w6FreshnessTruth);
   const f7b = makeFormatters(w7bTruth);
+  const f7be = makeFormatters(w7bExactTruth);
   const legacyMissedTotal =
     w3d.ranking.great_outside_old_screen +
     w4d.ranking.great_outside_old_screen +
@@ -1904,10 +1907,20 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
                 <dt className="text-micro text-text-secondary">{W7B.statComboBrierAll}</dt>
                 <dd className="text-text-primary font-medium">{f7b.dec(w7bc.ranking.brier_great_all)}</dd>
               </div>
-              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5 sm:col-span-2 lg:col-span-3">
-                <dt className="text-micro text-text-secondary">{W3.statExactGrade}</dt>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5 sm:col-span-2 lg:col-span-3" data-w7b-exact-addendum="">
+                <dt className="flex flex-wrap items-baseline justify-between gap-2 text-micro text-text-secondary">
+                  <span>{W3.statExactGrade}</span>
+                  <a
+                    href={w7bExactTruth.source.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-accent-brand hover:underline"
+                  >
+                    {W7B.exactAddendumLabel}
+                  </a>
+                </dt>
                 <dd className="text-text-primary font-medium">
-                  {f7b.num(w7bc.ranking.exact_correct)} {W3.ofWord} {f7b.num(w7bc.ranking.exact_total)} ({f7b.wholePct(w7bc.ranking.exact_correct, w7bc.ranking.exact_total)})
+                  {f7be.num(w7bc.ranking.exact_correct)} {W3.ofWord} {f7be.num(w7bc.ranking.exact_total)} ({f7be.wholePct(w7bc.ranking.exact_correct, w7bc.ranking.exact_total)})
                 </dd>
               </div>
             </dl>
@@ -1917,10 +1930,18 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
         <div className="space-y-2 rounded-lg border border-surface-border bg-surface-elevated p-4" data-testid="evals-three-wave-summary">
           <h3 className="text-caption-strong text-text-primary">{W5.trajectoryHeading}</h3>
           <p className="text-caption text-text-primary">
-            {W5.trajectoryWaveThree}: {f3.dec(w3c.ranking.auc_great_model)} →{" "}
-            {W5.trajectoryWaveFour}: {f4.dec(w4c.ranking.rubric_auc_great_model)} →{" "}
-            {W5.trajectoryWaveFive}: {f5.dec(w5c.ranking.rubric_auc_great_model)} →{" "}
+            {W5.trajectoryWaveThree}: {f3.dec(w3c.ranking.auc_great_model)} ·{" "}
+            {W5.trajectoryWaveFour}: {f4.dec(w4c.ranking.rubric_auc_great_model)} ·{" "}
+            {W5.trajectoryWaveFive}: {f5.dec(w5c.ranking.rubric_auc_great_model)} ·{" "}
+            {W5.trajectoryWaveSix}: {f6.dec(w6c.ranking.rubric_auc_great_model)} ·{" "}
             {W5.trajectoryWaveSevenB}: {f7b.dec(w7bc.ranking.rubric_auc_great_model)}
+          </p>
+          <p className="text-micro text-text-secondary">
+            {W5.trajectoryCaveatBefore}{" "}
+            {f7b.num(w7bc.groups.model_pairs.great + w7bc.groups.model_trio.great)}{" "}
+            {W5.trajectoryCaveatMiddle}{" "}
+            {f7b.num(w7bc.groups.model_pairs.total + w7bc.groups.model_trio.total)}{" "}
+            {W5.trajectoryCaveatAfter}
           </p>
           <p className="text-micro text-text-secondary">
             {W5.statOldScreenCumulativeLabel}{" "}
@@ -1996,6 +2017,14 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
             className="text-accent-brand hover:underline"
           >
             {W7B.sourceLinkLabel}
+          </a>
+          <a
+            href={w7bExactTruth.source.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent-brand hover:underline"
+          >
+            {W7B.exactAddendumLabel}
           </a>
         </p>
       </div>

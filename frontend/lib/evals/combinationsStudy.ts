@@ -1413,7 +1413,9 @@ function isWaveSevenBDiscover(row: unknown): row is WaveSevenBDiscoverProspectiv
     return false;
   }
   if (row.ranking.exact_total !== row.overall.total) return false;
-  return count(row.ranking.exact_correct, row.ranking.exact_total);
+  if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
+  // Bind exact-match count to verified Wave 7B Discover readback (#14083#issuecomment-7932730929).
+  return row.ranking.exact_correct === 12;
 }
 
 function isWaveSevenBCombos(row: unknown): row is WaveSevenBComboProspective {
@@ -1481,8 +1483,9 @@ function isWaveSevenBCombos(row: unknown): row is WaveSevenBComboProspective {
     return false;
   }
 
-  // Bind to exact Wave 7B Combos freshness split (#14083#issuecomment-7932730929).
+  // Bind to exact Wave 7B Combos arms and freshness split (#14083#issuecomment-7932730929).
   if (
+    !sameSingles(g.model_trio, { total: 1, great: 0, keep: 0, dull: 1 }) ||
     !sameSingles(row.fresh_vs_archived_model.fresh, { total: 23, great: 0, keep: 3, dull: 20 }) ||
     !sameSingles(row.fresh_vs_archived_model.archived, { total: 17, great: 1, keep: 2, dull: 14 }) ||
     !sameSingles(row.fresh_vs_archived_control.fresh, { total: 6, great: 1, keep: 0, dull: 5 }) ||
@@ -1516,7 +1519,9 @@ function isWaveSevenBCombos(row: unknown): row is WaveSevenBComboProspective {
     return false;
   }
   if (row.ranking.exact_total !== row.overall.total) return false;
-  return count(row.ranking.exact_correct, row.ranking.exact_total);
+  if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
+  // Bind exact-match count to verified Wave 7B Combos addendum (#14083#issuecomment-7933749571).
+  return row.ranking.exact_correct === 6;
 }
 
 function isWaveSevenBProspective(row: unknown): row is WaveSevenBProspective {
@@ -1872,6 +1877,14 @@ export function waveSevenBStudyTruth(study: CombinationsStudy): FigureTruth {
     kind: "last_run",
     asOf: study.as_of,
     source: sourceLink("wave-seven-b-prospective-receipt"),
+  };
+}
+
+export function waveSevenBExactTruth(study: CombinationsStudy): FigureTruth {
+  return {
+    kind: "last_run",
+    asOf: study.as_of,
+    source: sourceLink("wave-seven-b-exact-addendum"),
   };
 }
 
