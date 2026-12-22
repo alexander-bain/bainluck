@@ -528,7 +528,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             (res as { grader_expert?: unknown }).grader_expert !== effectiveExpert;
           if (!res || res.batch_id !== batchId || summaryGraderBad || summarySurfaceBad || summaryTotalBad || summaryExpertBad) {
             setSummary(null);
-            setError("Could not verify these totals. Reopen this set to check your progress.");
+            setError(
+              batchId.startsWith("label-cu-")
+                ? "Could not verify the totals. Reopen this set to check your progress."
+                : "Could not verify these totals. Reopen this set to check your progress.",
+            );
             return;
           }
           if (batchId === FUN_CHOICE) {
