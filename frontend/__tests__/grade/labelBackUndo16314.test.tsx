@@ -1325,11 +1325,18 @@ describe("#16314 Back / Undo on /grade/label", () => {
       await flushEffects(4);
       expect(container.textContent).toContain("Could not verify these totals");
 
-      // Missing grader on initial /batches must reject ordinary answer submissions.
+      // Missing grader on initial /batches must refuse locally and send zero POST /answers requests.
       await act(async () => {
         root.unmount();
       });
       omitInitialGrader = true;
+      let postsAfterMissingGrader = 0;
+      const prevFetch = global.fetch;
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/admin/ranking/label/answers")) postsAfterMissingGrader += 1;
+        return prevFetch(input, init);
+      }) as typeof fetch;
       const container2 = document.createElement("div");
       document.body.appendChild(container2);
       const root2 = createRoot(container2);
@@ -1343,6 +1350,7 @@ describe("#16314 Back / Undo on /grade/label", () => {
           findChoiceButton(container2, "Keep").click();
         });
         await flushEffects(4);
+        expect(postsAfterMissingGrader).toBe(0);
         expect(container2.textContent).toContain("Could not verify this answer");
       } finally {
         await act(async () => {
@@ -1359,6 +1367,199 @@ describe("#16314 Back / Undo on /grade/label", () => {
         // Already unmounted in missing-grader subcase.
       }
       container.remove();
+    }
+  });
+
+  test("Summary rejects missing total_items and invalid done_count values", async () => {
+    const items = makeItems();
+    const badSummaries: Array<Record<string, unknown>> = [
+      { done_count: 2 }, // missing total_items
+      { total_items: 2 }, // missing done_count
+      { total_items: 2, done_count: -1 },
+      { total_items: 2, done_count: 1.5 },
+      { total_items: 2, done_count: 0 },
+      { total_items: 2, done_count: 3 },
+    ];
+    for (const override of badSummaries) {
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/admin/ranking/label/batches")) {
+          return jsonRes({
+            grader: "user:owner-1",
+            batches: [
+              {
+                batch_id: INVENTED_BATCH_ID,
+                title: "Practice Drafts",
+                short_label: "Practice",
+                surface: "label_game_cards",
+                question_kind: "keep_fix_drop",
+                total_items: items.length,
+                completed_count: 0,
+                example_count: 0,
+              },
+            ],
+          });
+        }
+        if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+          return jsonRes({
+            batch_id: INVENTED_BATCH_ID,
+            title: "Practice Drafts",
+            intro: "Grade each practice card.",
+            surface: "label_game_cards",
+            question_kind: "keep_fix_drop",
+            total_items: items.length,
+            already_completed: 0,
+            choices: CHOICES,
+            examples: [],
+            items,
+          });
+        }
+        if (url.includes("/api/admin/ranking/label/answers")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          return jsonRes({
+            status: "ok",
+            batch_id: INVENTED_BATCH_ID,
+            surface: "label_game_cards",
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+            grader: "user:owner-1",
+            expert: true,
+          });
+        }
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
+          grader: "user:owner-1",
+          grader_expert: true,
+          title: "Practice Drafts",
+          answer_counts: { keep: 2 },
+          check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+          ...override,
+        });
+      }) as typeof fetch;
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(<UnifiedLabelPage />);
+        });
+        await flushEffects();
+        await openFirstCard(container);
+        await act(async () => {
+          findChoiceButton(container, "Keep").click();
+        });
+        await flushEffects();
+        await act(async () => {
+          findChoiceButton(container, "Keep").click();
+        });
+        await flushEffects(4);
+        const text = container.textContent || "";
+        expect(text).toContain("Could not verify these totals");
+        expect(text).not.toContain("undefined of NaN");
+        expect(text).not.toContain("-1 of 2");
+        expect(text).not.toContain("1.5 of 2");
+        expect(text).not.toContain("3 of 2");
+        expect(text).not.toContain("No saved answers yet");
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    }
+  });
+
+  test("Non-boolean check_feedback.is_check values do not lock the card", async () => {
+    const items = makeItems();
+    for (const nonBool of ["false", 1, {}]) {
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/admin/ranking/label/batches")) {
+          return jsonRes({
+            grader: "user:owner-1",
+            batches: [
+              {
+                batch_id: INVENTED_BATCH_ID,
+                title: "Practice Drafts",
+                short_label: "Practice",
+                surface: "label_game_cards",
+                question_kind: "keep_fix_drop",
+                total_items: items.length,
+                completed_count: 0,
+                example_count: 0,
+              },
+            ],
+          });
+        }
+        if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+          return jsonRes({
+            batch_id: INVENTED_BATCH_ID,
+            title: "Practice Drafts",
+            intro: "Grade each practice card.",
+            surface: "label_game_cards",
+            question_kind: "keep_fix_drop",
+            total_items: items.length,
+            already_completed: 0,
+            choices: CHOICES,
+            examples: [],
+            items,
+          });
+        }
+        if (url.includes("/api/admin/ranking/label/answers")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          return jsonRes({
+            status: "ok",
+            batch_id: INVENTED_BATCH_ID,
+            surface: "label_game_cards",
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+            grader: "user:owner-1",
+            expert: true,
+            check_feedback: { is_check: nonBool, caught: true, line: "Should not lock." },
+          });
+        }
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
+          grader: "user:owner-1",
+          grader_expert: true,
+          title: "Practice Drafts",
+          total_items: items.length,
+          done_count: items.length,
+          answer_counts: { keep: 2 },
+          check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+        });
+      }) as typeof fetch;
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(<UnifiedLabelPage />);
+        });
+        await flushEffects();
+        await openFirstCard(container);
+        await act(async () => {
+          findChoiceButton(container, "Keep").click();
+        });
+        await flushEffects();
+        await act(async () => {
+          (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        expect(container.querySelector('[data-testid="label-locked-check-banner"]')).toBeNull();
+        expect(findChoiceButton(container, "Drop").disabled).toBe(false);
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
     }
   });
 });

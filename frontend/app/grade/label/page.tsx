@@ -516,20 +516,31 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             Boolean(detail.surface) &&
             (typeof (res as { surface?: unknown }).surface !== "string" ||
               (res as { surface?: unknown }).surface !== detail.surface);
+          const summaryTotalPresent = res !== null && typeof res === "object" && "total_items" in res;
+          const rawSummaryTotal = (res as { total_items?: unknown })?.total_items;
           const summaryTotalBad =
-            res !== null &&
-            typeof res === "object" &&
-            "total_items" in res &&
-            (typeof (res as { total_items?: unknown }).total_items !== "number" ||
-              !Number.isInteger((res as { total_items?: number }).total_items) ||
-              (res as { total_items: number }).total_items < detail.total_items);
+            (requireStrictSignedIn || summaryTotalPresent) &&
+            (typeof rawSummaryTotal !== "number" ||
+              !Number.isInteger(rawSummaryTotal) ||
+              rawSummaryTotal < detail.total_items);
+          const summaryDonePresent = res !== null && typeof res === "object" && "done_count" in res;
+          const rawSummaryDone = (res as { done_count?: unknown })?.done_count;
+          const minSummaryDone = detail.total_items > 0 ? 1 : 0;
+          const summaryDoneBad =
+            (requireStrictSignedIn || summaryDonePresent) &&
+            (typeof rawSummaryDone !== "number" ||
+              !Number.isInteger(rawSummaryDone) ||
+              rawSummaryDone < minSummaryDone ||
+              (typeof rawSummaryTotal === "number" &&
+                Number.isInteger(rawSummaryTotal) &&
+                rawSummaryDone > rawSummaryTotal));
           const summaryExpertPresent = res !== null && typeof res === "object" && "grader_expert" in res;
           const summaryExpertBad =
             isAccountLabeler &&
             (requireStrictSignedIn || summaryExpertPresent) &&
             (typeof (res as { grader_expert?: unknown }).grader_expert !== "boolean" ||
               (res as { grader_expert?: unknown }).grader_expert !== effectiveExpert);
-          if (!res || res.batch_id !== batchId || summaryGraderBad || summarySurfaceBad || summaryTotalBad || summaryExpertBad) {
+          if (!res || res.batch_id !== batchId || summaryGraderBad || summarySurfaceBad || summaryTotalBad || summaryDoneBad || summaryExpertBad) {
             setSummary(null);
             setError(
               batchId.startsWith("label-cu-")
@@ -751,6 +762,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError("Check cards cannot be revised. Use Next to continue.");
           return;
         }
+        const requireStrictSignedInAnswer = isAccountLabeler && !local && !comparing && !inInbox;
+        if (requireStrictSignedInAnswer && !expectedServerGraderRef.current) {
+          setError("Could not verify this answer. Reload the inbox and try again.");
+          return;
+        }
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
           expert: effectiveExpert,
@@ -819,7 +835,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
-        const requireStrictSignedInAnswer = isAccountLabeler && !local && !comparing && !inInbox;
         const expectedGraderKey = isAccountLabeler ? expectedServerGraderRef.current : grader;
         const answerGraderPresent =
           answerPayload !== null && typeof answerPayload === "object" && "grader" in answerPayload;
@@ -856,7 +871,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           answerPayload.batch_id === batchDetail.batch_id &&
           answerPayload.item_key === item.item_key &&
           answerPayload.position === item.position &&
-          Boolean(answerPayload.check_feedback?.is_check) &&
+          answerPayload.check_feedback?.is_check === true &&
           typeof answerPayload.answer === "string" &&
           choices.some((c) => c.value === answerPayload.answer) &&
           answerPayload.answer !== answer
@@ -904,7 +919,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
         }
-        const isLockedCheck = Boolean(answerPayload?.check_feedback?.is_check);
+        const isLockedCheck = answerPayload?.check_feedback?.is_check === true;
         if (showEarnings && answerPayload?.earning_detail != null) {
           const detail = answerPayload.earning_detail;
           const matches = answerPayload.status === "ok" && answerPayload.batch_id === batchDetail.batch_id &&
@@ -914,7 +929,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           // A receipt without the updated total must not leave a stale estimate on screen.
           setEarnings((current) => current?.detail ? null : current);
         }
-        if (answerPayload?.check_feedback?.is_check && answerPayload.check_feedback.line) {
+        if (answerPayload?.check_feedback?.is_check === true && answerPayload.check_feedback.line) {
           setLastCheckFeedback(answerPayload.check_feedback);
         } else {
           setLastCheckFeedback(null);
