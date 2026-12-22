@@ -163,10 +163,22 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
       if (url.includes("/api/admin/ranking/label/answers")) {
         const body = JSON.parse(String(init?.body || "{}"));
         submitted.push({ item_key: body.item_key, answer: body.answer, note: body.note });
-        return jsonRes({ status: "ok" });
+        return jsonRes({
+          status: "ok",
+          batch_id: body.batch_id,
+          surface: "label_discover",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+          grader: "Maya",
+          expert: false,
+        });
       }
       return jsonRes({
         batch_id: "call380-fix-reasons",
+        surface: "label_discover",
+        grader: "Maya",
+        grader_expert: false,
         total_items: 6,
         done_count: 6,
         check_performance: {
@@ -394,10 +406,22 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
         await new Promise<void>((resolve) => {
           resolveAnswer = resolve;
         });
-        return jsonRes({ status: "ok" });
+        return jsonRes({
+          status: "ok",
+          batch_id: body.batch_id,
+          surface: "label_discover",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+          grader: "Devon",
+          expert: false,
+        });
       }
       return jsonRes({
         batch_id: "b-slow",
+        surface: "label_discover",
+        grader: "Devon",
+        grader_expert: false,
         total_items: 2,
         done_count: 1,
         check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },

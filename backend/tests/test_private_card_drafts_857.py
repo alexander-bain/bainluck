@@ -715,3 +715,272 @@ async def test_owner_archive_unanswered_50_draft_batch_and_guards(setup, monkeyp
             assert batch_b in [b["batch_id"] for b in (await c.get(list_url)).json()["batches"]]
 
     assert db.query(RankingGrade).count() == 1
+
+
+@pytest.mark.asyncio
+async def test_revise_private_draft_grade_updates_in_place_and_keeps_guards(setup):
+    """#16314: revise=True updates an existing draft grade in place without duplicating rows
+    or altering graded_at / served_card_json; revise=False conflicts and archived batches still 409."""
+    db, _, _ = setup
+    batch = "label-drafts-revise-16314"
+    payload = invented(2)
+    payload["batch_id"] = batch
+    assert (await upload(payload)).status_code == 200
+    first_key = payload["drafts"][0]["draft_id"]
+
+    batch_arch = "label-drafts-revise-arch-50"
+    arch_payload = _fifty_drafts(batch_arch, "ra", layout="rows", source="guess")
+    assert (await upload(arch_payload)).status_code == 200
+
+    async with client("o") as c:
+        # revise=True with no prior row is refused (409).
+        missing_prior = await c.post(
+            WRITE,
+            json={
+                "batch_id": batch,
+                "item_key": first_key,
+                "position": 1,
+                "answer": "great",
+                "revise": True,
+            },
+        )
+        assert missing_prior.status_code == 409
+        assert "no previous grade" in missing_prior.json()["detail"].lower()
+        assert db.query(RankingGrade).count() == 0
+
+        # Initial submit inserts cleanly (count == 1).
+        first = await c.post(
+            WRITE,
+            json={
+                "batch_id": batch,
+                "item_key": first_key,
+                "position": 1,
+                "answer": "great",
+                "note": "initial note",
+            },
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["answer"] == "great"
+        assert db.query(RankingGrade).count() == 1
+        row_before = db.query(RankingGrade).filter_by(slate_id=batch, item_key=first_key).one()
+        orig_id = row_before.id
+        orig_graded_at = row_before.graded_at
+        orig_served_card = row_before.served_card_json
+
+        # Conflicting resubmit without revise=True still returns 409.
+        conflict = await c.post(
+            WRITE,
+            json={
+                "batch_id": batch,
+                "item_key": first_key,
+                "position": 1,
+                "answer": "drop",
+            },
+        )
+        assert conflict.status_code == 409
+        assert "already graded" in conflict.json()["detail"].lower()
+
+        # Revising with revise=True updates in place, preserving id, graded_at, served_card_json.
+        revised = await c.post(
+            WRITE,
+            json={
+                "batch_id": batch,
+                "item_key": first_key,
+                "position": 1,
+                "answer": "drop",
+                "note": "revised note",
+                "revise": True,
+            },
+        )
+        assert revised.status_code == 200, revised.text
+        assert revised.json()["answer"] == "drop"
+
+        db.expire_all()
+        assert db.query(RankingGrade).count() == 1
+        row_after = db.query(RankingGrade).filter_by(slate_id=batch, item_key=first_key).one()
+        assert row_after.id == orig_id
+        assert row_after.graded_at == orig_graded_at
+        assert row_after.served_card_json == orig_served_card
+        assert row_after.note == "revised note"
+
+        # Export returns exactly 1 row with the revised grade.
+        exported = (await c.get(f"{ROOT}/answers-export?batch_id={batch}")).json()
+        assert exported["count"] == 1
+        assert exported["rows"][0]["item_key"] == first_key
+        assert exported["rows"][0]["answer"] == "drop"
+
+        # Summary reflects the revised grade count without double counting.
+        summary = (await c.get(f"{ROOT}/summary?batch_id={batch}")).json()
+        assert summary["done_count"] == 1
+        assert summary["answer_counts"].get("drop") == 1
+        assert summary["answer_counts"].get("great", 0) == 0
+
+        # Detail with include_completed reflects the revised grade.
+        detail = (await c.get(f"{ROOT}/batch/{batch}?include_completed=1")).json()
+        d0 = next(it for it in detail["items"] if it["item_key"] == first_key)
+        assert d0.get("saved_answer") in (None, "drop")
+
+        # Archived batch still refuses revise=True with 409.
+        assert (await c.post(f"{ROOT}/drafts/{batch_arch}/archive")).status_code == 200
+        arch_rev = await c.post(
+            WRITE,
+            json={
+                "batch_id": batch_arch,
+                "item_key": "ra-0",
+                "position": 1,
+                "answer": "keep",
+                "revise": True,
+            },
+        )
+        assert arch_rev.status_code == 409
+        assert "archived" in arch_rev.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_ordinary_batch_retry_dedupe_revise_and_export_guards(setup, monkeypatch):
+    """#16314: ordinary batches reject revise=True without a prior answer (409),
+    dedupe lost-response retries, refuse delayed conflicting non-revise POSTs (409),
+    refuse revising check cards (422), update all duplicate/reversed-timestamp rows
+    (including triage: keys) on revise=True, and deduplicate answers-export rows."""
+    from datetime import datetime, timedelta, timezone
+
+    db, _, _ = setup
+    from app.routes import admin_ranking_eval as are
+
+    fake_batch = "label-ord-test-16314"
+    fake_items = [
+        {"position": 1, "item_key": "ord-1", "kind": "keep_fix_drop"},
+        {"position": 2, "item_key": "triage:ord-2", "kind": "keep_fix_drop"},
+        {
+            "position": 3,
+            "item_key": "ord-chk",
+            "kind": "keep_fix_drop",
+            "check_kind": "planted",
+        },
+    ]
+
+    async def fake_resolve(*args, **kwargs):
+        return (
+            {"surface": "label_game_cards", "question_kind": "keep_fix_drop", "title": "Ord"},
+            None,
+        )
+
+    async def fake_credit(*args, **kwargs):
+        return {}
+
+    async def fake_streak(*args, **kwargs):
+        return 0
+
+    enc_map = {"great": "great", "keep": "interesting", "drop": "dull"}
+    dec_map = {v: k for k, v in enc_map.items()}
+    monkeypatch.setattr(are, "_resolve_label_batch_spec", fake_resolve)
+    monkeypatch.setattr(are, "get_mixed_batch_items", lambda *a, **kw: fake_items)
+    monkeypatch.setattr(are, "encode_label_grade", lambda surface, answer, item_kind=None: enc_map.get(answer))
+    monkeypatch.setattr(are, "decode_label_grade", lambda surface, code, item_kind=None: dec_map.get(code, code))
+    monkeypatch.setattr(are, "first_grades", lambda rows, item_kinds_by_key=None: [{"item_key": r.item_key, "grade": r.grade} for r in rows])
+    monkeypatch.setattr(are, "evaluate_single_check_answer", lambda item, ans: {"is_check": bool(item.get("check_kind"))})
+    monkeypatch.setattr(are, "compute_check_score", lambda *a, **kw: {"checks_total": 0, "checks_correct": 0})
+    monkeypatch.setattr(are, "score_labeler_checks", lambda *a, **kw: {})
+    monkeypatch.setattr(are, "_compute_helper_daily_streak", fake_streak)
+    monkeypatch.setattr(are, "_load_owner_kept_triage_cards", AsyncMock(return_value={}))
+    monkeypatch.setattr(are, "_caller_allowed_categories", AsyncMock(return_value=None))
+    monkeypatch.setattr(are.cu_inbox_service, "ordinary_credit", fake_credit)
+    monkeypatch.setattr(are, "LABEL_SURFACES", ("label_game_cards",))
+
+    async with client("o") as c:
+        # revise=True with no prior row -> 409.
+        r_missing = await c.post(
+            WRITE,
+            json={"batch_id": fake_batch, "item_key": "ord-1", "position": 1, "answer": "keep", "revise": True},
+        )
+        assert r_missing.status_code == 409
+
+        # First save -> 200, count 1.
+        r1 = await c.post(
+            WRITE,
+            json={"batch_id": fake_batch, "item_key": "ord-1", "position": 1, "answer": "great", "note": "n1"},
+        )
+        assert r1.status_code == 200
+        assert db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="ord-1").count() == 1
+
+        # Lost-response identical retry without revise -> 200, still 1 row.
+        r_retry = await c.post(
+            WRITE,
+            json={"batch_id": fake_batch, "item_key": "ord-1", "position": 1, "answer": "great", "note": "n1"},
+        )
+        assert r_retry.status_code == 200
+        assert db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="ord-1").count() == 1
+
+        # Revision with revise=True -> 200, updates in place.
+        r_rev = await c.post(
+            WRITE,
+            json={"batch_id": fake_batch, "item_key": "ord-1", "position": 1, "answer": "drop", "note": "n2", "revise": True},
+        )
+        assert r_rev.status_code == 200
+        assert db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="ord-1").count() == 1
+
+        # Delayed conflicting non-revise POST after revision -> 409, does not revert.
+        r_stale = await c.post(
+            WRITE,
+            json={"batch_id": fake_batch, "item_key": "ord-1", "position": 1, "answer": "great", "note": "n1"},
+        )
+        assert r_stale.status_code == 409
+
+        # Check card refuses revise=True with 422.
+        r_chk = await c.post(
+            WRITE,
+            json={"batch_id": fake_batch, "item_key": "ord-chk", "position": 3, "answer": "keep", "revise": True},
+        )
+        assert r_chk.status_code == 422
+
+        # Legacy duplicates with reversed (graded_at, id) on a triage: key:
+        # higher ID has older timestamp. revise=True updates ALL matching rows
+        # so scoring summary (grades_for_label_scoring) and answers-export agree.
+        t_newer = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        t_older = t_newer - timedelta(minutes=5)
+        db.add(
+            RankingGrade(
+                slate_id=fake_batch,
+                surface="label_game_cards",
+                grader="user:1",
+                expert=True,
+                position=2,
+                item_key="triage:ord-2",
+                grade="great",
+                note="first",
+                graded_at=t_newer,
+            )
+        )
+        db.add(
+            RankingGrade(
+                slate_id=fake_batch,
+                surface="label_game_cards",
+                grader="user:1",
+                expert=True,
+                position=2,
+                item_key="triage:ord-2",
+                grade="interesting",
+                note="dup-older-ts",
+                graded_at=t_older,
+            )
+        )
+        db.commit()
+
+        r_tri_rev = await c.post(
+            WRITE,
+            json={"batch_id": fake_batch, "item_key": "triage:ord-2", "position": 2, "answer": "drop", "note": "final", "revise": True},
+        )
+        assert r_tri_rev.status_code == 200
+        db.expire_all()
+        tri_rows = db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="triage:ord-2").all()
+        assert len(tri_rows) == 2
+        assert all(r.grade == "dull" and r.note == "final" for r in tri_rows)
+        scored = are.grades_for_label_scoring(tri_rows, ())
+        assert len(scored) == 1 and scored[0]["grade"] == "drop"
+
+        # Export deduplicates to 1 row per item with the revised grade.
+        exported = (await c.get(f"{ROOT}/answers-export?batch_id={fake_batch}")).json()
+        by_key = {row["item_key"]: row for row in exported["rows"]}
+        assert exported["count"] == 2
+        assert by_key["ord-1"]["answer"] == "drop"
+        assert by_key["triage:ord-2"]["answer"] == "drop"
