@@ -65,11 +65,35 @@ def _event(
         pub["recorded_at"] = recorded_at.isoformat()
         publications.append(pub)
     pkt["publications"] = publications
+    # The snapshots a reconstruction reads, confirmed through the start, carry
+    # exactly the recorded bag: the scorer's served-vs-reconstructed agreement
+    # passes, so a clean world is a clean upstream, not a FAIL we ignore.
+    pkt["odds_snapshots"] = [
+        {
+            "id": event_id * 10 + i,
+            "bookmaker": f"book-{i}",
+            "captured_at": STAMP,
+            "valid_until": start.isoformat(),
+            "home_win_probability": sources["betting"]["value"],
+        }
+        for i in range(1, 4)
+    ]
+    pkt["win_prob_snapshots"] = [
+        {
+            "id": event_id * 10 + 9,
+            "source": name,
+            "captured_at": STAMP,
+            "valid_until": start.isoformat(),
+            "home_win_probability": entry["value"],
+        }
+        for name, entry in sources.items()
+        if name not in {"betting", "betting_book_count"} and isinstance(entry, dict)
+    ]
     return pkt
 
 
 def _bag(betting: float, kalshi: float | None = None) -> dict:
-    bag = {"betting": {"value": betting, "updated_at": STAMP}}
+    bag = {"betting": {"value": betting, "updated_at": STAMP}, "betting_book_count": 3}
     if kalshi is not None:
         bag["kalshi"] = {"value": kalshi, "updated_at": STAMP}
     return bag
@@ -226,10 +250,16 @@ def test_one_planted_leak_refuses_the_whole_report(plant, reason):
     assert rel.audit_lookahead(export)["result"] == "CLEAN"
 
 
+PASSING_RECEIPT = {
+    "result": "BASELINE_REPLAY_ONLY",
+    "reconstruction_agreement": {"result": "PASS"},
+    "blend_vs_sources": {},
+}
+
+
 def test_empty_export_is_refused_not_reported_clean():
-    assert rel.reliability_report({"rows": []}, {"blend_vs_sources": {}})["result"] == (
-        "REFUSED_EMPTY"
-    )
+    report = rel.reliability_report({"rows": []}, PASSING_RECEIPT)
+    assert report["result"] == "REFUSED_EMPTY"
 
 
 # ── floor and verdict units ─────────────────────────────────────────────────
@@ -331,3 +361,74 @@ def test_cli_refuses_a_receipt_or_export_it_cannot_tie_together(
     with pytest.raises(SystemExit):
         rel.main()
     assert not out.exists()
+
+
+# ── upstream failures refuse (review of #16338 at 71ffdd7a4d) ──────────────
+
+
+def test_a_clean_world_passes_both_upstream_stages():
+    """The fixture itself: a clean world is a clean upstream, never a FAIL."""
+    export, receipt = _score(_world(60, 38))
+    assert export["result"] == "EXPORTED_NOT_VALIDATED" and not export["failures"]
+    assert receipt["result"] == "BASELINE_REPLAY_ONLY"
+    assert receipt["reconstruction_agreement"]["result"] == "PASS"
+    report = rel.reliability_report(export, receipt)
+    assert report["result"] == "REPORTED"
+    assert report["blend_vs_sources"]["per_source_matched"]
+
+
+def test_an_unknown_outcome_fails_the_export_and_refuses_every_comparison():
+    packets = _world(51, 30)
+    packets[0]["event"]["outcome"] = None  # as test_blend_replay_12108's case
+    export, receipt = _score(packets)
+    assert export["result"] == "FAIL" and receipt["result"] == "FAIL"
+    report = rel.reliability_report(export, receipt)
+    assert report["result"] == "REFUSED_UPSTREAM_EXPORT_FAIL"
+    assert "blend_vs_sources" not in report and "verdict_counts" not in report
+
+
+def test_zero_reconstruction_agreements_refuse_every_comparison():
+    packets = _world(51, 30)
+    for pkt in packets:  # snapshots that expired long before any horizon
+        for row in pkt["odds_snapshots"] + pkt["win_prob_snapshots"]:
+            row["valid_until"] = STAMP
+    export, receipt = _score(packets)
+    assert not export["failures"]
+    assert receipt["reconstruction_agreement"]["k"] == 0
+    assert receipt["result"] == "FAIL"
+    report = rel.reliability_report(export, receipt)
+    assert report["result"] == "REFUSED_UPSTREAM_SCORER_FAIL"
+    assert "blend_vs_sources" not in report
+
+
+@pytest.mark.parametrize(
+    ("override", "result"),
+    [
+        ({"result": "UNKNOWN"}, "REFUSED_UPSTREAM_SCORER_UNKNOWN"),
+        ({"result": None}, "REFUSED_UPSTREAM_SCORER_MISSING"),
+        (
+            {"reconstruction_agreement": {"result": "UNKNOWN"}},
+            "REFUSED_UPSTREAM_RECONSTRUCTION_AGREEMENT",
+        ),
+    ],
+)
+def test_any_scorer_state_but_a_clean_replay_refuses(override, result):
+    export, receipt = _score(_world(60, 38))
+    report = rel.reliability_report(export, {**receipt, **override})
+    assert report["result"] == result
+    assert "blend_vs_sources" not in report
+
+
+def test_cli_exits_failing_on_an_upstream_failure_and_writes_no_comparisons(
+    tmp_path, monkeypatch
+):
+    packets = _world(51, 30)
+    packets[0]["event"]["outcome"] = None
+    export, _ = _score(packets)
+    export_path, digest, receipt_path = _write(tmp_path, export)
+    out = tmp_path / "reliability.json"
+    monkeypatch.setattr(sys, "argv", _argv(export_path, digest, receipt_path, out))
+    assert rel.main() == 1
+    written = json.loads(out.read_text())
+    assert written["result"] == "REFUSED_UPSTREAM_EXPORT_FAIL"
+    assert "blend_vs_sources" not in written

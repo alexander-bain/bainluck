@@ -5,14 +5,18 @@ database, no network, no fitting, no activation.
 
 `blend_scorer` already replays `compute_aggregate_probability_tiered` from each
 frozen source bag and scores the blend against every source on the same games
-(`blend_vs_sources`). Two things it leaves to its reader, and this closes:
+(`blend_vs_sources`). Three things it leaves to its reader, and this closes:
 
 1. **Reliability floor.** Its buckets print a hit rate for every band, so a
    one-game band reads like calibration. Here a band with fewer than
    ``MIN_RELIABILITY_BIN_N`` forecasts keeps its counts and loses its rates
    (``UNDERPOWERED``), and a comparison with fewer than ``MIN_MATCHED_GAMES``
    matched games gets no verdict.
-2. **Lookahead refusal, checked again at scoring time.** The exporter selects
+2. **Upstream failures refuse.** An exporter FAIL (or any failed packet), a
+   scorer result other than a clean baseline replay, or a reconstruction
+   agreement that did not PASS returns a refusal with no comparisons and a
+   failing exit.
+3. **Lookahead refusal, checked again at scoring time.** The exporter selects
    only readings captured at or before each horizon; nothing re-checks that on
    the frozen file. Here every row is re-checked, and one reading stamped after
    its horizon, or outcome truth (`final_result`) inside a pre-start bag,
@@ -46,6 +50,29 @@ MIN_MATCHED_GAMES = 50
 # Readings that are the answer, not a forecast. Present before the horizon,
 # they are leakage, whatever their stamp says.
 OUTCOME_TRUTH_SOURCES: frozenset[str] = frozenset({"final_result"})
+
+# The only scorer results whose comparisons may be read (blend_scorer.main):
+# the baseline replayed cleanly, with or without a held candidate. Everything
+# else, FAIL and UNKNOWN included, refuses: fail closed, never "report anyway".
+UPSTREAM_PASSING_RESULTS: frozenset[str] = frozenset(
+    {"BASELINE_REPLAY_ONLY", "CANDIDATE_EVALUATED_LICENCE_HELD"}
+)
+
+
+def upstream_refusal(export: dict, receipt: dict) -> str | None:
+    """Why the exporter or scorer forbids reading comparisons, or None.
+
+    Review of #16338 at 71ffdd7a4d: with both stages FAIL (one game's outcome
+    unknown; zero reconstruction agreements) this still returned verdicts.
+    """
+    if export.get("result") == "FAIL" or export.get("failures"):
+        return "REFUSED_UPSTREAM_EXPORT_FAIL"
+    if receipt.get("result") not in UPSTREAM_PASSING_RESULTS:
+        return f"REFUSED_UPSTREAM_SCORER_{receipt.get('result') or 'MISSING'}"
+    if (receipt.get("reconstruction_agreement") or {}).get("result") != "PASS":
+        return "REFUSED_UPSTREAM_RECONSTRUCTION_AGREEMENT"
+    return None
+
 
 PRICE_BASIS: dict[str, str] = {
     "blend": (
@@ -238,6 +265,9 @@ def reliability_report(
         "scorer_result": receipt.get("result"),
         "activation": "NONE",
     }
+    upstream = upstream_refusal(export, receipt)
+    if upstream:
+        return {**base, "result": upstream}
     if lookahead["result"] != "CLEAN":
         return {**base, "result": f"REFUSED_{lookahead['result']}"}
     if "blend_vs_sources" not in receipt:
