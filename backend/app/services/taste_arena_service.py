@@ -328,6 +328,7 @@ def _default_profile() -> dict[str, Any]:
         "checks_attentive": 0,
         "check_duel_ids": [],
         "served_duels": {},
+        "served_duel_order": [],
         "last_turn": None,
     }
 
@@ -346,6 +347,8 @@ def _normalize_profile(raw: Any, *, today_str: str) -> dict[str, Any]:
         base["check_duel_ids"] = []
     if not isinstance(base["served_duels"], dict):
         base["served_duels"] = {}
+    if not isinstance(base["served_duel_order"], list):
+        base["served_duel_order"] = []
     if base["last_played_day"] != today_str:
         base["duels_today"] = int(base["daily_counts"].get(today_str, 0))
         base["earned_today_cents"] = 0
@@ -662,6 +665,23 @@ async def _load_live_candidate_cards(
         return []
 
 
+def _shuffle_multi_options(card: dict[str, Any], *, seed: str) -> dict[str, Any]:
+    """Deterministically shuffle multi-option display order so the favorite is not always first."""
+    if card.get("kind") == "binary":
+        return deepcopy(card)
+    options = list(card.get("options") or [])
+    if len(options) < 2:
+        return deepcopy(card)
+    shuffled = [deepcopy(opt) for opt in options]
+    rng = random.Random(hashlib.sha256(seed.encode("utf-8")).digest())
+    rng.shuffle(shuffled)
+    for idx, opt in enumerate(shuffled):
+        opt["index"] = idx
+    out = deepcopy(card)
+    out["options"] = shuffled
+    return out
+
+
 async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
     graded_ids: set[int] = set()
     try:
@@ -688,8 +708,9 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
         _FALLBACK_CARDS[0],
         _FALLBACK_CARDS[1],
     ]
-    card_a, card_b = chosen[0], chosen[1]
     duel_id = f"duel_{secrets.token_hex(8)}"
+    card_a = _shuffle_multi_options(chosen[0], seed=f"{duel_id}:a")
+    card_b = _shuffle_multi_options(chosen[1], seed=f"{duel_id}:b")
     is_check = random.random() < 0.15
 
     # Persist served duel offer AND attention-check registration durably so
@@ -709,12 +730,27 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
                 db, user_id, today_str=day
             )
             served_duels = dict(profile.get("served_duels") or {})
-            served_duels.pop(duel_id, None)
+            raw_order = [
+                str(k)
+                for k in (profile.get("served_duel_order") or [])
+                if str(k) in served_duels and str(k) != duel_id
+            ]
+            # Backfill order for any legacy profiles that stored served_duels before served_duel_order.
+            seen_order = set(raw_order)
+            for existing_key in served_duels:
+                ek = str(existing_key)
+                if ek != duel_id and ek not in seen_order:
+                    raw_order.append(ek)
+                    seen_order.add(ek)
+            raw_order.append(duel_id)
             served_duels[duel_id] = compact_offer
-            if len(served_duels) > _MAX_SERVED_DUELS:
-                for stale_key in list(served_duels.keys())[:-_MAX_SERVED_DUELS]:
-                    served_duels.pop(stale_key, None)
+            while len(raw_order) > _MAX_SERVED_DUELS:
+                oldest_key = raw_order.pop(0)
+                served_duels.pop(oldest_key, None)
+            keep_keys = set(raw_order)
+            served_duels = {k: v for k, v in served_duels.items() if k in keep_keys}
             profile["served_duels"] = served_duels
+            profile["served_duel_order"] = raw_order
 
             if is_check:
                 check_ids = list(profile.get("check_duel_ids") or [])
@@ -1058,11 +1094,38 @@ async def submit_duel_turn(
     clean_tags = sorted({t for t in issue_tags if t in VALID_ISSUE_TAGS})
     safe_play_ms = max(0, min(600_000, int(play_ms or 0)))
 
-    # Resolve cards and generate optional Gemini quip BEFORE locking/reading
-    # the durable profile generation so a slow network call never holds a lock
-    # or causes a stale read-modify-write overwrite.
+    # Restore any durably persisted original offer BEFORE computing companion
+    # feedback (without holding _USER_LOCKS across an optional Gemini HTTP call)
+    # so cold workers produce the exact same reply as warm workers.
+    day = today_pt_str()
     pre_card_a = await _resolve_card_for_turn(db, card_a_id, pending.get("card_a"))
     pre_card_b = await _resolve_card_for_turn(db, card_b_id, pending.get("card_b"))
+    try:
+        pre_profile = await load_profile(db, user_id, today_str=day)
+    except DurableWriteError:
+        pre_profile = None
+    if isinstance(pre_profile, dict):
+        pre_last_turn = pre_profile.get("last_turn")
+        pre_served_duels = pre_profile.get("served_duels")
+        pre_offer = (
+            pre_served_duels.get(duel_id)
+            if isinstance(pre_served_duels, dict)
+            and isinstance(pre_served_duels.get(duel_id), dict)
+            else None
+        )
+        if pre_offer is not None:
+            oa = pre_offer.get("card_a")
+            ob = pre_offer.get("card_b")
+            if isinstance(oa, dict) and int(oa.get("id", -1)) == int(card_a_id):
+                pre_card_a = oa
+            if isinstance(ob, dict) and int(ob.get("id", -1)) == int(card_b_id):
+                pre_card_b = ob
+        if isinstance(pre_last_turn, dict) and str(pre_last_turn.get("duel_id")) == str(duel_id):
+            if isinstance(pre_last_turn.get("card_a_full"), dict):
+                pre_card_a = pre_last_turn["card_a_full"]
+            if isinstance(pre_last_turn.get("card_b_full"), dict):
+                pre_card_b = pre_last_turn["card_b_full"]
+
     _pre_actual_a, pre_acc_a, _pre_line_a = _score_guess(pre_card_a, guess_a)
     _pre_actual_b, pre_acc_b, _pre_line_b = _score_guess(pre_card_b, guess_b)
     quip = await generate_clover_quip(
@@ -1076,7 +1139,6 @@ async def submit_duel_turn(
         enable_llm_quip=enable_llm_quip,
     )
 
-    day = today_pt_str()
     config = await load_config(db)
     rate_cents = _rate_for_user(config, user_id, level)
     grader_name = (user_display_name or user_email or f"user_{user_id}").strip()[:40]

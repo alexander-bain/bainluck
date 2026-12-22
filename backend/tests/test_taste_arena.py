@@ -1002,8 +1002,180 @@ def test_cross_worker_original_offer_preserved_when_live_card_reorders_or_evicts
         body = turn.json()
         assert body["accuracy_a_pts"] == 0
         assert body["actual_a"] == 63
-        assert [o["id"] for o in body["options_a"]] == ["out_a", "out_b", "out_c"]
-        assert [o["pct"] for o in body["options_a"]] == [63, 27, 10]
+        # Exact original (shuffled) option order and percentages preserved across workers.
+        assert [o["id"] for o in body["options_a"]] == [o["id"] for o in duel["card_a"]["options"]]
+        assert sorted(o["pct"] for o in body["options_a"]) == [10, 27, 63]
+
+
+def test_cold_worker_companion_quip_matches_warm_worker_when_live_card_changes():
+    orig_card_a = {
+        "id": 920,
+        "title": "Cold vs warm card A",
+        "category": "Sports",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "out_a", "label": "Alpha", "pct": 63},
+            {"index": 1, "id": "out_b", "label": "Beta", "pct": 27},
+            {"index": 2, "id": "out_c", "label": "Gamma", "pct": 10},
+        ],
+    }
+    orig_card_b = {
+        "id": 921,
+        "title": "Cold vs warm card B",
+        "category": "Tech",
+        "date_line": "Open",
+        "kind": "binary",
+        "options": [
+            {"index": 0, "id": "yes", "label": "Yes", "pct": 60},
+            {"index": 1, "id": "no", "label": "No", "pct": 40},
+        ],
+    }
+    changed_card_a = {
+        "id": 920,
+        "title": "Cold vs warm card A",
+        "category": "Sports",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "out_b", "label": "Beta", "pct": 60},
+            {"index": 1, "id": "out_a", "label": "Alpha", "pct": 20},
+            {"index": 2, "id": "out_c", "label": "Gamma", "pct": 20},
+        ],
+    }
+
+    def _run_case(*, cold: bool) -> dict:
+        _store, fake_read, fake_publish, fake_cas = _make_fake_store()
+        db = _make_mock_db()
+        app, _ = _build_test_app(level="labeler", user_id=151 if cold else 150, db=db)
+
+        async def _fake_deal(_db, *, exclude_ids):
+            return [orig_card_a, orig_card_b]
+
+        async def _fake_lookup(_db, card_id, cached):
+            if cached and int(cached.get("id", -1)) == int(card_id):
+                return cached
+            return changed_card_a if int(card_id) == 920 else orig_card_b
+
+        with (
+            _patch_store(fake_read, fake_publish, fake_cas),
+            patch.object(svc, "_load_live_candidate_cards", side_effect=_fake_deal),
+            patch.object(svc, "_resolve_card_for_turn", side_effect=_fake_lookup),
+            patch.object(svc.random, "sample", side_effect=lambda pool, k: [orig_card_a, orig_card_b]),
+            patch.object(svc.secrets, "token_hex", return_value="abcdef0123456789"),
+        ):
+            client = TestClient(app)
+            duel = client.get("/api/admin/taste-arena/next-duel").json()
+            if cold:
+                svc._PENDING_DUELS.clear()
+            res = client.post(
+                "/api/admin/taste-arena/turn",
+                json={
+                    "duel_id": duel["duel_id"],
+                    "card_a_id": 920,
+                    "card_b_id": 921,
+                    "guess_a": "out_a",
+                    "guess_b": 60,
+                    "verdict": "a_better",
+                    "play_ms": 1500,
+                    "enable_llm_quip": False,
+                },
+            )
+            assert res.status_code == 200
+            return res.json()
+
+    warm = _run_case(cold=False)
+    cold = _run_case(cold=True)
+    assert cold["accuracy_a_pts"] == warm["accuracy_a_pts"] == 0
+    assert cold["quip"] == warm["quip"]
+
+
+def test_build_next_duel_shuffles_multi_option_order_so_favorite_not_always_first():
+    multi_a = {
+        "id": 930,
+        "title": "Shuffled multi A",
+        "category": "Sports",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "fav", "label": "Favorite", "pct": 60},
+            {"index": 1, "id": "two", "label": "Contender 2", "pct": 20},
+            {"index": 2, "id": "three", "label": "Contender 3", "pct": 12},
+            {"index": 3, "id": "four", "label": "Contender 4", "pct": 8},
+        ],
+    }
+    multi_b = {
+        "id": 931,
+        "title": "Shuffled multi B",
+        "category": "Tech",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "fav_b", "label": "Fav B", "pct": 55},
+            {"index": 1, "id": "alt_b", "label": "Alt B", "pct": 45},
+        ],
+    }
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    db = _make_mock_db()
+    app, _ = _build_test_app(level="labeler", user_id=152, db=db)
+
+    async def _fake_deal(_db, *, exclude_ids):
+        return [multi_a, multi_b]
+
+    first_ids: set[str] = set()
+    with (
+        _patch_store(fake_read, fake_publish, fake_cas),
+        patch.object(svc, "_load_live_candidate_cards", side_effect=_fake_deal),
+        patch.object(svc.random, "sample", side_effect=lambda pool, k: [multi_a, multi_b]),
+    ):
+        client = TestClient(app)
+        for _ in range(40):
+            duel = client.get("/api/admin/taste-arena/next-duel").json()
+            first_ids.add(duel["card_a"]["options"][0]["id"])
+    assert len(first_ids) >= 2
+    assert first_ids != {"fav"}
+
+
+def test_served_duels_evicts_by_explicit_insertion_order_under_sorted_keys_json():
+    import json as _json
+
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    db = _make_mock_db()
+    app, _ = _build_test_app(level="labeler", user_id=153, db=db)
+
+    async def _sorting_read(db, identity, *, expected_version=None, max_age_s=0, now=None):
+        env = store.get(identity)
+        if env is None:
+            return EnvelopeRead(status="missing", tier="durable")
+        round_tripped = DurableEnvelope.build(
+            identity=env.identity,
+            schema_version=env.schema_version,
+            payload=_json.loads(_json.dumps(env.payload, sort_keys=True)),
+            generated_at=env.generated_at,
+            generation=env.generation,
+            source=env.source,
+        )
+        return EnvelopeRead(status="ok", tier="durable", envelope=round_tripped)
+
+    # 21 equal-width tokens where the 2nd dealt ("0000000000000000") sorts FIRST lexicographically!
+    tokens = ["bbbbbbbbbbbbbbbb", "0000000000000000"] + [f"cccccccccccccc{i:02d}" for i in range(19)]
+    dealt_ids: list[str] = []
+    with (
+        _patch_store(_sorting_read, fake_publish, fake_cas),
+        patch.object(svc.secrets, "token_hex", side_effect=tokens),
+    ):
+        client = TestClient(app)
+        for _ in range(21):
+            resp = client.get("/api/admin/taste-arena/next-duel")
+            assert resp.status_code == 200
+            dealt_ids.append(resp.json()["duel_id"])
+
+    payload = store[svc.profile_identity(153)].payload
+    assert len(payload["served_duels"]) == 20
+    assert len(payload["served_duel_order"]) == 20
+    # 1st dealt (oldest) evicted; 2nd dealt (lexicographically smallest!) MUST survive.
+    assert dealt_ids[0] not in payload["served_duels"]
+    assert dealt_ids[1] in payload["served_duels"]
 
 
 def test_first_play_ms_preserved_across_revision_crossing_800ms():

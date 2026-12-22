@@ -165,19 +165,21 @@ final class TasteArenaViewModel: ObservableObject {
         // Case 3: Restore from server-side durable profile after fresh launch
         if hasPreviousDuel, let existingClover = clover, let existingWallet = wallet {
             submitGeneration &+= 1
+            // Capture elapsed play time BEFORE awaiting /undo so server latency
+            // is never billed toward the current unplayed duel.
+            let elapsedBeforeBack = min(600_000, elapsedMsSoFar + max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
             undoing = true
             defer { if nextDuelGeneration == backGen { undoing = false } }
             do {
                 let restored = try await APIClient.shared.undoTasteArenaTurn()
                 guard nextDuelGeneration == backGen else { return }
                 if let current = currentDuel, turnResult == nil {
-                    let accumulated = min(600_000, elapsedMsSoFar + max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
                     stashedNextDuel = TasteArenaStashedDuel(
                         duel: current,
                         guessA: guessA,
                         guessB: guessB,
                         selectedTags: selectedTags,
-                        elapsedMsSoFar: accumulated
+                        elapsedMsSoFar: elapsedBeforeBack
                     )
                 }
                 let restoredDuel = TasteArenaNextDuelResponse(

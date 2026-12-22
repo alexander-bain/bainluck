@@ -21,6 +21,29 @@ import {
   type UndoTurnResponse,
 } from "@/lib/tasteArena/types";
 
+const PENDING_PAYOUT_KEYS_STORAGE = "taste_arena_pending_payout_keys";
+
+function readStoredPayoutKeys(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_PAYOUT_KEYS_STORAGE);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredPayoutKeys(map: Record<string, string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(PENDING_PAYOUT_KEYS_STORAGE, JSON.stringify(map));
+  } catch {
+    // Storage blocked or unavailable; in-memory ref still covers this mount.
+  }
+}
+
 interface CompletedDuelSnapshot {
   duel: NextDuelResponse;
   guessA: number | string | null;
@@ -173,7 +196,6 @@ function TasteArenaShell() {
     nextDuelGenRef.current += 1;
     submitGenRef.current += 1;
     overviewGenRef.current += 1;
-    pendingPayoutKeysRef.current.clear();
     activeDuelIdRef.current = null;
     elapsedMsSoFarRef.current = 0;
     setArena(null);
@@ -373,6 +395,12 @@ function TasteArenaShell() {
     // Case 3: Fresh page reload with server-side previous duel
     if (hasPreviousDuel) {
       const backGen = nextDuelGenRef.current;
+      // Snapshot elapsed play time BEFORE awaiting /undo so server latency is
+      // never billed as active play time on the current unplayed duel.
+      const elapsedBeforeBack = Math.min(
+        600_000,
+        elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
+      );
       setUndoing(true);
       try {
         const restored = await adminFetchJSON<UndoTurnResponse>(
@@ -387,10 +415,7 @@ function TasteArenaShell() {
             guessA,
             guessB,
             selectedTags,
-            elapsedMsSoFar: Math.min(
-              600_000,
-              elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
-            ),
+            elapsedMsSoFar: elapsedBeforeBack,
           });
         }
         const restoredDuel: NextDuelResponse = {
@@ -477,15 +502,19 @@ function TasteArenaShell() {
 
   const handleMarkPaid = async (helper: OwnerHelperRow, amountCents: number) => {
     const reqIdentity = identityKeyRef.current;
-    const keySlot = `${helper.user_id}:${amountCents}`;
-    let idempotencyKey = pendingPayoutKeysRef.current.get(keySlot);
+    const keySlot = `${reqIdentity}:${helper.user_id}`;
+    const stored = readStoredPayoutKeys();
+    let idempotencyKey = pendingPayoutKeysRef.current.get(keySlot) ?? stored[keySlot];
     if (!idempotencyKey) {
       idempotencyKey =
         typeof globalThis.crypto?.randomUUID === "function"
           ? `pay-${globalThis.crypto.randomUUID()}`
           : `pay-${helper.user_id}-${amountCents}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      pendingPayoutKeysRef.current.set(keySlot, idempotencyKey);
     }
+    pendingPayoutKeysRef.current.set(keySlot, idempotencyKey);
+    stored[keySlot] = idempotencyKey;
+    writeStoredPayoutKeys(stored);
+
     await adminFetchJSON("/api/admin/taste-arena/owner/mark-paid", secretRef.current, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -496,7 +525,17 @@ function TasteArenaShell() {
         idempotency_key: idempotencyKey,
       }),
     });
-    pendingPayoutKeysRef.current.delete(keySlot);
+
+    // Only clear the matching key in this exact identity slot so a late reply
+    // from account 1 never wipes account 2's pending retry key.
+    if (identityKeyRef.current === reqIdentity && pendingPayoutKeysRef.current.get(keySlot) === idempotencyKey) {
+      pendingPayoutKeysRef.current.delete(keySlot);
+    }
+    const latestStored = readStoredPayoutKeys();
+    if (latestStored[keySlot] === idempotencyKey) {
+      delete latestStored[keySlot];
+      writeStoredPayoutKeys(latestStored);
+    }
     if (reqIdentity === identityKeyRef.current) {
       await loadOwnerOverview();
     }
@@ -612,6 +651,7 @@ function TasteArenaShell() {
         ) : null}
 
         <OwnerArenaCockpit
+          key={identityKey}
           open={cockpitOpen}
           overview={overview}
           loading={overviewLoading}

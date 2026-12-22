@@ -244,6 +244,7 @@ export default function AdminAuthProvider({
         email: auth.email,
         displayName: auth.displayName ?? null,
         accessLevel: auth.accessLevel ?? null,
+        userId: auth.userId ?? null,
         clearSecret,
       }}
     >
