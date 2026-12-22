@@ -20,7 +20,12 @@ All names and tournaments here are invented; zero wall-clock dates are used.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
+from unittest.mock import AsyncMock
 
+import pytest
+
+from app.routes import golf as golf_routes
 from app.routes.golf import (
     _assemble_completed_winner_field,
     _assemble_completed_winner_field_with_membership,
@@ -549,6 +554,262 @@ def test_round_field_filter_retains_authoritative_membership_across_cutoff():
         ],
     )
     assert kept_sp == ["Omega Outsider", "Sparse Entrant A"]
+
+
+def test_round_field_filter_preserves_combined_roster_cutoff_18_plus_1_plus_1():
+    """Checker 7932368462: 18 DG + 1 stale DG + 1 Kalshi graded winner (20 -> 19)."""
+    def _apply_round_filter(
+        golfers: list[dict],
+        market_sources: list[str],
+        authoritative_field_applied: bool,
+        round_outcomes: list[_Outcome],
+    ) -> list[str]:
+        has_authoritative_field = "datagolf" in market_sources
+        field_keys = (
+            {k for k in (_match_key(g.get("name", "")) for g in golfers) if k}
+            if has_authoritative_field
+            else set()
+        )
+        apply_field_filter = has_authoritative_field and bool(
+            field_keys
+            and (len(field_keys) >= 20 or authoritative_field_applied is True)
+        )
+        return [
+            o.name
+            for o in round_outcomes
+            if _round_outcome_in_field(o.name, bool(o.is_winner), field_keys, apply_field_filter)
+        ]
+
+    # 18 current DataGolf entrants + 1 stale opening-only row + 1 different Kalshi winner:
+    # combined pre-drop roster is 20, post-drop roster is 19. Round filter MUST stay active.
+    for order in (("datagolf", "kalshi"), ("kalshi", "datagolf")):
+        dg_18 = [
+            _Outcome(
+                f"Bravo Golfer {chr(65 + i)}",
+                external_id=f"dg_b_{i:02d}",
+                cur=1.0 if i == 0 else 0.0,
+                opening=0.05 if i == 0 else 0.02,
+                is_winner=(i == 0),
+                resolution_source="datagolf_settlement",
+            )
+            for i in range(18)
+        ] + [
+            _Outcome(
+                "Absent Combined Opener",
+                external_id="dg_b_stale",
+                cur=None,
+                opening=0.09,
+                is_winner=None,
+                resolution_source=None,
+            )
+        ]
+        dg_mkt = _Market(9040, "Combined Cutoff Classic - Winner", "datagolf", dg_18)
+        kalshi_mkt = _Market(
+            9041,
+            "Combined Cutoff Classic Winner",
+            "kalshi",
+            [
+                _Outcome(
+                    "Different Kalshi Winner",
+                    external_id="k_diff_win",
+                    cur=1.0,
+                    opening=0.04,
+                    is_winner=True,
+                    resolution_source="api_settlement",
+                )
+            ],
+        )
+        mkts = [dg_mkt, kalshi_mkt] if order == ("datagolf", "kalshi") else [kalshi_mkt, dg_mkt]
+        golfers, _, _, sources, round_filter = _assemble_completed_winner_field_with_membership(mkts)
+        assert round_filter is True, order
+        assert len(golfers) == 19, order
+        assert "Absent Combined Opener" not in {g["name"] for g in golfers}, order
+
+        round_ungraded = [
+            _Outcome("Omega Outsider", external_id="r_out", cur=0.89, is_winner=None),
+            _Outcome("Bravo Golfer A", external_id="r_a", cur=0.08, is_winner=None),
+            _Outcome("Bravo Golfer B", external_id="r_b", cur=0.03, is_winner=None),
+        ]
+        assert _apply_round_filter(golfers, sources, round_filter, round_ungraded) == [
+            "Bravo Golfer A",
+            "Bravo Golfer B",
+        ], order
+
+        round_confirmed = [
+            _Outcome("Omega Outsider", external_id="r_out", cur=0.89, is_winner=False),
+            _Outcome("Bravo Golfer A", external_id="r_a", cur=0.08, is_winner=False),
+            _Outcome("Bravo Golfer B", external_id="r_b", cur=0.03, is_winner=True),
+        ]
+        assert _apply_round_filter(golfers, sources, round_filter, round_confirmed) == [
+            "Bravo Golfer A",
+            "Bravo Golfer B",
+        ], order
+
+    # Sparse control: 17 current + 1 stale + 1 Kalshi winner (19 combined pre-drop, 18 post-drop).
+    # Round filter MUST stay off (matching master).
+    dg_17 = [
+        _Outcome(
+            f"Sparse Combined {chr(65 + i)}",
+            external_id=f"dg_sc_{i:02d}",
+            cur=1.0 if i == 0 else 0.0,
+            opening=0.05 if i == 0 else 0.02,
+            is_winner=(i == 0),
+            resolution_source="datagolf_settlement",
+        )
+        for i in range(17)
+    ] + [
+        _Outcome(
+            "Sparse Absent Opener",
+            external_id="dg_sc_stale",
+            cur=None,
+            opening=0.09,
+            is_winner=None,
+            resolution_source=None,
+        )
+    ]
+    golfers_17, _, _, sources_17, round_filter_17 = _assemble_completed_winner_field_with_membership(
+        [
+            _Market(9042, "Sparse Combined Classic - Winner", "datagolf", dg_17),
+            _Market(
+                9043,
+                "Sparse Combined Classic Winner",
+                "kalshi",
+                [
+                    _Outcome(
+                        "Sparse Kalshi Winner",
+                        external_id="k_sc_win",
+                        cur=1.0,
+                        opening=0.04,
+                        is_winner=True,
+                        resolution_source="api_settlement",
+                    )
+                ],
+            ),
+        ]
+    )
+    assert round_filter_17 is False
+    assert len(golfers_17) == 18
+    assert _apply_round_filter(
+        golfers_17,
+        sources_17,
+        round_filter_17,
+        [
+            _Outcome("Omega Outsider", external_id="r_out", cur=0.89, is_winner=None),
+            _Outcome("Sparse Combined A", external_id="r_a", cur=0.08, is_winner=None),
+        ],
+    ) == ["Omega Outsider", "Sparse Combined A"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("current_count", "expected_internal"),
+    [(16, False), (19, True), (20, True)],
+)
+async def test_get_golf_cached_strips_internal_authoritative_field_flag(
+    monkeypatch, current_count: int, expected_internal: bool
+):
+    """Checker 7932368462: _authoritative_field_applied stays internal on category reads."""
+    dg_outcomes = [
+        _Outcome(
+            f"Graded Entrant {i:02d}",
+            external_id=f"dg_g_{i:02d}",
+            cur=1.0 if i == 0 else 0.0,
+            opening=0.05 if i == 0 else 0.02,
+            is_winner=(i == 0),
+            resolution_source="datagolf_settlement",
+        )
+        for i in range(current_count)
+    ] + [
+        _Outcome(
+            "Graded Stale Opener",
+            external_id="dg_g_stale",
+            cur=None,
+            opening=0.09,
+            is_winner=None,
+            resolution_source=None,
+        )
+    ]
+    mkt = _Market(
+        9050 + current_count,
+        "Flag Strip Classic - Winner",
+        "datagolf",
+        dg_outcomes,
+    )
+    mkt.status = "resolved"
+    mkt.mutually_exclusive = True
+    mkt.market_type = "field"
+    mkt.commence_time = datetime(2025, 5, 1, 12, 0, tzinfo=timezone.utc)
+    mkt.resolution_date = datetime(2025, 5, 4, 22, 0, tzinfo=timezone.utc)
+    mkt.settled_at = datetime(2025, 5, 4, 22, 0, tzinfo=timezone.utc)
+    entry = _build_graded_tournament(
+        "flag_strip_classic",
+        [mkt],
+        {
+            "start_date": "2025-05-01",
+            "end_date": "2025-05-04",
+            "status": "completed",
+        },
+    )
+    assert entry is not None
+    assert entry["_authoritative_field_applied"] is expected_internal
+
+    raw_payload = {
+        "tournaments": [entry],
+        "biggest_movers": [],
+        "upcoming_events": [],
+        "current_event": dict(entry),
+        "total_tournaments": 1,
+        "total_golfers": len(entry["golfers"]),
+        "pga_schedule": None,
+    }
+    cached_json = json.dumps(raw_payload, default=str)
+
+    # 1) Cache-miss path: get_golf retains the flag internally, get_golf_cached strips it.
+    class _FakeRedisMiss:
+        async def get(self, _key):
+            return None
+
+        async def set(self, _key, _body, ex=None):
+            return None
+
+        async def aclose(self):
+            return None
+
+    import app.tasks.redis_state as redis_state_mod
+    import app.utils.golf_card_snapshot as snapshot_mod
+
+    monkeypatch.setattr(redis_state_mod, "get_async_redis_client", lambda: _FakeRedisMiss())
+    monkeypatch.setattr(snapshot_mod, "stamp_card_payload", lambda _p: [])
+    monkeypatch.setattr(
+        golf_routes,
+        "get_golf",
+        AsyncMock(
+            return_value={
+                **raw_payload,
+                "tournaments": [dict(entry)],
+                "current_event": dict(entry),
+            }
+        ),
+    )
+    miss_resp = await golf_routes.get_golf_cached(db=None)
+    assert "_authoritative_field_applied" not in miss_resp["tournaments"][0]
+    assert "_authoritative_field_applied" not in miss_resp["current_event"]
+    # Internal dict produced by _build_graded_tournament remains intact.
+    assert entry["_authoritative_field_applied"] is expected_internal
+
+    # 2) Cache-hit path: cached JSON carrying the flag from get_golf is also stripped.
+    class _FakeRedisHit:
+        async def get(self, _key):
+            return cached_json
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(redis_state_mod, "get_async_redis_client", lambda: _FakeRedisHit())
+    hit_resp = await golf_routes.get_golf_cached(db=None)
+    assert "_authoritative_field_applied" not in hit_resp["tournaments"][0]
+    assert "_authoritative_field_applied" not in hit_resp["current_event"]
+
 
 
 
