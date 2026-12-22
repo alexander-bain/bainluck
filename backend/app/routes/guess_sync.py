@@ -32,7 +32,7 @@ from app.models.models import (
     User,
 )
 from app.services.database import get_db, get_db_rw
-from app.utils.guess_daily import today_pt
+from app.utils.guess_daily import _acquire_advisory_lock, today_pt
 
 router = APIRouter(prefix="/api/guess/me", tags=["guess"])
 logger = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 _MIN_DAY_PT = date(2025, 1, 1)
 _MAX_META_JSON_BYTES = 2000
 _MAX_RUNS_PER_DAY = 200
+_DAILY_ACCOUNT_LOCK_NS = 0x47555352  # GUSR
 _MAX_CATEGORIES_SNAPSHOT_ITEMS = 24
 _MAX_CATEGORIES_SNAPSHOT_ITEM_LEN = 64
 _MAX_CATEGORIES_SNAPSHOT_BYTES = 1024
@@ -564,23 +565,49 @@ async def attach_board_entry_to_existing_daily_game(
     user_id: int,
     day_pt: date,
     board_entry_id: int,
+    group_code: str,
 ) -> bool:
-    """Attach a group/public ``board_entry_id`` onto the user's matching Daily ``GuessUserGame`` iff empty."""
+    """Keep the group supplied by an accepted submission, never infer it from a public ID."""
+    # A row lock alone cannot see an uncommitted first save. Wait for that
+    # account's Daily writer before looking up the game, even on the first Add.
+    await _acquire_advisory_lock(db, _DAILY_ACCOUNT_LOCK_NS, int(user_id))
     existing_game = await db.scalar(
-        select(GuessUserGame).where(
+        select(GuessUserGame)
+        .where(
             GuessUserGame.user_id == int(user_id),
             GuessUserGame.game_kind == "daily",
             GuessUserGame.day_pt == day_pt,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if existing_game is None:
+    if existing_game is None or existing_game.board_entry_id not in (None, board_entry_id):
         return False
-    return await _fill_empty_board_entry_id(
+    meta = dict(existing_game.meta_json or {})
+    if existing_game.board_entry_id is not None and meta.get("group_code"):
+        return False
+    matched_id = await _board_entry_matches_saved_answers(
         db,
-        existing_game=existing_game,
-        board_entry_id=int(board_entry_id),
+        board_entry_id=board_entry_id,
         day_pt=day_pt,
+        game=existing_game,
     )
+    if matched_id is None:
+        return False
+
+    meta["group_code"] = group_code
+    try:
+        _validate_meta_json(meta)
+    except HTTPException:
+        # A full metadata envelope must not break a successful group post
+        # or discard existing fields. Keep the original ID-only behavior.
+        if existing_game.board_entry_id is not None:
+            return False
+    else:
+        existing_game.meta_json = meta
+    existing_game.board_entry_id = matched_id
+    await db.flush()
+    return True
 
 
 def _raw_answers_for_payload(payload: GuessUserGameSaveIn) -> list[int]:
@@ -724,6 +751,11 @@ async def _save_user_game(
     clean_client_id = _clean_client_game_id(payload.client_game_id)
     _validate_meta_json(payload.meta_json)
     _validate_answers(payload.answers)
+
+    # Use the same transaction lock as signed group submissions. One key per
+    # account keeps multi-day carry-ins independent of their input order.
+    if payload.game_kind == "daily":
+        await _acquire_advisory_lock(db, _DAILY_ACCOUNT_LOCK_NS, int(user_id))
 
     existing = await _find_existing_game(
         db,

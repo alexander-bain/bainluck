@@ -429,12 +429,12 @@ async def test_me_games_populates_me_stats_streaks_accuracy_and_board_flag(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("carry_in", [False, True], ids=["direct", "transfer"])
-@pytest.mark.parametrize("own_retry", [False, True], ids=["fresh", "case-variant-retry"])
+@pytest.mark.parametrize("submission", ["fresh", "retry", "id-only-retry", "full-meta"])
 @pytest.mark.parametrize("peer_first", [False, True], ids=["linked-first", "duplicate-first"])
 async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(
-    monkeypatch, carry_in, own_retry, peer_first
+    monkeypatch, carry_in, submission, peer_first
 ):
-    """A duplicate from a peer must neither claim an empty link nor replace a valid one."""
+    """Only a successful signed-in Add or retry may restore the group."""
     engine, session_factory = _setup_sqlite_db()
     day = date(2025, 11, 15)
     pack = _sample_pack(day.isoformat(), "p115")
@@ -474,6 +474,7 @@ async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(
         "game_kind": "daily",
         "day_pt": day.isoformat(),
         "client_game_id": "web-daily-2025-11-15",
+        "meta_json": {"source": "web", "pack_version": "v1"},
         "score": 250,
         "correct_count": 15,
         "cards_count": 15,
@@ -483,15 +484,24 @@ async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(
     play = {"day": day.isoformat(), "answers": perfect, "step_times": [10, 10, 10]}
     peer_group = "/api/guess/groups/famlink1/entries"
     own_group = "/api/guess/groups/famlink2/entries"
+    if submission == "full-meta":
+        # The original save fits under the byte limit but the extra field would not.
+        game_payload["meta_json"] = {"source": "x" * 1980}
+    expected_code = None if submission == "full-meta" else "famlink2"
 
-    async def assert_restored(expected_id):
+    async def assert_restored(expected_id, expected_group=None):
         # New request and database session, independent of the submission response.
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as reader:
             result = await reader.get(
                 "/api/guess/me/games", headers=signed_in, params={"day": day.isoformat()}
             )
             assert result.status_code == 200
-            assert result.json()["daily_game"]["board_entry_id"] == expected_id
+            game = result.json()["daily_game"]
+            assert game["board_entry_id"] == expected_id
+            expected_meta = dict(game_payload["meta_json"])
+            if expected_group is not None:
+                expected_meta["group_code"] = expected_group
+            assert game["meta_json"] == expected_meta
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -536,18 +546,28 @@ async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(
                 assert "entry_key" not in body
                 assert len(body["entries"]) == 1
                 assert body["entries"][0]["entry_id"] == peer_id
-                await assert_restored(expected_link)
+                await assert_restored(expected_link, expected_code if expected_link else None)
                 assert body["entries"][0]["is_signed_in"] is False
 
             if peer_first:
                 await assert_peer_duplicate(None)
 
             prior_id = None
+            own_retry = submission in ("retry", "id-only-retry")
             if own_retry:
                 first = await client.post(own_group, json={**play, "nickname": "pLaYeR"})
                 assert first.status_code == 201
                 prior_id = first.json()["entry_id"]
                 await assert_restored(None)
+                if submission == "id-only-retry":
+                    # An account save with only a public ID cannot disclose a group.
+                    linked = await client.post(
+                        "/api/guess/me/games",
+                        headers=signed_in,
+                        json={**game_payload, "board_entry_id": prior_id},
+                    )
+                    assert linked.status_code == 200
+                    await assert_restored(prior_id)
             own = await client.post(own_group, headers=signed_in, json={**play, "nickname": "Player"})
             assert own.status_code == (200 if own_retry else 201)
             matched_entry_id = own.json()["entry_id"]
@@ -556,7 +576,27 @@ async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(
                 assert matched_entry_id == prior_id
             assert len(own.json()["entries"]) == 1
             assert own.json()["entries"][0]["is_signed_in"] is True
-            await assert_restored(matched_entry_id)
+            await assert_restored(matched_entry_id, expected_code)
+
+            # The client's subsequent sync must not drop the server's receipt.
+            repeated = await client.post(
+                "/api/guess/me/games",
+                headers=signed_in,
+                json={**game_payload, "board_entry_id": matched_entry_id},
+            )
+            assert repeated.status_code == 200
+            assert repeated.json()["status"] == "already_saved"
+            await assert_restored(matched_entry_id, expected_code)
+
+            # A later real submission to a different group must not split the link.
+            other = await client.post(
+                "/api/guess/groups/famlink3/entries",
+                headers=signed_in,
+                json={**play, "nickname": "Player"},
+            )
+            assert other.status_code == 201
+            assert other.json()["entry_id"] != matched_entry_id
+            await assert_restored(matched_entry_id, expected_code)
 
             await assert_peer_duplicate(matched_entry_id)
 
