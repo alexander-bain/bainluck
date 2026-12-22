@@ -92,6 +92,35 @@ struct TasteArenaView: View {
                     if model.loading && model.currentDuel == nil {
                         ProgressView("Dealing your next duel…")
                             .padding(.vertical, 40)
+                    } else if let deck = model.currentDuel?.deck,
+                              deck.mode == "practice_exhausted" || (model.freePlayMode && deck.noPairsAvailable == true) {
+                        VStack(spacing: 12) {
+                            Text("No eligible live market pairs left right now")
+                                .font(.headline)
+                                .foregroundStyle(DS.textPrimary)
+                                .multilineTextAlignment(.center)
+                            Text("Every eligible open market has already been graded or offered in your session. Check again as new markets arrive.")
+                                .font(.subheadline)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .multilineTextAlignment(.center)
+                            HStack(spacing: 10) {
+                                Button("Check again") {
+                                    Task { await model.loadNextDuel(forceFreePlay: model.freePlayMode) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(DS.emerald)
+                                if model.canGoBack {
+                                    Button("Back") {
+                                        Task { await model.goBackToPreviousDuel() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
                     } else if let deck = model.currentDuel?.deck, deck.waveComplete && !model.freePlayMode {
                         VStack(spacing: 12) {
                             Text("\(deck.waveLabel ?? "Wave") complete!")

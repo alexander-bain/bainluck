@@ -68,7 +68,7 @@ export interface RevealedOption {
 }
 
 export interface DeckProgress {
-  mode: "staged_wave" | "wave_complete" | "no_pairs_left" | "live_pool";
+  mode: "staged_wave" | "wave_complete" | "no_pairs_left" | "practice_exhausted" | "live_pool";
   wave_label: string | null;
   batch_id: string | null;
   batch_label: string;

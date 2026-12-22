@@ -28,7 +28,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
@@ -53,7 +53,16 @@ logger = logging.getLogger(__name__)
 
 _CAS_MAX_RETRIES = 4
 _MAX_SERVED_DUELS = 20
+_MAX_OFFERED_CARD_IDS = 5000
 _MAX_PAYOUT_IDEM_KEYS = 200
+_STOP_PLACEHOLDER_CARD: dict[str, Any] = {
+    "id": 0,
+    "title": "",
+    "category": "",
+    "date_line": "",
+    "kind": "binary",
+    "options": [],
+}
 _USER_LOCKS: dict[int, asyncio.Lock] = {}
 _CONFIG_LOCK = asyncio.Lock()
 
@@ -332,6 +341,7 @@ def _default_profile() -> dict[str, Any]:
         "served_duels": {},
         "served_duel_order": [],
         "seen_card_ids": [],
+        "offered_card_ids": [],
         "offered_draft_keys": [],
         "last_turn": None,
     }
@@ -355,6 +365,22 @@ def _normalize_profile(raw: Any, *, today_str: str) -> dict[str, Any]:
         base["served_duel_order"] = []
     if not isinstance(base["seen_card_ids"], list):
         base["seen_card_ids"] = []
+    if not isinstance(base["offered_card_ids"], list):
+        base["offered_card_ids"] = []
+    else:
+        norm_offered: list[int] = []
+        seen_offered_ints: set[int] = set()
+        for raw_id in base["offered_card_ids"]:
+            if isinstance(raw_id, bool):
+                continue
+            try:
+                oid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if oid > 0 and oid not in seen_offered_ints:
+                norm_offered.append(oid)
+                seen_offered_ints.add(oid)
+        base["offered_card_ids"] = norm_offered[-_MAX_OFFERED_CARD_IDS:]
     if not isinstance(base["offered_draft_keys"], list):
         base["offered_draft_keys"] = []
     if base["last_played_day"] != today_str:
@@ -730,52 +756,89 @@ def _build_card_record_from_market(
     *,
     enforce_quality: bool = True,
 ) -> Optional[dict[str, Any]]:
-    valid: list[tuple[str, int, str]] = []
-    total_fprob = 0.0
-    for idx, outcome in enumerate(outcomes):
+    if not outcomes:
+        return None
+    normalized_names: list[str] = []
+    for outcome in outcomes:
         name = (outcome.name or "").strip()
+        if not name:
+            return None
         if enforce_quality and _is_prop_outcome_label(name):
             return None
-        prob = outcome.current_probability
-        if prob is None:
-            continue
-        try:
-            fprob = float(prob)
-        except (TypeError, ValueError):
-            continue
-        if fprob <= 0 or fprob >= 1:
-            continue
-        total_fprob += fprob
-        pct = max(1, min(99, round(fprob * 100)))
-        if not name:
-            continue
-        raw_oid = getattr(outcome, "id", None)
-        opt_id = f"out_{int(raw_oid)}" if raw_oid is not None else f"opt_{idx}"
-        valid.append((name, pct, opt_id))
-    if not valid:
+        normalized_names.append(name.lower())
+
+    has_yes_no = any(n in ("yes", "no") for n in normalized_names)
+    has_named = any(n not in ("yes", "no") for n in normalized_names)
+    if has_yes_no and has_named:
         return None
-    valid.sort(key=lambda item: item[1], reverse=True)
-    # Binary when 1 Yes/No outcome or 2 outcomes summing near 100
-    if len(valid) == 1:
-        yes_pct = valid[0][1]
+
+    if has_yes_no and not has_named:
+        if len(outcomes) > 2 or len(set(normalized_names)) != len(normalized_names):
+            return None
+        valid_yn: dict[str, tuple[float, int]] = {}
+        for outcome, side in zip(outcomes, normalized_names):
+            prob = outcome.current_probability
+            if prob is None:
+                continue
+            try:
+                fprob = float(prob)
+            except (TypeError, ValueError):
+                return None
+            if fprob <= 0.0 or fprob >= 1.0:
+                return None
+            valid_yn[side] = (fprob, max(1, min(99, round(fprob * 100))))
+        if not valid_yn:
+            return None
+        if len(valid_yn) == 2:
+            if set(valid_yn) != {"yes", "no"}:
+                return None
+            yes_fprob, yes_pct = valid_yn["yes"]
+            no_fprob, no_pct = valid_yn["no"]
+            if enforce_quality and not (0.80 <= (yes_fprob + no_fprob) <= 1.20):
+                return None
+        else:
+            side, (_fprob, side_pct) = next(iter(valid_yn.items()))
+            if side == "yes":
+                yes_pct = side_pct
+                no_pct = max(1, min(99, 100 - yes_pct))
+            else:
+                no_pct = side_pct
+                yes_pct = max(1, min(99, 100 - no_pct))
         if enforce_quality and not (8 <= yes_pct <= 92):
             return None
         options = [
             {"index": 0, "id": "yes", "label": "Yes", "pct": yes_pct},
-            {"index": 1, "id": "no", "label": "No", "pct": max(1, min(99, 100 - yes_pct))},
-        ]
-        kind = "binary"
-    elif len(valid) == 2 and valid[0][0].lower() in ("yes", "no"):
-        yes_row = next((p for p in valid if p[0].lower() == "yes"), valid[0])
-        if enforce_quality and not (8 <= yes_row[1] <= 92):
-            return None
-        no_pct = max(1, min(99, 100 - yes_row[1]))
-        options = [
-            {"index": 0, "id": "yes", "label": "Yes", "pct": yes_row[1]},
             {"index": 1, "id": "no", "label": "No", "pct": no_pct},
         ]
         kind = "binary"
     else:
+        # Named-contestant / multi-choice branch: never fabricate Yes/No.
+        if len(outcomes) < 2:
+            return None
+        valid: list[tuple[str, int, str]] = []
+        total_fprob = 0.0
+        for idx, outcome in enumerate(outcomes):
+            name = (outcome.name or "").strip()
+            prob = outcome.current_probability
+            if prob is None:
+                return None
+            try:
+                fprob = float(prob)
+            except (TypeError, ValueError):
+                return None
+            if fprob < 0.0 or fprob >= 1.0:
+                return None
+            if fprob == 0.0:
+                # Eliminated 0% entrant is excluded from display if >=2 active remain.
+                continue
+            total_fprob += fprob
+            pct = max(1, min(99, round(fprob * 100)))
+            raw_oid = getattr(outcome, "id", None)
+            opt_id = f"out_{int(raw_oid)}" if raw_oid is not None else f"opt_{idx}"
+            valid.append((name, pct, opt_id))
+        if len(valid) < 2:
+            return None
+        valid.sort(key=lambda item: item[1], reverse=True)
         if enforce_quality:
             if sum(1 for name, _, _ in valid if _CUMULATIVE_OUTCOME_RE.search(name)) >= 2:
                 return None
@@ -790,8 +853,8 @@ def _build_card_record_from_market(
             {"index": i, "id": oid, "label": name[:160], "pct": pct}
             for i, (name, pct, oid) in enumerate(top)
         ]
-        # Preserve both option names for non-Yes/No two-choice markets (e.g. Celtics vs Knicks)
-        kind = "multi" if len(options) >= 2 else "binary"
+        kind = "multi"
+
     return {
         "id": int(market.id),
         "title": (market.name or "").strip()[:160],
@@ -1129,7 +1192,7 @@ async def _load_live_candidate_cards(
             return []
         market_ids = [int(m.id) for m in clean_markets if int(m.id) not in exclude_ids]
         if not market_ids:
-            market_ids = [int(m.id) for m in clean_markets]
+            return []
         out_res = await db.execute(
             select(FuturesOutcome).where(FuturesOutcome.market_id.in_(market_ids))
         )
@@ -1139,7 +1202,7 @@ async def _load_live_candidate_cards(
         cards: list[dict[str, Any]] = []
         for market in clean_markets:
             mid = int(market.id)
-            if mid not in grouped:
+            if mid in exclude_ids or mid not in grouped:
                 continue
             built = _build_card_record_from_market(
                 market, grouped[mid], enforce_quality=True
@@ -1162,12 +1225,13 @@ def _has_same_kind_pair(cards: list[dict[str, Any]]) -> bool:
 def _pick_same_kind_pair(pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Prefer apples-to-apples duels (binary vs binary, or multi vs multi)."""
     if len(pool) < 2:
-        return [_FALLBACK_CARDS[0], _FALLBACK_CARDS[1]]
+        raise ValueError("Need at least two compatible cards")
     binaries = [c for c in pool if c.get("kind") == "binary"]
     multis = [c for c in pool if c.get("kind") != "binary"]
     eligible_groups = [grp for grp in (binaries, multis) if len(grp) >= 2]
-    chosen_pool = random.choice(eligible_groups) if eligible_groups else pool
-    return random.sample(chosen_pool, 2)
+    if not eligible_groups:
+        raise ValueError("Need at least two compatible cards")
+    return random.sample(random.choice(eligible_groups), 2)
 
 
 def _shuffle_multi_options(card: dict[str, Any], *, seed: str) -> dict[str, Any]:
@@ -1204,6 +1268,67 @@ def _collect_card_id_from_card(card: Any, target: set[int]) -> None:
         target.add(int(raw_cid))
 
 
+def _practice_exhausted_stop_response() -> dict[str, Any]:
+    return {
+        "duel_id": f"stop_{secrets.token_hex(6)}",
+        "card_a": deepcopy(_STOP_PLACEHOLDER_CARD),
+        "card_b": deepcopy(_STOP_PLACEHOLDER_CARD),
+        "deck": {
+            "mode": "practice_exhausted",
+            "wave_label": "Open Practice",
+            "batch_id": None,
+            "batch_label": "Open Practice · No eligible pairs left",
+            "completed_cards": None,
+            "answered_cards": None,
+            "offered_unanswered_cards": None,
+            "unpaired_cards": None,
+            "total_cards": None,
+            "remaining_cards": 0,
+            "all_answered": False,
+            "no_pairs_available": True,
+            "wave_complete": False,
+        },
+    }
+
+
+def _extract_non_arena_grade_refs(
+    item_key: Any,
+    served: Any,
+    direct_ids: set[int],
+    venue_ext_pairs: set[tuple[str, str]],
+) -> None:
+    raw_key = str(item_key or "").strip()
+    if raw_key:
+        lower_key = raw_key.lower()
+        if raw_key.isdigit():
+            direct_ids.add(int(raw_key))
+        elif lower_key.startswith("fun:kalshi:") or lower_key.startswith("fun:polymarket:"):
+            parts = raw_key.split(":", 2)
+            if len(parts) == 3 and parts[2].strip():
+                venue_ext_pairs.add((parts[1].lower(), parts[2].strip()))
+        elif lower_key.startswith("kalshi:") or lower_key.startswith("polymarket:"):
+            parts = raw_key.split(":", 1)
+            if len(parts) == 2 and parts[1].strip():
+                venue_ext_pairs.add((parts[0].lower(), parts[1].strip()))
+        elif lower_key.startswith("fun:") or lower_key.startswith("market:"):
+            suffix = raw_key.split(":", 1)[1].strip()
+            if suffix.isdigit():
+                direct_ids.add(int(suffix))
+    if isinstance(served, dict):
+        raw_mid = served.get("market_id")
+        if not isinstance(raw_mid, bool) and (
+            isinstance(raw_mid, int) or (isinstance(raw_mid, str) and raw_mid.strip().isdigit())
+        ):
+            direct_ids.add(int(raw_mid))
+        members = served.get("member_market_ids")
+        if isinstance(members, list):
+            for m_id in members:
+                if not isinstance(m_id, bool) and (
+                    isinstance(m_id, int) or (isinstance(m_id, str) and m_id.strip().isdigit())
+                ):
+                    direct_ids.add(int(m_id))
+
+
 async def build_next_duel(
     db: AsyncSession,
     *,
@@ -1218,7 +1343,14 @@ async def build_next_duel(
     try:
         pre_profile = await load_profile(db, user_id, today_str=day)
         for raw_cid in pre_profile.get("seen_card_ids") or []:
-            if isinstance(raw_cid, int) or (isinstance(raw_cid, str) and raw_cid.isdigit()):
+            if not isinstance(raw_cid, bool) and (
+                isinstance(raw_cid, int) or (isinstance(raw_cid, str) and raw_cid.isdigit())
+            ):
+                profile_seen.add(int(raw_cid))
+        for raw_cid in pre_profile.get("offered_card_ids") or []:
+            if not isinstance(raw_cid, bool) and (
+                isinstance(raw_cid, int) or (isinstance(raw_cid, str) and raw_cid.isdigit())
+            ):
                 profile_seen.add(int(raw_cid))
         for raw_dk in pre_profile.get("offered_draft_keys") or []:
             dk = str(raw_dk or "").strip()
@@ -1237,30 +1369,62 @@ async def build_next_duel(
             for side_key in ("card_a_full", "card_b_full"):
                 _collect_card_id_from_card(last_turn.get(side_key), profile_seen)
                 _collect_draft_key_from_card(last_turn.get(side_key), prior_offered_draft_keys)
-    except Exception:  # noqa: BLE001 — fail closed for private staged drafts below
+    except Exception:  # noqa: BLE001 — fail closed for private staged drafts and practice pool
         eligibility_known = False
 
     graded_ids: set[int] = set(profile_seen)
     try:
         res = await db.execute(
-            select(RankingGrade.item_key, RankingGrade.served_card_json)
-            .where(RankingGrade.surface == TASTE_ARENA_SURFACE)
-            .order_by(RankingGrade.graded_at.desc())
-            .limit(200)
+            select(RankingGrade.item_key, RankingGrade.served_card_json).where(
+                RankingGrade.surface == TASTE_ARENA_SURFACE
+            )
         )
         for key, served in res.all():
+            include_row = False
             if not isinstance(served, dict) or served.get("user_id") is None:
+                # Unattributed rows fail closed (Rulings 879–880).
+                include_row = True
+            else:
+                try:
+                    if int(served["user_id"]) == int(user_id):
+                        include_row = True
+                except (TypeError, ValueError):
+                    include_row = True
+            if not include_row:
                 continue
-            try:
-                if int(served["user_id"]) != int(user_id):
-                    continue
-            except (TypeError, ValueError):
-                continue
-            if not key or ":" not in key:
-                continue
-            for part in key.split(":"):
-                if part.isdigit():
-                    graded_ids.add(int(part))
+            if key:
+                for part in str(key).split(":"):
+                    if part.isdigit():
+                        graded_ids.add(int(part))
+            if isinstance(served, dict):
+                for cid_key in ("card_a_id", "card_b_id"):
+                    raw_cid = served.get(cid_key)
+                    if not isinstance(raw_cid, bool) and (
+                        isinstance(raw_cid, int)
+                        or (isinstance(raw_cid, str) and raw_cid.isdigit())
+                    ):
+                        graded_ids.add(int(raw_cid))
+
+        non_arena_res = await db.execute(
+            select(RankingGrade.item_key, RankingGrade.served_card_json).where(
+                RankingGrade.surface != TASTE_ARENA_SURFACE,
+                RankingGrade.grader == f"user:{int(user_id)}",
+            )
+        )
+        venue_ext_pairs: set[tuple[str, str]] = set()
+        for key, served in non_arena_res.all():
+            _extract_non_arena_grade_refs(key, served, graded_ids, venue_ext_pairs)
+        if venue_ext_pairs:
+            fm_res = await db.execute(
+                select(FuturesMarket.id).where(
+                    tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(
+                        sorted(venue_ext_pairs)
+                    )
+                )
+            )
+            for (fm_id,) in fm_res.all():
+                if fm_id is not None:
+                    graded_ids.add(int(fm_id))
     except Exception:  # noqa: BLE001
         eligibility_known = False
 
@@ -1281,19 +1445,25 @@ async def build_next_duel(
     ):
         return {
             "duel_id": f"stop_{secrets.token_hex(6)}",
-            "card_a": _strip_odds_for_client(_FALLBACK_CARDS[0]),
-            "card_b": _strip_odds_for_client(_FALLBACK_CARDS[1]),
+            "card_a": deepcopy(_STOP_PLACEHOLDER_CARD),
+            "card_b": deepcopy(_STOP_PLACEHOLDER_CARD),
             "deck": deck_meta,
         }
 
     if len(staged_cards) >= 2:
         chosen = _pick_same_kind_pair(staged_cards)
     else:
+        if not eligibility_known:
+            return _practice_exhausted_stop_response()
         live_cards = await _load_live_candidate_cards(db, exclude_ids=graded_ids)
-        pool = live_cards if len(live_cards) >= 2 else list(_FALLBACK_CARDS)
-        unseen = [c for c in pool if c["id"] not in graded_ids]
-        source_pool = unseen if len(unseen) >= 2 else pool
-        chosen = _pick_same_kind_pair(source_pool)
+        unseen = [
+            c
+            for c in live_cards
+            if int(c["id"]) not in graded_ids and int(c["id"]) not in _FALLBACK_BY_ID
+        ]
+        if not _has_same_kind_pair(unseen):
+            return _practice_exhausted_stop_response()
+        chosen = _pick_same_kind_pair(unseen)
         deck_meta = {
             "mode": "live_pool",
             "wave_label": None,
@@ -1361,6 +1531,24 @@ async def build_next_duel(
             served_duels = {k: v for k, v in served_duels.items() if k in keep_keys}
             profile["served_duels"] = served_duels
             profile["served_duel_order"] = raw_order
+
+            offered_card_ids: list[int] = []
+            seen_offered_cids: set[int] = set()
+            for raw_cid in profile.get("offered_card_ids") or []:
+                if not isinstance(raw_cid, bool):
+                    try:
+                        cid_val = int(raw_cid)
+                    except (TypeError, ValueError):
+                        continue
+                    if cid_val > 0 and cid_val not in seen_offered_cids:
+                        offered_card_ids.append(cid_val)
+                        seen_offered_cids.add(cid_val)
+            for dealt_card in (card_a, card_b):
+                dealt_cid = int(dealt_card["id"])
+                if dealt_cid > 0 and dealt_cid not in seen_offered_cids:
+                    offered_card_ids.append(dealt_cid)
+                    seen_offered_cids.add(dealt_cid)
+            profile["offered_card_ids"] = offered_card_ids[-_MAX_OFFERED_CARD_IDS:]
 
             if dealt_draft_keys:
                 offered_keys = [
@@ -1759,7 +1947,13 @@ async def submit_duel_turn(
     play_ms: int,
     enable_llm_quip: bool = True,
 ) -> dict[str, Any]:
-    if str(duel_id or "").startswith("stop_") or int(card_a_id) <= 0 or int(card_b_id) <= 0:
+    if (
+        str(duel_id or "").startswith("stop_")
+        or int(card_a_id) <= 0
+        or int(card_b_id) <= 0
+        or int(card_a_id) in _FALLBACK_BY_ID
+        or int(card_b_id) in _FALLBACK_BY_ID
+    ):
         raise ValueError("Stop screen cannot be submitted as a duel")
     pending = _PENDING_DUELS.get(duel_id) or {}
     pending_is_check = bool(pending.get("is_check", False))

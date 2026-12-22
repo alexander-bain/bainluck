@@ -51,8 +51,54 @@ def _make_fake_store():
     return store, _read, _publish, _publish_cas
 
 
-def _make_mock_db(added_rows: list | None = None):
+def _make_synthetic_markets(count: int = 60):
+    markets = []
+    outcomes = []
+    for i in range(count):
+        mid = 500001 + i
+        yes_prob = 0.62 if i % 2 == 0 else 0.12
+        markets.append(
+            SimpleNamespace(
+                id=mid,
+                name=f"Will synthetic benchmark event {i} happen?",
+                category="Tech",
+                llm_sport_category=None,
+                llm_league=None,
+                resolution_date=None,
+                commence_time=None,
+                close_time=None,
+                status="open",
+                event_id=None,
+                market_tier=2,
+                volume_24h=10000.0 - i,
+            )
+        )
+        outcomes.append(
+            SimpleNamespace(
+                id=mid * 10 + 1,
+                market_id=mid,
+                name="Yes",
+                current_probability=yes_prob,
+            )
+        )
+        outcomes.append(
+            SimpleNamespace(
+                id=mid * 10 + 2,
+                market_id=mid,
+                name="No",
+                current_probability=round(1.0 - yes_prob, 4),
+            )
+        )
+    return markets, outcomes
+
+
+def _make_mock_db(added_rows: list | None = None, *, seed_markets: int = 60):
     db = MagicMock()
+    markets, outcomes = _make_synthetic_markets(seed_markets)
+    market_by_id = {m.id: m for m in markets}
+    outcomes_by_mid: dict[int, list] = {}
+    for o in outcomes:
+        outcomes_by_mid.setdefault(o.market_id, []).append(o)
 
     def _add(obj):
         if added_rows is not None:
@@ -62,12 +108,42 @@ def _make_mock_db(added_rows: list | None = None):
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
 
-    empty_result = MagicMock()
-    empty_result.scalars.return_value.all.return_value = []
-    empty_result.scalar_one_or_none.return_value = None
-    empty_result.scalar_one.return_value = 0
-    empty_result.all.return_value = []
-    db.execute = AsyncMock(return_value=empty_result)
+    async def _execute(stmt):
+        text_sql = str(stmt)
+        res = MagicMock()
+        res.scalars.return_value.all.return_value = []
+        res.scalar_one_or_none.return_value = None
+        res.scalar_one.return_value = 0
+        res.all.return_value = []
+        try:
+            params = stmt.compile().params
+        except Exception:
+            params = {}
+        if "FROM futures_markets" in text_sql:
+            if "futures_markets.id =" in text_sql:
+                target_id = params.get("id_1")
+                res.scalar_one_or_none.return_value = market_by_id.get(target_id)
+            else:
+                res.scalars.return_value.all.return_value = list(markets)
+        elif "FROM futures_outcomes" in text_sql:
+            if "futures_outcomes.market_id IN" in text_sql:
+                wanted = set()
+                for v in params.values():
+                    if isinstance(v, (list, tuple, set)):
+                        wanted.update(int(x) for x in v if isinstance(x, int))
+                res.scalars.return_value.all.return_value = [
+                    o for o in outcomes if o.market_id in wanted
+                ]
+            elif "futures_outcomes.market_id =" in text_sql:
+                target_id = params.get("market_id_1")
+                res.scalars.return_value.all.return_value = list(
+                    outcomes_by_mid.get(target_id, [])
+                )
+            else:
+                res.scalars.return_value.all.return_value = list(outcomes)
+        return res
+
+    db.execute = AsyncMock(side_effect=_execute)
     return db
 
 
@@ -421,17 +497,16 @@ def test_turn_revision_and_undo_are_idempotent_no_double_payout_or_xp():
     added: list = []
     db = _make_mock_db(added_rows=added)
 
+    base_execute = db.execute.side_effect
+
     async def _execute(stmt):
         text_sql = str(stmt)
-        res = MagicMock()
         if "FROM ranking_grades" in text_sql and "slate_id" in text_sql:
+            res = MagicMock()
             res.scalars.return_value.all.return_value = list(added)
+            res.all.return_value = []
             return res
-        res.scalars.return_value.all.return_value = []
-        res.scalar_one_or_none.return_value = None
-        res.scalar_one.return_value = 0
-        res.all.return_value = []
-        return res
+        return await base_execute(stmt)
 
     db.execute = AsyncMock(side_effect=_execute)
     app, _ = _build_test_app(level="labeler", user_id=42, db=db)
@@ -512,30 +587,29 @@ def test_revision_adjusts_xp_delta_only_when_guess_changes():
     added: list = []
     db = _make_mock_db(added_rows=added)
 
+    base_execute = db.execute.side_effect
+
     async def _execute(stmt):
         text_sql = str(stmt)
-        res = MagicMock()
         if "FROM ranking_grades" in text_sql and "slate_id" in text_sql:
+            res = MagicMock()
             res.scalars.return_value.all.return_value = list(added)
+            res.all.return_value = []
             return res
-        res.scalars.return_value.all.return_value = []
-        res.scalar_one_or_none.return_value = None
-        res.scalar_one.return_value = 0
-        res.all.return_value = []
-        return res
+        return await base_execute(stmt)
 
     db.execute = AsyncMock(side_effect=_execute)
     app, _ = _build_test_app(level="labeler", user_id=43, db=db)
 
     with _patch_store(fake_read, fake_publish, fake_cas):
         client = TestClient(app)
-        # Use fallback card 900001 (62% Yes) and 900002 (6% Yes) directly via POST /turn
+        # Use synthetic open DB markets 500001 (62% Yes) and 500002 (12% Yes) directly via POST /turn
         first = client.post(
             "/api/admin/taste-arena/turn",
             json={
                 "duel_id": "duel_delta_check",
-                "card_a_id": 900001,
-                "card_b_id": 900002,
+                "card_a_id": 500001,
+                "card_b_id": 500002,
                 "guess_a": 10,  # far off
                 "guess_b": 90,  # far off
                 "verdict": "a_better",
@@ -549,9 +623,9 @@ def test_revision_adjusts_xp_delta_only_when_guess_changes():
             "/api/admin/taste-arena/turn",
             json={
                 "duel_id": "duel_delta_check",
-                "card_a_id": 900001,
-                "card_b_id": 900002,
-                "guess_a": 60,  # spot on (2 pts off <= 8) -> +15 bonus delta
+                "card_a_id": 500001,
+                "card_b_id": 500002,
+                "guess_a": 60,  # spot on (2 pts off <= 10) -> +15 bonus delta
                 "guess_b": 90,
                 "verdict": "both_great",
                 "play_ms": 2500,
@@ -663,8 +737,8 @@ def test_non_durable_publish_returns_503_never_success():
             "/api/admin/taste-arena/turn",
             json={
                 "duel_id": "duel_nondurable",
-                "card_a_id": 900001,
-                "card_b_id": 900002,
+                "card_a_id": 500001,
+                "card_b_id": 500002,
                 "guess_a": 50,
                 "guess_b": 10,
                 "verdict": "a_better",
@@ -714,8 +788,8 @@ def test_concurrent_turn_and_mark_paid_preserve_both_updates():
                     user_display_name="Helper",
                     level="labeler",
                     duel_id="duel_concurrent_1",
-                    card_a_id=900001,
-                    card_b_id=900002,
+                    card_a_id=500001,
+                    card_b_id=500002,
                     guess_a=50,
                     guess_b=10,
                     verdict="a_better",
@@ -948,10 +1022,10 @@ def test_cross_worker_original_offer_preserved_when_live_card_reorders_or_evicts
         "title": "Secondary card",
         "category": "Tech",
         "date_line": "Open",
-        "kind": "binary",
+        "kind": "multi",
         "options": [
-            {"index": 0, "id": "yes", "label": "Yes", "pct": 55},
-            {"index": 1, "id": "no", "label": "No", "pct": 45},
+            {"index": 0, "id": "opt_x", "label": "Team X", "pct": 55},
+            {"index": 1, "id": "opt_y", "label": "Team Y", "pct": 45},
         ],
     }
     reordered_card_a = {
@@ -992,7 +1066,7 @@ def test_cross_worker_original_offer_preserved_when_live_card_reorders_or_evicts
                 "card_a_id": 910,
                 "card_b_id": 911,
                 "guess_a": "out_a",
-                "guess_b": 55,
+                "guess_b": "opt_x",
                 "verdict": "a_better",
                 "play_ms": 1800,
                 "enable_llm_quip": False,
@@ -1025,10 +1099,10 @@ def test_cold_worker_companion_quip_matches_warm_worker_when_live_card_changes()
         "title": "Cold vs warm card B",
         "category": "Tech",
         "date_line": "Open",
-        "kind": "binary",
+        "kind": "multi",
         "options": [
-            {"index": 0, "id": "yes", "label": "Yes", "pct": 60},
-            {"index": 1, "id": "no", "label": "No", "pct": 40},
+            {"index": 0, "id": "opt_x", "label": "Team X", "pct": 60},
+            {"index": 1, "id": "opt_y", "label": "Team Y", "pct": 40},
         ],
     }
     changed_card_a = {
@@ -1075,7 +1149,7 @@ def test_cold_worker_companion_quip_matches_warm_worker_when_live_card_changes()
                     "card_a_id": 920,
                     "card_b_id": 921,
                     "guess_a": "out_a",
-                    "guess_b": 60,
+                    "guess_b": "opt_x",
                     "verdict": "a_better",
                     "play_ms": 1500,
                     "enable_llm_quip": False,
@@ -1130,6 +1204,7 @@ def test_build_next_duel_shuffles_multi_option_order_so_favorite_not_always_firs
     ):
         client = TestClient(app)
         for _ in range(40):
+            _store.clear()
             duel = client.get("/api/admin/taste-arena/next-duel").json()
             first_ids.add(duel["card_a"]["options"][0]["id"])
     assert len(first_ids) >= 2
@@ -1196,10 +1271,10 @@ def test_cold_worker_prelock_unavailable_recomputes_quip_from_recovered_offer():
         "title": "Pre-lock outage card B",
         "category": "Tech",
         "date_line": "Open",
-        "kind": "binary",
+        "kind": "multi",
         "options": [
-            {"index": 0, "id": "yes", "label": "Yes", "pct": 60},
-            {"index": 1, "id": "no", "label": "No", "pct": 40},
+            {"index": 0, "id": "opt_x", "label": "Team X", "pct": 60},
+            {"index": 1, "id": "opt_y", "label": "Team Y", "pct": 40},
         ],
     }
     changed_card_a = {
@@ -1249,7 +1324,7 @@ def test_cold_worker_prelock_unavailable_recomputes_quip_from_recovered_offer():
                     "card_a_id": 940,
                     "card_b_id": 941,
                     "guess_a": "out_a",
-                    "guess_b": 60,
+                    "guess_b": "opt_x",
                     "verdict": "a_better",
                     "play_ms": 1500,
                     "enable_llm_quip": False,
@@ -2635,5 +2710,311 @@ def test_practice_origin_persisted_across_cold_worker_back_and_revisions():
                 assert rev.status_code == 200 and rev.json()["revised"] is True
                 assert added[-1].served_card_json["is_practice"] is True
                 assert added[-1].served_card_json["deck_mode"] == "live_pool"
+
+
+def test_practice_exhaustion_two_graders_no_repeat_no_fallback_and_back_works():
+    markets = [
+        SimpleNamespace(
+            id=710001,
+            name="Will synthetic practice event A resolve yes?",
+            category="Tech",
+            llm_sport_category=None,
+            llm_league=None,
+            resolution_date=None,
+            commence_time=None,
+            close_time=None,
+            status="open",
+            event_id=None,
+            market_tier=2,
+            volume_24h=9000.0,
+        ),
+        SimpleNamespace(
+            id=710002,
+            name="Will synthetic practice event B resolve yes?",
+            category="Economics",
+            llm_sport_category=None,
+            llm_league=None,
+            resolution_date=None,
+            commence_time=None,
+            close_time=None,
+            status="open",
+            event_id=None,
+            market_tier=2,
+            volume_24h=8500.0,
+        ),
+    ]
+    outcomes = [
+        SimpleNamespace(id=1, market_id=710001, name="Yes", current_probability=0.55),
+        SimpleNamespace(id=2, market_id=710001, name="No", current_probability=0.45),
+        SimpleNamespace(id=3, market_id=710002, name="Yes", current_probability=0.30),
+        SimpleNamespace(id=4, market_id=710002, name="No", current_probability=0.70),
+    ]
+
+    class _TwoMarketDB:
+        def __init__(self):
+            self.added = []
+            self.commit = AsyncMock()
+            self.rollback = AsyncMock()
+
+        def add(self, row):
+            self.added.append(row)
+
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            res.scalar_one_or_none.return_value = None
+            if "FROM futures_markets" in sql:
+                if "futures_markets.id =" in sql:
+                    params = stmt.compile().params
+                    tid = params.get("id_1")
+                    res.scalar_one_or_none.return_value = next((m for m in markets if m.id == tid), None)
+                else:
+                    res.scalars.return_value.all.return_value = list(markets)
+            elif "FROM futures_outcomes" in sql:
+                res.scalars.return_value.all.return_value = list(outcomes)
+            elif "FROM ranking_grades" in sql:
+                if "ranking_grades.id" in sql or "slate_id" in sql:
+                    res.scalars.return_value.all.return_value = list(self.added)
+                else:
+                    res.all.return_value = [
+                        (r.item_key, r.served_card_json) for r in self.added
+                    ]
+            return res
+
+    db = _TwoMarketDB()
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app_a, _ = _build_test_app(level="labeler", user_id=201, email="a@example.com", db=db)
+    app_b, _ = _build_test_app(level="labeler", user_id=202, email="b@example.com", db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client_a = TestClient(app_a)
+        duel_a = client_a.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert {duel_a["card_a"]["id"], duel_a["card_b"]["id"]} == {710001, 710002}
+        assert duel_a["deck"]["mode"] == "live_pool"
+
+        saved_a = client_a.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel_a["duel_id"],
+                "card_a_id": duel_a["card_a"]["id"],
+                "card_b_id": duel_a["card_b"]["id"],
+                "guess_a": 55,
+                "guess_b": 30,
+                "verdict": "a_better",
+                "play_ms": 1500,
+                "enable_llm_quip": False,
+            },
+        )
+        assert saved_a.status_code == 200
+        assert len(db.added) == 1
+
+        stop_a = client_a.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert stop_a["duel_id"].startswith("stop_")
+        assert stop_a["deck"]["mode"] == "practice_exhausted"
+        assert stop_a["deck"]["no_pairs_available"] is True
+        assert stop_a["card_a"]["id"] == 0 and stop_a["card_b"]["id"] == 0
+
+        # Submitting stop sentinel OR fallback example card IDs returns HTTP 409 with zero new rows.
+        for bad_payload in (
+            {
+                "duel_id": stop_a["duel_id"],
+                "card_a_id": stop_a["card_a"]["id"],
+                "card_b_id": stop_a["card_b"]["id"],
+            },
+            {
+                "duel_id": "duel_fake_fallback",
+                "card_a_id": 900001,
+                "card_b_id": 900002,
+            },
+        ):
+            rej = client_a.post(
+                "/api/admin/taste-arena/turn",
+                json={
+                    **bad_payload,
+                    "guess_a": 50,
+                    "guess_b": 50,
+                    "verdict": "both_great",
+                    "play_ms": 1200,
+                    "enable_llm_quip": False,
+                },
+            )
+            assert rej.status_code == 409
+            assert len(db.added) == 1
+
+        # Back + revise works cleanly on Grader A keeping 1 row.
+        undo_a = client_a.post("/api/admin/taste-arena/undo", json={})
+        assert undo_a.status_code == 200
+        assert undo_a.json()["duel_id"] == duel_a["duel_id"]
+        rev_a = client_a.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel_a["duel_id"],
+                "card_a_id": duel_a["card_a"]["id"],
+                "card_b_id": duel_a["card_b"]["id"],
+                "guess_a": 55,
+                "guess_b": 30,
+                "verdict": "b_better",
+                "play_ms": 1500,
+                "enable_llm_quip": False,
+            },
+        )
+        assert rev_a.status_code == 200 and rev_a.json()["revised"] is True
+        assert len(db.added) == 1
+
+        # Grader B still sees the full eligible pair (2/2), and a 2nd unanswered deal exhausts!
+        client_b = TestClient(app_b)
+        duel_b = client_b.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert {duel_b["card_a"]["id"], duel_b["card_b"]["id"]} == {710001, 710002}
+        stop_b = client_b.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert stop_b["duel_id"].startswith("stop_")
+        assert stop_b["deck"]["mode"] == "practice_exhausted"
+
+
+def test_practice_history_survives_over_200_other_grader_rows():
+    markets = [
+        SimpleNamespace(
+            id=720001 + i,
+            name=f"Will synthetic history event {i} resolve yes?",
+            category="Tech",
+            llm_sport_category=None,
+            llm_league=None,
+            resolution_date=None,
+            commence_time=None,
+            close_time=None,
+            status="open",
+            event_id=None,
+            market_tier=2,
+            volume_24h=9000.0 - i,
+        )
+        for i in range(4)
+    ]
+    outcomes = []
+    for m in markets:
+        outcomes.append(SimpleNamespace(id=m.id * 10 + 1, market_id=m.id, name="Yes", current_probability=0.55))
+        outcomes.append(SimpleNamespace(id=m.id * 10 + 2, market_id=m.id, name="No", current_probability=0.45))
+
+    # Grader A (301) already graded (720001, 720002), buried beneath 250 rows from Grader B (302).
+    arena_rows = [
+        ("720001:720002", {"user_id": 301, "card_a_id": 720001, "card_b_id": 720002}),
+    ] + [
+        (f"{800000 + i}:{800500 + i}", {"user_id": 302, "card_a_id": 800000 + i, "card_b_id": 800500 + i})
+        for i in range(250)
+    ]
+
+    class _HistoryDB:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            res = MagicMock()
+            res.all.return_value = []
+            res.scalars.return_value.all.return_value = []
+            if "FROM futures_markets" in sql:
+                res.scalars.return_value.all.return_value = list(markets)
+            elif "FROM futures_outcomes" in sql:
+                res.scalars.return_value.all.return_value = list(outcomes)
+            elif "FROM ranking_grades" in sql and "surface !=" not in sql:
+                res.all.return_value = list(arena_rows)
+            return res
+
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app_a, _ = _build_test_app(level="labeler", user_id=301, email="a@example.com", db=_HistoryDB())
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client = TestClient(app_a)
+        duel = client.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert {duel["card_a"]["id"], duel["card_b"]["id"]} == {720003, 720004}
+        stop = client.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+        assert stop["duel_id"].startswith("stop_")
+        assert stop["deck"]["mode"] == "practice_exhausted"
+
+
+def test_live_card_builder_lone_priced_no_and_incomplete_named_contestants():
+    market = SimpleNamespace(
+        id=730001,
+        name="Will synthetic builder event pass?",
+        category="Tech",
+        llm_sport_category=None,
+        llm_league=None,
+        resolution_date=None,
+        commence_time=None,
+        close_time=None,
+        status="open",
+        event_id=None,
+        market_tier=2,
+        volume_24h=5000.0,
+    )
+
+    # Lone priced No=0.70 -> Yes=30, No=70
+    card_lone_no = svc._build_card_record_from_market(
+        market, [SimpleNamespace(id=1, name="No", current_probability=0.70)]
+    )
+    assert card_lone_no is not None and card_lone_no["kind"] == "binary"
+    assert [(o["label"], o["pct"]) for o in card_lone_no["options"]] == [("Yes", 30), ("No", 70)]
+
+    # Yes=None, No=0.70 -> Yes=30, No=70
+    card_yes_none = svc._build_card_record_from_market(
+        market,
+        [
+            SimpleNamespace(id=1, name="Yes", current_probability=None),
+            SimpleNamespace(id=2, name="No", current_probability=0.70),
+        ],
+    )
+    assert card_yes_none is not None and card_yes_none["kind"] == "binary"
+    assert [(o["label"], o["pct"]) for o in card_yes_none["options"]] == [("Yes", 30), ("No", 70)]
+
+    # Lone priced Yes=0.70 -> Yes=70, No=30
+    card_lone_yes = svc._build_card_record_from_market(
+        market, [SimpleNamespace(id=1, name="Yes", current_probability=0.70)]
+    )
+    assert card_lone_yes is not None and card_lone_yes["kind"] == "binary"
+    assert [(o["label"], o["pct"]) for o in card_lone_yes["options"]] == [("Yes", 70), ("No", 30)]
+
+    # Broken row No=0.70, Yes=0.0 -> rejected
+    assert (
+        svc._build_card_record_from_market(
+            market,
+            [
+                SimpleNamespace(id=1, name="No", current_probability=0.70),
+                SimpleNamespace(id=2, name="Yes", current_probability=0.0),
+            ],
+        )
+        is None
+    )
+
+    # Mixed Yes/No + named contestant -> rejected
+    assert (
+        svc._build_card_record_from_market(
+            market,
+            [
+                SimpleNamespace(id=1, name="Yes", current_probability=0.50),
+                SimpleNamespace(id=2, name="Candidate Alpha", current_probability=0.50),
+            ],
+        )
+        is None
+    )
+
+    # Lone named contestant rejected for BOTH enforce_quality=True and False
+    for eq in (True, False):
+        assert (
+            svc._build_card_record_from_market(
+                market,
+                [SimpleNamespace(id=1, name="Candidate Alpha", current_probability=0.45)],
+                enforce_quality=eq,
+            )
+            is None
+        )
+
+    # Incomplete multi-contestant field -> rejected
+    assert (
+        svc._build_card_record_from_market(
+            market,
+            [
+                SimpleNamespace(id=1, name="Candidate Alpha", current_probability=0.55),
+                SimpleNamespace(id=2, name="Candidate Beta", current_probability=None),
+            ],
+        )
+        is None
+    )
 
 

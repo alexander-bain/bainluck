@@ -175,7 +175,8 @@ function TasteArenaShell() {
         !next.duel_id ||
         next.duel_id.startsWith("stop_") ||
         next.deck?.mode === "wave_complete" ||
-        next.deck?.mode === "no_pairs_left";
+        next.deck?.mode === "no_pairs_left" ||
+        next.deck?.mode === "practice_exhausted";
       if (opts?.freePlay === true && !isStopResponse) {
         setFreePlayMode(true);
       }
@@ -389,7 +390,13 @@ function TasteArenaShell() {
     }
     // Case 2: On a fresh next duel (or cancelled pending Next) — restore previous duel
     if (previousTurn) {
-      if (duel && !result && !wasLoadingNext && previousTurn.duel.duel_id !== duel.duel_id) {
+      if (
+        duel &&
+        !duel.duel_id.startsWith("stop_") &&
+        !result &&
+        !wasLoadingNext &&
+        previousTurn.duel.duel_id !== duel.duel_id
+      ) {
         setStashedNextDuel({
           duel,
           guessA,
@@ -428,7 +435,7 @@ function TasteArenaShell() {
           { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
         );
         if (backGen !== nextDuelGenRef.current) return;
-        if (duel && !result && !wasLoadingNext) {
+        if (duel && !duel.duel_id.startsWith("stop_") && !result && !wasLoadingNext) {
           setStashedNextDuel({
             duel,
             guessA,
@@ -705,6 +712,46 @@ function TasteArenaShell() {
         {loading ? (
           <div className="rounded-card border border-surface-border bg-surface-card p-8 text-center text-sm text-text-muted">
             Dealing your next duel…
+          </div>
+        ) : duel?.deck?.mode === "practice_exhausted" ||
+          (duel?.deck?.no_pairs_available && freePlayMode) ? (
+          <div
+            data-testid="arena-practice-exhausted"
+            className="rounded-card border border-surface-border bg-surface-card p-6 text-center shadow-card"
+          >
+            <p className="text-base font-semibold text-text-primary">
+              No eligible live market pairs left right now
+            </p>
+            <p className="mt-1 text-sm text-text-secondary">
+              Every eligible open market has already been graded or offered in your session. Check
+              again as new markets arrive.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                data-testid="practice-retry-btn"
+                onClick={() => void loadDuel(freePlayMode ? { freePlay: true } : undefined)}
+                className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90"
+              >
+                Check again
+              </button>
+              <Link
+                href="/grade/label"
+                className="rounded-full border border-surface-border bg-surface-elevated px-4 py-2 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand"
+              >
+                Open Classic Inbox
+              </Link>
+              {(previousTurn || hasPreviousDuel) && (
+                <button
+                  type="button"
+                  data-testid="practice-exhausted-back-btn"
+                  onClick={() => void handleBack()}
+                  className="rounded-full border border-surface-border bg-surface-card px-4 py-2 text-xs font-semibold text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
+                >
+                  Back
+                </button>
+              )}
+            </div>
           </div>
         ) : duel?.deck?.wave_complete && !freePlayMode ? (
           <div
