@@ -114,7 +114,7 @@ def _make_answers(prefix: str, guess_value: int) -> list[dict]:
     ]
 
 
-async def test_group_attachment_waits_for_uncommitted_first_daily_save():
+async def _assert_group_attachment_waits_for_uncommitted_first_daily_save():
     """A signed Add must wait even when SELECT FOR UPDATE cannot see the game yet."""
     assert DB_URL is not None
     engine = create_async_engine(DB_URL)
@@ -161,6 +161,8 @@ async def test_group_attachment_waits_for_uncommitted_first_daily_save():
 
 async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypatch):
     assert DB_URL is not None
+    await _assert_group_attachment_waits_for_uncommitted_first_daily_save()
+
     day = date(2025, 11, 15)
     prev_day = date(2025, 11, 14)
 
