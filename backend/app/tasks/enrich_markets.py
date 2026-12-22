@@ -1764,6 +1764,8 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
             r"T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
         )
+        # #13917: `rank` is shared by tied options, so `fo.id` settles the order. The
+        # first eight go to the model, and a tie must not decide which eight they are.
         rows = await read_session.execute(_text("""
             SELECT fm.id, fm.name, fm.source, fm.status,
                    COALESCE(fm.llm_sport_category, fm.category, 'other') AS category,
@@ -1775,7 +1777,7 @@ async def enrich_cu_v2_profiles(limit: int = 125):
                        'name', fo.name,
                        'prob', fo.current_probability,
                        'move', fo.probability_change_24h
-                   ) ORDER BY fo.rank ASC NULLS LAST)
+                   ) ORDER BY fo.rank ASC NULLS LAST, fo.id ASC)
                     FROM futures_outcomes fo
                     WHERE fo.market_id = fm.id
                     LIMIT 8
