@@ -746,8 +746,9 @@ def test_interval_overlap_skip_agrees_with_exhaustive_search():
                 )
 
 
-def test_crowded_interval_preserves_the_last_pair_without_scanning_every_pair(
-    templates, monkeypatch
+@pytest.mark.parametrize("alternating", [False, True])
+def test_crowded_interval_preserves_eligible_pairs_without_scanning_every_pair(
+    templates, monkeypatch, alternating
 ):
     calls = 0
     old = engine._yardstick_skip
@@ -774,6 +775,8 @@ def test_crowded_interval_preserves_the_last_pair_without_scanning_every_pair(
             if i < n - 1
             else "Hurdles race winner"
         )
+        if alternating and not left and i % 2 and i < n - 1:
+            title = f"Supply option changes monthly away {i}"
         name = "Team Birch" if i == 0 or (not left and i % 2 == 0) else "Team Arbor"
         rows.append(
             dict(
@@ -796,5 +799,29 @@ def test_crowded_interval_preserves_the_last_pair_without_scanning_every_pair(
             for c in engine._frame_candidates(data, None, [])
             if c.generator.startswith("G5")
         ]
-        assert pairs == [{rows[0]["atom_id"], rows[-1]["atom_id"]}]
-        assert 0 < calls < 4 * n
+        expected = range(n // 2 + 1, n // 2 + 9, 2) if alternating else [-1]
+        assert pairs == [{rows[0]["atom_id"], rows[j]["atom_id"]} for j in expected]
+        assert 0 < calls < (6 if alternating else 4) * n
+
+
+def test_repeated_blockers_skip_only_proven_conflicts():
+    rng = random.Random(16304)
+    for n in (13, 32, 77, 257):
+        words = [set(rng.sample(range(15), rng.randrange(16))) for _ in range(n)]
+        for i in range(0, n, 3):
+            words[i] = {1, 2, 3, i + n}
+        unknown = ("", None, "unknown")
+        columns = [
+            [rng.choice([*unknown, *range(k)]) for _ in words] for k in (2, 19, 75)
+        ]
+        remaining = engine._common_vetoes(words, [(col, None) for col in columns])
+        for i, anchor in enumerate(words):
+            mask = remaining(i)
+            for j in range(i + 1, n):
+                if not mask & (1 << j):
+                    assert any(
+                        col[i] == col[j] and col[j] not in unknown for col in columns
+                    ) or (engine._set_jaccard(anchor, words[j]) > engine._LEXICAL_LIMIT)
+    # Twelve of 25 tokens overlap. Equality at the threshold stays eligible.
+    words = [set(range(12)), set(range(25)), set(range(25))]
+    assert engine._common_vetoes(words, [])(0) & 6 == 6
