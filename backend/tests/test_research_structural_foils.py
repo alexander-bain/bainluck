@@ -236,3 +236,54 @@ def test_half_point_and_no_study_labels(monkeypatch):
     monkeypatch.setattr(graded_card, "rendered_percent", lambda p: 0)
     with pytest.raises(ValueError, match="display"):
         sf.compile_pairs(**data)
+
+
+@pytest.mark.parametrize("i", range(4))
+def test_condition_cannot_be_removed_even_with_reapproval(i):
+    a, b = fixture(i)
+    data = proposal([a, b])
+    pop = population(**args([a, b]))
+    for end in ("June", "July"):
+        for prefix in (
+            "The quartet plays by ",
+            "The brass quartet performs its first outdoor concert of the festival season before the end of ",
+        ):
+            label = prefix + end
+            data["evidence"][a.key] = replace(fact(a), label=label)
+            review = sf.proposal(
+                pop, (a.key, b.key), tuple(sf.GENERATORS)[i], data["evidence"]
+            )
+            data["approvals"] = {review: True}
+            result = sf.compile_pairs(**data)
+            if len(label) > 90:
+                assert not result
+            else:
+                output = result[a.key, b.key]
+                assert output["bundle"]["members"][0]["label"] == label
+                assert output["draft"]["card"]["preview_rows"][0]["label"] == label
+
+
+def test_approved_pairs_are_not_limited_by_scout_budget():
+    ms = []
+    for i in range(20):
+        a, b = fixture(4 * i + 3)
+        ms.extend(
+            [replace(a, price=(280 + i) / 1000), replace(b, price=(35 + i) / 1000)]
+        )
+    data = args(ms)
+    pop = population(**data)
+    evidence = {m.key: fact(m) for m in ms}
+    assert len(sf.scout(pop, valence={})) == 320
+    assert len(sf.scout(pop, valence={}, probes=32)) == 400
+    wanted = {(a.key, b.key) for a, b in zip(ms[::2], ms[1::2], strict=True)}
+    approvals = {
+        sf.proposal(pop, keys, "wallet_vs_world", evidence): True for keys in wanted
+    }
+    assert (
+        set(sf.compile_pairs(**data, evidence=evidence, approvals=approvals)) == wanted
+    )
+    # Wrong family approval cannot confer a structural relation.
+    other = {
+        sf.proposal(pop, keys, "probability_foil", evidence): True for keys in wanted
+    }
+    assert not sf.compile_pairs(**data, evidence=evidence, approvals=other)

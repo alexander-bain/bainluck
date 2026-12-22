@@ -8,7 +8,7 @@ and independent Tier 2 approvals keyed by the exact proposed pair digest.
 import math
 from bisect import bisect_left
 from collections import defaultdict
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 
 from . import competitive, topic_priors
 from .multi_index_retrieval import population, redundant
@@ -228,6 +228,13 @@ def _cleared(m, e):
     )
 
 
+@dataclass(frozen=True, order=True)
+class Review:
+    members: tuple[str, str]
+    family: str
+    digest: str
+
+
 def proposal(pop, keys, family, evidence):
     """Bind the ordered copy, probabilities and structural facts, not vector axes."""
     rows = []
@@ -235,7 +242,7 @@ def proposal(pop, keys, family, evidence):
         m = asdict(pop.markets[k])
         del m["vector"]
         rows.append((m, asdict(evidence[k])))
-    return sha256_json([family, rows])
+    return Review(tuple(keys), family, sha256_json([family, rows]))
 
 
 def _compile(pop, keys, family, evidence, digest):
@@ -327,24 +334,49 @@ def compile_pairs(
         and k in evidence
         and _cleared(m, evidence[k])
     }
-    leads = scout(
-        replace(pop, markets=safe), valence={k: evidence[k].valence for k in safe}
-    )
+    # Revisit the actual reviewed edges. A bounded scout is not an
+    # exhaustive set, and must never be used as an approval lookup.
+    from app.utils.exceptional_discover_cards import clean_reader_option_label
+
     result = {}
-    for keys, (families, distance) in leads.items():
+    valence = {k: evidence[k].valence for k in safe}
+    if any(type(v) is not int or v not in (-1, 0, 1) for v in valence.values()):
+        raise ValueError("invalid valence")
+    for review in sorted(
+        r for r, v in approvals.items() if isinstance(r, Review) and v is True
+    ):
+        keys = review.members
+        family = review.family
         a, b = keys
+        if a >= b or keys in result or a not in safe or b not in safe:
+            continue
+        if proposal(pop, keys, family, evidence) != review:
+            continue
+        # Confirm complementary roles, shared index key and every veto,
+        # even for a freshly signed proposal.
+        roles = set(_roles(safe[b]))
+        if not any(
+            f == family and (f, tag, -role) in roles for f, tag, role in _roles(safe[a])
+        ):
+            continue
+        if not _valid(pop, safe[a], safe[b], family, valence):
+            continue
         same = competitive.cluster_key(evidence[a].scope) == competitive.cluster_key(
             evidence[b].scope
         )
-        for family in families:
-            if same != (family == "fate_paradox"):
-                continue
-            digest = proposal(pop, keys, family, evidence)
-            if approvals.get(digest) is True:
-                result[keys] = {
-                    **_compile(pop, keys, family, evidence, digest),
-                    "family": family,
-                    "distance": distance,
-                }
-                break
+        if same != (family == "fate_paradox"):
+            continue
+        # Only final reader copy can be approved. Reject changes from either
+        # cleaning or truncation, including when both renderers agree.
+        if any(
+            clean_reader_option_label(evidence[k].label, max_len=90)
+            != evidence[k].label
+            for k in keys
+        ):
+            continue
+        result[keys] = {
+            **_compile(pop, keys, family, evidence, review.digest),
+            "family": family,
+            "distance": _distance(safe[a].vector, safe[b].vector),
+        }
     return result
