@@ -4615,13 +4615,21 @@ struct DailyGameView12619: View {
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
             incomingGroupCode: parsed.groupCode,
-            store: groupStore
+            store: groupStore,
+            persistKeptCodeBeforeSubmit: false
         )
         if joinLinkGeneration548 != joinStartLinkGeneration
             || joinAccountGeneration548 != joinStartAccountGeneration {
-            if joinLinkGeneration548 == joinStartLinkGeneration,
-               groupStore.keptGroupCode == parsed.groupCode {
-                groupStore.saveKeptGroupCode(previousKeptCode)
+            if joinLinkGeneration548 == joinStartLinkGeneration {
+                if groupStore.keptGroupCode == parsed.groupCode {
+                    groupStore.saveKeptGroupCode(previousKeptCode)
+                }
+                if keptGroupCodeState == parsed.groupCode {
+                    keptGroupCodeState = previousKeptCode
+                }
+                if joinedGroupCodeOverride548 == parsed.groupCode {
+                    joinedGroupCodeOverride548 = nil
+                }
             }
             await reloadLatestActiveBoardAfterStaleJoin548(dayPT: dayPT)
             return nil
@@ -4632,6 +4640,27 @@ struct DailyGameView12619: View {
             }
             return groupBoardVM.submissionError ?? "Could not join that group right now."
         }
+        if case .loaded(let loaded) = groupBoardVM.state, loaded.groupCode == result.groupCode {
+            // Already updated from submitter response.
+        } else {
+            await groupBoardVM.load(groupCode: result.groupCode, day: dayPT)
+        }
+        if joinLinkGeneration548 != joinStartLinkGeneration
+            || joinAccountGeneration548 != joinStartAccountGeneration {
+            if joinLinkGeneration548 == joinStartLinkGeneration {
+                if groupStore.keptGroupCode == parsed.groupCode {
+                    groupStore.saveKeptGroupCode(previousKeptCode)
+                }
+                if keptGroupCodeState == parsed.groupCode {
+                    keptGroupCodeState = previousKeptCode
+                }
+                if joinedGroupCodeOverride548 == parsed.groupCode {
+                    joinedGroupCodeOverride548 = nil
+                }
+            }
+            await reloadLatestActiveBoardAfterStaleJoin548(dayPT: dayPT)
+            return nil
+        }
         groupStore.saveKeptGroupCode(result.groupCode)
         keptGroupCodeState = result.groupCode
         if let sender = parsed.senderNickname {
@@ -4641,20 +4670,6 @@ struct DailyGameView12619: View {
         joinedGroupCodeOverride548 = result.groupCode
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
-        if case .loaded(let loaded) = groupBoardVM.state, loaded.groupCode == result.groupCode {
-            // Already updated from submitter response.
-        } else {
-            await groupBoardVM.load(groupCode: result.groupCode, day: dayPT)
-        }
-        if joinLinkGeneration548 != joinStartLinkGeneration
-            || joinAccountGeneration548 != joinStartAccountGeneration {
-            if joinLinkGeneration548 == joinStartLinkGeneration,
-               groupStore.keptGroupCode == parsed.groupCode {
-                groupStore.saveKeptGroupCode(previousKeptCode)
-            }
-            await reloadLatestActiveBoardAfterStaleJoin548(dayPT: dayPT)
-            return nil
-        }
         syncWinnerCrownFromLoadedBoard()
         syncBoardEntryIdToAccountIfNeeded(
             pack: pack,

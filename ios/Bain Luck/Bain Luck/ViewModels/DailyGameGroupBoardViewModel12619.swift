@@ -238,10 +238,13 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         stepTimes: [Int],
         incomingGroupCode: String?,
         store: DailyGameGroupStore12619,
+        persistKeptCodeBeforeSubmit: Bool = true,
         codeGenerator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
         playerNumberGenerator: () -> Int = { Int.random(in: 1000...9999) }
     ) async -> (groupCode: String, nickname: String, posted: Bool) {
-        if let incomingGroupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(incomingGroupCode) {
+        if persistKeptCodeBeforeSubmit,
+           let incomingGroupCode,
+           DailyGameGroupBoardLogic12619.isValidGroupCode(incomingGroupCode) {
             store.saveKeptGroupCode(incomingGroupCode)
         }
         let code = (incomingGroupCode.flatMap { DailyGameGroupBoardLogic12619.isValidGroupCode($0) ? $0 : nil })

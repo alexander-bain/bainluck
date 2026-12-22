@@ -1752,6 +1752,337 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 10. Cold restart while held + account switch during second await (Coordinator 7933817357 / Checker 7933313369)
+
+    func testAccountSwitchDuringSecondAwaitAndColdRestartWhileHeldKeepActiveAndPersistedGroup548() async throws {
+        final class JoinHostState: ObservableObject {
+            @Published var routeGroup: String?
+            @Published var accountUserId: String?
+            init(routeGroup: String?, accountUserId: String?) {
+                self.routeGroup = routeGroup
+                self.accountUserId = accountUserId
+            }
+        }
+        struct WrapperView: View {
+            @ObservedObject var hostState: JoinHostState
+            let vm: DailyGameViewModel12619
+            let grpVM: DailyGameGroupBoardViewModel12619
+            let store: DailyGameGroupStore12619
+            let pubVM: DailyGamePublicBoardViewModel12619
+            let sync: DailyGameAccountSyncController15290
+            let autoSender: DailyGameBoardAutoSenderCall211
+            var body: some View {
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        isSignedIn: true,
+                        accountUserId: hostState.accountUserId,
+                        playerName: "Sora",
+                        groupCode: hostState.routeGroup,
+                        groupBoardVM: grpVM,
+                        groupStore: store,
+                        publicBoardVM: pubVM,
+                        accountSyncController: sync,
+                        boardAutoSender: autoSender,
+                        initialMoreDetailsExpanded15642: true
+                    )
+                }
+            }
+        }
+        final class AsyncGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entered = false
+            private var released = false
+            private var enterCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+            func markEntered() {
+                lock.lock(); entered = true; let c = enterCont; enterCont = nil; lock.unlock(); c?.resume()
+            }
+            func waitEntered() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if entered { lock.unlock(); cont.resume() }
+                    else { enterCont = cont; lock.unlock() }
+                }
+            }
+            func release() {
+                lock.lock(); released = true; let c = releaseCont; releaseCont = nil; lock.unlock(); c?.resume()
+            }
+            func waitRelease() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if released { lock.unlock(); cont.resume() }
+                    else { releaseCont = cont; lock.unlock() }
+                }
+            }
+        }
+
+        let edition = try Self.makeFixtureEdition()
+        let pack = edition.pack
+        let ownPicks = DailyGameScoring12619.submissionAnswers(pack: pack, answers: [0, 1, 64])
+        let boardA = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "group548a",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 11, nickname: "Ren", answers: [1, 0, 20], stepTimes: [5, 5, 5], points: 20, stepPoints: [10, 5, 5], totalTimeSeconds: 15),
+                DailyGameGroupBoardEntry12619(entryId: 12, nickname: "Sora", answers: ownPicks, stepTimes: [5, 5, 5], points: 180, stepPoints: [60, 60, 60], totalTimeSeconds: 15),
+            ]
+        )
+        let boardB = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "group548b",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 21, nickname: "Mina", answers: [1, 0, 25], stepTimes: [6, 6, 6], points: 25, stepPoints: [10, 5, 10], totalTimeSeconds: 18),
+                DailyGameGroupBoardEntry12619(entryId: 22, nickname: "Sora", answers: ownPicks, stepTimes: [6, 6, 6], points: 180, stepPoints: [60, 60, 60], totalTimeSeconds: 18),
+            ]
+        )
+        let boardC = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "group548c",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 31, nickname: "Kai", answers: [1, 0, 30], stepTimes: [4, 4, 4], points: 30, stepPoints: [10, 10, 10], totalTimeSeconds: 12),
+                DailyGameGroupBoardEntry12619(entryId: 32, nickname: "Sora", answers: ownPicks, stepTimes: [4, 4, 4], points: 180, stepPoints: [60, 60, 60], totalTimeSeconds: 12),
+            ]
+        )
+        let boards = ["group548a": boardA, "group548b": boardB, "group548c": boardC]
+
+        func makeVM() async throws -> DailyGameViewModel12619 {
+            let vm = DailyGameViewModel12619(
+                loader: { edition },
+                tracker: DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "Call548S2T.\(UUID().uuidString)")!, endpointURLProvider: { nil }, deliveryAllowed: { false }),
+                anonymousBackTomorrowRecorder: { _ in },
+                runClockLoop: false
+            )
+            await vm.load(restoreSavedCompletion: false, expectedDayPT: edition.day)
+            vm.seedForTesting(edition, startAtIndex: 2, answers: [0, 1, 64], phase: .finished)
+            return vm
+        }
+        func mount(_ wrapper: WrapperView) -> (UIViewController, UIWindow) {
+            DailyGameAXTreeCall227.ensureAutomationEnabled()
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 1800)
+            let host = hostForMeasurement(wrapper.environment(\.colorScheme, .light), at: .large)
+            host.view.frame = bounds
+            let win = UIWindow(frame: bounds)
+            win.rootViewController = host
+            win.isHidden = false
+            win.makeKeyAndVisible()
+            return (host, win)
+        }
+        func pump(_ host: UIViewController, timeout: TimeInterval = 5, _ cond: () -> Bool) async -> Bool {
+            let dl = Date().addingTimeInterval(timeout)
+            while Date() < dl {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                if cond() { return true }
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            return cond()
+        }
+        func findTextField(in view: UIView) -> UITextField? {
+            if let tf = view as? UITextField,
+               tf.accessibilityIdentifier == "dailyGame12619.groupBoard.joinField"
+                || tf.placeholder == DailyGameCopy12619.boardJoinPlaceholder {
+                return tf
+            }
+            for sub in view.subviews {
+                if let found = findTextField(in: sub) { return found }
+            }
+            return nil
+        }
+        func submitJoin(in host: UIViewController, code: String) async throws {
+            var tf: UITextField?
+            let gotTF = await pump(host) {
+                tf = findTextField(in: host.view)
+                return tf != nil
+            }
+            XCTAssertTrue(gotTF)
+            guard let field = tf else { return }
+            field.becomeFirstResponder()
+            field.text = ""
+            field.insertText(code)
+            field.sendActions(for: .editingChanged)
+            _ = await pump(host, timeout: 0.4) { field.text == code }
+            var btn: NSObject?
+            let gotBtn = await pump(host) {
+                btn = DailyGameAXTreeCall227.element(identifiedBy: "dailyGame12619.groupBoard.joinSubmit", in: host)
+                    ?? DailyGameAXTreeCall227.element(in: host) { $0 == DailyGameCopy12619.boardJoinCTA }
+                return btn != nil
+            }
+            XCTAssertTrue(gotBtn)
+            XCTAssertTrue(btn?.accessibilityActivate() ?? false)
+        }
+
+        // Case A: Cold restart while first Join B post is held — fresh store must NEVER contain group548b.
+        for priorKept in [Optional("group548a"), nil] {
+            let suite = "Call548Cold.\(priorKept ?? "nil").\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            store.saveBoardName("Sora")
+            store.saveKeptGroupCode(priorKept)
+            let gatePost = AsyncGate()
+            let grpVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in boards[code]! },
+                submitter: { code, _ in
+                    if code == "group548b" {
+                        gatePost.markEntered()
+                        await gatePost.waitRelease()
+                    }
+                    return boards[code]!
+                }
+            )
+            let vm = try await makeVM()
+            let sync = DailyGameAccountSyncController15290(store: DailyGameAccountSyncStore15290(defaults: UserDefaults(suiteName: "Call548ColdSy.\(UUID().uuidString)")!))
+            sync.seedForTesting(state: .saved)
+            let autoSender = DailyGameBoardAutoSenderCall211(
+                store: store,
+                tracker: DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "Call548ColdT.\(UUID().uuidString)")!, endpointURLProvider: { nil }, deliveryAllowed: { false }),
+                submitter: { code, _ in boards[code]! },
+                codeGenerator: { "group548a" },
+                playerNumberGenerator: { 4401 }
+            )
+            let hostState = JoinHostState(routeGroup: nil, accountUserId: "user-548-1")
+            let (host, win) = mount(WrapperView(
+                hostState: hostState, vm: vm, grpVM: grpVM, store: store,
+                pubVM: DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                    DailyGamePublicBoardResponse12619(day: edition.day, editionCode: edition.editionCode, totalCount: 0, page: 1, totalPages: 1, entries: [])
+                }),
+                sync: sync, autoSender: autoSender
+            ))
+            defer { win.isHidden = true; win.rootViewController = nil }
+
+            _ = await pump(host, timeout: 0.25) { false }
+            if priorKept == nil {
+                store.saveKeptGroupCode(nil)
+            }
+            XCTAssertEqual(store.keptGroupCode, priorKept, "prior=\(priorKept ?? "nil"): keptGroupCode before Join B must equal priorKept")
+
+            try await submitJoin(in: host, code: "group548b")
+            await gatePost.waitEntered()
+            let freshDuringPost = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: suite)!)
+            XCTAssertEqual(freshDuringPost.keptGroupCode, priorKept, "prior=\(priorKept ?? "nil"): fresh store while Join B post is held must NOT persist group548b")
+            gatePost.release()
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+
+        // Case B: Account switch during second await (groupBoardVM.load for B) with NO route and NO restored game.
+        // Both persisted store AND active displayed legends must stay on A (never B).
+        do {
+            let suite = "Call548S2.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            store.saveBoardName("Sora")
+            store.saveKeptGroupCode("group548a")
+            store.recordSubmitted(groupCode: "group548a", dayPT: edition.day, nickname: "Sora", entryId: 12, entryKey: "k-a")
+            store.recordSubmitted(groupCode: "group548b", dayPT: edition.day, nickname: "Sora", entryId: 22, entryKey: "k-b")
+            let gateLoadB = AsyncGate()
+            let grpVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in
+                    if code == "group548b" {
+                        gateLoadB.markEntered()
+                        await gateLoadB.waitRelease()
+                    }
+                    return boards[code]!
+                },
+                submitter: { code, _ in boards[code]! }
+            )
+            await grpVM.load(groupCode: "group548a", day: edition.day)
+            let vm = try await makeVM()
+            let sync = DailyGameAccountSyncController15290(store: DailyGameAccountSyncStore15290(defaults: UserDefaults(suiteName: "Call548S2Sy.\(UUID().uuidString)")!))
+            sync.seedForTesting(state: .saved)
+            let autoSender = DailyGameBoardAutoSenderCall211(
+                store: store,
+                tracker: DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "Call548S2T.\(UUID().uuidString)")!, endpointURLProvider: { nil }, deliveryAllowed: { false }),
+                submitter: { code, _ in boards[code]! },
+                codeGenerator: { "group548a" },
+                playerNumberGenerator: { 4402 }
+            )
+            let hostState = JoinHostState(routeGroup: nil, accountUserId: "user-548-first")
+            let (host, win) = mount(WrapperView(
+                hostState: hostState, vm: vm, grpVM: grpVM, store: store,
+                pubVM: DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                    DailyGamePublicBoardResponse12619(day: edition.day, editionCode: edition.editionCode, totalCount: 0, page: 1, totalPages: 1, entries: [])
+                }),
+                sync: sync, autoSender: autoSender
+            ))
+            defer { win.isHidden = true; win.rootViewController = nil }
+
+            try await submitJoin(in: host, code: "group548b")
+            await gateLoadB.waitEntered()
+            // Switch accounts during the second await (groupBoardVM.load for B).
+            hostState.accountUserId = "user-548-second"
+            _ = await pump(host, timeout: 0.25) { false }
+            let freshDuringLoad = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: suite)!)
+            XCTAssertEqual(freshDuringLoad.keptGroupCode, "group548a", "Second await held: persisted store must remain on A")
+            gateLoadB.release()
+            try? await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(store.keptGroupCode, "group548a", "Second await account switch: store must remain on A")
+            let relaunched = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: suite)!)
+            XCTAssertEqual(relaunched.keptGroupCode, "group548a", "Second await account switch: relaunched store must remain on A")
+            let stayedOnA = await pump(host) {
+                let s = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+                return s.filter { $0.contains("Ren") && $0.contains("Sora") && $0.contains("Pure Luck") }.count >= 2
+            }
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            XCTAssertTrue(stayedOnA, "Second await account switch: active legends must stay on A (Ren/Sora/Pure Luck): \(strings)")
+            XCTAssertFalse(strings.contains { $0.contains("Mina") && $0.contains("Pure Luck") }, "Second await account switch: active legends must NOT show B (Mina): \(strings)")
+        }
+
+        // Case C: Newer link C arriving during second await must be respected (not rolled back to A).
+        do {
+            let suite = "Call548S2C.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            store.saveBoardName("Sora")
+            store.saveKeptGroupCode("group548a")
+            store.recordSubmitted(groupCode: "group548a", dayPT: edition.day, nickname: "Sora", entryId: 12, entryKey: "k-a")
+            store.recordSubmitted(groupCode: "group548b", dayPT: edition.day, nickname: "Sora", entryId: 22, entryKey: "k-b")
+            let gateLoadB = AsyncGate()
+            let grpVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in
+                    if code == "group548b" {
+                        gateLoadB.markEntered()
+                        await gateLoadB.waitRelease()
+                    }
+                    return boards[code]!
+                },
+                submitter: { code, _ in boards[code]! }
+            )
+            await grpVM.load(groupCode: "group548a", day: edition.day)
+            let vm = try await makeVM()
+            let sync = DailyGameAccountSyncController15290(store: DailyGameAccountSyncStore15290(defaults: UserDefaults(suiteName: "Call548S2CSy.\(UUID().uuidString)")!))
+            sync.seedForTesting(state: .saved)
+            let autoSender = DailyGameBoardAutoSenderCall211(
+                store: store,
+                tracker: DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "Call548S2CT.\(UUID().uuidString)")!, endpointURLProvider: { nil }, deliveryAllowed: { false }),
+                submitter: { code, _ in boards[code]! },
+                codeGenerator: { "group548a" },
+                playerNumberGenerator: { 4404 }
+            )
+            let hostState = JoinHostState(routeGroup: nil, accountUserId: "user-548-first")
+            let (host, win) = mount(WrapperView(
+                hostState: hostState, vm: vm, grpVM: grpVM, store: store,
+                pubVM: DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                    DailyGamePublicBoardResponse12619(day: edition.day, editionCode: edition.editionCode, totalCount: 0, page: 1, totalPages: 1, entries: [])
+                }),
+                sync: sync, autoSender: autoSender
+            ))
+            defer { win.isHidden = true; win.rootViewController = nil }
+
+            try await submitJoin(in: host, code: "group548b")
+            await gateLoadB.waitEntered()
+            hostState.routeGroup = "group548c"
+            _ = await pump(host, timeout: 0.25) { false }
+            gateLoadB.release()
+            try? await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(store.keptGroupCode, "group548c", "Newer link C during second await must stay in store")
+            let relaunched = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: suite)!)
+            XCTAssertEqual(relaunched.keptGroupCode, "group548c", "Newer link C during second await must survive relaunch")
+        }
+    }
 }
 
 private nonisolated final class Call548AccountStub: URLProtocol, @unchecked Sendable {
