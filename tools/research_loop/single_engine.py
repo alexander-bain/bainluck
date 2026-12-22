@@ -1350,10 +1350,20 @@ def _fit_logistic_sparse_or_dense(
         res = minimize(obj, params0, method="L-BFGS-B", jac=True, options={"maxiter": 200})
         return res.x[:-1].copy(), float(res.x[-1])
 
-    # Pure-Python fallback for sparse dict list
+    # Preserve dense column positions when the optional solver is absent.
+    # The sparse optimizer otherwise ignores every dense training row.
+    dense = not isinstance(X[0], dict)
+    if dense:
+        width = len(X[0])
+        X = [{j: float(x) for j, x in enumerate(row) if x} for row in X]
     w_dict: dict[int, float] = {}
     b = b0
     lr = 0.5
+    if dense:
+        # Bound the logistic Hessian by the weighted mean squared row norm,
+        # including the intercept. Correlated tabular columns can be large.
+        norm2 = sum(wi * sum(x*x for x in row.values()) for wi, row in zip(sw, X))
+        lr = min(lr, 1.0 / (l2 + 0.25 * (1.0 + norm2 / w_sum)))
     for _ in range(80):
         grad_w: dict[int, float] = defaultdict(float)
         grad_b = 0.0
@@ -1367,6 +1377,8 @@ def _fit_logistic_sparse_or_dense(
         for k, g in grad_w.items():
             w_dict[k] = w_dict.get(k, 0.0) - lr * (g + l2 * w_dict.get(k, 0.0))
         b -= lr * grad_b
+    if dense:
+        return [w_dict.get(j, 0.0) for j in range(width)], b
     return w_dict, b
 
 
