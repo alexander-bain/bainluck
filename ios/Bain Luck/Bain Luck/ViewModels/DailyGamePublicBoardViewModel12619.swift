@@ -260,6 +260,8 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString()
         let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
         if case .loaded = state, lastLoadedRequestKey == requestKey {
+            requestNumber += 1
+            isRefreshing = false
             return
         }
         await load(day: requestedDay, page: targetPage, entryId: entryId, groupCode: groupCode)
@@ -320,7 +322,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                     || entryId == currentActiveEntryId
                 if sameEntryOrCurrentRequest {
                     conflictedDayGroups545.insert(responseConflictKey)
-                    if currentRequest == requestNumber || !isDifferentGroupOrDay {
+                    if !isDifferentGroupOrDay {
                         lastLoadDetectedConflict545 = true
                     }
                 }
@@ -343,14 +345,22 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             if detectedActiveConflict {
                 conflictedDayGroups545.insert(activeConflictKey)
             }
-            let detectedConflict = detectedRequestConflict || detectedActiveConflict
-            if detectedConflict {
+            let activeGroupConflict = (currentActiveGroup == groupCode)
+                ? detectedRequestConflict
+                : detectedActiveConflict
+            if activeGroupConflict {
                 lastLoadDetectedConflict545 = true
                 refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 if !hasExistingBoard {
                     state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
                     lastLoadedRequestEntryId545 = nil
                 }
+                if currentRequest == requestNumber {
+                    isRefreshing = false
+                }
+                return
+            }
+            if detectedRequestConflict {
                 if currentRequest == requestNumber {
                     isRefreshing = false
                 }
@@ -404,7 +414,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                     )) {
                 conflictedDayGroups545.remove("\(response.day)|")
             }
-            let stillConflicted = conflictedDayGroups545.contains(responseConflictKey)
+            let stillConflicted = (currentActiveGroup == groupCode && conflictedDayGroups545.contains(responseConflictKey))
                 || conflictedDayGroups545.contains(activeConflictKey)
                 || conflictedDayGroups545.contains("\(response.day)|")
             lastLoadDetectedConflict545 = stillConflicted
