@@ -91,3 +91,20 @@ def test_held_labels_and_small_support():
     cards = [SimpleNamespace(answer=g, wave="a") for g in ("great", "keep")]
     r = m.summarize(cards, [0, 1], [1, 2], {"baseline": [1, 0]}, [0, 1])
     assert r["baseline"]["auc"] is r["baseline"]["top20"] is None
+
+
+def test_grade_coverage_is_exact_and_order_free():
+    rows = [
+        SimpleNamespace(ids=(i,), entry={"live_feed_pos": i, "rank": i + 1})
+        for i in range(1, 21)
+    ]
+    r = m.page_coverage(rows, rows[::-1], "rank")
+    assert (
+        r["graded_page_slots"],
+        r["graded_challenger_slots"],
+        r["page_overlap"],
+    ) == (20, 19, 19)
+    assert not r["complete_lists"]
+    rows[0].entry["rank"] = 3
+    with pytest.raises(ValueError):
+        m.page_coverage(rows, rows, "rank")

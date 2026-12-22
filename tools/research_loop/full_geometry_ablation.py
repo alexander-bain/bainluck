@@ -172,10 +172,10 @@ def summarize(cards, folds, roots, scores, ids, *, draws=2000):
 
 
 def benchmark(a, files, ranker, *, single=False, extra=None):
-    """Use the original connected folds. Extra learner gets training responses only."""
+    """Pass only training responses and wave strata to the optional pair ranker."""
     import numpy as np
 
-    check(a.linked)
+    check(a.linked and not (single and extra))
     V = vectors(
         files("geometry/embeddings_index.json"),
         files.blobs["geometry/embeddings_f16.bin"],
@@ -257,6 +257,7 @@ def benchmark(a, files, ranker, *, single=False, extra=None):
                 y[train],
                 [roots[i] for i in train],
                 [legs[i] for i in test],
+                strata=[cards[i].wave for i in train],
             )
     sets = {
         "all": list(range(len(cards))),
@@ -295,6 +296,23 @@ def bound_positions(observation, key, receipt_digest, frozen):
             check(row["type"] == "futures" and row["data"]["id"] == entry["market_id"])
             seen.add(p)
     return len(seen)
+
+
+def page_coverage(live, alt, rank):
+    """Exact card coverage, distinct from a receipt for the original display."""
+    first = [c for c in live if c.entry["live_feed_pos"] <= 20]
+    challenge = [c for c in alt if c.entry[rank] <= 20]
+    for rows, col in ((live, "live_feed_pos"), (alt, rank)):
+        check(
+            len({c.ids for c in rows}) == len(rows) == len({c.entry[col] for c in rows})
+        )
+        check(all(type(c.entry[col]) is int and c.entry[col] >= 1 for c in rows))
+    return {
+        "graded_page_slots": len(first),
+        "graded_challenger_slots": len(challenge),
+        "page_overlap": len({c.ids for c in first} & {c.ids for c in challenge}),
+        "complete_lists": len(first) == len(challenge) == 20,
+    }
 
 
 def compare_feed(a, files):
@@ -339,11 +357,12 @@ def compare_feed(a, files):
         n = min(len(live), len(alt), 20)
         result[w] = {
             "bound": bound,
-            "graded_page_slots": sum(c.entry["live_feed_pos"] <= 20 for c in live),
+            **page_coverage(live, alt, v + "_rank"),
             "live": counts(live),
             "challenger": counts(alt),
             "paired": n,
             "overlap": len({c.ids for c in live} & {c.ids for c in alt}),
+            # No independent first-shown bindings in this export format.
             "verified_top20": None,
         }
         if n:
