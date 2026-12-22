@@ -1387,6 +1387,13 @@ function isWaveSevenBDiscover(row: unknown): row is WaveSevenBDiscoverProspectiv
   ) {
     return false;
   }
+  // Bind exact Fisher p-values to verified Wave 7B Discover readback (#14083#issuecomment-7932730929).
+  if (
+    row.fisher_p.fresh_vs_random_playable !== 0.067 ||
+    row.fisher_p.fresh_vs_random_great !== 0.276
+  ) {
+    return false;
+  }
 
   if (
     !exactFields(row.ranking, [
@@ -1414,8 +1421,16 @@ function isWaveSevenBDiscover(row: unknown): row is WaveSevenBDiscoverProspectiv
   }
   if (row.ranking.exact_total !== row.overall.total) return false;
   if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
-  // Bind exact-match count to verified Wave 7B Discover readback (#14083#issuecomment-7932730929).
-  return row.ranking.exact_correct === 12;
+  // Bind ranking statistics and exact-match count to verified Wave 7B Discover readback (#14083#issuecomment-7932730929).
+  return (
+    row.ranking.auc_great_model === 0.705 &&
+    row.ranking.auc_playable_model === 0.747 &&
+    row.ranking.brier_great_model === 0.491 &&
+    row.ranking.auc_great_all === 0.747 &&
+    row.ranking.auc_playable_all === 0.791 &&
+    row.ranking.brier_great_all === 0.437 &&
+    row.ranking.exact_correct === 12
+  );
 }
 
 function isWaveSevenBCombos(row: unknown): row is WaveSevenBComboProspective {
@@ -1520,13 +1535,21 @@ function isWaveSevenBCombos(row: unknown): row is WaveSevenBComboProspective {
   }
   if (row.ranking.exact_total !== row.overall.total) return false;
   if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
-  // Bind exact-match count to verified Wave 7B Combos addendum (#14083#issuecomment-7933749571).
-  return row.ranking.exact_correct === 6;
+  // Bind ranking statistics (#14083#issuecomment-7932730929) and exact-match count (#14083#issuecomment-7933749571).
+  return (
+    row.ranking.rubric_auc_great_model === 0.936 &&
+    row.ranking.rubric_auc_playable_model === 0.583 &&
+    row.ranking.rubric_auc_great_all === 0.521 &&
+    row.ranking.rubric_auc_playable_all === 0.59 &&
+    row.ranking.brier_great_model === 0.55 &&
+    row.ranking.brier_great_all === 0.46 &&
+    row.ranking.exact_correct === 6
+  );
 }
 
 function isWaveSevenBProspective(row: unknown): row is WaveSevenBProspective {
   if (!exactFields(row, ["cumulative_cards", "discover", "combinations"])) return false;
-  if (!count(row.cumulative_cards) || row.cumulative_cards === 0) return false;
+  if (!count(row.cumulative_cards) || row.cumulative_cards !== 750) return false;
   if (!isWaveSevenBDiscover(row.discover)) return false;
   if (!isWaveSevenBCombos(row.combinations)) return false;
   return row.cumulative_cards >= row.discover.overall.total + row.combinations.overall.total;

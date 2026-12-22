@@ -395,4 +395,64 @@ describe("loadCombinationsStudy", () => {
       expect(loadCombinationsStudy(copy)).toBeNull();
     }
   });
+
+  it("rejects mutated Wave 7B cumulative count, Fisher p-values, AUCs, and Brier scores", () => {
+    // Combined mutation reported by Checker must be rejected.
+    const combined = cloneRaw();
+    combined.wave_seven_b_prospective.combinations.ranking.rubric_auc_great_model = 1;
+    combined.wave_seven_b_prospective.combinations.ranking.rubric_auc_great_all = 0;
+    combined.wave_seven_b_prospective.discover.fisher_p.fresh_vs_random_playable = 0.001;
+    combined.wave_seven_b_prospective.cumulative_cards = 751;
+    expect(loadCombinationsStudy(combined)).toBeNull();
+
+    // Cumulative count must be exactly 750.
+    for (const badCumulative of [749, 751, 850]) {
+      const copy = cloneRaw();
+      copy.wave_seven_b_prospective.cumulative_cards = badCumulative;
+      expect(loadCombinationsStudy(copy)).toBeNull();
+    }
+
+    // Discover Fisher p-values must match pinned readback.
+    const badPlayableP = cloneRaw();
+    badPlayableP.wave_seven_b_prospective.discover.fisher_p.fresh_vs_random_playable = 0.001;
+    expect(loadCombinationsStudy(badPlayableP)).toBeNull();
+
+    const badGreatP = cloneRaw();
+    badGreatP.wave_seven_b_prospective.discover.fisher_p.fresh_vs_random_great = 0.277;
+    expect(loadCombinationsStudy(badGreatP)).toBeNull();
+
+    // Discover AUCs and Brier scores reject +0.001 shifts.
+    const discoverRankingFields = [
+      "auc_great_model",
+      "auc_playable_model",
+      "brier_great_model",
+      "auc_great_all",
+      "auc_playable_all",
+      "brier_great_all",
+    ] as const;
+    for (const field of discoverRankingFields) {
+      const copy = cloneRaw();
+      copy.wave_seven_b_prospective.discover.ranking[field] = Number(
+        (copy.wave_seven_b_prospective.discover.ranking[field] + 0.001).toFixed(3)
+      );
+      expect(loadCombinationsStudy(copy)).toBeNull();
+    }
+
+    // Combos AUCs and Brier scores reject +0.001 shifts.
+    const comboRankingFields = [
+      "rubric_auc_great_model",
+      "rubric_auc_playable_model",
+      "rubric_auc_great_all",
+      "rubric_auc_playable_all",
+      "brier_great_model",
+      "brier_great_all",
+    ] as const;
+    for (const field of comboRankingFields) {
+      const copy = cloneRaw();
+      copy.wave_seven_b_prospective.combinations.ranking[field] = Number(
+        (copy.wave_seven_b_prospective.combinations.ranking[field] + 0.001).toFixed(3)
+      );
+      expect(loadCombinationsStudy(copy)).toBeNull();
+    }
+  });
 });
