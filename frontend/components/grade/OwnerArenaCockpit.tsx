@@ -33,13 +33,17 @@ export default function OwnerArenaCockpit({
 }: OwnerArenaCockpitProps) {
   const [tab, setTab] = useState<"impact" | "helpers">("impact");
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   if (!open) return null;
 
   const handleRate = async (userId: number, rateCents: number) => {
     setBusyKey(`rate-${userId}`);
+    setActionError(null);
     try {
       await onUpdateRate(userId, rateCents);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not update that rate.");
     } finally {
       setBusyKey(null);
     }
@@ -48,8 +52,11 @@ export default function OwnerArenaCockpit({
   const handlePaid = async (helper: OwnerHelperRow) => {
     if (helper.unpaid_balance_cents <= 0) return;
     setBusyKey(`pay-${helper.user_id}`);
+    setActionError(null);
     try {
       await onMarkPaid(helper, helper.unpaid_balance_cents);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not record that payout. Tap again to retry safely.");
     } finally {
       setBusyKey(null);
     }
@@ -189,6 +196,14 @@ export default function OwnerArenaCockpit({
           </div>
         ) : (
           <div className="mt-4 space-y-3">
+            {actionError ? (
+              <p
+                data-testid="cockpit-action-error"
+                className="rounded-md border border-accent-danger/30 bg-accent-danger/10 px-3 py-2 text-xs text-accent-danger"
+              >
+                {actionError}
+              </p>
+            ) : null}
             {overview.helpers.length === 0 ? (
               <p className="py-6 text-center text-sm text-text-muted">
                 No helper accounts added yet.

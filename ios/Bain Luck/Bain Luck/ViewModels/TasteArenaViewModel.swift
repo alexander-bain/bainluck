@@ -32,6 +32,8 @@ final class TasteArenaViewModel: ObservableObject {
     @Published private(set) var selectedVerdict: String?
     @Published private(set) var turnResult: TasteArenaTurnResponse?
     @Published private(set) var loading = false
+    @Published private(set) var loadingNext = false
+    @Published private(set) var undoing = false
     @Published private(set) var submitting = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var xpPulse: Int?
@@ -48,12 +50,13 @@ final class TasteArenaViewModel: ObservableObject {
     private var stashedNextDuel: TasteArenaStashedDuel?
     private var duelStartedAt: Date = Date()
     private var elapsedMsSoFar = 0
+    private var pendingPayoutKeys: [String: String] = [:]
     private var nextDuelGeneration = 0
     private var submitGeneration = 0
     private var activeDuelId: String?
 
     var canGoBack: Bool {
-        !submitting && !isRevising && (previousTurn != nil || hasPreviousDuel)
+        !submitting && !undoing && !isRevising && (previousTurn != nil || hasPreviousDuel)
     }
 
     @MainActor
@@ -77,7 +80,7 @@ final class TasteArenaViewModel: ObservableObject {
 
     @MainActor
     func loadNextDuel() async {
-        guard !submitting else { return }
+        guard !submitting && !undoing && !loadingNext else { return }
         errorMessage = nil
         nextDuelGeneration &+= 1
         let targetNextGen = nextDuelGeneration
@@ -97,9 +100,12 @@ final class TasteArenaViewModel: ObservableObject {
             xpPulse = nil
             walletPulseCents = nil
             didStageUp = false
+            loadingNext = false
             duelStartedAt = Date()
             return
         }
+        loadingNext = true
+        defer { if nextDuelGeneration == targetNextGen { loadingNext = false } }
         do {
             let next = try await APIClient.shared.fetchTasteArenaNextDuel()
             guard nextDuelGeneration == targetNextGen else { return }
@@ -116,6 +122,7 @@ final class TasteArenaViewModel: ObservableObject {
         errorMessage = nil
         nextDuelGeneration &+= 1
         let backGen = nextDuelGeneration
+        loadingNext = false
         #if os(iOS)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif
@@ -158,6 +165,8 @@ final class TasteArenaViewModel: ObservableObject {
         // Case 3: Restore from server-side durable profile after fresh launch
         if hasPreviousDuel, let existingClover = clover, let existingWallet = wallet {
             submitGeneration &+= 1
+            undoing = true
+            defer { if nextDuelGeneration == backGen { undoing = false } }
             do {
                 let restored = try await APIClient.shared.undoTasteArenaTurn()
                 guard nextDuelGeneration == backGen else { return }
@@ -212,6 +221,7 @@ final class TasteArenaViewModel: ObservableObject {
                     result: fullResult
                 )
             } catch {
+                guard nextDuelGeneration == backGen else { return }
                 errorMessage = "Could not restore the previous duel."
             }
         }
@@ -219,19 +229,19 @@ final class TasteArenaViewModel: ObservableObject {
 
     @MainActor
     func setGuessA(_ guess: TasteArenaGuessValue) {
-        guard turnResult == nil else { return }
+        guard turnResult == nil, !submitting, !loadingNext, !undoing else { return }
         guessA = guess
     }
 
     @MainActor
     func setGuessB(_ guess: TasteArenaGuessValue) {
-        guard turnResult == nil else { return }
+        guard turnResult == nil, !submitting, !loadingNext, !undoing else { return }
         guessB = guess
     }
 
     @MainActor
     func toggleIssueTag(_ tag: String) {
-        guard turnResult == nil || isRevising else { return }
+        guard (turnResult == nil || isRevising), !submitting, !loadingNext, !undoing else { return }
         if selectedTags.contains(tag) {
             selectedTags.remove(tag)
         } else {
@@ -241,7 +251,7 @@ final class TasteArenaViewModel: ObservableObject {
 
     @MainActor
     func submitVerdict(_ verdict: String) async {
-        guard let duel = currentDuel, !submitting, (turnResult == nil || isRevising) else { return }
+        guard let duel = currentDuel, !submitting, !loadingNext, !undoing, (turnResult == nil || isRevising) else { return }
         submitGeneration &+= 1
         let targetGen = submitGeneration
         let targetDuelId = duel.duelId
@@ -315,14 +325,19 @@ final class TasteArenaViewModel: ObservableObject {
     @MainActor
     func markHelperPaid(userId: Int, amountCents: Int) async {
         guard amountCents > 0 else { return }
+        let slot = "\(userId):\(amountCents)"
+        let idemKey = pendingPayoutKeys[slot] ?? "pay-\(UUID().uuidString)"
+        pendingPayoutKeys[slot] = idemKey
         do {
             _ = try await APIClient.shared.markTasteArenaHelperPaid(
                 TasteArenaMarkPaidRequest(
                     userId: userId,
                     amountCents: amountCents,
-                    note: "Recorded from iOS Taste Arena"
+                    note: "Recorded from iOS Taste Arena",
+                    idempotencyKey: idemKey
                 )
             )
+            pendingPayoutKeys.removeValue(forKey: slot)
             await loadOwnerOverview()
         } catch {
             overviewError = "Could not record that payout."

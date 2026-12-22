@@ -44,6 +44,8 @@ interface AdminAuthContextValue {
   displayName?: string | null;
   /** Resolved server access level (`reader`..`owner` or `token`), if known. */
   accessLevel?: AdminAccessLevel | null;
+  /** Resolved server user id, if known. */
+  userId?: number | null;
   clearSecret: (opts?: { rejected?: boolean }) => void;
 }
 
@@ -143,7 +145,8 @@ export default function AdminAuthProvider({
                 session.token,
                 session.email,
                 session.accessLevel,
-                session.displayName ?? null
+                session.displayName ?? null,
+                session.userId ?? null
               )
             );
           } else {

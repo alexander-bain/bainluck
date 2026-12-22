@@ -144,12 +144,15 @@ def test_state_auth_gates(monkeypatch):
 
 
 def test_next_duel_hides_probabilities_and_check_flag():
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
     app, _ = _build_test_app(level="labeler", user_id=42)
-    resp = TestClient(app).get("/api/admin/taste-arena/next-duel")
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        resp = TestClient(app).get("/api/admin/taste-arena/next-duel")
     assert resp.status_code == 200
     body = resp.json()
     assert body["duel_id"].startswith("duel_")
     assert "is_check" not in body
+    assert "served_duels" not in body
     for card_key in ("card_a", "card_b"):
         card = body[card_key]
         assert "options" in card and len(card["options"]) >= 2
@@ -157,6 +160,7 @@ def test_next_duel_hides_probabilities_and_check_flag():
             assert "pct" not in opt
             assert "probability" not in opt
             assert "label" in opt
+    assert body["duel_id"] in store[svc.profile_identity(42)].payload["served_duels"]
 
 
 @pytest.mark.parametrize(
@@ -920,4 +924,190 @@ def test_reordered_worker_options_credit_stable_option_id_never_index():
     assert diff == 25  # |53 - 28| — NOT 0!
     assert "Plot twist" in line
     assert "Beta leads at 53%" in line
+
+
+def test_cross_worker_original_offer_preserved_when_live_card_reorders_or_evicts():
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    db = _make_mock_db()
+    app, _ = _build_test_app(level="labeler", user_id=141, db=db)
+
+    original_card_a = {
+        "id": 910,
+        "title": "Championship leader",
+        "category": "Sports",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "out_a", "label": "Alpha", "pct": 63},
+            {"index": 1, "id": "out_b", "label": "Beta", "pct": 27},
+            {"index": 2, "id": "out_c", "label": "Gamma", "pct": 10},
+        ],
+    }
+    original_card_b = {
+        "id": 911,
+        "title": "Secondary card",
+        "category": "Tech",
+        "date_line": "Open",
+        "kind": "binary",
+        "options": [
+            {"index": 0, "id": "yes", "label": "Yes", "pct": 55},
+            {"index": 1, "id": "no", "label": "No", "pct": 45},
+        ],
+    }
+    reordered_card_a = {
+        "id": 910,
+        "title": "Championship leader",
+        "category": "Sports",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "out_b", "label": "Beta", "pct": 53},
+            {"index": 1, "id": "out_c", "label": "Gamma", "pct": 19},
+            {"index": 2, "id": "out_d", "label": "Delta", "pct": 28},
+        ],
+    }
+
+    async def _fake_deal_cards(_db, *, exclude_ids):
+        return [original_card_a, original_card_b]
+
+    async def _fake_changed_lookup(_db, card_id, cached):
+        if int(card_id) == 910:
+            return reordered_card_a
+        return original_card_b
+
+    with (
+        _patch_store(fake_read, fake_publish, fake_cas),
+        patch.object(svc, "_load_live_candidate_cards", side_effect=_fake_deal_cards),
+        patch.object(svc, "_resolve_card_for_turn", side_effect=_fake_changed_lookup),
+        patch.object(svc.random, "sample", side_effect=lambda pool, k: [original_card_a, original_card_b]),
+    ):
+        client = TestClient(app)
+        duel = client.get("/api/admin/taste-arena/next-duel").json()
+        # Simulate Worker B with empty in-memory cache AND changed live card
+        svc._PENDING_DUELS.clear()
+        turn = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel["duel_id"],
+                "card_a_id": 910,
+                "card_b_id": 911,
+                "guess_a": "out_a",
+                "guess_b": 55,
+                "verdict": "a_better",
+                "play_ms": 1800,
+                "enable_llm_quip": False,
+            },
+        )
+        assert turn.status_code == 200
+        body = turn.json()
+        assert body["accuracy_a_pts"] == 0
+        assert body["actual_a"] == 63
+        assert [o["id"] for o in body["options_a"]] == ["out_a", "out_b", "out_c"]
+        assert [o["pct"] for o in body["options_a"]] == [63, 27, 10]
+
+
+def test_first_play_ms_preserved_across_revision_crossing_800ms():
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    added: list = []
+    db = _make_mock_db(added_rows=added)
+    app, _ = _build_test_app(level="labeler", user_id=142, db=db)
+
+    with (
+        _patch_store(fake_read, fake_publish, fake_cas),
+        patch.object(svc.random, "random", return_value=0.01),
+    ):
+        client = TestClient(app)
+        duel_fast = client.get("/api/admin/taste-arena/next-duel").json()
+        r1 = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel_fast["duel_id"],
+                "card_a_id": duel_fast["card_a"]["id"],
+                "card_b_id": duel_fast["card_b"]["id"],
+                "guess_a": 50 if duel_fast["card_a"]["kind"] == "binary" else 0,
+                "guess_b": 50 if duel_fast["card_b"]["kind"] == "binary" else 0,
+                "verdict": "a_better",
+                "play_ms": 150,
+                "enable_llm_quip": False,
+            },
+        )
+        assert r1.status_code == 200
+        r1_rev = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel_fast["duel_id"],
+                "card_a_id": duel_fast["card_a"]["id"],
+                "card_b_id": duel_fast["card_b"]["id"],
+                "guess_a": 50 if duel_fast["card_a"]["kind"] == "binary" else 0,
+                "guess_b": 50 if duel_fast["card_b"]["kind"] == "binary" else 0,
+                "verdict": "b_better",
+                "play_ms": 4000,
+                "enable_llm_quip": False,
+            },
+        )
+        assert r1_rev.status_code == 200
+        saved = added[-1].served_card_json
+        assert saved["play_ms"] == 150
+        assert saved["first_play_ms"] == 150
+        assert saved["last_revision_play_ms"] == 4000
+        undo = client.post("/api/admin/taste-arena/undo", json={}).json()
+        assert undo["play_ms"] == 150
+
+
+def test_next_duel_fails_closed_503_on_exhausted_cas_conflicts():
+    _store, fake_read, fake_publish, _fake_cas = _make_fake_store()
+    db = _make_mock_db()
+    app, _ = _build_test_app(level="labeler", user_id=143, db=db)
+
+    async def _always_miss_cas(_db, _envelope, *, expected_generation):
+        return {"status": svc.STATUS_CAS_MISS, "tier": "durable"}
+
+    with _patch_store(fake_read, fake_publish, _always_miss_cas):
+        resp = TestClient(app).get("/api/admin/taste-arena/next-duel")
+    assert resp.status_code == 503
+
+
+def test_mark_helper_paid_dedup_survives_20_intervening_records():
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[svc.profile_identity(144)] = DurableEnvelope.build(
+        identity=svc.profile_identity(144),
+        schema_version=svc.PROFILE_SCHEMA_VERSION,
+        payload={
+            "xp": 100,
+            "streak": 1,
+            "last_played_day": svc.today_pt_str(),
+            "duels_today": 10,
+            "duels_total": 10,
+            "daily_counts": {svc.today_pt_str(): 10},
+            "earned_today_cents": 5000,
+            "unpaid_balance_cents": 5000,
+            "lifetime_paid_cents": 0,
+            "recent_payouts": [],
+        },
+        source="taste_arena",
+    )
+    db = _make_mock_db()
+    owner_app, _ = _build_test_app(level="owner", user_id=1, email="owner@example.com", db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client = TestClient(owner_app)
+        first = client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 144, "amount_cents": 100, "idempotency_key": "payout-first"},
+        )
+        assert first.status_code == 200
+        for idx in range(25):
+            r = client.post(
+                "/api/admin/taste-arena/owner/mark-paid",
+                json={"user_id": 144, "amount_cents": 100, "idempotency_key": f"payout-mid-{idx}"},
+            )
+            assert r.status_code == 200
+        replay = client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 144, "amount_cents": 100, "idempotency_key": "payout-first"},
+        )
+        assert replay.status_code == 200
+        assert replay.json()["idempotent_replay"] is True
+        assert replay.json()["paid_cents"] == 100
+        assert store[svc.profile_identity(144)].payload["lifetime_paid_cents"] == 2600
 

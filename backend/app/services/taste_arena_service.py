@@ -50,6 +50,8 @@ from app.utils.durable_state import DurableEnvelope, generation_for
 logger = logging.getLogger(__name__)
 
 _CAS_MAX_RETRIES = 4
+_MAX_SERVED_DUELS = 20
+_MAX_PAYOUT_IDEM_KEYS = 200
 _USER_LOCKS: dict[int, asyncio.Lock] = {}
 _CONFIG_LOCK = asyncio.Lock()
 
@@ -325,6 +327,7 @@ def _default_profile() -> dict[str, Any]:
         "checks_seen": 0,
         "checks_attentive": 0,
         "check_duel_ids": [],
+        "served_duels": {},
         "last_turn": None,
     }
 
@@ -341,6 +344,8 @@ def _normalize_profile(raw: Any, *, today_str: str) -> dict[str, Any]:
         base["recent_payouts"] = []
     if not isinstance(base["check_duel_ids"], list):
         base["check_duel_ids"] = []
+    if not isinstance(base["served_duels"], dict):
+        base["served_duels"] = {}
     if base["last_played_day"] != today_str:
         base["duels_today"] = int(base["daily_counts"].get(today_str, 0))
         base["earned_today_cents"] = 0
@@ -511,6 +516,7 @@ async def get_arena_state(
     last_turn = profile.get("last_turn")
     has_last = isinstance(last_turn, dict) and bool(last_turn.get("duel_id"))
     return {
+        "user_id": int(user_id),
         "clover": format_clover_state(profile),
         "wallet": format_wallet(profile, rate_cents=rate_cents),
         "is_owner": level == "owner",
@@ -686,40 +692,61 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
     duel_id = f"duel_{secrets.token_hex(8)}"
     is_check = random.random() < 0.15
 
-    # Persist served attention-check duel IDs durably so cross-worker submits
-    # evaluate the true denominator instead of depending on process-local memory.
-    if is_check:
-        day = today_pt_str()
-        async with _get_user_lock(user_id):
-            for _attempt in range(_CAS_MAX_RETRIES):
-                try:
-                    profile, expected_gen = await load_profile_with_generation(
-                        db, user_id, today_str=day
-                    )
-                except DurableWriteError:
-                    is_check = False
-                    break
+    # Persist served duel offer AND attention-check registration durably so
+    # cross-worker submits always score against the exact original ordered offer
+    # and evaluate the true attention-check denominator. Fail closed (503) if
+    # durable registration cannot persist safely.
+    day = today_pt_str()
+    compact_offer = {
+        "card_a": deepcopy(card_a),
+        "card_b": deepcopy(card_b),
+        "is_check": bool(is_check),
+    }
+    persisted = False
+    async with _get_user_lock(user_id):
+        for _attempt in range(_CAS_MAX_RETRIES):
+            profile, expected_gen = await load_profile_with_generation(
+                db, user_id, today_str=day
+            )
+            served_duels = dict(profile.get("served_duels") or {})
+            served_duels.pop(duel_id, None)
+            served_duels[duel_id] = compact_offer
+            if len(served_duels) > _MAX_SERVED_DUELS:
+                for stale_key in list(served_duels.keys())[:-_MAX_SERVED_DUELS]:
+                    served_duels.pop(stale_key, None)
+            profile["served_duels"] = served_duels
+
+            if is_check:
                 check_ids = list(profile.get("check_duel_ids") or [])
                 if duel_id not in check_ids:
                     check_ids.append(duel_id)
                 profile["check_duel_ids"] = check_ids[-100:]
-                now_dt = datetime.now(timezone.utc)
-                envelope = DurableEnvelope.build(
-                    identity=profile_identity(user_id),
-                    schema_version=PROFILE_SCHEMA_VERSION,
-                    payload=profile,
-                    generated_at=now_dt,
-                    generation=_next_generation(expected_gen, now_dt),
-                    source="taste_arena",
+
+            now_dt = datetime.now(timezone.utc)
+            envelope = DurableEnvelope.build(
+                identity=profile_identity(user_id),
+                schema_version=PROFILE_SCHEMA_VERSION,
+                payload=profile,
+                generated_at=now_dt,
+                generation=_next_generation(expected_gen, now_dt),
+                source="taste_arena",
+            )
+            res = await publish_cas_snapshot(
+                db, envelope, expected_generation=expected_gen
+            )
+            if res["status"] == STATUS_CAS_MISS:
+                continue
+            if res["status"] not in PUBLISH_STATUS_DURABLE:
+                logger.warning(
+                    "taste_arena deal registration publish failed for user %d: %s",
+                    int(user_id),
+                    _safe_log_value(res["status"]),
                 )
-                res = await publish_cas_snapshot(
-                    db, envelope, expected_generation=expected_gen
-                )
-                if res["status"] == STATUS_CAS_MISS:
-                    continue
-                if res["status"] not in PUBLISH_STATUS_DURABLE:
-                    is_check = False
-                break
+                raise DurableWriteError("Could not persist Taste Arena duel offer")
+            persisted = True
+            break
+    if not persisted:
+        raise DurableWriteError("Concurrent conflict while dealing duel; please retry")
 
     _store_pending_duel(
         duel_id,
@@ -1004,6 +1031,7 @@ async def undo_last_duel_turn(
         "guess_b": last_turn.get("guess_b"),
         "verdict": last_turn.get("verdict"),
         "issue_tags": list(last_turn.get("issue_tags") or []),
+        "play_ms": int(last_turn.get("first_play_ms", 0) or 0),
         "result": last_turn.get("result"),
     }
 
@@ -1071,10 +1099,31 @@ async def submit_duel_turn(
             )
             is_revision = bool(existing_row is not None or matches_last_turn)
 
+            served_duels = (
+                profile.get("served_duels")
+                if isinstance(profile.get("served_duels"), dict)
+                else {}
+            )
+            served_offer = (
+                served_duels.get(duel_id)
+                if isinstance(served_duels.get(duel_id), dict)
+                else None
+            )
             check_duel_ids = list(profile.get("check_duel_ids") or [])
-            is_check = pending_is_check or (duel_id in check_duel_ids)
+            is_check = (
+                pending_is_check
+                or (duel_id in check_duel_ids)
+                or bool((served_offer or {}).get("is_check", False))
+            )
             card_a = pre_card_a
             card_b = pre_card_b
+            if served_offer is not None:
+                oa = served_offer.get("card_a")
+                ob = served_offer.get("card_b")
+                if isinstance(oa, dict) and int(oa.get("id", -1)) == int(card_a_id):
+                    card_a = oa
+                if isinstance(ob, dict) and int(ob.get("id", -1)) == int(card_b_id):
+                    card_b = ob
             if is_revision and matches_last_turn and last_turn is not None:
                 if isinstance(last_turn.get("card_a_full"), dict):
                     card_a = last_turn["card_a_full"]
@@ -1134,6 +1183,24 @@ async def submit_duel_turn(
                 unpaid_balance_cents = int(profile.get("unpaid_balance_cents", 0))
                 checks_seen = int(profile.get("checks_seen", 0))
                 checks_attentive = int(profile.get("checks_attentive", 0))
+                # Preserve original first-play timing evidence across revisions.
+                if (
+                    matches_last_turn
+                    and last_turn is not None
+                    and isinstance(last_turn.get("first_play_ms"), (int, float))
+                ):
+                    first_play_ms = max(0, min(600_000, int(last_turn["first_play_ms"])))
+                elif existing_row is not None and isinstance(existing_row.served_card_json, dict):
+                    raw_first = existing_row.served_card_json.get("first_play_ms")
+                    if not isinstance(raw_first, (int, float)):
+                        raw_first = existing_row.served_card_json.get("play_ms")
+                    first_play_ms = (
+                        max(0, min(600_000, int(raw_first)))
+                        if isinstance(raw_first, (int, float))
+                        else safe_play_ms
+                    )
+                else:
+                    first_play_ms = safe_play_ms
             else:
                 last_day = profile.get("last_played_day")
                 if last_day == day:
@@ -1175,11 +1242,12 @@ async def submit_duel_turn(
                     int(profile.get("unpaid_balance_cents", 0)) + earned_cents
                 )
 
+                first_play_ms = safe_play_ms
                 checks_seen = int(profile.get("checks_seen", 0))
                 checks_attentive = int(profile.get("checks_attentive", 0))
                 if is_check:
                     checks_seen += 1
-                    if safe_play_ms >= 800 and (
+                    if first_play_ms >= 800 and (
                         guess_a is not None or guess_b is not None
                     ):
                         checks_attentive += 1
@@ -1244,6 +1312,7 @@ async def submit_duel_turn(
                         "had_streak_bonus": had_streak_bonus,
                         "xp_awarded": raw_turn_xp,
                         "earned_cents_original": original_earned_cents,
+                        "first_play_ms": first_play_ms,
                         "result": result_snapshot,
                     },
                 }
@@ -1264,7 +1333,9 @@ async def submit_duel_turn(
                 "surprise_b": acc_b,
                 "verdict": verdict,
                 "issue_tags": clean_tags,
-                "play_ms": safe_play_ms,
+                "play_ms": first_play_ms,
+                "first_play_ms": first_play_ms,
+                "last_revision_play_ms": safe_play_ms if is_revision else None,
                 "is_check": is_check,
                 "earned_cents": original_earned_cents,
                 "revised": is_revision,
@@ -1554,7 +1625,7 @@ async def mark_helper_paid(
             payouts.append(record)
             profile["unpaid_balance_cents"] = new_unpaid
             profile["lifetime_paid_cents"] = new_lifetime
-            profile["recent_payouts"] = payouts[-20:]
+            profile["recent_payouts"] = payouts[-_MAX_PAYOUT_IDEM_KEYS:]
             envelope = DurableEnvelope.build(
                 identity=profile_identity(helper_user_id),
                 schema_version=PROFILE_SCHEMA_VERSION,

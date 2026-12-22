@@ -113,14 +113,6 @@ function DuelCardView({
   const isVersus = card.kind !== "binary" && card.options.length === 2;
   const isFourGrid = card.kind !== "binary" && card.options.length >= 3;
 
-  const findRevealed = (opt: { index?: number; id?: string; label: string }) => {
-    if (!revealedOptions) return undefined;
-    if (opt.id) {
-      return revealedOptions.find((r) => r.id && r.id === opt.id);
-    }
-    return revealedOptions.find((r) => r.label === opt.label);
-  };
-
   const leaderPct = revealedOptions
     ? Math.max(...revealedOptions.map((r) => Number(r.pct) || 0))
     : 0;
@@ -308,12 +300,17 @@ function DuelCardView({
                 {revealRows.map((revealed, idx) => {
                   const pct = revealed.pct ?? 0;
                   const isLeader = pct === leaderPct && leaderPct > 0;
-                  const pickedThis = revealed.id
-                    ? guess === revealed.id
-                    : guess === revealed.label ||
-                      (typeof revealed.index === "number" &&
-                        guess === revealed.index &&
-                        findRevealed(revealed)?.label === revealed.label);
+                  const hasIdMatch =
+                    typeof guess === "string" &&
+                    Boolean(revealedOptions?.some((r) => r.id !== undefined && r.id === guess));
+                  const pickedThis =
+                    guess !== null &&
+                    (hasIdMatch
+                      ? revealed.id === guess
+                      : (typeof guess === "number" &&
+                          typeof revealed.index === "number" &&
+                          revealed.index === guess) ||
+                        (typeof guess === "string" && revealed.label === guess));
                   return (
                     <div
                       key={`${duelId}:${side}:rev:${revealed.id ?? idx}`}

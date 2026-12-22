@@ -9,7 +9,9 @@ jest.mock("@/hooks", () => ({
 }));
 
 let mockSecret = "tok-labeler";
-let mockEmail = "helper@example.com";
+let mockEmail: string | null = "helper@example.com";
+let mockUserId: number | null = 101;
+let mockAccessLevel: "labeler" | "owner" = "labeler";
 
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
@@ -19,13 +21,15 @@ jest.mock("@/components/admin/AdminAuthProvider", () => ({
     secret: mockSecret,
     mode: "account",
     email: mockEmail,
+    userId: mockUserId,
     displayName: "Maya",
-    accessLevel: "labeler",
+    accessLevel: mockAccessLevel,
     clearSecret: jest.fn(),
   }),
 }));
 
 import TasteArenaPage from "@/app/grade/arena/page";
+import TasteArenaDuel from "@/components/grade/TasteArenaDuel";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -94,7 +98,7 @@ const cloverState = {
   streak: 1,
   duels_today: 1,
   duels_total: 1,
-  mood: "curious",
+  mood: "curious" as const,
   last_quip: "Clean read.",
 };
 
@@ -113,6 +117,8 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
   beforeEach(() => {
     mockSecret = "tok-labeler";
     mockEmail = "helper@example.com";
+    mockUserId = 101;
+    mockAccessLevel = "labeler";
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -707,6 +713,7 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
     expect(postedTurns[1].play_ms).toBe(2150);
 
     // Now switch to a DISTINCT account at the same accessLevel -> full reset & fresh fetch!
+    mockUserId = 102;
     mockEmail = "other-helper@example.com";
     await act(async () => {
       root.render(React.createElement(TasteArenaPage));
@@ -716,5 +723,341 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
     expect(duelCalls).toBe(3);
     expect(container.textContent).toContain("Pair One Card A");
     expect(container.querySelector('[data-testid="back-duel-btn"]')).toBeNull();
+  });
+
+  it("resets all local state when userId changes even with absent or equal emails", async () => {
+    mockEmail = null;
+    mockUserId = 201;
+    const postedTurns: Array<{ duel_id: string; guess_a: unknown; issue_tags: string[] }> = [];
+
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: mockUserId, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return Promise.resolve(jsonRes(mockUserId === 201 ? pairOne : pairTwo));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        postedTurns.push(JSON.parse(String(init?.body || "{}")));
+        return Promise.resolve(
+          jsonRes({
+            actual_a: 60,
+            actual_b: 40,
+            options_a: [{ label: "Yes", pct: 60 }, { label: "No", pct: 40 }],
+            options_b: [{ label: "Yes", pct: 40 }, { label: "No", pct: 60 }],
+            reveal_line_a: "60% Yes",
+            reveal_line_b: "40% Yes",
+            accuracy_a_pts: 10,
+            accuracy_b_pts: 10,
+            earned_cents: 25,
+            xp_gained: 20,
+            stage_up: false,
+            revised: false,
+            clover_state: cloverState,
+            wallet: walletState,
+            quip: "Saved.",
+          }),
+        );
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+
+    await act(async () => {
+      (container.querySelector('[data-testid="guess-a-90"]') as HTMLButtonElement).click();
+      (container.querySelector('[data-testid="tag-too_niche"]') as HTMLButtonElement).click();
+    });
+
+    // Switch userId while email remains null at the same accessLevel
+    mockUserId = 202;
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+
+    expect(container.textContent).toContain("Pair Two Card A");
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(postedTurns[0].duel_id).toBe("duel_pair_2");
+    expect(postedTurns[0].guess_a).toBeNull();
+    expect(postedTurns[0].issue_tags).toEqual([]);
+  });
+
+  it("ignores a slow owner overview from grader 1 after switching to grader 2 and keeps stable mark-paid idempotency_key", async () => {
+    mockAccessLevel = "owner";
+    mockUserId = 301;
+    mockEmail = "owner1@example.com";
+    let overviewCalls = 0;
+    let resolveFirstOverview!: (res: Response) => void;
+    const paidBodies: Array<{ idempotency_key?: string }> = [];
+    let failFirstPay = true;
+
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: mockUserId, clover: cloverState, wallet: walletState, is_owner: true, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return Promise.resolve(jsonRes(pairOne));
+      }
+      if (url.includes("/api/admin/taste-arena/owner/overview")) {
+        overviewCalls += 1;
+        if (overviewCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirstOverview = resolve;
+          });
+        }
+        return Promise.resolve(
+          jsonRes({
+            impact: {
+              grades_by_surface: {},
+              total_grades: 77,
+              duels_completed: 22,
+              mean_surprise_pts: 9.5,
+              issue_tags: {},
+              pipeline_counts: { open_markets: 100, tracked_events: 50, taste_arena_duels: 22 },
+            },
+            helpers: [
+              {
+                user_id: 9,
+                display_name: "Helper Nine",
+                email_masked: "h…@example.com",
+                access_level: "labeler",
+                duels_today: 2,
+                duels_7d: 4,
+                duels_total: 4,
+                attentiveness_pct: 100,
+                rate_cents: 25,
+                unpaid_balance_cents: 100,
+                lifetime_paid_cents: 0,
+                last_active_at: null,
+                payouts: [],
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/owner/mark-paid")) {
+        paidBodies.push(JSON.parse(String(init?.body || "{}")));
+        if (failFirstPay) {
+          failFirstPay = false;
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            json: async () => ({ detail: "lost reply" }),
+            text: async () => "lost reply",
+          } as unknown as Response);
+        }
+        return Promise.resolve(jsonRes({ status: "ok" }));
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+
+    // Open cockpit for owner 1 (overview held pending)
+    await act(async () => {
+      (container.querySelector('[data-testid="open-cockpit-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+
+    // Switch to owner 2 and open cockpit (resolves with total_grades: 77)
+    mockUserId = 302;
+    mockEmail = "owner2@example.com";
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="open-cockpit-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(container.textContent).toContain("77");
+
+    // Late overview from owner 1 resolves with stale total_grades: 999 -> MUST be ignored!
+    await act(async () => {
+      resolveFirstOverview(
+        jsonRes({
+          impact: {
+            grades_by_surface: {},
+            total_grades: 999,
+            duels_completed: 999,
+            mean_surprise_pts: 1.0,
+            issue_tags: {},
+            pipeline_counts: { open_markets: 999, tracked_events: 999, taste_arena_duels: 999 },
+          },
+          helpers: [],
+        }),
+      );
+    });
+    await flushEffects();
+    expect(container.textContent).toContain("77");
+    expect(container.textContent).not.toContain("999");
+
+    // Switch to Helpers tab and test stable idempotency_key across retry
+    await act(async () => {
+      (container.querySelector('[data-testid="cockpit-tab-helpers"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="mark-paid-9"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="mark-paid-9"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(paidBodies).toHaveLength(2);
+    expect(paidBodies[0].idempotency_key).toBeTruthy();
+    expect(paidBodies[1].idempotency_key).toBe(paidBodies[0].idempotency_key);
+  });
+
+  it("preserves duel A's original play_ms when revising A after spending time on B", async () => {
+    const nowSpy = jest.spyOn(Date, "now");
+    let currentTime = 1_700_000_000_000;
+    nowSpy.mockImplementation(() => currentTime);
+
+    let duelCalls = 0;
+    const postedTurns: Array<{ duel_id: string; play_ms: number; verdict: string }> = [];
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: mockUserId, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        duelCalls += 1;
+        return Promise.resolve(jsonRes(duelCalls === 1 ? pairOne : pairTwo));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        postedTurns.push(JSON.parse(String(init?.body || "{}")));
+        return Promise.resolve(
+          jsonRes({
+            actual_a: 62,
+            actual_b: 38,
+            options_a: [{ label: "Yes", pct: 62 }, { label: "No", pct: 38 }],
+            options_b: [{ label: "Yes", pct: 38 }, { label: "No", pct: 62 }],
+            reveal_line_a: "62% Yes",
+            reveal_line_b: "38% Yes",
+            accuracy_a_pts: 8,
+            accuracy_b_pts: 8,
+            earned_cents: postedTurns.length === 1 ? 25 : 0,
+            xp_gained: postedTurns.length === 1 ? 20 : 0,
+            stage_up: false,
+            revised: postedTurns.length > 1,
+            clover_state: cloverState,
+            wallet: walletState,
+            quip: "Saved.",
+          }),
+        );
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+
+    currentTime += 150;
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(postedTurns[0].play_ms).toBe(150);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    currentTime += 2000;
+    await act(async () => {
+      (container.querySelector('[data-testid="back-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    currentTime += 4000;
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-b_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(postedTurns[1].duel_id).toBe("duel_pair_1");
+    expect(postedTurns[1].play_ms).toBe(150);
+  });
+
+  it("renders server-Back pick markers for option_id, option_index, and exact full label when IDs are present", async () => {
+    const multiCard = {
+      id: 901,
+      title: "Who wins?",
+      category: "Sports",
+      date_line: "Open",
+      kind: "multi" as const,
+      options: [
+        { index: 0, id: "out_1", label: "Alpha Team" },
+        { index: 1, id: "out_2", label: "Beta Team" },
+      ],
+    };
+    const revealResult = {
+      actual_a: 65,
+      actual_b: 50,
+      options_a: [
+        { index: 0, id: "out_1", label: "Alpha Team", pct: 65 },
+        { index: 1, id: "out_2", label: "Beta Team", pct: 35 },
+      ],
+      options_b: [
+        { index: 0, id: "yes", label: "Yes", pct: 50 },
+        { index: 1, id: "no", label: "No", pct: 50 },
+      ],
+      reveal_line_a: "Alpha leads",
+      reveal_line_b: "50% Yes",
+      accuracy_a_pts: 0,
+      accuracy_b_pts: 0,
+      earned_cents: 25,
+      xp_gained: 20,
+      stage_up: false,
+      clover_state: { ...cloverState, stage: 1 as const },
+      wallet: walletState,
+      quip: "Nice.",
+    };
+
+    for (const guessValue of ["out_2", 1, "Beta Team"] as const) {
+      await act(async () => {
+        root.render(
+          React.createElement(TasteArenaDuel, {
+            duelId: "duel_marker",
+            cardA: multiCard,
+            cardB: pairOne.card_b as typeof multiCard,
+            guessA: guessValue,
+            guessB: 50,
+            selectedTags: [],
+            result: revealResult,
+            submitting: false,
+            onGuessA: jest.fn(),
+            onGuessB: jest.fn(),
+            onToggleTag: jest.fn(),
+            onSubmitVerdict: jest.fn(),
+            onNextDuel: jest.fn(),
+          }),
+        );
+      });
+      const cardAEl = container.querySelector('[data-testid="duel-card-a"]')!;
+      // Only Beta Team (not Alpha Team) gets the result circle marker svg!
+      const svgs = cardAEl.querySelectorAll("svg");
+      expect(svgs.length).toBe(1);
+    }
   });
 });

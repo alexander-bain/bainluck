@@ -195,7 +195,7 @@ struct TasteArenaView: View {
                                         .foregroundStyle(selected ? Color.white : DS.textPrimary)
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(model.submitting)
+                                .disabled(model.submitting || model.loadingNext || model.undoing)
                             }
                         }
                     }
@@ -295,16 +295,38 @@ struct TasteArenaView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .disabled(model.submitting)
+                        .disabled(model.submitting || model.loadingNext || model.undoing)
                     }
                 }
             } else {
                 VStack(spacing: 8) {
                     let rows = revealedOptions ?? []
+                    let hasIdMatch: Bool = {
+                        if case .contender(let pickedStr) = guess {
+                            return rows.contains { $0.optionId == pickedStr }
+                        }
+                        return false
+                    }()
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, revealed in
                         let pct = revealed.pct
                         let isLeader = pct == leaderPct && leaderPct > 0
-                        let picked = revealed.optionId.map { guess == .contender($0) } ?? (guess == .contender(revealed.label))
+                        let picked: Bool = {
+                            guard let guess else { return false }
+                            if hasIdMatch {
+                                if case .contender(let pickedStr) = guess {
+                                    return revealed.optionId == pickedStr
+                                }
+                                return false
+                            }
+                            switch guess {
+                            case .optionIndex(let idx):
+                                return revealed.index == idx
+                            case .contender(let label):
+                                return revealed.label == label
+                            case .percent:
+                                return false
+                            }
+                        }()
                         ZStack(alignment: .leading) {
                             GeometryReader { geo in
                                 RoundedRectangle(cornerRadius: 14)
@@ -436,7 +458,7 @@ struct TasteArenaView: View {
                         .foregroundStyle(active && !model.isRevising ? Color.white : DS.textPrimary)
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.submitting || verdictLocked)
+                    .disabled(model.submitting || model.loadingNext || model.undoing || verdictLocked)
                 }
             }
 
@@ -456,7 +478,7 @@ struct TasteArenaView: View {
                                 .foregroundStyle(DS.textPrimary)
                         }
                         .buttonStyle(.plain)
-                        .disabled(model.submitting || verdictLocked)
+                        .disabled(model.submitting || model.loadingNext || model.undoing || verdictLocked)
                     }
                 }
             }
@@ -465,15 +487,15 @@ struct TasteArenaView: View {
                 Button {
                     Task { await model.loadNextDuel() }
                 } label: {
-                    Text("Next duel →")
+                    Text(model.loadingNext ? "Dealing…" : "Next duel →")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(DS.emerald, in: RoundedRectangle(cornerRadius: 8))
                         .foregroundStyle(Color.white)
                 }
                 .buttonStyle(.plain)
-                .disabled(model.submitting)
-                .opacity(model.submitting ? 0.5 : 1.0)
+                .disabled(model.submitting || model.loadingNext || model.undoing)
+                .opacity((model.submitting || model.loadingNext || model.undoing) ? 0.5 : 1.0)
             }
         }
         .padding(14)

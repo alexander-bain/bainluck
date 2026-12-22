@@ -28,6 +28,7 @@ interface CompletedDuelSnapshot {
   selectedTags: IssueTag[];
   verdict: DuelVerdict;
   result: TurnResponse;
+  playMs: number;
 }
 
 interface StashedDuelSnapshot {
@@ -57,14 +58,19 @@ export default function TasteArenaPage() {
 }
 
 function TasteArenaShell() {
-  const { secret, accessLevel, email, mode } = useAdminAuth();
+  const { secret, accessLevel, email, mode, userId } = useAdminAuth();
   const secretRef = useRef(secret);
   useEffect(() => {
     secretRef.current = secret;
   }, [secret]);
-  // Key initial arena fetch on stable account identity, NOT raw rotating token
-  // string, so focus/online token refresh never replaces the active duel.
-  const identityKey = `${mode ?? ""}:${accessLevel ?? ""}:${email ?? ""}`;
+  // Key initial arena fetch on stable account identity (preferring server userId
+  // over display email), NOT raw rotating token string, so focus/online token
+  // refresh preserves the active duel while equal/absent emails still reset cleanly.
+  const accountId =
+    userId !== undefined && userId !== null ? `uid:${userId}` : (email ?? "");
+  const identityKey = `${mode ?? ""}:${accessLevel ?? ""}:${accountId}`;
+  const identityKeyRef = useRef(identityKey);
+  identityKeyRef.current = identityKey;
 
   const [arena, setArena] = useState<ArenaStateResponse | null>(null);
   const [duel, setDuel] = useState<NextDuelResponse | null>(null);
@@ -92,6 +98,9 @@ function TasteArenaShell() {
   const [nextLoadFailed, setNextLoadFailed] = useState(false);
   const nextDuelGenRef = useRef(0);
   const submitGenRef = useRef(0);
+  const overviewGenRef = useRef(0);
+  const lastUserIdRef = useRef<number | null>(null);
+  const pendingPayoutKeysRef = useRef<Map<string, string>>(new Map());
   const activeDuelIdRef = useRef<string | null>(null);
   const duelStartRef = useRef<number>(Date.now());
   const elapsedMsSoFarRef = useRef<number>(0);
@@ -160,12 +169,11 @@ function TasteArenaShell() {
     }
   }, [stashedNextDuel, submitting, undoing]);
 
-  useEffect(() => {
-    let cancelled = false;
-    // Atomically reset ALL session state whenever the signed-in account changes
-    // (same-account token refresh keeps identityKey unchanged, so active duels survive).
+  const resetSessionState = useCallback(() => {
     nextDuelGenRef.current += 1;
     submitGenRef.current += 1;
+    overviewGenRef.current += 1;
+    pendingPayoutKeysRef.current.clear();
     activeDuelIdRef.current = null;
     elapsedMsSoFarRef.current = 0;
     setArena(null);
@@ -188,9 +196,18 @@ function TasteArenaShell() {
     setWalletPulse(null);
     setCockpitOpen(false);
     setOverview(null);
+    setOverviewLoading(false);
     setOverviewError(null);
-    setLoading(true);
     setError(null);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Atomically reset ALL session state whenever the signed-in account changes
+    // (same-account token refresh keeps identityKey unchanged, so active duels survive).
+    resetSessionState();
+    lastUserIdRef.current = userId !== undefined && userId !== null ? userId : null;
+    setLoading(true);
     Promise.all([
       adminFetchJSON<ArenaStateResponse>("/api/admin/taste-arena/state", secretRef.current, {
         cache: "no-store",
@@ -201,6 +218,16 @@ function TasteArenaShell() {
     ])
       .then(([stateRes, duelRes]) => {
         if (cancelled) return;
+        if (
+          typeof stateRes.user_id === "number" &&
+          lastUserIdRef.current !== null &&
+          lastUserIdRef.current !== stateRes.user_id
+        ) {
+          resetSessionState();
+        }
+        if (typeof stateRes.user_id === "number") {
+          lastUserIdRef.current = stateRes.user_id;
+        }
         setArena(stateRes);
         setHasPreviousDuel(Boolean(stateRes.has_previous_duel));
         setDuel(duelRes);
@@ -218,7 +245,7 @@ function TasteArenaShell() {
     return () => {
       cancelled = true;
     };
-  }, [identityKey]);
+  }, [identityKey, resetSessionState, userId]);
 
   const handleToggleTag = (tag: IssueTag) => {
     setSelectedTags((prev) =>
@@ -232,10 +259,17 @@ function TasteArenaShell() {
       const targetDuel = duel;
       const targetDuelId = targetDuel.duel_id;
       const sGen = ++submitGenRef.current;
-      const playMs = Math.min(
-        600_000,
-        elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
+      const isRevisionSubmit = Boolean(
+        result && isRevising && previousTurn?.duel.duel_id === targetDuelId,
       );
+      // Preserve the original first-play timing on revisions so returning to A
+      // after visiting B never contaminates A's attention-check play_ms.
+      const playMs = isRevisionSubmit && previousTurn
+        ? Math.min(600_000, Math.max(0, previousTurn.playMs))
+        : Math.min(
+            600_000,
+            elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
+          );
       setSubmitting(true);
       setError(null);
       try {
@@ -270,6 +304,7 @@ function TasteArenaShell() {
           selectedTags,
           verdict,
           result: res,
+          playMs,
         });
         setHasPreviousDuel(true);
         setXpPulse(res.xp_gained !== 0 ? res.xp_gained : null);
@@ -292,7 +327,7 @@ function TasteArenaShell() {
         }
       }
     },
-    [duel, guessA, guessB, isRevising, loadingNext, result, selectedTags, submitting, undoing],
+    [duel, guessA, guessB, isRevising, loadingNext, previousTurn, result, selectedTags, submitting, undoing],
   );
 
   const handleBack = useCallback(async () => {
@@ -386,6 +421,7 @@ function TasteArenaShell() {
             selectedTags: restored.issue_tags || [],
             verdict: restored.verdict,
             result: fullResult,
+            playMs: typeof restored.play_ms === "number" ? restored.play_ms : 0,
           });
         }
       } catch (err) {
@@ -400,47 +436,70 @@ function TasteArenaShell() {
   }, [arena, duel, guessA, guessB, hasPreviousDuel, loadingNext, previousTurn, result, selectedTags, submitting, undoing]);
 
   const loadOwnerOverview = useCallback(async () => {
+    const ovGen = ++overviewGenRef.current;
+    const reqIdentity = identityKeyRef.current;
     setOverviewLoading(true);
     setOverviewError(null);
     try {
       const res = await adminFetchJSON<OwnerOverviewResponse>(
         "/api/admin/taste-arena/owner/overview",
-        secret,
+        secretRef.current,
         { cache: "no-store" },
       );
+      if (ovGen !== overviewGenRef.current || reqIdentity !== identityKeyRef.current) return;
       setOverview(res);
     } catch (err) {
+      if (ovGen !== overviewGenRef.current || reqIdentity !== identityKeyRef.current) return;
       setOverviewError(err instanceof Error ? err.message : "Could not load overview.");
     } finally {
-      setOverviewLoading(false);
+      if (ovGen === overviewGenRef.current && reqIdentity === identityKeyRef.current) {
+        setOverviewLoading(false);
+      }
     }
-  }, [secret]);
+  }, []);
 
   const handleOpenCockpit = () => {
     setCockpitOpen(true);
     void loadOwnerOverview();
   };
 
-  const handleUpdateRate = async (userId: number, rateCents: number) => {
-    await adminFetchJSON("/api/admin/taste-arena/owner/helper-rate", secret, {
+  const handleUpdateRate = async (userIdParam: number, rateCents: number) => {
+    const reqIdentity = identityKeyRef.current;
+    await adminFetchJSON("/api/admin/taste-arena/owner/helper-rate", secretRef.current, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_id: userId, rate_cents: rateCents }),
+      body: JSON.stringify({ user_id: userIdParam, rate_cents: rateCents }),
     });
-    await loadOwnerOverview();
+    if (reqIdentity === identityKeyRef.current) {
+      await loadOwnerOverview();
+    }
   };
 
   const handleMarkPaid = async (helper: OwnerHelperRow, amountCents: number) => {
-    await adminFetchJSON("/api/admin/taste-arena/owner/mark-paid", secret, {
+    const reqIdentity = identityKeyRef.current;
+    const keySlot = `${helper.user_id}:${amountCents}`;
+    let idempotencyKey = pendingPayoutKeysRef.current.get(keySlot);
+    if (!idempotencyKey) {
+      idempotencyKey =
+        typeof globalThis.crypto?.randomUUID === "function"
+          ? `pay-${globalThis.crypto.randomUUID()}`
+          : `pay-${helper.user_id}-${amountCents}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      pendingPayoutKeysRef.current.set(keySlot, idempotencyKey);
+    }
+    await adminFetchJSON("/api/admin/taste-arena/owner/mark-paid", secretRef.current, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         user_id: helper.user_id,
         amount_cents: amountCents,
         note: "Recorded from Taste Arena cockpit",
+        idempotency_key: idempotencyKey,
       }),
     });
-    await loadOwnerOverview();
+    pendingPayoutKeysRef.current.delete(keySlot);
+    if (reqIdentity === identityKeyRef.current) {
+      await loadOwnerOverview();
+    }
   };
 
   const rateLabel = arena ? formatCents(arena.wallet.rate_cents) : "$0.25";

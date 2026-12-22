@@ -263,6 +263,7 @@ nonisolated struct TasteArenaMarkPaidRequest: Encodable, Sendable {
     let userId: Int
     let amountCents: Int
     let note: String?
+    let idempotencyKey: String?
 }
 
 nonisolated struct TasteArenaStatusReply: Codable, Sendable, Equatable {

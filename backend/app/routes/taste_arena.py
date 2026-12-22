@@ -93,7 +93,10 @@ async def arena_next_duel(
 ):
     _check_admin_secret(request=request, min_level="labeler")
     uid, _email, _display_name, _level = _caller_identity(request)
-    return await build_next_duel(db, user_id=uid)
+    try:
+        return await build_next_duel(db, user_id=uid)
+    except DurableWriteError as write_error:
+        raise HTTPException(status_code=503, detail=str(write_error)) from write_error
 
 
 @router.post("/turn")

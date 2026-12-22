@@ -38,6 +38,7 @@ export interface WalletState {
 }
 
 export interface ArenaStateResponse {
+  user_id?: number;
   clover: CloverState;
   wallet: WalletState;
   is_owner: boolean;
@@ -98,6 +99,7 @@ export interface UndoTurnResponse {
   guess_b: number | string | null;
   verdict: DuelVerdict;
   issue_tags: IssueTag[];
+  play_ms?: number;
   result: Omit<TurnResponse, "clover_state" | "wallet">;
 }
 
