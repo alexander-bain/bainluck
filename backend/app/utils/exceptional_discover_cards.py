@@ -384,7 +384,6 @@ def clean_reader_option_label(raw_title: str, *, max_len: int = 90) -> str:
             short_subj = prefix_match.group(2).strip()
             candidate = f"{short_subj} — {qual}"
             if len(candidate) < len(combined):
-                subj = short_subj
                 combined = candidate
 
     combined = _strip_unmatched_parens(combined)
