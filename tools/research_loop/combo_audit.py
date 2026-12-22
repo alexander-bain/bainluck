@@ -119,16 +119,17 @@ def _member_scores(entry, forecasts, policy):
     return float(round(whole, 12)), float(round(blend, 12))
 
 
-def bind_member_test(entries, e1, *, previous=None):
-    """Precommit a sensitivity test, never an ingredient of the draw or display."""
+def _member_records(entries, e1, *, previous=None):
+    """Reproduce the comparison from ordered members and original forecasts."""
     from .schema import sha256_json
 
     policy = _MEMBER_PRECISION
     if previous is not None:
         frozen = [c for c in previous if "member_test_v1" in c]
         if not frozen:
-            return
+            return {}
         policy = _member_policy(frozen)
+    records = {}
     groups = {}
     for entry in entries:
         if entry.get("match") or entry["generator"] == "matched_random_control":
@@ -140,22 +141,59 @@ def bind_member_test(entries, e1, *, previous=None):
         if not all(type(p) in (int, float) and 0 <= p <= 1 for p in forecasts):
             continue
         whole, blended = _member_scores(entry, forecasts, policy)
-        entry["member_test_v1"] = {
+        key = entry["combo_id"]
+        records[key] = {
             **({"score_policy": policy} if policy else {}),
             "input_sha256": sha256_json([members, forecasts]),
             "prior": {"score": entry["score"]},
             "whole": {"score": whole},
             "with_e1": {"score": blended},
         }
-        groups.setdefault("pair" if len(members) == 2 else "set", []).append(entry)
+        groups.setdefault("pair" if len(members) == 2 else "set", []).append(key)
     for group in groups.values():
         for name in ("prior", "whole", "with_e1"):
             ranked = sorted(
                 group,
-                key=lambda e: (-e["member_test_v1"][name]["score"], e["combo_id"]),
+                key=lambda key: (-records[key][name]["score"], key),
             )
-            for rank, entry in enumerate(ranked, 1):
-                entry["member_test_v1"][name]["rank"] = rank
+            for rank, key in enumerate(ranked, 1):
+                records[key][name]["rank"] = rank
+    return records
+
+
+def bind_member_test(entries, e1, *, previous=None):
+    """Precommit a sensitivity test, never an ingredient of the draw or display."""
+    records = _member_records(entries, e1, previous=previous)
+    for entry in entries:
+        if entry["combo_id"] in records:
+            entry["member_test_v1"] = records[entry["combo_id"]]
+
+
+def member_commitment(entries, *, e1=None, previous=None):
+    """Compare copies with a pre-bind projection, including omissions and ties."""
+    from .schema import sha256_json
+
+    if e1 is None:
+        records = {
+            entry["combo_id"]: entry["member_test_v1"]
+            for entry in entries
+            if "member_test_v1" in entry
+        }
+    else:
+        records = _member_records(entries, e1, previous=previous)
+    return sha256_json(
+        [
+            [
+                e["combo_id"],
+                e["atom_ids"],
+                e["score"],
+                e["w1_score"],
+                e["synergy_score"],
+                records.get(e["combo_id"]),
+            ]
+            for e in entries
+        ]
+    )
 
 
 def member_test_report(group):

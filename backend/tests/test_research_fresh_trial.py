@@ -432,6 +432,16 @@ def test_frozen_pairs_through_both_study_joins(
         for name in (*stages.FIXED_MODELS, "B2_FunRank_Hashed", "E1_SingleStack")
     }
 
+    ranks["E1_SingleStack"].extend(
+        dict(
+            atom_id=str(i),
+            predicted_grade="keep",
+            utility_score=(200 - i) / 200,
+            p_great=(200 - i) / 200,
+        )
+        for i in range(100, 200)
+    )
+
     def propose():
         return stages.stage_batches_1_and_2(
             warehouse,
@@ -484,7 +494,28 @@ def test_frozen_pairs_through_both_study_joins(
                     data["scores"]["prior"] = 1 - data["scores"]["prior"]
                     data["ranks"]["prior"] = len(entries) + 1 - data["ranks"]["prior"]
 
+        from tools.research_loop import combo_audit
+
+        bind_members = combo_audit.bind_member_test
+
+        def changed_members(entries, forecasts, **kwargs):
+            bind_members(entries, forecasts, **kwargs)
+            selected = [e for e in entries if "member_test_v1" in e]
+            assert len(selected) == 40
+            if case == "member omitted":
+                del selected[0]["member_test_v1"]
+            elif case == "member whole":
+                selected[0]["member_test_v1"]["whole"]["score"] += 0.1
+            else:
+                for entry in selected:
+                    result = entry["member_test_v1"]["with_e1"]
+                    result["score"] = 1 - result["score"]
+                    result["rank"] = 41 - result["rank"]
+
         for case in (
+            "member omitted",
+            "member whole",
+            "member reversal",
             "control role",
             "original combination prior",
             "e2 reversal",
@@ -493,10 +524,14 @@ def test_frozen_pairs_through_both_study_joins(
             "e2 source",
         ):
             with monkeypatch.context() as patch:
-                patch.setattr(trial.FreshTrial, "bind", corrupted)
+                if case.startswith("member"):
+                    patch.setattr(combo_audit, "bind_member_test", changed_members)
+                else:
+                    patch.setattr(trial.FreshTrial, "bind", corrupted)
                 original = deepcopy(e)
                 with pytest.raises(
-                    ValueError, match="source" if case.startswith("e2") else case
+                    ValueError,
+                    match="source" if case.startswith(("e2", "member")) else case,
                 ):
                     propose()
                 e.update(original)
@@ -548,5 +583,6 @@ def test_frozen_pairs_through_both_study_joins(
         report = pro.evaluate_batch(
             warehouse, batch=n, grades_path=write(tmp_path / "return", answers)
         )
+    assert report["member_test_v1"]["pair"]["covered"] == 40
     assert report["fresh_trial"]["model_only"]["n"] == 40
     assert report["fresh_trial"]["all_including_controls"]["n"] == 50

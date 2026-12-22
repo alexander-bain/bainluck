@@ -959,6 +959,13 @@ def stage_batches_1_and_2(
                 }
             )
 
+        if b2_key_entries:
+            from .combo_audit import bind_member_test, member_commitment
+
+            previous = _get(conn, "proposal:" + BATCH_2_ID)
+            e1 = rank_idx.get("E1_SingleStack", {})
+            expected_members = member_commitment(b2_key_entries, e1=e1, previous=previous)
+
         if trial:
             trial.bind(b1_key_entries, False)
             trial.bind(b2_key_entries, True)
@@ -966,12 +973,9 @@ def stage_batches_1_and_2(
         # An earlier locked proposal always retains its original schema.
         # No shadow predictions are reconstructed after first exposure.
         if b2_key_entries:
-            from .combo_audit import bind_member_test
-
-            previous = _get(conn, "proposal:" + BATCH_2_ID)
-            bind_member_test(
-                b2_key_entries, rank_idx.get("E1_SingleStack", {}), previous=previous
-            )
+            bind_member_test(b2_key_entries, e1, previous=previous)
+            if member_commitment(b2_key_entries) != expected_members:
+                raise ValueError("changed member comparison source")
 
         if trial and b2_key_entries:
             trial.verify_pair_sources(b2_key_entries, fresh_evidence)
