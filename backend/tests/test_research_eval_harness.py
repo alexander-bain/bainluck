@@ -18,8 +18,8 @@ if str(_REPO_ROOT) not in sys.path:
 from tools.research_loop import eval_harness as ev
 from tools.research_loop import single_engine as engine
 from tools.research_loop.gemini_adapter import SLOT_MODEL
-from tools.research_loop.semantics import _VERSION
 from tools.research_loop.schema import init_warehouse
+from tools.research_loop.semantics import _VERSION
 
 
 def _item(index: int) -> engine.MarketItem:
@@ -182,15 +182,10 @@ def test_only_complete_traits_and_exact_matching_denominators(
         assert pooled["great_precision_at_20"] == pooled["great_at_20"] / 20
         assert pooled["great_recall_at_20"] == pooled["great_at_20"] / pooled["n_great"]
     test = result["comparisons"]["WithGeminiTraits_vs_NoTraits"]["exact_test_top20_raw"]
-    assert (
-        test["a_great"]
-        == methods["E1_SingleStack_WithGeminiTraits"]["pooled_oof"]["great_at_20"]
-    )
-    assert (
-        test["b_great"]
-        == methods["E1_SingleStack_NoTraits"]["pooled_oof"]["great_at_20"]
-    )
-    assert test["discordant_a"] + test["shared_slots"] == 20
+    # The pooled list fills 20, but no individual model ranked 20 held cards.
+    assert test["status"] == "insufficient_slots"
+    assert "p_value_one_sided" not in test
+    assert all(m["mean_per_fold"]["great_at_20"] is None for m in methods.values())
 
 
 def test_partial_catalog_never_enables_dense_features(
@@ -319,13 +314,14 @@ def test_underfilled_lists_are_never_per_twenty() -> None:
     assert sub["slots_at_20"] == 12
     assert sub["great_at_20"] is None
     assert sub["great_precision_at_20"] is None
-    report = {"pooled_oof": metrics, "per_fold": [sub]}
+    report = {"pooled_oof": metrics, "per_fold": [{**metrics, "fold": 0}]}
     diff = ev._compare_models(
         report,
         report,
         preds,
         preds,
         {r.effective_key() for r in rows if r.canonical_grade == "great"},
+        {r.atom_id: 0 for r in rows},
     )
     assert diff["exact_test_top20_diverse"]["status"] == "insufficient_slots"
     assert "p_value_one_sided" not in diff["exact_test_top20_diverse"]
@@ -427,10 +423,18 @@ def test_tied_thresholds_and_undefined_auc_are_not_tie_wins() -> None:
     rows = [_item(i) for i in range(25)]
     scores = engine.B0_Random().predict(rows)
     pooled = ev._compute_slice_metrics(rows, scores)
-    a = {"pooled_oof": pooled, "per_fold": [{"roc_auc_great_vs_keep": None}]}
-    b = {"pooled_oof": pooled, "per_fold": [{"roc_auc_great_vs_keep": 0.0}]}
+    a = {
+        "pooled_oof": pooled,
+        "per_fold": [{**pooled, "fold": 0, "roc_auc_great_vs_keep": None}],
+    }
+    b = {
+        "pooled_oof": pooled,
+        "per_fold": [{**pooled, "fold": 0, "roc_auc_great_vs_keep": 0.0}],
+    }
     keys = {it.effective_key() for it in rows if it.canonical_grade == "great"}
-    result = ev._compare_models(a, b, scores, scores, keys)
+    result = ev._compare_models(
+        a, b, scores, scores, keys, {r.atom_id: 0 for r in rows}
+    )
     assert result["fold_wtl_auc_great_vs_keep"] == {
         "wins": 0,
         "ties": 0,
@@ -438,7 +442,9 @@ def test_tied_thresholds_and_undefined_auc_are_not_tie_wins() -> None:
         "unavailable": 1,
     }
     with pytest.raises(ValueError, match="same units"):
-        ev._compare_models(a, b, scores, scores[:-1], keys)
+        ev._compare_models(
+            a, b, scores, scores[:-1], keys, {r.atom_id: 0 for r in rows}
+        )
 
 
 def test_only_comparable_triage_scales_and_known_subjects() -> None:
@@ -696,7 +702,14 @@ def test_paired_yield_accounts_for_shared_slots_and_the_grade_tradeoff(n, k):
     assert fifth["shared_slots"] == k - 4 and fifth["shared"]["great"] == 1
     assert fifth["added"]["great"] == 2 and fifth["removed"]["great"] == 1
     net = fifth["challenger_minus_baseline"]
-    assert net == dict(great=1, keep=-2, dull=1, drop=1, fix=-1, playable=-1)
+    assert net == {
+        "great": 1,
+        "keep": -2,
+        "dull": 1,
+        "drop": 1,
+        "fix": -1,
+        "playable": -1,
+    }
     assert fifth["score_ties"]["net_bounds"]["playable"] == [-1, -1]
     assert not fifth["score_ties"]["splits_tie"]
     assert (
@@ -754,7 +767,9 @@ def test_retrieval_fits_once_per_target_fold_and_excludes_its_entire_group(
         for i in range(10)
     ]
     path = _fixture(tmp_path, monkeypatch, rows)
-    background = replace(_item(10), item_key=None, ordinal_target=None, canonical_grade=None)
+    background = replace(
+        _item(10), item_key=None, ordinal_target=None, canonical_grade=None
+    )
     monkeypatch.setattr(ev, "fetch_catalog_atoms", lambda conn, **kw: [background])
     fits = []
 
@@ -769,6 +784,85 @@ def test_retrieval_fits_once_per_target_fold_and_excludes_its_entire_group(
     assert result["fold_needle_counts"] == [2, 1, 1, 1, 0]
     assert result["fold_haystack_sizes"] == [3, 2, 2, 2, None]
     assert fits == [
-        {it.story_cluster_id for it in rows if it.cv_fold != fold}
-        for fold in range(4)
+        {it.story_cluster_id for it in rows if it.cv_fold != fold} for fold in range(4)
     ]
+
+
+def test_single_cv_comparison_is_local_to_the_trained_ranker():
+    # Every ordering is identical inside its own fold. Only offsets differ.
+    rows = [_item(i) for i in range(150)]
+    for i, row in enumerate(rows):
+        row.cv_fold = i // 30
+        great = i % 30 < (27, 22, 15, 8, 3)[row.cv_fold]
+        row.canonical_grade = "great" if great else "keep"
+        row.ordinal_target = 2 if great else 1
+    keys = {r.effective_key() for r in rows if r.canonical_grade == "great"}
+    folds = {r.atom_id: r.cv_fold for r in rows}
+    predictions = engine.B0_Random().predict(rows)
+
+    def arm(reverse):
+        scores = [
+            replace(
+                sc,
+                utility_score=(4 - i // 30 if reverse else i // 30) / 5
+                + (30 - i % 30) / 500,
+            )
+            for i, sc in enumerate(predictions)
+        ]
+        stats = [
+            dict(
+                ev._compute_slice_metrics(rows[j : j + 30], scores[j : j + 30]),
+                fold=j // 30,
+            )
+            for j in range(0, len(rows), 30)
+        ]
+        return {
+            "per_fold": stats,
+            "pooled_oof": ev._compute_slice_metrics(rows, scores),
+        }, scores
+
+    a, u = arm(True)
+    b, v = arm(False)
+    assert a["pooled_oof"]["great_at_20"] == 20
+    assert b["pooled_oof"]["great_at_20"] == 3
+    assert a["per_fold"] == b["per_fold"]
+    diff = ev._compare_models(a, b, u, v[::-1], keys, folds)
+    assert (
+        diff["delta_roc_auc_great_vs_keep"] == diff["delta_roc_auc_great_vs_all"] == 0
+    )
+    for mode in ("raw", "diverse"):
+        actual = diff["exact_test_top20_" + mode]
+        assert actual["a_great_per_20"] == actual["b_great_per_20"] == 13.2
+        assert actual["p_value_two_sided"] == 1
+        assert actual["shared_slots"] == actual["slots_per_arm"] == 100
+    with pytest.raises(ValueError):
+        ev._compare_models(a, b, u, v, keys, {**folds, rows[0].atom_id: 5})
+    a["per_fold"][0]["great_at_20"] -= 1
+    with pytest.raises(ValueError):
+        ev._compare_models(a, b, u, v, keys, folds)
+
+
+def test_exact_single_fold_convolution_against_every_allocation():
+    from itertools import combinations, product
+
+    # Unequal discordant counts and different base rates. Condition within fold.
+    sets = [({"a", "b", "z"}, {"c", "d", "z"}), ({"w", "x", "y"}, {"k", "l", "m"})]
+    great = set("azwxykl")
+    result = ev._stratified_discordance(sets, great)
+    draws = [
+        sum(len(set(s) & great) for s in draw)
+        for draw in product(*(combinations(sorted(a ^ b), len(a - b)) for a, b in sets))
+    ]
+    observed = sum(len((a - b) & great) for a, b in sets)
+    mean = sum(draws) / len(draws)
+    assert result["p_value_one_sided"] == sum(d >= observed for d in draws) / len(draws)
+    assert result["p_value_two_sided"] == sum(
+        abs(d - mean) >= abs(observed - mean) for d in draws
+    ) / len(draws)
+    assert result["shared_great"] == 1
+    pooled = ev.exact_discordant_permutation_test(
+        set.union(*(a for a, _ in sets)), set.union(*(b for _, b in sets)), great
+    )
+    assert result["p_value_one_sided"] != pooled["p_value_one_sided"]
+    with pytest.raises(ValueError):
+        ev._stratified_discordance([sets[0], sets[0]], great)
