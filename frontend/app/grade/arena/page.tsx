@@ -1,0 +1,676 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import CloverCompanion from "@/components/grade/CloverCompanion";
+import OwnerArenaCockpit from "@/components/grade/OwnerArenaCockpit";
+import TasteArenaDuel from "@/components/grade/TasteArenaDuel";
+import { adminFetchJSON } from "@/lib/adminFetch";
+import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
+import {
+  formatCents,
+  type ArenaStateResponse,
+  type DuelVerdict,
+  type IssueTag,
+  type NextDuelResponse,
+  type OwnerHelperRow,
+  type OwnerOverviewResponse,
+  type TurnResponse,
+  type UndoTurnResponse,
+} from "@/lib/tasteArena/types";
+
+const PENDING_PAYOUT_KEYS_STORAGE = "taste_arena_pending_payout_keys";
+
+function readStoredPayoutKeys(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_PAYOUT_KEYS_STORAGE);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredPayoutKeys(map: Record<string, string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(PENDING_PAYOUT_KEYS_STORAGE, JSON.stringify(map));
+  } catch {
+    // Storage blocked or unavailable; in-memory ref still covers this mount.
+  }
+}
+
+interface CompletedDuelSnapshot {
+  duel: NextDuelResponse;
+  guessA: number | string | null;
+  guessB: number | string | null;
+  selectedTags: IssueTag[];
+  verdict: DuelVerdict;
+  result: TurnResponse;
+  playMs: number;
+}
+
+interface StashedDuelSnapshot {
+  duel: NextDuelResponse;
+  guessA: number | string | null;
+  guessB: number | string | null;
+  selectedTags: IssueTag[];
+  elapsedMsSoFar: number;
+}
+
+export default function TasteArenaPage() {
+  // Mandatory GA4 hooks BEFORE any conditional return.
+  usePageTracking({ pageType: "admin_grade" });
+  useScrollDepth({ pageType: "admin_grade" });
+  useEngagementTime({ pageType: "admin_grade" });
+
+  useEffect(() => {
+    setDiscoverLearningGate(() => false);
+    return () => setDiscoverLearningGate(null);
+  }, []);
+
+  return (
+    <AdminAuthProvider minLevel="labeler">
+      <TasteArenaShell />
+    </AdminAuthProvider>
+  );
+}
+
+function TasteArenaShell() {
+  const { secret, accessLevel, email, mode, userId } = useAdminAuth();
+  const secretRef = useRef(secret);
+  useEffect(() => {
+    secretRef.current = secret;
+  }, [secret]);
+  // Key initial arena fetch on stable account identity (preferring server userId
+  // over display email), NOT raw rotating token string, so focus/online token
+  // refresh preserves the active duel while equal/absent emails still reset cleanly.
+  const accountId =
+    userId !== undefined && userId !== null ? `uid:${userId}` : (email ?? "");
+  const identityKey = `${mode ?? ""}:${accessLevel ?? ""}:${accountId}`;
+  const identityKeyRef = useRef(identityKey);
+  identityKeyRef.current = identityKey;
+
+  const [arena, setArena] = useState<ArenaStateResponse | null>(null);
+  const [duel, setDuel] = useState<NextDuelResponse | null>(null);
+  const [guessA, setGuessA] = useState<number | string | null>(null);
+  const [guessB, setGuessB] = useState<number | string | null>(null);
+  const [selectedTags, setSelectedTags] = useState<IssueTag[]>([]);
+  const [result, setResult] = useState<TurnResponse | null>(null);
+  const [xpPulse, setXpPulse] = useState<number | null>(null);
+  const [stageUp, setStageUp] = useState(false);
+  const [walletPulse, setWalletPulse] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [cockpitOpen, setCockpitOpen] = useState(false);
+  const [overview, setOverview] = useState<OwnerOverviewResponse | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [previousTurn, setPreviousTurn] = useState<CompletedDuelSnapshot | null>(null);
+  const [hasPreviousDuel, setHasPreviousDuel] = useState(false);
+  const [stashedNextDuel, setStashedNextDuel] = useState<StashedDuelSnapshot | null>(null);
+  const [isRevising, setIsRevising] = useState(false);
+  const [priorVerdict, setPriorVerdict] = useState<DuelVerdict | null>(null);
+  const [loadingNext, setLoadingNext] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  const [nextLoadFailed, setNextLoadFailed] = useState(false);
+  const nextDuelGenRef = useRef(0);
+  const submitGenRef = useRef(0);
+  const overviewGenRef = useRef(0);
+  const lastUserIdRef = useRef<number | null>(null);
+  const pendingPayoutKeysRef = useRef<Map<string, string>>(new Map());
+  const activeDuelIdRef = useRef<string | null>(null);
+  const duelStartRef = useRef<number>(Date.now());
+  const elapsedMsSoFarRef = useRef<number>(0);
+
+  useEffect(() => {
+    activeDuelIdRef.current = duel?.duel_id ?? null;
+  }, [duel]);
+
+  const isOwner = Boolean(arena?.is_owner || accessLevel === "owner");
+
+  const loadDuel = useCallback(async () => {
+    if (submitting || undoing) return;
+    const gen = ++nextDuelGenRef.current;
+    submitGenRef.current += 1;
+    setNextLoadFailed(false);
+    setError(null);
+    if (stashedNextDuel) {
+      setDuel(stashedNextDuel.duel);
+      activeDuelIdRef.current = stashedNextDuel.duel.duel_id;
+      setGuessA(stashedNextDuel.guessA);
+      setGuessB(stashedNextDuel.guessB);
+      setSelectedTags(stashedNextDuel.selectedTags);
+      elapsedMsSoFarRef.current = stashedNextDuel.elapsedMsSoFar;
+      setStashedNextDuel(null);
+      setResult(null);
+      setIsRevising(false);
+      setPriorVerdict(null);
+      setStageUp(false);
+      setXpPulse(null);
+      setWalletPulse(null);
+      setLoadingNext(false);
+      duelStartRef.current = Date.now();
+      return;
+    }
+    setLoadingNext(true);
+    try {
+      const next = await adminFetchJSON<NextDuelResponse>(
+        "/api/admin/taste-arena/next-duel",
+        secretRef.current,
+        { cache: "no-store" },
+      );
+      if (gen !== nextDuelGenRef.current) return;
+      setDuel(next);
+      activeDuelIdRef.current = next.duel_id;
+      setGuessA(null);
+      setGuessB(null);
+      setSelectedTags([]);
+      setResult(null);
+      setIsRevising(false);
+      setPriorVerdict(null);
+      setStageUp(false);
+      setXpPulse(null);
+      setWalletPulse(null);
+      elapsedMsSoFarRef.current = 0;
+      duelStartRef.current = Date.now();
+    } catch (err) {
+      if (gen !== nextDuelGenRef.current) return;
+      // Preserve the current duel's submitted state on failure so the user
+      // cannot accidentally re-submit empty guesses for an already-graded pair.
+      setNextLoadFailed(true);
+      setError(err instanceof Error ? err.message : "Could not load the next duel.");
+    } finally {
+      if (gen === nextDuelGenRef.current) {
+        setLoadingNext(false);
+      }
+    }
+  }, [stashedNextDuel, submitting, undoing]);
+
+  const resetSessionState = useCallback(() => {
+    nextDuelGenRef.current += 1;
+    submitGenRef.current += 1;
+    overviewGenRef.current += 1;
+    activeDuelIdRef.current = null;
+    elapsedMsSoFarRef.current = 0;
+    setArena(null);
+    setDuel(null);
+    setGuessA(null);
+    setGuessB(null);
+    setSelectedTags([]);
+    setResult(null);
+    setPreviousTurn(null);
+    setHasPreviousDuel(false);
+    setStashedNextDuel(null);
+    setIsRevising(false);
+    setPriorVerdict(null);
+    setNextLoadFailed(false);
+    setLoadingNext(false);
+    setUndoing(false);
+    setSubmitting(false);
+    setXpPulse(null);
+    setStageUp(false);
+    setWalletPulse(null);
+    setCockpitOpen(false);
+    setOverview(null);
+    setOverviewLoading(false);
+    setOverviewError(null);
+    setError(null);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Atomically reset ALL session state whenever the signed-in account changes
+    // (same-account token refresh keeps identityKey unchanged, so active duels survive).
+    resetSessionState();
+    lastUserIdRef.current = userId !== undefined && userId !== null ? userId : null;
+    setLoading(true);
+    Promise.all([
+      adminFetchJSON<ArenaStateResponse>("/api/admin/taste-arena/state", secretRef.current, {
+        cache: "no-store",
+      }),
+      adminFetchJSON<NextDuelResponse>("/api/admin/taste-arena/next-duel", secretRef.current, {
+        cache: "no-store",
+      }),
+    ])
+      .then(([stateRes, duelRes]) => {
+        if (cancelled) return;
+        if (
+          typeof stateRes.user_id === "number" &&
+          lastUserIdRef.current !== null &&
+          lastUserIdRef.current !== stateRes.user_id
+        ) {
+          resetSessionState();
+        }
+        if (typeof stateRes.user_id === "number") {
+          lastUserIdRef.current = stateRes.user_id;
+        }
+        setArena(stateRes);
+        setHasPreviousDuel(Boolean(stateRes.has_previous_duel));
+        setDuel(duelRes);
+        activeDuelIdRef.current = duelRes.duel_id;
+        elapsedMsSoFarRef.current = 0;
+        duelStartRef.current = Date.now();
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Could not load Taste Arena.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [identityKey, resetSessionState, userId]);
+
+  const handleToggleTag = (tag: IssueTag) => {
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
+    );
+  };
+
+  const handleSubmitVerdict = useCallback(
+    async (verdict: DuelVerdict) => {
+      if (!duel || submitting || loadingNext || undoing || (result && !isRevising)) return;
+      const targetDuel = duel;
+      const targetDuelId = targetDuel.duel_id;
+      const sGen = ++submitGenRef.current;
+      const isRevisionSubmit = Boolean(
+        result && isRevising && previousTurn?.duel.duel_id === targetDuelId,
+      );
+      // Preserve the original first-play timing on revisions so returning to A
+      // after visiting B never contaminates A's attention-check play_ms.
+      const playMs = isRevisionSubmit && previousTurn
+        ? Math.min(600_000, Math.max(0, previousTurn.playMs))
+        : Math.min(
+            600_000,
+            elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
+          );
+      setSubmitting(true);
+      setError(null);
+      try {
+        const res = await adminFetchJSON<TurnResponse>(
+          "/api/admin/taste-arena/turn",
+          secretRef.current,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              duel_id: targetDuelId,
+              card_a_id: targetDuel.card_a.id,
+              card_b_id: targetDuel.card_b.id,
+              guess_a: guessA,
+              guess_b: guessB,
+              verdict,
+              issue_tags: selectedTags,
+              play_ms: playMs,
+            }),
+          },
+        );
+        if (sGen !== submitGenRef.current || targetDuelId !== activeDuelIdRef.current) {
+          return;
+        }
+        setResult(res);
+        setIsRevising(false);
+        setPriorVerdict(verdict);
+        setPreviousTurn({
+          duel: targetDuel,
+          guessA,
+          guessB,
+          selectedTags,
+          verdict,
+          result: res,
+          playMs,
+        });
+        setHasPreviousDuel(true);
+        setXpPulse(res.xp_gained !== 0 ? res.xp_gained : null);
+        setStageUp(res.stage_up);
+        setWalletPulse(res.earned_cents > 0 ? res.earned_cents : null);
+        setArena((prev) => ({
+          clover: res.clover_state,
+          wallet: res.wallet,
+          is_owner: prev?.is_owner ?? false,
+          has_previous_duel: true,
+        }));
+      } catch (err) {
+        if (sGen !== submitGenRef.current || targetDuelId !== activeDuelIdRef.current) {
+          return;
+        }
+        // Exclude failed network wait from play_ms on the next retry.
+        if (!isRevisionSubmit) {
+          elapsedMsSoFarRef.current = playMs;
+          duelStartRef.current = Date.now();
+        }
+        setError(err instanceof Error ? err.message : "Could not save this round.");
+      } finally {
+        if (sGen === submitGenRef.current) {
+          setSubmitting(false);
+        }
+      }
+    },
+    [duel, guessA, guessB, isRevising, loadingNext, previousTurn, result, selectedTags, submitting, undoing],
+  );
+
+  const handleBack = useCallback(async () => {
+    if (submitting || undoing) return;
+    const wasLoadingNext = loadingNext;
+    // Invalidate any in-flight /next-duel or /turn request so a late response
+    // cannot overwrite the restored duel or mix pair 1's guesses onto pair 2.
+    nextDuelGenRef.current += 1;
+    submitGenRef.current += 1;
+    setLoadingNext(false);
+    setNextLoadFailed(false);
+    setError(null);
+    // Case 1: Current duel already submitted — immediately unlock it for 1-click revision
+    if (result && duel && previousTurn?.duel.duel_id === duel.duel_id) {
+      setIsRevising(true);
+      setPriorVerdict(previousTurn.verdict);
+      return;
+    }
+    // Case 2: On a fresh next duel (or cancelled pending Next) — restore previous duel
+    if (previousTurn) {
+      if (duel && !result && !wasLoadingNext && previousTurn.duel.duel_id !== duel.duel_id) {
+        setStashedNextDuel({
+          duel,
+          guessA,
+          guessB,
+          selectedTags,
+          elapsedMsSoFar: Math.min(
+            600_000,
+            elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
+          ),
+        });
+      }
+      setDuel(previousTurn.duel);
+      activeDuelIdRef.current = previousTurn.duel.duel_id;
+      setGuessA(previousTurn.guessA);
+      setGuessB(previousTurn.guessB);
+      setSelectedTags(previousTurn.selectedTags);
+      setResult(previousTurn.result);
+      setPriorVerdict(previousTurn.verdict);
+      setIsRevising(true);
+      return;
+    }
+    // Case 3: Fresh page reload with server-side previous duel
+    if (hasPreviousDuel) {
+      const backGen = nextDuelGenRef.current;
+      // Snapshot elapsed play time BEFORE awaiting /undo so server latency is
+      // never billed as active play time on the current unplayed duel.
+      const elapsedBeforeBack = Math.min(
+        600_000,
+        elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
+      );
+      setUndoing(true);
+      try {
+        const restored = await adminFetchJSON<UndoTurnResponse>(
+          "/api/admin/taste-arena/undo",
+          secretRef.current,
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
+        );
+        if (backGen !== nextDuelGenRef.current) return;
+        if (duel && !result && !wasLoadingNext) {
+          setStashedNextDuel({
+            duel,
+            guessA,
+            guessB,
+            selectedTags,
+            elapsedMsSoFar: elapsedBeforeBack,
+          });
+        }
+        const restoredDuel: NextDuelResponse = {
+          duel_id: restored.duel_id,
+          card_a: restored.card_a,
+          card_b: restored.card_b,
+        };
+        const fallbackClover = arena?.clover;
+        const fallbackWallet = arena?.wallet;
+        if (fallbackClover && fallbackWallet) {
+          const fullResult: TurnResponse = {
+            ...restored.result,
+            clover_state: fallbackClover,
+            wallet: fallbackWallet,
+          };
+          setDuel(restoredDuel);
+          activeDuelIdRef.current = restoredDuel.duel_id;
+          setGuessA(restored.guess_a);
+          setGuessB(restored.guess_b);
+          setSelectedTags(restored.issue_tags || []);
+          setResult(fullResult);
+          setPriorVerdict(restored.verdict);
+          setIsRevising(true);
+          setPreviousTurn({
+            duel: restoredDuel,
+            guessA: restored.guess_a,
+            guessB: restored.guess_b,
+            selectedTags: restored.issue_tags || [],
+            verdict: restored.verdict,
+            result: fullResult,
+            playMs: typeof restored.play_ms === "number" ? restored.play_ms : 0,
+          });
+        }
+      } catch (err) {
+        if (backGen !== nextDuelGenRef.current) return;
+        // Exclude failed /undo wait from play_ms on the current unplayed duel.
+        elapsedMsSoFarRef.current = elapsedBeforeBack;
+        duelStartRef.current = Date.now();
+        setError(err instanceof Error ? err.message : "Could not restore the previous duel.");
+      } finally {
+        if (backGen === nextDuelGenRef.current) {
+          setUndoing(false);
+        }
+      }
+    }
+  }, [arena, duel, guessA, guessB, hasPreviousDuel, loadingNext, previousTurn, result, selectedTags, submitting, undoing]);
+
+  const loadOwnerOverview = useCallback(async () => {
+    const ovGen = ++overviewGenRef.current;
+    const reqIdentity = identityKeyRef.current;
+    setOverviewLoading(true);
+    setOverviewError(null);
+    try {
+      const res = await adminFetchJSON<OwnerOverviewResponse>(
+        "/api/admin/taste-arena/owner/overview",
+        secretRef.current,
+        { cache: "no-store" },
+      );
+      if (ovGen !== overviewGenRef.current || reqIdentity !== identityKeyRef.current) return;
+      setOverview(res);
+    } catch (err) {
+      if (ovGen !== overviewGenRef.current || reqIdentity !== identityKeyRef.current) return;
+      setOverviewError(err instanceof Error ? err.message : "Could not load overview.");
+    } finally {
+      if (ovGen === overviewGenRef.current && reqIdentity === identityKeyRef.current) {
+        setOverviewLoading(false);
+      }
+    }
+  }, []);
+
+  const handleOpenCockpit = () => {
+    setCockpitOpen(true);
+    void loadOwnerOverview();
+  };
+
+  const handleUpdateRate = async (userIdParam: number, rateCents: number) => {
+    const reqIdentity = identityKeyRef.current;
+    await adminFetchJSON("/api/admin/taste-arena/owner/helper-rate", secretRef.current, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_id: userIdParam, rate_cents: rateCents }),
+    });
+    if (reqIdentity === identityKeyRef.current) {
+      await loadOwnerOverview();
+    }
+  };
+
+  const handleMarkPaid = async (helper: OwnerHelperRow, amountCents: number) => {
+    const reqIdentity = identityKeyRef.current;
+    const keySlot = `${reqIdentity}:${helper.user_id}`;
+    const stored = readStoredPayoutKeys();
+    let idempotencyKey = pendingPayoutKeysRef.current.get(keySlot) ?? stored[keySlot];
+    if (!idempotencyKey) {
+      idempotencyKey =
+        typeof globalThis.crypto?.randomUUID === "function"
+          ? `pay-${globalThis.crypto.randomUUID()}`
+          : `pay-${helper.user_id}-${amountCents}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    pendingPayoutKeysRef.current.set(keySlot, idempotencyKey);
+    stored[keySlot] = idempotencyKey;
+    writeStoredPayoutKeys(stored);
+
+    await adminFetchJSON("/api/admin/taste-arena/owner/mark-paid", secretRef.current, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        user_id: helper.user_id,
+        amount_cents: amountCents,
+        note: "Recorded from Taste Arena cockpit",
+        idempotency_key: idempotencyKey,
+      }),
+    });
+
+    // Delete the exact completed key in its identity-scoped slot even if the
+    // user switched accounts before the 2xx reply arrived, so returning to
+    // account A without remount generates a fresh key for the next payout
+    // while account B's disjoint slot remains untouched.
+    if (pendingPayoutKeysRef.current.get(keySlot) === idempotencyKey) {
+      pendingPayoutKeysRef.current.delete(keySlot);
+    }
+    const latestStored = readStoredPayoutKeys();
+    if (latestStored[keySlot] === idempotencyKey) {
+      delete latestStored[keySlot];
+      writeStoredPayoutKeys(latestStored);
+    }
+    if (reqIdentity === identityKeyRef.current) {
+      await loadOwnerOverview();
+    }
+  };
+
+  const rateLabel = arena ? formatCents(arena.wallet.rate_cents) : "$0.25";
+
+  return (
+    <div className="min-h-screen bg-surface-deep px-3 py-5 md:px-6">
+      <main className="mx-auto max-w-[1000px] space-y-4">
+        {/* Top bar */}
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-semibold text-text-primary">Taste Arena</h1>
+              <Link
+                href="/grade/label"
+                data-testid="classic-inbox-link"
+                className="rounded-full border border-surface-border bg-surface-card px-2.5 py-0.5 text-[11px] font-medium text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
+              >
+                Classic Inbox
+              </Link>
+            </div>
+            <p className="mt-0.5 text-xs text-text-secondary">
+              Play both cards, pick which one is better, earn{" "}
+              <span className="font-mono font-semibold text-text-primary tabular-nums">
+                {rateLabel}
+              </span>{" "}
+              a duel.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {arena && (
+              <div
+                data-testid="wallet-pill"
+                className="flex items-center gap-2 rounded-full border border-surface-border bg-surface-card px-3 py-1.5 shadow-card"
+              >
+                <span className="text-[11px] font-medium text-text-secondary">Wallet</span>
+                <span className="font-mono text-xs font-bold text-text-primary tabular-nums">
+                  {formatCents(arena.wallet.unpaid_balance_cents)}
+                </span>
+                {walletPulse ? (
+                  <span className="rounded-full bg-accent-live/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-live tabular-nums">
+                    +{formatCents(walletPulse)}
+                  </span>
+                ) : null}
+              </div>
+            )}
+
+            {isOwner && (
+              <button
+                type="button"
+                data-testid="open-cockpit-btn"
+                onClick={handleOpenCockpit}
+                className="rounded-full border border-surface-border bg-surface-card px-3.5 py-1.5 text-xs font-semibold text-text-primary shadow-card transition-colors hover:border-accent-brand"
+              >
+                Impact &amp; Helpers
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Clover companion */}
+        {arena?.clover && (
+          <CloverCompanion
+            clover={arena.clover}
+            xpGainPulse={xpPulse}
+            stageUp={stageUp}
+          />
+        )}
+
+        {error && (
+          <div className="rounded-card border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm text-accent-danger">
+            {error}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="rounded-card border border-surface-border bg-surface-card p-8 text-center text-sm text-text-muted">
+            Dealing your next duel…
+          </div>
+        ) : duel ? (
+          <TasteArenaDuel
+            duelId={duel.duel_id}
+            cardA={duel.card_a}
+            cardB={duel.card_b}
+            guessA={guessA}
+            guessB={guessB}
+            selectedTags={selectedTags}
+            result={result}
+            submitting={submitting}
+            loadingNext={loadingNext}
+            undoing={undoing}
+            nextLoadFailed={nextLoadFailed}
+            hotkeysDisabled={cockpitOpen}
+            canGoBack={Boolean(previousTurn || hasPreviousDuel) && !isRevising}
+            isRevising={isRevising}
+            priorVerdict={priorVerdict}
+            onGuessA={(v) => {
+              if (!loadingNext && !submitting && !undoing) setGuessA(v);
+            }}
+            onGuessB={(v) => {
+              if (!loadingNext && !submitting && !undoing) setGuessB(v);
+            }}
+            onToggleTag={(t) => {
+              if (!loadingNext && !submitting && !undoing) handleToggleTag(t);
+            }}
+            onSubmitVerdict={(v) => void handleSubmitVerdict(v)}
+            onNextDuel={() => void loadDuel()}
+            onBack={() => void handleBack()}
+          />
+        ) : null}
+
+        <OwnerArenaCockpit
+          key={identityKey}
+          open={cockpitOpen}
+          overview={overview}
+          loading={overviewLoading}
+          error={overviewError}
+          onClose={() => setCockpitOpen(false)}
+          onUpdateRate={handleUpdateRate}
+          onMarkPaid={handleMarkPaid}
+        />
+      </main>
+    </div>
+  );
+}

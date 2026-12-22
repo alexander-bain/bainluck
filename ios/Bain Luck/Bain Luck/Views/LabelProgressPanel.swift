@@ -200,6 +200,7 @@ struct LabelProgressPanel: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var model: LabelProgressModel
     @State private var trackedPresentation = false
+    @State private var tasteArenaOpen = false
 
     static func trackAppearance(local: Bool, tracked: inout Bool) {
         guard !local, !tracked else { return }
@@ -228,9 +229,11 @@ struct LabelProgressPanel: View {
     }
 
     var body: some View {
-        Button {
-            expanded = true
-        } label: {
+        VStack(spacing: 8) {
+            tasteArenaEntryButton
+            Button {
+                expanded = true
+            } label: {
             if !local && !owner {
                 LabelEarningStrip(detail: displayedAt == savedAnswers
                     ? (model.data?.personal.earningDetail ?? answerDetail)
@@ -246,6 +249,7 @@ struct LabelProgressPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("label-progress")
+        }
         .task(id: savedAnswers) {
             guard !local else { return }
             await model.refresh()
@@ -261,6 +265,40 @@ struct LabelProgressPanel: View {
         }) {
             LabelProgressDetails(owner: owner, local: local, model: model)
                 .onAppear { Self.trackAppearance(local: local, tracked: &trackedPresentation) }
+        }
+        .sheet(isPresented: $tasteArenaOpen) {
+            TasteArenaView()
+        }
+    }
+
+    @ViewBuilder
+    private var tasteArenaEntryButton: some View {
+        if !local {
+            Button {
+                tasteArenaOpen = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(DS.emerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Play Taste Arena")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DS.textPrimary)
+                        Text("Play & judge duels with Clover")
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+                .padding(12)
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(DS.emerald.opacity(0.45), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("play-taste-arena")
         }
     }
 
