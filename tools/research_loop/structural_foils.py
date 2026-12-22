@@ -6,14 +6,18 @@ and independent Tier 2 approvals keyed by the exact proposed pair digest.
 """
 
 import math
-from bisect import bisect_left
-from collections import defaultdict
+import re
+from bisect import bisect_left, bisect_right
+from collections import defaultdict, deque
 from dataclasses import asdict, dataclass
+from datetime import date
+from decimal import Decimal
+from functools import lru_cache
 
 from . import competitive, topic_priors
-from .multi_index_retrieval import population, redundant
+from .multi_index_retrieval import UNRESOLVED, population, redundant
 from .schema import sha256_json
-from .split_guard import subject_keys
+from .split_guard import subject_key, subject_keys
 
 GENERATORS = {
     "fate_paradox": "G1_same_entity_fate",
@@ -21,19 +25,28 @@ GENERATORS = {
     "place_time_collision": "G2_same_city_state_bridge",
     "wallet_vs_world": "G4_cross_arena_marquee",
 }
-PERSONAL = {"engagement", "marriage", "celebrity_pregnancy", "personal_milestone"}
+# Where the semantic extractor spells a predicate differently, list both names.
+PERSONAL = {
+    "engagement",
+    "celebrity_engagement",
+    "marriage",
+    "celebrity_pregnancy",
+    "personal_milestone",
+}
 CAREER = {
     "championship_winner",
     "sports_player_milestone",
     "award_win",
     "ceo_or_coach_exit",
     "retirement",
+    "athlete_retirement",
     "company_bankruptcy_distress",
     "company_acquisition",
 }
 CULTURAL = {
     "album_release",
     "movie_delay",
+    "movie_or_game_delay",
     "award_win",
     "box_office_milestone",
     "personal_milestone",
@@ -49,16 +62,98 @@ HEADLINE = {
     "rate_decision",
 }
 RARE = {"religion_or_absurd_tail", "rare_event", "historic_first", "longshot_yardstick"}
+# Named outcomes only. Threshold and stat-line families stay out, since their
+# price depends on where the line was drawn.
+MARQUEE = {
+    "championship_winner",
+    "award_win",
+    "time_person_of_year",
+    "super_bowl_halftime_performer",
+    "math_conjecture_solved",
+    "retirement",
+    "athlete_retirement",
+    "ceo_or_coach_exit",
+    "company_bankruptcy_distress",
+    "company_acquisition",
+}
+CONSEQUENTIAL = PERSONAL | CAREER | CULTURAL | HEADLINE | MARQUEE
+# Same bounds as competitive.competitive, which still decides every pair.
+NEAR, TARGET, FAR = Decimal(".08"), Decimal(".19"), Decimal(".30")
+LOOKS = 8
+_YEAR = "(?:19|20|21)[0-9]{2}"
+_DATED = re.compile(f"({_YEAR})(?:[ -]?q([1-4])|-([0-9]{{2}})(?:-([0-9]{{2}}))?)?")
+_QUARTER_FIRST = re.compile(f"q([1-4])[ -]?({_YEAR})")
 
 
-def _roles(m):
-    yield "fate_paradox", m.entity, 0
-    if m.geo and m.window:
-        yield "place_time_collision", (m.geo, m.window), 0
-    if m.predicate in WALLET | CULTURAL:
-        yield "probability_foil", None, 1
-    if m.predicate in RARE and m.price <= 0.15:
-        yield "probability_foil", None, -1
+@lru_cache(maxsize=65536)
+def _slot(value):
+    """One canonical slot, or "" when missing or unresolved.
+
+    subject_keys can add alternate spellings that are for exclusion only, so a
+    positive link uses just the full identity that it starts from.
+    """
+    key = subject_key(value)
+    return "" if key in UNRESOLVED else key
+
+
+def _subjects(pop, m):
+    """What the primary may join on, then what each other named subject may."""
+    primary, named = pop.subjects[m.key]
+    return primary, named - primary
+
+
+@lru_cache(maxsize=65536)
+def _window(value):
+    """(canonical window, calendar year). An unrecognized window matches itself."""
+    text = value.strip().casefold()
+    first = _QUARTER_FIRST.fullmatch(text)
+    if first:
+        return f"{first[2]}-q{first[1]}", first[2]
+    dated = _DATED.fullmatch(text)
+    if not dated:
+        return text, None
+    year, quarter, month, day = dated.groups()
+    if quarter:
+        return f"{year}-q{quarter}", year
+    if month:
+        try:
+            date(int(year), int(month), int(day or 1))
+        except ValueError:
+            return text, None
+    return text, year
+
+
+def _longshot(m):
+    return (m.predicate in RARE and m.price <= 0.15) or (
+        m.predicate in MARQUEE and m.price <= 0.18
+    )
+
+
+def _roles(pop, m):
+    """(family, shared tag, side). A pair needs one tag from opposite sides."""
+    primary, named = _subjects(pop, m)
+    for name in sorted(primary):
+        yield "fate_paradox", ("same", name), 0
+        yield "fate_paradox", ("named", name), 1
+    for other in sorted(named):
+        yield "fate_paradox", ("named", other), -1
+    geo = _slot(m.geo)
+    if geo and _slot(m.window):
+        window, year = _window(m.window)
+        yield "place_time_collision", (geo, window), 0
+        if year:
+            # A year contains its dates and quarters. Two dates never match here.
+            side = 1 if window == year else -1
+            yield "place_time_collision", (geo, "year", year), side
+    if m.predicate in CULTURAL:
+        yield "probability_foil", "culture", 1
+    if m.predicate in WALLET:
+        yield "probability_foil", "wallet", 1
+    if _longshot(m):
+        yield "probability_foil", "culture", -1
+        # A headline beside a wallet market is already wallet_vs_world.
+        if m.predicate not in HEADLINE:
+            yield "probability_foil", "wallet", -1
     if m.predicate in WALLET:
         yield "wallet_vs_world", None, 1
     if m.predicate in HEADLINE:
@@ -89,21 +184,27 @@ def _valid(pop, a, b, family, valence):
     ):
         return False
     if family == "fate_paradox":
+        # Two annotated outcomes must point in opposite ways, on either branch.
+        signs = valence.get(a.key, 0) * valence.get(b.key, 0)
+        if signs == 1:
+            return False
         personal = (
             a.predicate in PERSONAL
             and b.predicate in CAREER
             or b.predicate in PERSONAL
             and a.predicate in CAREER
         )
-        return (
-            a.entity == b.entity
+        (who, named), (other, others) = _subjects(pop, a), _subjects(pop, b)
+        linked = who & other or who & others or other & named
+        # An unannotated side leaves the contrast to review, but only between
+        # typed outcomes.
+        typed = {a.predicate, b.predicate} <= CONSEQUENTIAL
+        return bool(
+            linked
             and a.predicate != b.predicate
             and (
                 personal
-                or (
-                    a.domain != b.domain
-                    and valence.get(a.key, 0) * valence.get(b.key, 0) == -1
-                )
+                or (a.domain != b.domain and (signs == -1 or (signs == 0 and typed)))
             )
         )
     if pop.group[a.key] == pop.group[b.key] or (
@@ -111,15 +212,98 @@ def _valid(pop, a, b, family, valence):
     ):
         return False
     if family == "probability_foil":
-        return (a.price if a.predicate in RARE else b.price) == min(a.price, b.price)
+        low, high = (a, b) if a.price < b.price else (b, a)
+        return _longshot(low) and high.predicate in WALLET | CULTURAL
     return True
 
 
-def scout(pop, *, valence, probes=16):
-    """O(N log N) for fixed vector width and probe cap. No coordinate projections.
+class _Lane:
+    """Price order with jumps over runs that share one group or predicate."""
 
-    Returns unique structural leads. In a crowded index, bound work in both
-    price directions per role. Order only by facts and stable keys.
+    def __init__(self, rows):
+        rows.sort()
+        self.prices = [price for price, _, _ in rows]
+        self.kinds = [kind for _, kind, _ in rows]
+        self.keys = [k for _, _, k in rows]
+        n = len(rows)
+        self.after, self.before = [n] * n, [-1] * n
+        for i in range(1, n):
+            same = self.kinds[i] == self.kinds[i - 1]
+            self.before[i] = self.before[i - 1] if same else i - 1
+        for i in range(n - 2, -1, -1):
+            same = self.kinds[i] == self.kinds[i + 1]
+            self.after[i] = self.after[i + 1] if same else i + 1
+
+    def cursors(self, price):
+        """Walk outward from the middle of each competitive price band."""
+        for low, middle, high in (
+            (price - FAR, price - TARGET, price - NEAR),
+            (price + NEAR, price + TARGET, price + FAR),
+        ):
+            start = bisect_left(self.prices, low)
+            stop = bisect_right(self.prices, high)
+            i = bisect_left(self.prices, middle)
+            yield self, i, 1, stop
+            yield self, i - 1, -1, start - 1
+
+
+def _probe(lanes, price, kind, limit, accept):
+    """Up to limit accepted keys. First one per kind, then fill what is left.
+
+    A run of the anchor's own kind costs one look. Limit counts accepted keys,
+    never rejected neighbors, and total looks stay bounded.
+    """
+    seen, kept = set(), 0
+    for spread in (True, False):
+        used = {kind}
+        queue = deque(c for lane in lanes for c in lane.cursors(price))
+        for _ in range(limit * LOOKS * len(lanes)):
+            if not queue or kept >= limit:
+                break
+            lane, i, step, end = queue.popleft()
+            if i == end:
+                continue
+            skip = lane.kinds[i] in used
+            if not skip and lane.keys[i] not in seen:
+                seen.add(lane.keys[i])
+                if accept(lane.keys[i]):
+                    kept += 1
+                    if spread:
+                        used.add(lane.kinds[i])
+            if skip or spread:
+                i = min(end, lane.after[i]) if step > 0 else max(end, lane.before[i])
+            else:
+                i += step
+            queue.append((lane, i, step, end))
+
+
+def _lanes(m, family, number, bits):
+    """Yield (lane holding m, lane to probe from m).
+
+    Two different domain numbers differ in at least one bit, so probing the
+    opposite bits reaches every other domain and never the anchor's own.
+    """
+    if family == "wallet_vs_world":
+        yield "all", "all"
+        return
+    for bit in range(bits):
+        value = number >> bit & 1
+        yield (bit, value), (bit, 1 - value)
+    if family == "fate_paradox":
+        if m.predicate in PERSONAL:
+            yield "personal", "career"
+        if m.predicate in CAREER:
+            yield "career", "personal"
+
+
+def scout(pop, *, valence, probes=16):
+    """O(N log N) for fixed vector width, probe cap and domain vocabulary.
+
+    Returns unique structural leads. Each member may keep 2 * probes partners
+    per role, pooled over both price directions, and both sides probe. A member
+    with no more partners than that recovers all of them unless its bounded
+    looks run out. A larger crowd is sampled, never searched in full. No
+    coordinate projections. Order only by facts and stable keys.
     """
     if (
         type(probes) is not int
@@ -127,29 +311,33 @@ def scout(pop, *, valence, probes=16):
         or any(type(v) is not int or v not in (-1, 0, 1) for v in valence.values())
     ):
         raise ValueError("invalid configuration")
-    buckets = defaultdict(list)
-    for k, m in pop.markets.items():
-        if pop.eligible(k):
-            for token in _roles(m):
-                buckets[token].append((m.price, k))
-    for bucket in buckets.values():
-        bucket.sort()
+    members = {k: m for k, m in pop.markets.items() if pop.eligible(k)}
+    domains = {d: i for i, d in enumerate(sorted({m.domain for m in members.values()}))}
+    bits = max(0, len(domains) - 1).bit_length()
+    rows, anchors = defaultdict(list), []
+    for k, m in members.items():
+        price = Decimal(str(m.price))
+        for family, tag, side in _roles(pop, m):
+            kind = m.predicate if family == "fate_paradox" else pop.group[k]
+            lanes = list(_lanes(m, family, domains[m.domain], bits))
+            for held, _ in lanes:
+                rows[family, tag, side, held].append((price, kind, k))
+            wanted = [(family, tag, -side, sought) for _, sought in lanes]
+            anchors.append((k, family, price, kind, wanted))
+    index = {token: _Lane(lane) for token, lane in rows.items()}
     found = defaultdict(set)
-    for (family, tag, role), bucket in buckets.items():
-        if role < 0:
-            continue
-        other = buckets.get((family, tag, -role))
-        if not other:
-            continue
-        for price, k in bucket:
-            for target in (price - 0.19, price + 0.19):
-                i = bisect_left(other, (target, k))
-                start = max(0, min(len(other) - probes, i - probes // 2))
-                for _, l in other[start : start + probes]:
-                    if k != l and _valid(
-                        pop, pop.markets[k], pop.markets[l], family, valence
-                    ):
-                        found[tuple(sorted((k, l)))].add(family)
+    for k, family, price, kind, wanted in anchors:
+        lanes = [index[token] for token in wanted if token in index]
+
+        def accept(other, k=k, family=family):
+            if k == other or not _valid(
+                pop, members[k], members[other], family, valence
+            ):
+                return False
+            found[(k, other) if k < other else (other, k)].add(family)
+            return True
+
+        _probe(lanes, price, kind, 2 * probes, accept)
     return {
         keys: (
             tuple(sorted(found[keys])),
@@ -354,9 +542,10 @@ def compile_pairs(
             continue
         # Confirm complementary roles, shared index key and every veto,
         # even for a freshly signed proposal.
-        roles = set(_roles(safe[b]))
+        roles = set(_roles(pop, safe[b]))
         if not any(
-            f == family and (f, tag, -role) in roles for f, tag, role in _roles(safe[a])
+            f == family and (f, tag, -role) in roles
+            for f, tag, role in _roles(pop, safe[a])
         ):
             continue
         if not _valid(pop, safe[a], safe[b], family, valence):
@@ -364,7 +553,11 @@ def compile_pairs(
         same = competitive.cluster_key(evidence[a].scope) == competitive.cluster_key(
             evidence[b].scope
         )
-        if same != (family == "fate_paradox"):
+        # Two subjects joined by a named secondary may have separate clusters.
+        joined = family == "fate_paradox" and not (
+            _subjects(pop, safe[a])[0] & _subjects(pop, safe[b])[0]
+        )
+        if same != (family == "fate_paradox") and not joined:
             continue
         # Only final reader copy can be approved. Reject changes from either
         # cleaning or truncation, including when both renderers agree.
