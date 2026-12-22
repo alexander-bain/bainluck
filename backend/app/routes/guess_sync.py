@@ -564,23 +564,48 @@ async def attach_board_entry_to_existing_daily_game(
     user_id: int,
     day_pt: date,
     board_entry_id: int,
+    group_code: str,
 ) -> bool:
-    """Attach a group/public ``board_entry_id`` onto the user's matching Daily ``GuessUserGame`` iff empty."""
+    """Keep the group supplied by an accepted submission, never infer it from a public ID."""
+    # Different groups have different submission locks. Serialize their updates
+    # to this account so the first link and its metadata stay together.
     existing_game = await db.scalar(
-        select(GuessUserGame).where(
+        select(GuessUserGame)
+        .where(
             GuessUserGame.user_id == int(user_id),
             GuessUserGame.game_kind == "daily",
             GuessUserGame.day_pt == day_pt,
         )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if existing_game is None:
+    if existing_game is None or existing_game.board_entry_id not in (None, board_entry_id):
         return False
-    return await _fill_empty_board_entry_id(
+    meta = dict(existing_game.meta_json or {})
+    if existing_game.board_entry_id is not None and meta.get("group_code"):
+        return False
+    matched_id = await _board_entry_matches_saved_answers(
         db,
-        existing_game=existing_game,
-        board_entry_id=int(board_entry_id),
+        board_entry_id=board_entry_id,
         day_pt=day_pt,
+        game=existing_game,
     )
+    if matched_id is None:
+        return False
+
+    meta["group_code"] = group_code
+    try:
+        _validate_meta_json(meta)
+    except HTTPException:
+        # A full metadata envelope must not break a successful group post
+        # or discard existing fields. Keep the original ID-only behavior.
+        if existing_game.board_entry_id is not None:
+            return False
+    else:
+        existing_game.meta_json = meta
+    existing_game.board_entry_id = matched_id
+    await db.flush()
+    return True
 
 
 def _raw_answers_for_payload(payload: GuessUserGameSaveIn) -> list[int]:
