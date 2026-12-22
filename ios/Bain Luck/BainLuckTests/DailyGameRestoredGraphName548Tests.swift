@@ -649,6 +649,7 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
 
         // Case 1: Fresh restore (board_entry_id: nil) -> autoSyncFinishedBoard saves 101 (Sora).
         let store1 = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: "Call548S1.\(UUID().uuidString)")!)
+        store1.saveBoardName("Sora")
         let tracker1 = DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "Call548T1.\(UUID().uuidString)")!, endpointURLProvider: { nil }, deliveryAllowed: { false })
         var submits1 = 0
         let sender1 = DailyGameBoardAutoSenderCall211(
