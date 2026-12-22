@@ -840,8 +840,9 @@ async def test_revise_private_draft_grade_updates_in_place_and_keeps_guards(setu
 async def test_ordinary_batch_retry_dedupe_revise_and_export_guards(setup, monkeypatch):
     """#16314: ordinary batches reject revise=True without a prior answer (409),
     dedupe lost-response retries, refuse delayed conflicting non-revise POSTs (409),
-    refuse revising check cards (422), update all duplicate/reversed-timestamp rows
-    (including triage: keys) on revise=True, and deduplicate answers-export rows."""
+    refuse revising check cards (422), append revision rows while keeping earlier
+    rows intact (including triage: keys) with no extra credit, and deduplicate
+    answers-export rows across batch, grader, and unfiltered queries."""
     from datetime import datetime, timedelta, timezone
 
     db, _, _ = setup
@@ -859,13 +860,16 @@ async def test_ordinary_batch_retry_dedupe_revise_and_export_guards(setup, monke
         },
     ]
 
+    credit_calls: list[tuple[str, str]] = []
+
     async def fake_resolve(*args, **kwargs):
         return (
             {"surface": "label_game_cards", "question_kind": "keep_fix_drop", "title": "Ord"},
             None,
         )
 
-    async def fake_credit(*args, **kwargs):
+    async def fake_credit(db_arg, req_arg, body_arg, *args, **kwargs):
+        credit_calls.append((body_arg.item_key, body_arg.answer))
         return {}
 
     async def fake_streak(*args, **kwargs):
@@ -895,13 +899,14 @@ async def test_ordinary_batch_retry_dedupe_revise_and_export_guards(setup, monke
         )
         assert r_missing.status_code == 409
 
-        # First save -> 200, count 1.
+        # First save -> 200, count 1, 1 credit call.
         r1 = await c.post(
             WRITE,
             json={"batch_id": fake_batch, "item_key": "ord-1", "position": 1, "answer": "great", "note": "n1"},
         )
         assert r1.status_code == 200
         assert db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="ord-1").count() == 1
+        assert len(credit_calls) == 1
 
         # Lost-response identical retry without revise -> 200, still 1 row.
         r_retry = await c.post(
@@ -910,21 +915,41 @@ async def test_ordinary_batch_retry_dedupe_revise_and_export_guards(setup, monke
         )
         assert r_retry.status_code == 200
         assert db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="ord-1").count() == 1
+        credits_before_revise = list(credit_calls)
 
-        # Revision with revise=True -> 200, updates in place.
+        # Revision with revise=True -> 200, appends new row leaving first intact, no extra credit.
         r_rev = await c.post(
             WRITE,
             json={"batch_id": fake_batch, "item_key": "ord-1", "position": 1, "answer": "drop", "note": "n2", "revise": True},
         )
         assert r_rev.status_code == 200
-        assert db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="ord-1").count() == 1
+        ord1_rows = (
+            db.query(RankingGrade)
+            .filter_by(slate_id=fake_batch, item_key="ord-1")
+            .order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+            .all()
+        )
+        assert len(ord1_rows) == 2
+        assert (ord1_rows[0].grade, ord1_rows[0].note) == ("great", "n1")
+        assert (ord1_rows[1].grade, ord1_rows[1].note) == ("dull", "n2")
+        assert credit_calls == credits_before_revise
 
-        # Delayed conflicting non-revise POST after revision -> 409, does not revert.
+        # Identical revise=True retry adds nothing and calls no extra credit.
+        r_rev_dup = await c.post(
+            WRITE,
+            json={"batch_id": fake_batch, "item_key": "ord-1", "position": 1, "answer": "drop", "note": "n2", "revise": True},
+        )
+        assert r_rev_dup.status_code == 200
+        assert db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="ord-1").count() == 2
+        assert credit_calls == credits_before_revise
+
+        # Delayed conflicting non-revise POST after revision -> 409, does not revert or append.
         r_stale = await c.post(
             WRITE,
             json={"batch_id": fake_batch, "item_key": "ord-1", "position": 1, "answer": "great", "note": "n1"},
         )
         assert r_stale.status_code == 409
+        assert db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="ord-1").count() == 2
 
         # Check card refuses revise=True with 422.
         r_chk = await c.post(
@@ -934,8 +959,9 @@ async def test_ordinary_batch_retry_dedupe_revise_and_export_guards(setup, monke
         assert r_chk.status_code == 422
 
         # Legacy duplicates with reversed (graded_at, id) on a triage: key:
-        # higher ID has older timestamp. revise=True updates ALL matching rows
-        # so scoring summary (grades_for_label_scoring) and answers-export agree.
+        # higher ID has older timestamp. revise=True preserves both older rows
+        # and appends a new row so scoring summary (grades_for_label_scoring)
+        # and answers-export agree on the latest edit without extra credit.
         t_newer = datetime(2026, 1, 2, tzinfo=timezone.utc)
         t_older = t_newer - timedelta(minutes=5)
         db.add(
@@ -971,16 +997,29 @@ async def test_ordinary_batch_retry_dedupe_revise_and_export_guards(setup, monke
             json={"batch_id": fake_batch, "item_key": "triage:ord-2", "position": 2, "answer": "drop", "note": "final", "revise": True},
         )
         assert r_tri_rev.status_code == 200
+        assert credit_calls == credits_before_revise
         db.expire_all()
-        tri_rows = db.query(RankingGrade).filter_by(slate_id=fake_batch, item_key="triage:ord-2").all()
-        assert len(tri_rows) == 2
-        assert all(r.grade == "dull" and r.note == "final" for r in tri_rows)
+        tri_rows = (
+            db.query(RankingGrade)
+            .filter_by(slate_id=fake_batch, item_key="triage:ord-2")
+            .order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+            .all()
+        )
+        assert len(tri_rows) == 3
+        assert (tri_rows[0].grade, tri_rows[0].note) == ("interesting", "dup-older-ts")
+        assert (tri_rows[1].grade, tri_rows[1].note) == ("great", "first")
+        assert (tri_rows[2].grade, tri_rows[2].note) == ("dull", "final")
         scored = are.grades_for_label_scoring(tri_rows, ())
         assert len(scored) == 1 and scored[0]["grade"] == "drop"
 
-        # Export deduplicates to 1 row per item with the revised grade.
-        exported = (await c.get(f"{ROOT}/answers-export?batch_id={fake_batch}")).json()
-        by_key = {row["item_key"]: row for row in exported["rows"]}
-        assert exported["count"] == 2
-        assert by_key["ord-1"]["answer"] == "drop"
-        assert by_key["triage:ord-2"]["answer"] == "drop"
+        # Export deduplicates to 1 row per item with the revised grade across all filters.
+        for query in (
+            f"{ROOT}/answers-export?batch_id={fake_batch}",
+            f"{ROOT}/answers-export?grader=user:1",
+            f"{ROOT}/answers-export",
+        ):
+            exported = (await c.get(query)).json()
+            by_key = {row["item_key"]: row for row in exported["rows"]}
+            assert exported["count"] == 2, f"{query}: {exported}"
+            assert by_key["ord-1"]["answer"] == "drop"
+            assert by_key["triage:ord-2"]["answer"] == "drop"

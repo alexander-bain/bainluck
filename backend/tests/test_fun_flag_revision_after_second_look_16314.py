@@ -505,3 +505,265 @@ async def test_check_card_revise_still_returns_422(monkeypatch):
         app.dependency_overrides.clear()
         routes._reset_label_l1_caches_for_tests()
         sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_withdrawn_keep_and_great_excluded_from_owner_kept_triage_cards_and_clean_checks(
+    monkeypatch,
+):
+    """Checker #16347#issuecomment-7962790618 item 1: withdrawn Keep/Great never becomes a clean check."""
+    from datetime import datetime, timezone
+    from sqlalchemy import text
+    from app.services import get_db
+    from tests.test_daily_label_feedback_and_checks_14562 import _make_rich_cand, _seed_slate
+    from tests.test_daily_real_card_label_set_14562 import _freeze_clock
+
+    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    day_str = "2025-03-14"
+    batch_id = f"label-triage-daily-{day_str}"
+    _freeze_clock(monkeypatch, datetime(2025, 3, 14, 18, 0, tzinfo=timezone.utc))
+    cands = [_make_rich_cand(i, cat="sports") for i in range(1, 20)]
+    sync_db.add(_seed_slate(day_str, cands))
+    sync_db.execute(
+        text("UPDATE users SET label_allowed_categories = :cats WHERE id = :uid"),
+        {"cats": json.dumps(["sports"]), "uid": helper_a.id},
+    )
+    sync_db.commit()
+
+    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-helper": helper_a})
+    monkeypatch.setattr("app.routes.admin.get_db_rw", get_db)
+    adb = _AsyncSessionAdapter(sync_db)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_batch = await client.get(
+                f"{ROOT}/batch/{batch_id}",
+                headers={"Authorization": "Bearer tok-owner"},
+            )
+            assert r_batch.status_code == 200
+            items = r_batch.json()["items"]
+            assert len(items) >= 3
+            it_keep_drop, it_great_fix, it_drop_keep = items[0], items[1], items[2]
+
+            # Save initial choices: keep, great, drop.
+            for it, ans in (
+                (it_keep_drop, "keep"),
+                (it_great_fix, "great"),
+                (it_drop_keep, "drop"),
+            ):
+                r = await client.post(
+                    f"{ROOT}/answers",
+                    headers={"Authorization": "Bearer tok-owner"},
+                    json={
+                        "batch_id": batch_id,
+                        "position": it["position"],
+                        "item_key": it["item_key"],
+                        "answer": ans,
+                    },
+                )
+                assert r.status_code == 200, r.text
+
+            # Revise: keep -> drop, great -> fix, drop -> keep.
+            for it, ans in (
+                (it_keep_drop, "drop"),
+                (it_great_fix, "fix"),
+                (it_drop_keep, "keep"),
+            ):
+                r = await client.post(
+                    f"{ROOT}/answers",
+                    headers={"Authorization": "Bearer tok-owner"},
+                    json={
+                        "batch_id": batch_id,
+                        "position": it["position"],
+                        "item_key": it["item_key"],
+                        "answer": ans,
+                        "revise": True,
+                    },
+                )
+                assert r.status_code == 200, r.text
+
+            kept_cards = await routes._load_owner_kept_triage_cards(adb)
+            kept_keys = {str(c.get("item_key") or "") for c in kept_cards}
+            assert it_keep_drop["item_key"] not in kept_keys
+            assert it_great_fix["item_key"] not in kept_keys
+            assert it_drop_keep["item_key"] in kept_keys
+
+            # Helper daily triage spec must never receive withdrawn cards as known_clean checks.
+            helper_spec, _ = await routes._resolve_label_batch_spec(
+                adb,
+                batch_id,
+                owner=False,
+                clean_grader=f"user:{helper_a.id}",
+                allowed_categories=["sports"],
+                owner_kept_cards=kept_cards,
+            )
+            clean_keys = {
+                str(c.get("item_key") or "")
+                for c in (helper_spec.get("known_clean_items") or ())
+            }
+            assert it_keep_drop["item_key"] not in clean_keys
+            assert it_great_fix["item_key"] not in clean_keys
+    finally:
+        app.dependency_overrides.clear()
+        routes._reset_label_l1_caches_for_tests()
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_answers_export_deduplicates_across_all_filters_and_outside_100(monkeypatch):
+    """Checker #16347#issuecomment-7962790618 item 2: 1 row per (surface, set, grader, item) in all export modes."""
+    from datetime import datetime, timezone
+    from sqlalchemy import text
+    from app.services import get_db
+    from tests.test_daily_label_feedback_and_checks_14562 import _make_rich_cand, _seed_slate
+    from tests.test_daily_real_card_label_set_14562 import _freeze_clock
+
+    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    day_str = "2025-03-14"
+    batch_id = f"label-triage-daily-{day_str}"
+    _freeze_clock(monkeypatch, datetime(2025, 3, 14, 18, 0, tzinfo=timezone.utc))
+    cands = [_make_rich_cand(i, cat="sports") for i in range(1, 20)]
+    sync_db.add(_seed_slate(day_str, cands))
+    sync_db.execute(
+        text("UPDATE users SET label_allowed_categories = :cats WHERE id = :uid"),
+        {"cats": json.dumps(["sports"]), "uid": helper_a.id},
+    )
+    sync_db.commit()
+
+    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-helper": helper_a})
+    monkeypatch.setattr("app.routes.admin.get_db_rw", get_db)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_batch = await client.get(
+                f"{ROOT}/batch/{batch_id}",
+                headers={"Authorization": "Bearer tok-helper"},
+            )
+            assert r_batch.status_code == 200
+            items = r_batch.json()["items"]
+            planted_row = next(
+                row
+                for row in items
+                if not str(row["card"].get("headline") or "").endswith("right now")
+                or "62 percent" not in str(row["card"].get("headline") or "")
+            )
+            ord_row = next(row for row in items if row["item_key"] != planted_row["item_key"])
+
+            # Submit 1 locked check answer + 1 ordinary answer.
+            for row, ans in ((planted_row, "keep"), (ord_row, "keep")):
+                r = await client.post(
+                    f"{ROOT}/answers",
+                    headers={"Authorization": "Bearer tok-helper"},
+                    json={
+                        "batch_id": batch_id,
+                        "position": row["position"],
+                        "item_key": row["item_key"],
+                        "answer": ans,
+                    },
+                )
+                assert r.status_code == 200
+
+            # Seed an earlier ordinary edit sequence (5 revisions total) + a duplicate check row.
+            # History retains all rows in ranking_grades; answers-export returns 1 per item.
+            rev_seq = ["drop", "fix", "dull", "keep", "drop"]
+            for idx, ans in enumerate(rev_seq, start=1):
+                r = await client.post(
+                    f"{ROOT}/answers",
+                    headers={"Authorization": "Bearer tok-helper"},
+                    json={
+                        "batch_id": batch_id,
+                        "position": ord_row["position"],
+                        "item_key": ord_row["item_key"],
+                        "answer": ans,
+                        "note": f"edit-{idx}",
+                        "revise": True,
+                    },
+                )
+                assert r.status_code == 200
+
+            # Also seed an outside-100 ordinary card with 2 versions (historical row + edit).
+            sync_db.add(
+                RankingGrade(
+                    slate_id="label-outside-test-100-v1",
+                    surface="label_outside_100",
+                    grader=f"user:{helper_a.id}",
+                    expert=False,
+                    position=1,
+                    item_key="outside-ord-1",
+                    grade="interesting",
+                    note="orig",
+                    graded_at=datetime(2025, 3, 14, 18, 0, 1, tzinfo=timezone.utc),
+                )
+            )
+            sync_db.add(
+                RankingGrade(
+                    slate_id="label-outside-test-100-v1",
+                    surface="label_outside_100",
+                    grader=f"user:{helper_a.id}",
+                    expert=False,
+                    position=1,
+                    item_key="outside-ord-1",
+                    grade="dull",
+                    note="rev",
+                    graded_at=datetime(2025, 3, 14, 18, 0, 5, tzinfo=timezone.utc),
+                )
+            )
+            sync_db.commit()
+
+            # Underlying history table keeps all 6 ordinary rows + 1 check + 2 outside-100 rows.
+            assert (
+                sync_db.query(RankingGrade)
+                .filter_by(slate_id=batch_id, item_key=ord_row["item_key"])
+                .count()
+                == 6
+            )
+            assert (
+                sync_db.query(RankingGrade)
+                .filter_by(slate_id="label-outside-test-100-v1", item_key="outside-ord-1")
+                .count()
+                == 2
+            )
+
+            # Batch-filtered daily export -> 2 rows (latest ordinary + check).
+            r_exp_batch = await client.get(
+                f"{ROOT}/answers-export?batch_id={batch_id}",
+                headers={"Authorization": "Bearer tok-owner"},
+            )
+            assert r_exp_batch.status_code == 200
+            exp_batch = r_exp_batch.json()
+            assert exp_batch["count"] == 2
+            by_k = {row["item_key"]: row for row in exp_batch["rows"]}
+            assert by_k[ord_row["item_key"]]["answer"] == "drop"
+            assert by_k[ord_row["item_key"]]["note"] == "edit-5"
+            assert by_k[planted_row["item_key"]]["answer"] == "keep"
+
+            # Grader-only and unfiltered exports -> 3 rows total (daily ordinary + check + outside-100).
+            for url in (
+                f"{ROOT}/answers-export?grader=user:{helper_a.id}",
+                f"{ROOT}/answers-export",
+            ):
+                r_exp = await client.get(url, headers={"Authorization": "Bearer tok-owner"})
+                assert r_exp.status_code == 200
+                data = r_exp.json()
+                assert data["count"] == 3, f"{url}: {data}"
+                by_set_key = {(row["set"], row["item_key"]): row for row in data["rows"]}
+                assert by_set_key[(batch_id, ord_row["item_key"])]["answer"] == "drop"
+                assert by_set_key[(batch_id, ord_row["item_key"])]["note"] == "edit-5"
+                assert by_set_key[(batch_id, planted_row["item_key"])]["answer"] == "keep"
+                assert by_set_key[("label-outside-test-100-v1", "outside-ord-1")]["note"] == "rev"
+
+            # Outside-100 batch-filtered export -> 1 row (revised).
+            r_out = await client.get(
+                f"{ROOT}/answers-export?batch_id=label-outside-test-100-v1",
+                headers={"Authorization": "Bearer tok-owner"},
+            )
+            assert r_out.status_code == 200
+            out_data = r_out.json()
+            assert out_data["count"] == 1
+            assert out_data["rows"][0]["note"] == "rev"
+    finally:
+        app.dependency_overrides.clear()
+        routes._reset_label_l1_caches_for_tests()
+        sync_db.close()
