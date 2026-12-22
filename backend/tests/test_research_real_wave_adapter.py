@@ -1,9 +1,13 @@
 """All evidence here is invented. Never open the private warehouse in CI."""
 
 import json
+import sys
 from hashlib import sha256
+from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.research_loop import real_wave_adapter as wave
 
