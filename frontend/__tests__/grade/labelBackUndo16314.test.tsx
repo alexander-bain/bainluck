@@ -1378,7 +1378,9 @@ describe("#16314 Back / Undo on /grade/label", () => {
       { total_items: 2, done_count: -1 },
       { total_items: 2, done_count: 1.5 },
       { total_items: 2, done_count: 0 },
+      { total_items: 2, done_count: 1, answer_counts: { keep: 1 } }, // contradicts 2 acknowledged cards
       { total_items: 2, done_count: 3 },
+      { total_items: 1, done_count: 1 }, // smaller than eligible count
     ];
     for (const override of badSummaries) {
       global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1458,11 +1460,108 @@ describe("#16314 Back / Undo on /grade/label", () => {
         await flushEffects(4);
         const text = container.textContent || "";
         expect(text).toContain("Could not verify these totals");
+        expect(text).toContain("Totals unverified");
+        expect(text).toContain("Answers saved. Totals could not be verified.");
+        expect(text).toContain("Your answers were acknowledged, but the set totals could not be verified yet.");
+        expect(text).not.toContain("Finished");
+        expect(text).not.toContain("All saved");
+        expect(text).not.toContain("Saved.");
         expect(text).not.toContain("undefined of NaN");
         expect(text).not.toContain("-1 of 2");
         expect(text).not.toContain("1.5 of 2");
+        expect(text).not.toContain("1 of 2");
         expect(text).not.toContain("3 of 2");
         expect(text).not.toContain("No saved answers yet");
+        expect(container.querySelector('[data-testid="label-summary-back-button"]')).not.toBeNull();
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    }
+
+    // Reopening a completed 2/2 set via View summary rejects 0/2 and 1/2, accepts raw 4/2 as "2 of 2".
+    for (const reopenCase of [
+      { total_items: 2, done_count: 0, expectOk: false },
+      { total_items: 2, done_count: 1, expectOk: false },
+      { total_items: 4, done_count: 2, expectOk: true },
+    ]) {
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/admin/ranking/label/batches")) {
+          return jsonRes({
+            grader: "user:owner-1",
+            batches: [
+              {
+                batch_id: INVENTED_BATCH_ID,
+                title: "Practice Drafts",
+                short_label: "Practice",
+                surface: "label_game_cards",
+                question_kind: "keep_fix_drop",
+                total_items: 2,
+                completed_count: 2,
+                example_count: 0,
+              },
+            ],
+          });
+        }
+        if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+          return jsonRes({
+            batch_id: INVENTED_BATCH_ID,
+            title: "Practice Drafts",
+            intro: "Grade each practice card.",
+            surface: "label_game_cards",
+            question_kind: "keep_fix_drop",
+            total_items: 2,
+            already_completed: 2,
+            choices: CHOICES,
+            examples: [],
+            items: [],
+          });
+        }
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
+          grader: "user:owner-1",
+          grader_expert: true,
+          title: "Practice Drafts",
+          total_items: reopenCase.total_items,
+          done_count: reopenCase.done_count,
+          answer_counts: { keep: reopenCase.done_count },
+          check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+        });
+      }) as typeof fetch;
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(<UnifiedLabelPage />);
+        });
+        await flushEffects();
+        const pastBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+          b.textContent?.includes("View summary"),
+        ) as HTMLButtonElement | undefined;
+        expect(pastBtn).toBeDefined();
+        await act(async () => {
+          pastBtn!.click();
+        });
+        await flushEffects(4);
+        const text = container.textContent || "";
+        if (reopenCase.expectOk) {
+          expect(text).toContain("Finished");
+          expect(text).toContain("2 of 2 cards finished");
+          expect(text).not.toContain("Could not verify these totals");
+        } else {
+          expect(text).toContain("Totals unverified");
+          expect(text).toContain("Could not verify set totals.");
+          expect(text).toContain("Could not verify these totals");
+          expect(text).not.toContain("Finished");
+          expect(text).not.toContain("All saved");
+          expect(text).not.toContain("Saved.");
+        }
       } finally {
         await act(async () => {
           root.unmount();

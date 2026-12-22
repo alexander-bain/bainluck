@@ -487,7 +487,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   }, [accessLevel, secret, mode, displayName, email, probeAttempt]);
 
   const loadSummary = useCallback(
-    async (detail: UnifiedBatchDetailResponse, graderName: string) => {
+    async (detail: UnifiedBatchDetailResponse, graderName: string, knownCompletedOverride?: number) => {
       const request = ++summaryRequest.current;
       const batchId = detail.batch_id;
       setSummary(null);
@@ -525,7 +525,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               rawSummaryTotal < detail.total_items);
           const summaryDonePresent = res !== null && typeof res === "object" && "done_count" in res;
           const rawSummaryDone = (res as { done_count?: unknown })?.done_count;
-          const minSummaryDone = detail.total_items > 0 ? 1 : 0;
+          const baseMinDone = detail.total_items > 0 ? 1 : 0;
+          const minSummaryDone = Math.min(
+            detail.total_items,
+            Math.max(
+              baseMinDone,
+              detail.already_completed ?? 0,
+              knownCompletedOverride ?? 0,
+            ),
+          );
           const summaryDoneBad =
             (requireStrictSignedIn || summaryDonePresent) &&
             (typeof rawSummaryDone !== "number" ||
@@ -670,11 +678,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         if (targetStage === "batch" && detail.items.length === 0) {
           setStage("summary");
-          await loadSummary(detail, cleanName);
+          await loadSummary(detail, cleanName, Math.max(detail.already_completed ?? 0, detail.total_items));
         } else if (targetStage === "examples" && !hasPracticeExamples) {
           if (detail.items.length === 0) {
             setStage("summary");
-            await loadSummary(detail, cleanName);
+            await loadSummary(detail, cleanName, Math.max(detail.already_completed ?? 0, detail.total_items));
           } else if (!alreadySawGuide) {
             setGuideNextStage("batch");
             setStage("guide");
@@ -717,7 +725,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     setExamplesDoneMap((prev) => ({ ...prev, [batchDetail.batch_id]: true }));
     if (batchDetail.items.length === 0) {
       setStage("summary");
-      void loadSummary(batchDetail, grader);
+      void loadSummary(batchDetail, grader, Math.max(batchDetail.already_completed ?? 0, batchDetail.total_items));
     } else {
       setItemIdx(0);
       setStage("batch");
@@ -984,7 +992,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ),
           );
           setStage("summary");
-          void loadSummary(batchDetail, grader);
+          const savedInSet = batchDetail.items.reduce(
+            (count, it) => count + (nextAnswers[it.item_key] ? 1 : 0),
+            0,
+          );
+          void loadSummary(
+            batchDetail,
+            grader,
+            Math.min(batchDetail.total_items, (batchDetail.already_completed ?? 0) + savedInSet),
+          );
         } else {
           const nextItem = batchDetail.items[nextIdx];
           const savedNext = nextItem ? nextAnswers[nextItem.item_key] : undefined;
@@ -1054,7 +1070,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setPendingFixTag(null);
       setNoteOpen(false);
       setStage("summary");
-      if (grader) void loadSummary(batchDetail, grader);
+      if (grader) {
+        const savedInSet = batchDetail.items.reduce(
+          (count, it) => count + (sessionAnswers[it.item_key] ? 1 : 0),
+          0,
+        );
+        void loadSummary(
+          batchDetail,
+          grader,
+          Math.min(batchDetail.total_items, (batchDetail.already_completed ?? 0) + savedInSet),
+        );
+      }
     } else {
       const nextItem = batchDetail.items[nextIdx];
       const savedNext = nextItem ? sessionAnswers[nextItem.item_key] : undefined;
@@ -2144,14 +2170,25 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const showPeerResults = summary && !inInbox && !comparing;
   const searchesNext = !nextWaitingBatch && secret ? searchRemaining ?? 0 : 0;
 
+  const summaryUnverified = !summary && Boolean(error);
+  const hasAcknowledgedAnswers = sessionSaved > 0 || sessionHistory.length > 0;
+
   return (
     <Shell balance={balance}>
       <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-          Finished
+          {summaryUnverified ? "Totals unverified" : "Finished"}
         </p>
         <h1 className="mt-1 text-xl font-semibold text-text-primary">
-          {comparing
+          {summaryUnverified
+            ? comparing
+              ? "Choices saved. Totals could not be verified."
+              : inInbox
+              ? "Set needs verification"
+              : hasAcknowledgedAnswers
+              ? "Answers saved. Totals could not be verified."
+              : "Could not verify set totals."
+            : comparing
             ? summary ? `${summary.done_count} choice${summary.done_count === 1 ? "" : "s"} saved` : "Choices saved"
             : summary
             ? inInbox && summary.answered_count !== undefined && summary.skipped_count !== undefined
@@ -2254,7 +2291,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           data-testid="label-summary-saved"
           className="mt-3 text-xs leading-relaxed text-text-secondary-strong"
         >
-          {wording && summary?.answered_count === 0 ? "Skips saved." : "Saved."}
+          {summaryUnverified
+            ? hasAcknowledgedAnswers
+              ? "Your answers were acknowledged, but the set totals could not be verified yet."
+              : "Set totals could not be verified yet. Reopen this set to check your progress."
+            : wording && summary?.answered_count === 0
+            ? "Skips saved."
+            : "Saved."}
         </p>
 
         <div className="mt-5 space-y-2.5">
