@@ -108,7 +108,7 @@ def seal_body(batch, blind, manifest, receipt, *, manifest_pin, receipt_pin, at)
     used = set()
     require(len({r["display_hash"] for r in forecasts.values()}) == 175)
     for k, r in forecasts.items():
-        approval = receipt["pairs"][k]
+        approval = receipt["pairs"][text(k, 120)]
         require(approval["members"] == r["members"] and len(r["members"]) == 2)
         require(
             approval["display_hash"] == r["display_hash"]
@@ -146,7 +146,8 @@ def seal_body(batch, blind, manifest, receipt, *, manifest_pin, receipt_pin, at)
         require(sha256_json(faces[token]) == r["display_hash"])
         panel, arm = roles[k]
         items[token] = {
-            "item_key": text(k, 120),
+            # #16361 binds each answer to the blind draft. Keep the forecast key private.
+            "item_key": token,
             "arm": arm,
             "generator_family": text(r["bridge_family"], 80),
             "atom_ids": list(r["members"]),

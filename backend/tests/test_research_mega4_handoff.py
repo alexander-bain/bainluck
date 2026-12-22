@@ -131,6 +131,19 @@ def test_seal_contract():
     assert sha256(raw.encode()).hexdigest() == digest
 
 
+def test_live_seal_item_key_is_the_blind_draft_id():
+    b, m, r = example()
+    items = compile_example(b, m, r)["items"]
+    assert set(items) == {row["draft_id"] for row in b}
+    assert set(items).isdisjoint(m["mapping"].values())
+    by_key = {row["key"]: row for row in m["forecast"]}
+    for token, item in items.items():
+        assert item["item_key"] == token
+        forecast = by_key[m["mapping"][token]]
+        assert item["atom_ids"] == forecast["members"]
+        assert item["frozen_scores"]["display_sha256"] == forecast["display_hash"]
+
+
 @pytest.mark.parametrize(
     "defect",
     [
