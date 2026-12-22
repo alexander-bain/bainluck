@@ -5043,6 +5043,141 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             XCTAssertTrue(vm.lastLoadDetectedConflict545, "\(responseMode): returning to A restores lastLoadDetectedConflict545")
         }
     }
+
+    func testSameKeyLoadIfNeededDuringExplicitRefreshPreservesResultConflictAndError545() async {
+        final class ModeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = "aligned_initial"
+            func set(_ v: String) { lock.lock(); value = v; lock.unlock() }
+            func get() -> String { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entered = false
+            private var released = false
+            private var enterCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+            func markEntered() {
+                lock.lock(); entered = true; let c = enterCont; enterCont = nil; lock.unlock(); c?.resume()
+            }
+            func waitEntered() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if entered { lock.unlock(); cont.resume() }
+                    else { enterCont = cont; lock.unlock() }
+                }
+            }
+            func release() {
+                lock.lock(); released = true; let c = releaseCont; releaseCont = nil; lock.unlock(); c?.resume()
+            }
+            func waitRelease() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if released { lock.unlock(); cont.resume() }
+                    else { releaseCont = cont; lock.unlock() }
+                }
+            }
+        }
+
+        let dayPT = "2026-12-21"
+        let groupA = "samek545a"
+        func makeEntry(id: Int, name: String, points: Int, steps: [Int]) -> DailyGamePublicBoardEntry12619 {
+            DailyGamePublicBoardEntry12619(
+                entryId: id, rank: 1, nickname: name, points: points,
+                stepPoints: steps, stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 30
+            )
+        }
+        let alignedSelf = makeEntry(id: 101, name: "Sora", points: 100, steps: [30, 30, 40])
+        let peerInitial = makeEntry(id: 901, name: "Mina", points: 80, steps: [20, 30, 30])
+        let peerUpdated = makeEntry(id: 902, name: "Ren", points: 85, steps: [25, 30, 30])
+        let pointsDriftSelf = makeEntry(id: 101, name: "Sora", points: 999, steps: [30, 30, 40])
+        let stepsDriftSelf = makeEntry(id: 101, name: "Sora", points: 100, steps: [20, 40, 40])
+
+        for page in [1, 2] {
+            for outcome in ["updated_peer_aligned_self", "points_drift", "steps_drift", "network_error"] {
+                let store = makeIsolatedStore()
+                store.saveConfirmedSelfSnapshot(
+                    DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                        groupCode: groupA, day: dayPT, packVersion: "pv-1",
+                        entryId: 101, nickname: "Sora", points: 100, stepPoints: [30, 30, 40]
+                    )
+                )
+                let mode = ModeBox()
+                let gate = Gate()
+                let vm = DailyGamePublicBoardViewModel12619(
+                    loader: { _, reqPage, _, _ in
+                        let current = mode.get()
+                        if current == "aligned_initial" {
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peerInitial, alignedSelf], me: alignedSelf
+                            )
+                        }
+                        gate.markEntered()
+                        await gate.waitRelease()
+                        switch current {
+                        case "updated_peer_aligned_self":
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peerUpdated, alignedSelf], me: alignedSelf
+                            )
+                        case "points_drift":
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peerInitial, pointsDriftSelf], me: pointsDriftSelf
+                            )
+                        case "steps_drift":
+                            return DailyGamePublicBoardResponse12619(
+                                day: dayPT, editionCode: dayPT, totalCount: 2, page: reqPage, totalPages: 2,
+                                entries: [peerInitial, stepsDriftSelf], me: stepsDriftSelf
+                            )
+                        default:
+                            throw URLError(.notConnectedToInternet)
+                        }
+                    },
+                    snapshotStore: store
+                )
+
+                vm.setActiveGroupCode545(groupA, day: dayPT, entryId: 101)
+                await vm.load(day: dayPT, page: page, entryId: 101, groupCode: groupA)
+                XCTAssertFalse(vm.isRefreshing)
+                XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupA))
+
+                // Start explicit refresh and hold it in flight.
+                mode.set(outcome)
+                let refreshTask = Task {
+                    await vm.load(day: dayPT, page: page, entryId: 101, groupCode: groupA)
+                }
+                await gate.waitEntered()
+                XCTAssertTrue(vm.isRefreshing, "p\(page)/\(outcome): explicit refresh must set isRefreshing")
+
+                // Intervening loadIfNeeded with the identical key must NOT cancel or hide the in-flight refresh.
+                await vm.loadIfNeeded(day: dayPT, page: page, entryId: 101, groupCode: groupA)
+                XCTAssertTrue(vm.isRefreshing, "p\(page)/\(outcome): same-key loadIfNeeded must keep spinner alive")
+
+                gate.release()
+                await refreshTask.value
+                XCTAssertFalse(vm.isRefreshing, "p\(page)/\(outcome): spinner clears after refresh finishes")
+
+                switch outcome {
+                case "updated_peer_aligned_self":
+                    XCTAssertNil(vm.refreshError, "p\(page)/\(outcome): no error expected")
+                    XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupA))
+                    if case .loaded(let board) = vm.state {
+                        XCTAssertTrue(board.entries.contains { $0.nickname == "Ren" }, "p\(page): updated peer must publish")
+                    } else {
+                        XCTFail("p\(page): expected loaded board")
+                    }
+                case "points_drift", "steps_drift":
+                    XCTAssertTrue(vm.hasConflict545(day: dayPT, groupCode: groupA), "p\(page)/\(outcome): drift must latch conflict")
+                    XCTAssertEqual(vm.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage, "p\(page)/\(outcome): visible warning must publish")
+                default:
+                    XCTAssertEqual(vm.refreshError, DailyGameCopy12619.publicBoardRefreshError, "p\(page)/\(outcome): visible network error must publish")
+                    XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupA), "p\(page)/\(outcome): network error must not fake conflict")
+                }
+            }
+        }
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
