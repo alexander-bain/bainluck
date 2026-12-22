@@ -252,6 +252,7 @@ describe("Call 371 items 3-4 & Call 373 items 1, 3: guide, 2x2 server choices, o
           json: async () => ({
             status: "ok",
             batch_id: body.batch_id,
+            surface: body.batch_id === "label-next-v1" ? "label_claim" : "label_rodeo",
             item_key: body.item_key,
             position: body.position,
             answer: body.answer,

@@ -695,7 +695,7 @@ def _row_is_check_snapshot(row) -> bool:
         return False
     if not isinstance(card, dict):
         return False
-    return bool(card.get("is_check") or card.get("check_kind") in ("planted", "known_clean"))
+    return card.get("is_check") is True or card.get("check_kind") in ("planted", "known_clean")
 
 
 def grades_for_label_scoring(

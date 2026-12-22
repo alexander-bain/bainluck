@@ -116,6 +116,7 @@ function installFetch(
     const url = typeof input === "string" ? input : input.toString();
     if (url.includes("/api/admin/ranking/label/batches")) {
       return jsonRes({
+        grader: "user:owner-1",
         batches: [
           {
             batch_id: INVENTED_BATCH_ID,
@@ -159,11 +160,16 @@ function installFetch(
         item_key: body.item_key,
         position: body.position,
         answer: body.answer,
+        grader: "user:owner-1",
+        expert: true,
       });
     }
     if (url.includes("/api/admin/ranking/label/summary")) {
       return jsonRes({
         batch_id: INVENTED_BATCH_ID,
+        surface: "label_game_cards",
+        grader: "user:owner-1",
+        grader_expert: true,
         title: "Practice Drafts",
         total_items: items.length,
         done_count: items.length,
@@ -500,6 +506,7 @@ describe("#16314 Back / Undo on /grade/label", () => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/ranking/label/batches")) {
         return jsonRes({
+          grader: "user:owner-1",
           batches: [
             {
               batch_id: INVENTED_BATCH_ID,
@@ -543,9 +550,12 @@ describe("#16314 Back / Undo on /grade/label", () => {
         return jsonRes({
           status: "ok",
           batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
           item_key: body.item_key,
           position: body.position,
           answer: body.answer,
+          grader: "user:owner-1",
+          expert: true,
           ...(body.item_key === "inv-card-1"
             ? { check_feedback: { is_check: true, caught: true, line: "Good catch." } }
             : {}),
@@ -553,6 +563,9 @@ describe("#16314 Back / Undo on /grade/label", () => {
       }
       return jsonRes({
         batch_id: INVENTED_BATCH_ID,
+        surface: "label_game_cards",
+        grader: "user:owner-1",
+        grader_expert: true,
         total_items: items.length,
         done_count: items.length,
         answer_counts: {},
@@ -690,6 +703,7 @@ describe("#16314 Back / Undo on /grade/label", () => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/ranking/label/batches")) {
         return jsonRes({
+          grader: "user:owner-1",
           batches: [
             {
               batch_id: INVENTED_BATCH_ID,
@@ -730,6 +744,8 @@ describe("#16314 Back / Undo on /grade/label", () => {
             position: body.position,
             answer: "keep",
             note: "Original note",
+            grader: "user:owner-1",
+            expert: true,
             check_feedback: { is_check: true, caught: false, line: "Locked check card." },
           });
         }
@@ -740,10 +756,15 @@ describe("#16314 Back / Undo on /grade/label", () => {
           item_key: body.item_key,
           position: body.position,
           answer: body.answer,
+          grader: "user:owner-1",
+          expert: true,
         });
       }
       return jsonRes({
         batch_id: INVENTED_BATCH_ID,
+        surface: "label_game_cards",
+        grader: "user:owner-1",
+        grader_expert: true,
         title: "Practice Drafts",
         total_items: items.length,
         done_count: items.length,
@@ -871,6 +892,7 @@ describe("#16314 Back / Undo on /grade/label", () => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/ranking/label/batches")) {
         return jsonRes({
+          grader: "user:owner-1",
           batches: [
             {
               batch_id: INVENTED_BATCH_ID,
@@ -908,6 +930,8 @@ describe("#16314 Back / Undo on /grade/label", () => {
           item_key: body.item_key,
           position: body.position,
           answer: body.answer,
+          grader: "user:owner-1",
+          expert: true,
         });
       }
       if (url.includes("/api/admin/ranking/label/summary")) {
@@ -915,6 +939,9 @@ describe("#16314 Back / Undo on /grade/label", () => {
         if (returnWrongBatch) {
           return jsonRes({
             batch_id: "other-unrelated-batch",
+            surface: "label_game_cards",
+            grader: "user:owner-1",
+            grader_expert: true,
             title: "Unrelated Batch",
             total_items: 99,
             done_count: 99,
@@ -930,6 +957,9 @@ describe("#16314 Back / Undo on /grade/label", () => {
         }
         return jsonRes({
           batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
+          grader: "user:owner-1",
+          grader_expert: true,
           title: "Practice Drafts",
           total_items: items.length,
           done_count: items.length,
@@ -1128,6 +1158,206 @@ describe("#16314 Back / Undo on /grade/label", () => {
       await act(async () => {
         root.unmount();
       });
+      container.remove();
+    }
+  });
+
+  test("Two-surface Next set after same-account renewal uses active detail.surface, rejects total_items < detail.total_items, and rejects answers/summaries when initial list omits grader", async () => {
+    const setA = makeItems().slice(0, 1);
+    const setB = makeItems().slice(1, 2);
+    let setBTotalOverride = 1;
+    let omitInitialGrader = false;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({
+          ...(omitInitialGrader ? {} : { grader: "user:owner-1" }),
+          batches: [
+            {
+              batch_id: "batch-surf-a",
+              title: "Set One",
+              short_label: "Set One",
+              surface: "label_rodeo",
+              question_kind: "keep_fix_drop",
+              total_items: 1,
+              completed_count: 0,
+              example_count: 0,
+            },
+            {
+              batch_id: "batch-surf-b",
+              title: "Set Two",
+              short_label: "Set Two",
+              surface: "label_triage",
+              question_kind: "keep_fix_drop",
+              total_items: 1,
+              completed_count: 0,
+              example_count: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/batch/batch-surf-a")) {
+        return jsonRes({
+          batch_id: "batch-surf-a",
+          title: "Set One",
+          intro: "One.",
+          surface: "label_rodeo",
+          question_kind: "keep_fix_drop",
+          total_items: 1,
+          already_completed: 0,
+          choices: CHOICES,
+          examples: [],
+          items: setA,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/batch/batch-surf-b")) {
+        return jsonRes({
+          batch_id: "batch-surf-b",
+          title: "Set Two",
+          intro: "Two.",
+          surface: "label_triage",
+          question_kind: "keep_fix_drop",
+          total_items: 1,
+          already_completed: 0,
+          choices: CHOICES,
+          examples: [],
+          items: setB,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        return jsonRes({
+          status: "ok",
+          batch_id: body.batch_id,
+          surface: body.batch_id === "batch-surf-b" ? "label_triage" : "label_rodeo",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+          grader: "user:owner-1",
+          expert: true,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/summary?batch_id=batch-surf-a")) {
+        return jsonRes({
+          batch_id: "batch-surf-a",
+          surface: "label_rodeo",
+          grader: "user:owner-1",
+          grader_expert: true,
+          title: "Set One",
+          total_items: 1,
+          done_count: 1,
+          peer_overlap_items: 1,
+          peer_matched_items: 1,
+          answer_counts: { great: 0, keep: 1, fix: 0, dull: 0, drop: 0 },
+          check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/summary?batch_id=batch-surf-b")) {
+        return jsonRes({
+          batch_id: "batch-surf-b",
+          surface: "label_triage",
+          grader: "user:owner-1",
+          grader_expert: true,
+          title: "Set Two",
+          total_items: setBTotalOverride,
+          done_count: 1,
+          peer_overlap_items: 1,
+          peer_matched_items: 1,
+          answer_counts: { great: 0, keep: 1, fix: 0, dull: 0, drop: 0 },
+          check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+        });
+      }
+      return jsonRes({ batches: [], total: 0, graded: 0, held: 0 });
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      await openFirstCard(container);
+      // Renew same signed-in account while Set One (label_rodeo) is open.
+      mockAuthState = { ...mockAuthState, secret: "tok-owner-renewed-two-surf" };
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects(4);
+      const nextBtn = container.querySelector('[data-testid="label-summary-next-waiting"]') as HTMLButtonElement | null;
+      expect(nextBtn).not.toBeNull();
+      await act(async () => {
+        nextBtn!.click();
+      });
+      await flushEffects(4);
+      const startSetTwo = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Start cards") || b.textContent?.trim() === "Continue",
+      ) as HTMLButtonElement | undefined;
+      if (startSetTwo) {
+        await act(async () => {
+          startSetTwo.click();
+        });
+        await flushEffects(4);
+      }
+      // Set Two (label_triage) must accept its own surface summary (uses detail.surface, not stale Set One surface).
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects(4);
+      expect(container.textContent).not.toContain("Could not verify these totals");
+      expect(container.textContent).toContain("Saved.");
+
+      // total_items < detail.total_items (0 < 1) must be rejected.
+      setBTotalOverride = 0;
+      await act(async () => {
+        (container.querySelector('[data-testid="label-summary-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects(4);
+      expect(container.textContent).toContain("Could not verify these totals");
+
+      // Missing grader on initial /batches must reject ordinary answer submissions.
+      await act(async () => {
+        root.unmount();
+      });
+      omitInitialGrader = true;
+      const container2 = document.createElement("div");
+      document.body.appendChild(container2);
+      const root2 = createRoot(container2);
+      try {
+        await act(async () => {
+          root2.render(<UnifiedLabelPage />);
+        });
+        await flushEffects();
+        await openFirstCard(container2);
+        await act(async () => {
+          findChoiceButton(container2, "Keep").click();
+        });
+        await flushEffects(4);
+        expect(container2.textContent).toContain("Could not verify this answer");
+      } finally {
+        await act(async () => {
+          root2.unmount();
+        });
+        container2.remove();
+      }
+    } finally {
+      try {
+        await act(async () => {
+          root.unmount();
+        });
+      } catch {
+        // Already unmounted in missing-grader subcase.
+      }
       container.remove();
     }
   });

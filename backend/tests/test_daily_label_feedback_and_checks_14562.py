@@ -947,6 +947,7 @@ async def test_ordinary_triage_prefix_uses_latest_and_runtime_check_snapshot_use
     batch_id = "label-triage-daily-2025-03-15"
     grader_key = f"user:{helper_a.id}"
     ord_key = "triage:ordinary-card-1"
+    str_false_key = "ordinary-str-false-flag-1"
     chk_key = "runtime-check-no-prefix-1"
 
     sync_db.add_all([
@@ -979,6 +980,30 @@ async def test_ordinary_triage_prefix_uses_latest_and_runtime_check_snapshot_use
             surface="label_triage",
             grader=grader_key,
             expert=False,
+            position=3,
+            item_key=str_false_key,
+            grade="shareable",  # "keep"
+            note="First str false",
+            graded_at=datetime(2025, 3, 15, 10, 0, 3, tzinfo=timezone.utc),
+            served_card_json=json.dumps({"item_key": str_false_key, "is_check": "false"}),
+        ),
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
+            position=3,
+            item_key=str_false_key,
+            grade="neither",  # "drop"
+            note="Latest str false",
+            graded_at=datetime(2025, 3, 15, 10, 0, 11, tzinfo=timezone.utc),
+            served_card_json=json.dumps({"item_key": str_false_key, "is_check": "false"}),
+        ),
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
             position=2,
             item_key=chk_key,
             grade="shareable",  # "keep"
@@ -1004,6 +1029,7 @@ async def test_ordinary_triage_prefix_uses_latest_and_runtime_check_snapshot_use
     all_rows = sync_db.query(RankingGrade).filter(RankingGrade.slate_id == batch_id).all()
     scored = {g["item_key"]: g["grade"] for g in grades_for_label_scoring(all_rows)}
     assert scored[ord_key] == "drop"
+    assert scored[str_false_key] == "drop"
     assert scored[chk_key] == "keep"
 
     _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-helper": helper_a})
@@ -1020,6 +1046,8 @@ async def test_ordinary_triage_prefix_uses_latest_and_runtime_check_snapshot_use
             by_key = {row["item_key"]: row for row in r_export.json()["rows"]}
             assert by_key[ord_key]["answer"] == "drop"
             assert by_key[ord_key]["note"] == "Latest ordinary"
+            assert by_key[str_false_key]["answer"] == "drop"
+            assert by_key[str_false_key]["note"] == "Latest str false"
             assert by_key[chk_key]["answer"] == "keep"
             assert by_key[chk_key]["note"] == "First check"
     finally:
