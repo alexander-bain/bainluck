@@ -42,7 +42,9 @@ jest.mock("@/lib/api", () => ({
 
 import EvalsPage from "@/app/evals/page";
 import TopScreen from "@/components/evals/TopScreen";
+import { SourcesAccuracyPicture } from "@/components/evals/Topics";
 import { fetchCalibration } from "@/lib/api";
+import { stalenessHeadline } from "@/lib/calibrationStaleness";
 import { STORY_COPY, TERMS, TOPIC_COPY, TOP_COPY, WATCHERS_COPY } from "@/lib/evals/copy";
 import EXAM_RAW from "@/lib/evals/data/twin-exam-2026-11-05.json";
 import { EXAMPLE_AMERICAN_ODDS, EXAMPLE_CONTRACT_CENTS, americanOddsText, americanToPercent } from "@/lib/evals/example";
@@ -442,7 +444,78 @@ describe("each picture is drawn from its record", () => {
     expect(card?.textContent).toContain(TOP_COPY.truthUnavailable);
     expect(card?.querySelector("[data-truth-dot]")).toBeNull();
     expect(card?.querySelector("[data-evals-figure]")).toBeNull();
-    expect(page.querySelector('[data-chapter-picture="sources-accuracy"]')).toBeNull();
+    const sourcesCard = page.querySelector('[data-evals-chapter="combining"] [data-chapter-picture="sources-accuracy"]');
+    expect(sourcesCard?.getAttribute("data-sources-accuracy-slot")).toBe("unavailable");
+    expect(sourcesCard?.textContent).toContain(TOP_COPY.truthUnavailable);
+    expect(sourcesCard?.querySelector("[data-evals-figure]")).toBeNull();
+    expect(sourcesCard?.querySelectorAll("[data-source-row]")).toHaveLength(0);
+    expect(sourcesCard?.textContent).not.toMatch(/\d/);
+    expect(sourcesCard?.querySelector("[data-sources-accuracy-retry]")).not.toBeNull();
+    expect(aboveTheFold(page).match(BANNED_JARGON) ?? []).toEqual([]);
+    expect((everywhereButTheGlossary(page).match(INTERNAL_NAMES) ?? []).map((w) => w.toLowerCase())).toEqual([]);
+    expect(scanEvalsDom(page)).toEqual({ bareNumbers: [], figuresOutsideScope: [], figuresInPlanned: [] });
+  });
+
+  it("step three source accuracy card invokes retry on error when unavailable and shows staleness headline plus date", async () => {
+    const onRetry = jest.fn();
+    let page = await mount(
+      <SourcesAccuracyPicture state={{ status: "unavailable", reason: "error", onRetry }} />
+    );
+    const retryBtn = page.querySelector("[data-sources-accuracy-retry]") as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn?.click();
+    });
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(page.textContent).not.toMatch(/\d/);
+
+    await act(async () => root?.unmount());
+    host?.remove();
+
+    const stalePayload = calibrationFixture({
+      availability: "stale",
+      producer: { stalled: true, beats_missed: 5, age_s: 14400 },
+      cache: { status: "stale", age_s: 10800 },
+      staged: {
+        ...(calibrationFixture().staged as Record<string, unknown>),
+        staged_at: "2026-10-27T03:28:13+00:00",
+        frozen_over_drift: true,
+      },
+    });
+    const staleView = forwardRecordView(stalePayload);
+    expect(staleView.staleness).not.toBeNull();
+    page = await mount(
+      <SourcesAccuracyPicture
+        state={{
+          status: "ready",
+          view: staleView,
+          truth: { kind: "last_run", asOf: staleView.generatedAt!, source: { label: "live", href: "https://api.bainluck.com/api/calibration" } },
+          refreshError: "Could not refresh calibration. Showing last saved record.",
+          onRetry,
+        }}
+      />
+    );
+    const notice = page.querySelector("[data-sources-accuracy-staleness]");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain(stalenessHeadline(staleView.staleness!));
+    expect(notice?.querySelector("time")).not.toBeNull();
+    expect(page.querySelector('[data-testid="sources-accuracy-retry-notice"]')?.textContent).toContain(
+      "Could not refresh calibration"
+    );
+    expect(scanEvalsDom(page)).toEqual({ bareNumbers: [], figuresOutsideScope: [], figuresInPlanned: [] });
+    expect(aboveTheFold(page).match(BANNED_JARGON) ?? []).toEqual([]);
+    expect((everywhereButTheGlossary(page).match(INTERNAL_NAMES) ?? []).map((w) => w.toLowerCase())).toEqual([]);
+  });
+
+  it("step three source accuracy card renders the staleness warning on the full page with the stale fixture", async () => {
+    const page = await mountPage();
+    const expected = forwardRecordView(calibrationFixture()).staleness!;
+    const notice = page.querySelector('[data-evals-chapter="combining"] [data-sources-accuracy-staleness]');
+    const forwardNotice = page.querySelector('[data-testid="evals-forward-staleness"]');
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain(stalenessHeadline(expected));
+    expect(notice?.textContent).toBe(forwardNotice?.textContent);
+    expect(notice?.querySelector("time")?.getAttribute("dateTime")).toBe(expected.stagedAt);
   });
 
   it("step three source accuracy card renders measured rows, pooled summary, /calibration link, and withholds censored or empty rows", async () => {

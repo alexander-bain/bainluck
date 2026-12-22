@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 
+import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import Figure, { Example, Exhibit } from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import ResultChip from "@/components/evals/ResultChip";
 import TruthChip from "@/components/evals/TruthChip";
 import { DOT_CLASS, ReviewerMarks, WatcherAlarms, type Dot } from "@/components/evals/TopScreen";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
+import { stalenessHeadline, stalenessInputSentence } from "@/lib/calibrationStaleness";
 import {
   COMBINATION_ROUND_ORDER,
   combinationsStudyTruth,
@@ -18,13 +20,13 @@ import {
   waveSixStudyTruth,
   type CombinationsStudy,
 } from "@/lib/evals/combinationsStudy";
-import { STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
+import { FORWARD_COPY, STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
 import { EXAMPLE_AMERICAN_ODDS, EXAMPLE_CONTRACT_CENTS, americanOddsText, americanToPercent } from "@/lib/evals/example";
 import { UNGRADED_OUTCOMES_ISSUE, barPointsText } from "@/lib/evals/forwardRecord";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
-import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
+import { issueRef, pacificClockLabel, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
 import { acrossPasses, examTruth, type TwinExam } from "@/lib/evals/twinExam";
 import { watcherHealth, type WatcherList } from "@/lib/evals/watchers";
 
@@ -132,8 +134,16 @@ function PictureCard({ name, scope, children, footer }: { name: string; scope: F
   );
 }
 
+function pacificMoment(iso: string | null): string | null {
+  if (!iso) return null;
+  const day = pacificDayLabel(iso);
+  const clock = pacificClockLabel(iso);
+  return day && clock ? `${day}, ${clock}` : day;
+}
+
 /** Per-source accuracy summary inside Step three, paired with the pooled live record. */
 export function SourcesAccuracyPicture({ state }: { state: ForwardRecordState }) {
+  const C = TOPIC_COPY.sourcesAccuracy;
   if (state.status === "loading") {
     return (
       <div
@@ -145,13 +155,39 @@ export function SourcesAccuracyPicture({ state }: { state: ForwardRecordState })
       </div>
     );
   }
-  if (state.status !== "ready") return null;
+  if (state.status === "unavailable") {
+    return (
+      <div
+        data-chapter-picture="sources-accuracy"
+        data-sources-accuracy-slot="unavailable"
+        className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-3"
+      >
+        <div className="space-y-1">
+          <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
+          <p className="text-caption text-text-secondary" data-sources-accuracy-unavailable="">
+            {TOP_COPY.truthUnavailable}
+          </p>
+        </div>
+        {state.reason === "error" && state.onRetry && (
+          <button
+            type="button"
+            onClick={state.onRetry}
+            data-sources-accuracy-retry=""
+            className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+          >
+            Try again
+          </button>
+        )}
+      </div>
+    );
+  }
   const measuredRows = state.view.sourceRows.filter((r) => r.state === "measured" && r.ece !== null);
   const withheldRows = state.view.sourceRows.filter((r) => r.state !== "measured");
-  const { proof } = state.view;
+  const { proof, staleness } = state.view;
   if (measuredRows.length === 0 && !proof) return null;
   const { truth } = state;
-  const C = TOPIC_COPY.sourcesAccuracy;
+  const staged = staleness ? pacificMoment(staleness.stagedAt) : null;
+  const built = staleness ? pacificMoment(staleness.generatedAt) : null;
   return (
     <PictureCard
       name="sources-accuracy"
@@ -172,6 +208,34 @@ export function SourcesAccuracyPicture({ state }: { state: ForwardRecordState })
         <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
         <p className="text-caption text-text-secondary">{C.lead}</p>
       </div>
+      {state.refreshError && state.onRetry && (
+        <EvalsRefreshNotice
+          message={state.refreshError}
+          onRetry={state.onRetry}
+          testId="sources-accuracy-retry"
+        />
+      )}
+      {staleness && (
+        <p
+          role="status"
+          data-sources-accuracy-staleness=""
+          data-staleness-kind={staleness.kind}
+          className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-caption text-text-secondary"
+        >
+          <strong className="text-text-primary">{stalenessHeadline(staleness)}</strong>{" "}
+          {staleness.kind === "frozen-inputs" && staged && (
+            <>
+              {FORWARD_COPY.stagedBefore} <time dateTime={staleness.stagedAt ?? undefined}>{staged}</time>.
+            </>
+          )}
+          {staleness.kind === "last-good" && built && (
+            <>
+              {FORWARD_COPY.builtBefore} <time dateTime={staleness.generatedAt ?? undefined}>{built}</time>.
+            </>
+          )}
+          {staleness.kind === "undisclosed" && stalenessInputSentence(staleness)}
+        </p>
+      )}
       <Exhibit truth={truth} label={C.chartLabel}>
         <div className="space-y-2">
           {measuredRows.map((row) => {

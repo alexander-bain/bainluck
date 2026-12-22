@@ -331,8 +331,8 @@ export const STORY_COPY = {
     step: "Step four",
     title: "Finding and pairing markets worth playing",
     paragraphs: [
-      "Some markets are much more fun to read and guess on than others, and some separate markets become far sharper when paired side by side. Blind grading rounds and head-to-head play in Taste Arena let real people judge cards without knowing which idea made them.",
-      "We also compare every paired card against shuffled random pairings and against its own strongest single part, so a group has to earn its spot rather than just sound clever.",
+      "Some markets are much more fun to read and guess on than others, and some separate markets become far sharper when paired side by side. Blind grading rounds and head-to-head play in Taste Arena let real people judge cards without knowing which idea made them, keeping Great and Keep grades distinct.",
+      "Grouped rounds are compared against separate matched and shuffled pairing groups. On a checked subset of paired cards where both parts were graded separately, we also check whether the pair beat its strongest single part.",
     ],
   },
   comingTrue: {

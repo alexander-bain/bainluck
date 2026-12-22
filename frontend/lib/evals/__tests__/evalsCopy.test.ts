@@ -141,5 +141,10 @@ describe("the page says what Decide 43 ruled", () => {
     ]).toEqual(["Step one", "Step two", "Step three", "Step four", "Step five", "Step six", "Step seven"]);
     expect(copy.STORY_COPY.combining.paragraphs.join(" ")).not.toMatch(/grouped cards/i);
     expect(copy.STORY_COPY.curating.title).toBe("Finding and pairing markets worth playing");
+    const curatingText = copy.STORY_COPY.curating.paragraphs.join(" ");
+    expect(curatingText).not.toMatch(/every paired card/i);
+    expect(curatingText).toMatch(/separate matched and shuffled pairing groups/i);
+    expect(curatingText).toMatch(/checked subset/i);
+    expect(curatingText).toMatch(/Great and Keep/);
   });
 });
