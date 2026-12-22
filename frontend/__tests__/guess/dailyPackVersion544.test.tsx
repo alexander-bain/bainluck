@@ -8708,4 +8708,268 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       nowSpy.mockRestore();
     }
   }, 30000);
+
+  test("UNNAMED_PRIMARY_PLUS_SECOND_PLAYER_DISTINCT_RECEIPTS: confirms cleanly without error alert for full and empty reply boards", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      for (const emptyReplyBoard of [false, true]) {
+        const groupCode = emptyReplyBoard ? "GRP-U2-EMPTY" : "GRP-U2-FULL";
+        const p1 = makeCompletedEntry(PACK_DAY, "You");
+        const p2 = makeCompletedEntry(PACK_DAY, "Devon");
+        p1.guesses = p1.guesses.map((g, i) => (i === 0 ? (typeof g === "number" ? (g === 0 ? 1 : 0) : 1) : g));
+        const p1Ans = p1.guesses.map((g) => (typeof g === "number" ? g : 0));
+        const p2Ans = p2.guesses.map((g) => (typeof g === "number" ? g : 0));
+        const times = PACK_DAY.steps.map(() => 5);
+        const postedNicks: string[] = [];
+
+        window.localStorage.clear();
+        saveBetCheckAnswer("no");
+        saveGame({
+          packId: PACK_DAY.id,
+          packVersion: "pv-a",
+          phase: "results",
+          index: PACK_DAY.cards.length - 1,
+          turn: 0,
+          here: [p1, p2],
+          link: [],
+        });
+        mockAuthState = {
+          ...mockAuthState,
+          isAuthenticated: false,
+          isLoading: false,
+          user: null,
+          getToken: jest.fn(async () => null),
+        };
+        global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === "string" ? input : input.toString();
+          if (url.includes(`/groups/${groupCode}/entries`) && init?.method === "POST") {
+            const body = JSON.parse(String(init.body || "{}")) as { nickname: string };
+            postedNicks.push(body.nickname);
+            const isSecond = body.nickname === "Devon";
+            const row1 = {
+              entry_id: 951,
+              nickname: isSecond ? postedNicks[0] : body.nickname,
+              answers: p1Ans,
+              step_times: times,
+              points: totalPoints(PACK_DAY, p1),
+              step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p1, s).points),
+              total_time_seconds: 15,
+            };
+            const row2 = {
+              entry_id: 952,
+              nickname: "Devon",
+              answers: p2Ans,
+              step_times: times,
+              points: totalPoints(PACK_DAY, p2),
+              step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p2, s).points),
+              total_time_seconds: 15,
+            };
+            return mockJsonResponse(201, {
+              group_code: groupCode,
+              day: PACK_DAY.id,
+              pack_version: "pv-a",
+              entry_id: isSecond ? 952 : 951,
+              entry_key: isSecond ? "key-952" : "key-951",
+              entries: emptyReplyBoard ? [] : isSecond ? [row1, row2] : [row1],
+            });
+          }
+          return mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, groupCode), pack_version: "pv-a", entries: [] });
+        }) as unknown as typeof global.fetch;
+
+        window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${groupCode}`);
+        await act(async () => {
+          root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+        });
+        await flushUi(6);
+        const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+        expect(addBtn).not.toBeNull();
+        await act(async () => {
+          addBtn!.click();
+        });
+        await flushUi(10);
+        expect(postedNicks).toHaveLength(2);
+        expect(host.querySelector('[data-testid="save-error"]')).toBeNull();
+        expect(host.textContent || "").not.toContain("Could not confirm a separate board row");
+        const saved = loadGame(PACK_DAY);
+        expect(saved?.joinedGroups ?? []).toContain(groupCode);
+        expect(saved?.groupEntries?.[groupCode]?.playerEntryIds?.you).toBe(951);
+        expect(saved?.groupEntries?.[groupCode]?.playerEntryIds?.devon).toBe(952);
+        await act(async () => {
+          root.unmount();
+        });
+        root = createRoot(host);
+      }
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
+
+  test("UNNAMED_PRIMARY_HELD_SECOND_PLAYER: does not persist joinedGroups before player 2 confirms", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const groupCode = "GRP-U2-HOLD";
+      const p1 = makeCompletedEntry(PACK_DAY, "You");
+      const p2 = makeCompletedEntry(PACK_DAY, "Devon");
+      p1.guesses = p1.guesses.map((g, i) => (i === 0 ? (typeof g === "number" ? (g === 0 ? 1 : 0) : 1) : g));
+      const times = PACK_DAY.steps.map(() => 5);
+      let resolveSecond: ((res: Response) => void) | null = null;
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [p1, p2],
+        link: [],
+      });
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes(`/groups/${groupCode}/entries`) && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}")) as { nickname: string };
+          if (body.nickname === "Devon") {
+            return new Promise<Response>((resolve) => {
+              resolveSecond = resolve;
+            });
+          }
+          return Promise.resolve(
+            mockJsonResponse(201, {
+              group_code: groupCode,
+              day: PACK_DAY.id,
+              pack_version: "pv-a",
+              entry_id: 961,
+              entry_key: "key-961",
+              entries: [],
+            }),
+          );
+        }
+        return Promise.resolve(mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, groupCode), pack_version: "pv-a", entries: [] }));
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${groupCode}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+      });
+      await flushUi(6);
+      const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+      expect(addBtn).not.toBeNull();
+      await act(async () => {
+        addBtn!.click();
+      });
+      await flushUi(6);
+      // While player 2 POST is still pending, group must NOT be marked joined in localStorage.
+      expect(resolveSecond).not.toBeNull();
+      expect(loadGame(PACK_DAY)?.joinedGroups ?? []).not.toContain(groupCode);
+      // Fail player 2 and verify group stays unjoined.
+      await act(async () => {
+        resolveSecond!(mockJsonResponse(503, { detail: "Temporarily unavailable" }));
+      });
+      await flushUi(8);
+      expect(loadGame(PACK_DAY)?.joinedGroups ?? []).not.toContain(groupCode);
+      expect(host.querySelector('[data-testid="save-error"]')).not.toBeNull();
+      expect(times.length).toBe(PACK_DAY.steps.length);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
+
+  test("UPGRADE_DUPLICATE_PLAYER_ENTRY_IDS: strips colliding ID on hydration, drops group from joinedGroups, and allows completing player 3", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const groupCode = "GRP-UPG-DUP";
+      const p1 = makeCompletedEntry(PACK_DAY, "Maya");
+      const p2 = makeCompletedEntry(PACK_DAY, "Devon");
+      const p3 = makeCompletedEntry(PACK_DAY, "Avery");
+      const p1Ans = p1.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const postedNicks: string[] = [];
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        groupCode,
+        joinedGroups: [groupCode],
+        groupEntries: {
+          [groupCode]: {
+            entryId: 971,
+            entryKey: "key-971",
+            nickname: "Maya",
+            answers: p1Ans,
+            playerEntryIds: { maya: 971, devon: 972, avery: 972 },
+          },
+        },
+        boardNickname: "Maya",
+        boardEntryId: 971,
+        boardEntryKey: "key-971",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [
+          { ...p1, entryId: 971 },
+          { ...p2, entryId: 972 },
+          { ...p3, entryId: 972 },
+        ],
+        link: [],
+      });
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes(`/groups/${groupCode}/entries`) && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}")) as { nickname: string };
+          postedNicks.push(body.nickname);
+          return mockJsonResponse(201, {
+            group_code: groupCode,
+            day: PACK_DAY.id,
+            pack_version: "pv-a",
+            entry_id: 973,
+            entry_key: "key-973",
+            entries: [],
+          });
+        }
+        return mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, groupCode), pack_version: "pv-a", entries: [] });
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${groupCode}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+      });
+      await flushUi(8);
+      const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+      expect(addBtn).not.toBeNull();
+      await act(async () => {
+        addBtn!.click();
+      });
+      await flushUi(10);
+      expect(postedNicks).toEqual(["Avery"]);
+      expect(host.querySelector('[data-testid="save-error"]')).toBeNull();
+      const saved = loadGame(PACK_DAY);
+      expect(saved?.joinedGroups ?? []).toContain(groupCode);
+      expect(saved?.groupEntries?.[groupCode]?.playerEntryIds).toEqual({
+        maya: 971,
+        devon: 972,
+        avery: 973,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
 });
