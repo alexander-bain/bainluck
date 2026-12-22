@@ -126,6 +126,7 @@ def test_preferences_and_claims():
         "judgment_uid": "a",
         "grader_id": "one",
         "surface": "label_fun_choice",
+        "population_regime": "comparisons_861_market",
         "raw_grade": "neither",
         "canonical_grade": "both",
         "judgment_type": "pairwise_pref",
@@ -137,3 +138,42 @@ def test_preferences_and_claims():
     assert counts["preferences"] == counts["claims"] == 1
     with pytest.raises(ValueError):
         wave.warehouse([dict(row, canonical_grade="neither")])
+
+
+@pytest.mark.parametrize(
+    "slot,answer",
+    [
+        ("shareable", "left"),
+        ("interesting", "right"),
+        ("neither", "both"),
+        ("dull", "neither"),
+    ],
+)
+@pytest.mark.parametrize("encoding", ["raw_db", "canonical"])
+@pytest.mark.parametrize("reversed_sides", [False, True])
+def test_choice_decoded_once_and_whole_exposure(slot, answer, encoding, reversed_sides):
+    left, right = ["a", "b"], ["c"]
+    if reversed_sides:
+        left, right = right, left
+    r = {
+        "judgment_uid": "row",
+        "grader_id": "one",
+        "surface": "label_fun_choice",
+        "judgment_type": "pairwise_pref",
+        "raw_grade": slot if encoding == "raw_db" else answer,
+        "canonical_grade": answer,
+        "shown_text_json": json.dumps({"grade_encoding": encoding}),
+        "is_sealed_eval": 0,
+        "atom_ids_json": json.dumps(left),
+        "right_atom_ids_json": json.dumps(right),
+    }
+    counts, seen, held = wave.warehouse([r])
+    assert counts["preferences"] == 1 and seen == {"a", "b", "c"} and not held
+    counts, seen, held = wave.warehouse([dict(r, is_sealed_eval=1)])
+    assert counts["sealed"] == 1 and seen == held == {"a", "b", "c"}
+    with pytest.raises(ValueError, match="decoding"):
+        wave.warehouse(
+            [dict(r, canonical_grade="left" if answer != "left" else "right")]
+        )
+    with pytest.raises(ValueError, match="encoding"):
+        wave.warehouse([dict(r, shown_text_json="{}")])
