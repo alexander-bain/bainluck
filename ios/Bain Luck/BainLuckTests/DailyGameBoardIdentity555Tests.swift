@@ -122,6 +122,7 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
     }
 
     private func renderStrings<V: View>(_ view: V, height: CGFloat = 1400) -> [String] {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let bounds = CGRect(x: 0, y: 0, width: 390, height: height)
         let host = hostForMeasurement(
             NavigationStack { view }
@@ -139,12 +140,20 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
             window.isHidden = true
             window.rootViewController = nil
         }
-        for _ in 0..<8 {
-            host.view.setNeedsLayout()
-            host.view.layoutIfNeeded()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        var collected: [String] = []
+        for attempt in 0..<20 {
+            let ticks = attempt == 0 ? 8 : 4
+            for _ in 0..<ticks {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.025))
+            }
+            collected = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            if collected.count > 10 {
+                break
+            }
         }
-        return DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+        return collected
     }
 
     nonisolated private func makeEntry(
