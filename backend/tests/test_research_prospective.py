@@ -1722,3 +1722,58 @@ def test_whole_counts_by_exact_size_and_independent_component_grades(monkeypatch
     assert independent["3"]["model"]["counts"]["great"] == 1
     assert independent["4"]["model"]["counts"]["fix"] == 1
     assert not report["component_coverage"]["first_exposure"]
+
+
+def test_exact_grade_errors_do_not_reward_an_easy_control_or_infer_grade_from_rank():
+    rows = []
+    for i, (actual, call) in enumerate(
+        [
+            ("great", "keep"),
+            ("great", "great"),
+            ("keep", "great"),
+            ("dull", "great"),
+            ("dull", "keep"),
+            ("fix", "drop"),
+            ("drop", "drop"),
+        ],
+        1,
+    ):
+        c = card(i, [f"a{i}", f"b{i}"])
+        c["predictions"]["model"]["predicted_grade"] = call
+        rows.append((c, actual))
+    control = card(8, ["a8", "b8"])
+    control.update(
+        acquisition_arm="matched_random_control", generator="matched_random_control"
+    )
+    control["predictions"]["model"]["predicted_grade"] = "dull"
+    report = pro._report(None, 2, [*rows, (control, "dull")])
+    model = report["structured_by_shape"]["pair"]["models"]["model"]
+    result = model["exact_grade"]
+    assert (result["n"], result["correct"]) == (7, 2)
+    assert model["accuracy"] == 2 / 7
+    assert model["great_call_precision"] == 1 / 3
+    assert model["great_call_recall"] == 1 / 2
+    matrix = result["actual_by_predicted"]
+    assert matrix["great"]["keep"] == matrix["dull"]["great"] == 1
+    assert matrix["fix"]["drop"] == matrix["drop"]["drop"] == 1
+    assert result["vs_constant_grade"]["dull"] == {
+        "constant_correct": 2,
+        "both_correct": 0,
+        "model_only_correct": 2,
+        "constant_only_correct": 2,
+        "net_correct": 0,
+    }
+    assert result["vs_constant_grade"]["great"]["both_correct"] == 1
+    pooled = report["by_shape"]["pair"]["models"]["model"]["exact_grade"]
+    assert (pooled["n"], pooled["correct"]) == (8, 3)
+    assert pooled["vs_constant_grade"]["dull"]["both_correct"] == 1
+
+
+def test_exact_grade_comparison_requires_complete_ordinal_predictions():
+    with pytest.raises(ValueError, match="incomplete forecast"):
+        pro._forecast_errors({"a": "great"}, {"b": "great"})
+    with pytest.raises(ValueError, match="ordinal grades"):
+        pro._forecast_errors({"a": "keep"}, {"a": "both"})
+    absent = pro._forecast_errors({"a": "dull"}, {"a": "keep"})
+    assert absent["vs_constant_grade"]["great"]["constant_correct"] == 0
+    assert absent["actual_by_predicted"]["great"] == dict.fromkeys(pro.GRADES, 0)

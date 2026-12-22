@@ -968,6 +968,33 @@ def _hajek(pairs):
     )
 
 
+def _forecast_errors(labels, calls):
+    """All five constant calls are descriptive checks on this exact pool."""
+    _require(labels.keys() == calls.keys(), "incomplete forecast comparison")
+    matrix = {g: dict.fromkeys(GRADES, 0) for g in GRADES}
+    for key, actual in labels.items():
+        _require(actual in GRADES and calls[key] in GRADES, "expected ordinal grades")
+        matrix[actual][calls[key]] += 1
+    correct = sum(matrix[g][g] for g in GRADES)
+    comparisons = {}
+    for g, row in matrix.items():
+        shared = row[g]
+        support = sum(row.values())
+        comparisons[g] = {
+            "constant_correct": support,
+            "both_correct": shared,
+            "model_only_correct": correct - shared,
+            "constant_only_correct": support - shared,
+            "net_correct": correct - support,
+        }
+    return {
+        "n": len(labels),
+        "correct": correct,
+        "actual_by_predicted": matrix,
+        "vs_constant_grade": comparisons,
+    }
+
+
 def _measure(rows):
     """rows contains only ordinal grades, one judge, one card shape."""
     labels = {c["card_id"]: g for c, g in rows}
@@ -1020,8 +1047,10 @@ def _measure(rows):
             for c, g in ordered
             if g in ("great", "keep")
         ]
+        errors = _forecast_errors(labels, calls)
         score = {
-            "accuracy": sum(labels[k] == calls[k] for k in calls) / len(calls),
+            "accuracy": errors["correct"] / errors["n"],
+            "exact_grade": errors,
             "great_call_precision": (
                 len(predicted & great) / len(predicted) if predicted else None
             ),
