@@ -97,9 +97,10 @@ def _slot(value):
     return "" if key in UNRESOLVED else key
 
 
-def _subjects(m):
-    primary = _slot(m.entity)
-    return primary, {_slot(x) for x in m.secondary} - {"", primary}
+def _subjects(pop, m):
+    """Resolved full identities of the primary, then of each other named subject."""
+    primary, named = (names - UNRESOLVED - {""} for names in pop.subjects[m.key])
+    return primary, named - primary
 
 
 @lru_cache(maxsize=65536)
@@ -129,12 +130,12 @@ def _longshot(m):
     )
 
 
-def _roles(m):
+def _roles(pop, m):
     """(family, shared tag, side). A pair needs one tag from opposite sides."""
-    primary, named = _subjects(m)
-    if primary:
-        yield "fate_paradox", ("same", primary), 0
-        yield "fate_paradox", ("named", primary), 1
+    primary, named = _subjects(pop, m)
+    for name in sorted(primary):
+        yield "fate_paradox", ("same", name), 0
+        yield "fate_paradox", ("named", name), 1
     for other in sorted(named):
         yield "fate_paradox", ("named", other), -1
     geo = _slot(m.geo)
@@ -184,17 +185,20 @@ def _valid(pop, a, b, family, valence):
     ):
         return False
     if family == "fate_paradox":
+        # Two annotated outcomes must point in opposite ways, on either branch.
+        signs = valence.get(a.key, 0) * valence.get(b.key, 0)
+        if signs == 1:
+            return False
         personal = (
             a.predicate in PERSONAL
             and b.predicate in CAREER
             or b.predicate in PERSONAL
             and a.predicate in CAREER
         )
-        (who, named), (other, others) = _subjects(a), _subjects(b)
-        linked = who and other and (who == other or who in others or other in named)
-        signs = valence.get(a.key, 0) * valence.get(b.key, 0)
+        (who, named), (other, others) = _subjects(pop, a), _subjects(pop, b)
+        linked = who & other or who & others or other & named
         # An unannotated side leaves the contrast to review, but only between
-        # typed outcomes. Two annotated outcomes must point in opposite ways.
+        # typed outcomes.
         typed = {a.predicate, b.predicate} <= CONSEQUENTIAL
         return bool(
             linked
@@ -314,7 +318,7 @@ def scout(pop, *, valence, probes=16):
     rows, anchors = defaultdict(list), []
     for k, m in members.items():
         price = Decimal(str(m.price))
-        for family, tag, side in _roles(m):
+        for family, tag, side in _roles(pop, m):
             kind = m.predicate if family == "fate_paradox" else pop.group[k]
             lanes = list(_lanes(m, family, domains[m.domain], bits))
             for held, _ in lanes:
@@ -539,9 +543,10 @@ def compile_pairs(
             continue
         # Confirm complementary roles, shared index key and every veto,
         # even for a freshly signed proposal.
-        roles = set(_roles(safe[b]))
+        roles = set(_roles(pop, safe[b]))
         if not any(
-            f == family and (f, tag, -role) in roles for f, tag, role in _roles(safe[a])
+            f == family and (f, tag, -role) in roles
+            for f, tag, role in _roles(pop, safe[a])
         ):
             continue
         if not _valid(pop, safe[a], safe[b], family, valence):
@@ -550,8 +555,8 @@ def compile_pairs(
             evidence[b].scope
         )
         # Two subjects joined by a named secondary may have separate clusters.
-        joined = family == "fate_paradox" and _slot(safe[a].entity) != _slot(
-            safe[b].entity
+        joined = family == "fate_paradox" and not (
+            _subjects(pop, safe[a])[0] & _subjects(pop, safe[b])[0]
         )
         if same != (family == "fate_paradox") and not joined:
             continue

@@ -448,6 +448,7 @@ def near_miss(family, i, **changes):
         near_miss("fate_paradox", 1, domain="economy"),
         near_miss("place_time_collision", 0, geo="us:xx:bay"),
         near_miss("place_time_collision", 0, geo="none"),
+        [replace(m, geo="none") for m in near_miss("place_time_collision", 0)],
         near_miss("place_time_collision", 0, window="2021-Q3"),
         near_miss("place_time_collision", 0, window="2020-Q5"),
         near_miss("place_time_collision", 0, window="2020-13"),
@@ -487,11 +488,126 @@ def test_near_misses_fail_scouting_and_signed_approval(pair):
     assert not sf.compile_pairs(**data)
 
 
-def test_matching_valence_is_not_fate():
-    a, b = near_miss("fate_paradox", 1)
-    pop = population(**args([a, b]))
-    for left, right, expected in ((1, 1, 0), (-1, -1, 0), (1, -1, 1), (0, 1, 1)):
-        assert len(sf.scout(pop, valence={a.key: left, b.key: right})) == expected
+def reviewed_fate(pair, *, signs=(0, 0), aliases=(), clusters=None, **changes):
+    """Scout and compile one pair on one population with a fresh approval."""
+    data = {**args(pair), "verified_aliases": list(aliases), **changes}
+    evidence = {}
+    for i, m in enumerate(pair):
+        proof = replace(fact(m), valence=signs[i])
+        if clusters:
+            scope = {**proof.scope, "entity_cluster": clusters[i]}
+            proof = replace(proof, scope=scope)
+        evidence[m.key] = proof
+    pop = population(**data)
+    keys = tuple(sorted(evidence))
+    review = sf.proposal(pop, keys, "fate_paradox", evidence)
+    leads = sf.scout(pop, valence={k: e.valence for k, e in evidence.items()})
+    found = "fate_paradox" in leads.get(keys, ((),))[0]
+    cards = sf.compile_pairs(**data, evidence=evidence, approvals={review: True})
+    # Without its approval the same pair never compiles.
+    assert not sf.compile_pairs(**data, evidence=evidence, approvals={})
+    return found, set(cards) == {keys}
+
+
+@pytest.mark.parametrize("example", [0, 1, 2])
+@pytest.mark.parametrize(
+    ("signs", "kept"),
+    [
+        ((1, 1), False),
+        ((-1, -1), False),
+        ((1, -1), True),
+        ((-1, 1), True),
+        ((0, 0), True),
+        ((0, 1), True),
+        ((-1, 0), True),
+    ],
+)
+def test_matching_valence_is_never_fate_on_either_branch(example, signs, kept):
+    pair = near_miss("fate_paradox", example)
+    assert reviewed_fate(pair, signs=signs) == (kept, kept)
+    # One subject named directly on both legs follows the same rule.
+    assert reviewed_fate(fixture(0), signs=signs) == (kept, kept)
+
+
+ONE, TWO, EARLIER = "Morgan Example", "Zed Example Club", "Aardvark Example"
+
+
+def named_pair(names_first, spelling=None):
+    """Two subjects, one of them named in the other market's secondary slot."""
+    a, b = fixture(0)
+    a, b = replace(a, entity=ONE), replace(b, entity=TWO)
+    if names_first:
+        return a, replace(b, secondary=(spelling or ONE,))
+    return replace(a, secondary=(spelling or TWO,)), b
+
+
+@pytest.mark.parametrize("names_first", [True, False])
+@pytest.mark.parametrize("clusters", [None, ("cluster one", "cluster two")])
+def test_a_verified_alias_never_drops_a_named_link(names_first, clusters):
+    target = ONE if names_first else TWO
+    middle = "Middle Example"
+    chain = [(target, middle), (middle, EARLIER)]
+    for aliases in (
+        [],
+        [(target, EARLIER)],
+        [(EARLIER, target)],
+        [(target, "zz later example")],
+        chain,
+        chain[::-1],
+    ):
+        known = {target, *(name for link in aliases for name in link)}
+        for name in known:
+            for spelling in (name, name.upper(), name.replace(" ", "-")):
+                pair = named_pair(names_first, spelling)
+                result = reviewed_fate(pair, aliases=aliases, clusters=clusters)
+                assert result == (True, True)
+                result = reviewed_fate(pair[::-1], aliases=aliases, clusters=clusters)
+                assert result == (True, True)
+
+
+def test_conflicting_aliases_keep_the_written_link_without_merging_names():
+    # Two spellings of one name, verified against two different names.
+    aliases = [(ONE, EARLIER), (ONE.replace(" ", "-"), "Zz Later Example")]
+    for spelling in (ONE, ONE.replace(" ", "-")):
+        assert reviewed_fate(named_pair(True, spelling), aliases=aliases) == (
+            True,
+            True,
+        )
+    a, b = fixture(0)
+    left = replace(a, entity=EARLIER)
+    right = replace(b, secondary=("Zz Later Example",))
+    assert reviewed_fate((left, right), aliases=aliases) == (False, False)
+
+
+@pytest.mark.parametrize("names_first", [True, False])
+def test_an_alias_does_not_create_an_unverified_or_exposed_link(names_first):
+    target = ONE if names_first else TWO
+    # An alias between two other names says nothing about this pair.
+    stranger = named_pair(names_first, "Someone Else")
+    aliases = [("Someone Else", "Another Name"), (target, EARLIER)]
+    assert reviewed_fate(stranger, aliases=aliases) == (False, False)
+    # Exclusion may shorten a generated phrase. A positive link may not.
+    phrase = "ent_will_" + target.replace(" ", "_")
+    shortened = named_pair(names_first, phrase)
+    pop = population(**{**args(shortened), "verified_aliases": [(target, EARLIER)]})
+    assert len(set(pop.group.values())) == 1
+    for aliases in ([], [(target, EARLIER)]):
+        assert reviewed_fate(shortened, aliases=aliases) == (False, False)
+    # A prior offer to either member still withholds the pair.
+    pair = named_pair(names_first)
+    for m in pair:
+        offers = {**args(pair)["offers"], "w7b": [m.story]}
+        result = reviewed_fate(pair, aliases=[(target, EARLIER)], offers=offers)
+        assert result == (False, False)
+
+
+def test_an_alias_that_makes_one_subject_still_needs_one_cluster():
+    a, b = fixture(0)
+    pair = replace(a, entity=ONE), replace(b, entity=TWO)
+    same, apart = ("cluster one",) * 2, ("cluster one", "cluster two")
+    assert reviewed_fate(pair, clusters=same) == (False, False)
+    assert reviewed_fate(pair, aliases=[(ONE, TWO)], clusters=same) == (True, True)
+    assert reviewed_fate(pair, aliases=[(ONE, TWO)], clusters=apart) == (True, False)
 
 
 def test_shared_or_placeholder_subjects_are_not_fate_even_when_approved():

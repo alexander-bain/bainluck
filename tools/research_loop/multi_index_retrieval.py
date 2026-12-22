@@ -10,10 +10,10 @@ from __future__ import annotations
 import math
 from bisect import bisect_left
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
-from .split_guard import subject_keys
+from .split_guard import subject_key, subject_keys
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,12 @@ class Population:
     markets: dict[str, Market]
     group: dict[str, str]
     blocked: frozenset[str]
+    # Market key -> full identities of its primary and of its secondary names,
+    # each as written plus its verified canonical names. For positive links, so
+    # nothing here comes from the exclusion closure or its shortened spellings.
+    subjects: dict[str, tuple[frozenset[str], frozenset[str]]] = field(
+        default_factory=dict
+    )
 
     def eligible(self, key):
         return self.group[key] not in self.blocked
@@ -115,13 +121,23 @@ def population(markets, *, membership, offers, excluded=(), verified_aliases=())
         factual[max(x, y)] = min(x, y)
     for story, names in membership:
         attach(story, names)
+    verified = defaultdict(set)
+    for name in factual:
+        verified[subject_key(name)].add(subject_key(canonical(name)))
+
+    def identities(names):
+        full = {subject_key(name) for name in names}
+        return frozenset(full.union(*(verified.get(name, ()) for name in full)))
+
     by_key = {}
+    subjects = {}
     forbidden = set(excluded)
     for m in markets:
         if m.key in by_key or not m.key.strip() or not 0 <= m.price <= 1:
             raise ValueError("bad market")
         primary = canonical(m.entity)
         by_key[m.key] = m if m.entity == primary else replace(m, entity=primary)
+        subjects[m.key] = identities([m.entity]), identities(m.secondary)
         attach(m.story, (m.entity, *m.secondary))
         if m.reserved:
             forbidden.add(m.story)
@@ -137,6 +153,7 @@ def population(markets, *, membership, offers, excluded=(), verified_aliases=())
         by_key,
         {k: root(m.story) for k, m in by_key.items()},
         frozenset(map(root, forbidden)),
+        subjects,
     )
 
 
