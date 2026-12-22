@@ -99,7 +99,7 @@ struct TasteArenaView: View {
                                 .font(.headline)
                                 .foregroundStyle(DS.textPrimary)
                                 .multilineTextAlignment(.center)
-                            Text("Every eligible open market has already been graded or offered in your session. Check again as new markets arrive.")
+                            Text("No fresh pair was found among the markets checked. Check again as new markets arrive.")
                                 .font(.subheadline)
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .multilineTextAlignment(.center)

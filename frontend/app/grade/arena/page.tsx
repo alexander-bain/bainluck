@@ -731,8 +731,7 @@ function TasteArenaShell() {
               No eligible live market pairs left right now
             </p>
             <p className="mt-1 text-sm text-text-secondary">
-              Every eligible open market has already been graded or offered in your session. Check
-              again as new markets arrive.
+              No fresh pair was found among the markets checked. Check again as new markets arrive.
             </p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
               <button
