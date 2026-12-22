@@ -1447,9 +1447,23 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
     const trueSteps = PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, entry, s).points);
     const times = PACK_DAY.steps.map(() => 5);
 
-    const runCase = async (groupCode: string, boardPackVersion: string | undefined) => {
+    const runCase = async (
+      groupCode: string,
+      boardPackVersion: string | undefined,
+      withOwnReceipt = false,
+    ) => {
       localStorage.clear();
       saveBetCheckAnswer("no");
+      if (withOwnReceipt) {
+        saveSavedDailySubmission(PACK_DAY.id, {
+          fingerprint: buildDailySubmissionFingerprint(answers, times, "pv-b"),
+          groupCode,
+          entryId: 501,
+          nickname: "Player 5011",
+          packVersion: "pv-b",
+          ownerUid: null,
+        });
+      }
       const posts: Record<string, unknown>[] = [];
       saveGame({
         packId: PACK_DAY.id,
@@ -1508,10 +1522,17 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
         );
       });
       await flushUi(10);
-      await act(async () => {
-        (host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement).click();
-      });
-      await flushUi(10);
+      const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+      if (withOwnReceipt) {
+        // Explicit own receipt auto-recovers without showing Add or reposting.
+        expect(addBtn).toBeNull();
+      } else {
+        expect(addBtn).not.toBeNull();
+        await act(async () => {
+          addBtn!.click();
+        });
+        await flushUi(10);
+      }
       const receipt = loadSavedDailySubmission(PACK_DAY.id, buildDailySubmissionFingerprint(answers, times, "pv-b"));
       await act(async () => { root.unmount(); });
       root = createRoot(host);
@@ -1522,7 +1543,13 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
     expect(unversioned.posts).toHaveLength(1);
     expect(unversioned.receipt?.entryId).toBe(502);
 
-    const matchingVersion = await runCase("grpver544", "pv-b");
+    // Fresh guest with NO receipt must NOT adopt another player's matching versioned row.
+    const freshGuestMatchingVersion = await runCase("grpverfresh544", "pv-b", false);
+    expect(freshGuestMatchingVersion.posts).toHaveLength(1);
+    expect(freshGuestMatchingVersion.receipt?.entryId).toBe(502);
+
+    // Guest WITH an explicit own receipt still reuses matching versioned row without reposting.
+    const matchingVersion = await runCase("grpver544", "pv-b", true);
     expect(matchingVersion.posts).toHaveLength(0);
     expect(matchingVersion.receipt?.entryId).toBe(501);
   });
@@ -8188,6 +8215,247 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
         });
         root = createRoot(host);
       }
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
+
+  test("SECOND_PLAYER_RENAME_AFTER_IDENTICAL_CHOICE_REFUSAL: replacing refused second player fires 3rd POST and retains both", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const groupCode = "GRP-P2-RENAME";
+      const p1 = makeCompletedEntry(PACK_DAY, "Maya");
+      const p2 = makeCompletedEntry(PACK_DAY, "Devon");
+      const answers = p1.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const times = PACK_DAY.steps.map(() => 5);
+      const postedNicks: string[] = [];
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [p1, p2],
+        link: [],
+      });
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes(`/groups/${groupCode}/entries`) && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}")) as { nickname: string };
+          postedNicks.push(body.nickname);
+          if (postedNicks.length === 1) {
+            return mockJsonResponse(201, {
+              group_code: groupCode,
+              day: PACK_DAY.id,
+              pack_version: "pv-a",
+              entry_id: 911,
+              entry_key: "key-911",
+              entries: [
+                {
+                  entry_id: 911,
+                  nickname: body.nickname,
+                  answers,
+                  step_times: times,
+                  points: totalPoints(PACK_DAY, p1),
+                  step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p1, s).points),
+                  total_time_seconds: 15,
+                },
+              ],
+            });
+          }
+          if (postedNicks.length === 2) {
+            return mockJsonResponse(422, { detail: "Name refused.", reason: "nickname_refused" });
+          }
+          return mockJsonResponse(201, {
+            group_code: groupCode,
+            day: PACK_DAY.id,
+            pack_version: "pv-a",
+            entry_id: 912,
+            entry_key: "key-912",
+            entries: [
+              {
+                entry_id: 911,
+                nickname: "Maya",
+                answers,
+                step_times: times,
+                points: totalPoints(PACK_DAY, p1),
+                step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p1, s).points),
+                total_time_seconds: 15,
+              },
+              {
+                entry_id: 912,
+                nickname: body.nickname,
+                answers,
+                step_times: times,
+                points: totalPoints(PACK_DAY, p2),
+                step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p2, s).points),
+                total_time_seconds: 15,
+              },
+            ],
+          });
+        }
+        return mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, groupCode), pack_version: "pv-a", entries: [] });
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${groupCode}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+      });
+      await flushUi(8);
+      const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+      if (addBtn && !addBtn.disabled) {
+        await act(async () => {
+          addBtn.click();
+        });
+        await flushUi(8);
+      }
+      expect(postedNicks).toEqual(["Maya", "Devon"]);
+      const input = host.querySelector('[data-testid="save-error"] input') as HTMLInputElement | null;
+      expect(input).not.toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input!, "DevonB");
+        input!.dispatchEvent(new Event("input", { bubbles: true }));
+        input!.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await flushUi(2);
+      const saveBtn = Array.from(host.querySelectorAll('[data-testid="save-error"] button')).find((b) =>
+        /save name/i.test(b.textContent || ""),
+      ) as HTMLButtonElement;
+      expect(saveBtn).toBeTruthy();
+      await act(async () => {
+        saveBtn.click();
+      });
+      await flushUi(8);
+      expect(postedNicks).toEqual(["Maya", "Devon", "DevonB"]);
+      const saved = loadGame(PACK_DAY);
+      expect(saved?.groupEntries?.[groupCode]?.playerEntryIds?.devonb).toBe(912);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
+
+  test("ACTIVE_SAVE_RACE_EMPTY_READ_BEFORE_201: empty read resolving before player 1 201 still submits player 2", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const groupCode = "GRP-RACE-P1-P2";
+      const p1 = makeCompletedEntry(PACK_DAY, "Maya");
+      const p2 = makeCompletedEntry(PACK_DAY, "Devon");
+      const answers = p1.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const times = PACK_DAY.steps.map(() => 5);
+      const postedNicks: string[] = [];
+      let releaseRead: (() => void) | null = null;
+      let readReleased = false;
+      const readGate = new Promise<void>((resolve) => {
+        releaseRead = () => {
+          readReleased = true;
+          resolve();
+        };
+      });
+      let releaseP1Post: (() => void) | null = null;
+      const p1PostGate = new Promise<void>((resolve) => {
+        releaseP1Post = resolve;
+      });
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      // Snapshot captured right after player 1 receipt write, before group update.
+      saveSavedDailySubmission(PACK_DAY.id, {
+        fingerprint: buildDailySubmissionFingerprint(answers, times, "pv-a"),
+        groupCode,
+        entryId: 921,
+        nickname: "Maya",
+        packVersion: "pv-a",
+        ownerUid: null,
+      });
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [p1, p2],
+        link: [],
+        groupCode: null,
+        boardEntryId: null,
+        boardNickname: null,
+        joinedGroups: [],
+        groupEntries: {},
+      });
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes(`/groups/${groupCode}/entries`) && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}")) as { nickname: string };
+          postedNicks.push(body.nickname);
+          if (body.nickname === "Maya") {
+            await p1PostGate;
+            return mockJsonResponse(201, {
+              group_code: groupCode,
+              day: PACK_DAY.id,
+              pack_version: "pv-a",
+              entry_id: 921,
+              entry_key: "key-921",
+              entries: [],
+            });
+          }
+          return mockJsonResponse(201, {
+            group_code: groupCode,
+            day: PACK_DAY.id,
+            pack_version: "pv-a",
+            entry_id: 922,
+            entry_key: "key-922",
+            entries: [],
+          });
+        }
+        if (!readReleased) {
+          await readGate;
+        }
+        return mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, groupCode), pack_version: "pv-a", entries: [] });
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${groupCode}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+      });
+      await flushUi(4);
+      const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+      expect(addBtn).not.toBeNull();
+      expect(addBtn!.disabled).toBe(false);
+      await act(async () => {
+        addBtn!.click();
+      });
+      await flushUi(2);
+      expect(postedNicks).toEqual(["Maya"]);
+
+      // Resolve empty read FIRST. Must NOT mark group joined or clear Saving while player 2 is unconfirmed.
+      if (releaseRead) (releaseRead as () => void)();
+      await flushUi(6);
+      expect(host.textContent || "").toContain("Saving");
+
+      // Now resolve player 1 201 -> loop must continue and POST player 2 ("Devon").
+      if (releaseP1Post) (releaseP1Post as () => void)();
+      await flushUi(10);
+      expect(postedNicks).toEqual(["Maya", "Devon"]);
+      const saved = loadGame(PACK_DAY);
+      expect(saved?.groupEntries?.[groupCode]?.playerEntryIds?.devon).toBe(922);
     } finally {
       nowSpy.mockRestore();
     }

@@ -4274,15 +4274,21 @@ export default function ChanceGame({
         const key = targetName.toLowerCase();
         const perGroupKey = `${code}:${key}`;
         if (savedKeysRef.current.has(perGroupKey)) return false;
-        const isUnnamed = p.name.trim().toLowerCase() === "you";
+        const isUnnamed = !isConflictTarget && p.name.trim().toLowerCase() === "you";
+        const isPrimary = p === gameRef.current.here[0];
         const effectiveEntryId = isUnnamed
-          ? (codeSavedEntry?.entryId ?? (groupCodeRef.current === code ? boardEntryIdRef.current : null))
+          ? isPrimary
+            ? (codeSavedEntry?.entryId ?? (groupCodeRef.current === code ? boardEntryIdRef.current : null))
+            : null
           : p.entryId;
         const effectiveNickname = isUnnamed
-          ? (codeSavedEntry?.nickname ?? (groupCodeRef.current === code ? boardNicknameRef.current : null))
+          ? isPrimary
+            ? (codeSavedEntry?.nickname ?? (groupCodeRef.current === code ? boardNicknameRef.current : null))
+            : null
           : p.name;
         if (
           isUnnamed &&
+          isPrimary &&
           (codeAlreadyJoined || Boolean(codeSavedEntry?.entryId)) &&
           (!codeSavedEntry?.answers || answersMatch(p.guesses, codeSavedEntry.answers))
         ) {
@@ -4333,23 +4339,15 @@ export default function ChanceGame({
             startOwnerUid ?? null,
           );
           const sameGameStored =
-            startOwnerUid !== null
-              ? explicitOwnSub?.groupCode === code
-                ? storedEntries.find(
-                    (s) =>
-                      (explicitOwnSub.entryId ? s.entryId === explicitOwnSub.entryId : true) &&
-                      answersMatch(p.guesses, s.guesses) &&
-                      timesMatch(s, pTimes) &&
-                      !storedEntryConflictsWithLocal(s, p),
-                  )
-                : undefined
-              : storedEntries.find(
+            explicitOwnSub?.groupCode === code
+              ? storedEntries.find(
                   (s) =>
-                    (!explicitOwnSub?.entryId || s.entryId === explicitOwnSub.entryId) &&
+                    (explicitOwnSub.entryId ? s.entryId === explicitOwnSub.entryId : true) &&
                     answersMatch(p.guesses, s.guesses) &&
                     timesMatch(s, pTimes) &&
                     !storedEntryConflictsWithLocal(s, p),
-                );
+                )
+              : undefined;
           if (sameGameStored) {
             adoptedUnnamed = { entry: sameGameStored, answers: pAnswers, roundedTimes: pTimes };
             savedKeysRef.current.add(perGroupKey);
@@ -4485,10 +4483,13 @@ export default function ChanceGame({
                   : null;
                 if (
                   reqGen !== submitGenRef.current ||
-                  (startOwnerUid !== null && completionOwnerUid !== startOwnerUid) ||
-                  playerRecoveredByRead("you")
+                  (startOwnerUid !== null && completionOwnerUid !== startOwnerUid)
                 ) {
                   return;
+                }
+                if (playerRecoveredByRead("you")) {
+                  savedOk = true;
+                  break;
                 }
                 const respVersion = normalizePackVersion(resp.pack_version);
                 const matched =
@@ -4614,7 +4615,8 @@ export default function ChanceGame({
                   return;
                 }
                 if (playerRecoveredByRead("you")) {
-                  return;
+                  savedOk = true;
+                  break;
                 }
                 if (err instanceof GuessApiError && err.status === 409 && attempt < 4) {
                   taken.add(candidateNick.toLowerCase());
@@ -4650,10 +4652,12 @@ export default function ChanceGame({
               : null;
             if (
               reqGen !== submitGenRef.current ||
-              (startOwnerUid !== null && completionOwnerUid !== startOwnerUid) ||
-              playerRecoveredByRead(submittedKey)
+              (startOwnerUid !== null && completionOwnerUid !== startOwnerUid)
             ) {
               return;
+            }
+            if (playerRecoveredByRead(submittedKey)) {
+              continue;
             }
             const respVersion = normalizePackVersion(resp.pack_version);
             const matched =
@@ -4789,7 +4793,7 @@ export default function ChanceGame({
               return;
             }
             if (playerRecoveredByRead(submittedKey)) {
-              return;
+              continue;
             }
             if (err instanceof GuessApiError && (err.status === 409 || (err.status < 500 && err.reason === "nickname_refused"))) {
               clearLastPlayerNameIfMatches(player.name);
@@ -4806,6 +4810,10 @@ export default function ChanceGame({
                   : player.name;
               if (!isReplacementTarget && fallbackName !== player.name) {
                 const refusedKey = player.name.trim().toLowerCase();
+                const nextHere = gameRef.current.here.map((p) =>
+                  p.name.trim().toLowerCase() === refusedKey ? { ...p, name: fallbackName } : p,
+                );
+                gameRef.current = { ...gameRef.current, here: nextHere };
                 setGame((g) => ({
                   ...g,
                   here: g.here.map((p) =>
@@ -5891,91 +5899,152 @@ export default function ChanceGame({
     if (suppressAutoSubmitAfterExit || suppressAutoSubmitAfterExitRef.current) return;
     if (auth?.isLoading || latestAuthRef.current?.isLoading) return;
     if (initialGroupCode && boardLoading) return;
-    if (groupCode && (joinedGroups.includes(groupCode) || Boolean(groupEntries[groupCode]))) {
+    if (groupCode && joinedGroups.includes(groupCode)) {
       return;
     }
     let code = groupCode;
-    const firstPlayer = game.here[0];
-    if (
-      firstPlayer &&
-      firstPlayer.guesses.length === pack.cards.length &&
-      firstPlayer.guesses.every((g) => typeof g === "number")
-    ) {
-      const answers = firstPlayer.guesses.map((g) => (typeof g === "number" ? g : 0));
-      const roundedTimes = pack.steps.map((_, s) =>
-        Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(firstPlayer.times[s] ?? 0))),
-      );
+    const completedPlayers = game.here.filter(
+      (p) => p.guesses.length === pack.cards.length && p.guesses.every((g) => typeof g === "number"),
+    );
+    const firstPlayer = completedPlayers[0];
+    if (firstPlayer) {
       const recoveryAuth = latestAuthRef.current;
       const recoveryOwnerUid = recoveryAuth?.isAuthenticated
         ? (recoveryAuth.user?.uid || "signed-in")
         : null;
+      const firstAnswers = firstPlayer.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const firstRoundedTimes = pack.steps.map((_, s) =>
+        Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(firstPlayer.times[s] ?? 0))),
+      );
       const savedSub = loadSavedDailySubmission(
         pack.id,
-        buildDailySubmissionFingerprint(answers, roundedTimes, playedPackVersionRef.current),
+        buildDailySubmissionFingerprint(firstAnswers, firstRoundedTimes, playedPackVersionRef.current),
         recoveryOwnerUid,
       );
+      const existingMetaForCode = code ? groupEntries[code] : undefined;
       if (savedSub?.groupCode && (!code || savedSub.groupCode === code)) {
         code = savedSub.groupCode;
-        const isFirstUnnamed = firstPlayer.name.trim().toLowerCase() === "you";
-        const recoveredMeta: SavedGroupBoardEntry = {
-          entryId: savedSub.entryId,
-          entryKey: groupEntriesRef.current[code]?.entryKey ?? null,
-          nickname: savedSub.nickname,
-          answers,
-          ...(recoveryOwnerUid ? { ownerUid: recoveryOwnerUid } : {}),
+        const currentMeta = groupEntriesRef.current[code];
+        const nextPlayerEntryIds: Record<string, number> = {
+          ...(currentMeta?.playerEntryIds ?? {}),
         };
-        const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, recoveredMeta);
-        groupEntriesRef.current = nextGroupEntries;
-        setGroupEntries(nextGroupEntries);
-        if (savedSub.nickname) {
-          setBoardNickname(savedSub.nickname);
-          boardNicknameRef.current = savedSub.nickname;
+        const discoveredIds: number[] = [];
+        const recoveredKeys: string[] = [];
+        let primaryEntryId = currentMeta?.entryId ?? savedSub.entryId ?? null;
+        let primaryNickname = currentMeta?.nickname ?? savedSub.nickname ?? null;
+        let hasUnconfirmedPlayer = false;
+
+        for (let idx = 0; idx < completedPlayers.length; idx += 1) {
+          const p = completedPlayers[idx];
+          const pKey = p.name.trim().toLowerCase();
+          const pIsUnnamed = pKey === "you";
+          const pAns = p.guesses.map((g) => (typeof g === "number" ? g : 0));
+          const pTimes = pack.steps.map((_, s) =>
+            Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(p.times[s] ?? 0))),
+          );
+          const pSub =
+            idx === 0
+              ? savedSub
+              : loadSavedDailySubmission(
+                  pack.id,
+                  buildDailySubmissionFingerprint(pAns, pTimes, playedPackVersionRef.current),
+                  recoveryOwnerUid,
+                );
+          const confirmedId =
+            p.entryId ??
+            (pIsUnnamed && idx === 0 ? primaryEntryId : currentMeta?.playerEntryIds?.[pKey]) ??
+            (pSub?.groupCode === code ? pSub.entryId : null);
+          if (typeof confirmedId === "number" && Number.isInteger(confirmedId) && confirmedId > 0) {
+            // Do not assign player 1's receipt id to a second player with matching answers/times.
+            if (idx > 0 && pSub?.groupCode === code && pSub.entryId === primaryEntryId && pSub.nickname !== p.name) {
+              hasUnconfirmedPlayer = true;
+              continue;
+            }
+            nextPlayerEntryIds[pIsUnnamed && idx === 0 ? "you" : pKey] = confirmedId;
+            if (pIsUnnamed && idx === 0 && savedSub.nickname) {
+              nextPlayerEntryIds[savedSub.nickname.trim().toLowerCase()] = confirmedId;
+            }
+            discoveredIds.push(confirmedId);
+            recoveredKeys.push(`${code}:${pIsUnnamed && idx === 0 ? "you" : pKey}`);
+            if (idx === 0) {
+              primaryEntryId = confirmedId;
+              if (!primaryNickname && pSub?.nickname) primaryNickname = pSub.nickname;
+            }
+          } else {
+            hasUnconfirmedPlayer = true;
+          }
         }
-        if (savedSub.entryId) {
-          setBoardEntryId(savedSub.entryId);
-          boardEntryIdRef.current = savedSub.entryId;
-          rememberOwnEntryIds([savedSub.entryId]);
-        }
-        const nextJoined = joinedGroupsRef.current.includes(code)
-          ? joinedGroupsRef.current
-          : [...joinedGroupsRef.current, code];
-        joinedGroupsRef.current = nextJoined;
-        setJoinedGroups(nextJoined);
-        if (!isFirstUnnamed) {
-          savedKeysRef.current.add(`${code}:${firstPlayer.name.toLowerCase()}`);
-        } else {
-          savedKeysRef.current.add(`${code}:you`);
-        }
-        boardRecoveryGenRef.current += 1;
-        setSaveError(null);
-        setSaveStatus("saved");
-        saveStatusRef.current = "saved";
-        pendingJoinBoardRef.current = false;
-        setPendingJoinBoard(false);
-        setGroupCode(code);
-        groupCodeRef.current = code;
-        saveGame({
-          packId: pack.id,
-          ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
-          groupCode: code,
-          joinedGroups: nextJoined,
-          groupEntries: nextGroupEntries,
-          ...(Object.keys(ownerGroupEntriesRef.current).length > 0 ? { groupEntriesByOwner: ownerGroupEntriesRef.current } : {}),
-          ...(resultOwnerUidRef.current ? { resultOwnerUid: resultOwnerUidRef.current } : {}),
-          boardNickname: boardNicknameRef.current,
-          boardEntryId: boardEntryIdRef.current,
-          boardEntryKey: boardEntryKeyRef.current,
-          linkSenderName,
-          linkSenderEntryId,
-          ...gameRef.current,
-        });
-        replaceGroupShareAddress(code, pack.id, !isToday);
-        if (!initialGroupCode || storedEntries.length === 0) {
-          void loadBoard(code);
+
+        const alreadyRecorded =
+          Boolean(existingMetaForCode) &&
+          recoveredKeys.every((k) => savedKeysRef.current.has(k));
+        if (!alreadyRecorded || !hasUnconfirmedPlayer) {
+          const recoveredMeta: SavedGroupBoardEntry = {
+            entryId: primaryEntryId,
+            entryKey: currentMeta?.entryKey ?? null,
+            nickname: primaryNickname,
+            answers: currentMeta?.answers ?? firstAnswers,
+            ...(Object.keys(nextPlayerEntryIds).length > 0 ? { playerEntryIds: nextPlayerEntryIds } : {}),
+            ...(recoveryOwnerUid ? { ownerUid: recoveryOwnerUid } : {}),
+          };
+          const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, recoveredMeta);
+          groupEntriesRef.current = nextGroupEntries;
+          setGroupEntries(nextGroupEntries);
+          if (primaryNickname) {
+            setBoardNickname(primaryNickname);
+            boardNicknameRef.current = primaryNickname;
+          }
+          if (primaryEntryId) {
+            setBoardEntryId(primaryEntryId);
+            boardEntryIdRef.current = primaryEntryId;
+          }
+          if (discoveredIds.length > 0) {
+            rememberOwnEntryIds(discoveredIds);
+          }
+          for (const rk of recoveredKeys) {
+            savedKeysRef.current.add(rk);
+          }
+          boardRecoveryGenRef.current += 1;
+          setGroupCode(code);
+          groupCodeRef.current = code;
+          if (!hasUnconfirmedPlayer) {
+            const nextJoined = joinedGroupsRef.current.includes(code)
+              ? joinedGroupsRef.current
+              : [...joinedGroupsRef.current, code];
+            joinedGroupsRef.current = nextJoined;
+            setJoinedGroups(nextJoined);
+            setSaveError(null);
+            setSaveStatus("saved");
+            saveStatusRef.current = "saved";
+            pendingJoinBoardRef.current = false;
+            setPendingJoinBoard(false);
+          }
+          saveGame({
+            packId: pack.id,
+            ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
+            groupCode: code,
+            joinedGroups: joinedGroupsRef.current,
+            groupEntries: nextGroupEntries,
+            ...(Object.keys(ownerGroupEntriesRef.current).length > 0 ? { groupEntriesByOwner: ownerGroupEntriesRef.current } : {}),
+            ...(resultOwnerUidRef.current ? { resultOwnerUid: resultOwnerUidRef.current } : {}),
+            boardNickname: boardNicknameRef.current,
+            boardEntryId: boardEntryIdRef.current,
+            boardEntryKey: boardEntryKeyRef.current,
+            linkSenderName,
+            linkSenderEntryId,
+            ...gameRef.current,
+          });
+          replaceGroupShareAddress(code, pack.id, !isToday);
+          if (!initialGroupCode || storedEntries.length === 0) {
+            void loadBoard(code);
+          }
         }
         return;
       }
       if (!code && savedSub) {
+        return;
+      }
+      if (groupCode && Boolean(existingMetaForCode)) {
         return;
       }
     }
