@@ -1,9 +1,11 @@
 /** @jest-environment jsdom */
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, hydrateRoot } from "react-dom/client";
+import { TextDecoder, TextEncoder } from "node:util";
 
 import TopScreen from "@/components/evals/TopScreen";
 import TestLibrary from "@/components/evals/TestLibrary";
+import { ChecksPicture } from "@/components/evals/Topics";
 import Watchers from "@/components/evals/Watchers";
 import { loadScoreboard, type Scoreboard } from "@/lib/evals/scoreboard";
 import { loadWatchers, type WatcherList } from "@/lib/evals/watchers";
@@ -163,6 +165,76 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
       expect(table.el.querySelectorAll('[data-watcher-overdue="true"]')).toHaveLength(0);
     } finally {
       table.unmount();
+    }
+  });
+
+  it("updates TopScreen, ChecksPicture, and Watchers in an open tab across the 48-hour boundary", () => {
+    jest.setSystemTime(new Date("2026-12-24T18:12:04Z")); // 10:12:04 AM PT (1s before 48h)
+    const list = loadWatchers()!;
+    const view = mount(
+      <div>
+        <TopScreen forward={{ status: "unavailable" }} study={null} results={null} watchers={list} />
+        <ChecksPicture list={list} />
+        <Watchers list={list} />
+      </div>
+    );
+    try {
+      expect(view.el.querySelector("[data-watchers-working]")?.getAttribute("data-watchers-working")).toBe("1");
+      expect(view.el.querySelector("[data-watchers-overdue]")?.getAttribute("data-watchers-overdue")).toBe("8");
+      expect(view.el.querySelectorAll('[data-watcher-overdue="true"]')).toHaveLength(8);
+      expect(view.el.querySelector('[data-checks-legend-row="overdue"]')?.textContent).toContain("8");
+
+      act(() => {
+        jest.advanceTimersByTime(3000); // 10:12:07 AM PT (2s past 48h)
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+      });
+
+      expect(view.el.querySelector("[data-watchers-working]")?.getAttribute("data-watchers-working")).toBe("0");
+      expect(view.el.querySelector("[data-watchers-overdue]")?.getAttribute("data-watchers-overdue")).toBe("9");
+      expect(view.el.querySelectorAll('[data-watcher-overdue="true"]')).toHaveLength(9);
+      expect(view.el.querySelector('[data-checks-legend-row="overdue"]')?.textContent).toContain("9");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("hydrates prerendered HTML across the 48-hour boundary with zero React mismatch errors", () => {
+    const list = loadWatchers()!;
+    const node = (
+      <div>
+        <TopScreen forward={{ status: "unavailable" }} study={null} results={null} watchers={list} />
+        <ChecksPicture list={list} />
+        <Watchers list={list} />
+      </div>
+    );
+    jest.setSystemTime(new Date("2026-12-22T19:00:00Z"));
+    if (!globalThis.TextEncoder) {
+      Object.assign(globalThis, { TextEncoder, TextDecoder });
+    }
+    const { renderToString } = require("react-dom/server") as typeof import("react-dom/server");
+    const html = renderToString(node);
+
+    // Hydrate 1 second past the 48-hour boundary on Dec 24.
+    jest.setSystemTime(new Date("2026-12-24T18:12:06Z"));
+    const el = document.createElement("div");
+    el.innerHTML = html;
+    document.body.appendChild(el);
+    const errSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    let root: ReturnType<typeof hydrateRoot> | null = null;
+    try {
+      act(() => {
+        root = hydrateRoot(el, node);
+      });
+      expect(errSpy).not.toHaveBeenCalled();
+      expect(el.querySelector("[data-watchers-working]")?.getAttribute("data-watchers-working")).toBe("0");
+      expect(el.querySelector("[data-watchers-overdue]")?.getAttribute("data-watchers-overdue")).toBe("9");
+      expect(el.querySelectorAll('[data-watcher-overdue="true"]')).toHaveLength(9);
+      expect(el.querySelector('[data-checks-legend-row="overdue"]')?.textContent).toContain("9");
+    } finally {
+      errSpy.mockRestore();
+      if (root) act(() => (root as ReturnType<typeof hydrateRoot>).unmount());
+      el.remove();
     }
   });
 });

@@ -220,7 +220,8 @@ export function loadWatchers(raw: unknown = WATCHERS): WatcherList | null {
  */
 export const WATCHER_STALE_AFTER_HOURS = 48;
 
-export function isWatcherVerdictStale(verdict: WatcherVerdict, now: Date = new Date()): boolean {
+export function isWatcherVerdictStale(verdict: WatcherVerdict, now: Date | null = new Date()): boolean {
+  if (now === null) return false;
   const parsed = Date.parse(verdict.runAt);
   if (Number.isNaN(parsed)) return true;
   return now.getTime() - parsed > WATCHER_STALE_AFTER_HOURS * 3600_000;
@@ -244,7 +245,7 @@ export interface WatcherHealth {
   unknown: number;
 }
 
-export function watcherHealth(list: WatcherList, now: Date = new Date()): WatcherHealth {
+export function watcherHealth(list: WatcherList, now: Date | null = new Date()): WatcherHealth {
   let foundProblems = 0;
   let foundFixed = 0;
   let overdue = 0;

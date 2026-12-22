@@ -50,6 +50,22 @@ export interface EvalFreshnessEntry extends EvalSourceRecord {
   ageDays: number | null;
 }
 
+export interface WatcherFreshnessItem {
+  id: string;
+  runAt: string | null;
+  status: "fresh" | "overdue" | "stopped" | "missing";
+}
+
+export interface WatchersFreshnessSummary {
+  total: number;
+  fresh: number;
+  overdue: number;
+  stopped: number;
+  missing: number;
+  watchers: WatcherFreshnessItem[];
+  status: "fresh" | "overdue" | "unavailable";
+}
+
 export interface EvalFreshnessReport {
   asOf: string;
   entries: EvalFreshnessEntry[];
@@ -60,6 +76,65 @@ export interface EvalFreshnessReport {
     datedStudy: number;
     unavailable: number;
   };
+  watcherSummary: WatchersFreshnessSummary;
+}
+
+const WATCHER_FRESHNESS_LIMIT_MS = 48 * 3600_000;
+
+/**
+ * Evaluate every watcher individually using the exact same elapsed 48-hour
+ * boundary as `watcherHealth`, so a partial refresh of one watcher never marks
+ * overdue or missing watchers as fresh.
+ */
+export function evaluateWatchersFreshness(
+  raw: unknown,
+  now: Date
+): WatchersFreshnessSummary {
+  const nowMs = now.getTime();
+  const list =
+    raw && typeof raw === "object" && Array.isArray((raw as { watchers?: unknown }).watchers)
+      ? ((raw as { watchers: unknown[] }).watchers)
+      : [];
+  const items: WatcherFreshnessItem[] = [];
+  let fresh = 0;
+  let overdue = 0;
+  let stopped = 0;
+  let missing = 0;
+
+  for (const entry of list) {
+    const id = String((entry as { id?: unknown })?.id ?? "unknown");
+    const verdict = (entry as { verdict?: { state?: unknown; run_at?: unknown } | null })?.verdict;
+    if (!verdict) {
+      missing += 1;
+      items.push({ id, runAt: null, status: "missing" });
+      continue;
+    }
+    const runAt = asDateString(verdict.run_at);
+    if (verdict.state === "red_stopped") {
+      stopped += 1;
+      items.push({ id, runAt, status: "stopped" });
+      continue;
+    }
+    const parsedMs = runAt ? Date.parse(runAt) : NaN;
+    if (!runAt || Number.isNaN(parsedMs) || nowMs - parsedMs > WATCHER_FRESHNESS_LIMIT_MS) {
+      overdue += 1;
+      items.push({ id, runAt, status: "overdue" });
+    } else {
+      fresh += 1;
+      items.push({ id, runAt, status: "fresh" });
+    }
+  }
+
+  const status: "fresh" | "overdue" | "unavailable" =
+    list.length === 0
+      ? "unavailable"
+      : overdue > 0 || stopped > 0
+      ? "overdue"
+      : missing > 0
+      ? "unavailable"
+      : "fresh";
+
+  return { total: list.length, fresh, overdue, stopped, missing, watchers: items, status };
 }
 
 function asDateString(value: unknown): string | null {
@@ -325,17 +400,23 @@ export function evaluateEvalsFreshness(
   sources: readonly EvalSourceRecord[] = buildDefaultEvalSources()
 ): EvalFreshnessReport {
   const nowMs = now.getTime();
+  const watcherSummary = evaluateWatchersFreshness(watchersRaw, now);
   const entries: EvalFreshnessEntry[] = sources.map((src) => {
     const parsedMs = src.evidenceDate ? Date.parse(src.evidenceDate) : NaN;
     if (!src.evidenceDate || Number.isNaN(parsedMs)) {
       return { ...src, status: "unavailable", ageDays: null };
     }
-    const ageDays = Math.max(0, Math.floor((nowMs - parsedMs) / 86_400_000));
+    const elapsedMs = nowMs - parsedMs;
+    const ageDays = Math.max(0, Math.floor(elapsedMs / 86_400_000));
     if (src.kind === "recurring") {
+      if (src.id === "watchers") {
+        return { ...src, status: watcherSummary.status, ageDays };
+      }
       if (src.cadenceDays === null || src.cadenceDays <= 0) {
         return { ...src, status: "unavailable", ageDays };
       }
-      const status: EvalFreshnessStatus = ageDays > src.cadenceDays ? "overdue" : "fresh";
+      const status: EvalFreshnessStatus =
+        elapsedMs > src.cadenceDays * 86_400_000 ? "overdue" : "fresh";
       return { ...src, status, ageDays };
     }
     return { ...src, status: "dated_study", ageDays };
@@ -353,6 +434,7 @@ export function evaluateEvalsFreshness(
     asOf: now.toISOString(),
     entries,
     counts,
+    watcherSummary,
   };
 }
 

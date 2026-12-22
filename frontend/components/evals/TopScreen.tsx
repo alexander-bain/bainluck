@@ -330,7 +330,7 @@ const DOT_WORDS: Record<Dot, string> = {
   unknown: COPY.watchersUnknown,
 };
 
-const dotOf = (verdict: WatcherVerdict | null, now: Date): Dot => {
+const dotOf = (verdict: WatcherVerdict | null, now: Date | null): Dot => {
   if (!verdict) return "unknown";
   if (verdict.state === "red_stopped") return "stopped";
   if (isWatcherVerdictStale(verdict, now)) return "overdue";
@@ -339,7 +339,7 @@ const dotOf = (verdict: WatcherVerdict | null, now: Date): Dot => {
 
 /** One smoke alarm per watcher, faint where there is no public record: the top screen's picture, and its topic's. */
 export function WatcherAlarms({ list, large = false }: { list: WatcherList; large?: boolean }) {
-  const now = useNow() ?? new Date();
+  const now = useNow();
   const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
   const size = large ? "h-9 w-9" : "h-6 w-6";
   return (
@@ -364,7 +364,7 @@ export function WatcherAlarms({ list, large = false }: { list: WatcherList; larg
 
 /** "Are our site watchers working?" — one alarm per watcher, marked by what its newest run found. */
 function WatchersCard({ list }: { list: WatcherList }) {
-  const now = useNow() ?? new Date();
+  const now = useNow();
   const health = watcherHealth(list, now);
   const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
   const n = (value: number) => (
@@ -460,7 +460,7 @@ function ProgramTopSection({
   const watchMeta: FigureTruth | null = watchers
     ? { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource }
     : null;
-  const now = useNow() ?? new Date();
+  const now = useNow();
   const watchHealth = watchers ? watcherHealth(watchers, now) : null;
 
   return (

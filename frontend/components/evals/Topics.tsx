@@ -380,7 +380,7 @@ export function BreakagesPicture({ board }: { board: Scoreboard }) {
 
 /** The checks, larger: one alarm per check, the working count, and a legend with counts. */
 export function ChecksPicture({ list }: { list: WatcherList }) {
-  const now = useNow() ?? new Date();
+  const now = useNow();
   const health = watcherHealth(list, now);
   const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
   const C = TOPIC_COPY.checks;

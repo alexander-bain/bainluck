@@ -361,15 +361,78 @@ function runScoreboardInventoryDiff(inventoryDate) {
   };
 }
 
+const WATCHER_FRESHNESS_LIMIT_MS = 48 * 3600_000;
+
+function pacificIsoDay(ms) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(ms));
+}
+
+function evaluateWatchers(watchersJson, nowMs) {
+  const list = Array.isArray(watchersJson?.watchers) ? watchersJson.watchers : [];
+  const items = [];
+  let fresh = 0;
+  let overdue = 0;
+  let stopped = 0;
+  let missing = 0;
+  for (const w of list) {
+    const id = String(w?.id ?? "unknown");
+    const v = w?.verdict;
+    if (!v) {
+      missing += 1;
+      items.push({ id, runAt: null, status: "missing" });
+      continue;
+    }
+    const runAt = typeof v.run_at === "string" && v.run_at.trim() ? v.run_at.trim() : null;
+    if (v.state === "red_stopped") {
+      stopped += 1;
+      items.push({ id, runAt, status: "stopped" });
+      continue;
+    }
+    const parsedMs = runAt ? Date.parse(runAt) : NaN;
+    if (!runAt || Number.isNaN(parsedMs) || nowMs - parsedMs > WATCHER_FRESHNESS_LIMIT_MS) {
+      overdue += 1;
+      items.push({ id, runAt, status: "overdue" });
+    } else {
+      fresh += 1;
+      items.push({ id, runAt, status: "fresh" });
+    }
+  }
+  const status =
+    list.length === 0
+      ? "unavailable"
+      : overdue > 0 || stopped > 0
+      ? "overdue"
+      : missing > 0
+      ? "unavailable"
+      : "fresh";
+  return { total: list.length, fresh, overdue, stopped, missing, watchers: items, status };
+}
+
 const args = parseArgs(process.argv.slice(2));
+const watchersRaw = readJson("lib/evals/data/watchers-2026-11-06.json");
+const watcherSummary = evaluateWatchers(watchersRaw, args.nowMs);
 const evaluated = buildEntries().map((item) => {
   const parsedMs = item.evidenceDate ? Date.parse(item.evidenceDate) : NaN;
   if (!item.evidenceDate || Number.isNaN(parsedMs)) {
     return { ...item, status: "unavailable", ageDays: null };
   }
-  const ageDays = Math.max(0, Math.floor((args.nowMs - parsedMs) / 86_400_000));
+  const elapsedMs = args.nowMs - parsedMs;
+  const ageDays = Math.max(0, Math.floor(elapsedMs / 86_400_000));
   if (item.kind === "recurring") {
-    const status = ageDays > item.cadenceDays ? "overdue" : "fresh";
+    if (item.id === "watchers") {
+      return {
+        ...item,
+        status: watcherSummary.status,
+        ageDays,
+        note: `${watcherSummary.fresh}/${watcherSummary.total} fresh · ${watcherSummary.overdue} overdue · ${watcherSummary.stopped} stopped · ${watcherSummary.missing} missing`,
+      };
+    }
+    const status = elapsedMs > item.cadenceDays * 86_400_000 ? "overdue" : "fresh";
     return { ...item, status, ageDays };
   }
   return { ...item, status: "dated_study", ageDays };
@@ -385,16 +448,23 @@ const counts = {
 
 const scoreboardInventoryDrift = args.skipScoreboardDiff
   ? null
-  : runScoreboardInventoryDiff(args.asOf.slice(0, 10));
+  : runScoreboardInventoryDiff(pacificIsoDay(args.nowMs));
 
 if (args.json) {
   console.log(
-    JSON.stringify({ asOf: args.asOf, counts, entries: evaluated, scoreboardInventoryDrift }, null, 2)
+    JSON.stringify(
+      { asOf: args.asOf, counts, entries: evaluated, watcherSummary, scoreboardInventoryDrift },
+      null,
+      2
+    )
   );
 } else {
   console.log(`Evals freshness check as of ${args.asOf}`);
   console.log(
     `Total: ${counts.total} | Fresh: ${counts.fresh} | Overdue: ${counts.overdue} | Dated study/history: ${counts.datedStudy} | Unavailable: ${counts.unavailable}`
+  );
+  console.log(
+    `Watchers (per-watcher 48h): ${watcherSummary.fresh}/${watcherSummary.total} fresh · ${watcherSummary.overdue} overdue · ${watcherSummary.stopped} stopped · ${watcherSummary.missing} missing`
   );
   console.log("");
   console.log("| Source | Evidence date | Age | Cadence | Status | Issue | Lane |");

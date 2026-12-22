@@ -209,7 +209,7 @@ function VerdictDetail({ v }: { v: WatcherVerdict }) {
 
 function WatcherRow({ watcher, sinceAt, now }: { watcher: Watcher; sinceAt: string; now: Date | null }) {
   const v = watcher.verdict;
-  const overdue = Boolean(v && v.state !== "red_stopped" && isWatcherVerdictStale(v, now ?? new Date()));
+  const overdue = Boolean(v && v.state !== "red_stopped" && now !== null && isWatcherVerdictStale(v, now));
   return (
     <li
       data-watcher={watcher.id}
