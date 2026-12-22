@@ -213,6 +213,11 @@ def _references(value):
     refs = {}
     if isinstance(value, dict):
         index = value.get("option_index")
+        if index is not None and type(index) is not int:
+            # An accepted Boolean can select by position while a float
+            # falls through to the identifier. Neither proves which
+            # option was scored. Retain the raw turn outside this mapping.
+            return {}
         if type(index) is int and index >= 0:
             refs["index"] = index
         oid = value.get("option_id")
@@ -226,7 +231,7 @@ def _references(value):
 def _compare_picks(picks):
     """Never match different explicit choices just because their positions agree."""
     if len(picks) < 2:
-        return False, False
+        return False, any(not refs for refs, _ in picks), False
     ids_at_index, indices_for_id = {}, {}
     shared_kinds = set(picks[0][0])
     for refs, _ in picks:
@@ -256,16 +261,25 @@ def _compare_picks(picks):
         or any(len(indices) > 1 for indices in indices_for_id.values())
     )
     gaps = {}
+    indexed_gaps = {}
+    changed = False
     for refs, gap in picks:
         for kind, value in refs.items():
             if kind == "index" and value in ambiguous:
                 continue
-            if kind == "reference" and value in competing:
-                # Keep same-shape comparisons even in a longer mixed history.
-                kind = "indexed_reference" if "index" in refs else "reference"
+            if kind == "reference" and "index" in refs:
+                # The same fallback ID can accompany different valid indices
+                # on a fixed offer. Keep that signal, without attributing
+                # the difference to a change in price or option order.
+                indexed_gaps.setdefault(value, set()).add(gap)
+                value = (refs["index"], value)
             if gaps.setdefault((kind, value), gap) != gap:
-                return True, unresolved
-    return False, unresolved
+                changed = True
+    moved_gap = any(
+        len(indices_for_id[oid]) > 1 and len(values) > 1
+        for oid, values in indexed_gaps.items()
+    )
+    return changed, unresolved, moved_gap
 
 
 def replay_counts(conn):
@@ -276,7 +290,7 @@ def replay_counts(conn):
         "SELECT grader_key,duel,served_json FROM arena_turns_v1 "
         "ORDER BY grader_key,duel,graded_at"
     )
-    duels = versions = changed = unresolved = 0
+    duels = versions = changed = unresolved = moved_gap = 0
     for _, history in groupby(rows, key=lambda row: (row[0], row[1])):
         duels += 1
         bases = set()
@@ -305,11 +319,15 @@ def replay_counts(conn):
                         (_references(guess), payload["surprise_" + side])
                     )
         checks = [_compare_picks(picks) for picks in choices.values()]
-        changed += len(bases) > 1 or any(drift for drift, _ in checks)
-        unresolved += any(unknown for _, unknown in checks)
-    return dict(
+        changed += len(bases) > 1 or any(drift for drift, _, _ in checks)
+        unresolved += any(unknown for _, unknown, _ in checks)
+        moved_gap += any(moved for _, _, moved in checks)
+    result = dict(
         duels=duels,
         observed_versions=versions,
         changed_basis=changed,
         unresolved_pick_mapping=unresolved,
     )
+    if moved_gap:
+        result["unresolved_reference_gap"] = moved_gap
+    return result

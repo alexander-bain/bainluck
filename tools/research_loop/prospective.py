@@ -34,6 +34,7 @@ from .eval_harness import (
     judged_prefixes,
     paired_yield,
 )
+from .fresh_trial import is_control, validate as validate_trial
 from .reconcile import _ordinal_flags, decode_grade
 from .schema import sha256_json
 from .split_guard import excluded_stories
@@ -169,6 +170,8 @@ def record_proposal(conn, proposal, entries, blind, stamp):
                 "predictions": forecasts[key],
             }
         )
+    if proposal == BATCH_2_ID:
+        validate_trial(cards, 2)
     _put(conn, "proposal:" + proposal, cards, stamp)
     return sha256_json(cards)
 
@@ -543,9 +546,9 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
             )
     if batch in (1, 2):
         _check_model_ranks(cards, batch)
-        from .fresh_trial import PAIR_QUOTAS, validate
+        from .fresh_trial import PAIR_QUOTAS
 
-        fresh = validate(cards, batch)
+        fresh = validate_trial(cards, batch)
         if fresh:
             record = cards[0]["fresh_v1"]
             _require(
@@ -557,7 +560,7 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
                 first = _get(conn, "proposal:" + BATCH_1_ID) or []
                 _require(
                     first
-                    and validate(first, 1)
+                    and validate_trial(first, 1)
                     and first[0]["fresh_v1"]["input_sha256"] == record["input_sha256"]
                     and sum(c["fresh_v1"]["exception"] for c in first + cards) <= 2,
                     "different inventory or exception budget",
@@ -842,6 +845,8 @@ def _kind(c):
 
 
 def _lock_rows(conn, study, *, create=False):
+    if study["batch"] == 2:
+        validate_trial(study["cards"], 2)
     key = _study(study["batch"])
     digest = sha256_json(study)
     rows = []
@@ -1150,6 +1155,29 @@ def _grade_cells(counts):
     }
 
 
+def _component_yield(complete, no_great, ordinary):
+    """Keep the full denominator even if every group has a Great part."""
+    report = _grade_cells(complete)
+    for size, groups in report.items():
+        for arm, cell in groups.items():
+            subset = no_great.get(size, {}).get(arm, Counter())
+            narrow = ordinary.get(size, {}).get(arm, Counter())
+            n_ordinary = sum(narrow.values())
+            cell.update(
+                no_great_part={
+                    "n": sum(subset.values()),
+                    "counts": {g: subset[g] for g in GRADES},
+                },
+                great_without_great_part_per_100_fully_judged=(
+                    100 * subset["great"] / cell["n"]
+                ),
+                great_per_100_ordinary_opportunities=(
+                    100 * narrow["great"] / n_ordinary if n_ordinary else None
+                ),
+            )
+    return report
+
+
 def _report(conn, batch, answers):
     result = {"status": "evaluated", "batch": batch, "count": len(answers)}
     shapes = defaultdict(list)
@@ -1163,7 +1191,7 @@ def _report(conn, batch, answers):
         controls = {
             tuple(c["atom_ids"])
             for c in parent["cards"]
-            if c["acquisition_arm"] == "matched_random_control"
+            if is_control(c)
         }
     for c, g in answers:
         if c["right_atom_ids"]:
@@ -1241,13 +1269,7 @@ def _report(conn, batch, answers):
         # Filter before computing denominators, ranks and forecast coverage.
         result["by_shape_includes_controls"] = True
         structured = {
-            shape: [
-                (c, g)
-                for c, g in group
-                if not c.get("match")
-                and c["generator"] != "matched_random_control"
-                and c["acquisition_arm"] != "matched_random_control"
-            ]
+            shape: [(c, g) for c, g in group if not is_control(c)]
             for shape, group in shapes.items()
         }
         result["structured_by_shape"] = {
@@ -1294,26 +1316,51 @@ def _report(conn, batch, answers):
                 ),
             }
     if batch == 3:
-        grades = {c["atom_ids"][0]: g for c, g in answers if not c["right_atom_ids"]}
+        grades = {}
+        for c, g in answers:
+            if c["right_atom_ids"]:
+                continue
+            (aid,) = c["atom_ids"]
+            _require(aid not in grades, "duplicate part response")
+            grades[aid] = g
         synergy = defaultdict(Counter)
         control_synergy = defaultdict(Counter)
+        complete = defaultdict(lambda: defaultdict(Counter))
+        no_great = defaultdict(lambda: defaultdict(Counter))
         ordinary = defaultdict(lambda: defaultdict(Counter))
-        blocks = {tuple(b) for b in parent["component_sample"]["blocks"]}
+        planned = parent["component_sample"]["blocks"]
+        blocks = {tuple(b) for b in planned}
+        _require(len(blocks) == len(planned), "duplicate planned whole")
+        observed = set()
         covered = Counter()
         for row in _check_result(conn, parent):
             members = json.loads(row["atom_ids_json"])
             if tuple(members) not in blocks:
                 continue
-            _require(all(k in grades for k in members), "incomplete part responses")
-            covered["pair" if len(members) == 2 else "set"] += 1
-            if all(grades.get(aid) in ("keep", "dull") for aid in members):
-                arm = "controls" if tuple(members) in controls else "model"
-                ordinary[str(len(members))][arm][row["canonical_grade"]] += 1
-                bucket = control_synergy if tuple(members) in controls else synergy
-                bucket["pair" if len(members) == 2 else "set"][
-                    row["canonical_grade"]
-                ] += 1
-        _require(sum(covered.values()) == len(blocks), "missing whole outcomes")
+            _require(tuple(members) not in observed, "duplicate whole outcome")
+            observed.add(tuple(members))
+            _require(
+                all(grades.get(k) in GRADES for k in members),
+                "incomplete part responses",
+            )
+            whole = row["canonical_grade"]
+            _require(whole in GRADES, "invalid whole grade")
+            size = str(len(members))
+            shape = "pair" if len(members) == 2 else "set"
+            arm = "controls" if tuple(members) in controls else "model"
+            covered[shape] += 1
+            complete[size][arm][whole] += 1
+            parts = {grades[k] for k in members}
+            if "great" not in parts:
+                no_great[size][arm][whole] += 1
+            if parts <= {"keep", "dull"}:
+                ordinary[size][arm][whole] += 1
+                bucket = control_synergy if arm == "controls" else synergy
+                bucket[shape][whole] += 1
+        _require(observed == blocks, "missing whole outcomes")
+        result["component_yield_by_option_count"] = _component_yield(
+            complete, no_great, ordinary
+        )
         result["component_coverage"] = {
             "parent_wholes": len(parent["cards"]),
             "planned": len(blocks),

@@ -825,3 +825,50 @@ def test_repeated_blockers_skip_only_proven_conflicts():
     # Twelve of 25 tokens overlap. Equality at the threshold stays eligible.
     words = [set(range(12)), set(range(25)), set(range(25))]
     assert engine._common_vetoes(words, [])(0) & 6 == 6
+
+
+@pytest.mark.parametrize("kind", ["G5a", "G5b"])
+@pytest.mark.parametrize(
+    "field", ["geo_state", "geo_anchor", "_number_key", "alternating"]
+)
+def test_specific_links_cannot_hide_the_only_unrelated_rival(templates, kind, field):
+    anchor, *_, other = _contrast_rows(templates, kind, 472)
+    candidates = []
+    flags = ("geo_state", "geo_anchor", "_number_key")
+    for i in range(22):
+        key = f"slot-{i:04d}"
+        title = "Evening concert ends early" if i == 0 else f"Runner {i} wins"
+        row = dict(
+            anchor if i == 0 else other,
+            atom_id=key,
+            primary_entity=f"subject {i}",
+            alias_subject_id=None,
+            predicate_family=key,
+            story_cluster_id=key,
+            exposure_component=key,
+            twin_equivalence_id=key,
+            entailment_group_id=key,
+            parent_group_id=None,
+            raw_title=title,
+            canonical_proposition=title,
+            geo_anchor="unknown",
+            geo_state="other",
+            _number_key=None,
+        )
+        for f in flags:
+            linked = field == f or (
+                field == "alternating" and (not i or flags[i % 3] == f)
+            )
+            if linked and i < 21:
+                row[f] = (
+                    ("usd", 5) if f == "_number_key" else (" PLACE " if i else "place")
+                )
+        candidates.append(row)
+    expected = {candidates[0]["atom_id"], candidates[-1]["atom_id"]}
+    for data in (candidates, candidates[::-1]):
+        pairs = [
+            set(c.atom_ids)
+            for c in engine._frame_candidates(data, None, [])
+            if c.generator.startswith(kind)
+        ]
+        assert pairs == [expected]

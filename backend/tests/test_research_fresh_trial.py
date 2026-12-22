@@ -1,6 +1,7 @@
 """Synthetic inputs for fresh trial contracts, never customer evidence."""
 
 from contextlib import closing
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
@@ -192,12 +193,17 @@ def test_fresh_precommitted_model_only_comparison(warehouse):
             atom_ids=list(c.atom_ids),
             generator=c.generator,
             match=row["match"],
+            acquisition_arm=row["acquisition_arm"],
         )
         for row in chosen
         for c in [row["candidate"]]
     ]
     t.bind(entries, True)
     cards = [dict(e, target_key=e["combo_id"]) for e in entries]
+    for i, c in enumerate(sorted(cards, key=lambda c: -c["score"]), 1):
+        c["predictions"] = {
+            "M_combo_prior_v1": dict(utility_score=c["score"], rank_in_universe=i)
+        }
     assert trial.validate(cards, 2)
     answers = [
         (c, "great" if i < 5 else "keep" if i < 40 else "dull")
@@ -221,6 +227,21 @@ def test_fresh_precommitted_model_only_comparison(warehouse):
         (dict(c, acquisition_arm="matched_random_control") if i >= 18 else c, g)
         for i, (c, g) in enumerate(answers)
     ]
+    with pytest.raises(ValueError, match="control role"):
+        trial.report(subset)
+    anchors = {c["match"]["anchor"] for c in cards if c["match"]}
+    subset = deepcopy(
+        sorted(
+            answers, key=lambda p: not (p[0]["match"] or p[0]["target_key"] in anchors)
+        )[:28]
+    )
+    for method in trial.METHODS:
+        for rank, (c, _) in enumerate(
+            sorted(subset, key=lambda p: p[0]["fresh_v1"]["ranks"][method]), 1
+        ):
+            c["fresh_v1"]["ranks"][method] = rank
+            if method == "prior":
+                c["predictions"]["M_combo_prior_v1"]["rank_in_universe"] = rank
     partial = trial.report(subset)
     assert partial["model_only"]["top20_vs_prior"] == {}
     assert "e2" in partial["all_including_controls"]["top20_vs_prior"]
@@ -247,6 +268,9 @@ def test_fresh_precommitted_model_only_comparison(warehouse):
         d["features"].update({"tier2_" + k: 3.5 for k in trial.RUBRIC})
         d["scores"].update(standalone_agnostic=14, prior=i)
         d["ranks"].update(standalone_agnostic=i + 1, prior=len(cards) - i)
+        c["predictions"]["M_combo_prior_v1"].update(
+            utility_score=i, rank_in_universe=len(cards) - i
+        )
         tied.append((c, "great" if i < 20 else "keep"))
     for pool in trial.report(tied).values():
         challenger = pool["standalone_agnostic"]
@@ -415,6 +439,44 @@ def test_frozen_pairs_through_both_study_joins(
         )
 
     from tools.research_loop import checkpoints
+
+    # A permutation of roles or a self-consistent reversed prior can
+    # preserve the original quotas and all displayed evidence.
+    if not interrupted:
+        bind = trial.FreshTrial.bind
+
+        def corrupted(self, entries, combo):
+            bind(self, entries, combo)
+            if not combo:
+                return
+            if case == "control role":
+                control = next(e for e in entries if e["match"])
+                anchor = next(
+                    e for e in entries if e["combo_id"] == control["match"]["anchor"]
+                )
+                control["acquisition_arm"], anchor["acquisition_arm"] = (
+                    anchor["acquisition_arm"],
+                    control["acquisition_arm"],
+                )
+            else:
+                for e in entries:
+                    data = e["fresh_v1"]
+                    data["scores"]["prior"] = 1 - data["scores"]["prior"]
+                    data["ranks"]["prior"] = len(entries) + 1 - data["ranks"]["prior"]
+
+        for case in ("control role", "original combination prior"):
+            with monkeypatch.context() as patch:
+                patch.setattr(trial.FreshTrial, "bind", corrupted)
+                with pytest.raises(ValueError, match=case):
+                    propose()
+            with closing(init_warehouse(warehouse)) as db:
+                assert pro._get(db, "proposal:" + pro.BATCH_2_ID) is None
+                assert (
+                    db.execute(
+                        "SELECT count(*) FROM prospective_predictions"
+                    ).fetchone()[0]
+                    == 0
+                )
 
     with closing(init_warehouse(warehouse)) as conn:
         if interrupted:

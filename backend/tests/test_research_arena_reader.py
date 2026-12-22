@@ -281,7 +281,7 @@ def test_retained_pick_across_request_shapes(tmp_path, old, new, changed):
 @pytest.mark.parametrize(
     "old,new,changed,unknown",
     [
-        ((1, "second"), (2, "second"), True, True),
+        ((1, "second"), (2, "second"), False, True),
         ((1, "second"), (1, "second"), True, False),
         ((3, "second"), (3, "third"), False, True),
         ((1, "second"), (2, "third"), False, False),
@@ -306,6 +306,11 @@ def test_id_moves_or_ambiguous_index_fallback(tmp_path, old, new, changed, unkno
             observed_versions=80,
             changed_basis=40 * changed,
             unresolved_pick_mapping=40 * unknown,
+            **(
+                {"unresolved_reference_gap": 40}
+                if old[0] != new[0] and old[1] == new[1]
+                else {}
+            ),
         )
 
 
@@ -459,3 +464,34 @@ def test_arena_expert_flag_cannot_be_replaced_by_numeric_metadata():
     doc["items"][0]["expert"] = 0
     with pytest.raises(ValueError, match="Contradictory Arena document"):
         arena.document_rows(doc)
+
+
+@pytest.mark.parametrize(
+    "old,new", [(False, True), (True, False), (False, 0.0), (1.0, True), (1, False)]
+)
+def test_noninteger_position_cannot_prove_a_fallback_was_scored(tmp_path, old, new):
+    rows = []
+    for i, position in enumerate((old, new)):
+        gap = 53 if isinstance(position, float) else (0, 36)[int(position)]
+        item = turn()
+        item["graded_at"] = f"2001-02-03T00:0{i}:00Z"
+        item["served_card"].update(
+            guess_b={"option_index": position, "option_id": "third"},
+            actual_b=63,
+            surprise_b=gap,
+            revised=bool(i),
+        )
+        rows.append(item)
+    for seq in (rows, rows[::-1]):
+        assert save(tmp_path, {"grades": seq})["arena_history"] == dict(
+            duels=1, observed_versions=2, changed_basis=0, unresolved_pick_mapping=1
+        )
+    # A genuine change in later, directly comparable evidence must still count.
+    for i, gap in [(2, 53), (3, 49)]:
+        item = deepcopy(rows[1])
+        item["graded_at"] = f"2001-02-03T00:0{i}:00Z"
+        item["served_card"].update(guess_b={"option_id": "third"}, surprise_b=gap)
+        rows.append(item)
+    assert save(tmp_path, {"grades": rows})["arena_history"] == dict(
+        duels=1, observed_versions=4, changed_basis=1, unresolved_pick_mapping=1
+    )

@@ -1598,6 +1598,11 @@ def _number_key(a):
     return unit, number
 
 
+def _civic_key(value):
+    geo = _norm_entity(value)
+    return None if geo in {"", "none", "unknown", "other"} else geo
+
+
 def _indices_for(a):
     # Extra name variants are conservative exclusions. A possible alias
     # alone cannot supply the positive link for a shared-person question.
@@ -1612,8 +1617,8 @@ def _indices_for(a):
             yield "G1b_multi_honor", (ent, horizon)
         yield "G2_persona_crossroads", ent
     for key in ("geo_anchor", "geo_state"):
-        geo = _norm_entity(a[key])
-        if geo and geo not in {"none", "unknown", "other"}:
+        geo = _civic_key(a[key])
+        if geo:
             yield "G3_civic_collision", (key, geo)
     if a["_number_key"]:
         yield "G4_numeric_rhyme", a["_number_key"]
@@ -1696,7 +1701,7 @@ def _retain_parallel(pool, limit=500):
     return dict((leaders + repeats)[:limit])
 
 
-def _conflict_runs(generator, bucket):
+def _conflict_runs(generator, bucket, *, skip_linked=False):
     """Keep nearby options first, then skip runs that cannot supply a rival.
 
     The input is sorted by price. Skip contiguous runs of a hard conflict in
@@ -1720,6 +1725,12 @@ def _conflict_runs(generator, bucket):
         fields.append("life_domain")
     n = len(bucket)
     columns = [[row.get(field) for row in bucket] for field in fields]
+    if skip_linked and generator.startswith("G5"):
+        # G5 cannot reuse a G3 place or a G4 numerical relation. Match
+        # the admission keys exactly, including their missing-value rules.
+        for key in ("geo_state", "geo_anchor"):
+            columns.append([_civic_key(row.get(key)) for row in bucket])
+        columns.append([row.get("_number_key") or None for row in bucket])
     if generator == "G1b_multi_honor":
         columns.append([_honor(row) for row in bucket])
     elif generator != "G2_persona_crossroads":
@@ -1857,7 +1868,11 @@ def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=Tr
     parallel = generator.startswith("G1")
     width = 4
     n = len(bucket)
-    runs = _conflict_runs(generator, bucket) if refill and n > width + 1 else []
+    runs = (
+        _conflict_runs(generator, bucket, skip_linked=stable and lexical)
+        if refill and n > width + 1
+        else []
+    )
 
     skip_union = (
         _yardstick_skip(bucket)

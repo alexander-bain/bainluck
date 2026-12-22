@@ -1777,3 +1777,76 @@ def test_exact_grade_comparison_requires_complete_ordinal_predictions():
     absent = pro._forecast_errors({"a": "dull"}, {"a": "keep"})
     assert absent["vs_constant_grade"]["great"]["constant_correct"] == 0
     assert absent["actual_by_predicted"]["great"] == dict.fromkeys(pro.GRADES, 0)
+
+
+def test_no_great_parts_uses_all_fully_judged_wholes(monkeypatch):
+    cards = [
+        card(i, [f"{i}-{j}" for j in range(n)])
+        for i, n in enumerate([2, 2, 2, 2, 3, 4, 5], 1)
+    ]
+    cards[3]["generator"] = "matched_random_control"
+    parent = {
+        "cards": cards,
+        "component_sample": {"blocks": [c["atom_ids"] for c in cards[:-1]]},
+    }
+    outcomes = [
+        {"atom_ids_json": json.dumps(c["atom_ids"]), "canonical_grade": g}
+        for c, g in zip(
+            cards,
+            ["great", "keep", "great", "great", "dull", "great", "great"],
+            strict=True,
+        )
+    ]
+    monkeypatch.setattr(pro, "_get", lambda *_: parent)
+    monkeypatch.setattr(pro, "_check_result", lambda *_: outcomes)
+    parts = [
+        ["fix", "dull"],
+        ["great", "dull"],
+        ["keep", "dull"],
+        ["drop", "dull"],
+        ["keep", "keep", "drop"],
+        ["dull"] * 3 + ["great"],
+    ]
+    rows = [
+        (card(i, [aid]), grade)
+        for i, (aid, grade) in enumerate(
+            (
+                (a, g)
+                for c, gs in zip(cards[:-1], parts, strict=True)
+                for a, g in zip(c["atom_ids"], gs, strict=True)
+            ),
+            1,
+        )
+    ]
+    first = pro._report(None, 3, rows)
+    outcomes[0]["canonical_grade"], outcomes[1]["canonical_grade"] = "keep", "great"
+    second = pro._report(None, 3, rows[::-1])
+    assert (
+        first["ordinary_parts_by_option_count"]
+        == second["ordinary_parts_by_option_count"]
+    )
+    for report, expected in [(first, 2), (second, 1)]:
+        cells = report["component_yield_by_option_count"]
+        assert set(cells) == {"2", "3", "4"}
+        model, control = cells["2"]["model"], cells["2"]["controls"]
+        assert model["n"] == 3 and model["counts"]["great"] == 2
+        assert model["no_great_part"]["n"] == 2
+        assert model["no_great_part"]["counts"]["great"] == expected
+        assert model["no_great_part"]["counts"]["keep"] == 2 - expected
+        assert (
+            model["great_without_great_part_per_100_fully_judged"] == 100 * expected / 3
+        )
+        assert model["great_per_100_ordinary_opportunities"] == 100
+        assert control["great_without_great_part_per_100_fully_judged"] == 100
+        assert control["great_per_100_ordinary_opportunities"] is None
+        assert cells["3"]["model"]["no_great_part"]["counts"]["dull"] == 1
+        assert cells["4"]["model"]["no_great_part"]["n"] == 0
+        assert cells["4"]["model"]["great_without_great_part_per_100_fully_judged"] == 0
+        assert report["component_coverage"]["not_sampled"] == 1
+    with pytest.raises(ValueError, match="incomplete part"):
+        pro._report(None, 3, rows[1:])
+    with pytest.raises(ValueError, match="duplicate part"):
+        pro._report(None, 3, [*rows, (card(90, rows[0][0]["atom_ids"]), "dull")])
+    outcomes[1] = outcomes[0]
+    with pytest.raises(ValueError, match="duplicate whole"):
+        pro._report(None, 3, rows)

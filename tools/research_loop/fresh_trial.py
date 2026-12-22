@@ -249,7 +249,51 @@ class FreshTrial:
                     e["fresh_v1"]["ranks"][name] = i
 
 
+def is_control(card):
+    """Conservatively separate any control evidence in descriptive reports."""
+    return bool(card.get("match")) or "matched_random_control" in (
+        card.get("generator"),
+        card.get("acquisition_arm"),
+    )
+
+
+def _check_bindings(cards):
+    """Reject mixed roles and copied priors even when quota and order checks pass."""
+    for card in cards:
+        control = card.get("generator") == "matched_random_control"
+        drawn_control = card.get("acquisition_arm") == "matched_random_control"
+        if control != drawn_control or control != bool(card.get("match")):
+            raise ValueError("inconsistent combination control role")
+        arm = card.get("acquisition_arm")
+        if arm in PAIR_QUOTAS and not control:
+            prefix = "G1_" if arm == "G1" else arm
+            if not (card.get("generator") or "").startswith(prefix):
+                raise ValueError("inconsistent combination acquisition arm")
+        prior = card.get("predictions", {}).get("M_combo_prior_v1", {})
+        if "member_test_v1" in card:
+            copied = card["member_test_v1"]["prior"]["score"]
+            if (
+                control
+                or type(copied) not in (int, float)
+                or copied != prior.get("utility_score")
+            ):
+                raise ValueError("changed member comparison prior")
+        if "fresh_v1" in card:
+            data = card["fresh_v1"]
+            score = data.get("scores", {}).get("prior")
+            rank = data.get("ranks", {}).get("prior")
+            if (
+                type(score) not in (int, float)
+                or type(rank) is not int
+                or score != prior.get("utility_score")
+                or rank != prior.get("rank_in_universe")
+            ):
+                raise ValueError("changed original combination prior")
+
+
 def validate(cards, batch):
+    if batch == 2:
+        _check_bindings(cards)
     if not any("fresh_v1" in c for c in cards):
         return False
     if not all("fresh_v1" in c for c in cards):
@@ -368,14 +412,6 @@ def report(rows):
         return result
 
     return {
-        "model_only": metrics(
-            [
-                (c, g)
-                for c, g in rows
-                if not c.get("match")
-                and c["generator"] != "matched_random_control"
-                and c.get("acquisition_arm") != "matched_random_control"
-            ]
-        ),
+        "model_only": metrics([(c, g) for c, g in rows if not is_control(c)]),
         "all_including_controls": metrics(rows),
     }
