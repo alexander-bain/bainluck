@@ -75,8 +75,11 @@ def _prepare(pop: Population, cards, plan):
             continue
         if len(c.members) == 2 and redundant(*(pop.markets[k] for k in c.members)):
             continue
-        # Shared subject is allowed within a verified contrast, never across cards.
+        # Retrieval also scouts shared-entity contrasts. The disjoint trial
+        # requires a different exposure component for each and every member.
         groups[c.key] = frozenset(pop.group[k] for k in c.members)
+        if len(groups[c.key]) != len(c.members):
+            continue
         by_key[c.key] = c
     pool = {k: [] for k in quota}
     for c in sorted(by_key.values(), key=lambda x: (-x.weight, x.key)):

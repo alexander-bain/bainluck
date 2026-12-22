@@ -329,6 +329,22 @@ def test_whole_slate_and_forced_rejection():
     answer = opt.solve(pop, cards, plan)
     assert len(answer.keys) == 100
     assert answer.objective == sum(sum(range(301 - n, 301)) for n in (50, 40, 10))
+    rows = list(pop.markets.values())
+    rows[101] = replace(rows[101], secondary=("e100",))
+    linked = idx.population(rows, membership=[], offers=EMPTY)
+    repaired = opt.solve(linked, cards, plan)
+    assert "p0" not in repaired.keys and "c0" not in repaired.keys
+    assert (
+        len(
+            {
+                linked.group[k]
+                for card in cards
+                if card.key in repaired.keys
+                for k in card.members
+            }
+        )
+        == 150
+    )
     with pytest.raises(opt.Infeasible):
         opt.solve(pop, cards, plan, force=[f"c{i}" for i in range(11)])
 
@@ -384,3 +400,57 @@ if __name__ == "__main__":
             raise RuntimeError("runtime budget missed")
     stress_band()
     check_graphs(505)
+
+
+@pytest.mark.parametrize("reason", ["w7", "w7b", "uncertain", "excluded", "reserved"])
+def test_alias_chain_before_selection(reason):
+    from itertools import product
+
+    membership = [("prior", ("X1",)), ("current", ("K3",)), ("fresh", ("Y4",))]
+    a = replace(market(1), story="current", entity="K3", yardstick="u")
+    b = replace(market(2), story="fresh", entity="Y4", yardstick="u", price=0.44)
+    old = replace(market(3), story="prior", entity="X1", reserved=reason == "reserved")
+    cards = [opt.Card("model", "pair", (a.key, b.key), "b", 1)]
+    plan = opt.Plan(0, 1, 0, 0, {})
+    history = {**EMPTY}
+    if reason in ("w7", "w7b", "uncertain"):
+        history[reason] = ["prior"]
+    denied = ["prior"] if reason == "excluded" else []
+    for rev, mem, flip, first, last in product((False, True), repeat=5):
+        for linked in (True, False):
+            edges = [("X1", "M2-A"), ("K3", "M2 A" if linked else "M3 A")]
+            if first:
+                edges[0] = edges[0][::-1]
+            if last:
+                edges[1] = edges[1][::-1]
+            rows = [a, b, old]
+            pop = idx.population(
+                rows[::-1] if rev else rows,
+                membership=membership[::-1] if mem else membership,
+                offers=history,
+                excluded=denied,
+                verified_aliases=edges[::-1] if flip else edges,
+            )
+            assert pop.eligible(a.key) != linked
+            assert pop.eligible(b.key)
+            found = idx.retrieve(pop, band=BAND)
+            if linked:
+                assert not found
+                with pytest.raises(opt.Infeasible):
+                    opt.solve(pop, cards, plan)
+            else:
+                assert found == {("1", "2"): ("yardstick",)}
+                assert opt.solve(pop, cards, plan).objective == 1
+
+
+def test_disjointness_within_and_across_cards():
+    a, b, c = map(market, range(3))
+    b = replace(b, secondary=(a.entity,))
+    pop = idx.population([a, b, c], membership=[], offers=EMPTY)
+    pair = opt.Card("p", "pair", (a.key, b.key), "p", 100)
+    plan = opt.Plan(0, 1, 0, 0, {})
+    with pytest.raises(opt.Infeasible):
+        opt.solve(pop, [pair], plan)
+    assert opt.solve(
+        pop, [pair, replace(pair, key="q", members=(a.key, c.key), weight=1)], plan
+    ).keys == ("q",)

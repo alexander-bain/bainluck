@@ -69,6 +69,18 @@ def population(markets, *, membership, offers, excluded=(), verified_aliases=())
             s = parent[s]
         return s
 
+    # A spelling may connect two verified alias sets even when the spelling
+    # itself never occurs in this snapshot. Close this second graph before any
+    # membership is attached. It can only exclude, never establish a bridge.
+    spellings = {}
+
+    def normalized(tag):
+        spellings.setdefault(tag, tag)
+        while spellings[tag] != tag:
+            spellings[tag] = spellings[spellings[tag]]
+            tag = spellings[tag]
+        return tag
+
     def attach(s, names):
         root(s)
         for name in names:
@@ -76,11 +88,9 @@ def population(markets, *, membership, offers, excluded=(), verified_aliases=())
             if not keys or "unknown" in keys:
                 raise ValueError("ambiguous alias")
             for tag in keys:
-                u, v = root(s), root(tokens.setdefault(tag, s))
+                u, v = root(s), root(tokens.setdefault(normalized(tag), s))
                 parent[max(u, v)] = min(u, v)
 
-    for story, names in membership:
-        attach(story, names)
     # Only confirmed same-entity alias edges can create factual links.
     # Keep normalized spellings and secondary subjects for exclusion only.
     factual = {}
@@ -92,17 +102,19 @@ def population(markets, *, membership, offers, excluded=(), verified_aliases=())
         return k
 
     for u, v in verified_aliases:
-        if not subject_keys(u) or not subject_keys(v):
+        left, right = subject_keys(u), subject_keys(v)
+        if not left or not right or "unknown" in left | right:
             raise ValueError("missing canonical entity")
+        tags = sorted(left | right)
+        for tag in tags:
+            x, y = normalized(tags[0]), normalized(tag)
+            spellings[max(x, y)] = min(x, y)
         factual.setdefault(u, u)
         factual.setdefault(v, v)
         x, y = canonical(u), canonical(v)
         factual[max(x, y)] = min(x, y)
-    # Include retired aliases in the conservative history join as well.
-    for name in factual:
-        for key in subject_keys(name):
-            if key in tokens:
-                attach(tokens[key], (canonical(name),))
+    for story, names in membership:
+        attach(story, names)
     by_key = {}
     forbidden = set(excluded)
     for m in markets:
@@ -110,15 +122,7 @@ def population(markets, *, membership, offers, excluded=(), verified_aliases=())
             raise ValueError("bad market")
         primary = canonical(m.entity)
         by_key[m.key] = m if m.entity == primary else replace(m, entity=primary)
-        attach(
-            m.story,
-            (
-                m.entity,
-                primary,
-                *m.secondary,
-                *(canonical(name) for name in m.secondary),
-            ),
-        )
+        attach(m.story, (m.entity, *m.secondary))
         if m.reserved:
             forbidden.add(m.story)
     if not {"w7", "w7b"} <= offers.keys():
