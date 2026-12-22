@@ -17,6 +17,7 @@ from statistics import median
 from tools.ranking.arena import read_turn
 
 from .grade_checks import _unique_keys, _utc
+from .reconcile import _FUN_CHOICE_RAW_TO_CANON
 
 GRADES = ("great", "keep", "dull", "fix", "drop")
 WAVES = ("w3", "w4", "w5", "w6", "w7", "w7b", "w8", "w9")
@@ -162,6 +163,7 @@ class Card:
     answer: str | None
     forecast: dict = field(default_factory=dict)
     key_bound: bool = False
+    graded_at: str | None = None
 
     @property
     def control(self):
@@ -189,15 +191,11 @@ def cards(files):
         first = prefix.startswith("batch")
         if not first:
             require(key["batch_id"] == deck["batch_id"], "legacy batch mismatch")
-        grades = answers(
-            files(
-                base + stem + ".grades.json"
-                if first
-                else ROOT + stem + ".ro_export.json"
-            ),
-            deck["batch_id"],
-            faces,
+        export = files(
+            base + stem + ".grades.json" if first else ROOT + stem + ".ro_export.json"
         )
+        grades = answers(export, deck["batch_id"], faces)
+        saved = index(export["rows"], "draft_id")
         entries = index(key["entries"], "card_id")
         require(len(entries) == len(faces), "legacy count mismatch")
         for k, v in sorted(faces.items()):
@@ -205,7 +203,12 @@ def cards(files):
             require(len(match) == 1, "ambiguous legacy key")
             e = entries.pop(match[0])
             yield Card(
-                "w1" if first else "w2", suffix.split("-")[0], e, v["card"], grades[k]
+                "w1" if first else "w2",
+                suffix.split("-")[0],
+                e,
+                v["card"],
+                grades[k],
+                graded_at=saved[k].get("graded_at"),
             )
     for wave in WAVES:
         receipt = files(ROOT + wave + "_staging_receipt.json")
@@ -234,15 +237,22 @@ def cards(files):
                 files.hashes[deckfile],
                 files.hashes[keyfile],
             )
-            grades = (
-                {}
-                if wave == "w7"
-                else answers(files(ROOT + batch + ".ro_export.json"), batch, faces)
-            )
+            grades, saved = {}, {}
+            if wave != "w7":
+                export = files(ROOT + batch + ".ro_export.json")
+                grades = answers(export, batch, faces)
+                saved = index(export["rows"], "draft_id")
             for e in sorted(key["entries"], key=lambda x: x["draft_id"]):
                 k = e["draft_id"]
                 yield Card(
-                    wave, kind, e, faces[k]["card"], grades.get(k), preds[k], bound
+                    wave,
+                    kind,
+                    e,
+                    faces[k]["card"],
+                    grades.get(k),
+                    preds[k],
+                    bound,
+                    saved.get(k, {}).get("graded_at"),
                 )
 
 
@@ -356,8 +366,28 @@ def arena_rows(rows):
     index(rows, "slate_id")
     require(len({r["grader_id"] for r in rows}) == 1, "unlinked duels")
     for r in rows:
-        read_turn(r)
-        yield r["shown"]
+        _, verified = read_turn(r)
+        yield {**r["shown"], "graded_at": verified["graded_at"]}
+
+
+def _choice(r):
+    shown = parse(r.get("shown_text_json") or "{}")
+    require(isinstance(shown, dict), "missing comparison layout")
+    mode = shown.get("grade_encoding")
+    if str(r.get("population_regime", "")).startswith("comparisons_861_"):
+        require(mode in (None, "raw_db"), "conflicting encoding")
+        mode = "raw_db"
+    raw = r.get("raw_grade")
+    require(
+        isinstance(raw, str) and mode in ("canonical", "raw_db"),
+        "missing comparison encoding",
+    )
+    expected = raw if mode == "canonical" else _FUN_CHOICE_RAW_TO_CANON.get(raw)
+    require(
+        expected in _FUN_CHOICE_RAW_TO_CANON.values()
+        and expected == r.get("canonical_grade"),
+        "preference decoding",
+    )
 
 
 def warehouse(rows):
@@ -366,7 +396,15 @@ def warehouse(rows):
     exposed = set()
     reserved = set()
     for r in rows:
-        ids = json.loads(r.get("atom_ids_json") or "[]")
+        ids = set()
+        for field_name in ("atom_ids_json", "right_atom_ids_json"):
+            side = parse(r.get(field_name) or "[]")
+            require(
+                isinstance(side, list)
+                and all(isinstance(x, str) and x.strip() for x in side),
+                "invalid member list",
+            )
+            ids.update(side)
         exposed.update(ids)
         if r["is_sealed_eval"]:
             reserved.update(ids)
@@ -376,9 +414,9 @@ def warehouse(rows):
             or r["surface"] == "label_claim"
         ):
             counts["claims"] += 1
-        elif r["judgment_type"] == "pairwise_pref":
-            if r["surface"] == "label_fun_choice" and r["raw_grade"] == "neither":
-                require(r["canonical_grade"] == "both", "preference decoding")
+        elif r["judgment_type"] in ("pairwise_pref", "group_vs_single"):
+            if r["surface"] == "label_fun_choice":
+                _choice(r)
             counts["preferences"] += 1
         elif r["judgment_type"] == "ordinal_5":
             counts["ordinal"] += 1
