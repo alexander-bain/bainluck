@@ -309,18 +309,27 @@ _SEGMENT_SECTIONS: frozenset[str] = frozenset({"period_markets", "closed_period_
 _HITS_RE = re.compile(r"\bhits?\b")
 
 
+# A combined stat ("Hits + Runs + RBIs", "H+R+RBI", "Hits, Runs & RBIs") is its
+# own market. It names hits, but it is not the standalone hits market L4
+# requires, so it must never stand for it (review of #16337 at 38ee3f4b24).
+# A "+" joins two stat WORDS; after a digit it is a threshold ("2+ Hits").
+_COMBINED_STAT_RE = re.compile(r"[a-z]\s*\+\s*[a-z]|&|\brbis?\b|,|\band\b")
+_HITS_RUNS_RBIS_RE = re.compile(r"\b(?:hits?|h|runs?|r|rbis?)\b")
+
+
 def _player_prop_types(name: str) -> set[str]:
     lower = name.lower()
+    stat = lower.split(":", 1)[1] if ":" in lower else lower
+    if _COMBINED_STAT_RE.search(stat):
+        return {"hits_runs_rbis"} if _HITS_RUNS_RBIS_RE.search(stat) else set()
     types: set[str] = set()
-    if ":" in lower and _HITS_RE.search(lower):
+    if ":" in lower and _HITS_RE.search(stat):
         types.add("player_hits")
-    if "home run" in lower:
+    if "home run" in stat:
         types.add("home_runs")
-    if "strikeout" in lower:
+    if "strikeout" in stat:
         types.add("strikeouts")
-    if "rbi" in lower or "runs + " in lower:
-        types.add("hits_runs_rbis")
-    if "total bases" in lower:
+    if "total bases" in stat:
         types.add("total_bases")
     return types
 

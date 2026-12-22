@@ -461,3 +461,69 @@ def test_l4_a_game_total_never_stands_for_the_winner():
 )
 def test_l4_row_types_follow_the_served_section_and_label(row, section, expected):
     assert aem.kalshi_row_types(row, section) == expected
+
+
+# ── LAYER 4 — combined stats never stand for standalone hits ────────────────
+# (review of #16337 at 38ee3f4b24: a hits + runs + RBIs row made the required
+# standalone hits market look present.)
+
+COMBINED_HRR = {
+    "source": "kalshi",
+    "market_name": "Away Club vs Home Club: Player A: Hits + Runs + RBIs",
+    "outcome_name": "Player A: 2+",
+    "threshold": 1.5,
+    "probability": 0.41,
+}
+STANDALONE_HITS = {
+    "source": "kalshi",
+    "market_name": "Away Club vs Home Club: Player A: Hits",
+    "outcome_name": "Player A: 1+",
+    "threshold": 0.5,
+    "probability": 0.62,
+}
+
+
+def test_l4_three_game_receipt_counts_only_standalone_hits():
+    events, gms = [], {}
+    for gid, extra in ((21, []), (22, [COMBINED_HRR]), (23, [STANDALONE_HITS])):
+        events.append({**EVENT, "id": gid, "status": "live"})
+        gms[gid] = _gm(
+            event_id=gid,
+            player_props=[K_HR, K_K, *extra],
+            totals=[TOTAL],
+            spreads=[SPREAD],
+        )
+    receipt = aem.build_four_layer_receipt(
+        events,
+        gms.get,
+        lambda _id: {},
+        l2_sample=0,
+        l3_sample=0,
+        l4_sample=3,
+        now=FROZEN_NOW,
+    )
+    l4 = receipt["layer4_market_completeness"]
+    assert (l4["sampled"], l4["complete"], l4["incomplete"]) == (3, 1, 2)
+    assert l4["missing_kalshi_types"] == {"player_hits": 2}
+    assert l4["missing_sections"] == {}
+    assert receipt["layer2_market_linkage"]["sampled"] == 0
+    assert receipt["layer3_futures_surfacing"]["sampled"] == 0
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("Player A: Hits", {"player_hits"}),
+        ("Player A: 2+ Hits", {"player_hits"}),  # a threshold, not a combination
+        ("Player A: Hits + Runs + RBIs", {"hits_runs_rbis"}),
+        ("Hits + Runs + RBIs", {"hits_runs_rbis"}),  # no player prefix
+        ("Away vs Home: Player A Hits + Runs + RBIs", {"hits_runs_rbis"}),
+        ("Player A: H+R+RBI", {"hits_runs_rbis"}),
+        ("Player A: Hits, Runs & RBIs", {"hits_runs_rbis"}),
+        ("Player B: 1+ Home Runs", {"home_runs"}),
+        ("Player C: Strikeouts", {"strikeouts"}),
+    ],
+)
+def test_l4_player_prop_stat_is_read_whole(name, expected):
+    row = {"source": "kalshi", "market_name": name}
+    assert aem.kalshi_row_types(row, "player_props") == expected
