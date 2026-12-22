@@ -403,6 +403,10 @@ class Exclusions(set):
         self.choices = set(choices)
         self.resolved = set()
 
+    def __eq__(self, other):
+        """Compare current atom membership. Bindings govern later catalog replays."""
+        return super().__eq__(other)
+
     def resolve(self, atoms):
         if not self.choices:
             return set()
