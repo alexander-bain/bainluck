@@ -8,19 +8,23 @@
  *   node scripts/check-evals-freshness.mjs --as-of 2026-12-22T19:00:00Z
  *   node scripts/check-evals-freshness.mjs --json
  *   node scripts/check-evals-freshness.mjs --fail-on-overdue
+ *   node scripts/check-evals-freshness.mjs --skip-scoreboard-diff
  */
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(frontendRoot, "..");
 
 function parseArgs(argv) {
   let asOf = new Date().toISOString();
   let json = false;
   let failOnOverdue = false;
+  let skipScoreboardDiff = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--as-of" && argv[i + 1]) {
@@ -30,13 +34,15 @@ function parseArgs(argv) {
       json = true;
     } else if (arg === "--fail-on-overdue") {
       failOnOverdue = true;
+    } else if (arg === "--skip-scoreboard-diff") {
+      skipScoreboardDiff = true;
     }
   }
   const nowMs = Date.parse(asOf);
   if (Number.isNaN(nowMs)) {
     throw new Error(`Invalid --as-of timestamp: ${asOf}`);
   }
-  return { asOf: new Date(nowMs).toISOString(), nowMs, json, failOnOverdue };
+  return { asOf: new Date(nowMs).toISOString(), nowMs, json, failOnOverdue, skipScoreboardDiff };
 }
 
 function readJson(relPath) {
@@ -269,6 +275,92 @@ function buildEntries() {
   ];
 }
 
+function runScoreboardInventoryDiff(inventoryDate) {
+  const committed = readJson("lib/evals/data/scoreboard-2026-11-03.json");
+  if (!committed) return { status: "unavailable", reason: "committed scoreboard missing" };
+  const scriptPath = path.join(repoRoot, "backend", "scripts", "evals", "scoreboard.py");
+  if (!fs.existsSync(scriptPath)) {
+    return { status: "unavailable", reason: "backend/scripts/evals/scoreboard.py not found" };
+  }
+  const candidates = ["python3", "/opt/homebrew/bin/python3.12"];
+  let raw = null;
+  let lastError = null;
+  for (const bin of candidates) {
+    try {
+      raw = execFileSync(bin, [scriptPath, "--json"], {
+        cwd: repoRoot,
+        env: { ...process.env, PYTHONPATH: path.join(repoRoot, "backend") },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      break;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (!raw) {
+    return {
+      status: "unavailable",
+      reason: lastError instanceof Error ? lastError.message.split("\n")[0] : "scoreboard.py failed",
+    };
+  }
+  const generated = JSON.parse(raw);
+  const comMap = new Map(committed.families.map((f) => [f.canonical, f]));
+  const genMap = new Map(generated.families.map((f) => [f.canonical, f]));
+  const addedFamilies = generated.families.map((f) => f.canonical).filter((c) => !comMap.has(c)).sort();
+  const removedFamilies = committed.families.map((f) => f.canonical).filter((c) => !genMap.has(c)).sort();
+  const changedFamilies = [];
+  for (const genFam of generated.families) {
+    const comFam = comMap.get(genFam.canonical);
+    if (!comFam) continue;
+    const comMembers = new Set(comFam.members.map((m) => m.name));
+    const genMembers = new Set(genFam.members.map((m) => m.name));
+    const addedMembers = [...genMembers].filter((m) => !comMembers.has(m)).sort();
+    const removedMembers = [...comMembers].filter((m) => !genMembers.has(m)).sort();
+    if (comFam.cases !== genFam.cases || addedMembers.length > 0 || removedMembers.length > 0) {
+      changedFamilies.push({
+        canonical: genFam.canonical,
+        committedCases: comFam.cases,
+        generatedCases: genFam.cases,
+        addedMembers,
+        removedMembers,
+      });
+    }
+  }
+  const unrecordedMembers = [];
+  for (const genFam of generated.families) {
+    for (const m of genFam.members) {
+      if (m.last_result === null) {
+        unrecordedMembers.push({ canonical: genFam.canonical, name: m.name, cases: m.cases ?? null });
+      }
+    }
+  }
+  const hasDrift =
+    committed.families.length !== generated.families.length ||
+    committed.registry.registered !== generated.registry.registered ||
+    committed.registry.unregistered !== generated.registry.unregistered ||
+    addedFamilies.length > 0 ||
+    removedFamilies.length > 0 ||
+    changedFamilies.length > 0;
+  return {
+    status: hasDrift ? "drift" : "match",
+    lastResultDate: parsePtDate(committed.recorded_at_pt),
+    inventoryDate,
+    committedFamilies: committed.families.length,
+    generatedFamilies: generated.families.length,
+    committedRegistered: committed.registry.registered,
+    generatedRegistered: generated.registry.registered,
+    committedUnregistered: committed.registry.unregistered,
+    generatedUnregistered: generated.registry.unregistered,
+    unregisteredNames: [...(generated.registry.unregistered_names ?? [])].sort(),
+    addedFamilies,
+    removedFamilies,
+    changedFamilies,
+    unrecordedMembers,
+    hasDrift,
+  };
+}
+
 const args = parseArgs(process.argv.slice(2));
 const evaluated = buildEntries().map((item) => {
   const parsedMs = item.evidenceDate ? Date.parse(item.evidenceDate) : NaN;
@@ -291,8 +383,14 @@ const counts = {
   unavailable: evaluated.filter((e) => e.status === "unavailable").length,
 };
 
+const scoreboardInventoryDrift = args.skipScoreboardDiff
+  ? null
+  : runScoreboardInventoryDiff(args.asOf.slice(0, 10));
+
 if (args.json) {
-  console.log(JSON.stringify({ asOf: args.asOf, counts, entries: evaluated }, null, 2));
+  console.log(
+    JSON.stringify({ asOf: args.asOf, counts, entries: evaluated, scoreboardInventoryDrift }, null, 2)
+  );
 } else {
   console.log(`Evals freshness check as of ${args.asOf}`);
   console.log(
@@ -306,8 +404,39 @@ if (args.json) {
     const cad = e.cadenceDays === null ? "study" : `${e.cadenceDays}d`;
     console.log(`| ${e.label} | ${e.evidenceDate ?? "missing"} | ${age} | ${cad} | ${e.status} | #${e.sourceIssue} | ${e.ownerLane} |`);
   }
+  if (scoreboardInventoryDrift) {
+    console.log("");
+    if (scoreboardInventoryDrift.status === "unavailable") {
+      console.log(`Scoreboard inventory diff: unavailable (${scoreboardInventoryDrift.reason})`);
+    } else {
+      console.log(
+        `Scoreboard inventory diff (inventory date ${scoreboardInventoryDrift.inventoryDate}; last test result date ${scoreboardInventoryDrift.lastResultDate}): ${scoreboardInventoryDrift.hasDrift ? "DRIFT" : "MATCH"}`
+      );
+      console.log(
+        `  Families: ${scoreboardInventoryDrift.committedFamilies} -> ${scoreboardInventoryDrift.generatedFamilies} | Registered: ${scoreboardInventoryDrift.committedRegistered} -> ${scoreboardInventoryDrift.generatedRegistered} | Unregistered: ${scoreboardInventoryDrift.committedUnregistered} -> ${scoreboardInventoryDrift.generatedUnregistered}`
+      );
+      if (scoreboardInventoryDrift.addedFamilies.length) {
+        console.log(`  Added families: ${scoreboardInventoryDrift.addedFamilies.join(", ")}`);
+      }
+      if (scoreboardInventoryDrift.changedFamilies.length) {
+        for (const c of scoreboardInventoryDrift.changedFamilies) {
+          console.log(
+            `  Changed family: ${c.canonical} (${c.committedCases} -> ${c.generatedCases} cases; +${c.addedMembers.length}/-${c.removedMembers.length} members)`
+          );
+        }
+      }
+      if (scoreboardInventoryDrift.unrecordedMembers.length) {
+        console.log(
+          `  Unrecorded members (never counted as pass): ${scoreboardInventoryDrift.unrecordedMembers.map((m) => m.name).join(", ")}`
+        );
+      }
+    }
+  }
 }
 
-if (args.failOnOverdue && (counts.overdue > 0 || counts.unavailable > 0)) {
+if (
+  args.failOnOverdue &&
+  (counts.overdue > 0 || counts.unavailable > 0 || scoreboardInventoryDrift?.hasDrift)
+) {
   process.exit(1);
 }

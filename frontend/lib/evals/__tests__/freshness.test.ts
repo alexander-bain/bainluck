@@ -1,9 +1,14 @@
+import { COMBINATIONS_COPY } from "@/lib/evals/copy";
 import {
   buildDefaultEvalSources,
+  compareScoreboardInventory,
   evaluateEvalsFreshness,
   type EvalSourceRecord,
+  type RawScoreboardSnapshot,
 } from "@/lib/evals/freshness";
 import { buildAdminEvalRows } from "@/lib/evals/programRows";
+import SCOREBOARD_RAW from "@/lib/evals/data/scoreboard-2026-11-03.json";
+import { loadScoreboard } from "@/lib/evals/scoreboard";
 import { loadWatchers, watcherHealth, type WatcherList } from "@/lib/evals/watchers";
 
 describe("evals freshness registry (Call 572)", () => {
@@ -93,9 +98,11 @@ describe("evals freshness registry (Call 572)", () => {
 
   it("recovers cleanly when late data arrives with a newer evidence date", () => {
     const list = loadWatchers()!;
-    const stale = watcherHealth(list, PINNED_NOW);
-    expect(stale.working).toBe(0);
-    expect(stale.overdue).toBe(9);
+    const current = watcherHealth(list, PINNED_NOW);
+    expect(current.working).toBe(1); // matching-reconciliation advanced to Dec 22
+    expect(current.foundProblems).toBe(1);
+    expect(current.overdue).toBe(8);
+    expect(current.unknown).toBe(3);
 
     const recoveredList: WatcherList = {
       ...list,
@@ -136,9 +143,118 @@ describe("evals freshness registry (Call 572)", () => {
     const report = evaluateEvalsFreshness(PINNED_NOW, buildDefaultEvalSources());
     expect(report.counts.total).toBe(17);
     expect(report.counts.unavailable).toBe(0);
-    expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("overdue");
+    // Latest watcher run is matching-reconciliation on Dec 22; scoreboard remains overdue.
+    expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("fresh");
+    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-22T18:12:05Z");
     expect(report.entries.find((e) => e.id === "scoreboard")?.status).toBe("overdue");
     expect(report.entries.find((e) => e.id === "card-quality")?.status).toBe("fresh");
     expect(report.entries.find((e) => e.id === "combinations-study")?.status).toBe("dated_study");
+  });
+
+  it("never counts old committed readings as measured today and never flips Missed to Met when watchers are missing", () => {
+    const scoreboard = loadScoreboard()!;
+    const watchers = loadWatchers()!;
+
+    const withBoth = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      latency: null,
+      guessSummary: null,
+      scoreboard,
+      watchers,
+      now: PINNED_NOW,
+    });
+    expect(withBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(withBoth.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(2);
+    expect(withBoth.find((r) => r.id === "code-checks")?.status).toBe("missed");
+
+    // Losing the watcher source while keeping 40/40 scoreboard must stay Missed.
+    const withoutWatchers = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      latency: null,
+      guessSummary: null,
+      scoreboard,
+      watchers: null,
+      now: PINNED_NOW,
+    });
+    const codeMissingWatchers = withoutWatchers.find((r) => r.id === "code-checks")!;
+    expect(codeMissingWatchers.status).toBe("missed");
+    expect(codeMissingWatchers.todayText).toContain("watcher record unavailable");
+    expect(codeMissingWatchers.breakdown!.items.find((i) => i.label === "Live site watchers")?.value).toBe(
+      "Unavailable"
+    );
+    expect(withoutWatchers.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+
+    // Losing both scoreboard and watchers leaves only source coverage (older recorded).
+    const withoutBoth = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      latency: null,
+      guessSummary: null,
+      scoreboard: null,
+      watchers: null,
+      now: PINNED_NOW,
+    });
+    expect(withoutBoth.find((r) => r.id === "code-checks")?.status).toBe("unmeasured");
+    expect(withoutBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(withoutBoth.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(1);
+  });
+
+  it("marks Wave 7B calibration wording as historical without claiming next-wave calibration", () => {
+    const modelLabel = COMBINATIONS_COPY.waveSevenB.statComboBrierModel;
+    const allLabel = COMBINATIONS_COPY.waveSevenB.statComboBrierAll;
+    expect(modelLabel).not.toMatch(/calibrated in next wave/i);
+    expect(allLabel).not.toMatch(/calibrated in next wave/i);
+    expect(modelLabel).toMatch(/historical plan/i);
+    expect(allLabel).toMatch(/historical plan/i);
+    expect(modelLabel).not.toContain("—");
+    expect(allLabel).not.toContain("—");
+  });
+
+  it("detects scoreboard inventory drift while preserving lastResultDate separately from inventoryDate", () => {
+    const committed = SCOREBOARD_RAW as RawScoreboardSnapshot;
+    const generated: RawScoreboardSnapshot = JSON.parse(JSON.stringify(SCOREBOARD_RAW));
+    const cal = generated.families.find((f) => f.canonical === "calibration_population_integrity")!;
+    cal.cases = 228;
+    generated.families.push({
+      canonical: "guess_card_quality",
+      cases: 208,
+      members: [{ name: "guess_card_quality", cases: 208, last_result: null }],
+    });
+    generated.registry.registered = 114;
+    generated.registry.unregistered = 7;
+    generated.registry.unregistered_names = [
+      "card_judge_agreement",
+      "guess_card_comparison",
+      "guess_card_judge_comparison",
+      "guess_cards_report",
+      "guess_daily_eval_runner",
+      "owner_card_ratings",
+      "search_practice",
+    ];
+
+    const diff = compareScoreboardInventory(committed, generated, "2026-12-22");
+    expect(diff.hasDrift).toBe(true);
+    expect(diff.lastResultDate).toBe("2026-11-03");
+    expect(diff.inventoryDate).toBe("2026-12-22");
+    expect(diff.committedFamilies).toBe(10);
+    expect(diff.generatedFamilies).toBe(11);
+    expect(diff.committedRegistered).toBe(110);
+    expect(diff.generatedRegistered).toBe(114);
+    expect(diff.committedUnregistered).toBe(0);
+    expect(diff.generatedUnregistered).toBe(7);
+    expect(diff.addedFamilies).toEqual(["guess_card_quality"]);
+    expect(diff.changedFamilies).toEqual([
+      {
+        canonical: "calibration_population_integrity",
+        committedCases: 227,
+        generatedCases: 228,
+        addedMembers: [],
+        removedMembers: [],
+      },
+    ]);
+    expect(
+      diff.unrecordedMembers.filter((m) => m.canonical === "guess_card_quality")
+    ).toEqual([
+      { canonical: "guess_card_quality", name: "guess_card_quality", cases: 208 },
+    ]);
   });
 });

@@ -547,7 +547,7 @@ function ProgramTopSection({
             <RepoRefLink repoRef={issueRef(12515)} />
           </div>
           <div className="flex flex-col gap-1 text-caption text-text-secondary">
-            {board && biteMeta && (
+            {board && biteMeta ? (
               <div data-truth-scope={biteMeta.kind} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span>
                   {PROGRAM_TOP_COPY.codeCaughtBefore}{" "}
@@ -562,8 +562,14 @@ function ProgramTopSection({
                 </span>
                 <TruthChip truth={biteMeta} />
               </div>
+            ) : (
+              watchHealth && (
+                <div data-scoreboard-unavailable="true" className="text-accent-danger">
+                  Test library scoreboard: unavailable (missing evidence)
+                </div>
+              )
             )}
-            {watchHealth && watchMeta && (
+            {watchHealth && watchMeta ? (
               <div data-truth-scope={watchMeta.kind} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span>
                   <Figure truth={watchMeta} value={String(watchHealth.working)} className="font-semibold text-text-primary">
@@ -588,6 +594,10 @@ function ProgramTopSection({
                   )}
                 </span>
                 <TruthChip truth={watchMeta} />
+              </div>
+            ) : (
+              <div data-watchers-unavailable="true" className="text-accent-danger">
+                Live site watchers: unavailable (missing evidence)
               </div>
             )}
           </div>

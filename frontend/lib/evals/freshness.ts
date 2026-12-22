@@ -355,3 +355,146 @@ export function evaluateEvalsFreshness(
     counts,
   };
 }
+
+export interface RawScoreboardMember {
+  name: string;
+  cases?: number | null;
+  last_result: { passed: number; failed: number; skipped: number } | null;
+}
+
+export interface RawScoreboardFamily {
+  canonical: string;
+  cases: number;
+  members: RawScoreboardMember[];
+}
+
+export interface RawScoreboardSnapshot {
+  recorded_at_pt: string;
+  recorded_source_sha?: string;
+  families: RawScoreboardFamily[];
+  registry: {
+    registered: number;
+    grandfathered?: number;
+    unregistered: number;
+    unregistered_names?: string[];
+  };
+}
+
+export interface ScoreboardFamilyChange {
+  canonical: string;
+  committedCases: number;
+  generatedCases: number;
+  addedMembers: string[];
+  removedMembers: string[];
+}
+
+export interface ScoreboardUnrecordedMember {
+  canonical: string;
+  name: string;
+  cases: number | null;
+}
+
+export interface ScoreboardInventoryDiff {
+  /** Date the committed test run was actually recorded (never replaced by inventoryDate). */
+  lastResultDate: string | null;
+  /** Date this inventory comparison ran. */
+  inventoryDate: string;
+  committedFamilies: number;
+  generatedFamilies: number;
+  committedRegistered: number;
+  generatedRegistered: number;
+  committedUnregistered: number;
+  generatedUnregistered: number;
+  unregisteredNames: string[];
+  addedFamilies: string[];
+  removedFamilies: string[];
+  changedFamilies: ScoreboardFamilyChange[];
+  unrecordedMembers: ScoreboardUnrecordedMember[];
+  hasDrift: boolean;
+}
+
+/**
+ * Compare committed scoreboard JSON against freshly generated offline
+ * `scoreboard.py --json` inventory contents without mutating the last run
+ * date or counting unrecorded members as passing.
+ */
+export function compareScoreboardInventory(
+  committed: RawScoreboardSnapshot,
+  generated: RawScoreboardSnapshot,
+  inventoryDate: string
+): ScoreboardInventoryDiff {
+  const lastResultDate = recordedDate(String(committed.recorded_at_pt ?? ""));
+  const comMap = new Map(committed.families.map((f) => [f.canonical, f]));
+  const genMap = new Map(generated.families.map((f) => [f.canonical, f]));
+
+  const addedFamilies = generated.families
+    .map((f) => f.canonical)
+    .filter((c) => !comMap.has(c))
+    .sort();
+  const removedFamilies = committed.families
+    .map((f) => f.canonical)
+    .filter((c) => !genMap.has(c))
+    .sort();
+
+  const changedFamilies: ScoreboardFamilyChange[] = [];
+  for (const genFam of generated.families) {
+    const comFam = comMap.get(genFam.canonical);
+    if (!comFam) continue;
+    const comMembers = new Set(comFam.members.map((m) => m.name));
+    const genMembers = new Set(genFam.members.map((m) => m.name));
+    const addedMembers = Array.from(genMembers).filter((m) => !comMembers.has(m)).sort();
+    const removedMembers = Array.from(comMembers).filter((m) => !genMembers.has(m)).sort();
+    if (
+      comFam.cases !== genFam.cases ||
+      addedMembers.length > 0 ||
+      removedMembers.length > 0
+    ) {
+      changedFamilies.push({
+        canonical: genFam.canonical,
+        committedCases: comFam.cases,
+        generatedCases: genFam.cases,
+        addedMembers,
+        removedMembers,
+      });
+    }
+  }
+
+  const unrecordedMembers: ScoreboardUnrecordedMember[] = [];
+  for (const genFam of generated.families) {
+    for (const member of genFam.members) {
+      if (member.last_result === null) {
+        unrecordedMembers.push({
+          canonical: genFam.canonical,
+          name: member.name,
+          cases: member.cases ?? null,
+        });
+      }
+    }
+  }
+
+  const unregisteredNames = [...(generated.registry.unregistered_names ?? [])].sort();
+  const hasDrift =
+    committed.families.length !== generated.families.length ||
+    committed.registry.registered !== generated.registry.registered ||
+    committed.registry.unregistered !== generated.registry.unregistered ||
+    addedFamilies.length > 0 ||
+    removedFamilies.length > 0 ||
+    changedFamilies.length > 0;
+
+  return {
+    lastResultDate,
+    inventoryDate,
+    committedFamilies: committed.families.length,
+    generatedFamilies: generated.families.length,
+    committedRegistered: committed.registry.registered,
+    generatedRegistered: generated.registry.registered,
+    committedUnregistered: committed.registry.unregistered,
+    generatedUnregistered: generated.registry.unregistered,
+    unregisteredNames,
+    addedFamilies,
+    removedFamilies,
+    changedFamilies,
+    unrecordedMembers,
+    hasDrift,
+  };
+}

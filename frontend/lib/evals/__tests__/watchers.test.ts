@@ -240,15 +240,21 @@ describe("watcher freshness and overdue health (Call 572)", () => {
 
     const lateNow = new Date("2026-12-22T19:00:00Z");
     const stale = watcherHealth(list, lateNow);
-    expect(stale.working).toBe(0);
-    expect(stale.foundProblems).toBe(0);
+    expect(stale.working).toBe(1); // matching-reconciliation reported Dec 22 18:12Z
+    expect(stale.foundProblems).toBe(1);
     expect(stale.foundFixed).toBe(0);
-    expect(stale.overdue).toBe(9);
+    expect(stale.overdue).toBe(8);
     expect(stale.unknown).toBe(3);
     expect(stale.working + stale.overdue + stale.stopped + stale.unknown).toBe(stale.total);
 
-    const firstWithVerdict = list.watchers.find((w) => w.verdict)!;
-    expect(isWatcherVerdictStale(firstWithVerdict.verdict!, lateNow)).toBe(true);
-    expect(firstWithVerdict.verdict!.runAt).toMatch(/^2026-11-/);
+    const oldWatcher = list.watchers.find((w) => w.id === "data-quality-watchdog")!;
+    expect(isWatcherVerdictStale(oldWatcher.verdict!, lateNow)).toBe(true);
+    expect(oldWatcher.verdict!.runAt).toMatch(/^2026-11-/);
+    const matching = list.watchers.find((w) => w.id === "matching-reconciliation")!;
+    expect(isWatcherVerdictStale(matching.verdict!, lateNow)).toBe(false);
+    expect(matching.verdict!.runAt).toBe("2026-12-22T18:12:05Z");
+    expect(matching.verdict!.receipt.href).toBe(
+      "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7962242421"
+    );
   });
 });

@@ -119,6 +119,7 @@ export default function AdminEvalsStrip({
         reviewerResults: staticRecords.reviewerResults,
         reviewerStudy: staticRecords.reviewerStudy,
         watchers: staticRecords.watchers,
+        now: new Date(),
       }),
     [
       forward,
@@ -133,7 +134,8 @@ export default function AdminEvalsStrip({
   );
 
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
-  const measuredCount = rows.filter((r) => r.status !== "unmeasured").length;
+  const measuredTodayCount = rows.filter((r) => r.status !== "unmeasured" && r.measuredToday).length;
+  const olderRecordedCount = rows.filter((r) => r.status !== "unmeasured" && !r.measuredToday).length;
   const metCount = rows.filter((r) => r.status === "met").length;
   const missedCount = rows.filter((r) => r.status === "missed").length;
   const noBarCount = rows.filter((r) => r.status === "no_bar").length;
@@ -150,7 +152,8 @@ export default function AdminEvalsStrip({
             How We Are Doing (Evals)
           </h2>
           <p className="text-xs text-text-secondary">
-            {measuredCount} of {rows.length} rows measured today ({metCount} met, {missedCount} missed
+            {measuredTodayCount} of {rows.length} rows measured today
+            {olderRecordedCount > 0 ? `, ${olderRecordedCount} older recorded` : ""} ({metCount} met, {missedCount} missed
             {noBarCount > 0 ? `, ${noBarCount} with no bar set` : ""}). Click any measured row to
             see which group moved it.
           </p>
