@@ -372,10 +372,6 @@ def test_today_is_independent_of_the_kit_proposal(headline, dated):
 
 def test_invented_phone_reference_matches_the_four_preview_specs():
     """Refresh the 390px reference when the inputs to KitCardRenderer change."""
-    import hashlib
-    import json
-    from pathlib import Path
-
     class Missing(Pictures):
         def resolve(self, label):
             return {} if label == NAMES[1] else super().resolve(label)
@@ -389,20 +385,59 @@ def test_invented_phone_reference_matches_the_four_preview_specs():
         render(repeated),
     ]
     assert [r["variant"] for r in cases] == ["dated_tiles", "casting_sheet", None, None]
+    assert_phone_reference(
+        cases,
+        "kit_v1_verified_fits_13551.png",
+        "903dcd89a45af64e5b1b89c237e525397a6f6453fcc4b0caa430484553e8a5dd",
+        "3adb607af3a60c2060e27ab2907831ee28f3bbf5a1fa607af9fea30eb931ca9c",
+    )
+
+
+def test_shared_scale_phone_reference():
+    films = scale_members(("$500M+", "$430M–$500M", "<$430M"))
+    weather = scale_members(("-7°C or below", "-6°C", "-5°C"), weather=True)
+    for second, bands in [
+        (films[1], ("<80M", "80M-100M", "100M+")),
+        (weather[1], ("15°C or higher", "14°C", "13°C")),
+    ]:
+        for row, band in zip(second["card"]["top_outcomes"], bands, strict=True):
+            row["name"] = band
+    cases = [scale_view(films), scale_view(weather)]
+    for members, result in zip([films, weather], cases, strict=True):
+        assert result["variant"] == "shared_scale"
+        for member in members:
+            member["card"]["top_outcomes"].reverse()
+        reordered = scale_view(members[::-1])
+        before = result["kit_card"]["body"]
+        after = reordered["kit_card"]["body"]
+        assert before["scale"] == after["scale"]
+        # The series ID denotes the slot. The art, peak and price follow the market.
+        for left, right in zip(before["series"], reversed(after["series"]), strict=True):
+            assert left["leading"] == right["leading"]
+            assert left["marks"] == right["marks"]
+    films[0]["card"]["top_outcomes"][-1]["name"] = "ambiguous"
+    cases.append(scale_view(films))
+    assert not cases[-1]["fits"]
+    assert_phone_reference(
+        cases,
+        "kit_v1_scale_13551.png",
+        "3bf3796982a2d8c2443fc7f50798a764fe77344a04660be1a9ef43f28de60a6b",
+        "c3785b14d4afe2e9cb81634c8f9de6bfd590bd83bc258e63b5a07e8099fabdb5",
+    )
+
+
+def assert_phone_reference(cases, filename, specs_sha, image_sha):
+    import hashlib
+    import json
+    from pathlib import Path
+
     specs = json.dumps(
         [r["kit_card"] for r in cases], sort_keys=True, separators=(",", ":")
     ).encode()
-    assert (
-        hashlib.sha256(specs).hexdigest()
-        == "903dcd89a45af64e5b1b89c237e525397a6f6453fcc4b0caa430484553e8a5dd"
-    )
-    reference = Path(__file__).parent / "fixtures" / "kit_v1_verified_fits_13551.png"
-    image = reference.read_bytes()
+    assert hashlib.sha256(specs).hexdigest() == specs_sha
+    image = (Path(__file__).parent / "fixtures" / filename).read_bytes()
     assert int.from_bytes(image[16:20], "big") == 390
-    assert (
-        hashlib.sha256(image).hexdigest()
-        == "3adb607af3a60c2060e27ab2907831ee28f3bbf5a1fa607af9fea30eb931ca9c"
-    )
+    assert hashlib.sha256(image).hexdigest() == image_sha
 
 
 @pytest.mark.parametrize("dated", [False, True])
