@@ -42247,12 +42247,9 @@ async def debug_event_snapshots(
         raise HTTPException(status_code=404, detail="Event not found")
 
     # Get recent snapshots
-    result = await db.execute(
-        select(OddsSnapshot)
-        .where(OddsSnapshot.event_id == event_id)
-        .order_by(OddsSnapshot.captured_at.desc())
-        .limit(limit)
-    )
+    from app.utils.newest_book_price import newest_book_rows_query
+
+    result = await db.execute(newest_book_rows_query(event_id, limit=limit))
     snapshots = result.scalars().all()
 
     # Return raw data for debugging

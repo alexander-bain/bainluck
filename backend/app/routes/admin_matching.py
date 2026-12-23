@@ -3359,7 +3359,8 @@ async def fix_inverted_prediction_market_snapshots(
     """
     _check_admin_secret(secret, request=request)
 
-    from app.models.models import Event, WinProbSnapshot, OddsSnapshot
+    from app.models.models import Event, WinProbSnapshot
+    from app.utils.newest_book_price import newest_book_price_query
     import statistics
 
     # Load event for consensus
@@ -3369,15 +3370,7 @@ async def fix_inverted_prediction_market_snapshots(
 
     # Get sportsbook consensus: latest odds snapshot or opening odds
     consensus = None
-    latest_snap = await db.execute(
-        select(OddsSnapshot.home_win_probability)
-        .where(
-            OddsSnapshot.event_id == event_id,
-            OddsSnapshot.home_win_probability.isnot(None),
-        )
-        .order_by(OddsSnapshot.captured_at.desc())
-        .limit(1)
-    )
+    latest_snap = await db.execute(newest_book_price_query(event_id))
     snap_prob = latest_snap.scalar_one_or_none()
     if snap_prob is not None:
         consensus = float(snap_prob)
