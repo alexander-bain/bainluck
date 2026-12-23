@@ -144,8 +144,8 @@ def _rows(case):
             "main",
             name + end + (" winner" if kind == "volume" else ""),
             50000,
-            group="headline",
-            twin="same",
+            group="headline" if kind == "twin" else "",
+            twin="same" if kind == "twin" else "",
             sources=4,
         )
     ]
@@ -187,30 +187,65 @@ def _rows(case):
                 120000,
                 entities=("Preview",),
             ),
-            row("off", "Regional finals", 60000, entities=("Regional",)),
         ]
     )
-    rows.extend(
-        row(f"n{n}", value + " regional", 1000 + n, entities=(value,))
-        for n, value in enumerate(NAMES)
-        if value != name
-    )
-    return ("prior" if old else "main"), sorted(rows, key=lambda c: (-c.volume, c.key))
+    return ("prior" if old else "main"), rows
+
+
+def _pages():
+    by_kind = defaultdict(list)
+    for case in cases():
+        by_kind[case[0]].append(case)
+    negatives = by_kind.pop("negative")
+    for kind, group in by_kind.items():
+        for i in range(8):
+            shared = group[i::8]
+            if kind == "team":
+                shared += negatives[i::8]
+            yield tuple(shared)
+
+
+PAGES = {case: page for page in _pages() for case in page}
 
 
 def pool(case):
-    # Same width and source histogram even on no-answer pages. Unrelated
-    # high-volume distractors outrank every answer under a metadata-only sort.
-    expected, rows = _rows(case)
+    # Four distinct winners on each immutable page. The exact same team
+    # inventory must also serve four unrelated no-answer searches.
+    page = PAGES[case]
+    rows = []
+    expected = None
+    for j, probe in enumerate(page):
+        answer, hits = _rows(probe)
+        if case == probe and answer:
+            expected = f"{j}/{answer}"
+        rows.extend(
+            replace(
+                r,
+                key=f"{j}/{r.key}",
+                event=f"{j}/{r.event}" if r.event else "",
+                twin=f"{j}/{r.twin}" if r.twin else "",
+            )
+            for r in hits
+        )
     for i, title in enumerate(("Annual outlook", "Trade awards", "Regional player")):
         rows.append(
-            Candidate(f"d{i}", title, "open", 350000 + i * 1000, 4, ("Regional",))
+            Candidate(
+                f"d{i}",
+                title,
+                "open",
+                350000 + i * 1000,
+                4,
+                ("Regional",),
+                event=f"regional-{i}",
+                twin="regional" if i < 2 else "",
+            )
         )
     rows.extend(
-        Candidate(f"fill{i}", "Other contest", "open", 500 + i, 2)
-        for i in range(44 - len(rows))
+        Candidate(f"fill{i}", value + " regional", "open", 500 + i, 2, (value,))
+        for i, value in enumerate(NAMES[: 44 - len(rows)])
     )
-    rng = random.Random(case[1])
+    assert len(rows) == 44
+    rng = random.Random(page[0][1])
     counts = [1, 2, 3, 4] * 11
     rng.shuffle(counts)
     # Every page also contains several four-source distractors.
@@ -280,7 +315,7 @@ def evaluate(cursor=None, *, candidate=rank_instant_answers):
         # Mask fixture roles for both arms. Neither tie breaks nor a query-blind
         # control can see which key denotes the headline or the expected twin.
         shuffled = list(range(len(rows)))
-        random.Random("ids/" + q).shuffle(shuffled)
+        random.Random("ids/" + PAGES[case][0][1]).shuffle(shuffled)
         roles = {str(i): r.key for i, r in zip(shuffled, rows, strict=True)}
         rows = [replace(r, key=str(i)) for i, r in zip(shuffled, rows, strict=True)]
         if cursor is not None:
@@ -291,8 +326,12 @@ def evaluate(cursor=None, *, candidate=rank_instant_answers):
         ):
             keys = [roles[c.key] for c in page]
             rank = keys.index(expected) + 1 if expected in keys else 0
+            # Check stale hits and duplicates only for the requested family.
+            prefix = expected.split("/")[0] if expected else None
+            keys = [k.split("/")[-1] if k.split("/")[0] == prefix else "" for k in keys]
+
             stale = None
-            if kind == "status" and expected == "main":
+            if kind == "status" and expected.endswith("/main"):
                 stale = int(
                     not rank or any(v in keys[: rank - 1] for v in ("expired", "prior"))
                 )
@@ -404,9 +443,26 @@ def test_partial_alias_offpage_bridge_and_volume_mutations():
     assert not rank_instant_answers("academy 2017 2018", [head], now=CLOCK)
 
 
-@pytest.mark.parametrize("mode", ["no_text", "flat", "reverse", "short"])
+@pytest.mark.parametrize(
+    "mode", ["no_text", "flat", "reverse", "short", "group", "group_year"]
+)
 def test_planted_shortcuts_fail_the_benchmark(mode):
     def mutant(q, rows, *, now):
+        if mode in {"group", "group_year"}:
+            grouped = [r for r in rows if r.event or r.twin]
+            if not grouped:
+                return []
+            if mode == "group_year" and "2017" in q.split():
+                return sorted(
+                    (r for r in rows if r.year == 2017), key=lambda r: -r.volume
+                )
+            return [
+                max(grouped, key=lambda r: r.volume),
+                *sorted(
+                    (r for r in rows if not r.event and not r.twin),
+                    key=lambda r: -r.volume,
+                ),
+            ]
         if mode == "no_text":
             return sorted(rows, key=lambda r: (-r.sources, -r.volume))[:2]
         if mode == "short":
@@ -421,7 +477,25 @@ def test_planted_shortcuts_fail_the_benchmark(mode):
         return rank_instant_answers(q, rows, now=now)
 
     data = evaluate(candidate=mutant)
+    if mode in {"group", "group_year"}:
+        assert metrics(data["candidate"])["hit1"] < 0.05
+        assert metrics(data["candidate"])["correct_empty"] == 0
     if mode in {"flat", "reverse"}:
         assert metrics([v for v in data["candidate"] if v[0] == "volume"])["hit1"] < 0.8
     with pytest.raises(AssertionError):
         check(data)
+
+
+def test_distinct_winners_on_identical_pages():
+    for page in _pages():
+        winners = set()
+        _, inventory = pool(page[0])
+        assert max(inventory, key=lambda r: r.volume).event
+        for case in page:
+            expected, rows = pool(case)
+            assert rows == inventory
+            if expected:
+                winners.add(expected)
+                if case[0] != "twin":
+                    assert not next(r for r in rows if r.key == expected).event
+        assert len(winners) == 4

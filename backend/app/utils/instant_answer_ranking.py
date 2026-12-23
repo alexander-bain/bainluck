@@ -80,7 +80,7 @@ def _match(terms, c):
             strength.append(1)
         else:
             return ()
-    return min(strength), int(terms in names or terms == title), sum(strength)
+    return min(strength), int(terms == title), int(terms in names), sum(strength)
 
 
 def _active(c, now):
