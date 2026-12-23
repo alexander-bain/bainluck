@@ -577,7 +577,7 @@ def history_roundup(
 
 def dated_roundup(
     monkeypatch, prices, winner=None, *, dates=DATES, exclusive=False, first_price=None,
-    formatted=False,
+    formatted=False, verdict=None,
 ):
     markets = []
     for i, title in enumerate(("Sunset ballot", "Canopy ballot", "Peak ballot")):
@@ -590,6 +590,10 @@ def dated_roundup(
             }
             for j, (name, p) in enumerate(zip(dates, prices, strict=True))
         ]
+        if verdict is not None and verdict[0] == i:
+            _, day, source = verdict
+            assert rows[day]["is_winner"] is False and rows[day]["probability"] > 0
+            rows[day]["resolution_source"] = source
         if first_price is not None and first_price[0] == i:
             chance = first_price[1]
             rows[0].update(
@@ -1633,3 +1637,32 @@ def test_only_displayed_field_endpoints_block_the_card(monkeypatch, price):
     assert first_report_card(bundle, container)["variant"] == "one_in_n"
     card["top_outcomes"][0]["probability"] = price
     assert not first_report_card(bundle, container)["fits"]
+
+
+@pytest.mark.parametrize("position", range(3))
+@pytest.mark.parametrize("day", range(3))
+@pytest.mark.parametrize(
+    ("source", "decided"),
+    [
+        ("api_settlement", True),
+        ("clob_authoritative", True),
+        ("clean_resolution", True),
+        ("ungradeable_result", False),
+        (None, False),
+    ],
+)
+def test_date_verdict_and_retraction_before_projection(monkeypatch, position, day, source, decided):
+    # Keep the previous positive price. Only the result source distinguishes
+    # this outcome from a still-open date or a retracted grade.
+    bundle, container = dated_roundup(
+        monkeypatch,
+        (0.06, 0.08, 0.18),
+        dates=tuple("By " + d for d in DATES),
+        verdict=(position, day, source),
+    )
+    for b, c in ((bundle, None), (bundle, container), (None, container)):
+        result = render(b, c)
+        if decided:
+            assert not result["fits"] and result["kit_card"]["fallback_today"]
+        else:
+            assert result["variant"] == "dated_tiles"

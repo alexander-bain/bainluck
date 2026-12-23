@@ -37,6 +37,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from app.utils.discover_image_policy import _lookup_team_or_nation_logo
+from app.utils.futures_unsupported_price import row_carries_a_verdict
 from app.utils.graded_card import rendered_percent
 from app.utils.kit_v1_spec import (
     _adaptive_team_color,
@@ -56,7 +57,6 @@ from app.utils.kit_v1_spec import (
     validate_kit_v1_card,
 )
 from app.utils.sport_keys import SPORT_LEAGUE_MAP
-from app.utils.venue_settlement import VENUE_SETTLEMENT_SOURCE
 
 
 def _mark_bar_range(*, lo: float, hi: float, width: str = "flex", pct_label: str | None = None) -> dict[str, Any]:
@@ -1707,7 +1707,7 @@ _BUNDLE_MARKET_TYPES = ("futures", "market")
 def _open_kit_record(record: dict[str, Any], now: datetime | None = None) -> bool:
     """A displayed price cannot override a market or outcome result."""
     # A venue can settle No while the parent field and its other dates stay open.
-    if record.get("resolution_source") == VENUE_SETTLEMENT_SOURCE:
+    if row_carries_a_verdict(record.get("resolution_source")):
         return False
     if now is not None and "resolution_date" in record:
         end = _parse_iso_dt(record["resolution_date"])
