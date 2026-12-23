@@ -686,6 +686,8 @@ export interface TypeaheadOutcome {
   name: string;
   probability: number | null;
   movement: number | null;
+  // #14707: the whole percent the server decided for this row, when it did.
+  rendered_percent?: number | null;
 }
 
 export interface TypeaheadResponse {

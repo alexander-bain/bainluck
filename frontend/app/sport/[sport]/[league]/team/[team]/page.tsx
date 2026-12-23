@@ -35,27 +35,38 @@ import { FailedReadNotice } from "@/components/FailedReadNotice";
 const NO_FUTURES: TeamFutureItem[] = [];
 const NO_CHAMPIONSHIP_PATH: ChampionshipPathEntry[] = [];
 
+// #11484: the last payload read for each team route, kept for this browser
+// session so Back from a game paints the rows at once and the browser can put
+// the reader back on the one they tapped. Only written from an effect, so the
+// server render and a hard load always start empty.
+const lastRead = new Map<string, { slug: string; data: TeamPageResponse }>();
+
 export default function TeamPage() {
   const params = useParams();
   const sport = params.sport as string;
   const league = params.league as string;
   const teamSlug = params.team as string;
+  const routeKey = `${sport}/${league}/${teamSlug}`;
 
   usePageTracking({ pageType: "team", pageTitle: `Team — ${teamSlug}` });
   useScrollDepth({ pageType: "team" });
   useEngagementTime({ pageType: "team" });
 
-  const [data, setData] = useState<TeamPageResponse | null>(null);
+  const [data, setData] = useState<TeamPageResponse | null>(
+    () => lastRead.get(routeKey)?.data ?? null,
+  );
   const [grid, setGrid] = useState<ChampionshipGridResponse | null>(null);
   const [gridError, setGridError] = useState(false);
   const [gridRetryKey, setGridRetryKey] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !lastRead.has(routeKey));
   const [error, setError] = useState<string | null>(null);
   // The slug the page ACTUALLY resolved to (#5852): the URL's, or its
   // league-qualified form when that is the team the route asked for. Every
   // follow-up fetch keyed on a team must use this, or it loads a second team's
   // data onto the first team's page.
-  const [resolvedSlug, setResolvedSlug] = useState(teamSlug);
+  const [resolvedSlug, setResolvedSlug] = useState(
+    () => lastRead.get(routeKey)?.slug ?? teamSlug,
+  );
 
   // #5852 link half — `/api/teams/{slug}` is never told which sport the reader
   // is in, so a name-derived slug owned by another sport's row answers instead
@@ -65,20 +76,24 @@ export default function TeamPage() {
   // have. Only fires on the already-failing branch; see that file's header.
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const cached = lastRead.get(routeKey);
+    if (cached) setData(cached.data);
+    setLoading(!cached);
     setError(null);
     setGrid(null);
     setGridError(false);
-    setResolvedSlug(teamSlug);
+    setResolvedSlug(cached?.slug ?? teamSlug);
     resolveTeamForRoute(teamSlug, sport, league, fetchTeamPage)
       .then((result) => {
         if (!cancelled) {
+          lastRead.set(routeKey, result);
           setResolvedSlug(result.slug);
           setData(result.data);
         }
       })
       .catch(() => {
-        if (!cancelled) setError("Team not found");
+        // A failed refresh leaves the rows already on screen.
+        if (!cancelled && !cached) setError("Team not found");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -86,7 +101,7 @@ export default function TeamPage() {
     return () => {
       cancelled = true;
     };
-  }, [teamSlug, sport, league]);
+  }, [teamSlug, sport, league, routeKey]);
 
   // Division-race data source: the league championship grid already carries every
   // rival's per-stage probability + division metadata. Supplementary + best-effort

@@ -88,8 +88,8 @@ describe("Checker #15868: Showdown cross-round cluster spacing", () => {
       path.join(__dirname, "../../app/guess/showdown/page.tsx"),
       "utf8",
     );
-    expect(pageSrc).toContain("[...loadRodeo().plays.map((p) => p.cardId), ...loadShowdownSeen()]");
-    // Keep the storage roundtrip working cleanly too.
+    // #16428 moved the list into one shared reader; its order is tested in showdownNoRepeats16428.
+    expect(pageSrc).toContain("const remembered = loadCardsSeenHere();");
     saveRodeo({ plays: [{ cardId: "r-old", topic: "Sports", guess: 40, answer: 50 }], best: 1, run: 1 });
     saveShowdownSeen(["sd-8", "sd-9"]);
     const tailIds = ["r-old", ...["sd-8", "sd-9"]].slice(-SPREAD_DEAL_NEAR);

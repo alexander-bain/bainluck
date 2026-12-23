@@ -70,6 +70,8 @@ interface RelatedFuturesProps {
   awayRecord?: string | null;
   /** When true, game-level stat props are already shown by TotalPointsSpectrum/PlayerPropsGrid above — suppress duplicate display here */
   hasGameMarkets?: boolean;
+  /** #14022: the game-markets read has not answered, so `hasGameMarkets` is not yet known. */
+  gameMarketsPending?: boolean;
   /**
    * #8596: market ids Additional Markets already draws above this section. A game
    * prop with one of these ids is not repeated here.
@@ -1049,6 +1051,15 @@ export function gamePropsHeading(opts: {
   if (opts.isFinished && opts.hasBoxScore) return "Game props — results";
   if (opts.isLive && opts.hasBoxScore) return "Game props — live";
   return "Game props";
+}
+
+/** #14022: whether the box score grades this row, so its tile prints a result rather than a price. */
+function hasBoxScoreResult(f: RelatedFuture, boxScore: Record<string, Record<string, number>>): boolean {
+  const { playerName, line } = parseStatOutcome(f.outcome_name);
+  if (!playerName || parseThreshold(line) === null) return false;
+  const category = extractStatCategory(f.market_name, f.outcome_name);
+  const actual = matchPlayerToBoxScore(playerName, boxScore)?.[CATEGORY_TO_STAT[category] || category];
+  return typeof actual === "number" && Number.isFinite(actual);
 }
 
 function StatPropsSection({
@@ -2538,6 +2549,7 @@ export default function RelatedFutures({
   homeRecord,
   awayRecord,
   hasGameMarkets = false,
+  gameMarketsPending = false,
   drawnGameMarketIds,
   teamProgression,
   eventStatus,
@@ -2752,6 +2764,9 @@ export default function RelatedFutures({
   const gameMarketCount =
     effectiveStatProps +
     visibleHomeGames.length + visibleAwayGames.length;
+  // #14022: "results" only when every drawn row is graded, never over an open price.
+  const headingHasBoxScore = !!boxScore && (!isFinished ||
+    [...visibleHomeStatProps, ...visibleAwayStatProps].every((f) => hasBoxScoreResult(f, boxScore)));
   // Series markets come as a dedicated top-level array from the API.
   // Fall back to the old home/away filter for backward compatibility.
   //
@@ -2908,7 +2923,11 @@ export default function RelatedFutures({
         <>
           {/* #3775: gated on the DRAWING rows, so this spaced wrapper cannot
               render around two sections that both return null. */}
-          {(visibleHomeStatProps.length > 0 || visibleAwayStatProps.length > 0) && (
+          {/* #14022: until game markets answer, these rows may be about to be replaced
+              by the full props section above, so say so instead of drawing them. */}
+          {(visibleHomeStatProps.length > 0 || visibleAwayStatProps.length > 0) && (gameMarketsPending ? (
+            <p role="status" className="text-sm text-text-muted mb-3">Loading game props…</p>
+          ) : (
             <div className="space-y-4 mb-3">
               {/* #3417: ONE eyebrow for the pair. It sits on the same gate as the
                   wrapper, which is the #3775 gate — computed from the DRAWING
@@ -2916,7 +2935,7 @@ export default function RelatedFutures({
               <div className="flex items-center gap-1.5">
                 <span className="text-[10px]">📊</span>
                 <span className="text-[11px] font-medium text-text-muted uppercase tracking-wider">
-                  {gamePropsHeading({ isFinished, isLive, hasBoxScore: !!boxScore })}
+                  {gamePropsHeading({ isFinished, isLive, hasBoxScore: headingHasBoxScore })}
                 </span>
               </div>
               {visibleHomeStatProps.length > 0 && (
@@ -2940,7 +2959,7 @@ export default function RelatedFutures({
                 />
               )}
             </div>
-          )}
+          ))}
 
           <GameMarketsPair
             homeFutures={homeCats.games}

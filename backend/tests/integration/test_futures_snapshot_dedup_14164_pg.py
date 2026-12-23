@@ -441,7 +441,7 @@ async def test_kalshi_settled_chunked_and_raw_sql_writers_real_pg_idempotent(mon
                 }
                 # Returning two events with the same market ticker on the page exercises
                 # Phase 2's intra-batch filter_new_snapshot_rows guard, while Phase 2.5
-                # writes the open_time snapshot and rejects repeats on pass 2.
+                # shares Phase 2's close_time instant, so it writes nothing.
                 return (
                     [
                         {"event_ticker": "KXSET-26", "markets": [dict(mkt_dup)]},
@@ -462,6 +462,7 @@ async def test_kalshi_settled_chunked_and_raw_sql_writers_real_pg_idempotent(mon
                                     "volume_fp": 200,
                                     "previous_price_dollars": "0.41",
                                     "open_time": t_open,
+                                    "close_time": t_close,
                                 }
                             ],
                         }
@@ -544,7 +545,7 @@ async def test_kalshi_settled_chunked_and_raw_sql_writers_real_pg_idempotent(mon
         # 1. Writers #4 & #5: _backfill_from_settled_events Phase 2 + Phase 2.5
         s1 = await kalshi_tasks._backfill_from_settled_events(limit=50, only_series=["KXSET"])
         assert s1["snapshots_created"] == 1
-        assert s1["prev_price_snaps"] == 1
+        assert s1["prev_price_snaps"] == 0
         assert s1["snapshots_skipped_duplicate"] >= 2
 
         s2 = await kalshi_tasks._backfill_from_settled_events(limit=50, only_series=["KXSET"])
@@ -580,9 +581,9 @@ async def test_kalshi_settled_chunked_and_raw_sql_writers_real_pg_idempotent(mon
                     )
                 ).all()
             )
-            # o_set has 1 Phase-2 close_time row + 1 Phase-2.5 open_time row = 2 total.
+            # o_set has the 1 Phase-2 close_time row; Phase 2.5 adds none (#12512).
             # o_trd has 1 pregame row; o_cnd has 1 previous_price row.
-            assert counts == {o_set_id: 2, o_trd_id: 1, o_cnd_id: 1}
+            assert counts == {o_set_id: 1, o_trd_id: 1, o_cnd_id: 1}
     finally:
         await engine.dispose()
 

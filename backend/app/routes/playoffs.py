@@ -1910,16 +1910,27 @@ def _in_scope(team, scope_keys: set[str]) -> int:
     return 1 if (scope_keys and sport_key in scope_keys) else 0
 
 
+#: A club's numbered second side: "Columbus Crew 2", "LA Galaxy II". A bare "B"
+#: is left out: venues also cut a first team's name to an initial ("Chicago B").
+_NUMBERED_SIDE_RE = re.compile(r"\s(?:2|II)\s*$", re.IGNORECASE)
+
+
 def _secondary_claims(team) -> list[str]:
     """The keys a row claims that are not its own `name`: abbreviation + aliases.
 
     One list, built once, so the contest below and the write loop can never
     disagree about which keys were even claimed.
+
+    A numbered side claims only names that carry its number (#11454). "Columbus
+    Crew 2" lists "Columbus Crew" among its alternates, and on the MLS grid it
+    took the first team's seat with it.
     """
     claims = []
     if getattr(team, "abbreviation", None):
         claims.append(team.abbreviation)
     claims.extend(getattr(team, "alternate_names", None) or [])
+    if _NUMBERED_SIDE_RE.search(getattr(team, "name", None) or ""):
+        return [c for c in claims if c and _NUMBERED_SIDE_RE.search(c)]
     return [c for c in claims if c]
 
 
@@ -2315,6 +2326,32 @@ def _qualified_label_meta(
     if abbreviation and abbreviation in suffixes:
         return meta
     return {}
+
+
+def _declared_clubs(config: LeagueConfig) -> dict[str, str]:
+    """Every spelling the league declares, keyed as the grid keys it -> the club (#11454)."""
+    return {
+        _grid_identity_key(spelling): club
+        for club, others in config.club_spellings.items()
+        for spelling in (club, *others)
+    }
+
+
+def _bind_declared_clubs(team_meta: dict[str, dict], clubs: dict[str, str]) -> None:
+    """Give each declared club's grid key its team, under the club's own name (#11454).
+
+    The team may be stored under any declared spelling (`teams` 2325 was served
+    as "Los Angeles G"), and the grid row is keyed on the club. A team already
+    holding the club's key keeps it.
+    """
+    for spelling, club in clubs.items():
+        key = _grid_identity_key(club)
+        meta = team_meta.get(key) or team_meta.get(spelling)
+        if not meta:
+            continue
+        if meta.get("name") != club:
+            meta = {**meta, "name": club, "short_name": meta.get("abbreviation") or club}
+        team_meta[key] = meta
 
 
 def _grid_row_display_name(label: str, meta: dict) -> str:
@@ -6479,6 +6516,8 @@ async def get_playoff_grid(
     # length. A key collects one suffix per round it appears in (all five rounds
     # of the bracket spell Florida `FLA`), hence the set.
     ticker_suffixes: dict[str, set[str]] = defaultdict(set)
+    # #11454. The league's declared spellings of one club share one key.
+    clubs = _declared_clubs(config)
 
     for col_key, entries in column_data.items():
         for market, outcome in entries:
@@ -6495,6 +6534,8 @@ async def get_playoff_grid(
                 # Identical to `_normalize_team_name` for every name without a
                 # trailing state qualifier.
                 norm = _grid_identity_key(team_name)
+                if norm in clubs:
+                    norm = _grid_identity_key(clubs[norm])
 
             graded = leg_is_graded(outcome.is_winner, outcome.resolution_source)
             # A terminal cell publishes no number, so a graded leg that reached
@@ -6783,6 +6824,8 @@ async def get_playoff_grid(
         conference_field=config.conference_field,
     )
 
+    _bind_declared_clubs(team_meta, clubs)
+
     # Second merge pass: use team metadata to identify teams that share
     # the same team_id but have different normalized names
     # (e.g., "Connecticut" vs "UConn Huskies")
@@ -6842,7 +6885,7 @@ async def get_playoff_grid(
             team_meta, norm_name, display_name, ticker_suffixes.get(norm_name, ())
         )
         venue_label = display_name
-        display_name = _grid_row_display_name(display_name, meta)
+        display_name = clubs.get(norm_name) or _grid_row_display_name(display_name, meta)
 
         cells = {}
         for col in config.columns:

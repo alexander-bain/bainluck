@@ -18,6 +18,7 @@ import {
   standingsByCards,
   winnersByCards,
 } from "@/lib/guess/showdown";
+import { loadCardsSeenHere } from "@/lib/guess/rodeoStorage";
 import { createShowdownRematch, type ShowdownSubmittedRoundView } from "@/lib/guess/showdownApi";
 import { buildOutgoingShareUrl } from "@/lib/share";
 
@@ -480,7 +481,7 @@ export function ShowdownSharedResult({
     }
     setRematchBusy(true);
     try {
-      const next = await createShowdownRematch(round.round_code, seatToken);
+      const next = await createShowdownRematch(round.round_code, seatToken, loadCardsSeenHere());
       openRoundByUrl(next.round_code, next.share_path);
     } catch (err) {
       setRematchError(
