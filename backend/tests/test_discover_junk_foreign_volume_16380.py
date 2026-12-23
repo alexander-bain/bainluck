@@ -64,6 +64,7 @@ FOREIGN_NATIONAL = (
     "Who will be the next Prime Minister of Canada?",
     "New Zealand Prime Minister after the election?",
     "Prime Minister of Israel after the next election?",
+    "UK Prime Minister after the UK general election?",
     "Next UK Prime Minister",
     "Will Pierre Poilievre become Prime Minister in 2027?",
     "Starmer out as Prime Minister in 2027?",
@@ -77,6 +78,21 @@ FOREIGN_NATIONAL = (
     "Danish People's Party leadership winner",
     "Next Swedish Moderate Party leader?",
     "Will Kemi Badenoch be out as Conservative Party leader?",
+    "UK Conservative leadership contest winner",
+    "Conservative leadership election winner",
+    "Who will lead the Conservative Party at the next election?",
+    # Everyday rewordings, written after the rule to test it
+    "Who wins the vote for president in Chile?",
+    "Turkish presidential vote winner",
+    "Who will succeed Keir Starmer as Prime Minister?",
+    "Who will replace Keir Starmer as Prime Minister?",
+    "Will Keir Starmer leave office as Prime Minister in 2027?",
+    "Will Lula be re-elected president of Brazil?",
+    "Will Lula be reelected as President of Brazil?",
+    "Largest party in the Bundestag?",
+    "How many seats will Reform UK win?",
+    "Will the Liberals win the most seats in Canada?",
+    "Who will form the next German government?",
 )
 
 US_NATIONAL = (
@@ -118,6 +134,20 @@ GLOBAL_HEADLINES = (
     "NATO members in 2028?",
     "Will the UK rejoin the European Union?",
     "Will Ukraine hold a presidential vote before a peace deal?",
+    # A foreign election used as a date
+    "Will the euro rise before the French presidential election?",
+    "Will the Bank of Canada cut rates after the Canadian federal election?",
+    "Will the pound fall following the UK general election?",
+    "Will the ECB cut rates ahead of the next German election?",
+)
+
+COUNTRIES = (
+    "France",
+    "South Korea",
+    "the Philippines",
+    "Brazil",
+    "Mexico",
+    "Indonesia",
 )
 
 CULTURE_AND_SPORT = (
@@ -279,10 +309,131 @@ class TestForeignNationalElections:
         ]
         assert flagged == []
 
+    @pytest.mark.parametrize("country", COUNTRIES)
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            "Who will win the presidential {contest} in {country}?",
+            "Who will win the {country} presidential {contest}?",
+            "{country} presidential {contest} winner",
+            "Winner of the presidential {contest} of {country}",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "contest",
+        [
+            "election",
+            "elections",
+            "race",
+            "runoff",
+            "run-off",
+            "primary",
+            "contest",
+            "vote",
+        ],
+    )
+    def test_every_contest_word_in_every_position(
+        self, contest: str, shape: str, country: str
+    ) -> None:
+        title = shape.format(contest=contest, country=country)
+        assert is_discover_junk_v9(title, "politics", volume_24h=VOLUME) is True
+
+    @pytest.mark.parametrize("country", COUNTRIES)
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            "Will Alex Example be elected president in {country}?",
+            "Will Alex Example be elected president of {country}?",
+            "Will Alex Example win the presidency in {country}?",
+            "Who will win the race for president in {country}?",
+            "Who will win the general election race in {country}?",
+            "Who will be the next president of {country}?",
+            "2027: next president of {country}",
+            "Party of the next Prime Minister of {country}?",
+        ],
+    )
+    def test_who_wins_the_office_is_refused(self, shape: str, country: str) -> None:
+        title = shape.format(country=country)
+        assert is_discover_junk_v9(title, "politics", volume_24h=VOLUME) is True
+
+    @pytest.mark.parametrize("country", COUNTRIES)
+    @pytest.mark.parametrize(
+        "who",
+        [
+            "the president of {}",
+            "the next president of {}",
+            "the next prime minister of {}",
+            "the next {} prime minister",
+            "{}'s next president",
+            "the winner of the {} presidential election",
+            "the winner of the presidential race in {}",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "action",
+        [
+            "Will the US president meet {}?",
+            "Will the US president meet with {} this year?",
+            "Will the US president visit {}?",
+            "Will the US president host {} at the White House?",
+            "Will the US president invite {} to a summit?",
+            "Will the US president hold talks with {}?",
+            "Will the US president speak with {}?",
+            "Will the US reach a trade deal with {}?",
+            "Will the US sign a trade agreement with {}?",
+            "Will the US sign a treaty with {}?",
+            "Will the US impose sanctions on {}?",
+            "Will the US president congratulate {}?",
+        ],
+    )
+    def test_dealing_with_a_foreign_leader_is_not_an_election(
+        self, action: str, who: str, country: str
+    ) -> None:
+        title = action.format(who.format(country))
+        assert is_discover_junk_v9(title, "politics", volume_24h=VOLUME) is False
+
+    @pytest.mark.parametrize("country", COUNTRIES)
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            "Will the next president of {} visit the White House?",
+            "Next president of {} to meet the US president?",
+            "Will the next president of {} attend the World Cup final?",
+            "Will the US president call the next president of {}?",
+            "Will the US and {} sign a trade deal before the {} general election?",
+        ],
+    )
+    def test_a_leader_or_vote_mentioned_in_passing_passes(
+        self, shape: str, country: str
+    ) -> None:
+        title = shape.format(country, country)
+        assert is_discover_junk_v9(title, "politics", volume_24h=VOLUME) is False
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Who will win the presidential race?",
+            "Who will win the 2028 presidential race in Georgia?",
+            "Who will win the presidential primary in New Hampshire?",
+            "Who will win the presidential primary in Puerto Rico?",
+            "Who will win the race for president in 2028?",
+            "Will Alex Example be elected president in 2028?",
+            "Will Alex Example win the presidency in 2028?",
+            "Presidential runoff in Louisiana?",
+            "Governor race in New Mexico",
+        ],
+    )
+    def test_the_same_wording_about_the_us_passes(self, title: str) -> None:
+        assert is_discover_junk_v9(title, "politics", volume_24h=VOLUME) is False
+
     def test_long_hostile_title_stays_fast(self) -> None:
-        title = "French " + "next federal general national " * 400 + "prime"
         start = time.perf_counter()
-        is_discover_junk_v9(title, "politics", volume_24h=VOLUME)
+        for title in (
+            "French " + "next federal general national " * 400 + "prime",
+            "presidential race in the " * 400 + "seats",
+            "seats of the next " * 400 + "leader",
+        ):
+            is_discover_junk_v9(title, "politics", volume_24h=VOLUME)
         assert time.perf_counter() - start < 1.0
 
     def test_highlight_allowlist_is_unchanged(self) -> None:
@@ -602,20 +753,31 @@ class TestFeedReader:
                         "Will the US recognize the South Korean election results?",
                         "geopolitics",
                     ),
+                    (12, "Who will win the presidential race in Brazil?", "politics"),
+                    (
+                        13,
+                        "Will the US president meet the next president of Mexico?",
+                        "politics",
+                    ),
+                    (
+                        14,
+                        "Will the US sign a trade deal with Indonesia's next president?",
+                        "politics",
+                    ),
                 )
             ),
         ]
         off = await self._rank_scores(monkeypatch, markets, switch_on=False)
         on = await self._rank_scores(monkeypatch, markets, switch_on=True)
 
-        assert set(off) == set(on) == set(range(1, 12))
+        assert set(off) == set(on) == set(range(1, 15))
         # Refused: 20 points off, and no boost.
-        for refused in (1, 2, 6, 7, 8):
+        for refused in (1, 2, 6, 7, 8, 12):
             assert on[refused] == pytest.approx(off[refused] - 20.0), refused
         # Traded, sportsbook, US and diplomacy markets are never marked down.
         assert on[3] > off[3]
         assert on[4] > off[4]
-        for spared in (5, 9, 10, 11):
+        for spared in (5, 9, 10, 11, 13, 14):
             assert on[spared] >= off[spared], spared
 
 
