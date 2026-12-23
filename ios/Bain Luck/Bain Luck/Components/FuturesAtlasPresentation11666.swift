@@ -226,7 +226,7 @@ enum FuturesAtlasPresentation11666 {
     // MARK: - Public Builder
 
     /// Decision 170-A & Ruling 188: readings older than 30 minutes keep their number
-    /// and display `"As of 1:29 PM PT"` (`"As of Nov 12, 4:52 PM PT"` across calendar days);
+    /// and display `"As of 1:29 PM"` (`"As of Nov 12, 4:52 PM"` across calendar days);
     /// there is no hard hiding limit for old priced numbers.
     nonisolated static let staleThresholdSeconds: TimeInterval = 30 * 60
 
@@ -258,7 +258,7 @@ enum FuturesAtlasPresentation11666 {
         } else {
             formatter.dateFormat = "MMM d, yyyy, h:mm a"
         }
-        return "As of \(formatter.string(from: date)) \(clockZoneLabel(for: date, in: timeZone))"
+        return "As of \(formatter.string(from: date))"
     }
 
     nonisolated static func outcomeAsOfText(
@@ -991,21 +991,6 @@ enum FuturesAtlasPresentation11666 {
         }
     }
 
-    /// `#15378` Fault 4: the names the chart draws. While a market is open, an option that is
-    /// out has no line; a settled market keeps the lines of its result.
-    nonisolated static func chartContenderNames15378(for body: BodyModel) -> [String] {
-        let rows = firstScreenHeadlineRows192A(for: body)
-        guard !body.isResolved else { return rows.map(\.name) }
-        return rows.compactMap { row -> String? in
-            switch row.displayValue {
-            case .out, .lost:
-                return nil
-            default:
-                return row.name
-            }
-        }
-    }
-
     /// #14373 — First-screen inline chart only plots the headline contenders (<= 4).
     /// Request `top = 10` instead of `50` whenever all headline contenders sit inside
     /// the top 10 by probability, avoiding a 6.5x slower 50-outcome timeline rebuild.
@@ -1211,14 +1196,7 @@ struct FuturesAtlasPageView11666: View {
                 )
             }
 
-            if presentation.body.leadsWithUnpricedInPlay {
-                NoRecentProbabilityChartCard15378(
-                    title: FuturesAtlasPresentation11666.chartCardTitle192A(
-                        market: market,
-                        shape: presentation.body.shape
-                    )
-                )
-            } else if !market.outcomes.isEmpty {
+            if !market.outcomes.isEmpty {
                 EvolutionChartView(
                     marketId: marketId,
                     hours: 168,
@@ -1240,9 +1218,7 @@ struct FuturesAtlasPageView11666: View {
                         market: market,
                         shape: presentation.body.shape
                     ),
-                    headlineContenderNames: FuturesAtlasPresentation11666.chartContenderNames15378(
-                        for: presentation.body
-                    ),
+                    headlineContenderNames: headlineRows.map(\.name),
                     footerCaption192A: FuturesAtlasPresentation11666.chartFooterCaption192A(
                         market: market,
                         shape: presentation.body.shape
@@ -2640,34 +2616,5 @@ struct OutOutcomesDisclosure15378: View {
             }
             .accessibilityIdentifier("futures-out-outcomes")
         }
-    }
-}
-
-/// `#15378` Fault 4: what stands where the chart would be while no option still in play has a
-/// recent probability. No line is drawn, least of all for an option that is out.
-struct NoRecentProbabilityChartCard15378: View {
-    let title: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(EventAtlasStates11666.noRecentPrice)
-                .font(.subheadline)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(DS.cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(DS.border, lineWidth: 0.75)
-        )
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("futures-no-recent-probability-chart")
     }
 }

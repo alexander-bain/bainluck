@@ -600,7 +600,7 @@ struct CalibrationSurfaceView: View {
     private func sourceRowAccessibilityLabel(_ row: CalSourceRow) -> String {
         switch row.state {
         case .noCohortData:
-            return "\(row.name), no outcomes in this group, not ranked"
+            return "\(row.name), no outcomes in this cohort, not ranked"
         case .censored:
             return "\(row.name), \(CalibrationRowOrdering.censoredPopulationText(outcomes: row.n, winners: row.winners)) Not ranked"
         case .measured:
@@ -637,7 +637,7 @@ struct CalibrationSurfaceView: View {
             // activity the predicate never measured — it tests whether the price
             // moved — which is the claim L2-236's surviving ban exists to stop.
             cardSection("Does a probability that moves predict better?",
-                        sub: "The calibration curve split by whether the probability moved after opening. The two groups differ in source, category and market-shape mix, so whichever side lands lower here is an observed ordering \u{2014} not evidence that trading caused it.") {
+                        sub: "The calibration curve split by whether the probability moved after opening. The two cohorts differ in source, category and market-shape mix, so whichever side lands lower here is an observed ordering \u{2014} not evidence that trading caused it.") {
                 // #8504 (web #6176): the lines were green (moved) and red
                 // (unchanged) — the good/bad pair, on a chart whose whole subject
                 // is which cohort sits nearer the diagonal — while the cards below
