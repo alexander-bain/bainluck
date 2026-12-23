@@ -25,6 +25,27 @@ enum EvolutionTimeRange: String, CaseIterable, Identifiable {
     func label(seasonWord: String) -> String {
         self == .season ? seasonWord : rawValue
     }
+
+    /// #14887 — the plain word on the small card's own choice.
+    var cardLabel14887: String {
+        switch self {
+        case .season: return "All"
+        case .week: return "7 days"
+        case .day: return "24 hours"
+        case .tournament, .today: return rawValue
+        }
+    }
+
+    /// #14007 — the same range inside "Loading …" and "Couldn't load …".
+    var captionWords14007: String {
+        switch self {
+        case .season: return "all history"
+        case .week: return "7 days"
+        case .day: return "24 hours"
+        case .tournament: return "this event"
+        case .today: return "today"
+        }
+    }
 }
 
 /// What to call the widest range this chart offers.
@@ -370,6 +391,125 @@ enum EvolutionOutcomeColour {
     }
 }
 
+// MARK: - The Whole History (#14007)
+
+/// #14007 — the one read of a market's whole history that a page makes, shared by the small card and
+/// its "Full chart". It lives outside the card's `.task`, which starts again at every price change:
+/// a read that takes ten seconds must not be thrown away and asked for again each time.
+@MainActor
+final class EvolutionFullHistory14007 {
+    struct Payload: Sendable {
+        let timeline: ProbabilityTimelineResponse
+        let settlementResults: [SettlementResult]
+    }
+
+    private(set) var cachedPayload: Payload?
+    private var ask: Task<Payload?, Never>?
+    private var askedAt = ContinuousClock.now
+
+    var isAsking: Bool { ask != nil }
+
+    /// Starts the read, or joins the one already on its way. Nil at the end is a refusal.
+    func start(_ operation: @escaping @Sendable () async -> Payload?) -> Task<Payload?, Never> {
+        if let ask { return ask }
+        let started: Task<Payload?, Never> = Task { @MainActor [weak self] in
+            let result = await operation()
+            guard !Task.isCancelled else { return nil }
+            if let result { self?.cachedPayload = result }
+            self?.ask = nil
+            return result
+        }
+        ask = started
+        askedAt = ContinuousClock.now
+        return started
+    }
+
+    func cancel() {
+        ask?.cancel()
+        ask = nil
+    }
+
+    /// What is left of `grace`, counted from when the read was asked for.
+    func timeLeft(of grace: Duration) -> Duration {
+        max(.zero, grace - askedAt.duration(to: ContinuousClock.now))
+    }
+
+    /// The whole history if it is here, or comes inside what is left of `grace`. Otherwise nil, and
+    /// a read still on its way goes on.
+    func answer(within grace: Duration) async -> Payload? {
+        if let cachedPayload { return cachedPayload }
+        guard let ask, timeLeft(of: grace) > .zero else { return nil }
+        return await Self.first(from: ask, within: timeLeft(of: grace))
+    }
+
+    private static func first(
+        from ask: Task<Payload?, Never>, within budget: Duration
+    ) async -> Payload? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Payload?, Never>) in
+            var settled = false
+            var timeoutTask: Task<Void, Never>?
+            var observerTask: Task<Void, Never>?
+
+            func finish(_ value: Payload?) {
+                guard !settled else { return }
+                settled = true
+                timeoutTask?.cancel()
+                observerTask?.cancel()
+                continuation.resume(returning: value)
+            }
+
+            observerTask = Task { @MainActor in
+                let result = await ask.value
+                finish(result)
+            }
+
+            timeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: budget)
+                finish(nil)
+            }
+        }
+    }
+
+    /// Puts a newer, shorter read on the end of the history in hand, so a price change never asks
+    /// for months again.
+    func extend(with recent: Payload) {
+        guard let whole = cachedPayload else { return }
+        let regraded = Set(recent.settlementResults.map(\.name))
+        cachedPayload = Payload(
+            timeline: Self.extending(whole.timeline, with: recent.timeline),
+            settlementResults: whole.settlementResults.filter { !regraded.contains($0.name) }
+                + recent.settlementResults
+        )
+    }
+
+    /// `whole` with the numbers of now, and every newer reading, from `recent`. Each point is one a
+    /// server sent: none is moved, averaged or made up, and lines on two different scales are never
+    /// joined into one.
+    static func extending(
+        _ whole: ProbabilityTimelineResponse, with recent: ProbabilityTimelineResponse
+    ) -> ProbabilityTimelineResponse {
+        let sameScale = whole.effectiveRepresentation == recent.effectiveRepresentation
+            && VerifiedTitleHistory.needsCanonicalHistory(for: whole)
+                == VerifiedTitleHistory.needsCanonicalHistory(for: recent)
+        let end = whole.timeline.last?.timestamp.asDate ?? Date.distantPast
+        let newer = sameScale
+            ? recent.timeline.filter { ($0.timestamp.asDate ?? Date.distantPast) >= end } : []
+        let replaced = Set(newer.map(\.timestamp))
+        let current = Set(recent.outcomes.map(\.name))
+        var joined = sameScale ? recent : whole
+        joined.timeline = whole.timeline.filter { !replaced.contains($0.timestamp) } + newer
+        // A name the newer read left out keeps its line, and says no number of now.
+        joined.outcomes = recent.outcomes
+            + whole.outcomes.filter { !current.contains($0.name) }.map { $0.withholdingCurrent() }
+        let added = joined.timeline.count - whole.timeline.count
+        joined.observationTimes = whole.observationTimes.map { $0 + added }
+        joined.coverageHours = whole.coverageHours
+        joined.historyRange = whole.historyRange
+        joined.servedHours = whole.servedHours
+        return joined
+    }
+}
+
 // MARK: - EvolutionChartView
 
 /// Multi-outcome probability evolution chart with interactive crosshair,
@@ -380,44 +520,6 @@ enum EvolutionOutcomeColour {
 /// chart's arrival (#2911) after sitting with zero call sites: a dead chart in
 /// a tree whose next job is "every chart becomes a primitive" is a thing
 /// somebody eventually ports.
-/// Prefetches the full-range history behind the 7-day Market Details chart without
-/// mutating or redrawing the small chart (#14465). Kept non-ObservableObject deliberately
-/// so background completion triggers zero SwiftUI updates on the parent view.
-@MainActor
-final class EvolutionFullHistoryPrefetcher14465 {
-    struct Payload: Sendable {
-        let timeline: ProbabilityTimelineResponse
-        let settlementResults: [SettlementResult]
-    }
-
-    private(set) var hasStarted = false
-    private(set) var cachedPayload: Payload?
-    private var inFlightTask: Task<Payload?, Never>?
-
-    func startIfNeeded(_ operation: @escaping @Sendable () async -> Payload?) {
-        guard !hasStarted else { return }
-        hasStarted = true
-        inFlightTask = Task { @MainActor [weak self] in
-            let result = await operation()
-            guard !Task.isCancelled, let result else { return nil }
-            self?.cachedPayload = result
-            return result
-        }
-    }
-
-    func awaitResult() async -> Payload? {
-        if let cachedPayload {
-            return cachedPayload
-        }
-        return await inFlightTask?.value
-    }
-
-    func cancel() {
-        inFlightTask?.cancel()
-        inFlightTask = nil
-    }
-}
-
 struct EvolutionChartView: View {
     typealias TimelineFetcher = @Sendable (
         _ marketId: Int,
@@ -453,9 +555,9 @@ struct EvolutionChartView: View {
     /// parent Atlas futures presentation (`"No recent probability"` or settled states), so the
     /// leaderboard `Prob` column withholds those rows (`"—"`) even on `.source` boards like `108629`.
     var withheldCurrentOutcomeIds: Set<Int> = []
-    /// Ruling 192-A: first-screen chart has zero picker, zero time-range chips, and zero
-    /// Sum / Top N controls; plots the named headline contenders with right-edge labels;
-    /// moves time range into `"Full chart ↗"`; and links `"All N … ›"` in the footer.
+    /// Ruling 192-A: the first-screen chart has no picker and no Sum / Top N controls; it plots the
+    /// named headline contenders and links `"All N … ›"` in the footer. #14887 put the time choices
+    /// (All, 7 days, 24 hours) back on the card and the names above the plot.
     var firstScreenCompact192A: Bool = true
     var isPresentedFullscreen192A: Bool = false
     var chartTitle192A: String = "Chance over time"
@@ -468,7 +570,10 @@ struct EvolutionChartView: View {
     var onTimelineOutcomesLoaded: (([TimelineOutcomeMeta]) -> Void)? = nil
     var firstScreenOutcomeLimit192A: Int = 50
     var initialSelectedRange: EvolutionTimeRange = .week
-    var prefetchedFullHistory14465: EvolutionFullHistoryPrefetcher14465? = nil
+    /// #14007 — the page's one read of the whole history; the small card hands its own to "Full chart".
+    var fullHistory14007: EvolutionFullHistory14007? = nil
+    /// #14007 — how long the small card waits for the whole history before it draws the week.
+    var wholeHistoryGrace14007: Duration = .seconds(2)
     var timelineFetcher: TimelineFetcher? = nil
     var historyFetcher: HistoryFetcher? = nil
 
@@ -492,13 +597,21 @@ struct EvolutionChartView: View {
     @State private var selectedRange: EvolutionTimeRange = .week
     @State private var crosshair: CrosshairData?
     @State private var showFullscreenChartSheet192A = false
-    @State private var inlineFullHistoryPrefetcher14465 = EvolutionFullHistoryPrefetcher14465()
+    @State private var ownFullHistory14007 = EvolutionFullHistory14007()
+    /// #14007 — on the small card `selectedRange` is always the range that is DRAWN. These are the one
+    /// still on its way and the one that did not come; the caption names them beside it.
+    @State private var pendingRange14007: EvolutionTimeRange?
+    @State private var refusedRange14007: EvolutionTimeRange?
 
     /// The window the loaded payload was ASKED for, kept so the coverage note can
     /// compare it against the coverage that came back. Written by `loadData` on
     /// every fetch, because `selectedRange` alone does not say it (`.tournament`
     /// computes its hours from the tournament's own start).
     @State private var requestedHours: Int = 0
+
+    /// #14887 — the y axis's `caption2` at the reader's text size; the small card never draws it
+    /// under `cardAxisPointSize14887`.
+    @ScaledMetric(relativeTo: .caption2) private var scaledPercentSize14887: CGFloat = 11
 
     /// The plot's measured width, for the axis planner's geometric fit. 0 until the
     /// first layout, which the planner reads as "no geometry" and answers from its
@@ -548,7 +661,8 @@ struct EvolutionChartView: View {
         onTimelineOutcomesLoaded: (([TimelineOutcomeMeta]) -> Void)? = nil,
         firstScreenOutcomeLimit192A: Int = 50,
         initialSelectedRange: EvolutionTimeRange = .week,
-        prefetchedFullHistory14465: EvolutionFullHistoryPrefetcher14465? = nil,
+        fullHistory14007: EvolutionFullHistory14007? = nil,
+        wholeHistoryGrace14007: Duration = .seconds(2),
         timelineFetcher: TimelineFetcher? = nil,
         historyFetcher: HistoryFetcher? = nil
     ) {
@@ -573,7 +687,8 @@ struct EvolutionChartView: View {
         self.onTimelineOutcomesLoaded = onTimelineOutcomesLoaded
         self.firstScreenOutcomeLimit192A = firstScreenOutcomeLimit192A
         self.initialSelectedRange = initialSelectedRange
-        self.prefetchedFullHistory14465 = prefetchedFullHistory14465
+        self.fullHistory14007 = fullHistory14007
+        self.wholeHistoryGrace14007 = wholeHistoryGrace14007
         self.timelineFetcher = timelineFetcher
         self.historyFetcher = historyFetcher
         _selectedRange = State(initialValue: initialSelectedRange)
@@ -589,7 +704,7 @@ struct EvolutionChartView: View {
             }
         } else if isPresentedFullscreen192A,
                   initialSelectedRange == .season,
-                  let cached = prefetchedFullHistory14465?.cachedPayload {
+                  let cached = fullHistory14007?.cachedPayload {
             _data = State(initialValue: cached.timeline)
             _settlementResults = State(initialValue: cached.settlementResults)
             _loading = State(initialValue: false)
@@ -604,6 +719,10 @@ struct EvolutionChartView: View {
             _settlementResults = State(initialValue: [])
             _loading = State(initialValue: true)
             _requestedHours = State(initialValue: 0)
+            if firstScreenCompact192A, !isPresentedFullscreen192A, !Self.hasStarted14007(tournamentStart) {
+                // #14007 — the small card opens on the whole history, named as loading until it is drawn.
+                _pendingRange14007 = State(initialValue: EvolutionTimeRange.season)
+            }
             if let names = headlineContenderNames, !names.isEmpty {
                 _selectedNames = State(initialValue: Set(names))
             }
@@ -635,6 +754,11 @@ struct EvolutionChartView: View {
     }
 
     private var hasTournamentDates: Bool { parsedTournamentStart != nil }
+
+    /// A tournament under way opens on its own event, not on the whole history.
+    private static func hasStarted14007(_ tournamentStart: String?) -> Bool {
+        tournamentStart?.asDate.map { $0 <= Date() } ?? false
+    }
 
     private var roundBoundaries: [EvolutionRoundBoundary] {
         guard let start = parsedTournamentStart else { return [] }
@@ -697,6 +821,7 @@ struct EvolutionChartView: View {
                     windowPoints: chartEntries.count,
                     windowInstants: windowInstants,
                     totalInstants: totalInstants,
+                    mayHaveOlder: mayHaveOlder14007,
                     windowWord: windowWord,
                     historyRange: data?.historyRange
                 ) {
@@ -707,7 +832,7 @@ struct EvolutionChartView: View {
                         emptyState(copy.note, hint: copy.hint)
                         if let note = archiveNote {
                             Text(note)
-                                .font(.caption2)
+                                .font(noteFont14887)
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal)
@@ -725,17 +850,12 @@ struct EvolutionChartView: View {
                     )
                 case .plot:
                     VStack(spacing: 0) {
-                        if isFirstScreenInline192A {
-                            firstScreenHeaderBar192A
-                        } else {
-                            controlBar
-                        }
+                        controlBar
                         historyCaptionRow
                         chartSection
                         if let note = Self.coverageNote(
-                            coverageHours: data?.coverageHours,
-                            observationTimes: data?.observationTimes,
-                            requestedHours: requestedHours,
+                            coverageHours: data?.coverageHours, observationTimes: notedReadings14007,
+                            requestedHours: notedHours14007, servedHours: data?.servedHours,
                             historyRange: data?.historyRange
                         ) ?? Self.heldSteadyNote(
                             series: plottedSeries,
@@ -743,7 +863,7 @@ struct EvolutionChartView: View {
                             windowWord: windowWord
                         ) {
                             Text(note)
-                                .font(.caption2)
+                                .font(noteFont14887)
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal)
@@ -751,7 +871,7 @@ struct EvolutionChartView: View {
                         }
                         if let note = archiveNote {
                             Text(note)
-                                .font(.caption2)
+                                .font(noteFont14887)
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal)
@@ -761,10 +881,10 @@ struct EvolutionChartView: View {
                         if crosshair != nil {
                             crosshairTooltip
                         }
-                        if isFirstScreenInline192A {
-                            firstScreenFooterBar192A
-                        } else {
+                        if !isFirstScreenInline192A {
                             leaderboardGrid
+                        } else if hasFooter14887 {
+                            firstScreenFooterBar192A
                         }
                     }
                     .background(Color.cardBackground)
@@ -780,41 +900,45 @@ struct EvolutionChartView: View {
             refreshToken: Self.loadKeyRefreshToken(hasLoadedData: data != nil, refreshToken: refreshToken),
             expectation: expectation
         )) {
-            if preloadedTimeline != nil {
-                startBackgroundFullHistoryPrefetchIfNeeded()
-                return
-            }
+            if preloadedTimeline != nil { return }
             if isPresentedFullscreen192A,
                data != nil,
                initialSelectedRange == .season,
-               prefetchedFullHistory14465?.cachedPayload != nil {
+               fullHistory14007?.cachedPayload != nil {
                 return
             }
             if data == nil, hasTournamentDates, let start = parsedTournamentStart, start <= Date() {
                 selectedRange = .tournament
             }
+            // The small card's own ask, while it is still out. No single request lives longer than
+            // half a minute; past that this chart asks for itself.
             if isPresentedFullscreen192A,
                data == nil,
                selectedRange == .season,
-               let prefetcher = prefetchedFullHistory14465,
-               let prefetched = await prefetcher.awaitResult() {
+               let whole = await fullHistory14007?.answer(within: .seconds(30)) {
                 guard !Task.isCancelled else { return }
-                data = prefetched.timeline
-                settlementResults = prefetched.settlementResults
+                data = whole.timeline
+                settlementResults = whole.settlementResults
                 requestedHours = 4320
                 if selectedNames.isEmpty {
-                    selectedNames = Set(prefetched.timeline.outcomes.prefix(3).map(\.name))
+                    selectedNames = Set(whole.timeline.outcomes.prefix(3).map(\.name))
                 }
                 error = nil
                 loading = false
                 return
             }
+            if pendingRange14007 == .season, !wholeHistory14007.isAsking {
+                readWholeHistory14007()
+                // Its request goes out ahead of the week's.
+                await Task.yield()
+            }
             await loadData()
         }
         .onDisappear {
             requestGeneration += 1
-            if !showFullscreenChartSheet192A {
-                (prefetchedFullHistory14465 ?? inlineFullHistoryPrefetcher14465).cancel()
+            // The page closed. "Full chart" shares this read and leaves it running.
+            if isFirstScreenInline192A, !showFullscreenChartSheet192A {
+                wholeHistory14007.cancel()
             }
         }
         .sheet(isPresented: $showFullscreenChartSheet192A) {
@@ -840,8 +964,8 @@ struct EvolutionChartView: View {
                         preloadedTimeline: hasTournamentDates ? (preloadedTimeline != nil ? data : nil) : nil,
                         referenceNow: referenceNow,
                         firstScreenOutcomeLimit192A: 50,
-                        initialSelectedRange: hasTournamentDates ? .tournament : .season,
-                        prefetchedFullHistory14465: hasTournamentDates ? nil : (prefetchedFullHistory14465 ?? inlineFullHistoryPrefetcher14465),
+                        initialSelectedRange: Self.hasStarted14007(tournamentStart) ? .tournament : .season,
+                        fullHistory14007: Self.hasStarted14007(tournamentStart) ? nil : wholeHistory14007,
                         timelineFetcher: timelineFetcher,
                         historyFetcher: historyFetcher
                     )
@@ -862,11 +986,113 @@ struct EvolutionChartView: View {
     }
 
     private var firstScreenHeaderBar192A: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            firstScreenTitleRow192A
+            rangeCaptionRow14007
+            rangeChoices14887
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
+    }
+
+    /// The size of the small card's own notes; "Full chart" keeps the leaderboard's.
+    private var noteFont14887: Font { isFirstScreenInline192A ? .footnote : .caption2 }
+
+    private var rangeCaptionRow14007: some View {
+        let first = selectedRange == .season ? firstDrawnReading14007 : nil
+        return ZStack(alignment: .topLeading) {
+            // The usual wording while it loads, unseen: at large text sizes it takes more lines, and
+            // nothing under a reader's finger may move when the history arrives.
+            Text("Past 7 days · Loading all history")
+                .hidden()
+            Text(Self.rangeCaption14007(
+                drawn: data == nil ? nil : selectedRange, since: first, servedHours: data?.servedHours,
+                pending: pendingRange14007 ?? (data == nil ? selectedRange : nil),
+                refused: refusedRange14007, timeZone: timeZone))
+                .foregroundStyle(DS.textSecondaryReadable)
+        }
+        .font(noteFont14887)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// When the first reading on the small card's lines was taken.
+    private var firstDrawnReading14007: Date? {
+        let names = effectiveSelected
+        return data?.timeline.first { entry in names.contains { entry.outcomes[$0] != nil } }?.timestamp.asDate
+    }
+
+    /// #14007 — the range on screen in words, and beside it the one still coming or the one that did not
+    /// come. The small card is never without it, so a week can never pass for the whole history.
+    static func rangeCaption14007(
+        drawn: EvolutionTimeRange?, since first: Date?, servedHours: Int?,
+        pending: EvolutionTimeRange?, refused: EvolutionTimeRange?, timeZone: TimeZone = .current
+    ) -> String {
+        let coming = pending.map { "Loading \($0.captionWords14007)" }
+        guard let drawn else { return coming ?? "Loading" }
+        // A server that is not ready may answer with less than was asked for.
+        func past(_ asked: Int) -> String {
+            let hours = min(servedHours ?? asked, asked)
+            return hours > 24 && hours % 24 == 0 ? "Past \(hours / 24) days" : "Past \(hours) hours"
+        }
+        let range: String
+        switch drawn {
+        case .season:
+            var style = Date.FormatStyle.dateTime.month(.abbreviated).day().year()
+            style.timeZone = timeZone
+            range = first.map { "Since \($0.formatted(style))" } ?? "All history"
+        case .week: range = past(168)
+        case .day: range = past(24)
+        case .tournament: range = "This event"
+        case .today: range = "Today"
+        }
+        if let coming { return "\(range) · \(coming)" }
+        if let refused { return "\(range) · Couldn't load \(refused.captionWords14007)" }
+        return range
+    }
+
+    /// #14887 — the time choices, on the card itself. The lit one is the range that is drawn; one that
+    /// was tapped and is still on its way has a line around it.
+    private var rangeChoices14887: some View {
+        let lit = data == nil ? (pendingRange14007 ?? selectedRange) : selectedRange
+        return FlowLayout(spacing: 8) {
+            ForEach(availableRanges.filter { $0 != .today }) { range in
+                Button {
+                    chooseRange14887(range)
+                } label: {
+                    Text(range.cardLabel14887)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(range == lit ? DS.blueReadable : DS.textSecondaryReadable)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(
+                            range == lit ? DS.blueReadable.opacity(0.15) : Color.groupedBackground,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(DS.blueReadable, lineWidth: 1.5)
+                                .opacity(range == pendingRange14007 && range != lit ? 1 : 0)
+                        )
+                        // A 44-point target around a 36-point button.
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(range == lit ? .isSelected : [])
+            }
+        }
+    }
+
+    private var firstScreenTitleRow192A: some View {
         let fullChartButton = Button {
             showFullscreenChartSheet192A = true
         } label: {
             Text("Full chart ↗")
-                .font(.caption.weight(.semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(DS.textSecondaryReadable)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -896,27 +1122,30 @@ struct EvolutionChartView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
+    }
+
+    /// The footer says how the lines go together and opens the whole field. With neither, there is none.
+    private var hasFooter14887: Bool {
+        footerCaption192A != nil || (allFieldButtonLabel != nil && onOpenAllField != nil)
     }
 
     private var firstScreenFooterBar192A: some View {
-        let captionText = footerCaption192A ?? "Past 7 days · Tap Full chart for more"
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             Divider()
                 .padding(.horizontal, 14)
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(captionText)
-                        .font(.caption2)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: true, vertical: false)
+                    if let footerCaption192A {
+                        Text(footerCaption192A)
+                            .font(.footnote)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     Spacer(minLength: 4)
                     if let label = allFieldButtonLabel, let onOpenAllField {
                         Button(action: onOpenAllField) {
                             Text(label)
-                                .font(.caption.weight(.semibold))
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(Color.blue)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -925,15 +1154,17 @@ struct EvolutionChartView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(captionText)
-                        .font(.caption2)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.leading)
+                    if let footerCaption192A {
+                        Text(footerCaption192A)
+                            .font(.footnote)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                    }
                     if let label = allFieldButtonLabel, let onOpenAllField {
                         Button(action: onOpenAllField) {
                             Text(label)
-                                .font(.caption.weight(.semibold))
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(Color.blue)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .multilineTextAlignment(.leading)
@@ -1002,7 +1233,7 @@ struct EvolutionChartView: View {
             }
             if retryable {
                 Button {
-                    Task { await loadData(forceFresh: true) }
+                    Task { await loadAgain14007(forceFresh: true) }
                 } label: {
                     Label("Retry", systemImage: "arrow.clockwise")
                         .font(.caption)
@@ -1024,6 +1255,11 @@ struct EvolutionChartView: View {
         loading = data == nil
         errorIsRetryable = false
         let useFresh = forceFresh || refreshToken > 0
+        // #14007 — the range the reader is waiting for, else the one drawn. Months are read once a
+        // page: with them in hand the small card reads the week and puts it on their end.
+        let coming = pendingRange14007 == .season ? nil : pendingRange14007
+        let wanted = coming ?? selectedRange
+        let readRange: EvolutionTimeRange = isFirstScreenInline192A && wanted == .season ? .week : wanted
         let requestedTop = Self.requestedTopCount(
             isFirstScreenInline: isFirstScreenInline192A,
             firstScreenLimit: firstScreenOutcomeLimit192A
@@ -1043,9 +1279,9 @@ struct EvolutionChartView: View {
         }
         let speculativeHistoryTask: Task<Result<FuturesHistoryResponse, Error>, Never>? =
             (!needsVerifiedUpfront && isFirstScreenInline192A)
-            ? Task { [marketId, selectedRange, hours, parsedTournamentStart, requestedTop, useFresh, resolvedHistoryFetcher] in
+            ? Task { [marketId, readRange, hours, parsedTournamentStart, requestedTop, useFresh, resolvedHistoryFetcher] in
                 let specHours: Int = {
-                    switch selectedRange {
+                    switch readRange {
                     case .season: return 4320
                     case .week: return hours
                     case .tournament:
@@ -1056,7 +1292,7 @@ struct EvolutionChartView: View {
                     case .day, .today: return 24
                     }
                 }()
-                let specFullRange = EvolutionFullRange.asksForFullHistory(selectedRange)
+                let specFullRange = EvolutionFullRange.asksForFullHistory(readRange)
                 do {
                     let fetched = try await resolvedHistoryFetcher(
                         marketId,
@@ -1075,7 +1311,7 @@ struct EvolutionChartView: View {
 
         do {
             let fetchHours: Int
-            switch selectedRange {
+            switch readRange {
             case .season:
                 // #683: a floor, not the bound — `range=full` below asks the server
                 // for the whole recovered history; an older server serves just this.
@@ -1093,7 +1329,7 @@ struct EvolutionChartView: View {
             case .today:
                 fetchHours = 24
             }
-            let fullRange = EvolutionFullRange.asksForFullHistory(selectedRange)
+            let fullRange = EvolutionFullRange.asksForFullHistory(readRange)
             // #10244: a verified detail draws `/history`'s de-vigged lines, asked
             // alongside the timeline so the chart costs no extra round trip.
             async let detailHistory = Self.verifiedHistoryLines(
@@ -1107,7 +1343,7 @@ struct EvolutionChartView: View {
             guard !Task.isCancelled, generation == requestGeneration else { return }
             let withholds: Bool
             switch agreement.step(result, generation: .init(
-                refreshToken: refreshToken, range: selectedRange.rawValue, expectation: expectation)) {
+                refreshToken: refreshToken, range: readRange.rawValue, expectation: expectation)) {
             case .refetch:
                 // Discarded, never drawn: one more read for this generation.
                 await loadData(forceFresh: true)
@@ -1131,10 +1367,21 @@ struct EvolutionChartView: View {
                 speculativeHistoryTask?.cancel()
             }
             guard !Task.isCancelled, generation == requestGeneration else { return }
+            await giveWholeHistoryItsGrace14007()
+            guard !Task.isCancelled, generation == requestGeneration,
+                  coming == nil || coming == pendingRange14007 else { return }
             withholdsCurrent = withholds
             data = lines.map { VerifiedTitleHistory.drawing($0, over: result) } ?? result
             settlementResults = lines.map { VerifiedTitleHistory.settlementResults($0, over: result) } ?? []
             requestedHours = fetchHours
+            if let coming {
+                selectedRange = coming
+                pendingRange14007 = nil
+            }
+            if isFirstScreenInline192A, let data {
+                wholeHistory14007.extend(with: .init(timeline: data, settlementResults: settlementResults))
+                if selectedRange == .season { drawWholeHistory14007() }
+            }
             if selectedNames.isEmpty {
                 selectedNames = Set(result.outcomes.prefix(3).map(\.name))
             }
@@ -1143,25 +1390,30 @@ struct EvolutionChartView: View {
             if let outcomes = data?.outcomes {
                 onTimelineOutcomesLoaded?(outcomes)
             }
-            startBackgroundFullHistoryPrefetchIfNeeded()
         } catch let apiError as APIError {
             guard !Task.isCancelled, generation == requestGeneration else { return }
             if apiError.isCancellation {
                 // Task cancelled (e.g. view disappeared) — don't show error
                 return
             }
+            await giveWholeHistoryItsGrace14007()
+            guard !Task.isCancelled, generation == requestGeneration else { return }
+            let keepsChart = keepsTheChart14007(without: coming)
             if let seconds = FuturesPriceReadCooldown.timelineRetrySeconds(for: apiError) {
-                self.error = "Probabilities are temporarily unavailable. Trying again shortly."
-                errorIsRetryable = true
-                loading = false
+                if !keepsChart {
+                    self.error = "Probabilities are temporarily unavailable. Trying again shortly."
+                    errorIsRetryable = true
+                    loading = false
+                }
                 // A successful detail must not strand its chart after the last
                 // invalidation. Retry transport failures boundedly; respect a
                 // server cooldown when the response provides one.
                 try? await Task.sleep(nanoseconds: UInt64(min(seconds, 86_400) * 1_000_000_000))
                 guard !Task.isCancelled, generation == requestGeneration else { return }
-                await loadData()
+                await loadAgain14007()
                 return
             }
+            if keepsChart { return }
             switch apiError {
             case .networkError:
                 self.error = "Connection failed. Check your network."
@@ -1185,6 +1437,9 @@ struct EvolutionChartView: View {
             loading = false
         } catch {
             guard !Task.isCancelled, generation == requestGeneration else { return }
+            await giveWholeHistoryItsGrace14007()
+            guard !Task.isCancelled, generation == requestGeneration,
+                  !keepsTheChart14007(without: coming) else { return }
             self.error = "Failed to load timeline"
             errorIsRetryable = true
             loading = false
@@ -1196,28 +1451,45 @@ struct EvolutionChartView: View {
     private static func verifiedHistoryLines(
         marketId: Int,
         hours: Int,
+        top: Int = 50,
         fullRange: Bool,
         when verified: Bool,
         fetcher: HistoryFetcher? = nil
     ) async throws -> FuturesHistoryResponse? {
         guard verified else { return nil }
         if let fetcher {
-            return try await fetcher(marketId, hours, 50, fullRange, false)
+            return try await fetcher(marketId, hours, top, fullRange, false)
         }
         return try await APIClient.shared.fetchFuturesHistory(
             marketId: marketId, hours: hours, fullRange: fullRange)
     }
 
-    /// Starts one background full-range read after the 7-day Market Details chart has painted (#14465).
-    /// Results are stored in `inlineFullHistoryPrefetcher14465` without mutating the small chart's state.
-    @MainActor
-    private func startBackgroundFullHistoryPrefetchIfNeeded() {
-        guard isFirstScreenInline192A,
-              !hasTournamentDates,
-              EvolutionFullRange.served(data?.historyRange) == nil else {
+    // MARK: - The Small Card's Range (#14007, #14887)
+
+    private var wholeHistory14007: EvolutionFullHistory14007 { fullHistory14007 ?? ownFullHistory14007 }
+
+    /// The small card on a shorter range than "All": what it holds says nothing about older readings.
+    private var mayHaveOlder14007: Bool { isFirstScreenInline192A && selectedRange != .season }
+
+    /// "Only 2 readings seen so far" is about everything there is, so not said of a week.
+    private var notedReadings14007: Int? { mayHaveOlder14007 ? nil : data?.observationTimes }
+
+    /// 0 on the small card, whose caption already says where the line begins: no "only go back" note.
+    private var notedHours14007: Int { isFirstScreenInline192A ? 0 : requestedHours }
+
+    /// Asks for the whole history, or joins the ask already out, and draws it when it comes.
+    private func readWholeHistory14007() {
+        pendingRange14007 = .season
+        refusedRange14007 = nil
+        if let whole = wholeHistory14007.cachedPayload {
+            showWholeHistory14007(whole)
             return
         }
         let marketId = marketId
+        let top = Self.requestedTopCount(
+            isFirstScreenInline: isFirstScreenInline192A,
+            firstScreenLimit: firstScreenOutcomeLimit192A
+        )
         let representation = representation
         let expectation = expectation
         let resolvedTimelineFetcher: TimelineFetcher = timelineFetcher ?? { marketId, top, hours, representation, fullRange, fresh in
@@ -1231,58 +1503,172 @@ struct EvolutionChartView: View {
                 marketId: marketId, hours: hours, topN: topN, fullRange: fullRange, fresh: fresh
             )
         }
-        (prefetchedFullHistory14465 ?? inlineFullHistoryPrefetcher14465).startIfNeeded {
-            await Self.fetchFullHistoryPayload14465(
+        let ask = wholeHistory14007.start {
+            await Self.fetchWholeHistory14007(
                 marketId: marketId,
+                top: top,
                 representation: representation,
                 expectation: expectation,
                 timelineFetcher: resolvedTimelineFetcher,
                 historyFetcher: resolvedHistoryFetcher
             )
         }
+        Task {
+            let whole = await ask.value
+            if whole != nil, data == nil {
+                // The week's answer carries the numbers of now. While there is still time to have
+                // both, the first paint waits for it: one paint, not two.
+                try? await Task.sleep(for: wholeHistory14007.timeLeft(of: wholeHistoryGrace14007))
+            }
+            guard !ask.isCancelled else { return }
+            showWholeHistory14007(whole)
+        }
     }
 
-    private nonisolated static func fetchFullHistoryPayload14465(
+    /// The whole history came: draw it. Or it was refused: what is drawn stays, and the caption says so.
+    private func showWholeHistory14007(_ whole: EvolutionFullHistory14007.Payload?) {
+        guard pendingRange14007 == .season else { return }
+        pendingRange14007 = nil
+        guard let whole else {
+            refusedRange14007 = .season
+            return
+        }
+        if let data {
+            wholeHistory14007.extend(with: .init(timeline: data, settlementResults: settlementResults))
+        } else {
+            withholdsCurrent = expectation.map { !$0.agrees(with: whole.timeline) } ?? false
+        }
+        crosshair = nil
+        drawWholeHistory14007()
+        error = nil
+        loading = false
+        if let outcomes = data?.outcomes {
+            onTimelineOutcomesLoaded?(outcomes)
+        }
+    }
+
+    private func drawWholeHistory14007() {
+        guard let whole = wholeHistory14007.cachedPayload else { return }
+        data = whole.timeline
+        settlementResults = whole.settlementResults
+        selectedRange = .season
+    }
+
+    /// Before the first paint only: the whole history gets what is left of its time, so a card whose
+    /// history is ready never flashes a week first.
+    private func giveWholeHistoryItsGrace14007() async {
+        guard data == nil, pendingRange14007 == .season,
+              let whole = await wholeHistory14007.answer(within: wholeHistoryGrace14007) else { return }
+        showWholeHistory14007(whole)
+    }
+
+    /// A refused read never takes a drawn chart off the small card. The range that did not come is
+    /// named in the caption, and numbers the page has since moved on from are no longer printed.
+    private func keepsTheChart14007(without coming: EvolutionTimeRange?) -> Bool {
+        guard isFirstScreenInline192A, let data else { return false }
+        if let coming, coming == pendingRange14007 {
+            pendingRange14007 = nil
+            refusedRange14007 = coming
+        }
+        if let expectation, !expectation.agrees(with: data) { withholdsCurrent = true }
+        loading = false
+        return true
+    }
+
+    /// A card with nothing drawn starts over: the whole history first, then the week.
+    private func loadAgain14007(forceFresh: Bool = false) async {
+        if isFirstScreenInline192A, data == nil, !Self.hasStarted14007(tournamentStart) {
+            readWholeHistory14007()
+        }
+        await loadData(forceFresh: forceFresh)
+    }
+
+    /// A tap on one of the card's own choices.
+    private func chooseRange14887(_ range: EvolutionTimeRange) {
+        crosshair = nil
+        refusedRange14007 = nil
+        if data != nil, range == selectedRange {
+            // Back to what is drawn: whatever was on its way is no longer wanted.
+            pendingRange14007 = nil
+            return
+        }
+        guard range != .season else {
+            readWholeHistory14007()
+            // Nothing drawn yet: the week still stands in for it.
+            if data == nil { Task { await loadData() } }
+            return
+        }
+        pendingRange14007 = range
+        if holdsALine14887(for: range) {
+            // Drawn at once from the history in hand, and more finely when its own read comes.
+            drawWholeHistory14007()
+            selectedRange = range
+            pendingRange14007 = nil
+        }
+        Task { await loadData() }
+    }
+
+    /// Whether the whole history in hand has at least two readings inside `range`.
+    private func holdsALine14887(for range: EvolutionTimeRange) -> Bool {
+        let cutoff = Self.timeCutoff(
+            for: range, tournamentStart: parsedTournamentStart, now: referenceNow ?? Date()) ?? Date.distantPast
+        let latest = wholeHistory14007.cachedPayload?.timeline.timeline.suffix(2) ?? []
+        return latest.count == 2 && latest.allSatisfy { ($0.timestamp.asDate ?? Date.distantPast) >= cutoff }
+    }
+
+    /// #14007 — one full ask. A server that is still putting the whole history together answers with a
+    /// shorter chart and says when to ask again; that is waited for, never drawn as "All". Nil is a
+    /// refusal.
+    private nonisolated static func fetchWholeHistory14007(
         marketId: Int,
+        top: Int,
         representation: FuturesRepresentation,
         expectation: VerifiedTitleChartExpectation?,
         timelineFetcher: @escaping TimelineFetcher,
         historyFetcher: @escaping HistoryFetcher
-    ) async -> EvolutionFullHistoryPrefetcher14465.Payload? {
+    ) async -> EvolutionFullHistory14007.Payload? {
         let fullHours = 4320
         do {
-            async let detailHistory = verifiedHistoryLines(
-                marketId: marketId,
-                hours: fullHours,
-                fullRange: true,
-                when: VerifiedTitleHistory.drawsSourceHistory(
-                    detail: expectation?.representation,
-                    response: nil
-                ),
-                fetcher: historyFetcher
-            )
-            let result = try await timelineFetcher(marketId, 50, fullHours, representation, true, false)
-            guard !Task.isCancelled else { return nil }
-            var lines = try await detailHistory
-            if lines == nil, VerifiedTitleHistory.drawsSourceHistory(
-                detail: expectation?.representation,
-                response: result.effectiveRepresentation
-            ) || VerifiedTitleHistory.needsCanonicalHistory(for: result) {
-                lines = try await verifiedHistoryLines(
+            for triesLeft in (0..<3).reversed() {
+                async let detailHistory = verifiedHistoryLines(
                     marketId: marketId,
                     hours: fullHours,
+                    top: top,
                     fullRange: true,
-                    when: true,
+                    when: VerifiedTitleHistory.drawsSourceHistory(
+                        detail: expectation?.representation,
+                        response: nil
+                    ),
                     fetcher: historyFetcher
                 )
+                let result = try await timelineFetcher(marketId, top, fullHours, representation, true, false)
+                guard !Task.isCancelled else { return nil }
+                var lines = try await detailHistory
+                if lines == nil, VerifiedTitleHistory.drawsSourceHistory(
+                    detail: expectation?.representation,
+                    response: result.effectiveRepresentation
+                ) || VerifiedTitleHistory.needsCanonicalHistory(for: result) {
+                    lines = try await verifiedHistoryLines(
+                        marketId: marketId,
+                        hours: fullHours,
+                        top: top,
+                        fullRange: true,
+                        when: true,
+                        fetcher: historyFetcher
+                    )
+                }
+                guard !Task.isCancelled else { return nil }
+                let drawn = lines.map { VerifiedTitleHistory.drawing($0, over: result) } ?? result
+                if EvolutionFullRange.broughtTheWholeHistory(drawn) {
+                    return EvolutionFullHistory14007.Payload(
+                        timeline: drawn,
+                        settlementResults: lines.map { VerifiedTitleHistory.settlementResults($0, over: result) } ?? []
+                    )
+                }
+                guard triesLeft > 0, drawn.preparingFullRange == true else { return nil }
+                try await Task.sleep(for: .seconds(min(max(drawn.retryAfterSeconds ?? 20, 1), 60)))
             }
-            guard !Task.isCancelled else { return nil }
-            let resolvedTimeline = lines.map { VerifiedTitleHistory.drawing($0, over: result) } ?? result
-            let resolvedSettlements = lines.map { VerifiedTitleHistory.settlementResults($0, over: result) } ?? []
-            return EvolutionFullHistoryPrefetcher14465.Payload(
-                timeline: resolvedTimeline,
-                settlementResults: resolvedSettlements
-            )
+            return nil
         } catch {
             return nil
         }
@@ -1355,7 +1741,7 @@ struct EvolutionChartView: View {
     private var historyCaptionRow: some View {
         if let caption = historyCaption {
             Text(caption)
-                .font(.caption2)
+                .font(noteFont14887)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1644,6 +2030,9 @@ struct EvolutionChartView: View {
     static let axisLabelBasePointSize: CGFloat = 9
     static let axisLabelMaxPointSize: CGFloat = 16
 
+    /// #14887 — neither axis of the small card is drawn smaller than the page's own text.
+    static let cardAxisPointSize14887: CGFloat = 15
+
     /// What the date axis draws: a stride at the reader's size, or — when no stride
     /// at that size puts two ticks inside the window — the window's first and last
     /// instant, at the reader's size.
@@ -1665,13 +2054,13 @@ struct EvolutionChartView: View {
     struct AxisLayout: Equatable {
         let plan: OddsChartView.XAxisPlan
         let pointSize: CGFloat
-        /// Set only for the endpoints fallback: the two instants to label.
+        /// Set only for the endpoints fallback: the instants to label.
         let endpoints: [Date]?
     }
 
     static func axisLayout(
         for dates: [Date], plotWidth: CGFloat, maxPointSize: CGFloat,
-        calendar: Calendar = .current
+        calendar: Calendar = .current, labelsTheMiddle: Bool = false
     ) -> AxisLayout {
         let size = max(maxPointSize, axisLabelBasePointSize)
         let plan = axisPlan(
@@ -1682,7 +2071,9 @@ struct EvolutionChartView: View {
             return AxisLayout(plan: plan, pointSize: size, endpoints: nil)
         }
         let span = hi.timeIntervalSince(lo)
-        if span / nominalSeconds(of: plan) >= 2 {
+        // Past two years the strides run out at these sizes, and the last one names days with no year.
+        let losesTheYear = span >= 730 * 86400 && plan.labelStyle == .calendarDay
+        if span / nominalSeconds(of: plan) >= 2, !losesTheYear {
             return AxisLayout(plan: plan, pointSize: size, endpoints: nil)
         }
         let style = endpointStyle(from: lo, to: hi, calendar: calendar)
@@ -1696,7 +2087,9 @@ struct EvolutionChartView: View {
                 labelCount: 2) {
             endsSize = max(endsSize - 0.5, axisLabelBasePointSize)
         }
-        return AxisLayout(plan: endsPlan, pointSize: endsSize, endpoints: [lo, hi])
+        // The small card's larger dates leave room for a third; `axisTicks` drops it where it crowds.
+        let ends: [Date] = labelsTheMiddle ? [lo, lo.addingTimeInterval(span / 2), hi] : [lo, hi]
+        return AxisLayout(plan: endsPlan, pointSize: endsSize, endpoints: ends)
     }
 
     /// Tick instants chosen once for both the gridlines/reserved row and
@@ -1833,10 +2226,11 @@ struct EvolutionChartView: View {
     /// #683 — a full read the server served `partial` says so first: older prices
     /// exist that are not drawn, so neither sentence below would be true.
     static func coverageNote(
-        coverageHours: Double?, observationTimes: Int?, requestedHours: Int,
+        coverageHours: Double?, observationTimes: Int?, requestedHours: Int, servedHours: Int? = nil,
         historyRange: FuturesHistoryRange? = nil
     ) -> String? {
         if EvolutionFullRange.servedPartially(historyRange) { return EvolutionFullRange.partialNote }
+        if servedHours != nil { return EvolutionFullRange.shorterNote }
         if let seen = observationTimes, seen > 0, seen <= 3 {
             return seen == 1 ? "Only one reading seen so far" : "Only \(seen) readings seen so far"
         }
@@ -1902,13 +2296,14 @@ struct EvolutionChartView: View {
     }
 
     static func cardBody(
-        windowPoints: Int, windowInstants: Int, totalInstants: Int, windowWord: String,
-        historyRange: FuturesHistoryRange? = nil
+        windowPoints: Int, windowInstants: Int, totalInstants: Int, mayHaveOlder: Bool = false,
+        windowWord: String, historyRange: FuturesHistoryRange? = nil
     ) -> CardBody {
         guard windowPoints < 2 else { return .plot }
         return .sparse(sparseCopy(
             windowInstants: windowInstants,
             totalInstants: totalInstants,
+            mayHaveOlder: mayHaveOlder,
             windowWord: windowWord,
             historyRange: historyRange
         ))
@@ -1928,8 +2323,11 @@ struct EvolutionChartView: View {
     /// the card says the one partial sentence instead, as `coverageNote` does over a
     /// plot. A window with earlier readings outside it keeps its own sentence and its
     /// hint — that sentence is about the window, and the widest chip says the rest.
+    ///
+    /// #14007 — `mayHaveOlder`: the response is a week's own read, so what it does not hold is only
+    /// "not in the last 7 days"; "yet" and "so far" would speak for months it never looked at.
     static func sparseCopy(
-        windowInstants: Int, totalInstants: Int, windowWord: String,
+        windowInstants: Int, totalInstants: Int, mayHaveOlder: Bool = false, windowWord: String,
         historyRange: FuturesHistoryRange? = nil
     ) -> SparseCopy {
         // ONE clamp, not two: `guard seen > 0` below already sends every
@@ -1947,7 +2345,9 @@ struct EvolutionChartView: View {
             return SparseCopy(note: EvolutionFullRange.partialNote, hint: nil)
         }
 
-        guard seen > 0 else { return SparseCopy(note: "No probability history yet", hint: nil) }
+        guard seen > 0 || mayHaveOlder else {
+            return SparseCopy(note: "No probability history yet", hint: nil)
+        }
 
         // 🔴 The window count is NOT capped at one. `cardBody` gates on POINTS and
         // this sentence counts INSTANTS, and the two diverge: `chartEntries` only
@@ -1962,6 +2362,7 @@ struct EvolutionChartView: View {
         case 1: windowPhrase = "One reading \(windowWord)"
         default: windowPhrase = "\(inWindow) readings \(windowWord)"
         }
+        if earlier <= 0, mayHaveOlder { return SparseCopy(note: windowPhrase, hint: nil) }
 
         // Nothing older means the window already holds everything the response has,
         // so the window's own name would be noise — and on the widest chip (no
@@ -2032,7 +2433,7 @@ struct EvolutionChartView: View {
     /// **`minimumScaleFactor` was measured and rejected** before this — see
     /// `CalibrationSourceTableGeometry`: SwiftUI scales sibling `Text` together, so
     /// it shrinks every chip in the row to half-rescue one, and still truncates.
-    private var controlBar: some View {
+    private var fullChartBar14887: some View {
         EvolutionControlBar(
             availableRanges: availableRanges,
             selectedRange: $selectedRange,
@@ -2051,6 +2452,16 @@ struct EvolutionChartView: View {
                 Task { await loadData() }
             }
         )
+    }
+
+    /// #14887 — the small card has its own, larger choices in its header.
+    @ViewBuilder
+    private var controlBar: some View {
+        if isFirstScreenInline192A {
+            firstScreenHeaderBar192A
+        } else {
+            fullChartBar14887
+        }
     }
 
     // MARK: - Chart
@@ -2091,15 +2502,16 @@ struct EvolutionChartView: View {
 
     private func lineOpacity(for name: String, isCombined: Bool) -> Double {
         if isCombined { return highlightedName != nil ? 0.45 : 0.9 }
-        if isFirstScreenInline192A {
-            return effectiveSelected.contains(name) ? 1.0 : 0.0
-        }
+        // The small card plots only its own names (`chartEntries`), so nothing on it is dimmed.
+        if isFirstScreenInline192A { return 1.0 }
         let isSelected = effectiveSelected.contains(name)
         let isHighlighted = highlightedName == nil || highlightedName == name
         return isSelected && isHighlighted ? 1 : (isSelected ? 0.2 : 0.1)
     }
 
     private var chartSection: some View {
+        // Read once: a whole history is thousands of points, and each one asks for its line's place.
+        let displayedNames = displayedNames
         let entries = chartEntries
         let ceiling192A = Self.yCeilingPercent192A(entries: entries)
         let bridges = Self.gapBridges(entries)
@@ -2120,8 +2532,10 @@ struct EvolutionChartView: View {
         axisCalendar.timeZone = timeZone
         let axis = Self.axisLayout(
             for: entries.map(\.date), plotWidth: plotWidth,
-            maxPointSize: Self.axisLabelPointSize(at: dynamicTypeSize),
-            calendar: axisCalendar)
+            maxPointSize: max(
+                Self.axisLabelPointSize(at: dynamicTypeSize),
+                isFirstScreenInline192A ? Self.cardAxisPointSize14887 : 0),
+            calendar: axisCalendar, labelsTheMiddle: isFirstScreenInline192A)
         let ticks = Self.axisTicks(
             for: entries.map(\.date), plotWidth: plotWidth,
             axis: axis, calendar: axisCalendar)
@@ -2331,7 +2745,7 @@ struct EvolutionChartView: View {
                     AxisValueLabel {
                         if let v = value.as(Double.self) {
                             Text("\(Int(v.rounded()))%")
-                                .font(.caption2)
+                                .font(.system(size: max(scaledPercentSize14887, Self.cardAxisPointSize14887)))
                                 .monospacedDigit()
                         }
                     }
@@ -2369,7 +2783,11 @@ struct EvolutionChartView: View {
         }
         .chartLegend(.hidden)
 
-        return HStack(alignment: .top, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 0) {
+            if isFirstScreenInline192A {
+                lineNames14887(entries: entries)
+            }
+
             Group {
                 if isFirstScreenInline192A {
                     plotChart.chartYScale(domain: 0...ceiling192A)
@@ -2378,75 +2796,48 @@ struct EvolutionChartView: View {
                 }
             }
             .frame(height: height)
-
-            if isFirstScreenInline192A && !dynamicTypeSize.isAccessibilitySize {
-                rightEdgeLabelsColumn192A(entries: entries, ceiling: ceiling192A)
-                    .frame(width: 104, height: height)
-            }
+            .padding(.horizontal, isFirstScreenInline192A ? 8 : 16)
+            .padding(.vertical, 6)
+            // How a finger-driven test finds the region that used to swallow the
+            // scroll. `.contain` is load-bearing for the same reason it is on
+            // `DiscoverEventCard`: an identifier alone inherits down to every leaf
+            // in the subtree, and a drag test that resolves to an axis label drags
+            // the wrong 30pt frame. `.contain` lands it once, on an element with
+            // the chart's own 280pt frame, without merging or hiding any child.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(Self.scrubSurfaceIdentifier)
         }
-        .padding(.horizontal, isFirstScreenInline192A ? 14 : 16)
-        .padding(.vertical, 6)
-        // How a finger-driven test finds the region that used to swallow the
-        // scroll. `.contain` is load-bearing for the same reason it is on
-        // `DiscoverEventCard`: an identifier alone inherits down to every leaf
-        // in the subtree, and a drag test that resolves to an axis label drags
-        // the wrong 30pt frame. `.contain` lands it once, on an element with
-        // the chart's own 280pt frame, without merging or hiding any child.
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(Self.scrubSurfaceIdentifier)
     }
 
-    private func rightEdgeLabelsColumn192A(
-        entries: [EvolutionPoint],
-        ceiling: Double
-    ) -> some View {
-        let plotTopInset: CGFloat = 8
-        let plotBottomInset: CGFloat = 22
-        let usableHeight = max(40, height - plotTopInset - plotBottomInset)
-        let names = orderedHeadlineNames192A.filter { name in
-            entries.contains { !$0.isCombined && $0.name == name }
-        }
-        let lastProbs: [Double] = names.map { name in
-            let pts = entries.filter { !$0.isCombined && $0.name == name }.sorted { $0.date < $1.date }
-            return pts.last?.probability ?? 0
-        }
-        let rawTargets: [CGFloat] = lastProbs.map { val in
-            let clamped = min(max(val, 0), ceiling)
-            let norm = ceiling > 0 ? (clamped / ceiling) : 0
-            return plotTopInset + usableHeight * CGFloat(1.0 - norm)
-        }
-        let yPositions = EventAtlasGolfTournament11666.decollidedLabelYPositions(
-            targets: rawTargets,
-            minGap: 14,
-            plotHeight: height - plotBottomInset
-        )
-
-        let labels = names.map { name in
-            let current = servedOutcomes.first { $0.name == name }
-            return Self.currentEndLabel192A(name: name, outcome: current)
-        }
-        let sharedLabelFontSize = CardTeamNameSizing.sharedSingleLineFontSize(
-            names: labels,
-            baseSize: 10.5,
-            weight: .bold,
-            availableWidth: 100,
-            minimumScale: 0.68
-        )
-
-        return ZStack(alignment: .topLeading) {
-            ForEach(Array(names.enumerated()), id: \.element) { idx, name in
-                let styleIdx = displayedNames.firstIndex(of: name) ?? idx
-                let color = colorForOutcome(name: name, index: styleIdx)
-                Text(labels[idx])
-                    .font(.system(size: sharedLabelFontSize, weight: .bold).monospacedDigit())
-                    .foregroundStyle(color)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.9)
-                    .allowsTightening(true)
-                    .frame(width: 102, alignment: .leading)
-                    .position(x: 52, y: yPositions[idx])
+    /// #14887 — each drawn line's name and its chance now, in words above the plot. The column they
+    /// replace stood beside it and took 104 points of a phone's width from the line.
+    private func lineNames14887(entries: [EvolutionPoint]) -> some View {
+        let places = displayedNames
+        let outcomes = servedOutcomes
+        let drawn = Set(entries.map(\.name))
+        let names = orderedHeadlineNames192A.filter { drawn.contains($0) }
+        return FlowLayout(spacing: 10) {
+            ForEach(Array(names.enumerated()), id: \.element) { position, name in
+                let index = places.firstIndex(of: name) ?? position
+                let color = colorForOutcome(name: name, index: index)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if differentiateWithoutColor {
+                        DifferentiateWithoutColorSupport.SeriesShapeMark(index: index, color: color, size: 9)
+                    } else {
+                        Circle()
+                            .fill(color)
+                            .frame(width: 9, height: 9)
+                    }
+                    Text(Self.currentEndLabel192A(name: name, outcome: outcomes.first { $0.name == name }))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.top, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// How a tap-driven test finds the chart's touch surface.
@@ -2473,7 +2864,7 @@ struct EvolutionChartView: View {
             Text(mark.name).lineLimit(1)
             Text(mark.outcome.spoken).layoutPriority(1)
         }
-        .font(.caption2.weight(.semibold))
+        .font(noteFont14887.weight(.semibold))
         .foregroundStyle(colorForOutcome(name: mark.name, index: idx))
         .padding(.horizontal, 4)
         .padding(.vertical, 2)
@@ -2546,11 +2937,11 @@ struct EvolutionChartView: View {
         return AnyView(
             VStack(alignment: .leading, spacing: 4) {
                 Text(dateStr)
-                    .font(.caption2)
+                    .font(noteFont14887)
                     .foregroundStyle(.secondary)
                 if let archiveLine {
                     Text(archiveLine)
-                        .font(.caption2)
+                        .font(noteFont14887)
                         .foregroundStyle(.secondary)
                 }
 
@@ -2560,13 +2951,13 @@ struct EvolutionChartView: View {
                             .fill(entry.color)
                             .frame(width: 6, height: 6)
                         Text(entry.name)
-                            .font(.caption2)
+                            .font(noteFont14887)
                             .fontWeight(.medium)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer()
                         Text(String(format: "%.1f%%", entry.probability))
-                            .font(.caption2)
+                            .font(noteFont14887)
                             .fontWeight(.semibold)
                             .monospacedDigit()
                     }
