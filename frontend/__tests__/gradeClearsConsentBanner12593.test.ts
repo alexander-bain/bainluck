@@ -17,8 +17,10 @@ describe("grade buttons clear the consent banner (#12593)", () => {
   it("lifts the labeling inbox's sticky choices above the banner", () => {
     const source = read("app/grade/label/page.tsx");
     expect(source).toContain(
-      "sticky bottom-[calc(4rem+env(safe-area-inset-bottom)+var(--consent-banner-height,0px))]",
+      'style={{ bottom: "calc(var(--label-bar-base) + var(--consent-banner-height, 0px))" }}',
     );
-    expect(source).toContain("md:bottom-[var(--consent-banner-height,0px)]");
+    expect(source).toContain(
+      "[--label-bar-base:calc(4rem+env(safe-area-inset-bottom))] md:[--label-bar-base:0px]",
+    );
   });
 });

@@ -2222,7 +2222,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
             <div
               data-testid="label-choices-container"
-              className={`sticky bottom-[calc(4rem+env(safe-area-inset-bottom)+var(--consent-banner-height,0px))] md:bottom-[var(--consent-banner-height,0px)] z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
+              // The inline bottom adds the cookie banner's height to the class offsets (#12593).
+              style={{ bottom: "calc(var(--label-bar-base) + var(--consent-banner-height, 0px))" }}
+              className={`sticky bottom-16 md:bottom-0 [--label-bar-base:calc(4rem+env(safe-area-inset-bottom))] md:[--label-bar-base:0px] z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
                 pendingFix ? "space-y-2.5" : useTwoByTwo ? "grid grid-cols-2 gap-2" : "space-y-2.5"
               }`}
             >
