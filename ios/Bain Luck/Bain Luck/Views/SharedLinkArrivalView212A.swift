@@ -31,10 +31,13 @@ struct SharedLinkArrivalView212A: View {
         FirstRunLinkHandoffBridge212A.resolvedHeadline(explicit: arrivedHeadline)
     }
 
-    /// The game page's own pair for this appearance (#13764).
     private var colors: (away: Color, home: Color) {
-        let hexes = EventDetailView.teamColorHexes(event, colorScheme: colorScheme)
-        return (Color(hex: hexes.away), Color(hex: hexes.home))
+        TeamTextContrast.cardColors(
+            awayHex: event.awayTeamData?.primaryColor,
+            homeHex: event.homeTeamData?.primaryColor,
+            awaySecondaryHex: event.awayTeamData?.secondaryColor,
+            checkHueFamily: true
+        )
     }
 
     private var headlineModel: EventSportHeadlines12472.Model {

@@ -305,13 +305,13 @@ struct SourceMarkSheet: View {
 
     /// One line of method under the rows. Multi-source blends and scaled
     /// single-source marks print the server's `method` when present and non-empty;
-    /// otherwise multi-source blends print "Bain Luck blend" and one-source marks
+    /// otherwise multi-source blends print "Combined probability" and one-source marks
     /// name that source ("Kalshi's price", "Sportsbooks' price", 145-A / #12873).
     static func method(_ mark: SourceMark) -> String? {
         let served = mark.method?.trimmingCharacters(in: .whitespacesAndNewlines)
         switch mark.state {
         case .blend where mark.sources.count > 1:
-            return (served?.isEmpty == false) ? served : "Bain Luck blend"
+            return (served?.isEmpty == false) ? served : "Combined probability"
         case .blend, .single:
             guard let first = mark.sources.first else { return nil }
             if let served, !served.isEmpty {
