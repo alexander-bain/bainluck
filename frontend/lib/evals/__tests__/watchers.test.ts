@@ -230,8 +230,29 @@ describe("watcher freshness and overdue health (Call 572)", () => {
   it("counts recent verdicts as working and stale verdicts as overdue without mutating runAt", () => {
     const { isWatcherVerdictStale, watcherHealth } = require("@/lib/evals/watchers") as typeof import("@/lib/evals/watchers");
     const list = loadWatchers()!;
+
+    // Historical Nov 17 snapshot fixture (avoids evaluating December dates on a Nov 17 clock).
+    const novDates: Record<string, string> = {
+      "data-quality-watchdog": "2026-11-17T01:10:36Z",
+      "matching-reconciliation": "2026-11-17T13:28:08Z",
+      "anchor-schedule-sentinel-daily": "2026-11-17T06:44:35Z",
+      "flow-sentinel-daily": "2026-11-17T07:22:17Z",
+      "grid-sentinel-daily": "2026-11-06T07:42:15Z",
+      "tournament-register-sentinel-daily": "2026-11-17T07:46:59Z",
+      "horizon-sentinel-daily": "2026-11-17T07:47:08Z",
+      "board-sentinel-daily": "2026-11-17T07:59:39Z",
+      "schedule-sentinel-daily": "2026-11-17T08:00:40Z",
+    };
+    const novList = {
+      ...list,
+      watchers: list.watchers.map((w) =>
+        w.verdict && novDates[w.id]
+          ? { ...w, verdict: { ...w.verdict, runAt: novDates[w.id] } }
+          : w
+      ),
+    };
     const freshNow = new Date("2026-11-17T20:00:00Z");
-    const fresh = watcherHealth(list, freshNow);
+    const fresh = watcherHealth(novList, freshNow);
     expect(fresh.working).toBe(8);
     expect(fresh.foundProblems).toBe(8);
     expect(fresh.overdue).toBe(1); // 2026-11-06 closed_fixed is >48h old on Nov 17
@@ -243,13 +264,17 @@ describe("watcher freshness and overdue health (Call 572)", () => {
     expect(stale.working).toBe(8); // watchdog, matching, anchor, flow, tournament, horizon, board, schedule
     expect(stale.foundProblems).toBe(8);
     expect(stale.foundFixed).toBe(0);
-    expect(stale.overdue).toBe(1); // grid-sentinel-daily
+    expect(stale.overdue).toBe(1); // grid-sentinel-daily (Dec 12 PT / Dec 13 UTC)
     expect(stale.unknown).toBe(3);
     expect(stale.working + stale.overdue + stale.stopped + stale.unknown).toBe(stale.total);
 
     const oldWatcher = list.watchers.find((w) => w.id === "grid-sentinel-daily")!;
     expect(isWatcherVerdictStale(oldWatcher.verdict!, lateNow)).toBe(true);
-    expect(oldWatcher.verdict!.runAt).toMatch(/^2026-11-/);
+    expect(oldWatcher.verdict!.runAt).toBe("2026-12-13T07:28:50Z");
+    expect(oldWatcher.verdict!.receipt.href).toBe(
+      "https://github.com/alexander-bain/bainluck/issues/13927#issuecomment-7668203900"
+    );
+    expect(oldWatcher.verdict!.closed).toEqual([13927]);
     const watchdog = list.watchers.find((w) => w.id === "data-quality-watchdog")!;
     expect(isWatcherVerdictStale(watchdog.verdict!, lateNow)).toBe(false);
     expect(watchdog.verdict!.runAt).toBe("2026-12-23T00:47:31Z");

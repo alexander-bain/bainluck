@@ -199,6 +199,7 @@ describe("evals freshness registry (Call 572)", () => {
       "matching-reconciliation": "2026-11-17T13:28:08Z",
       "anchor-schedule-sentinel-daily": "2026-11-17T06:44:35Z",
       "flow-sentinel-daily": "2026-11-17T07:22:17Z",
+      "grid-sentinel-daily": "2026-11-06T07:42:15Z",
       "tournament-register-sentinel-daily": "2026-11-17T07:46:59Z",
       "horizon-sentinel-daily": "2026-11-17T07:47:08Z",
       "board-sentinel-daily": "2026-11-17T07:59:39Z",

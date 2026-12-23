@@ -225,8 +225,8 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
   {
     id: "grid-sentinel-daily-newest-run",
     label: "Championship-grid check, newest run on GitHub",
-    date: "2026-11-05",
-    href: `${REPO}/issues/12074#issuecomment-6679867488`,
+    date: "2026-12-12",
+    href: `${REPO}/issues/13927#issuecomment-7668203900`,
     usedBy: ["watchers"],
   },
   {

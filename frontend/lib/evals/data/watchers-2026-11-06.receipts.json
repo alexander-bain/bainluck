@@ -94,8 +94,8 @@
     "grid-sentinel-daily": {
       "run": {
         "quote": "Grid Sentinel re-checked GREEN — the MLB grid has 0 real defects (fingerprint `655b9f1d5e2a`). Auto-closing; a future recurrence opens a fresh episode.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12074#issuecomment-6679867488",
-        "posted_at": "2026-11-06T07:42:15Z",
+        "from": "https://github.com/alexander-bain/bainluck/issues/13927#issuecomment-7668203900",
+        "posted_at": "2026-12-13T07:28:50Z",
         "kind": "closed"
       },
       "earlier": {

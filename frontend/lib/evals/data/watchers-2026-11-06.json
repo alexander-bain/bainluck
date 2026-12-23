@@ -120,14 +120,14 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/__init__.py",
       "verdict": {
         "state": "closed_fixed",
-        "run_at": "2026-11-06T07:42:15Z",
+        "run_at": "2026-12-13T07:28:50Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/12074#issuecomment-6679867488"
+          "href": "https://github.com/alexander-bain/bainluck/issues/13927#issuecomment-7668203900"
         },
         "issues": [],
         "closed": [
-          12074
+          13927
         ],
         "fix": null,
         "earlier": 11959
