@@ -1187,6 +1187,10 @@ _DISTRICT_CODE_RE = re.compile(r"\b[A-Z]{2}-\d{1,2}\b")
 # the country list because US presidential markets name the state. Its
 # parliamentary elections are still caught, since no US state has a parliament.
 _FOREIGN_COUNTRY = (
+    # The word in front matters when the country comes last: "President of South
+    # Korea". A US state cannot match, because a country has to follow it.
+    r"(?:(?:north(?:ern)?|south(?:ern)?|d\.?\s?r\.?|"
+    r"(?:democratic\s+)?republic\s+of(?:\s+the)?)\s+)?"
     r"(?:afghan(?:istan)?|albanian?|algerian?|andorran?|angolan?|"
     r"antigua(?:\s+and\s+barbuda)?|argentin(?:a|e|ian)|armenian?|australian?|"
     r"austrian?|azerbaijani?|bahamas|bahamian|bahraini?|bangladeshi?|"

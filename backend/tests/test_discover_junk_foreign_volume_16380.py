@@ -38,6 +38,7 @@ FOREIGN_NATIONAL = (
     "Will any candidate win outright in the first round of the Brazil election?",
     "Who will win the presidential election in Colombia?",
     "Next President of France?",
+    "Next President of South Korea?",
     "Will Marine Le Pen win the French presidency?",
     "Will Jordan Bardella become President of France?",
     "Mexico's next president",
@@ -192,19 +193,71 @@ class TestForeignNationalElections:
     def test_culture_sport_and_tech_pass(self, title: str, category: str) -> None:
         assert is_discover_junk_v9(title, category, volume_24h=VOLUME) is False
 
-    def test_every_country_the_app_knows_is_covered(self) -> None:
-        # "parliamentary" and "prime minister" are foreign by themselves, so the
-        # title uses neither. Georgia is excluded because it is also a US state.
-        home = {"US", "PR", "GE"}
-        missed = [
+    # None of these uses "parliamentary" or "prime minister", which are foreign by
+    # themselves and would hide a country the list does not know.
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            "{} general election winner",
+            "Next {} election",
+            "Next President of {}?",
+            "Next President of the {}?",
+            "Next Chancellor of {}?",
+            "Will Alex Example become President of {}?",
+            "Will Alex Example win the {} presidency?",
+            "Who will win the general election in {}?",
+            "{}'s next president",
+        ],
+    )
+    def test_every_country_the_app_knows_is_covered_in_every_word_order(
+        self, shape: str
+    ) -> None:
+        names = [
             name
             for code, name in ISO_COUNTRY_NAMES.items()
-            if code not in home
-            and not is_discover_junk_v9(
-                f"{name} general election winner", "politics", volume_24h=VOLUME
+            # Georgia is also a US state, and Puerto Rico votes in US primaries.
+            if code not in {"US", "PR", "GE"}
+        ]
+        names += [
+            "Northern Ireland",
+            "Republic of Ireland",
+            "Republic of Korea",
+            "Republic of the Congo",
+            "Democratic Republic of the Congo",
+            "D.R. Congo",
+        ]
+        missed = [
+            name
+            for name in names
+            if not is_discover_junk_v9(
+                shape.format(name), "politics", volume_24h=VOLUME
             )
         ]
         assert missed == []
+
+    @pytest.mark.parametrize(
+        "place",
+        [
+            "South Carolina",
+            "North Carolina",
+            "North Dakota",
+            "South Dakota",
+            "West Virginia",
+            "New Mexico",
+            "New Hampshire",
+            "Georgia",
+            "Indiana",
+            "Puerto Rico",
+            "the United States",
+        ],
+    )
+    def test_no_us_place_is_taken_for_a_country(self, place: str) -> None:
+        for title in (
+            f"Who will win the presidential election in {place}?",
+            f"{place} presidential election winner 2028",
+            f"{place} general election winner",
+        ):
+            assert not is_discover_junk_v9(title, "politics", volume_24h=VOLUME), title
 
     def test_every_nationality_the_app_knows_is_covered(self) -> None:
         missed = [
@@ -536,18 +589,34 @@ class TestFeedReader:
             self._market(
                 5, "Presidential Election Winner 2028", "politics", VOLUME, "kalshi"
             ),
+            *(
+                self._market(mid, title, category, VOLUME, "kalshi")
+                for mid, title, category in (
+                    (6, "Next President of South Korea?", "politics"),
+                    (7, "Next President of France?", "politics"),
+                    (8, "Next President of the Philippines?", "politics"),
+                    (9, "Next President of the United States?", "politics"),
+                    (10, "South Carolina general election winner", "politics"),
+                    (
+                        11,
+                        "Will the US recognize the South Korean election results?",
+                        "geopolitics",
+                    ),
+                )
+            ),
         ]
         off = await self._rank_scores(monkeypatch, markets, switch_on=False)
         on = await self._rank_scores(monkeypatch, markets, switch_on=True)
 
-        assert set(off) == set(on) == {1, 2, 3, 4, 5}
+        assert set(off) == set(on) == set(range(1, 12))
         # Refused: 20 points off, and no boost.
-        assert on[1] == pytest.approx(off[1] - 20.0)
-        assert on[2] == pytest.approx(off[2] - 20.0)
-        # Traded, sportsbook and US national markets are never marked down.
+        for refused in (1, 2, 6, 7, 8):
+            assert on[refused] == pytest.approx(off[refused] - 20.0), refused
+        # Traded, sportsbook, US and diplomacy markets are never marked down.
         assert on[3] > off[3]
         assert on[4] > off[4]
-        assert on[5] >= off[5]
+        for spared in (5, 9, 10, 11):
+            assert on[spared] >= off[spared], spared
 
 
 class TestEveryReaderIsKnown:
