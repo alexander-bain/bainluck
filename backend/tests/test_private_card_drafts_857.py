@@ -145,7 +145,8 @@ async def test_import_to_all_88_answers_and_private_join(setup):
     assert posted.status_code == 200, posted.text
     assert posted.json() == {"batch_id": BATCH, "count": 88}
     assert "no-store" in posted.headers["cache-control"]
-    assert len(state) == 1
+    assert len(state) == 2
+    assert drafts._first_shown_identity(1, BATCH) in state
     async with client("o") as c:
         listed = await c.get(LIST)
         assert listed.json()["inbox_order"][0]["id"] == BATCH

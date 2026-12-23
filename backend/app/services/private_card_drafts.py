@@ -268,13 +268,13 @@ async def _load_sealed_manifest(
 
 async def _load_first_shown(
     db: AsyncSession, uid: int, batch_id: str
-) -> tuple[dict[str, str], int | None]:
+) -> tuple[dict[str, str], bool, int | None]:
     identity = _first_shown_identity(uid, batch_id)
     result = await inbox.read_snapshot(
         db, identity, expected_version=FIRST_SHOWN_VERSION, max_age_s=float("inf")
     )
     if result.missing:
-        return {}, None
+        return {}, False, None
     env = result.envelope
     if (
         not result.ok
@@ -284,7 +284,8 @@ async def _load_first_shown(
         or not isinstance(env.payload.get("items"), dict)
     ):
         raise HTTPException(503, "First-shown state unavailable.", headers=PRIVATE)
-    return dict(env.payload["items"]), result.generation
+    tracked = env.payload.get("tracked_from_import") is True
+    return dict(env.payload["items"]), tracked, result.generation
 
 
 async def _record_first_shown(
@@ -292,15 +293,19 @@ async def _record_first_shown(
 ) -> None:
     """Write-once server UTC stamp for each item the first time it is served to the grader.
 
-    Fails closed with HTTP 503 if first-shown state cannot be read or persisted so
-    no newly exposed card is ever served without a durable server timestamp.
+    Skips pre-upgrade batches that lack ``tracked_from_import: True`` so prior
+    untracked views can never be mislabeled as post-upgrade first views. For
+    tracked batches, fails closed with HTTP 503 if first-shown state cannot be
+    read or persisted.
     """
     ordered_keys = [k for k in dict.fromkeys(item_keys) if k]
     if not ordered_keys:
         return
     identity = _first_shown_identity(uid, batch_id)
     for _ in range(_FIRST_SHOWN_MAX_CAS_RETRIES):
-        shown_map, gen = await _load_first_shown(db, uid, batch_id)
+        shown_map, tracked_from_import, gen = await _load_first_shown(db, uid, batch_id)
+        if not tracked_from_import:
+            return
         missing = [k for k in ordered_keys if k not in shown_map]
         if not missing:
             return
@@ -313,7 +318,11 @@ async def _record_first_shown(
             source="labeling",
             generation=max((gen or 0) + 1, generation_for(now)),
             generated_at=now,
-            payload={"batch_id": batch_id, "items": updated},
+            payload={
+                "batch_id": batch_id,
+                "tracked_from_import": True,
+                "items": updated,
+            },
         )
         saved = await inbox.publish_cas_snapshot_in_txn(
             db, env, expected_generation=gen
@@ -611,6 +620,27 @@ async def import_batch(db: AsyncSession, request: Request) -> dict:
     if saved["status"] != "ok":
         raise HTTPException(
             409 if saved["status"] == "cas-miss" else 503,
+            "Import not saved.",
+            headers=PRIVATE,
+        )
+    fs_env = DurableEnvelope.build(
+        identity=_first_shown_identity(uid, batch),
+        schema_version=FIRST_SHOWN_VERSION,
+        source="labeling",
+        generation=generation_for(now),
+        generated_at=now,
+        payload={
+            "batch_id": batch,
+            "tracked_from_import": True,
+            "items": {},
+        },
+    )
+    fs_saved = await inbox.publish_cas_snapshot_in_txn(
+        db, fs_env, expected_generation=None
+    )
+    if fs_saved["status"] != "ok":
+        raise HTTPException(
+            503,
             "Import not saved.",
             headers=PRIVATE,
         )
@@ -936,7 +966,7 @@ async def export(
             raise HTTPException(403, "Private export.", headers=PRIVATE)
         uid = _owner()
     spec, grades = await _batch(db, uid, batch)
-    shown_map, _ = await _load_first_shown(db, uid, batch)
+    shown_map, tracked_from_import, _ = await _load_first_shown(db, uid, batch)
     manifest: dict[str, Any] | None = None
     if include_sealed_manifest:
         manifest = await _load_sealed_manifest(db, uid, batch)
@@ -953,7 +983,7 @@ async def export(
         grade_row = grades[key]
         first_answered_iso = to_utc_iso(grade_row.get("graded_at"))
         answered_iso = to_utc_iso(grade_row.get("answered_at")) or first_answered_iso
-        first_shown_iso = to_utc_iso(shown_map.get(key))
+        first_shown_iso = to_utc_iso(shown_map.get(key)) if tracked_from_import else None
         entry: dict[str, Any] = {
             "set": batch,
             "item_key": key,
@@ -971,7 +1001,8 @@ async def export(
                 and sealed_entry.get("item_key") in (None, "", key)
             )
             entry["provenance_verified"] = (
-                item_in_manifest
+                tracked_from_import
+                and item_in_manifest
                 and is_provenance_verified(
                     is_historical_backfill=bool(manifest.get("is_historical_backfill")),
                     frozen_at=manifest.get("frozen_at"),
@@ -990,7 +1021,8 @@ async def export(
                 manifest_items.keys()
             )
             batch_verified = (
-                bool(rows)
+                tracked_from_import
+                and bool(rows)
                 and every_draft_covered
                 and manifest.get("is_historical_backfill") is False
                 and all(r.get("provenance_verified") is True for r in rows)

@@ -286,11 +286,13 @@ async def test_first_shown_at_write_once_and_provenance_verified_end_to_end(env)
         assert sealed.status_code == 200
         sealed_sha = sealed.json()["manifest_sha256"]
 
-    # Summary does NOT stamp first_shown_at.
+    # Summary does NOT stamp first_shown_at items (initialized empty with tracked_from_import=True).
     clock["now"] = T0 + timedelta(seconds=10)
     async with _client("o") as c:
         assert (await c.get(SUMMARY)).status_code == 200
-    assert drafts._first_shown_identity(owner.id, BATCH) not in state
+    fs_init = state[drafts._first_shown_identity(owner.id, BATCH)].payload
+    assert fs_init["tracked_from_import"] is True
+    assert fs_init["items"] == {}
 
     # First card serve stamps immutable first_shown_at at T0 + 30s.
     first_shown_ts = T0 + timedelta(seconds=30)
@@ -545,7 +547,7 @@ async def test_first_shown_fails_closed_on_write_error_and_cas_exhaustion(
         blocked = await c.get(DETAIL)
         assert blocked.status_code == 503
         assert "vault-0" not in blocked.text
-    assert fs_identity not in state
+    assert state[fs_identity].payload["items"] == {}
 
     # 2. Read failure on FIRST_SHOWN_VERSION also propagates HTTP 503.
     async def _error_read(session, identity, **kw):
@@ -573,7 +575,7 @@ async def test_first_shown_fails_closed_on_write_error_and_cas_exhaustion(
         assert exhausted.status_code == 503
         assert "vault-0" not in exhausted.text
     assert attempts["n"] == drafts._FIRST_SHOWN_MAX_CAS_RETRIES
-    assert fs_identity not in state
+    assert state[fs_identity].payload["items"] == {}
 
     # 4. Restore healthy store, seal live manifest (200), reopen (200), answer both -> verified True.
     monkeypatch.setattr(drafts.inbox, "publish_cas_snapshot_in_txn", orig_save)
@@ -660,3 +662,150 @@ async def test_first_shown_before_seal_never_verifies_provenance(env):
         body = exp.json()
         assert body["sealed_manifests"][pre_batch]["provenance_verified"] is False
         assert all(r["provenance_verified"] is False for r in body["rows"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pre_upgrade_viewed", [True, False])
+async def test_pre_upgrade_batches_never_verify_provenance(env, pre_upgrade_viewed):
+    """Pre-upgrade batches lacking FIRST_SHOWN_VERSION never get fabricated first_shown_at."""
+    from app.utils.durable_state import DurableEnvelope, generation_for
+
+    db, state, clock, owner = env
+    legacy_batch = "label-drafts-legacy-v0" if pre_upgrade_viewed else "label-drafts-legacy-v1"
+    legacy_detail = ROOT + "/batch/" + legacy_batch
+    legacy_seal = ROOT + "/drafts/" + legacy_batch + "/seal-manifest"
+    legacy_export = (
+        ROOT + "/answers-export?batch_id=" + legacy_batch + "&include_sealed_manifest=true"
+    )
+    items = [
+        drafts.game._game_card_triage_item(
+            item_key=f"vault-{i}",
+            source="guess",
+            category="culture",
+            date_line="",
+            prompt_text=f"Will legacy synthetic event {i} happen?",
+            sub_text="",
+            preview_rows=[],
+            footer_note=None,
+        )
+        for i in range(2)
+    ]
+    # Write VERSION envelope directly WITHOUT FIRST_SHOWN_VERSION (simulating pre-#16361 import).
+    state[drafts._identity(owner.id)] = DurableEnvelope.build(
+        identity=drafts._identity(owner.id),
+        schema_version=drafts.VERSION,
+        source="labeling",
+        generation=generation_for(T0 - timedelta(days=2)),
+        generated_at=T0 - timedelta(days=2),
+        payload={legacy_batch: items},
+    )
+
+    # Simulate pre-upgrade detail read (when applicable) with no tracking envelope.
+    if pre_upgrade_viewed:
+        clock["now"] = T0 - timedelta(days=1)
+        async with _client("o") as c:
+            assert (await c.get(legacy_detail)).status_code == 200
+        assert drafts._first_shown_identity(owner.id, legacy_batch) not in state
+
+    # Post-upgrade: seal live manifest (200), reopen detail (200), answer 1 then both.
+    clock["now"] = T0
+    async with _client(ADMIN) as c:
+        assert (await c.post(legacy_seal, json=_invented_manifest())).status_code == 200
+
+    clock["now"] = T0 + timedelta(seconds=30)
+    async with _client("o") as c:
+        assert (await c.get(legacy_detail)).status_code == 200
+    assert drafts._first_shown_identity(owner.id, legacy_batch) not in state
+
+    answered_ts = T0 + timedelta(seconds=90)
+    clock["now"] = answered_ts
+    for i in range(2):
+        async with _client("o") as c:
+            assert (
+                await c.post(
+                    WRITE,
+                    json={
+                        "batch_id": legacy_batch,
+                        "item_key": f"vault-{i}",
+                        "position": i + 1,
+                        "answer": "keep",
+                    },
+                )
+            ).status_code == 200
+        for row in db.query(RankingGrade).filter(RankingGrade.slate_id == legacy_batch).all():
+            row.graded_at = answered_ts
+        db.commit()
+        async with _client(READ) as c:
+            exp = await c.get(legacy_export)
+            assert exp.status_code == 200
+            body = exp.json()
+            assert body["count"] == i + 1
+            assert body["sealed_manifests"][legacy_batch]["provenance_verified"] is False
+            for r in body["rows"]:
+                assert r["first_shown_at"] is None
+                assert r["provenance_verified"] is False
+
+
+@pytest.mark.asyncio
+async def test_new_batch_seal_before_import_verifies_provenance_and_init_fails_closed(
+    env, monkeypatch
+):
+    db, state, clock, owner = env
+    pre_batch = "label-drafts-new-seal-first"
+    pre_seal = ROOT + "/drafts/" + pre_batch + "/seal-manifest"
+    pre_detail = ROOT + "/batch/" + pre_batch
+    pre_export = ROOT + "/answers-export?batch_id=" + pre_batch + "&include_sealed_manifest=true"
+
+    # Seal before import_batch -> fail closed if FIRST_SHOWN_VERSION init fails.
+    clock["now"] = T0
+    async with _client(ADMIN) as c:
+        assert (await c.post(pre_seal, json=_invented_manifest())).status_code == 200
+
+    orig_save = drafts.inbox.publish_cas_snapshot_in_txn
+
+    async def _fail_fs_init(session, envelope, *, expected_generation):
+        if envelope.schema_version == drafts.FIRST_SHOWN_VERSION:
+            return {"status": "error"}
+        return await orig_save(session, envelope, expected_generation=expected_generation)
+
+    monkeypatch.setattr(drafts.inbox, "publish_cas_snapshot_in_txn", _fail_fs_init)
+    async with _client(ADMIN) as c:
+        bad_import = await c.post(IMPORT, json=_invented_batch(2, batch_id=pre_batch))
+        assert bad_import.status_code == 503
+
+    # Restore healthy store: remove uncommitted VERSION write from in-memory fake store.
+    monkeypatch.setattr(drafts.inbox, "publish_cas_snapshot_in_txn", orig_save)
+    state.pop(drafts._identity(owner.id), None)
+
+    async with _client(ADMIN) as c:
+        assert (await c.post(IMPORT, json=_invented_batch(2, batch_id=pre_batch))).status_code == 200
+
+    clock["now"] = T0 + timedelta(seconds=20)
+    async with _client("o") as c:
+        assert (await c.get(pre_detail)).status_code == 200
+
+    answered_ts = T0 + timedelta(seconds=80)
+    clock["now"] = answered_ts
+    async with _client("o") as c:
+        for i in range(2):
+            assert (
+                await c.post(
+                    WRITE,
+                    json={
+                        "batch_id": pre_batch,
+                        "item_key": f"vault-{i}",
+                        "position": i + 1,
+                        "answer": "great",
+                    },
+                )
+            ).status_code == 200
+    for row in db.query(RankingGrade).filter(RankingGrade.slate_id == pre_batch).all():
+        row.graded_at = answered_ts
+    db.commit()
+
+    async with _client(READ) as c:
+        exp = await c.get(pre_export)
+        assert exp.status_code == 200
+        body = exp.json()
+        assert body["sealed_manifests"][pre_batch]["provenance_verified"] is True
+        assert all(r["provenance_verified"] is True for r in body["rows"])
