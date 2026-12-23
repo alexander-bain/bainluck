@@ -1225,7 +1225,7 @@ nonisolated enum EventAtlasSoccerCards11666 {
         let resolvedSource = leg.source ?? card.source
         let sourceLabel: String?
         if resolvedSource == nil && card.sourceCount > 1 {
-            sourceLabel = "\(card.sourceCount) sources, not combined"
+            sourceLabel = "\(card.sourceCount) sources, not blended"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(
                 source: resolvedSource,
@@ -1278,7 +1278,7 @@ nonisolated enum EventAtlasSoccerCards11666 {
         let resolvedSource = cell.source ?? card.source
         let sourceLabel: String?
         if resolvedSource == nil && card.sourceCount > 1 {
-            sourceLabel = "\(card.sourceCount) sources, not combined"
+            sourceLabel = "\(card.sourceCount) sources, not blended"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(
                 source: resolvedSource,
@@ -1329,7 +1329,7 @@ nonisolated enum EventAtlasSoccerCards11666 {
         let resolvedSource = otherCell.source ?? card.source
         let sourceLabel: String?
         if resolvedSource == nil && card.sourceCount > 1 {
-            sourceLabel = "\(card.sourceCount) sources, not combined"
+            sourceLabel = "\(card.sourceCount) sources, not blended"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(
                 source: resolvedSource,

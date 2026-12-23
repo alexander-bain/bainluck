@@ -359,7 +359,7 @@ enum RacingFieldPageAdapter10868 {
 
     static func clockWords(_ date: Date, host: Host) -> String {
         let style = Date.FormatStyle(locale: host.locale, calendar: host.calendar, timeZone: host.calendar.timeZone)
-        return "\(date.formatted(style.month(.abbreviated).day().hour().minute())) \(clockZoneLabel(for: date, in: host.calendar.timeZone))"
+        return date.formatted(style.month(.abbreviated).day().hour().minute())
     }
 
     static func joined(_ parts: [String?]) -> String? {

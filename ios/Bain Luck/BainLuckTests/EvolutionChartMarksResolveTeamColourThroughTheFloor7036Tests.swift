@@ -210,7 +210,7 @@ final class EvolutionChartMarksResolveTeamColourThroughTheFloor7036Tests: XCTest
     func testTheChartsOwnResolverRoutesThroughTheFloor() throws {
         let body = try String(contentsOf: Self.chartURL, encoding: .utf8)
 
-        XCTAssertTrue(body.contains("EvolutionOutcomeColour.markHex(\n            name: name, outcomes: data?.outcomes, index: index, colorScheme: colorScheme)"),
+        XCTAssertTrue(body.contains("EvolutionOutcomeColour.markHex(\n            name: name, outcomes: data?.outcomes, index: index)"),
                       "colorForOutcome is not resolving through the #7036 floor")
         XCTAssertFalse(body.contains("if let meta = data?.outcomes.first(where: { $0.name == name }),"),
                        "the chart is reading meta.primaryColor straight again")

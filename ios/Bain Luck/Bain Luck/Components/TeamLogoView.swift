@@ -204,9 +204,6 @@ struct TeamLogoView: View {
                 }
             }
         }
-        // #13729: every caller prints the team's name beside this circle, so the crest and
-        // its stand-in letters are decoration. Spoken, "PHI" was one more stop before the name.
-        .accessibilityHidden(true)
     }
 
     /// The letters this circle falls back to when no logo, flag or portrait
