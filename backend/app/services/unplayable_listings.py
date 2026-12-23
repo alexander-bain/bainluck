@@ -196,18 +196,23 @@ def unplayable(
     return out
 
 
-_COLUMNS = (
-    Event.id,
-    Event.sport_id,
-    Event.commence_time,
-    Event.status,
-    Event.home_team_id,
-    Event.away_team_id,
-    Event.home_team_name,
-    Event.away_team_name,
-    Event.home_score,
-    Event.away_score,
-    Event.espn_id,
+#: Plain columns: nothing here is an ORM row, so nothing is loaded or kept in the session.
+_EVENTS = Event.__table__.c
+_COLUMNS = tuple(
+    _EVENTS[name]
+    for name in (
+        "id",
+        "sport_id",
+        "commence_time",
+        "status",
+        "home_team_id",
+        "away_team_id",
+        "home_team_name",
+        "away_team_name",
+        "home_score",
+        "away_score",
+        "espn_id",
+    )
 )
 
 
