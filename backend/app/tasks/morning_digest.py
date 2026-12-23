@@ -123,6 +123,10 @@ async def _gather_digest_candidates(session, redis, *, pool_size=CANDIDATE_POOL_
     result = await session.execute(
         select(FuturesMarket)
         .options(
+            # #14183: every column read below must be on these two lists. Reading one
+            # that is not starts a query outside the awaited call and ends the run;
+            # that is how `resolution_date` stopped every morning summary.
+            # `raiseload=True` makes the next one fail by name, in any session.
             load_only(
                 FuturesMarket.id,
                 FuturesMarket.name,
@@ -131,10 +135,13 @@ async def _gather_digest_candidates(session, redis, *, pool_size=CANDIDATE_POOL_
                 FuturesMarket.group_id,
                 FuturesMarket.volume_24h,
                 FuturesMarket.external_id,
+                FuturesMarket.resolution_date,
+                raiseload=True,
             ),
             selectinload(FuturesMarket.outcomes).load_only(
                 FuturesOutcome.name,
                 FuturesOutcome.current_probability,
+                raiseload=True,
             ),
         )
         .where(
