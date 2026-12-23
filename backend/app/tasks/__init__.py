@@ -3494,8 +3494,9 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             create_github_issue, format_issue_body, format_issue_title,
             add_to_project_board, is_server_testflight_session_id,
             should_file_individual_issue, compute_fingerprint, comment_on_issue, FRONTEND_URL,
-            resolve_public_report_screen,
+            resolve_public_report_screen, same_report_words,
         )
+        from app.tasks.bug_notifications import BUG_FIXED_EMAIL_STATUSES
         from app.tasks.bug_report_owner_email import send_owner_bug_report_email
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.models.models import BugReport
@@ -3557,10 +3558,11 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 }
 
             # #975: cross-report dedup. If a DIFFERENT report with the same
-            # page+category+diagnosis fingerprint already filed an issue within
-            # the last 7 days, comment on it instead of filing a duplicate (a
-            # recurring bug accretes evidence on one issue, not N). The existing
-            # backlog_ref check only catches the SAME report re-submitted.
+            # page+category+diagnosis fingerprint AND nearly the same words
+            # (#15863) already filed an issue within the last 7 days, comment on
+            # it instead of filing a duplicate (a recurring bug accretes evidence
+            # on one issue, not N). The existing backlog_ref check only catches
+            # the SAME report re-submitted.
             fp = compute_fingerprint(report.app_state, report.category, report.description)
             cutoff = _dt.now(_tz.utc) - _td(days=7)
             recent = await db.execute(
@@ -3579,11 +3581,18 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     continue
                 if compute_fingerprint(prior.app_state, prior.category, prior.description) != fp:
                     continue
+                # #15863: a finished report's issue is closed, so a fault that
+                # comes back opens a new one.
+                if prior.status in BUG_FIXED_EMAIL_STATUSES:
+                    continue
+                if not same_report_words(prior.description, report.description):
+                    continue
                 try:
                     comment_on_issue(
                         int(ref),
                         f"Recurrence: rage-shake report #{report_id} matches this "
-                        f"issue's fingerprint (same page + category + diagnosis). "
+                        f"issue (same page + category + diagnosis, and nearly the "
+                        f"same words). "
                         f"[Admin detail]({FRONTEND_URL}/admin/bug-reports)",
                     )
                 except Exception:
