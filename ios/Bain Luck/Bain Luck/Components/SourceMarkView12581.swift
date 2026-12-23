@@ -182,9 +182,9 @@ struct SourceMarkButton: View {
 
 /// The sheet: the number the reader tapped, large and whole (or with tenths when the
 /// row prints tenths); one row per source the server listed, in its order, with the
-/// source's name, its price at matching precision and how old that price is ("As of
-/// 5:48 AM" when the server knows only when it stored the price, nothing when it sent
-/// no time); then one line of method. A settled number says "Official result" first.
+/// source's name, its price at matching precision and how old that price is (no age
+/// when the server sent no observation time); then one line of method. A settled
+/// number says "Official result" first.
 struct SourceMarkSheet: View {
     let mark: SourceMark
     var number: Double? = nil
@@ -262,26 +262,12 @@ struct SourceMarkSheet: View {
         let age: String?
     }
 
-    static func lines(
-        _ mark: SourceMark,
-        showsTenths: Bool = false,
-        now: Date = Date(),
-        timeZone: TimeZone = .current
-    ) -> [Line] {
+    static func lines(_ mark: SourceMark, showsTenths: Bool = false, now: Date = Date()) -> [Line] {
         mark.sources.map { source in
             Line(name: source.count.map { "\(source.name) (\($0))" } ?? source.name,
                  price: source.probability.map { formatSheetProbability($0, showsTenths: showsTenths) },
-                 age: SourceAge.format(source.observedAt, now: now)
-                    ?? asOf(source.recordedAt, now: now, timeZone: timeZone))
+                 age: SourceAge.format(source.observedAt, now: now))
         }
-    }
-
-    /// #13263 — a price the server cannot date by a reading says when it was stored,
-    /// in the words every other old number uses ("As of 5:48 AM", 170-A). It is a
-    /// time of day, never "3m ago": nobody claims the source was read then.
-    static func asOf(_ recordedAt: String?, now: Date = Date(), timeZone: TimeZone = .current) -> String? {
-        guard let date = recordedAt?.asDate else { return nil }
-        return FuturesAtlasPresentation11666.formatAsOf(date, relativeTo: now, timeZone: timeZone)
     }
 
     /// The tapped number, matching the row's precision.
