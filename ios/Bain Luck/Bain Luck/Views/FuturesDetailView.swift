@@ -277,20 +277,26 @@ struct FuturesDetailView: View {
                 ScrollView {
                     Group {
                         if ReleaseSurfaces.isEventPageAtlasEnabled(), !usesLegacySectionsForTest12312 {
-                            FuturesAtlasPageView11666(
-                                market: market,
-                                marketId: marketId,
-                                shareMessage: shareMessage,
-                                onShare: { recordShareOpened() },
-                                golfTournamentStart: golfTournamentStart(market),
-                                golfTournamentEnd: golfTournamentEnd(market),
-                                chartRefreshToken: viewModel.chartRefreshToken,
-                                representation: viewModel.representation,
-                                pairedMetricSet: viewModel.pairedMetricSet,
-                                preloadedPairedImages: pairedPreloadedImages,
-                                preloadedTimeline: chartPreloadedTimeline,
-                                lockedOutcomeOrder: viewModel.lockedOutcomeOrder
-                            )
+                            // The page readers get. The Related line belongs here, not only in the
+                            // sections below it, which this switch keeps off a reader's phone (#15292).
+                            VStack(alignment: .leading, spacing: 12) {
+                                FuturesAtlasPageView11666(
+                                    market: market,
+                                    marketId: marketId,
+                                    shareMessage: shareMessage,
+                                    onShare: { recordShareOpened() },
+                                    golfTournamentStart: golfTournamentStart(market),
+                                    golfTournamentEnd: golfTournamentEnd(market),
+                                    chartRefreshToken: viewModel.chartRefreshToken,
+                                    representation: viewModel.representation,
+                                    pairedMetricSet: viewModel.pairedMetricSet,
+                                    preloadedPairedImages: pairedPreloadedImages,
+                                    preloadedTimeline: chartPreloadedTimeline,
+                                    lockedOutcomeOrder: viewModel.lockedOutcomeOrder
+                                )
+                                relatedBoardLink15292(market)
+                                    .padding(.horizontal, 16)
+                            }
                             .padding(.bottom, Self.bottomClearance(horizontalSizeClass: horizontalSizeClass))
                         } else {
                             VStack(spacing: 0) {
