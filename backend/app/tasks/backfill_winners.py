@@ -9302,8 +9302,9 @@ _LOSS_RETRACT_CAP = 200
 #: #6564 — days a new no-result mark is still asked about. A result the venue
 #: states after it called the match off then replaces the mark (the grade writes
 #: below do not look at the old source). After that the void is final, and the
-#: rail stops reading it. Counted from the mark, not from the market's own date:
-#: a market settled on its date alone can be called off weeks later.
+#: rail stops reading it. Counted from the mark (`last_updated`, written with it;
+#: a second "called off" writes nothing), not from the market's own date: a
+#: market settled on its date alone can be called off weeks later.
 _VOID_RECHECK_DAYS = 3
 
 #: #11953 — a loss under the venue's name that the venue's numbers never backed:

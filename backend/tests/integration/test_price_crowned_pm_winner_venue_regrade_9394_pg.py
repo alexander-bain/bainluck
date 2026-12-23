@@ -625,8 +625,14 @@ class TestTheVenueNamedNoWinner:
         # moment ago (101, 201, 202). A real result is not.
         assert asked == [101, 102, 105, 106, 201, 202, 203]
 
-        # Three days later a void is final and leaves the page.
-        await self._days_pass(engine, 4)
+        # Two days on they are asked once more, and the venue says the same.
+        await self._days_pass(engine, 2)
+        _stats, asked = await rail()
+        assert asked == [101, 102, 105, 106, 201, 202, 203]
+
+        # The days count from the mark: that answer did not start them over, so
+        # on the fourth day a void is final and leaves the page.
+        await self._days_pass(engine, 2)
         _stats, asked = await rail()
         assert asked == [102, 105, 106, 203]
 
