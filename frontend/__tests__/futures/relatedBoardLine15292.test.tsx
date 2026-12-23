@@ -91,11 +91,11 @@ async function open(board: typeof relatedBoard) {
 
 describe("#15292 — the second board for the same player", () => {
   it("one line links to it and says when it closes: no number, no venue name", async () => {
-    const { lines, text } = await open({ id: 888002, closes: "2027-07-31T16:00:00+00:00" });
+    const { lines, text } = await open({ id: 888002, closes: "2020-07-31T16:00:00+00:00" });
     expect(text).toContain("Harbor Lanterns");
     expect(lines).toEqual([
       {
-        text: "Related: a second board for this player, closing Jul 31, 2027.",
+        text: "Related: a second board for this player, closing Jul 31, 2020.",
         href: "/futures/888002",
       },
     ]);
