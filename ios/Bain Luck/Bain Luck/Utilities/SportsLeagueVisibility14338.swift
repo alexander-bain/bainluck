@@ -113,14 +113,6 @@ nonisolated enum SportsLeagueVisibility14338 {
 
     private static let sportsInterestKeys: Set<String> = Set(OnboardingSportsData.sports.map(\.key))
 
-    /// Ruling 645 (#14727): leagues the product does not promote. Their games stay on
-    /// the tab behind their closed row, and only a followed team or league, a pinned
-    /// game or the reader's own tap opens it. The same three as the server's
-    /// `NOT_PROMOTED_SPORT_KEYS` (`backend/app/utils/league_classification.py`).
-    static let notPromotedLeagueKeys: Set<String> = [
-        "icehockey_ahl", "icehockey_liiga", "icehockey_mestis",
-    ]
-
     private static let leagueSlugAliases: [String: String] = [
         "nfl": "americanfootball_nfl",
         "nba": "basketball_nba",
@@ -285,10 +277,6 @@ nonisolated enum SportsLeagueVisibility14338 {
     ) -> Set<String> {
         let uniqueOrderedGroups = uniqueOrderedLeagues(from: groups)
         guard !uniqueOrderedGroups.isEmpty else { return [] }
-        // The leagues that may open without the reader asking for them (#14727).
-        let promotedGroups = uniqueOrderedGroups.filter {
-            !notPromotedLeagueKeys.contains(normalizedKey($0.leagueKey))
-        }
 
         var openKeys: Set<String>
         if !hasReaderSignal(
@@ -297,7 +285,7 @@ nonisolated enum SportsLeagueVisibility14338 {
             sportAffinities: sportAffinities
         ) {
             openKeys = Set(
-                promotedGroups
+                uniqueOrderedGroups
                     .filter { !isTurnedDownSport(leagueKey: $0.leagueKey, sportAffinities: sportAffinities) }
                     .prefix(defaultOpenLeagueCapWhenNoSignal)
                     .map { normalizedKey($0.leagueKey) }
@@ -342,7 +330,7 @@ nonisolated enum SportsLeagueVisibility14338 {
            !liveCountByLeague.keys.contains(where: { openKeys.contains($0) }) {
             var bestKey: String?
             var bestCount = 0
-            for group in promotedGroups {
+            for group in uniqueOrderedGroups {
                 let key = normalizedKey(group.leagueKey)
                 let count = liveCountByLeague[key] ?? 0
                 if count > bestCount {
@@ -440,9 +428,7 @@ nonisolated enum SportsLeagueVisibility14338 {
         pinnedEventIDs: Set<Int>,
         sportAffinities: [String: Double]
     ) -> Bool {
-        // "Hockey: Love it" is a wish for the NHL, not for these three (#14727).
-        if !notPromotedLeagueKeys.contains(leagueKey),
-           isInterestedSport(leagueKey: leagueKey, sportAffinities: sportAffinities) {
+        if isInterestedSport(leagueKey: leagueKey, sportAffinities: sportAffinities) {
             return true
         }
 
