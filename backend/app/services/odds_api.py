@@ -7,6 +7,7 @@ the data for storage.
 
 import logging
 import os
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -17,6 +18,16 @@ logger = logging.getLogger(__name__)
 from app.log_redaction import _redact_exception_chain
 from app.services.base_api import BaseAPIClient
 from pydantic import BaseModel
+
+
+_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+
+
+def _safe_path_segment(name: str, value: str) -> str:
+    """Reject slashes, query chars, or dot-segments before interpolating into a URL."""
+    if not isinstance(value, str) or not _PATH_SEGMENT_RE.fullmatch(value):
+        raise ValueError(f"Invalid {name}")
+    return value
 
 
 def _raise_for_status_redacted(response: httpx.Response) -> None:
@@ -143,6 +154,7 @@ class OddsAPIService(BaseAPIClient):
         Returns:
             List of events with odds from various bookmakers.
         """
+        sport_key = _safe_path_segment("sport_key", sport_key)
         response = await self.client.get(
             f"{self.BASE_URL}/sports/{sport_key}/odds",
             params={
@@ -172,6 +184,7 @@ class OddsAPIService(BaseAPIClient):
         Raises on any non-200 (gotcha #36): an unread schedule must never look
         like an empty one.
         """
+        sport_key = _safe_path_segment("sport_key", sport_key)
         response = await self.client.get(
             f"{self.BASE_URL}/sports/{sport_key}/events",
             params={"apiKey": self.api_key},
@@ -202,6 +215,7 @@ class OddsAPIService(BaseAPIClient):
             - completed: Boolean indicating if game is finished
             - scores: List of {name, score} for each team (null if not started)
         """
+        sport_key = _safe_path_segment("sport_key", sport_key)
         response = await self.client.get(
             f"{self.BASE_URL}/sports/{sport_key}/scores",
             params={
@@ -236,6 +250,8 @@ class OddsAPIService(BaseAPIClient):
         Returns:
             Event dict with bookmaker odds including player props.
         """
+        sport_key = _safe_path_segment("sport_key", sport_key)
+        event_id = _safe_path_segment("event_id", event_id)
         response = await self.client.get(
             f"{self.BASE_URL}/sports/{sport_key}/events/{event_id}/odds",
             params={
@@ -389,6 +405,7 @@ class OddsAPIService(BaseAPIClient):
         Returns:
             List with market data including outcomes and bookmaker odds
         """
+        sport_key = _safe_path_segment("sport_key", sport_key)
         response = await self.client.get(
             f"{self.BASE_URL}/sports/{sport_key}/odds",
             params={

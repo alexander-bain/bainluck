@@ -110,3 +110,12 @@ def test_authorized_error_responses_never_echo_planted_key(monkeypatch, path, sv
 
     assert PLANTED_KEY not in resp.text
     assert "HTTPStatusError" in resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["../other", "nba?x=1", "nba/extra", "", "nba#frag"])
+async def test_odds_api_service_rejects_unsafe_path_segments(bad):
+    svc = _mock_odds_service_with_401()
+    with pytest.raises(ValueError, match="Invalid sport_key"):
+        await svc.get_odds(bad)
+    svc.client.get.assert_not_called()
