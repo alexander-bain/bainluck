@@ -108,6 +108,7 @@ function TasteArenaShell() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cockpitOpen, setCockpitOpen] = useState(false);
+  const [howItWorksOpen, setHowItWorksOpen] = useState(false);
   const [overview, setOverview] = useState<OwnerOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
@@ -140,13 +141,16 @@ function TasteArenaShell() {
     if (submitting || undoing) return;
     if (opts?.freePlay === true) {
       freePlayIntentRef.current = true;
+    } else if (opts?.freePlay === false) {
+      freePlayIntentRef.current = false;
+      setFreePlayMode(false);
     }
     const useFreePlay = opts?.freePlay ?? (freePlayMode || freePlayIntentRef.current);
     const gen = ++nextDuelGenRef.current;
     submitGenRef.current += 1;
     setNextLoadFailed(false);
     setError(null);
-    if (stashedNextDuel && opts?.freePlay !== true) {
+    if (stashedNextDuel && opts?.freePlay === undefined) {
       setDuel(stashedNextDuel.duel);
       activeDuelIdRef.current = stashedNextDuel.duel.duel_id;
       setGuessA(stashedNextDuel.guessA);
@@ -181,10 +185,13 @@ function TasteArenaShell() {
         next.deck?.mode === "wave_complete" ||
         next.deck?.mode === "no_pairs_left" ||
         next.deck?.mode === "practice_exhausted";
-      if (
-        opts?.freePlay === true &&
-        (!isStopResponse || next.deck?.mode === "practice_exhausted")
-      ) {
+      if (!useFreePlay) {
+        freePlayIntentRef.current = false;
+        setFreePlayMode(false);
+        if (opts?.freePlay === false) {
+          setStashedNextDuel(null);
+        }
+      } else if (!isStopResponse || next.deck?.mode === "practice_exhausted") {
         setFreePlayMode(true);
       }
       setDuel(next);
@@ -240,6 +247,7 @@ function TasteArenaShell() {
     setStageUp(false);
     setWalletPulse(null);
     setCockpitOpen(false);
+    setHowItWorksOpen(false);
     setOverview(null);
     setOverviewLoading(false);
     setOverviewError(null);
@@ -601,6 +609,20 @@ function TasteArenaShell() {
               >
                 Classic Inbox
               </Link>
+              <button
+                type="button"
+                data-testid="arena-how-it-works-btn"
+                aria-expanded={howItWorksOpen}
+                aria-controls="arena-how-it-works-panel"
+                onClick={() => setHowItWorksOpen((open) => !open)}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                  howItWorksOpen
+                    ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
+                    : "border-surface-border bg-surface-card text-text-secondary hover:border-accent-brand hover:text-text-primary"
+                }`}
+              >
+                How it works
+              </button>
             </div>
             <p className="mt-0.5 text-xs text-text-secondary">
               {arena && rateCents === 0 ? (
@@ -647,6 +669,62 @@ function TasteArenaShell() {
             )}
           </div>
         </header>
+
+        {howItWorksOpen && (
+          <section
+            id="arena-how-it-works-panel"
+            data-testid="arena-how-it-works-panel"
+            aria-label="How Taste Arena works"
+            className="rounded-card border border-surface-border bg-surface-card p-4 shadow-card"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-text-primary">How Taste Arena works</h2>
+              <button
+                type="button"
+                data-testid="arena-how-it-works-close"
+                onClick={() => setHowItWorksOpen(false)}
+                className="rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-[11px] font-medium text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
+              >
+                Got it
+              </button>
+            </div>
+            <ol className="mt-3 space-y-2.5 text-xs leading-relaxed text-text-secondary">
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-brand/10 font-mono text-[11px] font-bold text-accent-brand">
+                  1
+                </span>
+                <span>
+                  <strong className="font-semibold text-text-primary">Play both cards first:</strong>{" "}
+                  Lock in your real guess on Card A and Card B so you feel whether each card is fun, clear, or too obvious before judging.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-brand/10 font-mono text-[11px] font-bold text-accent-brand">
+                  2
+                </span>
+                <span>
+                  <strong className="font-semibold text-text-primary">Pick which card belongs higher:</strong>{" "}
+                  Choose <strong className="font-semibold text-text-primary">Card A</strong>,{" "}
+                  <strong className="font-semibold text-text-primary">Card B</strong>,{" "}
+                  <strong className="font-semibold text-text-primary">Both were great</strong>, or{" "}
+                  <strong className="font-semibold text-text-primary">Skip both</strong> (plus optional quick flags). Winning cards promote into Discover, Rodeo, and Daily; duds get filtered out.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-brand/10 font-mono text-[11px] font-bold text-accent-brand">
+                  3
+                </span>
+                <span>
+                  <strong className="font-semibold text-text-primary">Waves, Live Practice &amp; Rewards:</strong>{" "}
+                  <strong className="font-semibold text-text-primary">Staged waves</strong> are finite blind{" "}
+                  <span className="font-mono tabular-nums">100</span>-card sets. Once a wave finishes,{" "}
+                  <strong className="font-semibold text-text-primary">Practice on live markets</strong>{" "}
+                  deals fresh live pairs while the next wave is prepared. Helpers earn per duel in their wallet, and every round grows your Oracle companion.
+                </span>
+              </li>
+            </ol>
+          </section>
+        )}
 
         {/* Clover companion */}
         {arena?.clover && (
@@ -773,18 +851,31 @@ function TasteArenaShell() {
                 ? `You answered all ${duel.deck.total_cards} staged cards in this wave.`
                 : "You answered every staged card in this wave."}
             </p>
+            <p className="mt-1.5 text-xs text-text-secondary">
+              Tap Check for new wave to look for the next staged wave — or practice on live markets in the meantime.
+            </p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
+                data-testid="wave-complete-check-new-btn"
+                disabled={loadingNext}
+                onClick={() => void loadDuel({ freePlay: false })}
+                className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {loadingNext ? "Checking…" : "Check for new wave"}
+              </button>
+              <button
+                type="button"
                 data-testid="practice-live-markets-btn"
+                disabled={loadingNext}
                 onClick={() => void loadDuel({ freePlay: true })}
-                className="rounded-full bg-accent-brand px-4 py-2 text-xs font-semibold text-text-inverse transition-opacity hover:opacity-90"
+                className="rounded-full border border-surface-border bg-surface-elevated px-4 py-2 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand disabled:opacity-50"
               >
                 Practice on live markets
               </button>
               <Link
                 href="/grade/label"
-                className="rounded-full border border-surface-border bg-surface-elevated px-4 py-2 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand"
+                className="rounded-full border border-surface-border bg-surface-card px-4 py-2 text-xs font-semibold text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
               >
                 Open Classic Inbox
               </Link>

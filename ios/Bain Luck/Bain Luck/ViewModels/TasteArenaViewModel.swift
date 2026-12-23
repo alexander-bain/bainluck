@@ -47,7 +47,13 @@ final class TasteArenaViewModel: ObservableObject {
     @Published private(set) var priorVerdict: String?
     @Published private(set) var freePlayMode = false
 
+    private var freePlayIntent = false
+    private let fetchNextDuelOverride: ((Bool) async throws -> TasteArenaNextDuelResponse)?
     private var previousTurn: TasteArenaCompletedSnapshot?
+
+    init(fetchNextDuelOverride: ((Bool) async throws -> TasteArenaNextDuelResponse)? = nil) {
+        self.fetchNextDuelOverride = fetchNextDuelOverride
+    }
     private var stashedNextDuel: TasteArenaStashedDuel?
     private var duelStartedAt: Date = Date()
     private var elapsedMsSoFar = 0
@@ -84,18 +90,24 @@ final class TasteArenaViewModel: ObservableObject {
 
     @MainActor
     func startFreePlay() async {
-        await loadNextDuel(forceFreePlay: true)
+        await loadNextDuel(freePlay: true)
     }
 
     @MainActor
-    func loadNextDuel(forceFreePlay: Bool = false) async {
+    func loadNextDuel(freePlay: Bool? = nil) async {
         guard !submitting && !undoing && !loadingNext else { return }
-        let useFreePlay = forceFreePlay || freePlayMode
+        if freePlay == true {
+            freePlayIntent = true
+        } else if freePlay == false {
+            freePlayIntent = false
+            freePlayMode = false
+        }
+        let useFreePlay = freePlay ?? (freePlayMode || freePlayIntent)
         errorMessage = nil
         nextDuelGeneration &+= 1
         let targetNextGen = nextDuelGeneration
         submitGeneration &+= 1
-        if let stashed = stashedNextDuel, !forceFreePlay {
+        if let stashed = stashedNextDuel, freePlay == nil {
             stashedNextDuel = nil
             currentDuel = stashed.duel
             activeDuelId = stashed.duel.duelId
@@ -117,14 +129,25 @@ final class TasteArenaViewModel: ObservableObject {
         loadingNext = true
         defer { if nextDuelGeneration == targetNextGen { loadingNext = false } }
         do {
-            let next = try await APIClient.shared.fetchTasteArenaNextDuel(freePlay: useFreePlay)
+            let next: TasteArenaNextDuelResponse
+            if let fetchNextDuelOverride {
+                next = try await fetchNextDuelOverride(useFreePlay)
+            } else {
+                next = try await APIClient.shared.fetchTasteArenaNextDuel(freePlay: useFreePlay)
+            }
             guard nextDuelGeneration == targetNextGen else { return }
             let isStopResponse =
                 next.duelId.hasPrefix("stop_")
                 || next.deck?.mode == "wave_complete"
                 || next.deck?.mode == "no_pairs_left"
                 || next.deck?.mode == "practice_exhausted"
-            if forceFreePlay && (!isStopResponse || next.deck?.mode == "practice_exhausted") {
+            if !useFreePlay {
+                freePlayMode = false
+                freePlayIntent = false
+                if freePlay == false {
+                    stashedNextDuel = nil
+                }
+            } else if !isStopResponse || next.deck?.mode == "practice_exhausted" {
                 freePlayMode = true
                 stashedNextDuel = nil
             }
