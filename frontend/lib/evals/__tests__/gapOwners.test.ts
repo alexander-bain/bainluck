@@ -9,7 +9,6 @@ import TARGETS from "@/lib/evals/data/gap-targets.json";
 function loadRowsWith(gaps: Record<string, unknown>) {
   jest.isolateModules(() => {
     jest.doMock("@/lib/evals/data/gap-targets.json", () => ({ ...TARGETS, gaps }));
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     require("@/lib/evals/programRows");
   });
 }
