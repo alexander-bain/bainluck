@@ -404,7 +404,11 @@ def test_a_decided_date_keeps_todays_card_and_is_not_quietly_left_out(
     assert len(_printed(open_card)) == 9
 
     won, lost = {"is_winner": True}, {"is_winner": False, "probability": 0.0}
-    for n, day, result in itertools.product(range(3), range(3), (won, lost)):
+    # Settled No by the venue, with the last price still in the row.
+    settled_no = {"is_winner": False, "resolution_source": "api_settlement"}
+    for n, day, result in itertools.product(
+        range(3), range(3), (won, lost, settled_no)
+    ):
         item = copy.deepcopy(served)
         market = _members(item)[n]
         market["top_outcomes"][day].update(result)
@@ -422,6 +426,19 @@ def test_a_decided_date_keeps_todays_card_and_is_not_quietly_left_out(
             ]
         }
         assert not _build(item)["fits"]
+
+    # The same from the start: the feed's own producer gets the settled date.
+    for n, day in itertools.product(range(3), range(3)):
+        for source, drawn in (("api_settlement", False), ("ungradeable_result", True)):
+            sent = copy.deepcopy(markets)
+            sent[n]["top_outcomes"][day].update(
+                is_winner=None if drawn else False, resolution_source=source
+            )
+            page = _served(
+                monkeypatch, sent, {"kind": "markets", "max_outcomes": 3}, {}
+            )
+            # A grade that was taken back is no result, so that date is still open.
+            assert _build(page)["fits"] is drawn, (n, day, source)
 
     # An answer without a date is no tile, so its result changes nothing.
     item = copy.deepcopy(served)

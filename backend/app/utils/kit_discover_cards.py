@@ -41,6 +41,7 @@ from app.utils.container_machinery import (
     _default_art_resolver,
     _lookup_market_member_pct,
 )
+from app.utils.futures_unsupported_price import row_carries_a_verdict
 from app.utils.graded_card import rendered_percent
 from app.utils.kit_v1_set_builder import build_kit_card_for_real_set
 from app.utils.kit_v1_spec import validate_kit_v1_card
@@ -185,8 +186,16 @@ def _is_over(row: Mapping[str, Any]) -> bool:
 
 
 def _is_decided(outcome: Mapping[str, Any]) -> bool:
-    """An outcome with a result, or priced at exactly 0 or 1, is not a chance any more."""
-    return _is_over(outcome) or _number(outcome.get("probability")) in (0.0, 1.0)
+    """An outcome with a result, or priced at exactly 0 or 1, is not a chance any more.
+
+    One date of a market can be settled No and keep its last price while the market and
+    its other dates stay open. Then only the source of the result says so.
+    """
+    return (
+        _is_over(outcome)
+        or row_carries_a_verdict(outcome.get("resolution_source"))
+        or _number(outcome.get("probability")) in (0.0, 1.0)
+    )
 
 
 def _keys(holder: Mapping[str, Any]) -> set[str]:
@@ -198,7 +207,13 @@ def _keys(holder: Mapping[str, Any]) -> set[str]:
 
 def _as_if_open(holder: Mapping[str, Any]) -> dict[str, Any]:
     """A market, an answer or a step of a ladder with nothing left that says it has ended."""
-    said = {*_RESULT_KEYS, "is_settled", "status", "deadline_member"}
+    said = {
+        *_RESULT_KEYS,
+        "is_settled",
+        "status",
+        "deadline_member",
+        "resolution_source",
+    }
     return {k: v for k, v in holder.items() if k not in said}
 
 
