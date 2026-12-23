@@ -545,7 +545,7 @@ final class SportsFollowedTeamOpensLeague14514Tests: XCTestCase {
         // The three ways a league opens by itself: first five, a loved sport, Live Now never empty.
         XCTAssertEqual(openLeagues(allFour), ["icehockey_nhl"], "A reader who has told us nothing sees the NHL open and the three shut")
         XCTAssertEqual(
-            openLeagues(allFour, affinities: ["hockey": AffinityLevel.loveIt.rawValue]),
+            openLeagues(allFour, affinities: ["hockey": 1.0]),
             ["icehockey_nhl"],
             "Hockey: Love it is a wish for the NHL, not for the three"
         )
