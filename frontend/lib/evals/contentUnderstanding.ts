@@ -1,7 +1,6 @@
 import RAW_COVERAGE from "@/lib/evals/data/cu-coverage.json";
 import RAW_REPEATABILITY from "@/lib/evals/data/cu-repeatability.json";
 import RAW_SCORECARD from "@/lib/evals/data/cu-scorecard.json";
-import { LATER_LIST_ISSUE } from "@/lib/evals/gaps";
 import { sourceLink } from "@/lib/evals/sources";
 import { issueRef, type MeasuredTruth, type Truth } from "@/lib/evals/truth";
 
@@ -327,6 +326,6 @@ export function cuScorecardTruth(scorecard: CuScorecard): Truth {
   return {
     kind: "planned",
     waitingOn: "two-person labels on the sealed set",
-    ref: issueRef(LATER_LIST_ISSUE),
+    ref: issueRef(13900),
   };
 }

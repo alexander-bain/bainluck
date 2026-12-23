@@ -11,9 +11,9 @@
  *   • Words only. A row that needs a measured figure gets it through `Figure`
  *     from the section whose record holds it, never typed here; a date is a
  *     `{placeholder}` that renders as a `<time>`.
- *   • Each row links the OPEN issue that owns the gap; a row nobody is working
- *     on belongs to the Later list (`LATER_LIST_ISSUE`). The daily board check
- *     (`backend/app/tasks/board_sentinel.py`) reports a row with a closed owner.
+ *   • Each row links the OPEN issue that owns the gap; a row whose own issue is
+ *     closed belongs to the Later list (`LATER_LIST_ISSUE`). The daily board
+ *     check (`backend/app/tasks/board_sentinel.py`) reports a closed owner.
  *   • A row leaves in two ways only: its sentence stops being true, or it moves
  *     to another open owner.
  *   • A row whose fix is being built carries a PLANNED chip that names what it
@@ -25,7 +25,7 @@
 import GAP_TARGETS_RAW from "@/lib/evals/data/gap-targets.json";
 import { issueRef, type RepoRef } from "@/lib/evals/truth";
 
-/** The open issue that owns every row nobody is working on: the Later list. */
+/** The Later list: the open issue that owns every row with no open issue of its own. */
 export const LATER_LIST_ISSUE = 16390;
 
 export interface GapTargetEntry {
@@ -97,7 +97,7 @@ export const GAPS: readonly Gap[] = [
     id: "cu-scorecard-numbers",
     text: "The scorecard for market understanding has no numbers yet.",
     ...targetFor("cu-scorecard-numbers"),
-    planned: { waitingOn: "two-person labels on the sealed set", ref: issueRef(LATER_LIST_ISSUE) },
+    planned: { waitingOn: "two-person labels on the sealed set", ref: issueRef(13900) },
   },
   {
     id: "cu-entity-linking",

@@ -120,16 +120,16 @@ describe("/evals eight needs list (#14083)", () => {
       expect(example?.textContent).toContain("For example");
     }
 
-    for (const unmeasuredId of ["visual-variety", "discover-order"]) {
+    for (const [unmeasuredId, owner] of [["visual-variety", "#14075"], ["discover-order", "#16390"]]) {
       const row = section?.querySelector(`[data-evals-need="${unmeasuredId}"]`);
-      expect(row?.textContent).toContain("not measured yet#16390");
+      expect(row?.textContent).toContain(`not measured yet${owner}`);
       expect(row?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
     }
 
     // Search shows the live graded reading, counted by how often each search is typed (#14073).
     const search = section?.querySelector('[data-evals-need="search"]');
     expect(search?.textContent).toContain(
-      "A person graded the first result for 11 of 12 searches. Counted by how often each is typed, the right one came first 82.0% of the time.",
+      "A person graded the first result for 11 of 12 searches. Counted by how often each is typed, the right one came first 82% of the time.",
     );
     expect(search?.querySelector('[data-truth-chip][data-truth="live"]')?.getAttribute("data-as-of")).toBe(
       SEARCH_GRADES.as_of,

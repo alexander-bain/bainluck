@@ -201,24 +201,23 @@ describe("/evals S1 renders the shell", () => {
       new Set([...GAPS.map((g) => g.id), ...PROGRAM_PLANNED_KEYS, "at-least-once"])
     ).sort();
     expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(expectedIds);
-    expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain(`#${LATER_LIST_ISSUE}`);
-    // A row nobody is working on belongs to the one open Later list, never to a closed issue.
-    expect(new Set(Object.values(GAP_TARGETS.gaps).map((g) => g.issue))).toEqual(new Set([LATER_LIST_ISSUE]));
-    expect(PROGRAM_ROWS.filter((r) => r.issue === LATER_LIST_ISSUE).map((r) => r.id)).toEqual([
-      "at-least-once",
-      "only-once",
+    expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain("#13897");
+    // A row names its own open issue. The two whose issue is closed belong to the Later list.
+    const targets = Object.entries(GAP_TARGETS.gaps);
+    expect(targets.filter(([, g]) => g.issue === LATER_LIST_ISSUE).map(([id]) => id)).toEqual([
+      "feed-reviewer",
       "biggest-first",
-      "discover-mix",
-      "numbers-fresh",
-      "combined-probability",
+    ]);
+    // No row prints a date that had already gone by when the list was reviewed.
+    expect(targets.filter(([, g]) => g.target !== null && g.target < GAPS_REVIEWED_AT)).toEqual([]);
+    expect(PROGRAM_ROWS.filter((r) => r.issue === LATER_LIST_ISSUE).map((r) => r.id)).toEqual([
+      "biggest-first",
       "one-number-everywhere",
       "settled-means-settled",
       "props-as-story",
       "words-on-page",
       "right-picture",
       "chart-covers-life",
-      "judge-earns-job",
-      "cu-facts",
     ]);
     // What has a dated reading now no longer reads as untested.
     const gapWords = page.querySelector("#gaps")?.textContent ?? "";
@@ -231,8 +230,8 @@ describe("/evals S1 renders the shell", () => {
       expect(gapWords).not.toContain(old);
     }
     // Built but not published: the accuracy page has no such table until its next answer (#12517).
-    for (const id of ["time-before-result", "combined-probability"]) {
-      expect(page.querySelector(`[data-gap-id="${id}"]`)?.textContent).toContain(`#${LATER_LIST_ISSUE}`);
+    for (const [id, issue] of [["time-before-result", "#12517"], ["combined-probability", "#11850"]]) {
+      expect(page.querySelector(`[data-gap-id="${id}"]`)?.textContent).toContain(issue);
     }
     for (const row of rows) {
       const id = row.getAttribute("data-gap-id")!;
@@ -335,7 +334,7 @@ describe("/evals S1 renders the shell", () => {
     expect(chip?.textContent?.startsWith(`LAST REVIEWED · ${REVIEWED_LABEL}`)).toBe(true);
     expect(chip?.querySelector("[data-age-days]")?.textContent).toBe("today");
     const planned = page.querySelector('[data-gap-id="cu-scorecard-numbers"] [data-planned-item]');
-    expect(planned?.textContent).toMatch(/PLANNED\s*waiting on two-person labels on the sealed set #16390/);
+    expect(planned?.textContent).toMatch(/PLANNED\s*waiting on two-person labels on the sealed set #13900/);
   });
 
   it("the gaps' age turns amber after two weeks without a review, and not before", async () => {
