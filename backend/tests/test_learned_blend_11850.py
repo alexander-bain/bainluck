@@ -9,9 +9,23 @@ from pathlib import Path
 
 import pytest
 from app.utils import learned_blend as lb
-from app.utils.aggregation import compute_aggregate_probability_shadow
+from app.utils.aggregation import (
+    compute_aggregate_probability,
+    compute_aggregate_probability_shadow,
+    make_price_read,
+)
 
 START = datetime(2019, 1, 1, tzinfo=UTC)
+
+
+def quote(k, p, t, age, books):
+    observed = t - timedelta(seconds=age)
+    entry = {
+        "value": p,
+        "updated_at": observed.isoformat(),
+        "price_read": make_price_read(p, observed),
+    }
+    return lb.Quote(k, p, observed, t, books, entry=entry)
 
 
 def regimes(n=300, seed=472):
@@ -32,7 +46,7 @@ def regimes(n=300, seed=472):
             if kind == "thin":
                 estimates = [0.5 + rng.uniform(-0.12, 0.12) for _ in range(3)]
             q = tuple(
-                lb.Quote(k, round(p, 5), t - timedelta(seconds=age), t, books)
+                quote(k, round(p, 5), t, age, books)
                 for k, p, age, books in zip(
                     ("betting", "kalshi", "polymarket"),
                     estimates,
@@ -59,6 +73,8 @@ def regimes(n=300, seed=472):
                 live,
                 q,
                 lb.BASIS,
+                t - timedelta(hours=1) if live else None,
+                "espn" if live else None,
             )
             y = int(rng.random() < 1 / (1 + math.exp(-4.5 * z)))
             yield lb.Settled(s, s.scheduled_result, y)
@@ -76,7 +92,7 @@ def test_walk_and_live_prior():
     assert len(tests) == 320
     for v in study.validation.values():
         if v["pass"]:
-            assert all(bounds[1] <= 0 for bounds in v["intervals"].values())
+            assert all(bounds[1] < 0 for bounds in v["intervals"].values())
     assert {c[0] for c in study.passed} >= {"in_play", "6–24h"}
     assert not {"1–7d", "7–30d"} & {c[0] for c in study.passed}
     assert all(o["eligible"] or o["heuristic"] == o["shadow"] for o, y in tests)
@@ -199,7 +215,7 @@ def test_horizon_floor_basis_and_boundaries():
 
 
 def historical():
-    # No resolutions on these tapes. Only replay observed bags and admission.
+    # Outcome-free tapes lack producer price bindings and proven kickoff.
     count = 0
     for path in sorted((Path(__file__).parent / "fixtures").glob("blend_tape_*.json")):
         seen = {}
@@ -221,8 +237,8 @@ def historical():
                 lb.BASIS,
             )
             empty = lb.fit_shadow([], fit_until=boundary(1), validate_until=boundary(2))
-            result = empty.shadow(s)
-            assert result["heuristic"] == result["shadow"] and not result["eligible"]
+            with pytest.raises(ValueError, match="missing stored price"):
+                empty.shadow(s)
             count += 1
     return count
 
@@ -251,3 +267,58 @@ def test_block_crossing_fit_boundary_and_invalid_expand():
     assert not lb.walk_forward([late], [(boundary(2), boundary(5), boundary(7))])[0][
         0
     ].events
+
+
+@pytest.mark.parametrize("support", [0, 1, 3, 12])
+def test_ties_never_grant_a_licence(support):
+    rows = []
+    for i in range(110):
+        t = boundary(i)
+        p = (0.55 if i % 2 else 0.45) if i < 60 + support else 0.50
+        s = lb.Snapshot(
+            str(i),
+            str(i),
+            "sport",
+            t,
+            t + timedelta(hours=2),
+            False,
+            (quote("kalshi", p, t, 20, 1), quote("polymarket", p, t, 10, 1)),
+            lb.BASIS,
+        )
+        rows.append(lb.Settled(s, s.scheduled_result, i % 2))
+    study = lb.fit_shadow(rows, fit_until=boundary(60), validate_until=boundary(111))
+    assert bool(study.passed) == (support == 12)
+
+
+@pytest.mark.parametrize("ages", [(20, 10), (10, 20), (20, 20), (10, 10)])
+def test_live_replays_actual_admission(ages):
+    from types import SimpleNamespace
+
+    s = next(regimes()).snapshot
+    q = (
+        quote("kalshi", 0.45, START, ages[0], 1),
+        quote("polymarket", 0.55, START, ages[1], 1),
+    )
+    s = replace(s, commence_time=START - timedelta(seconds=15), quotes=q)
+    baseline = compute_aggregate_probability(
+        SimpleNamespace(
+            status="live",
+            commence_time=s.commence_time,
+            commence_time_source="espn",
+            win_probability_sources={r.source: r.entry for r in q},
+            espn_win_prob_home=None,
+        )
+    )
+    if max(ages) == min(ages) == 20:
+        assert baseline is None
+        with pytest.raises(ValueError, match="no admissible"):
+            lb._features(s)
+    else:
+        assert lb._features(s)[1] == baseline
+    for mutant in (
+        replace(s, commence_time=None),
+        replace(s, commence_time_source=None),
+        replace(s, quotes=(replace(q[0], entry=q[1].entry), q[1])),
+    ):
+        with pytest.raises(ValueError):
+            lb._features(mutant)

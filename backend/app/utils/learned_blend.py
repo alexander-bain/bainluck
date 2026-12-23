@@ -20,6 +20,10 @@ from app.utils.aggregation import (
     SOURCE_WEIGHTS,
     _live_base_weight,
     compute_aggregate_probability_tiered,
+    loaded_price_admission_kickoff,
+    parse_source_entry,
+    stored_price_read,
+    witnessed_pregame_price_sources,
 )
 
 BASIS = "home_win_in_force"
@@ -128,6 +132,8 @@ class Quote:
     recorded_at: datetime
     books: int
     reconstructed_at: datetime | None = None
+    # Original stamped source entry, including any refusal or price basis.
+    entry: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +146,9 @@ class Snapshot:
     live: bool
     quotes: tuple[Quote, ...]
     price_basis: str
+    commence_time: datetime | None = None
+    commence_time_source: str | None = None
+    event_tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,17 +191,40 @@ def _features(s):
             "fast" if age <= 60 else "recent" if age <= 900 else "stale",
             "deep" if q.books >= 5 else "thin" if q.books else "unknown",
         )
-        bag[q.source] = {
-            "value": _prob(q.probability),
-            "updated_at": q.observed_at.isoformat(),
-        }
+        price = _prob(q.probability)
+        if q.entry is None and not s.live:
+            bag[q.source] = {"value": price, "updated_at": q.observed_at.isoformat()}
+            continue
+        if not q.entry or not isinstance(q.entry, dict):
+            raise ValueError("missing stored price")
+        value, updated = parse_source_entry(q.entry)
+        bound = stored_price_read(q.entry, price)
+        if (
+            value != price
+            or updated is None
+            or not a <= _clock(updated) <= t
+            or bound is None
+            or _clock(datetime.fromisoformat(bound["observed_at"])) != a
+        ):
+            raise ValueError("unbound source or invalid update clock")
+        bag[q.source] = dict(q.entry)
     status = "live" if s.live else "scheduled"
     event = SimpleNamespace(
         status=status,
+        commence_time=s.commence_time,
+        commence_time_source=s.commence_time_source,
+        event_tags=list(s.event_tags),
         win_probability_sources=dict(sorted(bag.items())),
         espn_win_prob_home=None,
         opening_home_probability=None,
     )
+    if s.live:
+        if loaded_price_admission_kickoff(event) is None or _clock(s.commence_time) > t:
+            raise ValueError("unproven live kickoff")
+        # Apply the production refusal at the snapshot clock, even when
+        # replaying a fixture whose dates are ahead of the machine clock.
+        for source in witnessed_pregame_price_sources(event, now=s.as_of):
+            del event.win_probability_sources[source]
     selected = []
     prior, _ = compute_aggregate_probability_tiered(
         event, status, source_inputs=selected
@@ -276,7 +308,7 @@ def _gate(rows):
     for k, d in zip(keys, draws, strict=True):
         d.sort()
         result["intervals"][k] = (d[24], d[975])
-    result["pass"] = bool(keys) and all(d[1] <= 0 for d in result["intervals"].values())
+    result["pass"] = bool(keys) and all(d[1] < 0 for d in result["intervals"].values())
     return result
 
 
