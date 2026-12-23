@@ -416,11 +416,9 @@ export default function EventLeaderboard({
     const others = ranked.filter((c) => c !== champion);
     const othersHead = others.slice(0, SETTLED_HEAD);
     const othersTail = others.slice(SETTLED_HEAD);
-    const settledRow = (c: EventConceptCompetitor, rank: number) => (
-      <div key={`${c.name}-${rank}`} className="flex items-center gap-3 py-2 opacity-70">
-        <span className="text-text-muted font-mono text-xs w-5 text-right tabular-nums shrink-0">
-          {rank}
-        </span>
+    // #11657: no row numbers. The order here is last price, not finishing place.
+    const settledRow = (c: EventConceptCompetitor, index: number) => (
+      <div key={`${c.name}-${index}`} className="flex items-center gap-3 py-2 opacity-70">
         {personAvatar && !c.team && <PlayerAvatar name={c.name} size={20} />}
         {c.team && <TeamCrest side={c.team} size={20} />}
         <span className="flex-1 min-w-0 truncate text-sm text-text-secondary">
@@ -461,7 +459,7 @@ export default function EventLeaderboard({
               {champion ? `Did not win (${others.length})` : `Field (${others.length})`}
             </div>
             <div className="divide-y divide-surface-border/40">
-              {othersHead.map((c, i) => settledRow(c, i + 1))}
+              {othersHead.map((c, i) => settledRow(c, i))}
             </div>
             {othersTail.length > 0 && (
               <details className="mt-2">
@@ -469,7 +467,7 @@ export default function EventLeaderboard({
                   Show all {competitors.length}
                 </summary>
                 <div className="divide-y divide-surface-border/40 mt-2">
-                  {othersTail.map((c, i) => settledRow(c, othersHead.length + i + 1))}
+                  {othersTail.map((c, i) => settledRow(c, othersHead.length + i))}
                 </div>
               </details>
             )}
