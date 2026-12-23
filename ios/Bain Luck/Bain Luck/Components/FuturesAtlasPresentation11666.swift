@@ -1192,23 +1192,20 @@ enum FuturesAtlasPresentation11666 {
         return "Chance over time"
     }
 
-    /// What the card says under the chart about how its lines go together, or nil when there is
-    /// nothing to say. The range on screen is the chart's own caption (#14007): only the chart
-    /// knows what came back.
     nonisolated static func chartFooterCaption192A(
         market: FuturesMarketDetail,
         shape: MarketShape
-    ) -> String? {
+    ) -> String {
         if isPropMarket192A(market) && shape == .participationField {
             return "Each player graded independently"
         }
         switch shape {
         case .participationField:
-            return "Independent chances"
+            return "Independent chances · Tap Full chart for more"
         case .quantityLadder:
             return "Each threshold has its own probability"
         case .twoWayDuel, .mutuallyExclusiveField, .numericalScale, .singleLegPredicate:
-            return nil
+            return "Past 7 days · Tap Full chart for more"
         }
     }
 

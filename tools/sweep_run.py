@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Scratch only (throwaway branch, never merged): build the merged iPhone branches, run the affected
+tests, draw the pictures, then do the same on plain master in the same build folder, and print it all."""
+import base64, json, os, re, shutil, signal, subprocess, sys, time
+
+ROOT = os.environ["SWEEP_ROOT"]
+OUT = os.environ["SWEEP_OUT"]
+DERIVED = os.environ["SWEEP_DERIVED"]
+SIM = os.environ["SIM_UDID"]
+T0 = float(os.environ["SWEEP_T0"])
+CFG = json.load(open(os.path.join(ROOT, "tools", "sweep.json")))
+LIMIT = CFG.get("limit_minutes", 86) * 60
+SHOTS = "/tmp/sweep1223/out"
+COMMON = [
+    "-project", ROOT + "/ios/Bain Luck/Bain Luck.xcodeproj", "-scheme", "BainLuckTests",
+    "-configuration", "Debug", "-destination", "platform=iOS Simulator,id=" + SIM,
+    "-derivedDataPath", DERIVED, "CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO",
+    "OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox",
+]
+
+
+MAC = [
+    "-project", ROOT + "/ios/Bain Luck/Bain Luck.xcodeproj", "-scheme", "BainLuckMacTests",
+    "-configuration", "Debug", "-destination", "platform=macOS,arch=arm64",
+    "-derivedDataPath", DERIVED + "-mac", "CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO",
+    "OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox",
+]
+PACIFIC = {"TEST_RUNNER_TZ": "America/Los_Angeles"}
+
+
+def say(*parts):
+    print("SWEEP", *parts, flush=True)
+
+
+def left():
+    return LIMIT - (time.time() - T0)
+
+
+def clock():
+    return "%.1fm" % ((time.time() - T0) / 60)
+
+
+def run(cmd, log, limit, env=None):
+    """Exit code, or 'TIMEOUT' after `limit` seconds."""
+    with open(log, "w") as f:
+        p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
+                             env=dict(os.environ, **(env or {})))
+        try:
+            return p.wait(timeout=max(30, limit))
+        except subprocess.TimeoutExpired:
+            for s in (signal.SIGINT, signal.SIGKILL):
+                try:
+                    os.killpg(p.pid, s)
+                    p.wait(timeout=20)
+                    break
+                except (subprocess.TimeoutExpired, ProcessLookupError, PermissionError):
+                    continue
+            return "TIMEOUT"
+
+
+def git(*a, binary=False):
+    r = subprocess.run(["git", "-C", ROOT] + list(a), capture_output=True)
+    if r.returncode:
+        raise RuntimeError("git %s: %s" % (a[0], r.stderr.decode("utf8", "replace")[-300:]))
+    return r.stdout if binary else r.stdout.decode("utf8", "replace")
+
+
+HEAD = git("rev-parse", "HEAD").strip()
+current = HEAD
+
+
+def is_scratch(path):
+    return os.path.basename(path).startswith("Sweep")
+
+
+def fetch(sha):
+    for n in range(4):
+        try:
+            git("fetch", "-q", "--depth", "1", "origin", sha)
+            return
+        except RuntimeError as e:
+            say("fetch retry", n, e)
+            time.sleep(5 * (n + 1))
+    raise RuntimeError("could not fetch " + sha)
+
+
+def stub(path):
+    with open(os.path.join(ROOT, path), "w") as f:
+        f.write("// not in this tree\n")
+
+
+def sync(sha, name):
+    """Make ios/ the tree of `sha`, touching only files that differ. A Swift file that is not in that
+    tree becomes an empty file, so the compiler keeps its incremental state."""
+    global current
+    fetch(sha)
+    raw = git("diff", "--name-status", "--no-renames", "-z", current, sha, "--", "ios", binary=True).decode("utf8")
+    parts = [x for x in raw.split("\0") if x]
+    n = 0
+    for status, path in zip(parts[::2], parts[1::2]):
+        if is_scratch(path):
+            continue
+        full = os.path.join(ROOT, path)
+        if status == "D":
+            if path.endswith(".swift"):
+                stub(path)
+            elif os.path.exists(full):
+                os.remove(full)
+        else:
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            data = git("cat-file", "blob", sha + ":" + path, binary=True)
+            with open(full, "wb") as f:
+                f.write(data)
+        n += 1
+    current = sha
+    say("tree is now", name, sha[:10], "files rewritten", n, clock())
+
+
+ERR = re.compile(r"^(/.+?\.swift):(\d+):(\d+): error: (.*)$")
+
+
+def errors(log):
+    seen, out, other = set(), [], []
+    for line in open(log, errors="replace"):
+        line = line.rstrip()
+        m = ERR.match(line)
+        if m:
+            path = m[1][len(ROOT) + 1:] if m[1].startswith(ROOT) else m[1]
+            key = (path, m[2], m[3], m[4])
+            if key not in seen:
+                seen.add(key)
+                out.append(key)
+        elif re.match(r"^(error: |ld: |.*: error: )", line) and "logger.error" not in line and line not in other:
+            other.append(line)
+    return out, other
+
+
+def build(label, reserve, common=None):
+    n = build.count = getattr(build, "count", 0) + 1
+    log = os.path.join(OUT, "build-%d-%s.log" % (n, label))
+    t = time.time()
+    rc = run(["xcodebuild", "build-for-testing", "-IDEBuildingContinueBuildingAfterErrors=YES"] + (common or COMMON), log, left() - reserve)
+    errs, other = errors(log)
+    compiled = sum(1 for l in open(log, errors="replace") if l.startswith("SwiftCompile normal"))
+    say("BUILD", label, "exit", rc, "took %.1fm" % ((time.time() - t) / 60), "swift files compiled", compiled, "at", clock())
+    if rc != 0:
+        for path, line, col, msg in errs[:80]:
+            say("ERR", label, "%s:%s:%s: %s" % (path, line, col, msg[:260]), "| pull", ",".join(CFG["files"].get(path, [])) or "-")
+        for o in other[:20]:
+            say("ERR", label, o[:300])
+        if not errs and not other:
+            for l in open(log, errors="replace").read().splitlines()[-25:]:
+                say("TAIL", label, l[:300])
+    return rc, errs
+
+
+def resolve():
+    t = time.time()
+    rc = run(["xcodebuild", "-resolvePackageDependencies"] + COMMON[:4] + ["-derivedDataPath", DERIVED],
+             os.path.join(OUT, "resolve.log"), 1200)
+    say("PACKAGES exit", rc, "took %.1fm" % ((time.time() - t) / 60), "at", clock())
+
+
+def wait_boot():
+    t = time.time()
+    while not os.path.exists(os.path.join(OUT, "booted")) and time.time() - t < 900:
+        time.sleep(3)
+    if time.time() - t > 5:
+        say("waited %.1fm for the simulator" % ((time.time() - t) / 60), "at", clock())
+
+
+stubbed, dropped, full_tests = set(), [], False
+
+
+def variant(drop):
+    want = set(drop)
+    best = None
+    for v in CFG["variants"]:
+        have = set(v["dropped"])
+        if want <= have and (best is None or len(have) < len(best["dropped"])):
+            best = v
+    return best
+
+
+def ensure_after(reserve):
+    """Build the merged tree. A pull request that does not compile is reported and left out."""
+    global dropped, full_tests
+    for attempt in range(6):
+        rc, errs = build("merged" if not dropped else "merged-without-" + "-".join(dropped), reserve)
+        if rc == 0:
+            return True
+        if rc == "TIMEOUT" or left() < reserve + 300:
+            return False
+        bad = {e[0] for e in errs}
+        moved = False
+        for f in sorted(x for x in bad if is_scratch(x)):
+            stub(f)
+            stubbed.add(f)
+            say("stubbed scratch", f)
+            moved = True
+        blame = sorted({p for f in bad if not is_scratch(f) for p in CFG["files"].get(f, []) if p not in dropped})
+        others = [e for e in errs if not is_scratch(e[0]) and not CFG["files"].get(e[0])]
+        if blame:
+            if len(blame) > 1:
+                only = [p for p in blame if any(CFG["files"].get(f) == [p] for f in bad)]
+                blame = only or blame
+        elif others and not full_tests and CFG.get("full") and all("/BainLuckTests/" in e[0] for e in others):
+            say("a test helper is missing from the short list, so every test file goes back in")
+            full_tests = True
+            sync(CFG["full"], "merged with every test file")
+            continue
+        elif others:
+            rest = [p for p in CFG.get("suspects", []) if p not in dropped]
+            blame = rest[:1]
+        if blame:
+            v = variant(dropped + blame)
+            if v is None:
+                return False
+            dropped = sorted(v["dropped"])
+            say("LEFT OUT because it does not compile:", " ".join("#" + p for p in dropped))
+            sync(v["sha"], "merged without " + ",".join(dropped))
+            continue
+        if not moved:
+            return False
+    return False
+
+
+CASE = re.compile(r"^Test [Cc]ase '-?\[?(?:BainLuck\w*\.)?([A-Za-z0-9_]+)[ .]([A-Za-z0-9_]+)(?:\(\))?\]?' (passed|failed|skipped)(?: on '.*')? \(([0-9.]+) seconds\)")
+FAIL = re.compile(r"^(/.+?):(\d+): error: -?\[?(?:BainLuck\w*\.)?([A-Za-z0-9_]+)[ .]([A-Za-z0-9_]+)(?:\(\))?\]? : (.*)$")
+CRASH = re.compile(r"(Restarting after unexpected exit|Fatal error|crashed|exceeded execution time allowance)")
+
+
+def test(label, classes, limit, scheme=None, env=None):
+    """Runs the classes; returns {class: {test: state}} and the messages of the failures."""
+    classes = [c for c in classes if c]
+    if not classes or limit < 60:
+        say("TESTS", label, "not run, no time left" if classes else "nothing to run", clock())
+        return {}, {}
+    log = os.path.join(OUT, "tests-%s.log" % label)
+    if scheme != "mac":
+        wait_boot()
+    t = time.time()
+    rc = run(
+        ["xcodebuild", "test-without-building"] + (MAC if scheme == "mac" else COMMON)
+        + ["-only-testing:%s/%s" % ("BainLuckMacTests" if scheme == "mac" else "BainLuckTests", c) for c in classes]
+        + ["-parallel-testing-enabled", "NO", "-test-timeouts-enabled", "YES",
+           "-maximum-test-execution-time-allowance", "120", "-collect-test-diagnostics", "never"],
+        log, limit, env)
+    res, msg, crash = {}, {}, []
+    for line in open(log, errors="replace"):
+        m = CASE.match(line)
+        if m:
+            res.setdefault(m[1], {})[m[2]] = m[3]
+            continue
+        m = FAIL.match(line)
+        if m:
+            msg.setdefault((m[3], m[4]), []).append("%s:%s %s" % (os.path.basename(m[1]), m[2], m[5].strip()))
+        elif CRASH.search(line) and len(crash) < 12:
+            crash.append(line.strip()[:260])
+    n = {s: sum(1 for c in res.values() for x in c.values() if x == s) for s in ("passed", "failed", "skipped")}
+    say("TESTS", label, "exit", rc, "classes", len(res), "of", len(classes), "tests", sum(n.values()),
+        "passed", n["passed"], "failed", n["failed"], "skipped", n["skipped"], "took %.1fm" % ((time.time() - t) / 60), "at", clock())
+    gone = [c for c in classes if c not in res]
+    if gone:
+        say("NO RESULT", label, " ".join(gone))
+    row = []
+    for c in sorted(res):
+        v = list(res[c].values())
+        row.append("%s=%d/%d%s" % (c, v.count("passed"), v.count("failed"), "/%ds" % v.count("skipped") if "skipped" in v else ""))
+        if len(row) == 5:
+            say("CLASS", label, " ".join(row))
+            row = []
+    if row:
+        say("CLASS", label, " ".join(row))
+    for c in sorted(res):
+        for name, state in sorted(res[c].items()):
+            if state == "failed":
+                for i, m in enumerate((msg.get((c, name)) or ["(no message)"])[:4]):
+                    say("FAILED", label, c + "." + name, "|", m[:700])
+    for l in crash:
+        say("NOTE", label, l)
+    if not res:
+        for l in open(log, errors="replace").read().splitlines()[-30:]:
+            say("TAIL", label, l[:300])
+    return res, msg
+
+
+def pictures(label):
+    if not os.path.isdir(SHOTS):
+        say("PICTURES", label, "none")
+        return
+    names = sorted(os.listdir(SHOTS))
+    say("PICTURES", label, len(names), clock())
+    for name in names:
+        path = os.path.join(SHOTS, name)
+        if name.endswith(".txt"):
+            for line in open(path, errors="replace"):
+                print("SWEEPTXT %s/%s | %s" % (label, name[:-4], line.rstrip()[:900]), flush=True)
+            continue
+        if os.path.getsize(path) > 250000:
+            jpg = os.path.join(OUT, name[:-4] + ".jpg")
+            for q in ("88", "75", "60"):
+                subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", q, path, "--out", jpg], capture_output=True)
+                if os.path.exists(jpg) and os.path.getsize(jpg) <= 250000:
+                    break
+            if os.path.exists(jpg):
+                path, name = jpg, name[:-4] + ".jpg"
+        data = base64.b64encode(open(path, "rb").read()).decode()
+        size = 150
+        total = (len(data) + size - 1) // size
+        for i in range(total):
+            print("SWEEPPNG %s/%s %d/%d %s" % (label, name, i + 1, total, data[i * size:(i + 1) * size]))
+        sys.stdout.flush()
+    shutil.rmtree(SHOTS, ignore_errors=True)
+
+
+def failing(res):
+    return {(c, t) for c, r in res.items() for t, s in r.items() if s == "failed"}
+
+
+def run_steps(new, _):
+    """Later trees in the same job, each with its own build and tests."""
+    seen = {}
+    for step in CFG.get("extra") or []:
+        if left() < step.get("need_minutes", 12) * 60:
+            say("SKIPPED, no time left:", step["name"], clock())
+            continue
+        sync(step["sha"], step["name"])
+        mac = step.get("mac")
+        rc, _ = build("extra-" + step["key"], 60, MAC if mac else None)
+        if rc == 0 and step.get("classes") and left() > 180:
+            r, _ = test("extra-" + step["key"], step["classes"], left() - 60, scheme="mac" if mac else None)
+            seen[step["key"]] = r
+            for x in sorted(failing(r)):
+                say("STEP FAILURE", step["key"], "%s.%s" % x)
+    say("done", clock())
+    return 1 if new or dropped else 0
+
+
+
+
+def main():
+    shutil.rmtree("/tmp/sweep1223", ignore_errors=True)
+    say("start", clock(), "head", HEAD[:10], "master", CFG["master"], "branches", " ".join("#" + p for p in CFG["pulls"]))
+    resolve()
+    if CFG.get("only_steps"):
+        return run_steps([], 0)
+    if not ensure_after(60):
+        say("NO MERGED BUILD, stopping", clock())
+        return 1
+    pics = [c for c in CFG["pics"]]
+    later = {c for step in CFG.get("mid") or [] for c in step["pics"]}
+    test("merged-pictures", [c for c in pics if c not in later], min(900, left() - 60), env=PACIFIC)
+    pictures("after")
+    after = {}
+    r, _ = test("merged-core", CFG["new"] + CFG["core"], left() - 60)
+    after.update(r)
+    r, _ = test("merged-wide", CFG["wide"], min(CFG.get("wide_minutes", 14) * 60, left() - CFG.get("baseline_reserve_minutes", 22) * 60))
+    after.update(r)
+    bad = failing(after)
+    extra_classes = []
+    for step in CFG.get("mid") or []:
+        sync(step["sha"], step["name"])
+        rc, _ = build(step["key"], CFG.get("baseline_reserve_minutes", 22) * 60 - 300)
+        if rc != 0:
+            say("STEP DOES NOT BUILD", step["key"])
+            continue
+        test("merged-%s-pictures" % step["key"], step["pics"], min(600, left() - 60), env=PACIFIC)
+        pictures("after")
+        r, _ = test("merged-" + step["key"], step["classes"], left() - 60)
+        say("STEP FAILURES", step["key"], len(failing(r)), " ".join(sorted("%s.%s" % x for x in failing(r))) or "none")
+        bad |= failing(r)
+        extra_classes += [c for c in step["classes"] if c not in CFG["core"]]
+    say("MERGED FAILURES", len(bad), " ".join(sorted("%s.%s" % x for x in bad)) or "none")
+
+    before = {}
+    if CFG.get("baseline") and left() > 420:
+        sync(CFG["baseline"], "plain master")
+        for f in CFG.get("after_only", []):
+            stub(f)
+        ok = False
+        for attempt in range(3):
+            rc, errs = build("master", 60)
+            if rc == 0:
+                ok = True
+                break
+            hit = sorted({e[0] for e in errs if is_scratch(e[0])})
+            if not hit or left() < 300:
+                break
+            for f in hit:
+                stub(f)
+                say("stubbed scratch", f)
+        if ok:
+            test("master-pictures", [c for c in pics if c not in CFG.get("after_only_classes", [])], min(600, left() - 60), env=PACIFIC)
+            pictures("before")
+            first = sorted({c for c, _ in bad} - set(CFG["new"]))
+            r, _ = test("master-failing-first", first, left() - 60)
+            before.update(r)
+            r, _ = test("master-core", [c for c in CFG["core"] + extra_classes if c not in first and c not in CFG["new"]], left() - 60)
+            before.update(r)
+            r, _ = test("master-wide", [c for c in CFG["wide"] if c not in first], left() - 60)
+            before.update(r)
+    base = failing(before)
+    new = sorted(x for x in bad if x not in base)
+    say("MASTER FAILURES", len(base), " ".join(sorted("%s.%s" % x for x in base)) or "none")
+    known = {(c, t) for c, r in before.items() for t in r}
+    for x in new:
+        say("NEW FAILURE", "%s.%s" % x, "passes on master" if x in known else "not on master or not run there")
+    say("NEW FAILURES", len(new))
+
+    return run_steps(new, 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
