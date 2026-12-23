@@ -5194,6 +5194,10 @@ jobs:
         id: db_14919_guess_rodeo_history_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label rodeohist14919 --junit /tmp/rodeohist14919-junit.xml --log /tmp/rodeohist14919.txt --expected 9 -- tests/integration/test_guess_rodeo_history_14919_pg.py -v -rs -p no:cacheprovider
+      - name: "#9878 Moving now reads real moves and refuses planted glitches (real Postgres)"
+        id: db_9878_market_moves_ripples_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-pg-junit-gate.sh --label ripples9878 --junit /tmp/ripples9878-junit.xml --log /tmp/ripples9878.txt --expected 5 -- tests/integration/test_market_moves_ripples_pg_9878.py -v -rs -p no:cacheprovider
       - name: "#15024 signed-in game sync idempotency, Rule 2 carry-in, and isolation (real Postgres)"
         id: db_15024_guess_user_games_sync_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
