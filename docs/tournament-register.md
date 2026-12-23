@@ -187,6 +187,10 @@ proposes a new version or files an issue.
    (monotonic version, same scope, `supersedes_version` link, latch respected), publish only if it
    validates. `file_issue` → one deduped P2 with a drift fingerprint and three concrete options.
    `clean` → record the check and change nothing.
+7. **Stop when it is over** (#12429). Three days after the tournament's last day in
+   `majors_calendar.yaml` the comparison ends: every pinned market has settled by then, so a
+   finished tournament would read as drift every night. The run says `finished`, compares
+   nothing, and closes an alarm left open from the last days.
 
 **Not yet wired to Celery beat.** The task is registered on the day the register writer ships, so
 this queue leaves `beat_schedule_change: false` and does not touch the

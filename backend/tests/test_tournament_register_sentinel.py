@@ -18,6 +18,7 @@ from app.tasks.tournament_register_sentinel import (
     build_candidates,
     build_drift_issue_body,
     drift_fingerprint,
+    is_over,
     register_age_hours,
 )
 from app.utils.tournament_register import (
@@ -267,7 +268,10 @@ class TestFilingDedupsNightOverNight:
             "classification": "clean", "action": "none", "publish": False,
         }
 
-    def _night(self, monkeypatch, result, open_issues):
+    #: A night in the middle of the 2026 US Open.
+    MID_EVENT = datetime(2026, 9, 5, 7, 36, tzinfo=timezone.utc)
+
+    def _night(self, monkeypatch, result, open_issues, now=MID_EVENT):
         """One sentinel run; returns every GitHub call it made."""
         import asyncio
 
@@ -298,8 +302,9 @@ class TestFilingDedupsNightOverNight:
         monkeypatch.setattr(gh, "comment_on_issue", lambda n, b: calls.append(("comment", n)))
         monkeypatch.setattr(gh, "update_issue_body", lambda n, b: calls.append(("body", n, b)))
         monkeypatch.setattr(gh, "close_issue", lambda n, comment=None: calls.append(("close", n)))
-        stats = asyncio.run(sentinel._run_tournament_register_sentinel())
+        stats = asyncio.run(sentinel._run_tournament_register_sentinel(now=now))
         assert not stats["errors"], stats["errors"]
+        self.stats = stats
         return calls
 
     def test_the_body_declares_a_fingerprint_the_shared_parser_reads(self):
@@ -376,3 +381,43 @@ class TestFilingDedupsNightOverNight:
             OpenIssuesResult(ok=False, issues=[], error="rate limited"),
         )
         assert calls == []
+
+    def test_a_finished_tournament_is_not_compared_and_its_old_alarm_ends(self, monkeypatch):
+        """#12429: the event ended on Sep 13 and the alarm was still being repeated
+        every night in December. The fake below would report the same drift again."""
+        from app.tasks.sentinel_filing import OpenIssuesResult
+
+        open_alarm = {
+            "number": 9999,
+            "title": self.LEGACY_TITLE,
+            "body": build_drift_issue_body(self._red()),
+        }
+        after = datetime(2026, 9, 17, 7, 36, tzinfo=timezone.utc)
+        calls = self._night(
+            monkeypatch, self._red(), OpenIssuesResult(ok=True, issues=[open_alarm]), now=after
+        )
+        assert calls == [("close", 9999)]
+        assert self.stats["finished"] == ["us-open 2026"]
+        assert self.stats["results"] == []
+        assert self.stats["terminal"] == "no_work", "nothing was compared, so nothing is complete"
+
+        # The night after, with no alarm open, there is nothing left to say.
+        assert self._night(monkeypatch, self._red(), OpenIssuesResult(ok=True, issues=[]), now=after) == []
+
+
+class TestWhenATournamentIsOver:
+    @pytest.mark.parametrize(
+        "day,over",
+        [
+            ((2026, 7, 1), False),  # weeks before the first ball: a register can be live
+            ((2026, 9, 5), False),
+            ((2026, 9, 13), False),  # the last day
+            ((2026, 9, 16), False),  # the three tail days
+            ((2026, 9, 17), True),
+        ],
+    )
+    def test_the_us_open_is_over_after_its_tail_and_never_before(self, day, over):
+        assert is_over("us-open", datetime(*day, 7, 36, tzinfo=timezone.utc)) is over
+
+    def test_a_tournament_the_calendar_does_not_know_is_still_watched(self):
+        assert is_over("a-cup-with-no-row", datetime(2026, 9, 17, tzinfo=timezone.utc)) is False

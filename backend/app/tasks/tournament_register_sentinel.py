@@ -30,6 +30,10 @@ failure modes are identical:
   neither may do is read as clean (gotcha #53 — an empty answer is a response
   shape, not an absence).
 * Identity only. Reads no probabilities and writes no market data (gotcha #21).
+* It stops when the tournament is over (#12429). Every market a register pins
+  settles in the last days, and a pinned "live" against a settled market is
+  drift by definition, so a finished tournament reads red every night with
+  nothing for anyone to fix. The stop is reported and closes its own alarm.
 * Enrolled in `ENFORCED_TASKS` with a real terminal from birth (#1884), because
   a sentinel that reports success having compared nothing is the exact
   false-green class it exists to catch.
@@ -73,6 +77,27 @@ DEADLINE_SECONDS = 180.0
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def is_over(tournament: str, now: datetime) -> bool:
+    """Whether the calendar says this tournament finished, tail days included.
+
+    The same clock that stops a finished hub's price and match upkeep
+    (`UPKEEP_TAIL_DAYS`), but only its far end: `in_season` is also False BEFORE
+    the window opens, and a register goes live before the first ball. Fails
+    towards watching: no calendar row, or unusable dates, is never "over".
+    """
+    from app.tasks.tournament_price_refresh import RESULT_CALENDAR_SLUGS
+    from app.utils.majors_calendar import (
+        UPKEEP_TAIL_DAYS,
+        calendar_window_state,
+        load_calendar,
+    )
+
+    slug = RESULT_CALENDAR_SLUGS.get(tournament)
+    entry = next((e for e in load_calendar() if slug and e.get("slug") == slug), None)
+    state = calendar_window_state(entry, now, post_settlement_hours=24 * UPKEEP_TAIL_DAYS)
+    return state == "past"
 
 
 def register_age_hours(register: dict[str, Any], now: datetime | None = None) -> float | None:
@@ -271,16 +296,21 @@ async def _run_tournament_register_sentinel(
     file_issues: bool = True,
     deadline_seconds: float = DEADLINE_SECONDS,
     directory: Path | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Run the drift sentinel across every watched tournament."""
     from app.services.database import async_session_maker
 
     start = _time.monotonic()
+    now = now or _now()
     results: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    finished = [(t, s) for t, s in WATCHED if is_over(t, now)]
 
     async with async_session_maker() as session:
         for tournament, season in WATCHED:
+            if (tournament, season) in finished:
+                continue
             if _time.monotonic() - start > deadline_seconds:
                 errors.append({"tournament": tournament, "error": "deadline_exceeded"})
                 continue
@@ -294,7 +324,7 @@ async def _run_tournament_register_sentinel(
     invalid = [r for r in results if r.get("classification") == "invalid"]
 
     filed: list[dict[str, Any]] = []
-    if file_issues and results:
+    if file_issues and (results or finished):
         try:
             from app.tasks.sentinel_filing import fetch_open_alert_issues, reconcile_issue
 
@@ -341,6 +371,21 @@ async def _run_tournament_register_sentinel(
                     ),
                     open_issues=open_issues,
                 ))
+
+            # OVER: nothing was compared, so nothing is called clean. An alarm
+            # left open from the tournament's last days still has to end.
+            for tournament, season in finished:
+                filed.append(reconcile_issue(
+                    red=False,
+                    marker_key=MARKER_KEY,
+                    fingerprint=drift_fingerprint(tournament, season),
+                    green_comment=(
+                        f"{tournament} {season} is over, so this check has stopped. Its "
+                        "markets have settled and its committed list is kept as it was. "
+                        "Nothing was compared today."
+                    ),
+                    open_issues=open_issues,
+                ))
         except Exception as exc:
             logger.exception("tournament register sentinel filing failed")
             errors.append({"tournament": "filing", "error": str(exc)[:300]})
@@ -351,6 +396,7 @@ async def _run_tournament_register_sentinel(
         "needs_ruling": len(needs_ruling),
         "invalid": len(invalid),
         "no_register": sum(1 for r in results if r.get("status") == "no_register"),
+        "finished": [f"{t} {s}" for t, s in finished],
         "errors": errors,
         "filed": filed,
         "results": results,
@@ -363,7 +409,8 @@ async def _run_tournament_register_sentinel(
 def _terminal(stats: dict[str, Any]) -> str:
     """The honest terminal (#1884: enrolled from birth, so this is the contract).
 
-    A run that compared NO tournaments is `no_work`, never `complete`. A run
+    A run that compared NO tournaments is `no_work`, never `complete` (every
+    watched tournament being over is that case, and `finished` names them). A run
     where every watched tournament errored is `failed`, not a success with a
     long error list — "it returned" is not "it worked" (gotcha #53). Finding
     drift is a `complete` run: the sentinel's job is to notice, and noticing

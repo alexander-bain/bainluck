@@ -435,6 +435,8 @@ def test_tournament_register(clock, rail, monkeypatch):
 
     monkeypatch.setattr(database, "async_session_maker", lambda: _Db())
     monkeypatch.setattr(trs, "_run_tournament", run_tournament)
+    # The two instants are after the US Open; this test is about the text (#12429).
+    monkeypatch.setattr(trs, "is_over", lambda tournament, now: False)
     monkeypatch.setattr(sf, "fetch_open_alert_issues", lambda: sf.OpenIssuesResult(ok=True, issues=[]))
 
     for instant in (T1, T2):
