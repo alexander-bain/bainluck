@@ -73,6 +73,9 @@ nonisolated enum ChartScaleRule201 {
     /// futures and multi-outcome market charts (`EvolutionChartView`).
     static func futuresCeilingPercent(peakPercent: Double) -> Double {
         let peak = peakPercent.isFinite ? max(0, peakPercent) : 50
+        // #13255: a leader near 7% or 16% was squashed into the bottom of a 0 to 30 box.
+        if peak <= 8 { return 10 }
+        if peak <= 18 { return 20 }
         if peak <= 26 { return 30 }
         if peak <= 46 { return 50 }
         if peak <= 56 { return 60 }
