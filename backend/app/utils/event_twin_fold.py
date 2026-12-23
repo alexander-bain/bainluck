@@ -3410,6 +3410,11 @@ def _name_clusters(bucket_keys: list[tuple], groups: dict[tuple, list]) -> list[
                 groups[left], groups[right]
             ):
                 return False
+        # #12275 — elements 1 and 2 are the names after this league's own spelling
+        # table, so equal means one fixture. The token rule below reads the raw
+        # names and cannot see that "Inter" is "Internazionale".
+        if left[1:3] == right[1:3]:
+            return True
         return _pair_matches(pairs[left], pairs[right])
 
     parent = {key: key for key in bucket_keys}

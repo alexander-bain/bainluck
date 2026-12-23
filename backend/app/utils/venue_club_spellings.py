@@ -126,6 +126,7 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
     },
     "soccer_uefa_champs_league": {
         "Internazionale": "Inter Milan",
+        "Inter": "Inter Milan",
         "Olympique de Marseille": "Marseille",
         "Ferencvarosi": "Ferencváros TC",
         "AS Monaco": "Monaco",
@@ -133,6 +134,9 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
     },
     "soccer_italy_serie_a": {
         "Internazionale": "Inter Milan",
+        # #12275: Kalshi's "Cagliari vs Inter" (15298708) beside the schedule's
+        # "Cagliari v Internazionale" (15291115), Aug 30 2026, 0-1.
+        "Inter": "Inter Milan",
     },
     "soccer_uefa_europa_league": {
         "AZ": "AZ Alkmaar",
@@ -233,7 +237,9 @@ def venue_spellings_of(
     """The lower-cased venue spellings of a club stored as ``stored_name``.
 
     For the exact-name resolvers, which compare ``lower()`` strings. Empty when
-    the table names no spelling for it.
+    the table names no spelling for it. Two spellings of one club reach each other
+    (#12275): a club stored as "Internazionale" answers to "Inter" as well as to
+    "Inter Milan", the name both entries point at.
     """
     if not isinstance(stored_name, str) or not stored_name.strip():
         return frozenset()
@@ -244,10 +250,12 @@ def venue_spellings_of(
         if stored.lower() == ours
     }
     if sport_key:
-        league_map = LEAGUE_CLUB_SPELLINGS.get(sport_key, {})
-        for left, right in league_map.items():
-            if left.lower() == ours:
-                spellings.add(right.lower())
-            elif right.lower() == ours:
-                spellings.add(left.lower())
-    return frozenset(spellings)
+        league_map = {
+            left.lower(): right.lower()
+            for left, right in LEAGUE_CLUB_SPELLINGS.get(sport_key, {}).items()
+        }
+        club = league_map.get(ours, ours)
+        spellings |= {left for left, right in league_map.items() if right == club}
+        if ours in league_map:
+            spellings.add(club)
+    return frozenset(spellings - {ours})
