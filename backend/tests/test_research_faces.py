@@ -110,7 +110,7 @@ class Wire:
 async def test_real_import_preserves_each_row_and_reveal():
     for payload in faces():
         batch, items = await inbox._read_import(Wire(payload))
-        assert batch.batch_id == payload["batch_id"]
+        assert batch == payload["batch_id"]
         for record, draft in zip(items, payload["drafts"], strict=True):
             face = draft["card"]
             card = record["card"]
