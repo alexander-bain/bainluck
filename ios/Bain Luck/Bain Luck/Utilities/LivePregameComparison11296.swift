@@ -331,26 +331,22 @@ struct LiveForecastDetails11296: View {
         }
     }
 
-    /// A local date and time: "Oct 21 at 7:42 PM PT" in US English.
+    /// A local date and time: "Oct 21 at 7:42 PM" in US English.
     nonisolated static func clock(_ date: Date, calendar: Calendar, locale: Locale) -> String {
-        "\(bareClock(date, calendar: calendar, locale: locale)) \(clockZoneLabel(for: date, in: calendar.timeZone))"
-    }
-
-    private nonisolated static func bareClock(_ date: Date, calendar: Calendar, locale: Locale) -> String {
         date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
             .month(.abbreviated).day().hour().minute())
     }
 
-    /// "Oct 18 at 9:29 AM – 9:59 AM PT"; the date repeats only when the local day
+    /// "Oct 18 at 9:29 AM – 9:59 AM"; the date repeats only when the local day
     /// changes, and one instant prints once.
     nonisolated static func recordedRange(_ earliest: Date, _ latest: Date,
                                           calendar: Calendar, locale: Locale) -> String {
-        guard earliest != latest else { return clock(earliest, calendar: calendar, locale: locale) }
-        let first = bareClock(earliest, calendar: calendar, locale: locale)
+        let first = clock(earliest, calendar: calendar, locale: locale)
+        guard earliest != latest else { return first }
         let second = calendar.isDate(earliest, inSameDayAs: latest)
             ? latest.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
                 .hour().minute())
-            : bareClock(latest, calendar: calendar, locale: locale)
-        return "\(first) – \(second) \(clockZoneLabel(for: latest, in: calendar.timeZone))"
+            : clock(latest, calendar: calendar, locale: locale)
+        return "\(first) – \(second)"
     }
 }

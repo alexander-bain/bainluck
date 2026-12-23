@@ -141,7 +141,7 @@ struct EventCardView: View {
     @State private var isHovered = false
     #endif
 
-    /// "Today 7:00 PM PT", "Tomorrow 3:30 PM PT", or "Mar 8 7:00 PM PT" — or, when the
+    /// "Today 7:00 PM", "Tomorrow 3:30 PM", or "Mar 8 7:00 PM" — or, when the
     /// venue has not announced the start (#8841), "Sep 29 · TBD" with no clock.
     private var formattedDateTimeString: String? {
         if event.startIsTbd == true {
@@ -151,7 +151,7 @@ struct EventCardView: View {
         let calendar = Calendar.current
         let timeFormatter = DateFormatter()
         timeFormatter.dateFormat = "h:mm a"
-        let timeStr = "\(timeFormatter.string(from: date)) \(clockZoneLabel(for: date))"
+        let timeStr = timeFormatter.string(from: date)
 
         if calendar.isDateInToday(date) {
             return "Today \(timeStr)"

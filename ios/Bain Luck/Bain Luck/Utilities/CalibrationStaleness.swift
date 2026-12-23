@@ -230,13 +230,13 @@ nonisolated enum CalibrationStaleness {
     }
 
     /// Web's `toLocaleString("en-US", {month: "short", day: "numeric", hour:
-    /// "numeric", minute: "2-digit"})` — "Sep 26, 12:31 AM PT", in the device's zone.
+    /// "numeric", minute: "2-digit"})` — "Sep 26, 12:31 AM", in the device's zone.
     static func bannerDate(_ iso: String) -> String? {
         guard let date = parseISO(iso) else { return nil }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "MMM d, h:mm a"
-        return "\(f.string(from: date)) \(clockZoneLabel(for: date))"
+        return f.string(from: date)
     }
 
     private static func parseISO(_ iso: String) -> Date? {

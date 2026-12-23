@@ -196,7 +196,7 @@ final class EventAtlasHeadlineE1_11666Tests: XCTestCase {
         XCTAssertNil(undecidedBadge.pregameMarkText)
     }
 
-    // MARK: - Source attribution truth (never calls a single venue "Combined probability")
+    // MARK: - Source attribution truth (never calls a single venue "Blended")
 
     func testSingleVenueNeverPrintsBlended() throws {
         XCTAssertEqual(
@@ -244,7 +244,7 @@ final class EventAtlasHeadlineE1_11666Tests: XCTestCase {
             sourceCount: nil,
             winProbSources: multiMap
         )
-        XCTAssertEqual(label, "Combined probability (Sportsbooks, Kalshi)")
+        XCTAssertEqual(label, "Blended (Sportsbooks, Kalshi)")
     }
 
     // MARK: - Details sheet model from EventDetail
@@ -283,7 +283,7 @@ final class EventAtlasHeadlineE1_11666Tests: XCTestCase {
         XCTAssertTrue(sheet.primaryReadingValue.contains("Bills"))
         XCTAssertTrue(sheet.primaryReadingValue.contains("Chiefs"))
         XCTAssertEqual(sheet.pregameBaseline, "Pre-match 45% – 55%")
-        XCTAssertEqual(sheet.sourceLabel, "Combined probability (Sportsbooks, Kalshi)")
+        XCTAssertEqual(sheet.sourceLabel, "Blended (Sportsbooks, Kalshi)")
         XCTAssertEqual(sheet.observedAtText?.hasSuffix(" PT"), true)
 
         let settledEvent = try decode(
@@ -321,7 +321,7 @@ final class EventAtlasHeadlineE1_11666Tests: XCTestCase {
         XCTAssertNil(settledSheet.statusSummary)
 
         // Settled event with multi-source win_probability_sources from during the game
-        // attributes its single-rung pregame baseline to Sportsbooks, never "Combined probability (...)".
+        // attributes its single-rung pregame baseline to Sportsbooks, never "Blended (...)".
         let settledMultiSourceEvent = try decode(
             EventDetail.self,
             """

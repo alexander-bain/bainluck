@@ -592,7 +592,7 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            seenLabel, "Feed refreshed. Up to date.",
+            seenLabel, "Feed refreshed. Checked just now.",
             "The notice drew, and announces something other than the outcome it was given. Its label is "
             + "what a VoiceOver reader gets INSTEAD of the row's contents, not in addition to them."
         )
