@@ -487,7 +487,8 @@ export function renderedComplementPercents(home: number): Array<number | null> {
  * two numbers a point apart.
  */
 export function renderedBlendPercents(away: number, home: number): Array<number | null> {
-  return away === 1 - home || away === Number((1 - home).toFixed(6))
+  // The server keeps six decimals, so a derived side can differ in the last one.
+  return Math.abs(1 - home - away) < 1e-6
     ? renderedComplementPercents(home)
     : renderedDuelPercents(away, home);
 }

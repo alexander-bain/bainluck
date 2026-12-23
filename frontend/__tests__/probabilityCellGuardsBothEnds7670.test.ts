@@ -179,7 +179,8 @@ describe("#7670 — what must not have moved", () => {
     // #7670 sitting inside the file asserted to be clean. A control that names
     // a file instead of a cell can be true and useless at the same time; a
     // control that names a cell survives the file being revived.
-    expect(CHAMPIONSHIP_GRID_SOURCE).toContain("probabilityCellText(srcData.probability)");
+    // `true`: the stage is still being played for, so a quote at 1 is a bound (#14703).
+    expect(CHAMPIONSHIP_GRID_SOURCE).toContain("probabilityCellText(srcData.probability, true)");
     // And the bare-round-plus-percent form that WAS the defect is gone. Written
     // as a regex so reordering or reformatting the JSX cannot smuggle it back.
     expect(CHAMPIONSHIP_GRID_SOURCE).not.toMatch(/\$\{fmt\([^)]*\)\}%/);

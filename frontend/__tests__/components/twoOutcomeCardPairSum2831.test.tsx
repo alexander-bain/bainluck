@@ -445,7 +445,8 @@ describe("the futures detail page (SOURCE SCAN — weaker than a render)", () =>
   it("passes it to BOTH price columns", () => {
     // #3358: the columns are the ROW's now. Asserted where the code is, or the
     // positive would read the page and find nothing.
-    expect(row).toMatch(/formatProbability\(outcome\.probability,\s*\{\s*rendered\s*\}\)/);
+    // `open` (#14703) says whether the market is over; the pair's number is unchanged.
+    expect(row).toMatch(/formatProbability\(outcome\.probability,\s*\{\s*rendered,\s*open: [^}]+\}\)/);
     // #8313: the OPEN cell prints `openingShown` (`readableOpeningProbability`,
     // the served opening unless its own odds name the other side's price).
     expect(row).toMatch(

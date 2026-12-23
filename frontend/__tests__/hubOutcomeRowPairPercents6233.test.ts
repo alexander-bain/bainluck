@@ -166,7 +166,8 @@ describe("#6233 the page is actually wired to the rule", () => {
   });
 
   it("the row prints through the UX-P114 rendered seam", () => {
-    expect(SOURCE).toMatch(/formatProbability\(o\.probability,\s*\{\s*rendered\s*\}\)/);
+    // The row is still open here: a settled one prints its mark instead (#14703).
+    expect(SOURCE).toMatch(/formatProbability\(o\.probability,\s*\{\s*rendered,\s*open: true\s*\}\)/);
   });
 
   it("the card computes the percents over the FULL served set, not the visible slice", () => {

@@ -131,7 +131,6 @@ const LEFT: Record<string, number> = {
   "components/MarchMadness/TitleMovers.tsx": 1,
   "components/MarchMadness/UpsetTracker.tsx": 2,
   "components/RelatedFutures.tsx": 2,
-  "components/SeriesProbability.tsx": 1,
   "components/SourceAggregationBlock.tsx": 1,
   "components/ThresholdSparkline.tsx": 2,
   "components/TotalPointsSpectrum.tsx": 3,
