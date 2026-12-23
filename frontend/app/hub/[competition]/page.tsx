@@ -414,7 +414,7 @@ function HubContent({ competition }: { competition: string }) {
 
       <footer className="border-t border-surface-border bg-surface-card">
         <div className="px-4 md:px-6 py-7 flex items-center justify-between flex-wrap gap-3 text-xs text-text-muted" style={{ maxWidth: 1200, margin: "0 auto" }}>
-          <span>Prediction market data · Probabilities, not betting advice.</span>
+          <span>Prediction market data · Probability, not betting.</span>
           <span className="font-mono">bainluck.com/hub/{data.competition}</span>
         </div>
       </footer>

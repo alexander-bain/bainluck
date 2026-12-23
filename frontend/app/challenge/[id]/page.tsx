@@ -19,6 +19,7 @@ import { useAnalyticsContext } from "@/components/Analytics";
 import { CHALLENGE_SURFACES_ENABLED } from "@/lib/launchSurfaces";
 import { shareContent } from "@/lib/share";
 import { getSiteUrl } from "@/lib/siteUrl";
+import { readerStamp } from "@/lib/readerClock";
 import { Button } from "@/components/ui/button";
 
 const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
@@ -71,12 +72,7 @@ function formatProbability(probability: number | null): string {
 
 function formatDate(value: string | null): string {
   if (!value) return "Pending";
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(value));
+  return readerStamp(new Date(value));
 }
 
 function guessLabel(guess: Guess): string {
@@ -200,7 +196,7 @@ export default function ChallengePage({ params }: ChallengePageProps) {
       }
 
       if (!res.ok) {
-        setSubmitMessage("Could not submit your pick.");
+        setSubmitMessage("Could not submit your guess.");
         return;
       }
 
@@ -232,7 +228,7 @@ export default function ChallengePage({ params }: ChallengePageProps) {
         surface: "friend_challenge",
       });
     } catch {
-      setSubmitMessage("Could not submit your pick.");
+      setSubmitMessage("Could not submit your guess.");
     } finally {
       setSubmitting(false);
     }
@@ -361,8 +357,8 @@ export default function ChallengePage({ params }: ChallengePageProps) {
 
             <div className="mt-5">
               <div className="mb-2 flex items-center justify-between text-xs font-semibold text-text-muted">
-                <span>Question 1 of 1</span>
-                <span>{isAccepted ? "Accepted" : "Awaiting your pick"}</span>
+                <span>Card 1 of 1</span>
+                <span>{isAccepted ? "Accepted" : "Awaiting your guess"}</span>
               </div>
               <div className="h-2 overflow-hidden rounded-lg bg-surface-elevated">
                 <div className="h-full rounded-lg bg-accent-brand transition-all" style={{ width: `${progressValue}%` }} />
@@ -377,7 +373,7 @@ export default function ChallengePage({ params }: ChallengePageProps) {
 
           <section className="grid gap-4 md:grid-cols-[1.1fr_0.9fr]">
             <div className="rounded-lg border border-surface-border bg-surface-card p-5 shadow-sm">
-              <h2 className="text-base font-black tracking-tight text-text-primary">Your Pick</h2>
+              <h2 className="text-base font-black tracking-tight text-text-primary">Your Guess</h2>
               <div className="mt-4 grid grid-cols-2 gap-3">
                 <GuessButton
                   guess="higher"
@@ -402,11 +398,11 @@ export default function ChallengePage({ params }: ChallengePageProps) {
                   className="mt-4 w-full"
                 >
                   {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                  Lock Pick
+                  Lock it in
                 </Button>
               ) : (
                 <div className="mt-4 rounded-lg border border-accent-live/30 bg-accent-live/10 p-3 text-sm font-semibold text-text-primary">
-                  Your pick is locked: {guessLabel(challenge.friend_guess!)}
+                  Your guess is in: {guessLabel(challenge.friend_guess!)}
                 </div>
               )}
 

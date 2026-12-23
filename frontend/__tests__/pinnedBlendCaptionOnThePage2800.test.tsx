@@ -33,9 +33,9 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 /** The caption under test, exactly as the hero prints it. */
-const LIVE_CAPTION = "Live · Bain Luck blend";
+const LIVE_CAPTION = "Live · Combined probability";
 /** What it must degrade to: the same number, without the claim of currency. */
-const WITHDRAWN_CAPTION = "Bain Luck blend";
+const WITHDRAWN_CAPTION = "Combined probability";
 
 /** Inside the 120s price-staleness boundary on any clock (gotcha #44). */
 function freshStamp(): string {

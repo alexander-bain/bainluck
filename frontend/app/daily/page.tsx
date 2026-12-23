@@ -315,7 +315,7 @@ export default function DailyPage() {
         writeJson(DAILY_STATE_KEY, nextState);
       } catch {
         if (!cancelled) {
-          setLoadError("Daily questions are not available right now.");
+          setLoadError("Daily cards are not available right now.");
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -648,7 +648,7 @@ function QuestionCard({
       <div className="border-b border-surface-border bg-surface-elevated px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold uppercase tracking-wide text-text-muted">
-            Question {index + 1} of {total}
+            Card {index + 1} of {total}
           </span>
           <span className="rounded-full bg-surface-card px-2.5 py-1 text-xs font-semibold text-text-secondary">
             {categoryLabel(question)}

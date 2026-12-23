@@ -255,6 +255,7 @@ import {
 import { createFoldedRefetchScheduler, takeFreshRead } from "@/lib/foldedRefetchScheduler";
 import { chartRevisionRefreshKey } from "@/lib/chartRevisionRefresh";
 import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
+import { readerStamp } from "@/lib/readerClock";
 import {
   SPORT_KEY_TO_LEAGUE_PATH,
   hasAnyWinProbData,
@@ -2049,9 +2050,7 @@ export default function EventPage({ params }: EventPageProps) {
     <span className="text-[11px] text-text-muted">
       Last point ·{" "}
       <time dateTime={sharedChartDomain.end}>
-        {new Date(sharedChartDomain.end).toLocaleString("en-US", {
-          month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-        })}
+        {readerStamp(new Date(sharedChartDomain.end))}
       </time>
     </span>
   ) : null;
@@ -3477,8 +3476,8 @@ export default function EventPage({ params }: EventPageProps) {
           resolutionDate={event.commence_time}
           source={
             isFinished
-              ? settledPregame?.label ?? probSourceLabel ?? "Bain Luck blend"
-              : probSourceLabel || "Bain Luck blend"
+              ? settledPregame?.label ?? probSourceLabel ?? "Combined probability"
+              : probSourceLabel || "Combined probability"
           }
           sourceCount={1}
         />
@@ -3843,7 +3842,7 @@ export default function EventPage({ params }: EventPageProps) {
           is untouched — this is the table finding its way out of the container,
           not the container coming back. */}
       {suppressWinProbabilityCard && hasBookmakerOdds && (
-        <SectionErrorBoundary label="The sportsbook prices" resetKey={event}>
+        <SectionErrorBoundary label="The sportsbook probabilities" resetKey={event}>
           <div
             className="bg-surface-card rounded-card shadow-card overflow-hidden"
             data-testid="sportsbook-prices-card"

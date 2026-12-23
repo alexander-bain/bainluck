@@ -147,7 +147,7 @@ describe("UX-P273 · the fixtures actually reach the recession card", () => {
   test("the recession section renders at all", () => {
     const text = visibleText(render(SERVED_FIXED));
     expect(text).toContain("GDP & Recession");
-    expect(text).toContain("The big macro question");
+    expect(text).toContain("The big macro picture");
   });
 
   test("the headline span is present and extractable", () => {
@@ -245,7 +245,7 @@ describe("UX-P273 · controls", () => {
 
   test("CONTROL (green on master too): the section header is unchanged", () => {
     const text = visibleText(render(SERVED_FIXED));
-    expect(text).toContain("The big macro question");
+    expect(text).toContain("The big macro picture");
   });
 
   test("CONTROL (green on master too): an absent recession theme renders no section", () => {
@@ -258,6 +258,6 @@ describe("UX-P273 · controls", () => {
         themes: {},
       }),
     );
-    expect(text).not.toContain("The big macro question");
+    expect(text).not.toContain("The big macro picture");
   });
 });

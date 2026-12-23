@@ -150,7 +150,7 @@ describe("#12601 — `/daily` is switched off behind CHALLENGE_SURFACES_ENABLED 
     expect(html).toContain('href="/discover"');
     expect(html).not.toContain('data-testid="daily-page"');
     expect(html).not.toContain("Five probability calls");
-    expect(html).not.toContain("Question 1 of");
+    expect(html).not.toContain("Card 1 of");
     expect(html).not.toContain("Today&#x27;s Questions");
     expect(html).not.toContain("Your record");
   });

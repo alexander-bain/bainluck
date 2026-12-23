@@ -422,7 +422,7 @@ export function ChallengeModal({
             <div>
               <div className="text-sm font-black text-text-primary">Today’s Challenge</div>
               <div className="text-xs text-text-muted">
-                {completed ? "Set complete" : `Question ${Math.min(currentIndex + 1, goal)} of ${goal}`}
+                {completed ? "Set complete" : `Card ${Math.min(currentIndex + 1, goal)} of ${goal}`}
               </div>
             </div>
             <button
@@ -464,7 +464,7 @@ export function ChallengeModal({
               key={getItemId(currentItem)}
               item={currentItem}
               onGuessCompleted={onGuessCompleted}
-              nextButtonLabel={isLastQuestion ? "Finish challenge" : "Next question"}
+              nextButtonLabel={isLastQuestion ? "Finish challenge" : "Next card"}
               onNextQuestion={onNextQuestion}
             />
           ) : (
@@ -476,7 +476,7 @@ export function ChallengeModal({
               {/* Ruling 142: say where the challenge gets its questions, not
                   when more will arrive. */}
               <p className="mt-2 text-sm text-text-secondary">
-                The daily challenge draws its questions from the live feed.
+                The daily challenge draws its cards from the live feed.
               </p>
               <Button
                 type="button"

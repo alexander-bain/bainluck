@@ -58,6 +58,7 @@ import {
 } from "@/lib/teamColors";
 import { teamShortNames } from "@/lib/teamShortName";
 import type { EventDetailResponse } from "@/lib/types";
+import { withReaderZone } from "@/lib/readerClock";
 import {
   HEADLINE_STYLE_199,
   NO_PROBABILITY_YET_250A,
@@ -601,10 +602,10 @@ function formatPregameStart199(
     target.getFullYear() === now.getFullYear() &&
     target.getMonth() === now.getMonth() &&
     target.getDate() === now.getDate();
-  const timePart = target.toLocaleTimeString("en-US", {
+  const timePart = withReaderZone(target.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), target);
   if (sameLocalDay && deltaSec > 0) {
     return `Today ${timePart}`;
   }

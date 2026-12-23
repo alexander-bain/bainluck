@@ -18,6 +18,7 @@ import { getEmojiForLeague, getLeagueDisplay } from "@/lib/sportCategories";
 import { hasNoReportedResult, SUSPENDED_LABEL, venueSettledSummary } from "@/lib/eventState";
 import { authorityStoppageLabel } from "@/lib/gameTimeLabel";
 import { relatedGameListingText } from "@/lib/relatedGameListing";
+import { withReaderZone } from "@/lib/readerClock";
 
 /**
  * How many season facts a team row shows (T2-1 / #5058). Two, because two is
@@ -73,10 +74,10 @@ export function formatEventTime(isoString: string, now: Date = new Date()): stri
   if (diffHours < 0) return "Recently";
   if (diffHours < 1) return `In ${Math.round(diffHours * 60)} min`;
 
-  const clock = date.toLocaleTimeString("en-US", {
+  const clock = withReaderZone(date.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), date);
   const dayOffset = Math.round(
     (new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime() -
       new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) /
@@ -85,13 +86,13 @@ export function formatEventTime(isoString: string, now: Date = new Date()): stri
   if (dayOffset === 0) return clock;
   if (dayOffset === 1) return `Tomorrow ${clock}`;
 
-  return date.toLocaleDateString("en-US", {
+  return withReaderZone(date.toLocaleDateString("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), date);
 }
 
 /**

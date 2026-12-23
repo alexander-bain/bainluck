@@ -32,7 +32,7 @@ describe("collection readers see the supplied card facts", () => {
     expect(settled).toContain("Won");
     expect(settled).not.toContain("100%");
     const absent = renderToStaticMarkup(<CollectionMemberCard member={hub.members[2]} />);
-    expect(absent).toContain("1 outcome without a price yet");
+    expect(absent).toContain("1 outcome without a probability yet");
     expect(absent).not.toContain("0%");
   });
   test("final without an authoritative grade remains explicitly unavailable", () => {

@@ -18,6 +18,7 @@ import {
 } from "@/lib/machineryOutcomeDisplay";
 import { formatGroupedProbability } from "@/lib/probabilityDisplay";
 import { renderedPercent } from "@/lib/renderedPercent";
+import { withReaderZone } from "@/lib/readerClock";
 
 export function isMachinerySlice1Enabled(): boolean {
   return process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 === "true";
@@ -206,11 +207,11 @@ function formatShortKickoff(iso: string): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString("en-US", {
+  return withReaderZone(d.toLocaleDateString("en-US", {
     weekday: "short",
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), d);
 }
 
 function formatShortSpanDate(iso: string): string {

@@ -1401,7 +1401,7 @@ function TechCultureSidebar({ data }: { data: EntThemeTechCulture }) {
           </span>
         </div>
         <p className={s.sidebarSub}>
-          Net worth, social media, and platform bets
+          Net worth, social media, and platforms
         </p>
       </div>
 
@@ -1695,8 +1695,7 @@ export default function EntertainmentPage() {
         {/* Footer */}
         <div className={s.footer}>
           <span>
-            Updated hourly from prediction markets. Bain Luck is a
-            discovery platform — we never accept bets.{" "}
+            Updated hourly from prediction markets. Probability, not betting.{" "}
             <Link href="/picture-credits" style={{ color: "var(--accent-brand, #2563EB)", fontWeight: 500 }}>
               Picture credits
             </Link>

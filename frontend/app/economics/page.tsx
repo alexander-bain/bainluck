@@ -462,7 +462,7 @@ export default function EconomicsPage() {
           <section className="mb-12">
             <SectionHeader
               kicker="GDP & Recession"
-              title="The big macro question"
+              title="The big macro picture"
               count={t.recession.count}
             />
             <div className="grid md:grid-cols-[1fr_1.4fr] gap-3.5">

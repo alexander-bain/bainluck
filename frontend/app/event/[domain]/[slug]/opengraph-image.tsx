@@ -205,7 +205,7 @@ export default async function Image({
   }));
 
   const note =
-    priced.length > 2 ? `${priced.length} priced contenders` : null;
+    priced.length > 2 ? `${priced.length} listed contenders` : null;
 
   return new ImageResponse(
     (

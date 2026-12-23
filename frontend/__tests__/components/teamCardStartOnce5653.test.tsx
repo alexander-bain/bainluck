@@ -74,13 +74,13 @@ afterAll(() => {
 describe("#5653 — the nearest fixture says which day it is", () => {
   it("a start tomorrow, under 24 hours out, reads 'Tomorrow', not a bare clock", () => {
     const html = render(brief());
-    expect(html).toContain("Starts Tomorrow 5:40 PM");
+    expect(html).toContain("Starts Tomorrow 5:40 PM UTC");
     expect(html).not.toMatch(/Starts 5:40/);
   });
 
   it("control: a start later today reads 'Today'", () => {
     const html = render(brief({ commence_time: "2026-09-20T23:40:00Z" }));
-    expect(html).toContain("Starts Today 11:40 PM");
+    expect(html).toContain("Starts Today 11:40 PM UTC");
   });
 
   it("a scheduled start already behind us prints no start line at all — never 'Recently'", () => {
@@ -97,7 +97,7 @@ describe("#5653 — an unpriced card states its start once", () => {
 
   it("announced start: one start line, no body copy of it", () => {
     const html = render(brief({ commence_time: IN_3_DAYS, win_probability: null }));
-    expect(count(html, "Starts Wed 11:05 PM")).toBe(1);
+    expect(count(html, "Starts Wed 11:05 PM UTC")).toBe(1);
     expect(count(html, "11:05 PM")).toBe(1);
   });
 
@@ -115,7 +115,7 @@ describe("#5653 — an unpriced card states its start once", () => {
 
   it("control: a priced card keeps the start in the header and the price in the body", () => {
     const html = render(brief({ commence_time: IN_3_DAYS }));
-    expect(count(html, "Starts Wed 11:05 PM")).toBe(1);
+    expect(count(html, "Starts Wed 11:05 PM UTC")).toBe(1);
     expect(html).toContain("43%");
     expect(html).toContain("win prob");
   });

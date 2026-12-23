@@ -4,6 +4,7 @@ import { BELOW_ONE_PERCENT } from "./probabilityDisplay";
 // #7906 — the ONE shape measured to hold true peers. Every other shape was read
 // against production and rejected; the tally is in `gradedWinner`'s comment.
 import { SHAPE_PARTICIPATION } from "./marketShape";
+import { withReaderZone } from "@/lib/readerClock";
 
 const PEER_WINNER_SHAPES: ReadonlySet<string> = new Set([SHAPE_PARTICIPATION]);
 
@@ -1372,11 +1373,11 @@ export function rangeMovementCaption(
 
   const sameDay = instantDayLabel(new Date(first.ms), timeZone) === instantDayLabel(new Date(last.ms), timeZone);
   const since = sameDay
-    ? new Date(first.ms).toLocaleTimeString("en-US", {
+    ? withReaderZone(new Date(first.ms).toLocaleTimeString("en-US", {
         hour: "numeric",
         minute: "2-digit",
         ...(timeZone ? { timeZone } : {}),
-      })
+      }), new Date(first.ms), timeZone)
     : instantDayLabel(new Date(first.ms), timeZone);
 
   const delta = (last.probability - first.probability) * 100;
