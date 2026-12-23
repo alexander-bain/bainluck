@@ -83,8 +83,17 @@ describe("#14022: finished game props while game markets load", () => {
     expect(render([gradedProp])).toContain("Game props — results");
   });
 
-  it("the event page passes the pending state", () => {
+  it("the event page clears the loading state once gameMarketsReady flips true via fallback", () => {
     const page = readFileSync(join(__dirname, "../app/events/[id]/page.tsx"), "utf8");
-    expect(page).toContain("gameMarketsPending={!gameMarkets}");
+    expect(page).toContain("gameMarketsPending={!gameMarketsReady}");
+    expect(page).toContain("setGameMarketsFallbackReady(true), 8000");
+
+    // Once the 8s fallback marks gameMarketsReady=true with no stream payload,
+    // gameMarketsPending becomes false and the open rows render under "Game props".
+    const html = render([openMarket], false);
+    expect(html).not.toContain("Loading game props");
+    expect(html).toContain('href="/futures/1"');
+    expect(html).toContain("Game props");
+    expect(html).not.toContain("Game props — results");
   });
 });
