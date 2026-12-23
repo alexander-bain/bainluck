@@ -3284,6 +3284,28 @@ export interface CalibrationExamplesResponse {
   sampling?: CalibrationExamplesSampling | null;
 }
 
+/**
+ * #11527: how long the Accuracy page's drill-in waits for its examples, and
+ * that it asks once.
+ *
+ * On `apiFetch`'s defaults (20 s an attempt, two retries, 1 s and 2 s between
+ * them) a request that never answered left "Loading examples…" on screen for
+ * 63 s before the panel's error line appeared. This one read gets its own
+ * budget; the defaults stay as they are for every other caller.
+ *
+ * One attempt, not two shorter ones. The route has a slow path of its own — a
+ * seed scan capped at 5 s before it falls back (`_EXAMPLES_SETTLED_SEED_CAP_S`,
+ * `backend/app/routes/calibration.py`) — and a retry would cut that off partway
+ * and start it again from nothing. The reader began this read with a tap and
+ * the error line says "Try again", so their next tap is the retry. It also
+ * means a 429 is not waited out here: it shows the error line at once.
+ *
+ * 12 s leaves room for the 2.5 s auth-token wait ahead of the fetch, so the
+ * error line is up inside 15 s either way.
+ */
+export const CALIBRATION_EXAMPLES_TIMEOUT_MS = 12_000;
+export const CALIBRATION_EXAMPLES_MAX_RETRIES = 0;
+
 export async function fetchCalibrationExamples(
   source: string,
   bucketIdx: number,
@@ -3294,7 +3316,10 @@ export async function fetchCalibrationExamples(
     bucket: String(bucketIdx),
     well_traded: wellTraded ? "1" : "0",
   });
-  return apiFetch<CalibrationExamplesResponse>(`/api/calibration/examples?${params.toString()}`);
+  return apiFetch<CalibrationExamplesResponse>(`/api/calibration/examples?${params.toString()}`, {
+    timeoutMs: CALIBRATION_EXAMPLES_TIMEOUT_MS,
+    maxRetries: CALIBRATION_EXAMPLES_MAX_RETRIES,
+  });
 }
 
 export interface SourceCoverageSport {
