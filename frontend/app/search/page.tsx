@@ -24,7 +24,7 @@ import SearchFamilyCard from "@/components/SearchFamilyCard";
 import SearchTeamCard from "@/components/SearchTeamCard";
 import DiscoverCollectionCard from "@/components/discover/DiscoverCollectionCard";
 import { admitSearchCollection } from "@/lib/discover/collectionFeed";
-import { familyShownIds } from "@/components/searchFamilyDisplay";
+import { marketResults } from "./marketResults";
 import CategoryBrowser, { fetchValidatedFuturesCategories } from "@/components/CategoryBrowser";
 import { FailedReadNotice } from "@/components/FailedReadNotice";
 import LoadingState from "@/components/LoadingState";
@@ -215,14 +215,13 @@ function SearchZeroState({
 }) {
   return (
     <div className="max-w-3xl mx-auto">
-      <div className="text-center py-10">
-        <div className="text-4xl mb-4">🔍</div>
-        <h1 className="text-title-2 text-text-primary mb-2">
+      <div role="status" className="mb-6 rounded-xl border border-surface-border bg-surface-card px-5 py-8 text-center">
+        <h1 className="text-title-2 break-words text-text-primary mb-2">
           No results for &quot;{query}&quot;
         </h1>
         <p className="text-text-secondary">
           We couldn&apos;t find any teams, games, or markets
-          {sportFilter && ` in ${getLeagueDisplay(sportFilter)}`} matching that.
+          {sportFilter && ` in ${getLeagueDisplay(sportFilter)}`} matching that. Try a shorter name or check the spelling.
         </p>
         {didYouMean && (
           <Link
@@ -624,7 +623,7 @@ function SearchContent() {
 
   if (isLoading) {
     return (
-      <div data-testid="search-results-loading">
+      <div role="status" aria-live="polite" className="break-words rounded-xl border border-surface-border bg-surface-card px-5" data-testid="search-results-loading">
         <LoadingState message={`Searching for "${query}"...`} />
       </div>
     );
@@ -645,7 +644,7 @@ function SearchContent() {
 
   const linkedTeams = (results?.teams ?? []).filter((team) => hasSearchTeamPage(team));
   const hasTeams = linkedTeams.length > 0;
-  const hasFutures = results?.futures && results.futures.length > 0;
+  const hasFutures = liveFutures.length > 0 || liveFamilies.length > 0;
   const hasEvents = results?.results && results.results.length > 0;
   const collections = (results?.collections ?? []).flatMap((card) => {
     const entry = admitSearchCollection(card);
@@ -660,14 +659,7 @@ function SearchContent() {
   const eventConcepts = results?.event_concepts ?? [];
   const hasEventConcepts = eventConcepts.length > 0;
 
-  // #993 L2-42: composed families render first; the market_ids shown inside a
-  // family (headline + its shown members) are filtered from the flat list so
-  // nothing double-renders. Backend is the composition source of truth.
-  const families = liveFamilies;
-  const shownIds = familyShownIds(families);
-  const flatFutures = liveFutures.filter((m) => !shownIds.has(m.id));
-  const hasFamilies = families.length > 0;
-  const hasFlatFutures = flatFutures.length > 0;
+  const markets = marketResults(liveFutures, liveFamilies, Date.now());
 
   // #2239: an empty answer is two different facts and they had one rendering.
   // `/api/events/search` sheds stages against its 20,000 ms deadline and names
@@ -775,6 +767,11 @@ function SearchContent() {
     );
   }
 
+  // The type filters must count the groups actually rendered after splitting
+  // mixed-status families. Include siblings absent from the flat response.
+  const families = markets.open.flatMap(row => row.family ? [row.family] : []);
+  const flatFutures = [...markets.open, ...markets.other, ...markets.past]
+    .filter(row => !row.family).map(row => row.market);
   const futuresDisplayCount = families.length + flatFutures.length;
   const teamQuery = linkedTeams.some((team) => team.query_names_team === true);
   const totalEventsCount = results.pagination?.total_results ?? liveEvents.length;
@@ -792,7 +789,7 @@ function SearchContent() {
     teams: linkedTeams,
     events: liveEvents,
     eventsTotalCount: totalEventsCount,
-    futures: liveFutures,
+    futures: flatFutures,
     families,
     eventConcepts,
     collections,
@@ -815,7 +812,7 @@ function SearchContent() {
   const showEventsSection =
     hasEvents && (!activeTypeFilter || activeTypeFilter === "event");
   const showFuturesSection =
-    (hasFamilies || hasFlatFutures) && (!activeTypeFilter || activeTypeFilter === "futures");
+    hasFutures && (!activeTypeFilter || activeTypeFilter === "futures");
   const exactHitKind =
     typeChoices.mode === "exact-hit" ? typeChoices.uniqueExactHit?.kind ?? null : null;
 
@@ -900,82 +897,75 @@ function SearchContent() {
     </section>
   );
 
+  function marketSection(title: string, rows: typeof markets.open, offset: number) {
+    if (!rows.length) return null;
+    return (
+      <section className="mb-8" aria-label={title}>
+        <SectionHeader title={title} count={rows.length} />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {rows.map(({ family, market }, i) => {
+            const index = offset + i;
+            const lead = index === 0 && rows === markets.open && !numberSearchSummary && currentPage === 1;
+            const cardReason = numberSearchMeta ? formatNumberSearchCardBadge(market) : null;
+            const clicked = (result_type: "futures" | "family_headline" | "family_member", result_id: number) => {
+              track("search_result_click", { query, result_type, result_id, position: index, surface: "search" });
+              markSearchDestination({ query, result_type, result_id, rank: index });
+            };
+            return (
+              <div
+                key={market.id}
+                className={lead
+                  ? "col-span-full min-w-0 rounded-xl bg-accent-brand/5 p-2 ring-1 ring-inset ring-accent-brand/40"
+                  : family ? "min-w-0 sm:col-span-2" : "min-w-0"}
+              >
+                {lead && (
+                  <p className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold text-kit-accent">
+                    <span aria-hidden="true" className="h-2 w-2 rounded-full bg-kit-accent" />
+                    Top open match
+                  </p>
+                )}
+                {family ? (
+                  <SearchFamilyCard family={family} onRowClick={clicked} />
+                ) : (
+                  <div onClick={() => clicked("futures", market.id)}>
+                    {cardReason && (
+                      <div
+                        className="mb-1.5 inline-flex items-center rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-xs font-semibold text-text-secondary tabular-nums"
+                        data-testid={`number-search-card-badge-${market.id}`}
+                      >
+                        {cardReason}
+                      </div>
+                    )}
+                    <FuturesCard
+                      market={market}
+                      showSport={!sportFilter}
+                      isPinned={isFuturesPinned(market.id)}
+                      onPinToggle={toggleFuturesPin}
+                      pinDisabled={isFuturesMaxReached}
+                      games={answerEvents}
+                      readsOpenFieldOuts
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
+
   const futuresSectionNode = showFuturesSection && (
     <div data-testid="search-section-futures">
-      {/* #993 L2-42: composed topical families (backend-composed) render first */}
-      {hasFamilies && (
-        <section className="mb-8" aria-label="Markets">
-          <SectionHeader
-            title={typeChoices.mode === "labeled-choices" ? "Markets" : "Answers"}
-            count={families.length}
-          />
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {families.map((family) => (
-              <SearchFamilyCard
-                key={family.family_key}
-                family={family}
-                onRowClick={(result_type, result_id) => {
-                  track('search_result_click', {
-                    query: query,
-                    result_type,
-                    result_id,
-                    position: 0,
-                    surface: 'search',
-                  });
-                  markSearchDestination({ query, result_type, result_id, rank: 0 });
-                }}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Futures & Markets section (flat — family-shown markets filtered out) */}
-      {hasFlatFutures && (
-        <section className="mb-8" aria-label="Markets">
-          <SectionHeader
-            title={typeChoices.mode === "labeled-choices" ? "Markets" : "Futures & Markets"}
-            count={flatFutures.length}
-          />
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {flatFutures.map((market, index) => {
-              const cardReason = numberSearchMeta ? formatNumberSearchCardBadge(market) : null;
-              return (
-                <div key={market.id} onClick={() => {
-                  track('search_result_click', {
-                    query: query,
-                    result_type: 'futures',
-                    result_id: market.id,
-                    position: index,
-                    surface: 'search',
-                  });
-                  markSearchDestination({ query, result_type: 'futures', result_id: market.id, rank: index });
-                }}>
-                  {cardReason && (
-                    <div
-                      className="mb-1.5 inline-flex items-center rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-xs font-semibold text-text-secondary tabular-nums"
-                      data-testid={`number-search-card-badge-${market.id}`}
-                    >
-                      {cardReason}
-                    </div>
-                  )}
-                  <FuturesCard
-                    market={market}
-                    showSport={!sportFilter}
-                    isPinned={isFuturesPinned(market.id)}
-                    onPinToggle={toggleFuturesPin}
-                    pinDisabled={isFuturesMaxReached}
-                    games={answerEvents}
-                    readsOpenFieldOuts
-                  />
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      {marketSection("Open markets", markets.open, 0)}
+      {marketSection("Other markets", markets.other, markets.open.length)}
+      {marketSection("Closed and past markets", markets.past, markets.open.length + markets.other.length)}
     </div>
   );
+  // A past game can be the strongest text match. Keep it reachable below
+  // the open answers even when the response also contains scheduled games.
+  const marketsFirst = showFuturesSection && markets.open.length > 0 &&
+    liveEvents.some(e => e.status === "completed" || e.status === "closed");
 
   return (
     <div>
@@ -987,7 +977,7 @@ function SearchContent() {
         >
           ← Back
         </Link>
-        <h1 className="text-title-1 text-text-primary">
+        <h1 className="text-title-1 break-words text-text-primary">
           Results for &quot;{query}&quot;
         </h1>
         <p className="text-text-secondary mt-1">
@@ -1083,14 +1073,15 @@ function SearchContent() {
       {exactHitKind === "collection" && collectionsSectionNode}
       {exactHitKind === "event_concept" && eventConceptsSectionNode}
       {(exactHitKind === "team" || (!exactHitKind && teamQuery)) && teamsSectionNode}
-      {exactHitKind === "event" && eventsSectionNode}
+      {exactHitKind === "event" && !marketsFirst && eventsSectionNode}
       {exactHitKind === "futures" && futuresSectionNode}
 
       {exactHitKind !== "collection" && collectionsSectionNode}
       {exactHitKind !== "event_concept" && eventConceptsSectionNode}
       {exactHitKind !== "team" && !(!exactHitKind && teamQuery) && teamsSectionNode}
-      {exactHitKind !== "event" && eventsSectionNode}
+      {exactHitKind !== "event" && !marketsFirst && eventsSectionNode}
       {exactHitKind !== "futures" && futuresSectionNode}
+      {marketsFirst && eventsSectionNode}
 
       {/* Pagination */}
       {totalPagesCount > 1 && (
