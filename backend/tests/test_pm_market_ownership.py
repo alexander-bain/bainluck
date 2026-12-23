@@ -257,9 +257,10 @@ class _Row:
 
 
 class _Result:
-    def __init__(self, rows=(), scalar=None):
+    def __init__(self, rows=(), scalar=None, rowcount=0):
         self._rows = list(rows)
         self._scalar = scalar
+        self.rowcount = rowcount
 
     def all(self):
         return self._rows
@@ -293,7 +294,7 @@ class _RecordingSession:
             return _Result(scalar=self.backlog)
         if sql.upper().startswith("UPDATE"):
             self.writes.append((sql, dict(params or {})))
-            return _Result()
+            return _Result(rowcount=2)
         if "FROM futures_outcomes" in sql:
             return _Result(self.outcome_rows)
         if "FROM futures_markets" in sql:
@@ -438,7 +439,8 @@ async def test_specimen_a_never_graded_market_is_graded_end_to_end(live_grader):
     assert "is_winner = (id = :win_id)" in sql
     assert params["win_id"] == 900_001   # Yes won at the venue
     assert params["lose_id"] == 900_002
-    assert params["src"] == _WRITE_SOURCE
+    # #1912: this cohort writes its OWN label, so it can be taken back alone.
+    assert params["src"] == _WRITE_SOURCE_NEVER_GRADED
     assert session.commits == 1
 
     # And the run reports what it is still sitting on.

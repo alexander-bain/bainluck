@@ -2536,6 +2536,31 @@ def clob_resolve_drain(self, limit: int = 300, dry_run: bool = False):
     ))
 
 
+@celery_app.task(bind=True, soft_time_limit=840, time_limit=900, name="app.tasks.clob_never_graded_forward")
+def clob_never_graded_forward(self, limit: int = 300, dry_run: bool = False):
+    """#1912: grade Polymarket markets that settled lately and that nothing graded.
+
+    The Gamma winner job hands every `0x` market to the CLOB rail, and the
+    scheduled drain above only ever picks the OTHER set (heuristically graded
+    ones), so a newly settled market nobody graded had no owner. This run asks
+    the CLOB about up to `limit` markets that resolved in the last 30 days and
+    whose legs all have no grade source, and writes the winner it names under
+    the separate label `clob_never_graded`. Voids and unclear answers stay
+    ungraded. It stops by itself after the first 2,000 markets; every bound is
+    in `clob_resolve.clob_resolve_drain`. The older backlog stays with the
+    attended repair (`repair_pm_never_graded`).
+    """
+    from app.tasks.clob_resolve import (
+        _COHORT_NEVER_GRADED,
+        _DEFAULT_WRITE_TIERS,
+        clob_resolve_drain as _drain,
+    )
+    return _tracked_run("clob_never_graded_forward", _drain(
+        limit=limit, dry_run=dry_run, write_tiers=_DEFAULT_WRITE_TIERS,
+        cohort=_COHORT_NEVER_GRADED,
+    ))
+
+
 # --- Categorization ---
 
 @celery_app.task(bind=True, name="app.tasks.categorize_futures")
@@ -11437,6 +11462,16 @@ celery_app.conf.beat_schedule = {
         # maps, self-validating exact-label tier; revertible via the distinct
         # resolution_source). Auto-write enabled for resolved_direct /
         # resolved_name_match only; ambiguous/void stay excluded.
+        "kwargs": {"limit": 300, "dry_run": False},
+        "options": {"queue": "background"},
+    },
+    # #1912: the never-graded half of the rail above, four times a day. :41 on
+    # 2/8/14/20 UTC: no other crontab fires on that minute, and it is clear of
+    # backfill_winners (:45 @ 3,9,15,21) and the Gamma winner job (:45 @
+    # 5,11,17,23).
+    "clob-never-graded-forward": {
+        "task": "app.tasks.clob_never_graded_forward",
+        "schedule": crontab(minute=41, hour="2,8,14,20"),
         "kwargs": {"limit": 300, "dry_run": False},
         "options": {"queue": "background"},
     },

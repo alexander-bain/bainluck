@@ -336,6 +336,10 @@ class TestEnforcementScope:
             "kalshi_fresh_grades",
             "polymarket_winners",
             "clob_resolve_drain",
+            # #1912: the same drain over the never-graded cohort, on its own
+            # schedule. Its terminal is `clob_terminal`'s, so a run that wrote
+            # nothing against a full window reads NOT-GREEN too.
+            "clob_never_graded_forward",
             # #1866 (LAT-P067): Option D's typeahead index builder and its D4
             # sentinel. Enrolled at BIRTH, joining kalshi_cliff_drain as the
             # second and third members to be added before an incident rather

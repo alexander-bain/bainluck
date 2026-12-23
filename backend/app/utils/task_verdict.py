@@ -389,6 +389,7 @@ ENFORCED_TASKS = frozenset({
     # NOT-GREEN within 24h of deploy with no change to what they do.
     "polymarket_winners",              # terminal + handoff + errors
     "clob_resolve_drain",              # terminal + owned_backlog + errors
+    "clob_never_graded_forward",       # same function, the never-graded cohort
     # #1866 (LAT-P067, Option D): the typeahead index builder and its D4
     # sentinel. Both enrolled AT BIRTH, with real terminals, for the same reason
     # kalshi_cliff_drain was: the failure mode is already known and it is this
