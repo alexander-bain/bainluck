@@ -122,7 +122,7 @@ describe("/evals eight needs list (#14083)", () => {
       expect(example?.textContent).toContain("For example");
     }
 
-    for (const [unmeasuredId, owner] of [["visual-variety", "#14075#14080"], ["discover-order", "#16390"]]) {
+    for (const [unmeasuredId, owner] of [["visual-variety", "#14075#14080"], ["discover-order", "#12095"]]) {
       const row = section?.querySelector(`[data-evals-need="${unmeasuredId}"]`);
       expect(row?.textContent).toContain(`not measured yet${owner}`);
       expect(row?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);

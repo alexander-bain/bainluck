@@ -11,9 +11,10 @@
  *   • Words only. A row that needs a measured figure gets it through `Figure`
  *     from the section whose record holds it, never typed here; a date is a
  *     `{placeholder}` that renders as a `<time>`.
- *   • Each row links the OPEN issue that owns the gap; a row whose own issue is
- *     closed belongs to the Later list (`LATER_LIST_ISSUE`). The daily board
- *     check (`backend/app/tasks/board_sentinel.py`) reports a closed owner.
+ *   • Each row links the OPEN issue that owns the gap. The daily board check
+ *     (`backend/app/tasks/board_sentinel.py`) reports a closed owner. A row
+ *     with no entry in `gap-targets.json` has no owner to fall back on: it does
+ *     not compile, and the page does not load.
  *   • A row leaves in two ways only: its sentence stops being true, or it moves
  *     to another open owner.
  *   • A row whose fix is being built carries a PLANNED chip that names what it
@@ -24,9 +25,6 @@
 
 import GAP_TARGETS_RAW from "@/lib/evals/data/gap-targets.json";
 import { issueRef, type RepoRef } from "@/lib/evals/truth";
-
-/** The Later list: the open issue that owns every row with no open issue of its own. */
-export const LATER_LIST_ISSUE = 16390;
 
 export interface GapTargetEntry {
   issue: number;
@@ -59,12 +57,18 @@ export interface Gap {
   planned?: { waitingOn: string; ref: RepoRef };
 }
 
-function targetFor(id: keyof typeof GAP_TARGETS_RAW.gaps): { ref: RepoRef; target: string | null } {
-  const entry = GAP_TARGETS_RAW.gaps[id];
-  return {
-    ref: issueRef(entry.issue),
-    target: entry.target,
-  };
+/** A row that `gap-targets.json` names an owner for. */
+export type GapTargetId = keyof typeof GAP_TARGETS_RAW.gaps;
+
+/** The open issue and rough date of one row. There is no default. */
+export function gapOwner(id: GapTargetId): GapTargetEntry {
+  const { issue, target } = GAP_TARGETS_RAW.gaps[id];
+  return { issue, target };
+}
+
+function targetFor(id: GapTargetId): { ref: RepoRef; target: string | null } {
+  const { issue, target } = gapOwner(id);
+  return { ref: issueRef(issue), target };
 }
 
 export const GAPS: readonly Gap[] = [

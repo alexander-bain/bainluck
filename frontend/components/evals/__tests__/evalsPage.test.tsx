@@ -63,7 +63,7 @@ import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, findBannedCopy } from "@/lib/copyBa
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import { calibrationFixture, calibrationFixtureBuckets } from "@/lib/evals/fixtures/calibration";
 import { forwardRecordView } from "@/lib/evals/forwardRecord";
-import { GAPS, GAP_TARGETS, GAPS_REVIEWED_AT, LATER_LIST_ISSUE } from "@/lib/evals/gaps";
+import { GAPS, GAP_TARGETS, GAPS_REVIEWED_AT } from "@/lib/evals/gaps";
 import { PROGRAM_ROWS } from "@/lib/evals/programRows";
 import { loadReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { loadRuns } from "@/lib/evals/runs";
@@ -202,15 +202,12 @@ describe("/evals S1 renders the shell", () => {
     ).sort();
     expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(expectedIds);
     expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain("#13897");
-    // A row names its own open issue. The two whose issue is closed belong to the Later list.
+    // The AI that reviews the feed waits for the judge that is checked against people's grades.
+    expect(page.querySelector('[data-gap-id="feed-reviewer"]')?.textContent).toContain("#13906");
     const targets = Object.entries(GAP_TARGETS.gaps);
-    expect(targets.filter(([, g]) => g.issue === LATER_LIST_ISSUE).map(([id]) => id)).toEqual([
-      "feed-reviewer",
-      "biggest-first",
-    ]);
     // No row prints a date that had already gone by when the list was reviewed.
     expect(targets.filter(([, g]) => g.target !== null && g.target < GAPS_REVIEWED_AT)).toEqual([]);
-    expect(PROGRAM_ROWS.filter((r) => r.issue === LATER_LIST_ISSUE).map((r) => r.id)).toEqual(["biggest-first"]);
+    expect(PROGRAM_ROWS.find((r) => r.id === "biggest-first")?.issue).toBe(12095);
     // What has a dated reading now no longer reads as untested.
     const gapWords = page.querySelector("#gaps")?.textContent ?? "";
     for (const old of [

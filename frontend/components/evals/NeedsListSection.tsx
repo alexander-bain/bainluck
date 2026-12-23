@@ -8,7 +8,7 @@ import type { EvalsGroupingsState } from "@/components/evals/useEvalsGroupings";
 import type { EvalsSearchState } from "@/components/evals/useEvalsSearch";
 import { GROUPS_KEPT_BAR_PCT, SEARCH_RIGHT_FIRST_BAR_PCT, gradeShare } from "@/lib/evals/bars";
 import { NEEDS_LIST_COPY as COPY, STORY_COPY } from "@/lib/evals/copy";
-import { LATER_LIST_ISSUE } from "@/lib/evals/gaps";
+import { gapOwner } from "@/lib/evals/gaps";
 import { MATCHING_AUDIT } from "@/lib/evals/matchingAudit";
 import { libraryTruth, type Scoreboard } from "@/lib/evals/scoreboard";
 import {
@@ -550,7 +550,7 @@ export default function NeedsListSection({
     {
       id: "discover-order",
       ...COPY.items.discoverOrder,
-      status: <UnmeasuredLine issues={[LATER_LIST_ISSUE]} />,
+      status: <UnmeasuredLine issues={[gapOwner("biggest-first").issue]} />,
     },
     {
       id: "grouping-creativity",

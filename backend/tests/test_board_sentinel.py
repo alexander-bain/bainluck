@@ -1054,11 +1054,9 @@ def test_repo_gap_targets_json_loads_cleanly_and_backend_mirror_matches():
     assert loaded.get("project_id") == "PVT_kwHOC0ai9c4Bp5gq"
     entries = bs._iter_gap_target_entries(loaded)
     assert len(entries) == 12
-    # Only the rows whose own issue is closed belong to the Later list (#16390).
-    assert {e["id"] for e in entries if e["issue"] == 16390} == {
-        "feed-reviewer",
-        "biggest-first",
-    }
+    # The order of the feed, and the AI that reviews it, have owners of their own.
+    by_id = {e["id"]: e["issue"] for e in entries}
+    assert (by_id["biggest-first"], by_id["feed-reviewer"]) == (12095, 13906)
     # With every owner open and the board on the same dates, nothing to report;
     # with every owner closed, every row.
     owners = {e["issue"]: e["target"] for e in entries}

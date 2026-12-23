@@ -16,7 +16,6 @@ import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { calibrationFixture } from "@/lib/evals/fixtures/calibration";
 import { forwardRecordView } from "@/lib/evals/forwardRecord";
 import type { EvalsGroupingsSummary, EvalsSearchSummary } from "@/lib/api";
-import { LATER_LIST_ISSUE } from "@/lib/evals/gaps";
 import {
   buildAdminEvalRows,
   PROGRAM_ROWS,
@@ -358,7 +357,7 @@ describe("AdminEvalsStrip (#14082)", () => {
     // Unmeasured rows MUST NOT have breakdowns (Done when #4)
     for (const [unmeasuredId, owner] of [
       ["only-once", 12516],
-      ["biggest-first", LATER_LIST_ISSUE],
+      ["biggest-first", 12095],
       ["discover-mix", 14075],
       ["numbers-fresh", 14076],
       ["combined-probability", 11850],

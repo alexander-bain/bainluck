@@ -9,7 +9,7 @@
 import type { EvalsGroupingsSummary, EvalsSearchSummary } from "@/lib/api";
 import { GROUPS_KEPT_BAR_PCT, SEARCH_RIGHT_FIRST_BAR_PCT, gradeShare, type BarGrade } from "@/lib/evals/bars";
 import type { ForwardRecordView } from "@/lib/evals/forwardRecord";
-import { GAP_TARGETS, LATER_LIST_ISSUE } from "@/lib/evals/gaps";
+import { gapOwner, type GapTargetId } from "@/lib/evals/gaps";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { recordedDate, type Scoreboard } from "@/lib/evals/scoreboard";
@@ -51,7 +51,7 @@ export interface ProgramRowSpec {
   bar: string;
   /**
    * The issue that holds this row's reading, or, while there is none, the open
-   * issue that owns getting one (the Later list when it has none of its own).
+   * issue that owns getting one.
    */
   issue: number;
   /** Rough expected date (`YYYY-MM-DD`) when known, or `null` when not scheduled yet. */
@@ -66,11 +66,10 @@ export interface ProgramRowSpec {
   adminSectionLabel?: string;
 }
 
-const TARGETS = GAP_TARGETS.gaps;
-
-/** The owner and date a row without a reading takes from `gap-targets.json`. */
-function owner(key: string): Pick<ProgramRowSpec, "issue" | "expectedDate"> {
-  return { issue: TARGETS[key]?.issue ?? LATER_LIST_ISSUE, expectedDate: TARGETS[key]?.target ?? null };
+/** The owner and date a row takes from `gap-targets.json`, as the public list does. */
+function owner(id: GapTargetId): Pick<ProgramRowSpec, "issue" | "expectedDate"> {
+  const { issue, target } = gapOwner(id);
+  return { issue, expectedDate: target };
 }
 
 function issueHref(issue: number): string {
