@@ -560,6 +560,8 @@ describe("AdminEvalsStrip (#14082)", () => {
   });
 
   it("reports older committed readings separately instead of counting them as measured today", () => {
+    // The day after the newest committed reading (speed, Dec 23), whatever day the suite runs on.
+    jest.useFakeTimers({ now: new Date("2026-12-24T20:00:00Z") });
     useForwardRecordMock.mockReturnValue({ status: "unavailable" });
     useSWRMock.mockImplementation(() => ({
       data: undefined,
