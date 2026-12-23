@@ -210,15 +210,7 @@ describe("/evals S1 renders the shell", () => {
     ]);
     // No row prints a date that had already gone by when the list was reviewed.
     expect(targets.filter(([, g]) => g.target !== null && g.target < GAPS_REVIEWED_AT)).toEqual([]);
-    expect(PROGRAM_ROWS.filter((r) => r.issue === LATER_LIST_ISSUE).map((r) => r.id)).toEqual([
-      "biggest-first",
-      "one-number-everywhere",
-      "settled-means-settled",
-      "props-as-story",
-      "words-on-page",
-      "right-picture",
-      "chart-covers-life",
-    ]);
+    expect(PROGRAM_ROWS.filter((r) => r.issue === LATER_LIST_ISSUE).map((r) => r.id)).toEqual(["biggest-first"]);
     // What has a dated reading now no longer reads as untested.
     const gapWords = page.querySelector("#gaps")?.textContent ?? "";
     for (const old of [

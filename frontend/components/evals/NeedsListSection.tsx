@@ -545,7 +545,7 @@ export default function NeedsListSection({
     {
       id: "visual-variety",
       ...COPY.items.visualVariety,
-      status: <UnmeasuredLine issues={[14075]} />,
+      status: <UnmeasuredLine issues={[14075, 14080]} />,
     },
     {
       id: "discover-order",

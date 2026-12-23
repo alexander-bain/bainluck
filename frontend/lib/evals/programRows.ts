@@ -73,9 +73,6 @@ function owner(key: string): Pick<ProgramRowSpec, "issue" | "expectedDate"> {
   return { issue: TARGETS[key]?.issue ?? LATER_LIST_ISSUE, expectedDate: TARGETS[key]?.target ?? null };
 }
 
-/** A row whose own issue is closed: the Later list owns it, with no date. */
-const ON_LATER_LIST = { issue: LATER_LIST_ISSUE, expectedDate: null } as const;
-
 function issueHref(issue: number): string {
   return `https://github.com/alexander-bain/bainluck/issues/${issue}`;
 }
@@ -213,13 +210,15 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "one-number-everywhere",
     promise: "One number everywhere across cards, headers, charts and search",
     bar: "0% mismatch across surfaces for sampled games and markets",
-    ...ON_LATER_LIST,
+    issue: 14071,
+    expectedDate: null,
   },
   {
     id: "settled-means-settled",
     promise: "Settled means settled when a game or market ends",
     bar: "Accurate result across every part of the page soon after finish",
-    ...ON_LATER_LIST,
+    issue: 14072,
+    expectedDate: null,
   },
   {
     id: "sets-hold-together",
@@ -232,25 +231,29 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "props-as-story",
     promise: "Props tell the story and grade accurately",
     bar: "Graded props match official box scores and highlight the key story",
-    ...ON_LATER_LIST,
+    issue: 14078,
+    expectedDate: null,
   },
   {
     id: "words-on-page",
     promise: "The words on the page read like plain English",
     bar: "Zero jargon or misleading phrasing in sampled cards and titles",
-    ...ON_LATER_LIST,
+    issue: 14079,
+    expectedDate: null,
   },
   {
     id: "right-picture",
     promise: "Every card carries the right team, league or topic image",
     bar: "Zero wrong or mismatched team/subject images",
-    ...ON_LATER_LIST,
+    issue: 14080,
+    expectedDate: null,
   },
   {
     id: "chart-covers-life",
     promise: "Charts cover the full life of the market",
     bar: "Charts align cleanly with displayed openings, moves, and endpoints",
-    ...ON_LATER_LIST,
+    issue: 14081,
+    expectedDate: null,
   },
   {
     id: "judge-earns-job",
