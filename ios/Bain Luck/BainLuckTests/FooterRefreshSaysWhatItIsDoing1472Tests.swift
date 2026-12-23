@@ -106,8 +106,12 @@ final class FooterRefreshSaysWhatItIsDoing1472Tests: XCTestCase {
             "the failed phase does not announce the failure, and the visible status line is hidden from VoiceOver"
         )
         XCTAssertTrue(
-            NativeFeedEndCard.refreshPresentation(.refreshed).accessibilityLabel.lowercased().contains("checked"),
+            NativeFeedEndCard.refreshPresentation(.refreshed).accessibilityLabel.lowercased().contains("up to date"),
             "the finished phase does not announce that it finished"
+        )
+        XCTAssertFalse(
+            NativeFeedEndCard.refreshPresentation(.failed).accessibilityLabel.lowercased().contains("up to date"),
+            "a refresh that failed must not say that the feed is up to date"
         )
     }
 
