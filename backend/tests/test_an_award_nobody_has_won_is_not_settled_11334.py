@@ -78,7 +78,8 @@ async def test_only_an_undecided_award_before_its_ceremony_is_withdrawn(calendar
 
     withdrawn = await sweep.withdraw_unheld_awards(lambda: _Session(engine), now=NOW)
 
-    assert sorted(withdrawn) == ["KXOSCARMAH-21", "KXOSCARVIS-21"]
+    # KXOSCARMAH-21 settled just now: a blank leg is waiting for the winner job.
+    assert withdrawn == ["KXOSCARVIS-21"]
     after = _statuses(engine)
     assert {t for t, status in after.items() if status == "withdrawn"} == set(withdrawn)
     assert after["KXOSCARSONG-21"] == "open"

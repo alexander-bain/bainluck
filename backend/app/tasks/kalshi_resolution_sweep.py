@@ -2468,9 +2468,25 @@ async def run_forgotten_rows(
 # "Oscar Winner: Best Makeup and Hairstyling" read "This market has been settled"
 # with "Result unavailable" on every row, months before the ceremony. The venue had
 # closed that one listing, and the poll stores an event whose legs are all closed as
-# `resolved`. While our calendar puts the ceremony ahead and no leg carries a
+# `resolved`. While our calendar puts the ceremony ahead and the venue gave no leg a
 # result, that is a listing no longer offered, not an award decided. Settled lists
 # and the ceremony's own page then drop it, and the category's other listing stays.
+#
+# "GAVE NO RESULT" IS THE RETRACTION MARK ON EVERY LEG, NEVER A BLANK. Nominations
+# are settled weeks before the ceremony too, and for its first half hour such a market
+# is `resolved` with blank legs: the winner job has not asked yet, and it reads
+# `resolved` rows only, so withdrawing one here would lose its winner for good. A
+# withdrawn listing still goes to that job (its #7000 band), and a winner named later
+# settles it.
+
+EVERY_LEG_IS_MARKED_NO_RESULT_SQL = f"""EXISTS (
+          SELECT 1 FROM futures_outcomes fo
+           WHERE fo.market_id = futures_markets.id)
+      AND NOT EXISTS (
+          SELECT 1 FROM futures_outcomes fo
+           WHERE fo.market_id = futures_markets.id
+             AND (fo.is_winner
+                  OR COALESCE(fo.resolution_source, '') <> '{RETRACTION_SOURCE}'))"""
 
 UNHELD_AWARD_SELECT_SQL = f"""
     SELECT external_id, id, resolution_date
@@ -2478,14 +2494,14 @@ UNHELD_AWARD_SELECT_SQL = f"""
     WHERE source = 'kalshi'
       AND status = 'resolved'
       AND ({" OR ".join(f"external_id LIKE '%{c.ticker}%'" for c in CEREMONIES.values())})
-      AND {NO_LEG_HAS_A_RESULT_SQL}
+      AND {EVERY_LEG_IS_MARKED_NO_RESULT_SQL}
 """
 
 UNHELD_AWARD_UPDATE_SQL = f"""
     UPDATE futures_markets
     SET status = 'withdrawn', settled_at = NULL, updated_at = :updated_at
     WHERE id = :id AND status = 'resolved'
-      AND {NO_LEG_HAS_A_RESULT_SQL}
+      AND {EVERY_LEG_IS_MARKED_NO_RESULT_SQL}
 """
 
 

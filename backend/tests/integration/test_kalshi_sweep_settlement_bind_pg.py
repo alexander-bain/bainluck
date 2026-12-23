@@ -360,3 +360,56 @@ class TestTheForgottenRowStatementsPrepare:
         await pg_session.commit()
         status, settled_at, _rd, _exp = await _read(pg_session, early)
         assert (status, settled_at) == ("withdrawn", None)
+
+    async def test_only_a_result_brings_a_withdrawn_award_back(
+        self, pg_session, monkeypatch
+    ):
+        """#11334 beside the winner job, which asks about withdrawn listings too
+        (#7000's band). Closed legs with no side named are why it was withdrawn."""
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        import app.tasks.backfill_winners as bw
+        from tests import _kalshi_service_fake as kalshi_fake
+
+        listing = await _seed(pg_session, ext="KXOSCARVIS-26")
+        await pg_session.execute(
+            text("UPDATE futures_markets SET status = 'withdrawn'")
+        )
+        await pg_session.execute(
+            text("""
+                INSERT INTO futures_outcomes
+                    (market_id, external_id, name, is_winner, resolution_source)
+                VALUES (:id, 'KXOSCARVIS-26-A', 'River Stone', FALSE, 'ungradeable_result')
+                """),
+            {"id": listing},
+        )
+        await pg_session.commit()
+        answer = {"status": "closed", "result": ""}
+
+        class _Venue:
+            async def get_event(self, ticker, **_kwargs):
+                return {"markets": [{"ticker": f"{ticker}-A", **answer}]}
+
+            async def close(self):
+                return None
+
+        class _Redis:
+            def __getattr__(self, _name):
+                return lambda *_a, **_k: None
+
+        maker = async_sessionmaker(pg_session.bind, expire_on_commit=False)
+        monkeypatch.setattr(bw, "get_task_session", lambda *_a, **_k: maker())
+        monkeypatch.setattr(
+            "app.tasks.redis_state.get_redis_client", lambda *_a, **_k: _Redis()
+        )
+        kalshi_fake.install(monkeypatch, _Venue())
+
+        asked = await bw._backfill_kalshi_winners(fast_lane_only=True)
+        assert (asked["retracted_open_selected"], asked["errors"]) == (1, [])
+        assert (await _read(pg_session, listing)).status == "withdrawn"
+
+        answer.update(status="finalized", result="yes")
+        named = await bw._backfill_kalshi_winners(fast_lane_only=True)
+        assert named["winners_set"] == 1
+        status, settled_at, _rd, _exp = await _read(pg_session, listing)
+        assert status == "resolved" and settled_at is not None

@@ -2236,6 +2236,21 @@ async def _backfill_kalshi_winners(
                                 FuturesMarket.source == "kalshi",
                                 FuturesMarket.external_id == event_ticker,
                                 FuturesMarket.status != "resolved",
+                                # #11334: "no longer offered" gives way to a result
+                                # and to nothing else. All legs closed with no side
+                                # named is why the listing was withdrawn; calling it
+                                # settled here undid that half an hour later.
+                                or_(
+                                    FuturesMarket.status != "withdrawn",
+                                    select(FuturesOutcome.id)
+                                    .where(
+                                        FuturesOutcome.market_id == FuturesMarket.id,
+                                        FuturesOutcome.resolution_source.isnot(None),
+                                        FuturesOutcome.resolution_source
+                                        != RETRACTION_SOURCE,
+                                    )
+                                    .exists(),
+                                ),
                             )
                             .values(
                                 status="resolved",
