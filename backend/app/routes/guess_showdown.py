@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import logging
 import random
 import secrets
@@ -21,9 +22,10 @@ from typing import Any, Mapping, Optional, Sequence
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models.models import GuessShowdownRound, GuessShowdownSeat
 from app.routes.admin_utils import admin_account_identity
@@ -34,6 +36,7 @@ from app.utils.guess_rodeo_bank import (
     load_served_rodeo_cards,
 )
 from app.utils.guess_rodeo_rules import resolve_card_cluster, spread_deal
+from app.utils.showdown_card_memory import clean_card_ids, split_by_memory
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,12 @@ SHOWDOWN_PLAY_WINDOW_DAYS = 7
 SHOWDOWN_RETENTION_DAYS = 30
 SHOWDOWN_DAILY_ROUND_CAP = 5_000
 SHOWDOWN_SWEEP_BATCH_SIZE = 6_000
+#: Earlier rounds of a rematch chain that count as seen. The bank serves at most
+#: 120 cards, so twelve rounds of ten cover all of it.
+SHOWDOWN_CHAIN_ROUNDS = 12
+#: Cards kept per seat for the round's rematch, and for how long (#16428).
+SHOWDOWN_SEEN_KEPT = 120
+SHOWDOWN_SEEN_TTL_SECONDS = SHOWDOWN_PLAY_WINDOW_DAYS * 24 * 3600
 
 _SYSTEM_RNG = random.SystemRandom()
 
@@ -57,12 +66,20 @@ _TOPIC_EMOJIS: dict[str, str] = {
 
 class ShowdownRoundCreateIn(BaseModel):
     create_key: Optional[str] = Field(default=None, max_length=128)
+    # Card ids this device has been dealt, most recent last. Typed loosely on
+    # purpose: a list we cannot read must never cost anyone the round.
+    seen_card_ids: Any = None
+
+
+class ShowdownRematchIn(BaseModel):
+    seen_card_ids: Any = None
 
 
 class ShowdownEntryCreateIn(BaseModel):
     nickname: Optional[str] = Field(default=None, max_length=32)
     guesses: list[Any]
     seat_token: Optional[str] = Field(default=None, min_length=16, max_length=128)
+    seen_card_ids: Any = None
 
 
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -202,8 +219,9 @@ def _snapshot_card(card: Mapping[str, Any]) -> dict[str, Any]:
 def _select_round_cards(
     served_cards: Sequence[Mapping[str, Any]],
     *,
-    exclude_card_ids: Optional[set[int]] = None,
+    histories: Sequence[Sequence[int]] = (),
 ) -> list[dict[str, Any]]:
+    """Ten cards nobody in ``histories`` has seen, then the longest-unseen (#16428)."""
     eligible = [
         c
         for c in served_cards
@@ -214,11 +232,10 @@ def _select_round_cards(
     if len(eligible) < SHOWDOWN_CARDS_PER_ROUND:
         raise RodeoBankUnavailableError("insufficient_rodeo_cards")
 
-    excluded = exclude_card_ids or set()
-    fresh = [c for c in eligible if int(c["card_id"]) not in excluded]
-    fallback = [c for c in eligible if int(c["card_id"]) in excluded]
-    _SYSTEM_RNG.shuffle(fresh)
-    _SYSTEM_RNG.shuffle(fallback)
+    _SYSTEM_RNG.shuffle(eligible)
+    fresh, fallback = split_by_memory(
+        eligible, histories, need=SHOWDOWN_CARDS_PER_ROUND
+    )
     chosen = spread_deal(fresh, fallback)[:SHOWDOWN_CARDS_PER_ROUND]
 
     return [_snapshot_card(c) for c in chosen]
@@ -396,6 +413,84 @@ async def _find_rematch_code(db: AsyncSession, round_id: int) -> Optional[str]:
     )
 
 
+async def _chain_card_ids(db: AsyncSession, round_id: int) -> list[int]:
+    """Cards dealt in this round and the rounds it is a rematch of, oldest first."""
+    chain = (
+        select(
+            GuessShowdownRound.id.label("id"),
+            GuessShowdownRound.parent_round_id.label("parent_id"),
+            literal(0).label("back"),
+        )
+        .where(GuessShowdownRound.id == round_id)
+        .cte("showdown_chain", recursive=True)
+    )
+    earlier = aliased(GuessShowdownRound)
+    chain = chain.union_all(
+        select(earlier.id, earlier.parent_round_id, chain.c.back + 1)
+        .join(chain, earlier.id == chain.c.parent_id)
+        .where(chain.c.back < SHOWDOWN_CHAIN_ROUNDS - 1)
+    )
+    rounds = (
+        await db.scalars(
+            select(GuessShowdownRound.cards_json)
+            .join(chain, chain.c.id == GuessShowdownRound.id)
+            .order_by(chain.c.back.desc())
+        )
+    ).all()
+    return [int(c["card_id"]) for cards in rounds for c in cards if "card_id" in c]
+
+
+def _seen_key(round_id: int) -> str:
+    return f"guess:showdown:seen:{round_id}"
+
+
+async def _keep_seen_cards(round_id: int, seat_number: int, raw: Any) -> None:
+    """Hold a seat's seen cards for a week, so a rematch is fair to it too (#16428).
+
+    Card numbers only, filed under the round and seat: no name, token, account
+    or device. Losing them costs a possible repeat, so every failure is quiet.
+    """
+    from app.routes.guess import _get_async_rl_redis
+
+    seen = clean_card_ids(raw, limit=SHOWDOWN_SEEN_KEPT)
+    redis_cli = _get_async_rl_redis() if seen else None
+    if redis_cli is None:
+        return
+    key = _seen_key(round_id)
+    try:
+        await asyncio.wait_for(
+            redis_cli.hset(key, str(seat_number), json.dumps(seen)), timeout=1.0
+        )
+        await asyncio.wait_for(
+            redis_cli.expire(key, SHOWDOWN_SEEN_TTL_SECONDS), timeout=1.0
+        )
+    except Exception as exc:  # noqa: BLE001 - the seat is already saved
+        logger.warning("Showdown seen cards not kept: %s", type(exc).__name__)
+
+
+async def _kept_seen_cards(round_id: int) -> list[list[int]]:
+    """What each seat of a round had seen when it played. Empty when unknown."""
+    from app.routes.guess import _get_async_rl_redis
+
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is None:
+        return []
+    try:
+        stored = await asyncio.wait_for(
+            redis_cli.hvals(_seen_key(round_id)), timeout=1.0
+        )
+    except Exception as exc:  # noqa: BLE001 - a rematch never waits on this
+        logger.warning("Showdown seen cards not read: %s", type(exc).__name__)
+        return []
+    histories: list[list[int]] = []
+    for value in stored:
+        try:
+            histories.append(clean_card_ids(json.loads(value)))
+        except (TypeError, ValueError):
+            continue
+    return histories
+
+
 async def _generate_unique_round_code(db: AsyncSession) -> str:
     for _ in range(5):
         candidate = secrets.token_urlsafe(9)[:12]
@@ -461,7 +556,10 @@ async def create_showdown_round(
 
     try:
         served = await load_served_rodeo_cards(db, now_utc=now, limit=120)
-        cards_json = _select_round_cards(served["cards"])
+        cards_json = _select_round_cards(
+            served["cards"],
+            histories=[clean_card_ids(payload.seen_card_ids if payload else None)],
+        )
     except RodeoBankUnavailableError:
         return _no_store_json(
             503, {"detail": "Showdown card bank is temporarily unavailable."}
@@ -702,6 +800,9 @@ async def submit_showdown_entry(
             },
         )
 
+    await _keep_seen_cards(
+        int(round_row.id), int(seat.seat_number), payload.seen_card_ids
+    )
     seats = await _load_round_seats(db, int(round_row.id))
     rematch_code = await _find_rematch_code(db, int(round_row.id))
     return _no_store_json(
@@ -719,6 +820,7 @@ async def submit_showdown_entry(
 async def create_showdown_rematch(
     round_code: str,
     request: Request,
+    payload: ShowdownRematchIn | None = None,
     x_showdown_seat_token: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db_rw),
 ):
@@ -783,10 +885,14 @@ async def create_showdown_rematch(
             headers=dict(exc.headers or {}),
         )
 
-    exclude_ids = {int(c["card_id"]) for c in round_row.cards_json if "card_id" in c}
+    histories = [
+        await _chain_card_ids(db, int(round_row.id)),
+        clean_card_ids(payload.seen_card_ids if payload else None),
+        *await _kept_seen_cards(int(round_row.id)),
+    ]
     try:
         served = await load_served_rodeo_cards(db, now_utc=now, limit=120)
-        cards_json = _select_round_cards(served["cards"], exclude_card_ids=exclude_ids)
+        cards_json = _select_round_cards(served["cards"], histories=histories)
     except RodeoBankUnavailableError:
         return _no_store_json(
             503, {"detail": "Showdown card bank is temporarily unavailable."}

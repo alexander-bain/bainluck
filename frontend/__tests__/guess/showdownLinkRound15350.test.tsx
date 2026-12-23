@@ -1136,7 +1136,8 @@ describe("#15350 Step 4 website Showdown by link", () => {
 
       const errEl = host.querySelector('[data-testid="showdown-submit-error"]');
       expect(errEl?.textContent).toContain(expectedText);
-      expect(window.localStorage.length).toBe(0);
+      // No seat is claimed. The cards were shown, so only that list is kept (#16428).
+      expect(Object.keys(window.localStorage)).toEqual(["bainluck:guess:showdown-seen:v1"]);
 
       const retryNameEl = host.querySelector('[data-testid="showdown-retry-name"]') as HTMLInputElement | null;
       if (expectsNameField) {
