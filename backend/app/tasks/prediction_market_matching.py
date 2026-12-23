@@ -289,7 +289,15 @@ _PROBE_LIMIT = 5
 # that charges a fake clock has to charge the SAME budget production runs on,
 # and a test that copies the number is a test that can quietly stop describing
 # the task (CERT-837 follow-up).
-_TIME_BUDGET_SECONDS = 780
+#
+# #14183: 780 -> 690. The task is told to stop at 840 seconds. Whatever is under
+# way when the budget is spent still has to finish (one statement, one market, the
+# receipts, the check-in), and 60 seconds were not enough for that on a busy week:
+# on Dec 13-14 and from Dec 21, 2026 nearly every pass was cut off at the limit, so
+# its last steps were lost and it never checked in. All 90 seconds come out of
+# Pass 1, the re-read of markets tried 15 minutes ago; every later share is counted
+# from the END of the budget and keeps its size.
+_TIME_BUDGET_SECONDS = 690
 
 # Phase 1 Pass 3 — the backlog sweep that makes "never attempted" impossible.
 # Pass 2 orders by updated_at DESC and takes the top `limit` rows, so an older
@@ -8749,9 +8757,13 @@ async def _match_prediction_markets(limit: int = 500):
 
     import time as _time
 
-    # #12042: which phase grows the pass to ~1 GB (see `mark_memory`).
-    from app.tasks.heavy_memory_turns import mark_memory as _mem
+    # #12042: which phase grows the pass to ~1 GB (see `mark_memory`), and #14183:
+    # when each phase ended, so a pass that comes near its limit says where it went.
+    from app.tasks.heavy_memory_turns import mark_memory
     _task_start = _time.monotonic()
+
+    def _mem(into: dict, phase: str) -> None:
+        mark_memory(into, phase, started=_task_start)
 
     def _time_remaining() -> float:
         return _TIME_BUDGET_SECONDS - (_time.monotonic() - _task_start)
