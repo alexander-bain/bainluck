@@ -907,7 +907,7 @@ function SearchContent() {
             const index = offset + i;
             const lead = index === 0 && rows === markets.open && !numberSearchSummary && currentPage === 1;
             const cardReason = numberSearchMeta ? formatNumberSearchCardBadge(market) : null;
-            const clicked = (result_type: string, result_id: number) => {
+            const clicked = (result_type: "futures" | "family_headline" | "family_member", result_id: number) => {
               track("search_result_click", { query, result_type, result_id, position: index, surface: "search" });
               markSearchDestination({ query, result_type, result_id, rank: index });
             };
