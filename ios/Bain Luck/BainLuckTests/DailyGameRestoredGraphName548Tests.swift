@@ -2208,7 +2208,7 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
                 }),
                 accountSyncController: sync, boardAutoSender: autoSender, initialMoreDetailsExpanded15642: true
             )
-            let host = UIHostingController(rootView: NavigationStack { view }.environment(\.colorScheme, .light))
+            let host = hostForMeasurement(NavigationStack { view }.environment(\.colorScheme, .light), at: .large)
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 1800))
             window.rootViewController = host
             window.makeKeyAndVisible()
@@ -2411,7 +2411,7 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
                             initialMoreDetailsExpanded15642: true
                         )
                         let bounds = CGRect(x: 0, y: 0, width: 390, height: 1800)
-                        let host = UIHostingController(rootView: NavigationStack { view }.environment(\.colorScheme, .light))
+                        let host = hostForMeasurement(NavigationStack { view }.environment(\.colorScheme, .light), at: .large)
                         let win = UIWindow(frame: bounds)
                         win.rootViewController = host
                         win.makeKeyAndVisible()
