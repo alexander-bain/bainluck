@@ -92,7 +92,8 @@ final class ContainerHubViewModel: ObservableObject {
                 replacePage(response, cursor: nil)
                 for (cursor, limit) in visited {
                     guard let cursor else { continue }
-                    let page = try await service.loadPage(slug: slug, cursor: cursor, revision: response.revision!, limit: limit)
+                    // #15382: the name the set answered with, which a shared address may have left out.
+                    let page = try await service.loadPage(slug: response.slug, cursor: cursor, revision: response.revision!, limit: limit)
                     guard version == refreshVersion, admitted(ticket), !Task.isCancelled else { return }
                     try validate(page)
                     guard revisionAdmitted(page) else { return }
@@ -174,9 +175,10 @@ final class ContainerHubViewModel: ObservableObject {
         do {
             let pageLimit = current.response.page?.limit ?? 50
             let nextUrl = current.response.page?.nextUrl
+            let stored = current.response.slug
             let response = loadWeekMarkets
-                ? try await service.loadMarketPage(slug: slug, cursor: cursor, revision: revision, limit: pageLimit, nextUrl: nextUrl)
-                : try await service.loadPage(slug: slug, cursor: cursor, revision: revision, limit: pageLimit)
+                ? try await service.loadMarketPage(slug: stored, cursor: cursor, revision: revision, limit: pageLimit, nextUrl: nextUrl)
+                : try await service.loadPage(slug: stored, cursor: cursor, revision: revision, limit: pageLimit)
             guard version == pageVersion, admitted(ticket), !Task.isCancelled else { return }
             try validate(response)
             guard revisionAdmitted(response) else { return }

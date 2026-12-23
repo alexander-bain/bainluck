@@ -101,6 +101,27 @@ final class ContainerHubServiceTests: XCTestCase {
         )
     }
 
+    /// #15382: the next page, and a refresh that reads it again, ask under the name the set answered with.
+    func testLaterPagesOfASharedSetAskUnderItsStoredName15382() async throws {
+        func stored(_ page: String) throws -> Data {
+            let text = String(decoding: try ContainerHubFixture.responseData(page), as: UTF8.self)
+            return Data(text.replacingOccurrences(of: "\"ai\"", with: "\"machinery-ai\"").utf8)
+        }
+        let short = "/api/containers/ai", full = "/api/containers/machinery-ai"
+        Origin.reset(body: try stored("representative_ai_page_1"), missing: [short])
+        let vm = ContainerHubViewModel(slug: "ai", service: service())
+        await vm.load()
+        Origin.replace(body: try stored("representative_ai_page_2"))
+        await vm.loadMore()
+        XCTAssertNil(vm.pageError)
+        guard case .loaded(let shown) = vm.state else { return XCTFail("The next page must not close the set") }
+        XCTAssertEqual(shown.members.count, 2)
+        XCTAssertEqual(Origin.requests.map { $0.url?.path }, [short, full, full])
+        Origin.replace(body: try stored("representative_ai_page_1"))
+        await vm.load()
+        XCTAssertEqual(Origin.requests.map { $0.url?.path }, [short, full, full, short, full, full])
+    }
+
     func testStoredNameIsAskedForOnlyOnce15382() async throws {
         Origin.reset(body: Data("{}".utf8), status: 404)
         _ = try? await service().load(slug: "machinery-harbor-week")
