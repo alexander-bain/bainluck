@@ -694,3 +694,115 @@ def test_invalid_prior_explore_slots_fails_loudly():
     for bad in (-1, True, 1.5, 6):
         with pytest.raises(ValueError, match="prior_explore_slots"):
             allocate_slots([], 5, prior_slots=5, prior_explore_slots=bad)
+
+
+def _fresh_card(prefix: str, idx: int, probs: tuple[str, ...]) -> CardCandidate:
+    legs = [
+        leg(
+            f"{prefix}-{idx}-{j}",
+            p,
+            quality=D("0.80"),
+            volume_24h=D(500),
+            story_key=f"story-{prefix}-{idx}-{j}",
+            entities=frozenset({f"entity-{prefix}-{idx}-{j}"}),
+            unaided_prior=D("0.50"),
+        )
+        for j, p in enumerate(probs)
+    ]
+    return card(*legs, score="0.50")
+
+
+def _mixed_supply(prefix: str, count: int = 7) -> list[CardCandidate]:
+    regular = [_fresh_card(f"{prefix}-reg", i, ("0.30", "0.50")) for i in range(count)]
+    wide = [_fresh_card(f"{prefix}-wide", i, ("0.20", "0.60")) for i in range(count)]
+    three = [
+        _fresh_card(f"{prefix}-3w", i, ("0.20", "0.35", "0.50")) for i in range(count)
+    ]
+    four = [
+        _fresh_card(f"{prefix}-4w", i, ("0.20", "0.35", "0.50", "0.65"))
+        for i in range(count)
+    ]
+    return regular + wide + three + four
+
+
+def test_supply_drought_never_exceeds_batch_size_or_banks_exploration():
+    # Exact Checker/Coordinator repro: 8 x 5 regular-only calls (40 prior, 0 explore),
+    # then request 5 cards from mixed supply in both input orders.
+    for reversed_order in (False, True):
+        shown: set[str] = set()
+        prior_slots = 0
+        prior_explore = 0
+        for batch in range(8):
+            reg_only = [_fresh_card(f"drought-{batch}", i, ("0.30", "0.50")) for i in range(7)]
+            if reversed_order:
+                reg_only.reverse()
+            result = allocate_slots(
+                reg_only,
+                5,
+                prior_slots=prior_slots,
+                prior_explore_slots=prior_explore,
+                exposed=shown,
+            )
+            assert len(result.slots) == 5
+            assert result.unfilled == 0
+            assert all(s.arm is Arm.EXPLOIT for s in result.slots)
+            prior_slots += len(result.slots)
+            for s in result.slots:
+                shown |= exposure_keys(s.card)
+        assert (prior_slots, prior_explore) == (40, 0)
+
+        mixed = _mixed_supply("after-drought", 7)
+        if reversed_order:
+            mixed.reverse()
+        next_batch = allocate_slots(
+            mixed,
+            5,
+            prior_slots=prior_slots,
+            prior_explore_slots=prior_explore,
+            exposed=shown,
+        )
+        assert len(next_batch.slots) == 5
+        assert next_batch.unfilled == 0
+        explore_picked = sum(s.arm is not Arm.EXPLOIT for s in next_batch.slots)
+        assert explore_picked <= explore_quota(45) - explore_quota(40)
+
+    # Exact 1-slot repro: 20 prior regular slots, 0 explore, request 1 card.
+    one_slot = allocate_slots(
+        _mixed_supply("one-slot", 7),
+        1,
+        prior_slots=20,
+        prior_explore_slots=0,
+    )
+    assert len(one_slot.slots) == 1
+    assert one_slot.unfilled == 0
+    assert sum(s.arm is not Arm.EXPLOIT for s in one_slot.slots) <= (
+        explore_quota(21) - explore_quota(20)
+    )
+
+
+def test_132_transition_matrix_never_overfills_or_banks_exploration():
+    # Checker's 132-transition matrix: prior 0..50 step 5, request 1/5/10,
+    # mixed or explore-only supply, forward and reversed orders.
+    transitions = 0
+    for prior_slots in range(0, 55, 5):
+        for total_slots in (1, 5, 10):
+            for explore_only in (False, True):
+                mixed = _mixed_supply(f"m-{prior_slots}-{total_slots}-{int(explore_only)}", 7)
+                if explore_only:
+                    mixed = [c for c in mixed if len(c.legs) > 2 or abs(c.legs[1].probability - c.legs[0].probability) > D("0.30")]
+                for reversed_order in (False, True):
+                    deck_in = list(reversed(mixed)) if reversed_order else list(mixed)
+                    result = allocate_slots(
+                        deck_in,
+                        total_slots,
+                        prior_slots=prior_slots,
+                        prior_explore_slots=0,
+                    )
+                    transitions += 1
+                    assert len(result.slots) <= total_slots
+                    assert result.unfilled == total_slots - len(result.slots) >= 0
+                    explore_picked = sum(s.arm is not Arm.EXPLOIT for s in result.slots)
+                    window_cap = explore_quota(prior_slots + len(result.slots)) - explore_quota(prior_slots)
+                    series_cap = explore_quota(prior_slots + len(result.slots))
+                    assert explore_picked <= min(len(result.slots), window_cap, series_cap)
+    assert transitions == 132

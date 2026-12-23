@@ -506,10 +506,14 @@ def allocate_slots(
 
     slots: tuple[CardSlot, ...] = ()
     for filled in range(total_slots, 0, -1):
-        wanted = max(0, explore_quota(prior_slots + filled, policy) - prior_explore_used)
+        window_allowance = explore_quota(prior_slots + filled, policy) - explore_quota(
+            prior_slots, policy
+        )
+        series_allowance = explore_quota(prior_slots + filled, policy) - prior_explore_used
+        wanted = max(0, min(filled, window_allowance, series_allowance))
         # Fewer explore cards need more exploit cards, which can block more
         # explore cards. `wanted` only falls, so this ends.
-        while filled - wanted <= len(exploit):
+        while 0 <= filled - wanted <= len(exploit):
             kept = exploit[: filled - wanted]
             used = {key for slot in kept for key in exposure_keys(slot.card)}
             found = _take_explore(explore, wanted, used, turn)
