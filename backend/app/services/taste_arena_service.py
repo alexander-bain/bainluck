@@ -1521,6 +1521,62 @@ def _extract_non_arena_grade_refs(
                     direct_ids.add(int(m_id))
 
 
+async def _collect_non_arena_practice_exclusions(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    excluded_ids: set[int],
+    excluded_titles: set[str],
+) -> set[tuple[str, str]]:
+    """Collect per-grader non-Arena Practice exclusions including venue keys and Fun pairs.
+
+    Strictly for Practice exclusion — never converts a pair judgment into single grades.
+    """
+    non_arena_res = await db.execute(
+        select(RankingGrade.item_key, RankingGrade.served_card_json).where(
+            RankingGrade.surface != TASTE_ARENA_SURFACE,
+            RankingGrade.grader == f"user:{int(user_id)}",
+        )
+    )
+    venue_ext_pairs: set[tuple[str, str]] = set()
+    fun_pair_keys: list[str] = []
+    for key, served in non_arena_res.all():
+        raw_key = str(key or "").strip()
+        if raw_key.startswith("fun-"):
+            fun_pair_keys.append(raw_key)
+        _extract_non_arena_grade_refs(
+            key, served, excluded_ids, venue_ext_pairs, excluded_titles
+        )
+    if fun_pair_keys:
+        # Resolve hashed Fun-pair keys back to stable (venue, external_id)
+        # member identities strictly for Practice exclusion so venue title
+        # refreshes never reopen a previously judged pair or its members.
+        _singles, manifest_pairs = fun_manifest()
+        pair_key_map = {
+            fun_item_key(left, right): (left, right) for left, right in manifest_pairs
+        }
+        for fp_key in fun_pair_keys:
+            matched_pair = pair_key_map.get(fp_key)
+            if matched_pair is None:
+                continue
+            left, right = matched_pair
+            venue_ext_pairs.add((str(left[0]).strip().lower(), str(left[1]).strip()))
+            venue_ext_pairs.add((str(right[0]).strip().lower(), str(right[1]).strip()))
+    if venue_ext_pairs:
+        fm_res = await db.execute(
+            select(FuturesMarket.id, FuturesMarket.name).where(
+                tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(
+                    sorted(venue_ext_pairs)
+                )
+            )
+        )
+        for fm_id, fm_name in fm_res.all():
+            if fm_id is not None:
+                excluded_ids.add(int(fm_id))
+            _collect_title_key(fm_name, excluded_titles)
+    return venue_ext_pairs
+
+
 def _normalize_offer_request_key(value: Optional[str]) -> Optional[str]:
     """Normalize an optional client request key for idempotent offer recovery."""
     if value is None:
@@ -1740,22 +1796,33 @@ async def _find_recoverable_offer(
                 )
                 if tk
             }
-            non_arena_res = await db.execute(
-                select(RankingGrade.item_key, RankingGrade.served_card_json).where(
-                    RankingGrade.surface != TASTE_ARENA_SURFACE,
-                    RankingGrade.grader == f"user:{uid}",
-                )
-            )
+            target_venue_ext: set[tuple[str, str]] = set()
+            for side_card in (card_a, card_b):
+                c_src = str(side_card.get("source") or side_card.get("venue") or "").strip().lower()
+                c_ext = str(side_card.get("external_id") or "").strip()
+                if c_src and c_ext:
+                    target_venue_ext.add((c_src, c_ext))
             excluded_ids: set[int] = set()
-            excluded_venue_ext: set[tuple[str, str]] = set()
             excluded_titles: set[str] = set()
-            for item_key, served in non_arena_res.all():
-                _extract_non_arena_grade_refs(
-                    item_key, served, excluded_ids, excluded_venue_ext, excluded_titles
+            excluded_venue_ext = await _collect_non_arena_practice_exclusions(
+                db,
+                user_id=uid,
+                excluded_ids=excluded_ids,
+                excluded_titles=excluded_titles,
+            )
+            if excluded_ids:
+                names_res = await db.execute(
+                    select(FuturesMarket.name).where(
+                        FuturesMarket.id.in_(sorted(excluded_ids))
+                    )
                 )
+                for (fm_name,) in names_res.all():
+                    _collect_title_key(fm_name, excluded_titles)
             if not target_cids.isdisjoint(excluded_ids):
                 return None
             if target_title_keys and not target_title_keys.isdisjoint(excluded_titles):
+                return None
+            if target_venue_ext and not target_venue_ext.isdisjoint(excluded_venue_ext):
                 return None
     except Exception:  # noqa: BLE001 — fail closed so saved/unverifiable offers never replay
         return None
@@ -1886,48 +1953,12 @@ async def build_next_duel(
                 _collect_title_key(served.get("card_a_title"), seen_title_keys)
                 _collect_title_key(served.get("card_b_title"), seen_title_keys)
 
-        non_arena_res = await db.execute(
-            select(RankingGrade.item_key, RankingGrade.served_card_json).where(
-                RankingGrade.surface != TASTE_ARENA_SURFACE,
-                RankingGrade.grader == f"user:{int(user_id)}",
-            )
+        await _collect_non_arena_practice_exclusions(
+            db,
+            user_id=user_id,
+            excluded_ids=graded_ids,
+            excluded_titles=seen_title_keys,
         )
-        venue_ext_pairs: set[tuple[str, str]] = set()
-        fun_pair_keys: list[str] = []
-        for key, served in non_arena_res.all():
-            raw_key = str(key or "").strip()
-            if raw_key.startswith("fun-"):
-                fun_pair_keys.append(raw_key)
-            _extract_non_arena_grade_refs(
-                key, served, graded_ids, venue_ext_pairs, seen_title_keys
-            )
-        if fun_pair_keys:
-            # Resolve hashed Fun-pair keys back to stable (venue, external_id)
-            # member identities strictly for Practice exclusion so venue title
-            # refreshes never reopen a previously judged pair or its members.
-            _singles, manifest_pairs = fun_manifest()
-            pair_key_map = {
-                fun_item_key(left, right): (left, right) for left, right in manifest_pairs
-            }
-            for fp_key in fun_pair_keys:
-                matched_pair = pair_key_map.get(fp_key)
-                if matched_pair is None:
-                    continue
-                left, right = matched_pair
-                venue_ext_pairs.add((str(left[0]).strip().lower(), str(left[1]).strip()))
-                venue_ext_pairs.add((str(right[0]).strip().lower(), str(right[1]).strip()))
-        if venue_ext_pairs:
-            fm_res = await db.execute(
-                select(FuturesMarket.id, FuturesMarket.name).where(
-                    tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(
-                        sorted(venue_ext_pairs)
-                    )
-                )
-            )
-            for fm_id, fm_name in fm_res.all():
-                if fm_id is not None:
-                    graded_ids.add(int(fm_id))
-                _collect_title_key(fm_name, seen_title_keys)
 
         if graded_ids:
             names_res = await db.execute(

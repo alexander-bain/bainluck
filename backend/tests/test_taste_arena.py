@@ -4734,7 +4734,20 @@ def _build_live_pool_recovery_db(card_count: int):
             res = MagicMock()
             if "ranking_grades" in text:
                 if "ranking_grades.surface !=" in text:
-                    res.all.return_value = list(self.non_arena_rows)
+                    params = stmt.compile().params if hasattr(stmt, "compile") else {}
+                    target_grader = next(
+                        (v for k, v in params.items() if "grader" in k), None
+                    )
+                    rows = []
+                    for entry in self.non_arena_rows:
+                        if len(entry) == 3:
+                            ik, served, gr = entry
+                            if target_grader is not None and gr != target_grader:
+                                continue
+                            rows.append((ik, served))
+                        else:
+                            rows.append(entry)
+                    res.all.return_value = rows
                     return res
                 if "ranking_grades.id" not in text and "served_card_json" in text:
                     res.all.return_value = [
@@ -4771,7 +4784,23 @@ def _build_live_pool_recovery_db(card_count: int):
                     ]
                     return res
                 if "SELECT futures_markets.id, futures_markets.name" in text:
-                    res.all.return_value = []
+                    params = stmt.compile().params if hasattr(stmt, "compile") else {}
+                    wanted_pairs: set[tuple[str, str]] = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            for item in v:
+                                if isinstance(item, (list, tuple)) and len(item) == 2:
+                                    wanted_pairs.add((str(item[0]).lower(), str(item[1])))
+                    # Also handle SQLAlchemy expanded individual params (e.g. ('kalshi', 'INV-REC-0'))
+                    if not wanted_pairs:
+                        vals = [str(v) for v in params.values() if isinstance(v, str)]
+                        for i in range(0, len(vals) - 1, 2):
+                            wanted_pairs.add((vals[i].lower(), vals[i + 1]))
+                    res.all.return_value = [
+                        (m.id, m.name)
+                        for m in markets
+                        if (str(m.source).lower(), str(m.external_id)) in wanted_pairs
+                    ]
                     return res
                 res.scalars.return_value.all.return_value = list(markets)
                 res.scalar_one_or_none.return_value = None
@@ -4936,6 +4965,95 @@ def test_practice_recovery_respects_requested_mode_and_non_arena_exclusions():
                 "/api/admin/taste-arena/next-duel?free_play=true&client_request_id=req-auto-iso"
             ).json()
             assert d_auto_wrong_mode["duel_id"] != d_auto["duel_id"]
+
+
+@pytest.mark.parametrize("free_play", [False, True])
+@pytest.mark.parametrize("fmt", ["game_venue_key", "fun_single", "fun_pair"])
+def test_practice_retry_excludes_game_venue_fun_single_and_fun_pair_formats(
+    free_play: bool, fmt: str
+):
+    uid = 810 if not free_play else 811
+    other_grader = f"user:{uid + 99}"
+    db = _build_live_pool_recovery_db(4)
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app, _ = _build_test_app(level="labeler", user_id=uid, db=db)
+
+    query_prefix = "free_play=true&" if free_play else ""
+    market_ext_by_id = {5000 + i: f"INV-REC-{i}" for i in range(4)}
+
+    manifest_pairs: list[tuple[tuple[str, str], tuple[str, str]]] = []
+
+    def _fake_manifest():
+        return [], list(manifest_pairs)
+
+    with _patch_store(fake_read, fake_publish, fake_cas), patch.object(
+        svc, "_is_disallowed_arena_market_title", return_value=False
+    ), patch.object(svc, "fun_reserved", return_value=False), patch.object(
+        svc, "fun_manifest", side_effect=_fake_manifest
+    ):
+        client = TestClient(app)
+        # Deal & save pair 1
+        d1 = client.get(
+            f"/api/admin/taste-arena/next-duel?{query_prefix}client_request_id=req-p1-{fmt}"
+        ).json()
+        assert d1["deck"]["mode"] == "live_pool"
+        assert client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": d1["duel_id"],
+                "card_a_id": d1["card_a"]["id"],
+                "card_b_id": d1["card_b"]["id"],
+                "guess_a": 50,
+                "guess_b": 50,
+                "verdict": "a_better",
+                "play_ms": 1000,
+                "enable_llm_quip": False,
+            },
+        ).status_code == 200
+
+        # Register pair 2, simulate dropped reply and cold worker
+        d2 = client.get(
+            f"/api/admin/taste-arena/next-duel?{query_prefix}client_request_id=req-p2-{fmt}"
+        ).json()
+        assert d2["deck"]["mode"] == "live_pool"
+        target_id = int(d2["card_a"]["id"])
+        target_ext = market_ext_by_id[target_id]
+        svc._PENDING_DUELS.clear()
+
+        if fmt == "game_venue_key":
+            row = (
+                "game-row-different-id",
+                {"title": "Completely different game headline", "_market_keys": [f"kalshi:{target_ext}"]},
+            )
+        elif fmt == "fun_single":
+            row = (
+                f"fun:kalshi:{target_ext}",
+                {"title": "Completely different fun single title"},
+            )
+        else:
+            left = ("kalshi", target_ext)
+            right = ("kalshi", "UNRELATED-OTHER-999")
+            manifest_pairs.append((left, right))
+            row = (
+                svc.fun_item_key(left, right),
+                {"titles": ["Old wording alpha", "Old wording beta"]},
+            )
+
+        # Another grader's history in the EXACT same format MUST NOT block recovery!
+        db.non_arena_rows.append((row[0], row[1], other_grader))
+        recovered_other = client.get(
+            f"/api/admin/taste-arena/next-duel?{query_prefix}client_request_id=req-p2-{fmt}"
+        ).json()
+        assert recovered_other["duel_id"] == d2["duel_id"]
+
+        # Same grader's history in that format MUST block recovery (1 card left -> practice_exhausted)!
+        db.non_arena_rows.append((row[0], row[1], f"user:{uid}"))
+        svc._PENDING_DUELS.clear()
+        blocked = client.get(
+            f"/api/admin/taste-arena/next-duel?{query_prefix}client_request_id=req-p2-{fmt}"
+        ).json()
+        assert blocked["duel_id"] != d2["duel_id"]
+        assert blocked["deck"]["mode"] == "practice_exhausted"
 
 
 
