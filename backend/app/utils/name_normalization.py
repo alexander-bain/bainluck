@@ -899,16 +899,22 @@ _SCHOOL_WORD_RE = re.compile(r"[a-z0-9&']+")
 # could take Clemson at Arizona's game, one start time and two nicknames alike. The
 # rule below reads the words that are LEFT, and refuses only when they prove two teams.
 
-#: Words that are part of many teams' names, so sharing one says nothing and
-#: differing in one ("Manchester United" / "Manchester City") says two teams.
-_MANY_TEAMS_WORDS = frozenset(
-    {
-        "state", "city", "town", "united", "rovers", "wanderers", "county",
-        "albion", "republic", "real", "atletico",
-        "north", "south", "east", "west", "central", "new", "san", "saint",
-    }
-)
 _DIRECTION_WORDS = frozenset({"north", "south", "east", "west", "central"})
+
+#: Words so many teams use that two names sharing only these are two teams.
+_SHARED_BY_MANY_WORDS = _DIRECTION_WORDS | {
+    "state", "republic", "real", "atletico", "new", "san", "saint",
+}
+
+#: Those, and the words an English club adds to its town. Differing in one says two
+#: teams ("Manchester United" / "Manchester City"). SHARING a club word is not in the
+#: rule above on purpose: `tests/test_league_two_reads_espn_8810.py` pins that a lone
+#: `Tranmere Rovers v Rotherham United` is still taken by a `Bristol Rovers v
+#: Colchester United` row, and that rail already prefers the right game when both are
+#: listed.
+_MANY_TEAMS_WORDS = _SHARED_BY_MANY_WORDS | {
+    "city", "town", "united", "rovers", "wanderers", "county", "albion",
+}
 
 #: Schools written by their initials, spelled out. Initials that are not here are
 #: read as unknown, and an unknown word never proves anything.
@@ -1046,7 +1052,7 @@ def two_teams_by_their_own_words(name_a: str, name_b: str) -> bool:
         # Eastern Kentucky / Eastern Michigan. Elsewhere one side may be a brand
         # name: "Central Stags" are Central Districts.
         return bool(own_a & _SCHOOL_PLACES) and bool(own_b & _SCHOOL_PLACES)
-    if shared <= _MANY_TEAMS_WORDS:
+    if shared <= _SHARED_BY_MANY_WORDS:
         return True
     return own_a <= _MANY_TEAMS_WORDS and own_b <= _MANY_TEAMS_WORDS
 

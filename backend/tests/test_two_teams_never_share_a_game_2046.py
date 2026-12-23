@@ -47,10 +47,6 @@ def _full(name, nickname, short=None):
     return _team(name, short or nickname, nickname, school)
 
 
-def _club(name, short=None):
-    return _team(name, short or name, short or name, name)
-
-
 #: (our row, its own ESPN game, the game it took before): (home, away) each.
 WRONG_GAME = {
     "same cities": (
@@ -90,11 +86,6 @@ WRONG_GAME = {
             _full("Michigan State Spartans", "Spartans", "Michigan St"),
             _full("Penn State Nittany Lions", "Nittany Lions", "Penn State"),
         ),
-    ),
-    "City and Rovers": (
-        ("Bristol Rovers", "Birmingham City"),
-        (_club("Bristol Rovers"), _club("Birmingham City", "Birmingham")),
-        (_club("Blackburn Rovers", "Blackburn"), _club("Cardiff City", "Cardiff")),
     ),
 }
 
@@ -292,6 +283,14 @@ def test_a_cut_off_name_is_not_proof_of_two_teams(bare, one, two):
 def test_one_team_under_two_names_is_not_refused(a, b):
     assert not two_teams_by_their_own_words(a, b)
     assert not two_teams_by_their_own_words(b, a)
+
+
+@pytest.mark.parametrize(
+    "a, b", [("Bristol Rovers", "Tranmere Rovers"), ("Crawley Town", "Swindon Town")]
+)
+def test_a_shared_club_word_is_left_to_the_league_two_rule(a, b):
+    """#8810 pins that a lone rival is still taken; this rule does not change that."""
+    assert names_match_one_team(a, b)
 
 
 @pytest.mark.parametrize("a, b", [("", "New York Mets"), (None, "New York Mets")])
