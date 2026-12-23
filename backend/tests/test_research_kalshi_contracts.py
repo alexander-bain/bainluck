@@ -1,13 +1,23 @@
 """Synthetic structural keys only."""
 
 import sqlite3
+import sys
 from datetime import UTC
+from pathlib import Path
 
 import pytest
 
+# CI collects shards from backend/ and may run this file alone.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.research_loop.contract_keys import contract_keys, shown_keys
-from tools.research_loop.exposure import _resolved_choices, choice_identity
+from tools.research_loop.exposure import (
+    _resolved_choices,
+    choice_identity,
+    offer_components,
+)
 from tools.research_loop.real_wave_adapter import Closure, Exclusions
+from tools.research_loop.reconcile import reconcile_all_grades
+from tools.research_loop.schema import init_warehouse
 from tools.research_loop.split_guard import excluded_stories
 
 
@@ -176,8 +186,6 @@ def test_raw_offer_excludes_a_bare_revision_without_exposing_sibling():
 def revisions(tmp_path):
     from contextlib import closing
 
-    from tools.research_loop.schema import init_warehouse
-
     path = tmp_path / "revisions.sqlite"
     with closing(init_warehouse(path)) as db, db:
         db.execute(
@@ -207,9 +215,7 @@ def test_fresh_screen_blocks_revisions_even_when_prior_row_is_gone(
     from datetime import datetime
 
     from tools.research_loop import prospective
-    from tools.research_loop.exposure import offer_components
     from tools.research_loop.fresh_trial import FreshTrial
-    from tools.research_loop.schema import init_warehouse
 
     class TrialClock(datetime):
         @classmethod
@@ -260,9 +266,6 @@ def test_rejected_display_still_records_exposure_without_admitting_vote(
 
     from tests.test_research_grade_checks import _comparison
     from tests.test_research_prospective import write
-    from tools.research_loop.exposure import offer_components
-    from tools.research_loop.reconcile import reconcile_all_grades
-    from tools.research_loop.schema import init_warehouse
 
     row = _comparison()
     row["shown"]["position"] += 1
