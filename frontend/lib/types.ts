@@ -2566,6 +2566,21 @@ export interface FeedResponse {
   ranker_version?: string;
 }
 
+/**
+ * #14515 — one calendar day of games in the reader's own time zone, from
+ * `GET /api/feed/sports-day`. Read `truncated` before saying "that's all".
+ */
+export interface SportsDayResponse {
+  day: string;
+  day_kind: "past" | "today" | "future";
+  timezone: string;
+  total: number;
+  /** The server cut the day short: more games were played than it sent. */
+  truncated?: boolean;
+  /** Games only, biggest first. */
+  items: FeedItem[];
+}
+
 // Related events on futures detail pages
 export interface RelatedEventLinkedTeam {
   side: "home" | "away";
