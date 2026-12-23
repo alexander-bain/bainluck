@@ -2528,9 +2528,9 @@ struct EvolutionChartView: View {
         if let interval = EvolutionArchiveProvenance.interval(
             closingAt: crosshair.date, marks: crosshair.archiveMarks) {
             dateStr = "\(interval.lowerBound.formatted(style)) – "
-                + "\(interval.upperBound.formatted(.dateTime.hour().minute())) \(clockZoneLabel(for: interval.upperBound))"
+                + interval.upperBound.formatted(.dateTime.hour().minute())
         } else {
-            dateStr = "\(crosshair.date.formatted(style)) \(clockZoneLabel(for: crosshair.date))"
+            dateStr = crosshair.date.formatted(style)
         }
         let archiveLine = EvolutionArchiveProvenance.readoutLine(marks: crosshair.archiveMarks)
 

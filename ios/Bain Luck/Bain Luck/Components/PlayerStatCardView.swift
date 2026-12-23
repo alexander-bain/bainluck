@@ -32,7 +32,7 @@ struct PlayerStatCardView: View {
         let calendar = Calendar.current
         let timeFormatter = DateFormatter()
         timeFormatter.dateFormat = "h:mm a"
-        let time = "\(timeFormatter.string(from: date)) \(clockZoneLabel(for: date))"
+        let time = timeFormatter.string(from: date)
         if calendar.isDateInToday(date) {
             return time
         } else {
