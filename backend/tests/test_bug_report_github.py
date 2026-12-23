@@ -372,6 +372,17 @@ class TestOnlyTheSameReportSharesAnIssue15863:
         assert len(created) == 1
         assert comments == []
 
+    def test_one_changed_word_that_names_another_thing_files_its_own_issue(self, monkeypatch):
+        result, created, comments = self._file_after(
+            monkeypatch,
+            prior_text="The save button does nothing when I tap it",
+            prior_status="new",
+            new_text="The share button does nothing when I tap it",
+        )
+        assert result == {"issue_number": 4002, "report_id": 702}
+        assert len(created) == 1
+        assert comments == []
+
     def test_nearly_the_same_words_share_one_issue(self, monkeypatch):
         result, created, comments = self._file_after(
             monkeypatch, prior_text=self._FIRST, prior_status="new", new_text=self._SAME_AGAIN
@@ -400,6 +411,19 @@ class TestOnlyTheSameReportSharesAnIssue15863:
         assert not same_report_words(self._FIRST, self._DIFFERENT)
         # Sharing the screen's own words is not enough.
         assert not same_report_words("chart wrong colours on tab", "chart missing labels on tab")
+        # The same words in another order, or with one more detail, are one report.
+        assert same_report_words(self._FIRST, "After a long press the wave button does nothing")
+        assert same_report_words(self._FIRST, self._FIRST + " on the home page")
+        # Each says something the other does not: another thing, number, moment or answer.
+        for one, other in (
+            ("The save button does nothing when I tap it", "The share button does nothing when I tap it"),
+            ("Question 3 shows the wrong answer", "Question 4 shows the wrong answer"),
+            ("The app closes before the final score", "The app closes after the final score"),
+            ("The chart loads on the game page", "The chart never loads on the game page"),
+            ("The save button works", "The save button doesn't work"),
+        ):
+            assert not same_report_words(one, other), (one, other)
+            assert not same_report_words(other, one), (other, one)
         # Too short to compare, or no words at all: never folded together.
         assert not same_report_words("Broken", "Broken")
         assert not same_report_words(None, None)

@@ -685,3 +685,25 @@ def test_one_shared_word_never_stands_in_for_two_named_parties():
     assert _outcome(["Avaland and Bexland"], ["Bexland", "Avaland"]) == ("right", 0)
     # Short names still count, and an extra writer name is reported, not marked wrong.
     assert _outcome(["Northfield Otters", "Westfield Bears"], ["Otters", "Bears", "Cup"]) == ("right", 1)
+
+
+def test_an_extra_party_counts_the_same_joined_or_apart():
+    """"Avaland and Bexland" for a market about Bexland names one party too many (#13900)."""
+
+    def _extra(labeled: list[str], written: list[str]) -> tuple[int, int]:
+        result = score_cu_eval_run(
+            [{"market_id": 4102, "answers": {"entities": labeled}}],
+            [{"market_id": 4102, "profile": {"entities": [{"name": n, "type": "org"} for n in written]}}],
+            as_of="2020-06-15",
+            dataset="sealed",
+        )
+        row = next(r for r in result["fields"] if r["field"] == "entities")
+        return (row["total"]["right"], row["extra_names"])
+
+    assert _extra(["Bexland"], ["Avaland", "Bexland"]) == (1, 1)
+    assert _extra(["Bexland"], ["Avaland and Bexland"]) == (1, 1)
+    assert _extra(["Bexland"], ["Avaland and Bexland and Cedar Isle"]) == (1, 2)
+    # Nothing extra, and one country with an "and" in its name is one party.
+    assert _extra(["Avaland", "Bexland"], ["Avaland and Bexland"]) == (1, 0)
+    assert _extra(["Trinidad and Tobago"], ["Trinidad and Tobago"]) == (1, 0)
+    assert _extra(["Bexland"], ["Trinidad and Tobago", "Bexland"]) == (1, 1)

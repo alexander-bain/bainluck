@@ -953,19 +953,41 @@ def compute_fingerprint(
 # keyword diagnosis, and most reports get the same default diagnosis. On its own
 # it folded four different reports from one tab into one old issue.
 _SAME_REPORT_SHARED_WORDS = 0.6
-_REPORT_WORD_RE = re.compile(r"[^\W_]{3,}")
+_REPORT_WORD_RE = re.compile(r"[^\W_]+")
+# Words that carry no meaning of their own. "after", "before" and every number stay:
+# a report about question 3 is not one about question 4.
+_REPORT_FILLER_WORDS = frozenset(
+    "a an the this that these those it its is are was were be been am i im ive me my we our us "
+    "you your he she they them their and or but so if when while then than of to in on at by for "
+    "from with as do does did doing has have had just very really please again still also there "
+    "here can could would should will".split()
+)
+_REPORT_NEGATIONS = frozenset(
+    "no not never none cant cannot dont doesnt didnt isnt arent wasnt wont".split()
+)
+
+
+def _report_words(text: str | None) -> set[str]:
+    plain = re.sub(r"['’]", "", (text or "").lower())
+    return set(_REPORT_WORD_RE.findall(plain)) - _REPORT_FILLER_WORDS
 
 
 def same_report_words(a: str | None, b: str | None) -> bool:
-    """Whether two reports say nearly the same thing in nearly the same words.
+    """Whether two reports say the same thing in the same words, whatever their order.
 
-    Words are three letters or longer. Each report needs at least two of them,
-    and the words they share must be at least 60% of all the words used. A report
-    too short to compare is never folded into another one.
+    One report may add detail to the other, and that is all. When each has a word
+    the other lacks ("the save button", "the share button"), or only one of them
+    says "not", they are two reports. The words they share must also be at least
+    60% of all the words used, and a report with fewer than two words that carry
+    meaning is never folded into another one. A wrong split costs a person one
+    look; a wrong fold hides a fault.
     """
-    words_a = set(_REPORT_WORD_RE.findall((a or "").lower()))
-    words_b = set(_REPORT_WORD_RE.findall((b or "").lower()))
+    words_a, words_b = _report_words(a), _report_words(b)
     if len(words_a) < 2 or len(words_b) < 2:
+        return False
+    if not (words_a <= words_b or words_b <= words_a):
+        return False
+    if (words_a ^ words_b) & _REPORT_NEGATIONS:
         return False
     return len(words_a & words_b) >= _SAME_REPORT_SHARED_WORDS * len(words_a | words_b)
 

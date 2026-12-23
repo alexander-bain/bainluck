@@ -182,8 +182,9 @@ def _evaluate_entities(expected: Any, predicted: Any) -> tuple[str, int]:
     """Compare named subjects ignoring type, by the labeling page's own name rule.
 
     Every labeled party must have a writer name of its own for the row to score
-    right, so one shared word never stands in for two parties (#13900). Extra
-    writer names are counted separately, not as wrong.
+    right, so one shared word never stands in for two parties (#13900). Parties
+    that only the writer names are counted separately, not as wrong, and one by
+    one, also when they came joined ("Avaland and Bexland").
     """
     if _is_said_not_known(predicted, "entities"):
         return ("said_not_known", 0)
@@ -196,11 +197,12 @@ def _evaluate_entities(expected: Any, predicted: Any) -> tuple[str, int]:
     if not pred_names:
         return ("blank", 0)
     labeled_parties = named_parties(labeled)
-    all_found = count_paired_names(labeled_parties, named_parties(pred_names)) == len(labeled_parties)
+    written_parties = named_parties(pred_names)
+    all_found = count_paired_names(labeled_parties, written_parties) == len(labeled_parties)
     extra = sum(
         1
-        for pred in pred_names
-        if not any(_subjects_match(lbl, part) for part in named_parties([pred]) for lbl in labeled_parties)
+        for party in written_parties
+        if not any(_subjects_match(lbl, party) for lbl in labeled_parties)
     )
     return ("right" if all_found else "wrong", extra)
 
