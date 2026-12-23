@@ -26,7 +26,7 @@ from app.utils.discover_image_policy import (
     sanitize_entertainment_response_images,
 )
 from app.utils.hook_staleness import is_hook_stale
-from app.utils.ladder_headline import ladder_median_row
+from app.utils.ladder_headline import ladder_median_row, ladder_outcomes_from_the_median
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.cross_source_matching import (
     # #2427 — the deduping pair, not bare `clean_outcomes`: every row this file
@@ -41,6 +41,7 @@ from app.utils.cross_source_matching import (
 )
 from app.utils.market_staleness import (
     board_touched_at,
+    is_probability_extreme,
     should_exclude_from_featured,
     unobserved_board_keys,
 )
@@ -401,6 +402,11 @@ def _market_row(
     ]
     if not priced:
         return None
+    # #6704 — a ladder whose easiest rung is over 98% leads with the rung the
+    # market leans on. Only the ladders the page used to throw out are this
+    # shape, so every row it already served is built exactly as before.
+    if is_probability_extreme(float(priced[0].current_probability)):
+        priced = ladder_outcomes_from_the_median(priced, market.name) or priced
     # #6255 — A RUNG WE HOLD NO PRICE FOR IS NOT A RUNG AT 0%.
     #
     # The refusal above is the same rule ONE LEVEL UP. It never reached inside
@@ -591,8 +597,8 @@ def _ladder_headline(market: FuturesMarket, priced: list) -> dict:
 
     The result is served as `headline` ONLY when it differs from `priced[0]`.
     Every other row carries `headline: None` and renders exactly as before.
-    `prob` stays the priced leader because `_is_interesting`, `_by_uncertainty`
-    and the hook gate all read it, and a display fix must not reorder the page.
+    `prob` stays the priced leader because `_is_interesting` and the hook gate
+    read it. The order of the page reads the rung quoted here (#6704).
     """
     median = ladder_median_row(
         [{"name": o.name, "outcome": o} for o in priced],
@@ -774,7 +780,9 @@ def _decidedness(row: dict) -> float:
     pools far larger than the cap (505 movies/TV candidates for 10 side-market
     slots), dropping the open questions from the payload entirely.
     """
-    prob = row["prob"]
+    # #6704: a ladder is as open as the rung its card quotes. Its easiest rung
+    # is a near-certainty, which put every ladder last.
+    prob = (row.get("headline") or row)["prob"]
     if row.get("outcome_count", 2) <= 2:
         return abs(prob - 50) / 50.0
     flat = 100.0 / row["outcome_count"]
@@ -1169,10 +1177,22 @@ async def get_entertainment(db: AsyncSession):
     themed: dict[str, list] = defaultdict(list)
     featured_eligible: list = []
     spotlight_eligible: list = []
+    # #6704: ladders the gate threw out because their EASIEST rung is over 98%,
+    # a near-certainty for any ladder that starts low enough to be worth listing.
+    # They join their theme section below, once the page knows which prices it
+    # serves; never trending or the spotlight, which read the easiest rung.
+    ladders: list[tuple[str, FuturesMarket]] = []
     for m in all_markets:
         exclude = should_exclude_from_featured(
             m.name, m.llm_sport_category, m.status, _leader_prob(m), now,
         )
+        if exclude == "probability_extreme" and ladder_outcomes_from_the_median(
+            _clean_outcomes(m.outcomes), m.name
+        ):
+            theme = _classify_theme(m)
+            if theme != "excluded" and not market_reads_settled(m, now=now):
+                ladders.append((theme, m))
+            continue
         if exclude:
             continue
         # #10320: a question the venue has decided must not render as an open
@@ -1198,10 +1218,10 @@ async def get_entertainment(db: AsyncSession):
     #
     # PLACED BELOW THE SKIP, which is #7016's rule and the reason this is
     # affordable: the loop above has already dropped everything
-    # `should_exclude_from_featured` rejects, and `featured_eligible` is the
-    # exact superset of what reaches a builder (`spotlight_eligible` and every
-    # `themed` bucket are subsets of it). A market this page never renders
-    # never pays a query.
+    # `should_exclude_from_featured` rejects, and `featured_eligible` with
+    # `ladders` is the exact superset of what reaches a builder
+    # (`spotlight_eligible` and every `themed` bucket are subsets of it). A
+    # market this page never renders never pays a query.
     #
     # COST. This endpoint is Redis-cached and precomputed hourly, so the bill
     # lands on the precompute task rather than on a reader — a strictly better
@@ -1233,7 +1253,7 @@ async def get_entertainment(db: AsyncSession):
     # exactly the second spelling #6993 exists to prevent, and it would be the
     # same mistake #8083 made one level up.
     withheld_ids = MarketPriceScreen()
-    for m in featured_eligible:
+    for m in [*featured_eligible, *(m for _theme, m in ladders)]:
         screened = await _withheld_price_outcome_ids(db, m)
         withheld_ids.include(screened)
         market_outcomes = getattr(m, "outcomes", None) or []
@@ -1243,6 +1263,16 @@ async def get_entertainment(db: AsyncSession):
             fleet_newest_observation=await _fleet_newest_observation(db, m),
             board_has_a_verdict=_board_has_a_verdict(market_outcomes),
         )
+
+    # #6704: the gate judges the number the card will lead with. A ladder with
+    # every rung over 98%, or one that drops from there to under 50%, still leads
+    # with a decided number and stays out.
+    for theme, m in ladders:
+        row = _market_row(m, withheld_ids=withheld_ids)
+        if row and not should_exclude_from_featured(
+            m.name, m.llm_sport_category, m.status, row["prob"] / 100, now,
+        ):
+            themed[theme].append(m)
 
     # Build all enriched rows for trending scoring
     all_rows = []

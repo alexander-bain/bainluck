@@ -50,6 +50,10 @@ from app.utils.market_staleness import (
     should_exclude_from_featured,
     stale_observation_keys,
 )
+from app.utils.ladder_headline import (
+    ladder_outcomes_from_the_median,
+    ladder_rows_from_the_median,
+)
 from app.utils.ladder_monotonicity import INC, parse_threshold
 from app.utils.midterms_collection import outcome_key
 
@@ -580,8 +584,16 @@ def _order_numeric_top_outcomes(outcomes: list[dict]) -> list[dict]:
     return [o for o, _, _ in sorted(keyed, key=lambda t: t[1], reverse=descending)]
 
 
-def _market_row(market: FuturesMarket, *, now: datetime) -> dict | None:
+def _market_row(
+    market: FuturesMarket, *, now: datetime, from_the_middle: bool = False
+) -> dict | None:
     """One /politics row: the question, its leader, and its top three rungs.
+
+    ``from_the_middle`` (#6704) is the section cards' own: a ladder's three rungs
+    then start at the one the market leans on ("At least 56 · 55%") and not at
+    the easiest ("At least 40 · 99%"). The website and the app both print the
+    first row large, and the section sorts by its ``prob``. The two-venue
+    comparison does not ask for it: it compares easiest rungs.
 
     🔴 A RUNG WHOSE OWN DEADLINE HAS PASSED SORTS LAST (#3758).
 
@@ -829,10 +841,17 @@ def _market_row(market: FuturesMarket, *, now: datetime) -> dict | None:
             field_complete=len(ranked) == len(outcomes),
             question=market.name,
         )
+    shown = (
+        ladder_rows_from_the_median(
+            normalized, question=market.name, probability=lambda o: o["probability"]
+        )
+        if from_the_middle
+        else []
+    ) or normalized
     top_outcomes = _order_numeric_top_outcomes([
         {"name": o["name"], "prob": round(o["probability"] * 100, 6),
          **({"rendered_percent": o["rendered_percent"]} if "rendered_percent" in o else {})}
-        for o in normalized[:3]
+        for o in shown[:3]
     ])
 
     # #9109 follow-up — "+N MORE" COUNTS WHAT THE PAGE SHOWS, NOT THE LADDER.
@@ -873,6 +892,25 @@ def _market_row(market: FuturesMarket, *, now: datetime) -> dict | None:
         # ladder, a pick-several list), so the card names no "Leader".
         "mutually_exclusive": mutually_exclusive,
     }
+
+
+def _is_open_from_the_middle(market: FuturesMarket, now: datetime) -> bool:
+    """May this ladder be featured although its easiest rung is over 98%? (#6704)
+
+    The gate read a ladder by its largest number, and that is its easiest rung: a
+    near-certainty for any ladder that starts low enough to be worth listing. So
+    ask the gate about the number the card will lead with. A ladder with every
+    rung over 98%, or one that drops from there to under 50%, still has a card
+    that leads with a decided number, and stays out.
+    """
+    if not ladder_outcomes_from_the_median(
+        _clean_outcomes(market.outcomes), market.name
+    ):
+        return False
+    row = _market_row(market, now=now, from_the_middle=True)
+    return row is not None and not should_exclude_from_featured(
+        market.name, market.llm_sport_category, market.status, row["prob"] / 100, now
+    )
 
 
 _BUCKET_LABEL_RE = re.compile(
@@ -1386,7 +1424,7 @@ def _build_presidential(
                     },
                 })
                 continue
-        row = _market_row(m, now=now)
+        row = _market_row(m, now=now, from_the_middle=True)
         if row and not (row["outcome_count"] <= 2 and row["prob"] > 95):
             side_markets.append((row, m))
 
@@ -2229,6 +2267,13 @@ async def get_politics(db: AsyncSession, stage_ms: dict | None = None):
             m.name, m.llm_sport_category, m.status, _leader_prob(m), now,
         )
         is_seat = _senate_seat(m) is not None
+        # #6704: a ladder is not decided because its easiest rung is.
+        only_as_a_ladder = (
+            featured_block == "probability_extreme"
+            and _is_open_from_the_middle(m, now)
+        )
+        if only_as_a_ladder:
+            featured_block = None
         if featured_block and not (featured_block == "probability_extreme" and is_seat):
             continue
         if _is_non_politics(m):
@@ -2278,7 +2323,8 @@ async def get_politics(db: AsyncSession, stage_ms: dict | None = None):
             senate_seat_markets.append(m)
         if featured_block:
             continue
-        spotlight_eligible.append(m)
+        if not only_as_a_ladder:
+            spotlight_eligible.append(m)
         theme = _classify_theme(m)
         themed[theme].append(m)
     _t = _mark("theme_classify", _t)
@@ -2289,7 +2335,7 @@ async def get_politics(db: AsyncSession, stage_ms: dict | None = None):
         # `volume` is an internal signal and stays out of the payload (#7251).
         pairs: list[tuple[dict, FuturesMarket]] = []
         for m in markets:
-            row = _market_row(m, now=now)
+            row = _market_row(m, now=now, from_the_middle=True)
             if not row:
                 continue
             if row["outcome_count"] <= 2 and row["prob"] > 95:

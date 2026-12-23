@@ -21,7 +21,7 @@ caller's ordinary leader stands.
 
 from __future__ import annotations
 
-from typing import Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from app.utils.ladder_monotonicity import DEC, cumulative_outcome_ladder
 
@@ -38,20 +38,72 @@ def ladder_median_row(
     unpriced). The grammar is `cumulative_outcome_ladder` with dates and the
     question, exactly as the `/weather` card has read it since #9284.
     """
+    rows_from_the_top = _priced_loosest_first(rows, question, probability)
+    median = _median_index(rows_from_the_top, probability)
+    return None if median is None else rows_from_the_top[median]
+
+
+def _priced_loosest_first(
+    rows: Sequence[Mapping[str, object]],
+    question: str | None,
+    probability: Callable[[Mapping[str, object]], float | None],
+) -> list[Mapping[str, object]]:
+    """The ladder's priced rungs, or [] when the rows are not one ladder.
+
+    Loosest first: the lowest threshold of an "above" ladder, the latest date of
+    a "by" ladder.
+    """
     ladder = cumulative_outcome_ladder(rows, dates=True, question=question)
     if ladder is None:
-        return None
+        return []
     rungs, direction = ladder
     priced = [(value, row) for value, row in rungs if probability(row) is not None]
-    # Loosest first: the lowest threshold of an "above" ladder, the latest
-    # date of a "by" ladder.
     priced.sort(key=lambda pair: pair[0], reverse=(direction != DEC))
+    return [row for _value, row in priced]
+
+
+def _median_index(
+    rungs: Sequence[Mapping[str, object]],
+    probability: Callable[[Mapping[str, object]], float | None],
+) -> int | None:
     median = None
-    for _value, row in priced:
+    for index, row in enumerate(rungs):
         if float(probability(row)) < 0.5:
             break
-        median = row
+        median = index
     return median
+
+
+def ladder_rows_from_the_median(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    question: str | None,
+    probability: Callable[[Mapping[str, object]], float | None],
+) -> list[Mapping[str, object]]:
+    """The median rung and every tighter one, loosest first (#6704).
+
+    For a card that prints the first row it is given: it then leads with the
+    rung the market leans on, and not with the loosest one, a near-certainty by
+    construction. [] when there is no ladder, or nothing looser to leave out, so
+    the caller's own rows stand.
+    """
+    rungs = _priced_loosest_first(rows, question, probability)
+    median = _median_index(rungs, probability)
+    return rungs[median:] if median else []
+
+
+def ladder_outcomes_from_the_median(
+    outcomes: Sequence[Any], question: str | None
+) -> list[Any]:
+    """:func:`ladder_rows_from_the_median` over stored outcomes."""
+    return [
+        row["outcome"]
+        for row in ladder_rows_from_the_median(
+            [{"name": o.name, "outcome": o} for o in outcomes],
+            question=question,
+            probability=lambda row: row["outcome"].current_probability,
+        )
+    ]
 
 
 def ladder_headline_outcome_id(
