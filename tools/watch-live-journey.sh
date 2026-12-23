@@ -1,106 +1,594 @@
 #!/bin/bash
-# Hosted Watch live journey: never select or touch a shared local simulator.
-set -euo pipefail
+# Scratch only (throwaway branch, never merged). Stands in for the Watch journey script on this branch:
+# builds and tests the trees named below on this disposable machine and prints what happened.
+# It reads this repository only, and the app's own guard keeps tests away from production.
+set -uo pipefail
 if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
-  echo 'This gate runs only on a disposable GitHub-hosted runner.' >&2
+  echo 'This runs only on a disposable GitHub-hosted runner.' >&2
   exit 2
 fi
+export SWEEP_T0="$(date +%s)"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="$ROOT/build/watch-live-journey"
+OUT="$ROOT/build/sweep"
+DERIVED="$OUT/DerivedData"
 mkdir -p "$OUT"
-PHASE=preflight
-failure() {
-  local status=$?
-  echo "Watch live journey unpaid: $PHASE failed (exit $status)." >&2
-  if [[ -f "$OUT/preflight.log" ]]; then tail -80 "$OUT/preflight.log" >&2; fi
-  if [[ -f "$OUT/tests.log" ]]; then tail -80 "$OUT/tests.log" >&2; fi
-  exit "$status"
-}
-trap failure ERR
-: > "$OUT/preflight.log"
-: > "$OUT/tests.log"
-# Fresh build and result paths prevent old compiled bundles or receipts passing.
-RUN="$(mktemp -d "$OUT/run.XXXXXX")"
-DERIVED="$RUN/DerivedData"
-RESULT="$RUN/BainLuckWatchUITests.xcresult"
-printf '%s\n' "$DERIVED" > "$OUT/derived-data.txt"
-printf '%s\n' "$RESULT" > "$OUT/result-bundle.txt"
-SHA="$(git -C "$ROOT" rev-parse HEAD)"
-printf '%s\n' "$SHA" > "$OUT/source.txt"
-python3 - "$SHA" "$OUT/receipt.json" <<'PY'
-import json, sys
+stamp() { echo "SWEEP SETUP $1 at $(( $(date +%s) - SWEEP_T0 ))s"; }
+cat > "$OUT/sweep.json" <<'SWEEP_JSON_END'
+{"master": "f54001eb87d82725747a30b790d7d47cc9cd686c", "pulls": ["16490", "16500"], "heads": {"16490": "6a36c8ac7da643675334b757863578f1270284a2", "16500": "abcf60c9911dbb5aa6a04380b3b3dc9de83a51c3"}, "files": {"ios/Bain Luck/Bain Luck/Services/APIClient.swift": ["16490"], "ios/Bain Luck/Bain Luck/ViewModels/TasteArenaViewModel.swift": ["16490"], "ios/Bain Luck/Bain Luck/Views/TasteArenaView.swift": ["16490"], "ios/Bain Luck/BainLuckTests/TasteArenaDealKey16313Tests.swift": ["16490"], "ios/Bain Luck/BainLuckTests/TasteArenaModeSwitchingTests.swift": ["16490"], "ios/Bain Luck/Bain Luck/Components/FuturesAtlasPresentation11666.swift": ["16500"], "ios/Bain Luck/Bain Luck/Components/PlayableGameLabelCard16316.swift": ["16500"], "ios/Bain Luck/Bain Luck/Components/ResolutionCard.swift": ["16500"], "ios/Bain Luck/Bain Luck/Components/UnifiedLabelCard14562.swift": ["16500"], "ios/Bain Luck/Bain Luck/Intents/ProbabilityAnswer10873.swift": ["16500"], "ios/Bain Luck/Bain Luck/Models/DailyLabelingModels14562.swift": ["16500"], "ios/Bain Luck/Bain Luck/Models/FeedModels.swift": ["16500"], "ios/Bain Luck/Bain Luck/Models/OnboardingModels.swift": ["16500"], "ios/Bain Luck/Bain Luck/Utilities/FuturesDetailRowValue.swift": ["16500"], "ios/Bain Luck/Bain Luck/Utilities/RacingFieldPageAdapter10868.swift": ["16500"], "ios/Bain Luck/Bain Luck/Utilities/SettledResultDisplay698.swift": ["16500"], "ios/Bain Luck/Bain Luck/Utilities/SportsLeagueVisibility14338.swift": ["16500"], "ios/Bain Luck/Bain Luck/ViewModels/DiscoverViewModel.swift": ["16500"], "ios/Bain Luck/Bain Luck/ViewModels/OnboardingViewModel.swift": ["16500"], "ios/Bain Luck/Bain Luck/ViewModels/PreferencesViewModel.swift": ["16500"], "ios/Bain Luck/Bain Luck/Views/DailyLabelingView14562.swift": ["16500"], "ios/Bain Luck/Bain Luck/Views/DiscoverView.swift": ["16500"], "ios/Bain Luck/Bain Luck/Views/FuturesDetailView.swift": ["16500"], "ios/Bain Luck/Bain Luck/Views/PreferencesView.swift": ["16500"], "ios/Bain Luck/BainLuckTests/ASettledCoinFlipSaysResultUnknown698Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/ChecklistAdditiveAndPreferencesWording13779Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/CutoffsAndSetNoun13386Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/DailyLabeling14562Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/DiscoverAndPreferencesCutoffs13832Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/GradingInboxBack16314Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/GradingInboxBackKeepsWhatWasSaved16314Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/InterestLevels14346Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/InterestsWording530A14221Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/PlayableGameLabelCard16316Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/SettingsInterestTileNamesAreReadable6681Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/SettingsInterestsShowWhatTheReaderStored6671Tests.swift": ["16500"], "ios/Bain Luck/BainLuckTests/SportsCollapsibleLeagues14338Tests.swift": ["16500"]}, "extra": [{"sha": "79540551e214e70503320d0e3a099c3291782c23", "key": "16490", "name": "plain master with only #16490 at 6a36c8ac7d", "classes": [], "need_minutes": 6, "mac": false, "pics": [], "shots": "after", "groups": null, "leave_minutes": 0, "first": ["TasteArenaDealKey16313Tests", "TasteArenaModeSwitchingTests", "TasteArenaReduceMotionTests"], "first_minutes": 3, "env": null, "baseline_of": null, "group_minutes": null}, {"sha": "a02955b3542e00fbea6609bf8af340fa56fcf88b", "key": "16500", "name": "plain master with only #16500 at abcf60c991", "classes": [], "need_minutes": 6, "mac": false, "pics": [], "shots": "after", "groups": null, "leave_minutes": 0, "first": ["GradingInboxBackKeepsWhatWasSaved16314Tests", "GradingInboxBack16314Tests", "PlayableGameLabelCard16316Tests", "InterestLevels14346Tests", "LabelReviewInboxTests", "LabelAssignedSetTests", "LabelerDailyReminder14562Tests"], "first_minutes": 4, "env": null, "baseline_of": null, "group_minutes": null}], "only_steps": true, "limit_minutes": 26, "workers": 1, "variants": [], "suspects": [], "new": [], "core": [], "wide": [], "pics": [], "scratch_in_trees": true}
+SWEEP_JSON_END
+cat > "$OUT/sweep_run.py" <<'SWEEP_PY_END'
+#!/usr/bin/env python3
+"""Scratch only (throwaway branch, never merged): build the merged iPhone branches, run the affected
+tests, draw the pictures, then do the same on plain master in the same build folder, and print it all."""
+import base64, json, os, re, shutil, signal, subprocess, sys, threading, time
+
+ROOT = os.environ["SWEEP_ROOT"]
+OUT = os.environ["SWEEP_OUT"]
+DERIVED = os.environ["SWEEP_DERIVED"]
+SIM = os.environ["SIM_UDID"]
+T0 = float(os.environ["SWEEP_T0"])
+CFG = json.load(open(os.environ.get("SWEEP_CFG") or os.path.join(ROOT, "tools", "sweep.json")))
+LIMIT = CFG.get("limit_minutes", 86) * 60
+SHOTS = "/tmp/sweep1223/out"
+COMMON = [
+    "-project", ROOT + "/ios/Bain Luck/Bain Luck.xcodeproj", "-scheme", "BainLuckTests",
+    "-configuration", "Debug", "-destination", "platform=iOS Simulator,id=" + SIM,
+    "-derivedDataPath", DERIVED, "CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO",
+    "OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox",
+]
+
+
+MAC = [
+    "-project", ROOT + "/ios/Bain Luck/Bain Luck.xcodeproj", "-scheme", "BainLuckMacTests",
+    "-configuration", "Debug", "-destination", "platform=macOS,arch=arm64",
+    "-derivedDataPath", DERIVED + "-mac", "CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO",
+    "OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox",
+]
+PACIFIC = {"TEST_RUNNER_TZ": "America/Los_Angeles"}
+
+
+def say(*parts):
+    print("SWEEP", *parts, flush=True)
+
+
+def watchdog():
+    """The log of a job that the runner cuts off is lost, so this stops the job first."""
+    time.sleep(max(1, LIMIT + 20 - (time.time() - T0)))
+    print("SWEEP WATCHDOG out of time, stopping here at %.1fm" % ((time.time() - T0) / 60), flush=True)
+    os._exit(3)
+
+
+def flag(kind, *parts):
+    """Also as a notice on the job: those stay readable when the log itself is lost."""
+    flag.used[kind] = flag.used.get(kind, 0) + 1
+    if flag.used[kind] <= 10:
+        print("::%s title=SWEEP::%s" % (kind, " ".join(str(x) for x in parts)[:900]), flush=True)
+
+
+flag.used = {}
+
+
+def left():
+    return LIMIT - (time.time() - T0)
+
+
+def clock():
+    return "%.1fm" % ((time.time() - T0) / 60)
+
+
+def run(cmd, log, limit, env=None):
+    """Exit code, or 'TIMEOUT' after `limit` seconds."""
+    with open(log, "w") as f:
+        p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
+                             env=dict(os.environ, **(env or {})))
+        try:
+            return p.wait(timeout=max(30, limit))
+        except subprocess.TimeoutExpired:
+            for s in (signal.SIGINT, signal.SIGKILL):
+                try:
+                    os.killpg(p.pid, s)
+                    p.wait(timeout=20)
+                    break
+                except (subprocess.TimeoutExpired, ProcessLookupError, PermissionError):
+                    continue
+            return "TIMEOUT"
+
+
+def git(*a, binary=False):
+    r = subprocess.run(["git", "-C", ROOT] + list(a), capture_output=True)
+    if r.returncode:
+        raise RuntimeError("git %s: %s" % (a[0], r.stderr.decode("utf8", "replace")[-300:]))
+    return r.stdout if binary else r.stdout.decode("utf8", "replace")
+
+
+HEAD = git("rev-parse", "HEAD").strip()
+current = HEAD
+
+
+def is_scratch(path):
+    return os.path.basename(path).startswith("Sweep")
+
+
+def fetch(sha):
+    for n in range(4):
+        try:
+            git("fetch", "-q", "--depth", "1", "origin", sha)
+            return
+        except RuntimeError as e:
+            say("fetch retry", n, e)
+            time.sleep(5 * (n + 1))
+    raise RuntimeError("could not fetch " + sha)
+
+
+holes = set()
+
+
+def stub(path):
+    with open(os.path.join(ROOT, path), "w") as f:
+        f.write("// not in this tree\n")
+
+
+def sync(sha, name):
+    """Make ios/ the tree of `sha`, touching only files that differ. A Swift file that is not in that
+    tree becomes an empty file, so the compiler keeps its incremental state."""
+    global current
+    fetch(sha)
+    raw = git("diff", "--name-status", "--no-renames", "-z", current, sha, "--", "ios", binary=True).decode("utf8")
+    parts = [x for x in raw.split("\0") if x]
+    n = 0
+    for status, path in zip(parts[::2], parts[1::2]):
+        if is_scratch(path) and not CFG.get("scratch_in_trees"):
+            continue
+        full = os.path.join(ROOT, path)
+        if status == "D":
+            if path.endswith(".swift") and getattr(build, "count", 0):
+                stub(path)
+            elif os.path.exists(full):
+                os.remove(full)
+        else:
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            data = git("cat-file", "blob", sha + ":" + path, binary=True)
+            with open(full, "wb") as f:
+                f.write(data)
+        n += 1
+    for path in sorted(holes):
+        # a test file that did not compile in the step before gets another chance in this tree
+        try:
+            data = git("cat-file", "blob", sha + ":" + path, binary=True)
+        except RuntimeError:
+            continue
+        with open(os.path.join(ROOT, path), "wb") as f:
+            f.write(data)
+        n += 1
+    holes.clear()
+    current = sha
+    say("tree is now", name, sha[:10], "files rewritten", n, clock())
+
+
+ERR = re.compile(r"^(/.+?\.swift):(\d+):(\d+): error: (.*)$")
+
+
+def errors(log):
+    seen, out, other = set(), [], []
+    for line in open(log, errors="replace"):
+        line = line.rstrip()
+        m = ERR.match(line)
+        if m:
+            path = m[1][len(ROOT) + 1:] if m[1].startswith(ROOT) else m[1]
+            key = (path, m[2], m[3], m[4])
+            if key not in seen:
+                seen.add(key)
+                out.append(key)
+        elif re.match(r"^(error: |ld: |.*: error: )", line) and "logger.error" not in line and line not in other:
+            other.append(line)
+    return out, other
+
+
+def rest_simulator():
+    """A running simulator beside a build starves a small machine, so it goes to sleep until the next test."""
+    if getattr(wait_boot, "done", False):
+        wait_boot.done = False
+        rc = run(["xcrun", "simctl", "shutdown", SIM], os.path.join(OUT, "shutdown.log"), 60)
+        say("SIMULATOR asleep, exit", rc, "at", clock())
+
+
+def build(label, reserve, common=None):
+    rest_simulator()
+    n = build.count = getattr(build, "count", 0) + 1
+    log = os.path.join(OUT, "build-%d-%s.log" % (n, label))
+    t = time.time()
+    rc = run(["xcodebuild", "build-for-testing", "-IDEBuildingContinueBuildingAfterErrors=YES"] + (common or COMMON), log, left() - reserve)
+    errs, other = errors(log)
+    compiled = sum(1 for l in open(log, errors="replace") if l.startswith("SwiftCompile normal"))
+    say("BUILD", label, "exit", rc, "took %.1fm" % ((time.time() - t) / 60), "swift files compiled", compiled, "at", clock())
+    flag("notice" if rc == 0 else "error", "BUILD", label, "exit", rc, "took %.1fm" % ((time.time() - t) / 60),
+         "errors %d" % len(errs), "; ".join("%s:%s %s" % (os.path.basename(e[0]), e[1], e[3][:160]) for e in errs[:5]))
+    if rc != 0:
+        for path, line, col, msg in errs[:80]:
+            say("ERR", label, "%s:%s:%s: %s" % (path, line, col, msg[:260]), "| pull", ",".join(CFG["files"].get(path, [])) or "-")
+        for o in other[:20]:
+            say("ERR", label, o[:300])
+        if not errs and not other:
+            for l in open(log, errors="replace").read().splitlines()[-25:]:
+                say("TAIL", label, l[:300])
+    return rc, errs
+
+
+def resolve():
+    t = time.time()
+    rc = run(["xcodebuild", "-resolvePackageDependencies"] + COMMON[:4] + ["-derivedDataPath", DERIVED],
+             os.path.join(OUT, "resolve.log"), 1200)
+    say("PACKAGES exit", rc, "took %.1fm" % ((time.time() - t) / 60), "at", clock())
+
+
+def wait_boot():
+    """Starts the simulator the first time a test needs it: beside a build it starves a small machine."""
+    if getattr(wait_boot, "done", False):
+        return
+    wait_boot.done = True
+    t = time.time()
+    a = run(["xcrun", "simctl", "boot", SIM], os.path.join(OUT, "boot.log"), 240)
+    b = run(["xcrun", "simctl", "bootstatus", SIM, "-b"], os.path.join(OUT, "bootstatus.log"), 420)
+    say("SIMULATOR boot exit", a, "status exit", b, "took %.1fm" % ((time.time() - t) / 60), "at", clock())
+
+
+stubbed, dropped, full_tests = set(), [], False
+
+
+def variant(drop):
+    want = set(drop)
+    best = None
+    for v in CFG["variants"]:
+        have = set(v["dropped"])
+        if want <= have and (best is None or len(have) < len(best["dropped"])):
+            best = v
+    return best
+
+
+def ensure_after(reserve):
+    """Build the merged tree. A pull request that does not compile is reported and left out."""
+    global dropped, full_tests
+    for attempt in range(6):
+        rc, errs = build("merged" if not dropped else "merged-without-" + "-".join(dropped), reserve)
+        if rc == 0:
+            return True
+        if rc == "TIMEOUT" or left() < reserve + 300:
+            return False
+        bad = {e[0] for e in errs}
+        moved = False
+        for f in sorted(x for x in bad if is_scratch(x)):
+            stub(f)
+            stubbed.add(f)
+            say("stubbed scratch", f)
+            moved = True
+        blame = sorted({p for f in bad if not is_scratch(f) for p in CFG["files"].get(f, []) if p not in dropped})
+        others = [e for e in errs if not is_scratch(e[0]) and not CFG["files"].get(e[0])]
+        if blame:
+            if len(blame) > 1:
+                only = [p for p in blame if any(CFG["files"].get(f) == [p] for f in bad)]
+                blame = only or blame
+        elif others and not full_tests and CFG.get("full") and all("/BainLuckTests/" in e[0] for e in others):
+            say("a test helper is missing from the short list, so every test file goes back in")
+            full_tests = True
+            sync(CFG["full"], "merged with every test file")
+            continue
+        elif others:
+            rest = [p for p in CFG.get("suspects", []) if p not in dropped]
+            blame = rest[:1]
+        if blame:
+            v = variant(dropped + blame)
+            if v is None:
+                return False
+            dropped = sorted(v["dropped"])
+            say("LEFT OUT because it does not compile:", " ".join("#" + p for p in dropped))
+            sync(v["sha"], "merged without " + ",".join(dropped))
+            continue
+        if not moved:
+            return False
+    return False
+
+
+CASE = re.compile(r"^Test [Cc]ase '-?\[?(?:BainLuck\w*\.)?([A-Za-z0-9_]+)[ .]([A-Za-z0-9_]+)(?:\(\))?\]?' (passed|failed|skipped)(?: on '.*')? \(([0-9.]+) seconds\)")
+FAIL = re.compile(r"^(/.+?):(\d+): error: -?\[?(?:BainLuck\w*\.)?([A-Za-z0-9_]+)[ .]([A-Za-z0-9_]+)(?:\(\))?\]? : (.*)$")
+CRASH = re.compile(r"(Restarting after unexpected exit|Fatal error|crashed|exceeded execution time allowance)")
+
+
+def test(label, classes, limit, scheme=None, env=None):
+    """As `test_once`; with workers set, two simulators share the classes, and a class that fails or gives
+    no result is run again by itself, which is the result that counts."""
+    workers = CFG.get("workers", 1)
+    if workers < 2 or scheme == "mac" or label.endswith("pictures") or len(classes) < 8:
+        return test_once(label, classes, limit, scheme, env)
+    end = time.time() + limit
+    res, msg = test_once(label, classes, limit - 90, scheme, env, workers)
+    again = sorted({c for c, _ in failing(res)}) + [c for c in classes if c and c not in res]
+    if again and end - time.time() > 60:
+        say("AGAIN", label, len(again), "classes, one simulator")
+        r2, m2 = test_once(label + "-again", again, end - time.time(), scheme, env)
+        for c, tests in r2.items():
+            res[c] = tests
+        msg.update(m2)
+    return res, msg
+
+
+def test_once(label, classes, limit, scheme=None, env=None, workers=1):
+    """Runs the classes; returns {class: {test: state}} and the messages of the failures."""
+    classes = [c for c in classes if c]
+    if not classes or limit < 60:
+        say("TESTS", label, "not run, no time left" if classes else "nothing to run", clock())
+        return {}, {}
+    log = os.path.join(OUT, "tests-%s.log" % label)
+    if scheme != "mac":
+        begin = time.time()
+        wait_boot()
+        limit -= time.time() - begin
+    t = time.time()
+    rc = run(
+        ["xcodebuild", "test-without-building"] + (MAC if scheme == "mac" else COMMON)
+        + ["-only-testing:%s/%s" % ("BainLuckMacTests" if scheme == "mac" else "BainLuckTests", c) for c in classes]
+        + (["-parallel-testing-enabled", "YES", "-parallel-testing-worker-count", str(workers)] if workers > 1
+           else ["-parallel-testing-enabled", "NO"])
+        + ["-test-timeouts-enabled", "YES",
+           "-maximum-test-execution-time-allowance", "120", "-collect-test-diagnostics", "never"],
+        log, limit, env)
+    res, msg, crash, secs = {}, {}, [], {}
+    for line in open(log, errors="replace"):
+        m = CASE.match(line)
+        if m:
+            res.setdefault(m[1], {})[m[2]] = m[3]
+            secs[m[1]] = secs.get(m[1], 0) + float(m[4])
+            continue
+        m = FAIL.match(line)
+        if m:
+            msg.setdefault((m[3], m[4]), []).append("%s:%s %s" % (os.path.basename(m[1]), m[2], m[5].strip()))
+        elif CRASH.search(line) and len(crash) < 12:
+            crash.append(line.strip()[:260])
+    n = {s: sum(1 for c in res.values() for x in c.values() if x == s) for s in ("passed", "failed", "skipped")}
+    say("TESTS", label, "exit", rc, "classes", len(res), "of", len(classes), "tests", sum(n.values()),
+        "passed", n["passed"], "failed", n["failed"], "skipped", n["skipped"], "took %.1fm" % ((time.time() - t) / 60), "at", clock())
+    bad = sorted("%s.%s" % (c, x) for c, v in res.items() for x, state in v.items() if state == "failed")
+    flag("notice", "TESTS", label, "classes %d of %d" % (len(res), len(classes)), "passed", n["passed"], "failed", n["failed"],
+         "skipped", n["skipped"], "at", clock())
+    if bad:
+        flag("warning", "FAILED", label, " ".join(bad))
+    slow = sorted(secs.items(), key=lambda x: -x[1])
+    say("SECONDS", label, "sum %d" % sum(secs.values()), " ".join("%s=%d" % (c, n) for c, n in slow if n >= 1))
+    gone = [c for c in classes if c.split("/")[0] not in res]
+    if gone:
+        say("NO RESULT", label, " ".join(gone))
+    row = []
+    for c in sorted(res):
+        v = list(res[c].values())
+        row.append("%s=%d/%d%s" % (c, v.count("passed"), v.count("failed"), "/%ds" % v.count("skipped") if "skipped" in v else ""))
+        if len(row) == 5:
+            say("CLASS", label, " ".join(row))
+            row = []
+    if row:
+        say("CLASS", label, " ".join(row))
+    for c in sorted(res):
+        for name, state in sorted(res[c].items()):
+            if state == "failed":
+                for i, m in enumerate((msg.get((c, name)) or ["(no message)"])[:4]):
+                    say("FAILED", label, c + "." + name, "|", m[:700])
+    if label.endswith("-first"):
+        for c in sorted(res):
+            say("EACH", label, c, " ".join("%s=%s" % (t, "ok" if x == "passed" else x) for t, x in sorted(res[c].items())))
+    for l in crash:
+        say("NOTE", label, l)
+    if not res:
+        for l in open(log, errors="replace").read().splitlines()[-30:]:
+            say("TAIL", label, l[:300])
+    return res, msg
+
+
+def pictures(label):
+    if not os.path.isdir(SHOTS):
+        say("PICTURES", label, "none")
+        return
+    names = sorted(os.listdir(SHOTS))
+    say("PICTURES", label, len(names), clock())
+    for name in names:
+        path = os.path.join(SHOTS, name)
+        if name.endswith(".txt"):
+            for line in open(path, errors="replace"):
+                print("SWEEPTXT %s/%s | %s" % (label, name[:-4], line.rstrip()[:900]), flush=True)
+            continue
+        if os.path.getsize(path) > 250000:
+            jpg = os.path.join(OUT, name[:-4] + ".jpg")
+            for q in ("88", "75", "60"):
+                subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", q, path, "--out", jpg], capture_output=True)
+                if os.path.exists(jpg) and os.path.getsize(jpg) <= 250000:
+                    break
+            if os.path.exists(jpg):
+                path, name = jpg, name[:-4] + ".jpg"
+        data = base64.b64encode(open(path, "rb").read()).decode()
+        size = 150
+        total = (len(data) + size - 1) // size
+        for i in range(total):
+            print("SWEEPPNG %s/%s %d/%d %s" % (label, name, i + 1, total, data[i * size:(i + 1) * size]))
+        sys.stdout.flush()
+    shutil.rmtree(SHOTS, ignore_errors=True)
+
+
+def failing(res):
+    return {(c, t) for c, r in res.items() for t, s in r.items() if s == "failed"}
+
+
+def build_step(key, common):
+    """One build of a later step. A test file that does not compile there is left out and named."""
+    rc = None
+    for attempt in range(4):
+        rc, errs = build("extra-" + key, 60, common)
+        bad = sorted({e[0] for e in errs})
+        if rc == 0 or rc == "TIMEOUT" or not bad or left() < 420:
+            return rc
+        if any(not f.startswith("ios/Bain Luck/BainLuckTests/") for f in bad):
+            return rc
+        for f in bad:
+            stub(f)
+            if not is_scratch(f):
+                holes.add(f)
+            say("STEP LEFT OUT a test file that does not compile in", key, os.path.basename(f))
+    return rc
+
+
+def run_steps(new, _):
+    """Later trees in the same job, each with its own build and tests."""
+    seen = {}
+    for step in CFG.get("extra") or []:
+        if left() < step.get("need_minutes", 12) * 60:
+            say("SKIPPED, no time left:", step["name"], clock())
+            continue
+        sync(step["sha"], step["name"])
+        mac = step.get("mac")
+        rc = build_step(step["key"], MAC if mac else None)
+        if rc == 0 and step.get("first") and left() > 150:
+            os.makedirs(SHOTS, exist_ok=True)
+            r, _ = test("extra-%s-first" % step["key"], step["first"], min(step.get("first_minutes", 7) * 60, left() - 60), env=step.get("env"))
+            seen.setdefault(step["key"], {}).update(r)
+            for x in sorted(failing(r)):
+                say("STEP FAILURE", step["key"], "%s.%s" % x)
+            pictures(step.get("shots") or "after")
+        if rc == 0 and step.get("pics") and left() > 240:
+            test("extra-%s-pictures" % step["key"], step["pics"], min(600, left() - 120), env=PACIFIC)
+            pictures(step.get("shots") or "after")
+        groups = step.get("groups") or [step.get("classes") or []]
+        if step.get("baseline_of"):
+            red = sorted({c for k in step["baseline_of"] for c, _ in failing(seen.get(k, {}))} - set(step.get("first") or []))
+            say("BASELINE for", len(red), "classes that failed before:", " ".join(red) or "none")
+            groups = [red] + groups
+        for n, group in enumerate(groups):
+            if rc != 0 or not group or left() < 150:
+                continue
+            label = "extra-" + step["key"] + ("-%d" % (n + 1) if len(groups) > 1 else "")
+            most = (step.get("group_minutes") or [])[n:n + 1]
+            room = left() - 45 - step.get("leave_minutes", 0) * 60
+            r, _ = test(label, group, min(room, most[0] * 60) if most else room, scheme="mac" if mac else None)
+            seen.setdefault(step["key"], {}).update(r)
+            for x in sorted(failing(r)):
+                say("STEP FAILURE", step["key"], "%s.%s" % x)
+    say("done", clock())
+    return 1 if new or dropped else 0
+
+
+
+
+def main():
+    threading.Thread(target=watchdog, daemon=True).start()
+    shutil.rmtree("/tmp/sweep1223", ignore_errors=True)
+    say("start", clock(), "head", HEAD[:10], "master", CFG["master"], "branches", " ".join("#" + p for p in CFG["pulls"]))
+    resolve()
+    if CFG.get("only_steps"):
+        return run_steps([], 0)
+    if not ensure_after(60):
+        say("NO MERGED BUILD, stopping", clock())
+        return 1
+    pics = [c for c in CFG["pics"]]
+    later = {c for step in CFG.get("mid") or [] for c in step["pics"]}
+    test("merged-pictures", [c for c in pics if c not in later], min(900, left() - 60), env=PACIFIC)
+    pictures("after")
+    after = {}
+    r, _ = test("merged-core", CFG["new"] + CFG["core"], left() - 60)
+    after.update(r)
+    r, _ = test("merged-wide", CFG["wide"], min(CFG.get("wide_minutes", 14) * 60, left() - CFG.get("baseline_reserve_minutes", 22) * 60))
+    after.update(r)
+    bad = failing(after)
+    extra_classes = []
+    for step in CFG.get("mid") or []:
+        sync(step["sha"], step["name"])
+        rc, _ = build(step["key"], CFG.get("baseline_reserve_minutes", 22) * 60 - 300)
+        if rc != 0:
+            say("STEP DOES NOT BUILD", step["key"])
+            continue
+        test("merged-%s-pictures" % step["key"], step["pics"], min(600, left() - 60), env=PACIFIC)
+        pictures("after")
+        r, _ = test("merged-" + step["key"], step["classes"], left() - 60)
+        say("STEP FAILURES", step["key"], len(failing(r)), " ".join(sorted("%s.%s" % x for x in failing(r))) or "none")
+        bad |= failing(r)
+        extra_classes += [c for c in step["classes"] if c not in CFG["core"]]
+    say("MERGED FAILURES", len(bad), " ".join(sorted("%s.%s" % x for x in bad)) or "none")
+
+    before = {}
+    if CFG.get("baseline") and left() > 420:
+        sync(CFG["baseline"], "plain master")
+        for f in CFG.get("after_only", []):
+            stub(f)
+        ok = False
+        for attempt in range(3):
+            rc, errs = build("master", 60)
+            if rc == 0:
+                ok = True
+                break
+            hit = sorted({e[0] for e in errs if is_scratch(e[0])})
+            if not hit or left() < 300:
+                break
+            for f in hit:
+                stub(f)
+                say("stubbed scratch", f)
+        if ok:
+            test("master-pictures", [c for c in pics if c not in CFG.get("after_only_classes", [])], min(600, left() - 60), env=PACIFIC)
+            pictures("before")
+            first = sorted({c for c, _ in bad} - set(CFG["new"]))
+            r, _ = test("master-failing-first", first, left() - 60)
+            before.update(r)
+            r, _ = test("master-core", [c for c in CFG["core"] + extra_classes if c not in first and c not in CFG["new"]], left() - 60)
+            before.update(r)
+            r, _ = test("master-wide", [c for c in CFG["wide"] if c not in first], left() - 60)
+            before.update(r)
+    base = failing(before)
+    new = sorted(x for x in bad if x not in base)
+    say("MASTER FAILURES", len(base), " ".join(sorted("%s.%s" % x for x in base)) or "none")
+    known = {(c, t) for c, r in before.items() for t in r}
+    for x in new:
+        say("NEW FAILURE", "%s.%s" % x, "passes on master" if x in known else "not on master or not run there")
+    say("NEW FAILURES", len(new))
+
+    return run_steps(new, 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+SWEEP_PY_END
+xcodebuild -version > "$OUT/toolchain.txt"; stamp "xcode $(tr '\n' ' ' < "$OUT/toolchain.txt")"
+SIM_UDID=none
+if [[ "yes" == yes ]]; then
+  SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+  xcrun simctl list --json > "$OUT/simulators.json"; stamp "listed simulators"
+  python3 - "$OUT/simulators.json" "$SDK_VERSION" > "$OUT/destination-spec.txt" <<'PY'
+import json, re, sys
 from pathlib import Path
-Path(sys.argv[2]).write_text(json.dumps({'sha': sys.argv[1], 'verdict': 'UNPAID', 'reason': 'Hosted Watch live journey has not completed'}, indent=2) + '\n')
-PY
-xcodebuild -version > "$OUT/toolchain.txt" 2>> "$OUT/preflight.log"
-xcrun swiftc --version >> "$OUT/toolchain.txt" 2>> "$OUT/preflight.log"
-xcodebuild -showsdks > "$OUT/sdks.txt" 2>> "$OUT/preflight.log"
-xcrun simctl list --json > "$OUT/simulators.json" 2>> "$OUT/preflight.log"
-SDK_VERSION="$(xcrun --sdk watchsimulator --show-sdk-version 2>> "$OUT/preflight.log")"
-printf '%s\n' "$SDK_VERSION" > "$OUT/sdk-version.txt"
-python3 - "$OUT/simulators.json" "$SDK_VERSION" > "$OUT/destination-spec.txt" 2>> "$OUT/preflight.log" <<'PY'
-import json, sys
-from pathlib import Path
-info = json.loads(Path(sys.argv[1]).read_text())
-runtimes = sorted((r for r in info['runtimes']
-                   if r.get('isAvailable') and '.watchOS-' in r['identifier']
-                   and r['version'].split('.')[:2] == sys.argv[2].split('.')[:2]),
-                  key=lambda r: tuple(int(v) for v in r['version'].split('.')), reverse=True)
+info = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+target = sys.argv[2].split(".")[:2]
+runtimes = sorted(
+    (r for r in info.get("runtimes", []) if r.get("isAvailable") and ".iOS-" in r.get("identifier", "")),
+    key=lambda r: (
+        1 if r.get("version", "").split(".")[:2] == target else 0,
+        1 if r.get("version", "").split(".")[:1] == target[:1] else 0,
+        tuple(int(v) for v in r["version"].split(".") if v.isdigit()),
+        1 if re.fullmatch(r".*\.iOS-\d+-\d+", r["identifier"]) else 0,
+    ),
+    reverse=True,
+)
 for runtime in runtimes:
-    # Pick a type already advertised by this runtime, but never its device UDID.
-    for device in info['devices'].get(runtime['identifier'], []):
-        kind = device.get('deviceTypeIdentifier', '')
-        if device.get('isAvailable') and 'Apple-Watch' in kind:
-            print(kind)
-            print(runtime['identifier'])
-            raise SystemExit(0)
-raise SystemExit(f'No available Watch device/runtime matching watchsimulator SDK {sys.argv[2]}; hosted UI gate is unpaid')
+    found = []
+    for device in info.get("devices", {}).get(runtime["identifier"], []):
+        kind = device.get("deviceTypeIdentifier", "")
+        if device.get("isAvailable") and "iPhone" in kind:
+            found.append((0 if "Duo" in kind else 1, kind, runtime["identifier"]))
+    if found:
+        found.sort(key=lambda item: item[0], reverse=True)
+        print(found[0][1])
+        print(found[0][2])
+        raise SystemExit(0)
+raise SystemExit("No available iPhone simulator matching SDK " + sys.argv[2])
 PY
-DEVICE_TYPE="$(sed -n '1p' "$OUT/destination-spec.txt")"
-RUNTIME="$(sed -n '2p' "$OUT/destination-spec.txt")"
-PHASE='disposable Watch simulator creation'
-TEST_UDID="$(xcrun simctl create "codex-watch-live-journey" "$DEVICE_TYPE" "$RUNTIME" 2>> "$OUT/preflight.log")"
-printf '%s\n' "$TEST_UDID" > "$OUT/destination.txt"
-PHASE='disposable unpaired Watch simulator boot (pairing, if required, is an unpaid gate)'
-xcrun simctl boot "$TEST_UDID" >> "$OUT/preflight.log" 2>&1
-xcrun simctl bootstatus "$TEST_UDID" -b >> "$OUT/preflight.log" 2>&1
-# Release compiles out WatchUIFixture. Select only the real-data test class;
-# existing fixture journeys remain confined to their ordinary Debug workflow.
-PHASE='Release production picker and relaunch'
-if xcodebuild test -project "$ROOT/ios/Bain Luck/Bain Luck.xcodeproj" \
-  -scheme BainLuckWatchUITests -configuration Release \
-  -only-testing:BainLuckWatchUITests/LiveSelectedGameJourneyTests \
-  -destination "platform=watchOS Simulator,id=$TEST_UDID" \
-  -derivedDataPath "$DERIVED" -resultBundlePath "$RESULT" \
-  -parallel-testing-enabled NO -jobs 2 -collect-test-diagnostics never \
-  -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 \
-  CODE_SIGNING_ALLOWED=NO \
-  'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' \
-  > "$OUT/tests.log" 2>&1; then
-  TEST_EXIT=0
-else
-  TEST_EXIT=$?
+  SIM_UDID="$(xcrun simctl create "sweep-$$" "$(sed -n '1p' "$OUT/destination-spec.txt")" "$(sed -n '2p' "$OUT/destination-spec.txt")")"
+  stamp "made a simulator $(tr '\n' ' ' < "$OUT/destination-spec.txt")"
 fi
-printf '%s\n' "$TEST_EXIT" > "$OUT/test-exit.txt"
-printf 'xcodebuild exit: %s\n' "$TEST_EXIT"
-if [[ "$TEST_EXIT" -ne 0 ]]; then
-  echo 'Watch live journey unpaid; if this toolchain requires pairing, no existing iPhone has been touched.' >&2
-  tail -80 "$OUT/tests.log" >&2
-fi
-PHASE='read-only selected identity and refreshed snapshot evidence'
-# Read only this newly created simulator's app container; never seed defaults.
-# simctl may run tests in a clone: disable cloning via parallel-testing NO above
-# and fail closed if the selected app is absent on our recorded destination.
-if [[ "$TEST_EXIT" -eq 0 ]]; then
-  APP_DATA="$(xcrun simctl get_app_container "$TEST_UDID" com.bainluck.Bain-Luck.watchkitapp data)"
-  # UserDefaults writes can reach the on-disk plist asynchronously. Observe for
-  # at most 30 seconds, preserving the initial copy and each verdict. No forced
-  # synchronization, app relaunch, defaults writes, or weakened freshness rule.
-  python3 "$ROOT/tools/watch_live_preferences.py" --log "$OUT/tests.log" \
-    --source "$APP_DATA/Library/Preferences/com.bainluck.Bain-Luck.watchkitapp.plist" \
-    --output "$OUT/preferences.plist" --observations "$OUT/preferences-observations.json"
-fi
-PHASE='live journey evidence receipt'
-python3 "$ROOT/tools/watch_live_receipt.py" --log "$OUT/tests.log" \
-  --exit-code "$TEST_EXIT" --sha "$SHA" --preferences "$OUT/preferences.plist" \
-  --output "$OUT/receipt.json"
+export SWEEP_ROOT="$ROOT" SWEEP_OUT="$OUT" SWEEP_DERIVED="$DERIVED" SIM_UDID SWEEP_CFG="$OUT/sweep.json"
+python3 "$OUT/sweep_run.py"
+SWEEP_EXIT=$?
+# Leave a quiet machine to the steps that follow, or the log is lost.
+pkill -9 xcodebuild; pkill -9 swift-frontend; pkill -9 launchd_sim; pkill -9 -f CoreSimulator
+echo "SWEEP ended at $(( $(date +%s) - SWEEP_T0 ))s"
+exit "$SWEEP_EXIT"
