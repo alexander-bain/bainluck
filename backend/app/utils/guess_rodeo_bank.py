@@ -1002,15 +1002,15 @@ def _market_edition_year(market: FuturesMarket, *, now: datetime) -> Optional[st
     if (getattr(market, "source", "") or "").lower() != "odds_api":
         return None
     try:
-        from app.utils.futures_verified_title import read_odds_api_anchor  # noqa: PLC0415
+        from app.utils.futures_verified_title import read_odds_api_edition  # noqa: PLC0415
 
-        anchor_read = read_odds_api_anchor(
+        edition_read = read_odds_api_edition(
             getattr(market, "market_metadata", None),
             getattr(market, "external_id", None),
             now,
         )
-        if isinstance(anchor_read, tuple):
-            return str(anchor_read[0].year)
+        if isinstance(edition_read, tuple):
+            return edition_read[0]
     except Exception:
         return None
     return None
