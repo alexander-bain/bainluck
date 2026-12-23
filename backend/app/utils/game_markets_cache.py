@@ -58,8 +58,9 @@ player props through `prop_window_closed` and it publishes
 windows that closed hours ago — a formatting lie of exactly the kind the
 FORMATTING pillar exists to stop, arriving through a latency fix. So the mirror
 is only served while it is younger than `STALE_SERVE_CEILING` x the tier's own
-fresh TTL for that payload (150 s live or awaiting results, 5 h for other
-finals); past that the reader blocks
+fresh TTL for that payload (150 s live or awaiting results, 25 min when a result
+is still awaited more than an hour after the final, 5 h for other finals); past
+that the reader blocks
 and rebuilds, which is the pre-existing behaviour. A permanently-failing refresh
 degrades to slow, never to wrong. The ceiling multiple is LAT-P116's, from the
 same file, deliberately: two serve-stale ceilings in one route that disagree
@@ -123,6 +124,14 @@ FRESH_TTL_FINAL = 3600
 # Allow one extra grading interval after the 30-minute settlement target.
 PENDING_RESULTS_REFRESH_WINDOW = timedelta(hours=1)
 PENDING_RESULTS_REFRESH_FIELD = "refresh_pending_results"
+
+#: #14368: some results land after that first hour, and the page then held its old
+#: copy for up to an hour more. Until a day after the final, a page that still waits
+#: for a result is built again after five minutes. It stops there because a few rows
+#: never get one (a player who did not play).
+LATE_RESULTS_REFRESH_WINDOW = timedelta(hours=24)
+LATE_RESULTS_REFRESH = "late"
+FRESH_TTL_LATE_RESULTS = 300
 
 #: The mirror. **Imported, not re-declared.** `write_payload` does not
 #: parameterize the stale TTL — "the mirror's job is to outlive an outage, and
@@ -251,11 +260,16 @@ def mark_pending_results_refresh(
         return
     if completed_at.tzinfo is None:
         completed_at = completed_at.replace(tzinfo=timezone.utc)
+    since_final = now - completed_at
     if (
-        timedelta() <= now - completed_at < PENDING_RESULTS_REFRESH_WINDOW
+        timedelta() <= since_final < LATE_RESULTS_REFRESH_WINDOW
         and _has_pending_results(payload)
     ):
-        payload[PENDING_RESULTS_REFRESH_FIELD] = True
+        payload[PENDING_RESULTS_REFRESH_FIELD] = (
+            True
+            if since_final < PENDING_RESULTS_REFRESH_WINDOW
+            else LATE_RESULTS_REFRESH
+        )
 
 
 def payload_fresh_ttl(status: Any, payload: Any) -> int:
@@ -264,11 +278,12 @@ def payload_fresh_ttl(status: Any, payload: Any) -> int:
     Event 15324542 still showed an open quote at 99% 22 minutes after the venue
     resolved the market (#10610). The shorter TTL lets the result reach the page.
     """
-    if is_final(status) and isinstance(payload, dict) and (
-        holds_open_winner_quote(payload)
-        or payload.get(PENDING_RESULTS_REFRESH_FIELD) is True
-    ):
-        return FRESH_TTL_LIVE
+    if is_final(status) and isinstance(payload, dict):
+        refresh = payload.get(PENDING_RESULTS_REFRESH_FIELD)
+        if holds_open_winner_quote(payload) or refresh is True:
+            return FRESH_TTL_LIVE
+        if refresh == LATE_RESULTS_REFRESH:
+            return FRESH_TTL_LATE_RESULTS
     return fresh_ttl(status)
 
 
@@ -431,8 +446,9 @@ def read(event_id: int, rc=None) -> tuple[dict[str, Any] | None, str]:
         and payload_is_current_version(primary)
         and primary_outlived_fresh_ttl(primary)
     ):
-        # A final body awaiting results takes the mirror path after 30 s.
-        # After 150 s from the original build even that path must rebuild.
+        # A final body awaiting results takes the mirror path after 30 s (5 min
+        # once the final is an hour old). After 5x that from the original build
+        # even that path must rebuild.
         primary = None
     if primary is not None:
         if payload_is_current_version(primary):

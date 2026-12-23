@@ -6,6 +6,7 @@ import { renderedOutcomeRowPercents } from "./renderedPercent";
 import { isSettlementPoint, splitSettlementPoints } from "./chartSettlementPoints";
 import { espnTeamLogoByName } from "./images";
 import type {
+  CompetitionEdition,
   EventConceptCompetitor,
   EventConceptChild,
   EventConceptResponse,
@@ -931,6 +932,21 @@ export function daysUntil(startISO: string | null | undefined, now: Date): numbe
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const days = Math.round((start.getTime() - today) / 86_400_000);
   return days > 0 ? days : null;
+}
+
+/**
+ * The edition a concept header may borrow its date line from.
+ *
+ * #12430: "The Oscars 2027" serves no date of its own, and the next edition is a
+ * DIFFERENT year from the day after the ceremony: the header would have read
+ * "March 5, 2028" under that title. A dated page is one edition, the calendar says
+ * which, and that one wins. A standing page (the Ryder Cup) is no edition in
+ * particular and keeps the next one.
+ */
+export function headerEdition(
+  competition: EventConceptResponse["competition"],
+): CompetitionEdition | null {
+  return competition?.edition ?? competition?.next_edition ?? null;
 }
 
 /**
