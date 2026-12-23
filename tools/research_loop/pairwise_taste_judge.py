@@ -149,15 +149,16 @@ def _dot(a, b):
     return math.fsum(x * y for x, y in zip(a, b, strict=True))
 
 
-def _features(card, arm):
+def _features(card, arm) -> list[float]:
+    """One numeric vector per arm. The dimensionality belongs to the fitted arm."""
     if arm == "anchor":
         require(card.anchor is not None, "missing E1")
-        return (card.anchor,)
+        return [card.anchor]
     if arm == "hybrid":
         require(len(card.vector) == 768, "missing geometry")
-        return (*card.structure, *card.vector)
+        return [*card.structure, *card.vector]
     require(arm == "structure", "invalid arm")
-    return card.structure
+    return list(card.structure)
 
 
 def _symmetric(a, b):
