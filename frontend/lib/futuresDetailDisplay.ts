@@ -1751,7 +1751,18 @@ export function partitionOutcomesByPrice<T extends { probability: number | null 
  */
 export const NO_PRICED_OUTCOMES_NOTE = "No recent probability.";
 
-export function noPricedOutcomesNote(listedCount: number): string | null {
+/**
+ * #13916 — a market that holds no options at all. "No recent probability." is
+ * about rows that exist and lost their number; here there is no row to be about.
+ * The server sends the same words as `NO_OPTIONS_NOTE` in `routes/futures.py`.
+ */
+export const NO_OPTIONS_NOTE = "No options are available for this market.";
+
+export function noPricedOutcomesNote(
+  listedCount: number,
+  optionCount?: number,
+): string | null {
+  if (optionCount === 0) return NO_OPTIONS_NOTE;
   return listedCount === 0 ? NO_PRICED_OUTCOMES_NOTE : null;
 }
 

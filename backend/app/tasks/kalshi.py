@@ -695,6 +695,17 @@ def _is_withdrawn_leg(status: Optional[str]) -> bool:
     return (status or "").strip().lower() == _KALSHI_WITHDRAWN_STATUS
 
 
+def _event_offers_nothing(markets) -> bool:
+    """Does the venue list legs for this event and offer none of them? (#13916)
+
+    "US GDP growth in Q4 2026?" was listed eight months early with six legs, all
+    ``inactive``. An event with NO legs answers False: that is an unread payload,
+    not a withdrawn one (gotcha #53).
+    """
+    legs = [getattr(m, "status", None) for m in markets or ()]
+    return bool(legs) and all(_is_withdrawn_leg(status) for status in legs)
+
+
 def _kalshi_category_to_internal(kalshi_category: Optional[str]) -> str:
     """Map Kalshi category to internal category."""
     if not kalshi_category:
@@ -2149,6 +2160,8 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
         "unpriced_outcomes_recorded": 0,
         # #9173: legs the venue withdrew (#4356), neither priced nor created.
         "withdrawn_legs_skipped": 0,
+        # #13916: new events with no offered leg, left uncreated until one opens.
+        "events_with_nothing_offered_skipped": 0,
         "errors": [],
         "by_category": {},
         "crypto_skipped": 0,
@@ -2471,6 +2484,21 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                     if not event.markets:
                         continue
 
+                    # #13916: every leg is listed but none is offered, so there
+                    # is no option to show. The parent used to be written "open"
+                    # here and every leg skipped below, which left a market page
+                    # with nothing on it. The poll that first sees a leg open
+                    # creates the market. A row we already hold keeps its status:
+                    # an event offering nothing is no reason to call it open.
+                    nothing_offered = _event_offers_nothing(event.markets)
+                    if (
+                        nothing_offered
+                        and event_ticker is None
+                        and event.event_ticker not in existing_tickers
+                    ):
+                        stats["events_with_nothing_offered_skipped"] += 1
+                        continue
+
                     # Determine category and sport classification
                     category = _kalshi_category_to_internal(event.category)
                     # #5637: one cached read per UNMAPPED series, so a club
@@ -2759,6 +2787,9 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                         "volume_updated_at": func.now(),
                         "is_editorial_recall": _editorial,
                     }
+                    if nothing_offered:
+                        update_set.pop("status")
+                        update_set.pop("settled_at")
                     # A sport tag is written ONCE, by evidence, or not at all
                     # (#1888, Alex ruling 2026-08-15 — "honest-empty").
                     #
