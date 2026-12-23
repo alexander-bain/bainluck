@@ -253,6 +253,17 @@ async def test_real_moves_become_storylines_and_planted_glitches_do_not(pg) -> N
         await world.market("Never measured", moved, max_movement=None)
         await world.market("Opened yesterday", moved, created_days=1)
         await world.market("Lakers vs. Celtics", moved)
+        await world.market("Shipping targeted in Hormuz on June 27, 2026?", moved)
+        await world.market(
+            'KOSPI higher than at President Lee\'s "buy" call on...?',
+            moved,
+            outcome="August 31, 2026",
+        )
+        await world.market(
+            "Past resolution timestamp",
+            moved,
+            resolution_date=NOW - timedelta(hours=1),
+        )
         await session.commit()
 
     payload = await _build(pg)
