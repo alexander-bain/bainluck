@@ -11,6 +11,8 @@ Retain the original input and both pins independently. No delivery mechanism.
 Power assumes independent outcomes and the stated alternative. The primary
 endpoint is the mean difference in Great counts over six local lists of 20 by default. Opt in to seven with panels=7.
 That design also requires frozen topic and bridge_family tags on changed slots.
+The seven-panel private manifest binds each selected member's story and price
+for an independent check at handoff. Neither value is added to the blind face.
 """
 
 import itertools
@@ -22,6 +24,7 @@ from dataclasses import asdict
 from . import joint_slate_optimizer as allocator
 from . import power_and_ipw as power
 from . import wave_integrity as integrity
+from .archetype_expansion import competitive_trial_pair
 from .competitive import competitive
 from .eval_harness import _stratified_discordance
 from .grade_checks import _utc
@@ -143,6 +146,14 @@ def _allocate(rows, panels=PANELS):
             or r["verified"] is not True
         ):
             raise ValueError("unreviewed panel")
+        if panels == 7:
+            # Screen before optimization. A calibration candidate must not
+            # displace a competitive pair, even in an undrawn common slot.
+            left, right = r["members"]
+            if not competitive_trial_pair(
+                r.get("bridge_family"), atoms[left]["price"], atoms[right]["price"]
+            ):
+                continue
         cards.append(
             allocator.Card(k, "pair", tuple(r["members"]), str(r["panel"]), r["weight"])
         )
@@ -332,6 +343,13 @@ def compile_trial(data, expected, *, seed, stamp, panels=PANELS):
         "certified": True,
         "blind_sha256": sha256_json(blind),
     }
+    if size == 7:
+        atoms = rows["market_atoms"]
+        manifest["member_facts"] = {
+            k: {"story": atoms[k]["story"], "probability": atoms[k]["price"]}
+            for r in selected
+            for k in r["members"]
+        }
     return blind, manifest, sha256_json(manifest)
 
 

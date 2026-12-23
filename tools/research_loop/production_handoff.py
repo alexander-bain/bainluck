@@ -4,6 +4,10 @@ Requires independently pinned seven-panel output and a contemporaneous
 clearance receipt for the entire union. A digest binds content, never proves
 the authority or completeness of its issuer. No historical backfill or client
 timestamp in a live seal body. Keep blind output and private keys separate.
+
+The seven-panel compiler supplies member_facts. Each receipt leg must carry
+its own current probability in [0, 1] and the same story as at freeze. Never
+fill missing offer-time prices from the manifest or upgrade a historical pin.
 """
 
 import json
@@ -13,6 +17,7 @@ from copy import deepcopy
 from decimal import Decimal
 from hashlib import sha256
 
+from .archetype_expansion import competitive_trial_pair
 from .exposure import choice_identity
 from .grade_checks import _utc
 from .schema import sha256_json
@@ -106,6 +111,8 @@ def seal_body(batch, blind, manifest, receipt, *, manifest_pin, receipt_pin, at)
         len(manifest["forecast"]) == 175
         and roles.keys() == forecasts.keys() == receipt["pairs"].keys()
     )
+    frozen = manifest.get("member_facts")
+    require(isinstance(frozen, dict) and len(frozen) == 350)
     used = set()
     require(len({r["display_hash"] for r in forecasts.values()}) == 175)
     for k, r in forecasts.items():
@@ -120,10 +127,23 @@ def seal_body(batch, blind, manifest, receipt, *, manifest_pin, receipt_pin, at)
             and _utc(r["frozen"]) <= _utc(manifest["stamp"]) <= now < _utc(r["expires"])
         )
         require(r["panel"] == roles[k][0])
+        family = text(r.get("bridge_family"), 80)
+        left, right = r["members"]
+        # The blind display hash cannot attest hidden prices. A positive
+        # review flag alone cannot attest the spread at either observation.
+        for facts in (frozen, receipt["legs"]):
+            a, b = facts.get(left), facts.get(right)
+            require(isinstance(a, dict) and isinstance(b, dict))
+            require(
+                competitive_trial_pair(
+                    family, a.get("probability"), b.get("probability")
+                )
+            )
         for leg in r["members"]:
             item = receipt["legs"][text(leg, 256)]
             require(
-                item["eligible"] is True
+                item["story"] == frozen[leg].get("story")
+                and item["eligible"] is True
                 and item["active_game"] is False
                 and item["visible"] is True
                 and item["retired"] is False
