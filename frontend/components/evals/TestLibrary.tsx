@@ -65,6 +65,12 @@ export default function TestLibrary({ board, children }: { board: Scoreboard; ch
           <p>
             {n(board.registry.registered)} {LIBRARY_COPY.checksIn} {n(families.length)} {LIBRARY_COPY.families}{" "}
             {n(board.registry.grandfathered)} {LIBRARY_COPY.olderAfter}
+            {board.registry.unregistered > 0 && (
+              <>
+                {" "}
+                {n(board.registry.unregistered)} {LIBRARY_COPY.unregisteredAfter}.
+              </>
+            )}
           </p>
         </div>
 

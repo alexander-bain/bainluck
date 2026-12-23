@@ -638,6 +638,10 @@ function buildCodeChecksRow(
 
   if (scoreboard) {
     biteMisses = scoreboard.bite.total - scoreboard.bite.caught;
+    const unrecordedMembers = scoreboard.families.reduce(
+      (sum, f) => sum + f.members.filter((m) => m.last_result === null).length,
+      0
+    );
     items.push({
       label: "Planted breakages caught",
       value: `${scoreboard.bite.caught} / ${scoreboard.bite.total}`,
@@ -648,6 +652,12 @@ function buildCodeChecksRow(
       label: "Golden matching pairs",
       value: `${scoreboard.golden.passing} / ${scoreboard.golden.total} passing`,
       tone: scoreboard.golden.passing === scoreboard.golden.total ? "good" : "warning",
+    });
+    items.push({
+      label: "Test library inventory",
+      value: `${scoreboard.registry.registered} registered in ${scoreboard.families.length} families`,
+      tone: scoreboard.registry.unregistered > 0 ? "warning" : "neutral",
+      note: `${scoreboard.registry.grandfathered} older · ${scoreboard.registry.unregistered} unregistered · ${unrecordedMembers} without a recorded run`,
     });
   } else {
     items.push({

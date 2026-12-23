@@ -626,6 +626,7 @@ export const LIBRARY_COPY = {
   checksIn: "checks in",
   families: "families.",
   olderAfter: "older test files came before the list of checks and are not counted in these families.",
+  unregisteredAfter: "unregistered",
   cases: "cases",
   casesAtLeast: "or more cases",
   checks: "checks",

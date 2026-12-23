@@ -53,7 +53,18 @@ describe("the committed scoreboard", () => {
 
   it("the number of checks the page prints is the registry's, and it equals the families' members", () => {
     const members = RAW.families.reduce((s, f) => s + f.members.length, 0);
+    expect(board?.families).toHaveLength(11);
+    expect(board?.registry.registered).toBe(114);
+    expect(board?.registry.unregistered).toBe(7);
     expect(board?.registry.registered).toBe(members);
+    const guess = RAW.families.find((f) => f.canonical === "guess_card_quality")!;
+    expect(familyView(guess)).toMatchObject({
+      name: "Daily game card quality",
+      cases: 208,
+      passed: 0,
+      failed: 0,
+      unrecorded: 1,
+    });
   });
 
   it("the source links pin the record's own commit", () => {
@@ -83,6 +94,7 @@ describe("a family is read by the command's rules", () => {
     }
     expect(families.filter((f) => f.casesAtLeast).map((f) => f.canonical)).toEqual([
       "admin_surface_truth_contract",
+      "calibration_population_integrity",
     ]);
   });
 
