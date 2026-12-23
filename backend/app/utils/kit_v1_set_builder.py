@@ -2466,17 +2466,25 @@ def _try_build_shared_scale(
         leading.append(_mark_word(label, style="row", tone="primary", bold=True, width="flex"))
         lo_norm = 0.0 if lo_v is None else (lo_v - s_min) / span_len
         hi_norm = 1.0 if hi_v is None else (hi_v - s_min) / span_len
-        if not 0 <= round(lo_norm, 4) < round(hi_norm, 4) <= 1:
+        # Web clamps narrower ranges to 4% and shifts starts beyond 96%.
+        # Refuse that shape instead of displaying a different price interval.
+        if not 0 <= lo_norm < hi_norm <= 1:
+            return None, "Range falls outside the shared scale"
+        bar = _mark_bar_range(lo=lo_norm, hi=hi_norm, width="flex")
+        if round(bar["hi"] - bar["lo"], 4) < 0.04:
             return None, "Range cannot be represented on the shared scale"
+
+        # AxisLayout gives leading and marks separate rows. Keep the track
+        # alone so every bar spans the same width as the tick row.
+        leading.append(_mark_word(display_lbl, style="meta", tone="secondary", align="right", width="auto"))
+        leading.append(
+            _mark_number(pct, f"{pct}%", unit="%", tone="primary", prominence="primary", align="right", width="sm")
+        )
         series.append(
             {
                 "id": f"ss-{idx}",
                 "leading": leading,
-                "marks": [
-                    _mark_bar_range(lo=lo_norm, hi=hi_norm, width="flex"),
-                    _mark_word(display_lbl, style="meta", tone="secondary", align="right", width="auto"),
-                    _mark_number(pct, f"{pct}%", unit="%", tone="primary", prominence="primary", align="right", width="sm"),
-                ],
+                "marks": [bar],
             }
         )
         summary_parts.append(f"{label} ({display_lbl}, {pct}%)")

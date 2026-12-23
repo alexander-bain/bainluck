@@ -246,10 +246,12 @@ def test_shared_scale_uses_the_actual_peak_in_every_order(bands, weather, label,
         members[0]["card"]["top_outcomes"] = list(order)
         result = scale_view(members)
         assert result["variant"] == "shared_scale"
-        marks = result["kit_card"]["body"]["series"][0]["marks"]
-        assert marks[1]["text"] == label
-        assert marks[2]["value"] == 55
-        assert marks[0][edge] == (1 if edge == "hi" else 0)
+        row = result["kit_card"]["body"]["series"][0]
+        assert row["leading"][-2]["text"] == label
+        assert row["leading"][-1]["value"] == 55
+        (track,) = row["marks"]
+        assert track["mark"] == "bar" and track["width"] == "flex"
+        assert track[edge] == (1 if edge == "hi" else 0)
         assert f"{label}, 55%" in result["stat_caption"]
 
 
@@ -275,8 +277,17 @@ def test_shared_scale_refuses_invalid_evidence_instead_of_promoting_second(patch
     assert not scale_view(members)["fits"]
 
 
-def test_narrow_band_is_not_widened_in_the_data_and_raw_price_breaks_display_tie():
-    members = scale_members(("10M-11M", "11M-15M", "15M+"))
+def test_shared_scale_falls_back_instead_of_widening_a_narrow_band():
+    narrow = scale_view(scale_members(("10M-11M", "11M-15M", "15M+")))
+    assert not narrow["fits"] and narrow["kit_card"]["fallback_today"]
+    # The standard 460M axis admits a band of exactly 4% of its width.
+    boundary = scale_view(scale_members(("0M-18.4M", "18.4M-30M", "30M+")))
+    assert boundary["variant"] == "shared_scale"
+    assert boundary["kit_card"]["body"]["series"][0]["marks"][0]["hi"] == 0.04
+
+
+def test_raw_price_breaks_display_tie_without_widening_the_range():
+    members = scale_members(("10M-30M", "30M-55M", "55M+"))
     for row, p in zip(
         members[0]["card"]["top_outcomes"], (0.426, 0.4255, 0.1485), strict=True
     ):
@@ -284,7 +295,7 @@ def test_narrow_band_is_not_widened_in_the_data_and_raw_price_breaks_display_tie
     body = scale_view(members)["kit_card"]["body"]
     bar = body["series"][0]["marks"][0]
     assert bar["lo"] == round(10 / body["scale"]["max"], 4)
-    assert bar["hi"] == round(11 / body["scale"]["max"], 4)
+    assert bar["hi"] == round(30 / body["scale"]["max"], 4)
 
 
 def test_shared_scale_refuses_settled_field_and_missing_film_posters():
@@ -307,7 +318,7 @@ def test_shared_scale_does_not_turn_different_forecasts_into_same_day_highs(othe
 def test_city_names_do_not_borrow_film_posters():
     members = scale_members(("3°C", "4°C", "5°C"), weather=True)
     rows = scale_view(members, Posters())["kit_card"]["body"]["series"]
-    assert all(m["mark"] == "word" for row in rows for m in row["leading"])
+    assert all(m["mark"] != "picture" for row in rows for m in row["leading"])
 
 
 def test_shared_scale_requires_distinct_posters_and_bands():
@@ -418,12 +429,43 @@ def test_shared_scale_phone_reference():
     films[0]["card"]["top_outcomes"][-1]["name"] = "ambiguous"
     cases.append(scale_view(films))
     assert not cases[-1]["fits"]
-    assert_phone_reference(
+    image = assert_phone_reference(
         cases,
         "kit_v1_scale_13551.png",
-        "3bf3796982a2d8c2443fc7f50798a764fe77344a04660be1a9ef43f28de60a6b",
-        "c3785b14d4afe2e9cb81634c8f9de6bfd590bd83bc258e63b5a07e8099fabdb5",
+        "9400810bec0b3ebb909a395d8f99a77be899375f2c05014a5e0ded027ed1012e",
+        "3fe08fc4da66f1d9778ac1fb8c5f74e119caa45679c77b88e59cc44126c930ad",
     )
+    assert_range_geometry(image, cases[0], tick_y=247, centers=(165, 229))
+    assert_range_geometry(image, cases[1], tick_y=519, centers=(450, 501))
+
+
+def assert_range_geometry(image, case, *, tick_y, centers):
+    """Measure the actual green fills against the full rule above the tick labels."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    with Image.open(BytesIO(image)) as png:
+        pixels = png.convert("RGB")
+    mid = pixels.width // 2
+    rule = pixels.getpixel((mid, tick_y))
+    left = right = mid
+    while left > 0 and pixels.getpixel((left - 1, tick_y)) == rule:
+        left -= 1
+    while right < pixels.width and pixels.getpixel((right, tick_y)) == rule:
+        right += 1
+    assert right - left == 328
+    for row, y in zip(case["kit_card"]["body"]["series"], centers, strict=True):
+        fill = []
+        for x in range(left, right):
+            red, green, blue = pixels.getpixel((x, y))
+            if green > red + 18 and green > blue + 3:
+                fill.append(x)
+        assert fill
+        bar = row["marks"][0]
+        # Allow the track's one-pixel border and pixel snapping.
+        for edge, x in (("lo", fill[0]), ("hi", fill[-1] + 1)):
+            assert abs(x - (left + bar[edge] * (right - left))) <= 1.5
 
 
 def assert_phone_reference(cases, filename, specs_sha, image_sha):
@@ -438,6 +480,7 @@ def assert_phone_reference(cases, filename, specs_sha, image_sha):
     image = (Path(__file__).parent / "fixtures" / filename).read_bytes()
     assert int.from_bytes(image[16:20], "big") == 390
     assert hashlib.sha256(image).hexdigest() == image_sha
+    return image
 
 
 @pytest.mark.parametrize("dated", [False, True])
