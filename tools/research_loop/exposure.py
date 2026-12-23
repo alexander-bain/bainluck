@@ -53,12 +53,13 @@ def _resolved_choices(conn, bindings):
         if identity.startswith("fun:"):
             choices.setdefault(identity, set()).add(grader)
     if choices:
-        for source, external, story in conn.execute(
-            """SELECT source,external_id,story_cluster_id FROM market_atoms
+        for source, external, mid, story in conn.execute(
+            """SELECT source,external_id,market_id,story_cluster_id FROM market_atoms
                WHERE atom_kind IN ('binary_market','field_market')"""
         ):
-            for grader in choices.get(choice_identity(f"fun:{source}:{external}"), ()):
-                yield grader, story
+            for ref in (f"fun:{source}:{external}", f"market:{mid}"):
+                for grader in choices.get(choice_identity(ref), ()):
+                    yield grader, story
 
 
 def inherited_exposures(conn):
@@ -81,10 +82,50 @@ def inherited_exposures(conn):
     return {(g, s) for g, s in bindings}
 
 
+def _numeric_exposures(conn, *, audience="*", component_parent=None):
+    """Retain every numeric member across absences. Never relabel a judgment.
+
+    Use the same opaque member references as comparison history. A matching
+    id can exclude multiple stories but cannot prove any grade belongs to one.
+    """
+    from .reconcile import _extract_market_ids_from_key
+
+    for grader, slate, item, stored in conn.execute(
+        """SELECT grader_id,slate_id,item_key,market_ids_json FROM unified_judgments
+           WHERE surface IN ('label_triage','discover')
+             AND target_kind IN ('single_atom','combination')
+             AND (item_key GLOB 'market:*' OR item_key GLOB 'futures:*'
+                  OR item_key GLOB 'bundle:*')"""
+    ):
+        owner = _grader_key(grader)
+        if audience != "*" and owner not in ("*", audience):
+            continue
+        if (
+            component_parent
+            and grader == component_parent["grader_id"]
+            and slate == component_parent["assignment_id"]
+        ):
+            continue
+        ids = _extract_market_ids_from_key(item)
+        saved = json.loads(stored) if stored is not None else None
+        if (
+            not ids
+            or any(mid <= 0 for mid in ids)
+            or len(set(ids)) != len(ids)
+            or not isinstance(saved, list)
+            or not all(type(mid) is int for mid in saved)
+            or sorted(saved) != sorted(ids)
+        ):
+            raise ValueError("uncertain numeric exposure")
+        for mid in ids:
+            yield owner, choice_identity(f"market:{mid}")
+
+
 def snapshot_exposures(conn):
     """Carry the original audience of offers, including all unanswered sides."""
     result = inherited_exposures(conn)
     result.update(_choice_exposures(conn))
+    result.update(_numeric_exposures(conn))
     result.update(_resolved_choices(conn, result))
     stories = dict(conn.execute("SELECT atom_id,story_cluster_id FROM market_atoms"))
 
@@ -130,6 +171,9 @@ def offer_components(
     audience = _grader_key(grader_id)
     bindings = inherited_exposures(conn)
     bindings.update(_choice_exposures(conn))
+    bindings.update(
+        _numeric_exposures(conn, audience=audience, component_parent=component_parent)
+    )
     applicable = {
         (grader, identity)
         for grader, identity in bindings
