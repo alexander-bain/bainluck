@@ -276,7 +276,7 @@ def render_full_growth_read(
 #: Who can send a step: "G" is the game on the website, "S" the app, "E" a shared game
 #: page. A share is of everybody who came in by a door that CAN send the step, tapped or
 #: not, so one tap more never changes who is counted. These three lists are the senders'
-#: own (#15588); a test reads the website's and the app's code and holds them equal.
+#: own (#15588); two tests read the website's and the app's code and hold them equal.
 APP_STEPS = frozenset({
     "arrived", "first_card_answered", "easy_finished", "all_fifteen_finished",
     "market_tap_through", "first_follow", "reminder_yes", "reminder_no", "account_yes",

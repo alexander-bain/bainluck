@@ -378,22 +378,15 @@ def test_a_small_base_stays_small_beside_many_arrivals_by_other_doors():
     assert "base size: **none**" in _render(_load_growth_read(), only_app, ["tell_app"])
 
 
-def test_the_doors_of_each_step_are_the_senders_own():
-    """The app's list is its own enum; the website's five gaps and the shared page's steps
-    are what its code sends. A new sender turns this red until the tool knows it."""
+def test_the_websites_doors_are_what_its_code_sends():
+    """The five gaps of the game and the four steps of a shared page are read from the
+    website's own calls. The app's list is held to its enum in
+    `test_native_server_fixture_parity.py`, with the other tests that read the app."""
     mod = _load_growth_read()
-    root = _SCRIPT_PATH.parents[2]
-    swift = (
-        root / "ios/Bain Luck/Bain Luck/Services/AnonymousFunnelCounts608A.swift"
-    ).read_text(encoding="utf-8")
-    enum = swift[swift.index("enum AnonymousFunnelStep608A"):]
-    app = set(re.findall(r'case \w+ = "(\w+)"', enum[: enum.index("\n}")]))
-    assert app == mod.APP_STEPS
-
     website = [
         path.read_text(encoding="utf-8")
         for folder in ("app/guess", "app/events", "lib")
-        for path in (root / "frontend" / folder).rglob("*.ts*")
+        for path in (_SCRIPT_PATH.parents[2] / "frontend" / folder).rglob("*.ts*")
     ]
     game = {s for text in website for s in re.findall(r'recordFunnelStep\(\s*"G",\s*[^)]*?"(\w+)"', text)}
     assert len(game) >= 5 and not game & mod.APP_ONLY_STEPS
