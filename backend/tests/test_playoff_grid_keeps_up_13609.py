@@ -151,8 +151,26 @@ async def test_the_name_that_reaches_the_worker_is_ours_and_never_the_address():
     send.assert_called_once_with(args=["ncaa-basketball"], expires=300)
 
     made_up = _Redis(_copy(minutes=6))
-    assert await pg._start_one_grid_rebuild(made_up, "mlb\nFAKE LOG LINE") is False
+    with patch("app.tasks.redis_state.get_async_redis_client", return_value=made_up):
+        assert await pg._start_one_grid_rebuild("mlb\nFAKE LOG LINE") is False
     assert list(made_up.store) == [MLB]
+
+
+async def test_the_last_good_copy_keeps_its_own_refresh_and_starts_no_second_one():
+    rc = _Redis(_copy(minutes=90), key=f"{MLB}:stale")
+    with patch.object(pg, "_schedule_grid_refresh") as its_own:
+        answers, send = await _read(rc)
+    assert (answers[0]["teams"], answers[0]["stale"]) == (_copy()["teams"], True)
+    its_own.assert_called_once_with("mlb")
+    send.assert_not_called()
+    assert LOCK not in rc.store
+
+
+def test_the_address_still_takes_what_it_took():
+    """The rebuild sits around the reader, and the web framework must see the reader's own inputs."""
+    (route,) = [r for r in pg.router.routes if r.endpoint is pg.get_playoff_grid_cached]
+    assert [p.name for p in route.dependant.path_params] == ["league_slug"]
+    assert [p.name for p in route.dependant.query_params] == ["hours", "top", "debug"]
 
 
 class _WorkerRedis:

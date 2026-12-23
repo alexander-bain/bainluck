@@ -5,6 +5,7 @@ GET /api/playoffs/{league_slug} returns a grid of teams × playoff stages,
 with multi-source probability merging, 24h movers, and trend chart data.
 """
 
+import functools
 import logging
 import os
 import re
@@ -4497,7 +4498,7 @@ def _grid_copy_is_aging(payload) -> bool:
         return False
 
 
-async def _start_one_grid_rebuild(rc, league_slug: str) -> bool:
+async def _start_one_grid_rebuild(league_slug: str) -> bool:
     """Of all the readers of an aging copy, let one start one rebuild (#13609). Never raises.
 
     The rebuild runs on the background worker: a build takes 5 to 25 seconds and this process
@@ -4506,19 +4507,29 @@ async def _start_one_grid_rebuild(rc, league_slug: str) -> bool:
     the reader has the copy already. The slug that travels on is the registry's own, for the
     reason `_schedule_grid_refresh` gives.
     """
-    slug = next((s for s in get_all_league_slugs() if s == league_slug), None)
+    wanted = resolve_league_slug(league_slug)
+    slug = next((s for s in get_all_league_slugs() if s == wanted), None)
     if slug is None:
         return False
     try:
-        if not await rc.set(
-            f"bainluck:category:playoffs:{slug}:refreshing", "1", nx=True, ex=GRID_REFRESH_AFTER_S
-        ):
-            return False
         import asyncio
 
         from app.tasks import refresh_playoff_grid
+        from app.tasks.redis_state import get_async_redis_client
         from app.utils.request_cache import schedule_background
 
+        rc = get_async_redis_client()
+        try:
+            first = await rc.set(
+                f"bainluck:category:playoffs:{slug}:refreshing",
+                "1",
+                nx=True,
+                ex=GRID_REFRESH_AFTER_S,
+            )
+        finally:
+            await rc.aclose()
+        if not first:
+            return False
         schedule_background(
             asyncio.to_thread(
                 refresh_playoff_grid.apply_async, args=[slug], expires=GRID_REFRESH_AFTER_S
@@ -4530,12 +4541,31 @@ async def _start_one_grid_rebuild(rc, league_slug: str) -> bool:
         return False
 
 
+def _keeps_its_copy_young(read):
+    """Around the grid's reader: when it answered with an aging copy, start one rebuild (#13609).
+
+    Around it and not inside it, because which copy may be shown is the reader's own decision
+    (#1484, #7109, #16422). This only looks at the answer it chose. A last-good answer is
+    marked ``stale`` and has a refresh of its own; an answer built just now is not aging.
+    """
+
+    @functools.wraps(read)
+    async def _read(*args, **kwargs):
+        answer = await read(*args, **kwargs)
+        if _grid_copy_is_aging(answer) and not answer.get("stale"):
+            await _start_one_grid_rebuild(kwargs["league_slug"] if "league_slug" in kwargs else args[0])
+        return answer
+
+    return _read
+
+
 # ---------------------------------------------------------------------------
 # Endpoint
 # ---------------------------------------------------------------------------
 
 
 @router.get("/{league_slug}")
+@_keeps_its_copy_young
 async def get_playoff_grid_cached(
     league_slug: str,
     hours: int = Query(default=None, description="Trend chart window in hours"),
@@ -4580,11 +4610,8 @@ async def get_playoff_grid_cached(
             rc = get_async_redis_client()
             cached = await rc.get(cache_key)
             if cached:
-                copy = json.loads(cached)
-                if _grid_copy_is_aging(copy):
-                    await _start_one_grid_rebuild(rc, league_slug)
                 await rc.aclose()
-                return copy
+                return json.loads(cached)
             # Stale fallback: serve old data while recomputing. #1484 changes
             # two things here. (a) It is LABELLED — serving a last-good payload
             # is right, serving it unlabelled made a stale grid
