@@ -180,6 +180,8 @@ nonisolated enum RodeoRules14919 {
         return order
     }
 
+    /// A deal leaves out the cards a person voted down only while this many cards are left (#16312).
+    static let minDealWithoutVotedDown = 10
     static let spreadBlock = 10
     static let spreadTopicCap = 3
     static let spreadNear = 5
@@ -295,18 +297,26 @@ nonisolated enum RodeoRules14919 {
         return out
     }
 
+    /// Positions in `cards`: the unseen ones first, then the seen ones. With `votedDownIds` (solo
+    /// Rodeo only, #16312) a card voted down counts as seen and stays out of the deal, which can then
+    /// be shorter than `cards`. Same rule as `dealUnplayedFirst` in `frontend/lib/guess/rodeo.ts`.
     static func dealUnplayedFirst(
         cards: [RodeoCard14919],
         playedIds: [String],
+        votedDownIds: Set<String> = [],
         avoidingFirst justPlayed: String? = nil,
         initialRecentClusters: Set<String> = [],
         lastRecentCluster: String? = nil,
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> [Int] {
-        let played = Set(playedIds)
+        let played = Set(playedIds).union(votedDownIds)
         let shuffled = dealOrder(count: cards.count, random: random)
         var unplayedIndices = shuffled.filter { !played.contains(cards[$0].id) }
         var playedIndices = shuffled.filter { played.contains(cards[$0].id) }
+        let keptIndices = playedIndices.filter { !votedDownIds.contains(cards[$0].id) }
+        if unplayedIndices.count + keptIndices.count >= minDealWithoutVotedDown {
+            playedIndices = keptIndices
+        }
         if let justPlayed {
             if let first = unplayedIndices.first,
                cards[first].id == justPlayed,
@@ -354,7 +364,8 @@ nonisolated enum RodeoRules14919 {
         savedBest: Int,
         cards: [RodeoCard14919],
         random: () -> Double = { Double.random(in: 0..<1) },
-        alsoSeenIds: [String] = []
+        alsoSeenIds: [String] = [],
+        votedDownIds: Set<String> = []
     ) -> RodeoResume14919 {
         let run = currentRun(plays)
         return RodeoResume14919(
@@ -363,6 +374,7 @@ nonisolated enum RodeoRules14919 {
             order: dealUnplayedFirst(
                 cards: cards,
                 playedIds: plays.map(\.cardId) + alsoSeenIds,
+                votedDownIds: votedDownIds,
                 avoidingFirst: plays.last?.cardId,
                 random: random
             )

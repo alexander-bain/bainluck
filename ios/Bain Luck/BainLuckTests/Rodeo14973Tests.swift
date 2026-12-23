@@ -125,6 +125,110 @@ final class Rodeo14973Tests: XCTestCase {
     }
 
     #if os(iOS)
+    // MARK: - #16312: a card voted down does not come back in the solo Rodeo
+
+    func testTheDealLeavesOutCardsVotedDownWhileTenAreLeft16312() {
+        func dealt(_ count: Int, down: Set<String>) -> [String] {
+            let cards = makeCards(count)
+            return RodeoRules14919.dealUnplayedFirst(
+                cards: cards,
+                playedIds: cards.map(\.id),
+                votedDownIds: down,
+                random: { 0.5 }
+            ).map { cards[$0].id }
+        }
+
+        // 30 cards, all seen, five voted down: none of the five is dealt, every other card once.
+        let five: Set<String> = ["madeup-2", "madeup-9", "madeup-14", "madeup-21", "madeup-29"]
+        let long = dealt(30, down: five)
+        XCTAssertEqual(long.count, 25)
+        XCTAssertEqual(Set(long), Set(makeCards(30).map(\.id)).subtracting(five))
+
+        // A card voted down counts as seen: with none of the plays on the saved list any more, the
+        // same five stay out.
+        let forgotten = makeCards(30)
+        let fresh = RodeoRules14919.dealUnplayedFirst(
+            cards: forgotten, playedIds: [], votedDownIds: five, random: { 0.5 })
+        XCTAssertEqual(fresh.count, 25)
+        XCTAssertEqual(Set(fresh.map { forgotten[$0].id }), Set(forgotten.map(\.id)).subtracting(five))
+
+        // 12 cards with five voted down: only seven would be left, so all 12 are dealt.
+        let short = dealt(12, down: ["madeup-0", "madeup-1", "madeup-2", "madeup-3", "madeup-4"])
+        XCTAssertEqual(short.count, 12)
+        XCTAssertEqual(Set(short).count, 12)
+
+        // No votes: the same order as a deal that does not ask.
+        let cards = makeCards(30)
+        let before = RodeoRules14919.dealUnplayedFirst(cards: cards, playedIds: cards.map(\.id), random: { 0.5 })
+        XCTAssertEqual(dealt(30, down: []), before.map { cards[$0].id })
+    }
+
+    func testTheLatestThumbOnThisDeviceDecides16312() {
+        let (defaults, suite) = makeDefaults("votes")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ratings = DailyGameCardRatingStore15018(defaults: defaults)
+        XCTAssertEqual(ratings.votedDownCardIds(), [])
+        ratings.saveVote(.down, day: "2020-01-05", cardId: "srv-1")
+        ratings.saveVote(.up, day: "2020-01-05", cardId: "srv-2")
+        ratings.saveVote(.up, day: "2020-01-05", cardId: "srv-3")
+        ratings.saveVote(.down, day: "2020-01-09", cardId: "srv-3")
+        ratings.saveVote(.down, day: "2020-01-05", cardId: "srv-4")
+        ratings.saveVote(.up, day: "2020-01-09", cardId: "srv-4")
+        ratings.saveReason(.confusing, day: "2020-01-05", cardId: "srv-1")
+        XCTAssertEqual(ratings.votedDownCardIds(), ["srv-1", "srv-3"])
+    }
+
+    func testTheNextDealDropsCardsVotedDownAndDealsEveryOtherCardOnce16312() throws {
+        let (defaults, suite) = makeDefaults("voted-down")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = RodeoProgressStore14973(defaults: defaults)
+        let seen = ShowdownSeenStore14973(defaults: defaults)
+        let ratings = DailyGameCardRatingStore15018(defaults: defaults)
+        let deck = makeCards(14)
+        let game = RodeoViewModel14973(
+            progressStore: progress,
+            seenStore: seen,
+            ratingStore: ratings,
+            randomSource: { 0.999 },
+            initialBank: deck
+        )
+        func play(_ count: Int) throws -> [String] {
+            var shown: [String] = []
+            for _ in 0..<count {
+                let card = try XCTUnwrap(game.currentCard)
+                shown.append(card.id)
+                game.setGuess(card.answer)
+                game.lockGuess()
+                game.advanceToNextCard()
+            }
+            return shown
+        }
+
+        // Thirteen of fourteen, then three thumbs down before the last card ends the deal.
+        let first = try play(13)
+        let down: Set<String> = [first[0], first[5], first[12]]
+        for id in down { ratings.saveVote(.down, day: "2020-01-05", cardId: id) }
+        let last = try play(1)
+        XCTAssertEqual(Set(first + last), Set(deck.map(\.id)))
+
+        // The next deal is three cards shorter and starts at its own first card.
+        XCTAssertEqual(game.position, 0)
+        XCTAssertEqual(game.order.count, 11)
+        let second = try play(11)
+        XCTAssertEqual(second.count, Set(second).count)
+        XCTAssertEqual(Set(second), Set(deck.map(\.id)).subtracting(down))
+
+        // So does the first deal of the next visit.
+        let reopened = RodeoViewModel14973(
+            progressStore: progress,
+            seenStore: seen,
+            ratingStore: ratings,
+            randomSource: { 0.999 },
+            initialBank: deck
+        )
+        XCTAssertEqual(Set(reopened.order.map { deck[$0].id }), Set(deck.map(\.id)).subtracting(down))
+    }
+
     func testNextCardBringsItsPromptBackIntoViewFromTheScorecard() throws {
         DailyGameAXTreeCall227.ensureAutomationEnabled()
         let (defaults, suite) = makeDefaults("next-scroll")
