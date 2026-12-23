@@ -34,6 +34,7 @@ from app.utils.kalshi_empty_book import lone_ask_on_empty_book_sql
 from app.utils.polymarket_empty_book import empty_polymarket_book_sql  # #9083
 from app.utils.prediction_market_matching import (
     COMBAT_FIGHT_WINNER_PREFIXES,
+    OTHER_MATCH_WINNER_PREFIXES,
     TENNIS_MATCH_WINNER_PREFIXES,
 )
 from app.utils.resolution_authority import (
@@ -3569,8 +3570,13 @@ _SCORE_UNGRADEABLE_FAMILY_RE = re.compile(r"exactmatch$", re.IGNORECASE)
 #:     The exposure is the ~100 rows the venue has NOT settled, against gotcha
 #:     #35's 74-86 day purge — which is precisely the cert's point, and why the
 #:     repair is worth making even though nothing changes today.
+#:
+#: #2460 added a third frozenset to that vocabulary (cricket and darts). It is
+#: read here too, for the reason above; every member ends in `match`, so the
+#: suffix rule already graded them and this changes no verdict.
 _CANONICAL_WINNER_FAMILIES = frozenset(
     COMBAT_FIGHT_WINNER_PREFIXES | TENNIS_MATCH_WINNER_PREFIXES
+    | OTHER_MATCH_WINNER_PREFIXES
 )
 
 
