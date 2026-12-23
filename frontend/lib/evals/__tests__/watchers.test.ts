@@ -259,7 +259,7 @@ describe("watcher freshness and overdue health (Call 572)", () => {
     expect(fresh.unknown).toBe(3);
     expect(fresh.working + fresh.overdue + fresh.stopped + fresh.unknown).toBe(fresh.total);
 
-    const lateNow = new Date("2026-12-23T01:00:00Z");
+    const lateNow = new Date("2026-12-23T06:00:00Z");
     const stale = watcherHealth(list, lateNow);
     expect(stale.working).toBe(8); // watchdog, matching, anchor, flow, tournament, horizon, board, schedule
     expect(stale.foundProblems).toBe(8);
@@ -283,9 +283,9 @@ describe("watcher freshness and overdue health (Call 572)", () => {
     );
     const matching = list.watchers.find((w) => w.id === "matching-reconciliation")!;
     expect(isWatcherVerdictStale(matching.verdict!, lateNow)).toBe(false);
-    expect(matching.verdict!.runAt).toBe("2026-12-23T00:12:09Z");
+    expect(matching.verdict!.runAt).toBe("2026-12-23T05:42:03Z");
     expect(matching.verdict!.receipt.href).toBe(
-      "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7972967398"
+      "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7981103167"
     );
     const flow = list.watchers.find((w) => w.id === "flow-sentinel-daily")!;
     expect(isWatcherVerdictStale(flow.verdict!, lateNow)).toBe(false);
