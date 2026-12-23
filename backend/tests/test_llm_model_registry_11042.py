@@ -329,6 +329,18 @@ def test_a_shut_down_model_is_never_requested_on_or_after_its_date(monkeypatch):
     assert resolve_model("classify", today=SHUTDOWN) == REPLACEMENT_MODEL
 
 
+def test_on_the_shutdown_day_every_task_has_a_live_model_with_a_price():
+    """The day the old model ends, no feature may still ask for it."""
+    for task in TASKS:
+        spec = MODELS[resolve_model(task, today=SHUTDOWN)]
+        assert spec.shutdown is None or spec.shutdown > SHUTDOWN, (task, spec.model)
+        assert spec.input_per_m > 0 and spec.output_per_m > 0, (task, spec.model)
+        request = chat_request_kwargs(task, max_output_tokens=50, temperature=0, today=SHUTDOWN)
+        assert request["model"] == spec.model
+        limit = "max_completion_tokens" if spec.reasoning else "max_tokens"
+        assert request[limit] == 50, (task, request)
+
+
 def test_every_retiring_model_names_a_live_replacement():
     for spec in MODELS.values():
         if spec.shutdown is None:
