@@ -806,7 +806,8 @@ def test_linked_unsourced_asks_the_curve_writers_own_gates(source, skipped, winn
     rings = _unsourced([(5, source, len(markets), None)], markets)
     assert rings["red"] is True and rings["count"] == 1
     assert rings["rows"][0]["undrawn_markets"] == [
-        {"market_id": 777, "venue_id": winner[0], "name": winner[1]}
+        {"market_id": 777, "venue_id": winner[0], "name": winner[1],
+         "why": mrec.WRITER_ADMITS}
     ]
     assert rings["rows"][0]["markets_the_writer_skips"] == len(skipped)
     assert "market 777 on event 5" in rings["detail"]
@@ -821,6 +822,87 @@ def test_linked_unsourced_still_rings_on_a_winner_market_that_names_no_side():
           ["Stade Harbor", "Lille", "Tie"])],
     )
     assert out["red"] is True
+
+
+def test_linked_unsourced_rings_when_the_writers_own_list_is_the_fault(monkeypatch):
+    """How this ticket began: the men's ITF series was missing from the writer's list, so
+    a priced winner drew nothing for a whole match. Asking only the list calls that a
+    skip on purpose. It has to ring, name the series and say where to add it."""
+    from app.utils import prediction_market_matching as pmm
+
+    pair = [(5, "kalshi", 2, None)]
+    markets = [
+        (5, "kalshi", 30, "KXITFMATCHSPREAD-20JAN05VALREE", "Vale vs Reed: Spread", None, ["Yes", "No"]),
+        (5, "kalshi", 31, "KXITFMATCH-20JAN05VALREE", "Vale vs Reed", None, ["Vale", "Reed"]),
+    ]
+    listed = _unsourced(pair, markets)
+    assert listed["rows"][0]["undrawn_markets"][0]["why"] == mrec.WRITER_ADMITS
+
+    monkeypatch.setattr(pmm, "TENNIS_MATCH_WINNER_PREFIXES",
+                        pmm.TENNIS_MATCH_WINNER_PREFIXES - {"kxitfmatch"})
+    out = _unsourced(pair, markets)
+    assert out["red"] is True and out["count"] == 1
+    assert [m["market_id"] for m in out["rows"][0]["undrawn_markets"]] == [31]
+    assert "market 31 on event 5" in out["detail"]
+    why = "Kalshi series kxitfmatch is not on the chart writer's list"
+    assert f"1 of them because {why}" in out["detail"]
+    body = mrec.build_body(out, mrec.receipts_hint_for(out))
+    assert why in body and "add it to the winner lists in `app/utils/prediction_market" in body
+
+
+def test_every_match_winner_in_the_golden_sample_rings_and_no_other_market_does():
+    """The sample's 630 Kalshi markets, by the titles and tickers the venue gave them."""
+    rings, quiet = set(), set()
+    for pair in mrec.load_golden_baseline()[0]:
+        market = pair["market"]
+        if market["source"] == "kalshi":
+            why = mrec._why_a_line_is_owed(
+                "kalshi", market["external_id"], market["name"], None, None
+            )
+            series = market["external_id"].split("-", 1)[0].lower()
+            (rings if why else quiet).add(series)
+    assert not rings & quiet
+    assert {"kxatpmatch", "kxttelitematch", "kxttstarmatch"} <= rings
+    assert {"kxleaguescupadvance", "kxatpexactmatch", "kxeplspread", "kxcs2map"} <= quiet
+    other = ("spread", "total", "advance", "exact", "1h", "2h", "map", "corners", "ftts")
+    assert not [series for series in rings if any(word in series for word in other)]
+
+
+@pytest.mark.parametrize(
+    ("venue_type", "outcomes", "rings"),
+    [
+        ("moneyline", ["Northside", "Harbor"], True),
+        (None, ["Northside", "Harbor"], False),  # nothing but our own reader to go by
+        ("child_moneyline", ["Northside", "Harbor"], False),  # one map, not the match
+        ("moneyline", ["Harbor", "Spread -16.5"], False),  # its outcomes say no
+    ],
+)
+def test_polymarkets_own_label_rings_when_our_title_reader_is_the_fault(
+    venue_type, outcomes, rings,
+):
+    title = "Harbor Cup, leg two: Northside & friends"
+    label = json.dumps({"v": 1, "semantic_type": "other", "venue_type": venue_type})
+    out = _unsourced(
+        [(5, "polymarket", 1, None)],
+        [(5, "polymarket", 41, "0xcup", title, label, outcomes)],
+    )
+    assert out["red"] is rings
+    if rings:
+        assert "Polymarket calls it the match winner" in out["detail"]
+
+
+def test_a_day_of_one_unlisted_series_cannot_hide_what_the_writer_missed():
+    """The body lists 25 rows. Forty games of a series nobody listed are one gap; the
+    one market the writer should have drawn is listed first and named first."""
+    pairs = [(900 + i, "kalshi", 9, None) for i in range(40)] + [(5, "kalshi", 1, None)]
+    markets = [
+        (900 + i, "kalshi", 200 + i, f"KXPEBBLEMATCH-20JAN05G{i}", "Vale vs Reed", None, ["Vale", "Reed"])
+        for i in range(40)
+    ] + [(5, "kalshi", 31, "KXNBAGAME-20JAN05AAABBB", "A at B", None, ["A", "B"])]
+    out = _unsourced(pairs, markets)
+    assert out["count"] == 41 and out["rows"][0]["event_id"] == 5
+    assert "(market 31 on event 5, " in out["detail"]
+    assert "40 of them because Kalshi series kxpebblematch is not on" in out["detail"]
 
 
 def test_linked_unsourced_comments_again_only_when_the_pairs_change():
@@ -839,6 +921,17 @@ def test_linked_unsourced_comments_again_only_when_the_pairs_change():
     (first, a), (second, b), (_third, c) = basis(1), basis(4), basis(1, event_id=6)
     assert first != second and a == b
     assert a != c
+
+    def unlisted(series, *event_ids):
+        return _unsourced(
+            [(event_id, "kalshi", 1, None) for event_id in event_ids],
+            [(event_id, "kalshi", event_id, f"{series}-20JAN05G{event_id}", "Vale vs Reed",
+              None, ["Vale", "Reed"]) for event_id in event_ids],
+        )["digest_basis"]
+
+    # An unlisted series is one gap however many of its games are on; a second is news.
+    assert unlisted("KXPEBBLEMATCH", 7) == unlisted("KXPEBBLEMATCH", 8, 9)
+    assert unlisted("KXPEBBLEMATCH", 7) != unlisted("KXMARBLEMATCH", 7)
 
 
 def test_linked_unsourced_requires_a_stored_price_before_grouping():

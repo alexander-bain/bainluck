@@ -22,10 +22,11 @@ double that hands back precomputed rows:
   pairs with more markets still crowd a priced pair out of the 200;
 * written as `> 0`, an honestly priced 0% outcome stops counting.
 
-Since #10523 (Dec 23) the pair is RED only when one of its priced markets is of a
-KIND the curve writer's own gates admit, and the row names that market. A market
-the writer cannot USE (outcome names matching no team) is still a gap and stays
-RED; a spread, a total or a prop is a skip on purpose and does not.
+Since #10523 (Dec 23) the pair is RED only when one of its priced markets says who
+wins the game, and the row names that market and why it is owed a line. A market
+the writer cannot USE (outcome names matching no team), or whose series is not on
+its list, is still a gap and stays RED; a spread, a total or a prop is a skip on
+purpose and does not.
 
 ## Two more alarm queries live here (#12145, #12833)
 
@@ -346,6 +347,8 @@ async def test_one_priced_market_among_unpriced_keeps_the_pair_and_counts_only_i
 async def test_a_kind_of_market_the_writer_skips_is_not_accused(pg_session):
     """A map total is no game winner, whatever shape it is stored under. The same
     pair with one priced winner beside it is RED and names the winner (#10523)."""
+    from app.tasks.matching_reconciliation import WRITER_ADMITS
+
     seed = await _seed(pg_session)
     total = dict(
         prices=(0.7, 0.3), ticker="KXCS2MAPTOTAL-26OCT051500XISTR-2",
@@ -363,7 +366,7 @@ async def test_a_kind_of_market_the_writer_skips_is_not_accused(pg_session):
     row = pairs[(both, "kalshi")]
     assert row["undrawn_markets"] == [{
         "market_id": winner, "venue_id": "KXCS2GAME-26OCT051500XISTS",
-        "name": "XI Esport vs. struggletony",
+        "name": "XI Esport vs. struggletony", "why": WRITER_ADMITS,
     }]
     assert row["priced_linked_markets"] == 2 and row["markets_the_writer_skips"] == 1
 
@@ -407,6 +410,35 @@ async def test_polymarket_props_and_containers_are_not_accused(pg_session):
     for what, ev in evs.items():
         assert (ev, "polymarket") not in pairs, what
     assert "the writer skips on purpose" in out["detail"]
+
+
+async def test_a_priced_winner_the_writers_rules_turn_away_stays_red(pg_session):
+    """The writer's rules can be the fault (#10523 began as one). A series its list has
+    never heard of and a match winner whose title our reader cannot read both ring, each
+    with its reason; the venue's label is read out of the stored JSONB."""
+    seed = await _seed(pg_session)
+    unlisted, unread, silent = [await seed.event() for _ in range(3)]
+    await seed.market(unlisted, prices=(0.6, 0.4), ticker="KXPEBBLEMATCH-20JAN05XISTR")
+    title = "Pebble Cup, leg two: XI Esport & friends"
+    await seed.market(
+        unread, prices=(0.6, 0.4), source="polymarket", ticker="0xgate10523unread",
+        name=title, venue_type="moneyline",
+    )
+    await seed.market(
+        silent, prices=(0.6, 0.4), source="polymarket", ticker="0xgate10523silent", name=title,
+    )
+    await pg_session.commit()
+
+    _, pairs = await _red_pairs(pg_session)
+    why = {
+        key: row["undrawn_markets"][0]["why"] for key, row in pairs.items()
+        if key[0] in (unlisted, unread, silent)
+    }
+    assert why == {
+        (unlisted, "kalshi"): "Kalshi series kxpebblematch is not on the chart writer's list",
+        (unread, "polymarket"): "Polymarket calls it the match winner and the chart writer "
+                                "cannot read its title",
+    }
 
 
 async def test_a_zero_probability_is_a_price(pg_session):

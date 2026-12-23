@@ -37,7 +37,7 @@ WHAT IT CHECKS, every matching cycle:
 * **linked_unsourced** — attached is not sourced. A market can hold an
   ``event_id`` and still write no price, which is what Bublik and Harris looked
   like on 9/2: linked, outcomes priced, and no polymarket curve on the card. Only
-  a market the curve writer's own gates admit can be accused, and it is named.
+  a market that says who wins the game is accused, and it is named with the reason.
 * **receipt_contradicts_link** — a receipt from the last 48 hours and the
   database disagree about where a market sits. Without this arm a link lost to a
   sibling market's rollback is invisible to every other check here: coverage
@@ -61,6 +61,7 @@ import hashlib
 import json
 import logging
 import re
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -372,6 +373,16 @@ UNSOURCED_PAIR_LIMIT = 2000
 
 #: Markets named per pair in the ticket body, and pairs named in its one-line finding.
 MAX_UNDRAWN_NAMED = 5
+
+#: Why a market with no line is owed one, when the curve writer's own rules admit it.
+WRITER_ADMITS = "the chart writer's own rules admit it and it wrote nothing"
+
+#: Words in a Kalshi series name that say it is not about who wins THIS game, though
+#: its title reads like a winner's: who goes through a cup tie ("America vs Columbus" on
+#: KXLEAGUESCUPADVANCE), who takes a run of games ("Series Winner: ..."). A series a
+#: person has looked at and leaves off the chart on purpose goes here too. Until then, or
+#: until it is on the writer's list, its priced games ring (#10523).
+KALSHI_SERIES_NOT_THIS_GAME = ("advance", "series")
 
 #: #12145: how recent a receipt has to be to say the matcher IS losing links. A
 #: receipt is one row per market and keeps its last word for ever, so an old one is
@@ -816,32 +827,67 @@ async def check_receipt_coverage(session) -> dict:
     )
 
 
-def _the_curve_writer_may_draw(source, venue_id, name, venue_label, outcome_names) -> bool:
-    """Would the curve writer's own gates let this market speak for a game (#10523)?
+def _why_a_line_is_owed(source, venue_id, name, venue_label, outcome_names) -> str | None:
+    """Why this priced market owes its game a line, or ``None`` if it owes none (#10523).
 
-    Imported, never copied: a series added to the writer's list is asked about here
-    in the same release. Kalshi says it in the ticker (``feeds_win_prob_blend``,
-    through ``is_game_winner_market``). Polymarket has no such mark, so the shared
-    title recognizer, the venue's own label and the outcome names decide, all three
-    inside ``admissible_as_blend_speaker``. Kickoff and result are not passed on
-    purpose: those clauses are about a price's AGE, and a market of the right kind
-    that went stale or settled with no curve at all is a gap, not a skip.
+    THE CURVE WRITER'S OWN GATES FIRST, imported and never copied, so a series added to
+    its list is judged by that list here in the same release. Kalshi says it in the ticker
+    (``feeds_win_prob_blend``, through ``is_game_winner_market``). Polymarket has no such
+    mark, so the shared title recognizer, the venue's own label and the outcome names
+    decide, all three inside ``admissible_as_blend_speaker``. Kickoff and result are not
+    passed on purpose: those clauses are about a price's AGE, and a market of the right
+    kind that went stale or settled with no curve at all is a gap, not a skip.
+
+    THEN THE MARKET'S OWN WORDS, because the gates can be the fault. This ticket was
+    opened on one: the writer's list had no entry for the men's ITF series, so a priced
+    winner drew nothing for a whole match, and a check that asks only the list says
+    nothing about it. So a market the gates turn away still rings when something they do
+    not read says it is who wins:
+
+    * Kalshi: the title. A spread, a total or a prop carries a tail ("A vs B: Spread")
+      and a match winner does not. Of the golden sample's 630 Kalshi markets the list
+      turns away 239, and 111 of those have a plain title: 108 in ten match-winner
+      series, and 3 in two "who goes through" series (``KALSHI_SERIES_NOT_THIS_GAME``).
+    * Polymarket: the venue's own ``moneyline`` label, on a title our recognizer cannot
+      read (#5660 was 319 markets of that kind).
+
+    Outcomes that name a handicap or a total still say no in both.
     """
-    from app.utils.content_understanding import CONTENT_UNDERSTANDING_KEY
+    from app.services.polymarket_api import is_full_contest_winner_type
+    from app.utils.content_understanding import (
+        CONTENT_UNDERSTANDING_KEY,
+        understanding_from_metadata,
+    )
+    from app.utils.game_market_class import outcomes_refute_game_winner
     from app.utils.live_blend import admissible_as_blend_speaker, is_game_winner_market
 
     if isinstance(venue_label, str):  # a JSONB value read by a text query
         venue_label = json.loads(venue_label)
+    metadata = {CONTENT_UNDERSTANDING_KEY: venue_label}
     market = SimpleNamespace(
-        source=source, external_id=venue_id, name=name,
-        market_metadata={CONTENT_UNDERSTANDING_KEY: venue_label},
+        source=source, external_id=venue_id, name=name, market_metadata=metadata,
     )
-    if source == "kalshi":
-        return is_game_winner_market(market)
-    return admissible_as_blend_speaker(
+    reads_as_the_winner = admissible_as_blend_speaker(
         market, is_primary=False,
         outcomes=[SimpleNamespace(name=outcome) for outcome in outcome_names or []],
     )
+    if source == "kalshi":
+        if is_game_winner_market(market):
+            return WRITER_ADMITS
+        series = (venue_id or "").split("-", 1)[0].lower()
+        if reads_as_the_winner and not any(
+            word in series for word in KALSHI_SERIES_NOT_THIS_GAME
+        ):
+            return f"Kalshi series {series} is not on the chart writer's list"
+        return None
+    if reads_as_the_winner:
+        return WRITER_ADMITS
+    venue_type = (understanding_from_metadata(metadata) or {}).get("venue_type")
+    if is_full_contest_winner_type(venue_type) and not outcomes_refute_game_winner(
+        outcome_names
+    ):
+        return "Polymarket calls it the match winner and the chart writer cannot read its title"
+    return None
 
 
 async def check_linked_unsourced(session) -> dict:
@@ -869,18 +915,19 @@ async def check_linked_unsourced(session) -> dict:
     with EXISTS (no outcome-count multiplication) BEFORE grouping and LIMIT so
     unpriced pairs can never crowd priced ones out of the cut. Zero is a price.
 
-    AND IT HAS TO BE A MARKET THE WRITER MAY DRAW (#10523). A market stored with
+    AND IT HAS TO SAY WHO WINS THE GAME (#10523). A market stored with
     ``market_type = 'quantity'`` is left out in SQL. That was not enough: Kalshi
     spread, total and "advances" series and Polymarket props and containers are
     stored under other shapes, the writer is right to skip every one of them, and
     the alarm rang on them for weeks without naming one. So each pair's markets are
-    put to the writer's own gates (:func:`_the_curve_writer_may_draw`), the pair is
-    RED only when one passes, and the row names that market. What the writer
-    skips on purpose is a count.
+    asked one by one (:func:`_why_a_line_is_owed`), the pair is RED only when one
+    owes the game a line, and the row names that market and the reason. What the
+    writer skips on purpose is a count.
 
-    The gates ask what KIND of market it is, and nothing more is excused. A
-    game-winner market whose title names no side of our event, or that nobody
-    has looked at since kickoff, passes them, draws nothing, and is a real gap.
+    What is asked is the KIND of market, and nothing more is excused. A game-winner
+    market whose title names no side of our event, that nobody has looked at since
+    kickoff, or whose series the writer's list has never heard of draws nothing, and
+    is a real gap.
     """
     rows = (await session.execute(text(
         """
@@ -913,7 +960,7 @@ async def check_linked_unsourced(session) -> dict:
          "quantity": SHAPE_QUANTITY,
          "pairs": UNSOURCED_PAIR_LIMIT})).all()
 
-    drawable: dict[tuple[int, str], list[dict]] = {}
+    owed: dict[tuple[int, str], list[dict]] = {}
     if rows:
         from app.utils.content_understanding import CONTENT_UNDERSTANDING_KEY
 
@@ -942,17 +989,20 @@ async def check_linked_unsourced(session) -> dict:
             "mins": UNSOURCED_AFTER_MINUTES,
             "quantity": SHAPE_QUANTITY})).all()
         for event_id, source, market_id, venue_id, name, label, outcomes in markets:
-            if _the_curve_writer_may_draw(source, venue_id, name, label, outcomes):
-                drawable.setdefault((int(event_id), source), []).append(
-                    {"market_id": int(market_id), "venue_id": venue_id, "name": name}
-                )
+            why = _why_a_line_is_owed(source, venue_id, name, label, outcomes)
+            if why:
+                owed.setdefault((int(event_id), source), []).append({
+                    "market_id": int(market_id), "venue_id": venue_id, "name": name,
+                    "why": why,
+                })
 
     listed, skipped_pairs = [], 0
     for r in rows:
-        found = drawable.get((int(r[0]), r[1]))
+        found = owed.get((int(r[0]), r[1]))
         if not found:
             skipped_pairs += 1
             continue
+        found.sort(key=lambda market: market["why"] != WRITER_ADMITS)
         listed.append({
             "event_id": int(r[0]), "source": r[1],
             "priced_linked_markets": int(r[2]),
@@ -960,6 +1010,13 @@ async def check_linked_unsourced(session) -> dict:
             "markets_the_writer_skips": max(0, int(r[2]) - len(found)),
             "commence_time": r[3].isoformat() if r[3] else None,
         })
+    # A pair is as good as its best market: what the writer admits and did not write comes
+    # first, so a day of one unlisted series cannot push it below the body's cut.
+    turned_away: Counter = Counter()
+    for row in listed:
+        if (why := row["undrawn_markets"][0]["why"]) != WRITER_ADMITS:
+            turned_away[why] += 1
+    listed.sort(key=lambda row: row["undrawn_markets"][0]["why"] != WRITER_ADMITS)
     named = ", ".join(
         f"market {row['undrawn_markets'][0]['market_id']} on event {row['event_id']}"
         for row in listed[:MAX_UNDRAWN_NAMED]
@@ -970,15 +1027,23 @@ async def check_linked_unsourced(session) -> dict:
         "market with a stored price but no win-prob snapshot for that event and "
         "source — a priced source the curve writer has not drawn"
         + (f" ({named}{', …' if len(listed) > MAX_UNDRAWN_NAMED else ''})" if named else "")
+        + "".join(
+            f"; {pairs} of them because {why}" for why, pairs in sorted(turned_away.items())
+        )
         + f"; {skipped_pairs} more pair(s) hold only priced markets the writer "
         "skips on purpose (spreads, totals, props)",
         listed,
     )
-    # The skipped counts move as games enter and leave the window. Only a change
-    # in which pairs are undrawn is news, so only that posts a new comment.
-    out["digest_basis"] = json.dumps(
-        sorted([row["event_id"], row["source"]] for row in listed)
-    )
+    # The counts move as games enter and leave the window. What is news, and posts a new
+    # comment, is a new pair the writer should have drawn, or a new reason it turns one
+    # away: an unlisted series is one gap, however many of its games are on today.
+    out["digest_basis"] = json.dumps([
+        sorted(
+            [row["event_id"], row["source"]] for row in listed
+            if row["undrawn_markets"][0]["why"] == WRITER_ADMITS
+        ),
+        sorted(turned_away),
+    ])
     return out
 
 
@@ -1234,7 +1299,17 @@ def receipts_hint_for(finding: dict) -> str | None:
         )
     if finding["key"] == "linked_unsourced" and finding["rows"]:
         eid = finding["rows"][0]["event_id"]
-        return f"What the matcher put on event {eid}: `GET /api/admin/match-receipts?event_id={eid}`."
+        return (
+            f"What the matcher put on event {eid}: "
+            f"`GET /api/admin/match-receipts?event_id={eid}`.\n\n"
+            "Each market's `why` says which repair it needs. The writer's own rules admit "
+            "it: find out why nothing was written for that event. A Kalshi series is not "
+            "on the list: read its markets at the venue, then add it to the winner lists "
+            "in `app/utils/prediction_market_matching.py`, or to "
+            "`KALSHI_SERIES_NOT_THIS_GAME` in `app/tasks/matching_reconciliation.py` if it "
+            "is not about who wins the game. Polymarket calls it the match winner: teach "
+            "`app/utils/game_market_class.py` its title."
+        )
     return None
 
 
