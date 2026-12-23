@@ -214,7 +214,10 @@ final class ContainerHubViewModel: ObservableObject {
         return revision >= highestRevision
     }
     private func validate(_ response: ContainerHubResponse) throws {
-        guard response.slug == slug else { throw APIError.decodingError(underlying: URLError(.cannotParseResponse)) }
+        // A shared address names the set without its stored name's internal start (#15382).
+        guard LiveCollectionSlugMatcher16165.publicContainerSlug(response.slug)
+            == LiveCollectionSlugMatcher16165.publicContainerSlug(slug)
+        else { throw APIError.decodingError(underlying: URLError(.cannotParseResponse)) }
     }
     private func sameRevision(_ lhs: ContainerHubResponse, _ rhs: ContainerHubResponse) -> Bool {
         lhs.state == .published && rhs.state == .published && lhs.slug == rhs.slug && lhs.revision == rhs.revision

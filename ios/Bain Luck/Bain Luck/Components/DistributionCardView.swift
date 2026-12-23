@@ -30,21 +30,6 @@ nonisolated enum SeveralCanHappenCard14561 {
     }
 }
 
-/// `#14888`: a ranked row that draws its team's logo fills its bar in that team's
-/// colour, through the floor every team colour in the app takes (`TeamTextContrast`).
-/// `nil` keeps the card's own bar: no team logo, no colour served, or a colour that
-/// cannot be seen on the card.
-enum DistributionTeamBar14888 {
-    static func hex(for art: MachinerySubjectArt?, scheme: ColorScheme) -> String? {
-        guard let art, art.isTeamLogo, art.verifiedURL != nil, !art.accentColor.isEmpty else {
-            return nil
-        }
-        return scheme == .dark
-            ? TeamTextContrast.usableOnDarkSurface(primaryHex: art.accentColor)
-            : TeamTextContrast.usableForText(art.accentColor)
-    }
-}
-
 // MARK: - Distribution Card (outcome_distribution)
 
 /// Ranked leaderboard card for multi-outcome distribution markets.
@@ -419,11 +404,9 @@ struct DistributionCardView: View {
             maxProbability: maxProbability,
             isSeveralCanHappen: isSeveralCanHappen
         )
-        let cardBarColor: Color = isSeveralCanHappen
+        let barColor: Color = isSeveralCanHappen
             ? DS.blue
             : (isLeader ? DS.emerald : mutedInk.opacity(0.45))
-        let barColor: Color = DistributionTeamBar14888.hex(for: outcome.art, scheme: colorScheme)
-            .map { Color(hex: $0) } ?? cardBarColor
         let rowWeight: Font.Weight = (isLeader && !isSeveralCanHappen) ? .bold : .semibold
         let pctLabel = probability > 0 ? formatProbability(probability, renderedPercent: outcome.renderedPercent) : absentProbabilityMarker
 
