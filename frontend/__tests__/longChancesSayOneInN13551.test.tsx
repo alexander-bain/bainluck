@@ -51,14 +51,38 @@ test("18, 12 and 11 percent read 1 in 6, 1 in 8 and 1 in 9, with the percent bes
 test.each([
   ["a row above 25%", row("Even money", 50)],
   ["a row under 1%", { ...row("Almost never", 1), probability: 0.004, rendered_percent: 0 }],
+  ["a 0.5% row, which prints 1% but is 1 in 200", { ...row("Hardly ever", 1), probability: 0.005 }],
+  ["a 0.99% row, which prints 1%", { ...row("Hardly ever", 1), probability: 0.0099 }],
   ["a decided row", row("Already out", 5, { settled_out: true })],
   ["a row that happened", row("Done", 100)],
   ["a row with no number", row("Nobody has priced it", null)],
+  ["a row with a whole percent but no chance behind it", { ...row("Half sent", 12), probability: null }],
 ])("%s sends the whole card back to bars", (_why, odd) => {
   const html = card([...LONG_CHANCES.slice(0, 2), odd]);
   expect(html).not.toMatch(/1 in \d/);
   expect(hasBars(html)).toBe(true);
   expect(words(html)).toContain("18%");
+});
+
+// The numbers the server sends for these chances. A half rounds up on most markets and down on
+// one priced from both sides of an order book, so 12.5% arrives as 13 or as 12.
+test.each([
+  [0.01, 1, "1 in 100"],
+  [0.014, 1, "1 in 100"],
+  [0.015, 2, "1 in 50"],
+  [0.044, 4, "1 in 25"],
+  [0.045, 5, "1 in 20"],
+  [0.045, 4, "1 in 25"],
+  [0.095, 10, "1 in 10"],
+  [0.095, 9, "1 in 11"],
+  [0.125, 13, "1 in 8"],
+  [0.125, 12, "1 in 8"],
+  [0.254, 25, "1 in 4"],
+])("a chance of %f sent as %i percent says %s beside that percent", (probability, percent, odds) => {
+  const edge = { ...row("On the edge", percent), probability };
+  expect(words(card([...LONG_CHANCES.slice(0, 2), edge]))).toContain(`On the edge ${odds} ${percent}%`);
+  // The chance can reach the page as text (#12334); it reads the same.
+  expect(oneInNRows([{ ...edge, probability: String(probability) }])).toEqual([{ odds, percent: `${percent}%` }]);
 });
 
 test("a set that does not ask for the look is drawn exactly as before", () => {
@@ -69,11 +93,16 @@ test("a set that does not ask for the look is drawn exactly as before", () => {
 });
 
 test("N is the nearest whole number to the percent beside it, from 1% to 25%", () => {
+  let longer = Infinity;
   for (let percent = 1; percent <= 25; percent++) {
     const [{ odds, percent: printed }] = oneInNRows([row("x", percent)])!;
     expect(printed).toBe(`${percent}%`);
     expect(odds).toMatch(/^1 in \d+$/);
-    expect(Math.abs(Number(odds.replace("1 in ", "")) - 100 / percent)).toBeLessThanOrEqual(0.5);
+    const n = Number(odds.replace("1 in ", ""));
+    expect(Math.abs(n - 100 / percent)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(100 / n - percent)).toBeLessThanOrEqual(2); // never more than 2 points apart
+    expect(n).toBeLessThanOrEqual(longer); // a bigger percent never gets a longer "1 in N"
+    longer = n;
   }
   expect(oneInNRows([row("x", 8)])![0].odds).toBe("1 in 12"); // the server's rule for a half
   expect(oneInNRows([row("x", 26)])).toBeNull();
