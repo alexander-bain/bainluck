@@ -112,12 +112,56 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
       expect(lib.el.textContent).toContain("114");
       expect(lib.el.textContent).toContain("11");
       expect(lib.el.textContent).toContain("7 unregistered");
+
+      // Separate run-result (Nov 3) vs inventory (Dec 22) citations.
+      const recLine = lib.el.querySelector('[data-testid="evals-library-recorded"]');
+      expect(recLine?.textContent).toContain("Nov 3");
+      expect(recLine?.textContent).toContain("54470c89fd");
+      const invLine = lib.el.querySelector('[data-testid="evals-library-inventory-source"]');
+      expect(invLine?.textContent).toContain("Dec 22");
+      expect(invLine?.textContent).toContain("f265e6290c");
+      expect(invLine?.querySelector("a")?.getAttribute("href")).toContain(
+        "/blob/f265e6290c/backend/scripts/evals/eval_registry.json"
+      );
+
+      // Summary inventory figures point at Dec 22 eval_registry.json.
+      const summaryFigures = Array.from(
+        lib.el.querySelectorAll('[data-testid="evals-library-inventory-source"] ~ p [data-evals-figure]')
+      );
+      expect(summaryFigures.map((n) => n.getAttribute("data-value"))).toEqual(["114", "11", "100", "7"]);
+      for (const fig of summaryFigures) {
+        expect(fig.getAttribute("data-truth")).toBe("reviewed");
+        expect(fig.getAttribute("data-as-of")).toBe("2026-12-22");
+        expect(fig.getAttribute("data-source")).toContain(
+          "/blob/f265e6290c/backend/scripts/evals/eval_registry.json"
+        );
+      }
+
       const row = lib.el.querySelector('[data-family="guess_card_quality"]');
       expect(row).not.toBeNull();
       expect(row?.textContent).toContain("Daily game card quality");
       expect(row?.textContent).toContain("0 passed, 0 failed");
-      expect(row?.textContent).toContain("1 of its 1");
-      expect(row?.textContent).toContain("no recorded run");
+      expect(row?.textContent).toContain("1 of its 1 check has no recorded run.");
+      expect(row?.textContent).toContain("1 check.");
+      expect(row?.textContent).not.toContain("1 checks");
+
+      const rowFigures = Array.from(row!.querySelectorAll("[data-evals-figure]"));
+      const invRowFigs = rowFigures.filter((n) => n.getAttribute("data-truth") === "reviewed");
+      const runRowFigs = rowFigures.filter((n) => n.getAttribute("data-truth") === "last_run");
+      expect(invRowFigs.map((n) => n.getAttribute("data-value"))).toEqual(["208", "1", "1", "1"]);
+      for (const fig of invRowFigs) {
+        expect(fig.getAttribute("data-as-of")).toBe("2026-12-22");
+        expect(fig.getAttribute("data-source")).toContain(
+          "/blob/f265e6290c/backend/scripts/evals/eval_registry.json"
+        );
+      }
+      expect(runRowFigs.map((n) => n.getAttribute("data-value"))).toEqual(["0", "0"]);
+      for (const fig of runRowFigs) {
+        expect(fig.getAttribute("data-as-of")).toBe("2026-11-03");
+        expect(fig.getAttribute("data-source")).toContain(
+          "/blob/82b61ab815/backend/scripts/evals/scoreboard_record.json"
+        );
+      }
 
       const adminRows = buildAdminEvalRows({
         forward: { status: "unavailable" },

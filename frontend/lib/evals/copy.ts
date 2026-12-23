@@ -622,6 +622,7 @@ export const LIBRARY_COPY = {
   detail:
     "Most of these tests check a simplified copy of a decision the site makes, not the site's own code. The answer key is the exception: it runs real markets through the real matcher.",
   recordedBefore: "Results as recorded on",
+  inventoryBefore: "Check list and case counts checked on",
   recordedAt: "on code version",
   checksIn: "checks in",
   families: "families.",
@@ -630,6 +631,7 @@ export const LIBRARY_COPY = {
   cases: "cases",
   casesAtLeast: "or more cases",
   checks: "checks",
+  checksOne: "check",
   recordedRun: "Recorded run:",
   passed: "passed",
   failed: "failed",
@@ -637,6 +639,7 @@ export const LIBRARY_COPY = {
   unrecordedOf: "of its",
   unrecordedAfter: "checks have no recorded run.",
   unrecordedAfterOne: "checks has no recorded run.",
+  unrecordedAfterOneOfOne: "check has no recorded run.",
   goldenTitle: "Answer key",
   goldenGets: "The real matcher gets",
   goldenOf: "of",

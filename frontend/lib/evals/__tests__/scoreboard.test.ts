@@ -14,6 +14,7 @@ import {
   FAMILY_WORDS,
   biteTruth,
   familyView,
+  inventoryTruth,
   libraryTruth,
   loadScoreboard,
   recordedClock,
@@ -67,12 +68,20 @@ describe("the committed scoreboard", () => {
     });
   });
 
-  it("the source links pin the record's own commit", () => {
+  it("the source links pin the record's own commit, separately from the inventory source", () => {
     const short = RAW.recorded_source_sha.slice(0, 10);
     expect(sourceLink("bite-audit").href).toContain(`/blob/${short}/`);
     expect(sourceLink("golden-baseline").href).toContain(`/blob/${short}/`);
     expect(board && biteTruth(board)).toEqual({ kind: "last_run", asOf: "2026-11-03", source: sourceLink("bite-audit") });
     expect(board && libraryTruth(board).asOf).toBe("2026-11-03");
+    const inv = inventoryTruth();
+    expect(inv).toEqual({
+      kind: "reviewed",
+      asOf: "2026-12-22",
+      source: sourceLink("scoreboard-inventory"),
+    });
+    expect(inv.source.href).toContain("/blob/f265e6290c/backend/scripts/evals/eval_registry.json");
+    expect(inv.source.href).not.toBe(board && libraryTruth(board).source.href);
   });
 });
 

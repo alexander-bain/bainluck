@@ -124,6 +124,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     usedBy: ["test-library"],
   },
   {
+    id: "scoreboard-inventory",
+    label: "The test library's check list and case counts",
+    date: "2026-12-22",
+    href: `${REPO}/blob/f265e6290c/backend/scripts/evals/eval_registry.json`,
+    usedBy: ["test-library"],
+  },
+  {
     id: "golden-baseline",
     label: "The answer key's recorded count",
     date: "2026-11-03",
