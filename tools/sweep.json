@@ -1,0 +1,1037 @@
+{
+"master": "483eb59c884bb0d47e90365a323a26497aa1c03e",
+"pulls": [
+"16441",
+"16446",
+"16453",
+"16454",
+"16462",
+"16464",
+"16467",
+"16475",
+"16479",
+"16490"
+],
+"heads": {
+"16441": "94e2bbc73d6117ab43075dd57a2d15256ff9a263",
+"16446": "cc534bdf9e7180d4215a317091e71c4cbdcd3c4e",
+"16453": "ab28894c7ba4ce72e156499a121f821344b3919c",
+"16454": "dfd31cb69e04ca50520d7526b45a775822ade084",
+"16462": "f0543d9018033894024efc0aea8a7bef776bedd1",
+"16464": "d4aba7c2eb21125d22e5e920e54e68a8b0ddc953",
+"16467": "46006b2afadb7e9df88eca186bdd82412c9a5532",
+"16475": "dda4db4674f528d989bed782262bab2d18122add",
+"16479": "227863f9cc4e5bb04e186c3bc77478d4c8847b84",
+"16490": "026f41c0344e972688fd16ffad9e2e329d2df29d"
+},
+"files": {
+"ios/Bain Luck/Bain Luck/Components/TeamLogoView.swift": [
+"16441"
+],
+"ios/Bain Luck/Bain Luck/Utilities/FirstRunChecklistModels364A.swift": [
+"16441",
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/TwoOutcomePairDisplay15205.swift": [
+"16441"
+],
+"ios/Bain Luck/Bain Luck/Views/FirstRunChecklistView364A.swift": [
+"16441"
+],
+"ios/Bain Luck/Bain Luck/Views/MyStuffLandingView295A.swift": [
+"16441",
+"16462",
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/VoiceOverOneStop13724Tests.swift": [
+"16441"
+],
+"ios/Bain Luck/Bain Luck/Components/EvolutionChartView.swift": [
+"16446",
+"16462",
+"16464",
+"16475"
+],
+"ios/Bain Luck/BainLuckTests/ASparseWindowKeepsItsRangeControls7350Tests.swift": [
+"16446",
+"16475"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/DailyGameViewModel12619.swift": [
+"16453"
+],
+"ios/Bain Luck/BainLuckTests/PlayDoorWelcomeBack15310Tests.swift": [
+"16453"
+],
+"ios/Bain Luck/Bain Luck/Components/FuturesAtlasPresentation11666.swift": [
+"16454",
+"16462",
+"16464",
+"16475",
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/FuturesUnpricedInPlayLeads15378Tests.swift": [
+"16454"
+],
+"ios/Bain Luck/Bain Luck/AppClip12307/ClipInvocation12307.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/ChartReadoutPhase9483.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/DailyGameGroupBoardCard12619.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlas11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasChartMarks11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasCombatCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasCricketCards11666.swift": [
+"16462",
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasFootballCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasLacrosseDartsSquashCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasMlbCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasNhlCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasRugbyAflCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasSoccerCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasSoccerStoryCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasStoryCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasTennisCards11666.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/EventCardView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/GamePlayCardView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/GroupingMachineryViews12288.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/LiquidityMarkView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/LivePriceChangeFeedback.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/MakeBainLuckYoursCard14536.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/OddsChartView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/PlayerPropsCardView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/PlayerStatCardView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/ProjectedFinalPointsChartView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/RelativeTimeText.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/ResolutionCard.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/SourceMarkView12581.swift": [
+"16462",
+"16467"
+],
+"ios/Bain Luck/Bain Luck/Components/StatusBadge.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/TennisChartReading9483.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Components/VisibleLivePriceStatusView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Intents/ProbabilityAnswer10873.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/CalibrationCorrections.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/CalibrationStaleness.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/DiscoverPullRefreshNotice.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/EventSportHeadlines12472.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/EvolutionArchiveProvenance683.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/FormattingUtilities.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/LivePregameComparison11296.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/LiveUpdateStream10090.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/PlayerPropsFamily.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/RacingFieldPageAdapter10868.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Utilities/TournamentHubPresentation.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/CalibrationViewModel.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Views/BugReportView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Views/CalibrationView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Views/DiscoverView.swift": [
+"16462",
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Views/EventDetailView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Views/FriendChallengeView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Views/FuturesDetailView.swift": [
+"16462",
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Views/MyStuffView.swift": [
+"16462",
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Views/PoliticsView.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Widgets10875/SavedItemOpenIntent12305.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/APullOnDiscoverCompletesAndSaysSo7074Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/ARefreshReportsItsOwnOutcome7170Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/AccountPitchCard14536Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/AppClip12307Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/CalibrationCensoredSourceRow6211Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/CalibrationRowOrderingTests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/ChartReadoutNamesPhaseAndTime9483Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/ChartSingleClock12628Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/CompactGameCard12616Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/DailyGameLargestText14822A8Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/EventAtlasHeadlineE1_11666Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/EventAtlasMlbCardsE6a_11666Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/EventAtlasNhlCardsE6b_11666Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/EventAtlasSoccerCardsE6c_11666Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/EventAtlasSoccerStoryCards11666Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/EventAtlasTennisCardsE6d_11666Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/EvolutionArchiveProvenance683Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/Fixtures/ruled_out_words_14669.json": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/FooterRefreshSaysWhatItIsDoing1472Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/FuturesAgeAndCanonicalHistory12633Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/FuturesAtlasPresentation11666Tests.swift": [
+"16462",
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/LiveUpdatePopover12938Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/MarketDetailsPlainCopy14194Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/MyStuffPinnedStability14337Tests.swift": [
+"16462",
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/MyStuffTeamFuturesFailure13552Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/NoRuledWordsAndVoiceOverParity14701Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/ReadableCompactEventMarkets10830Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/SourceMarkAndAge12578Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/SuspendedNoResult563A14432Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/TennisRecordedChanceBeforeScheduledStart9483Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/TheEventPageEkgBeatsOnlyOnEvidence10090Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/TheEventPageGivesTheChartTheRoom10830Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/TournamentHubPresentationTests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckTests/WatchFutures846Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckUITests/AReaderCanSeeTheFooterRefreshWorking1472Tests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckUITests/AReaderCanSwipeAndRefreshDiscoverTests.swift": [
+"16462"
+],
+"ios/Bain Luck/BainLuckWatch Watch App/WatchFutureDetailView15195.swift": [
+"16462"
+],
+"ios/Bain Luck/Bain Luck/Bain_LuckApp.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/CardContextMenu.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/ChartScaleRule201.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/EventPropsMatrixView.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/LadderCardView.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Intents/IntentRouteCloser10873.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Models/GroupingMachineryModels12288.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Models/LiveCollections16165.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Services/ContainerHubService.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Services/NavigationCoordinator.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Spotlight/SpotlightHooks10874.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Utilities/DiscoverCardVisuals.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Utilities/EventPropsMatrixSelection.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Utilities/SetShareSheetPresenter13103.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Utilities/ShareURLs.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/ContainerHubViewModel.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Views/ContainerHubView.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Views/SharedLinkArrivalView212A.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Views/TeamDetailView.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/BadgeLettersResolveTeamColourThroughTheFloor7036Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/ContainerHubNavigationTests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/ContainerHubServiceTests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/DarkTeamInk13764Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/DiscoverGroupBanner12840Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/DiscoverGroupedCardsSwipeAndActionBar14193Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/EventPropsMatrix10236Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/EvolutionChartMarksResolveTeamColourThroughTheFloor7036Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/IntentRouteCloser10873Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/OutgoingShareURLAndAnalytics14758Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/Ruling201ChartScaleAndHeaderTests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/SetShareButton13103Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/TextSitesResolveTeamColourThroughTheFloor7036Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/UniversalLinkCollections13103Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/DistributionCardView.swift": [
+"16467"
+],
+"ios/Bain Luck/Bain Luck/Models/SourceMark12581.swift": [
+"16467"
+],
+"ios/Bain Luck/BainLuckTests/FilmAndDistributionPosters15079Tests.swift": [
+"16467"
+],
+"ios/Bain Luck/BainLuckTests/SourceSheetRecordedTime13263Tests.swift": [
+"16467"
+],
+"ios/Bain Luck/Bain Luck/Models/FuturesModels.swift": [
+"16475"
+],
+"ios/Bain Luck/Bain Luck/Utilities/EvolutionFullRange683.swift": [
+"16475"
+],
+"ios/Bain Luck/Bain Luck/Utilities/VerifiedTitleHistory10244.swift": [
+"16475"
+],
+"ios/Bain Luck/BainLuckTests/MarketChartBackgroundHistory14465Tests.swift": [
+"16475"
+],
+"ios/Bain Luck/BainLuckTests/MarketChartCard14887Tests.swift": [
+"16475"
+],
+"ios/Bain Luck/BainLuckTests/MarketChartOpensOnItsWholeHistory14007Tests.swift": [
+"16475"
+],
+"ios/Bain Luck/BainLuckTests/NoFirstScreenPicker192ATests.swift": [
+"16475"
+],
+"ios/Bain Luck/BainLuckUITests/AReaderCanReachOlderPricesFromASparseChart7350Tests.swift": [
+"16475"
+],
+"ios/Bain Luck/Bain Luck/Models/RodeoAndShowdownModels14919.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Services/DailyGameCardRating15018.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Utilities/RodeoCopy14973.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Utilities/RodeoRules14919.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Utilities/Search840D.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/MyStuffLandingViewModel295A.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/RodeoViewModel14973.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/SavedPinContentViewModel.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Views/RodeoView14973.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Views/SearchView.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Views/ShowdownLinkRoundView15350.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Views/ShowdownSharePlayViews15250.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Views/ShowdownView14973.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Widgets10875/SavedGameHeadlineWidget12616.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Widgets10875/SavedWidgetReading10875.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckMessages/MessagesShowdownView15351.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/Fixtures/rodeo_and_showdown_parity_14919_fixture.json": [
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/Rodeo14973Tests.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/RodeoAndShowdownRules14919Tests.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/RodeoPureLuck15557Tests.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/Search840DTests.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/Showdown14973Tests.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckTests/WidgetFeedDecodeTests.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckWidget/BainLuckWidget.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckWidget/LiveGamesWidget.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckWidget/SavedWidgetLooks12466.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckWidget/WidgetAPIClient.swift": [
+"16479"
+],
+"ios/Bain Luck/BainLuckWidget/WidgetFeedDecoding.swift": [
+"16479"
+],
+"ios/Bain Luck/Bain Luck/Services/APIClient.swift": [
+"16490"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/TasteArenaViewModel.swift": [
+"16490"
+],
+"ios/Bain Luck/Bain Luck/Views/TasteArenaView.swift": [
+"16490"
+]
+},
+"baseline": "2b1e37ff623c72ab30585a01e1e5df8daf0a3119",
+"variants": [],
+"full": "cac1a6134d2a48b079336a12a5d5c323979fcb20",
+"suspects": [],
+"new": [
+"DarkTeamInk13764Tests",
+"MarketChartCard14887Tests",
+"MarketChartOpensOnItsWholeHistory14007Tests",
+"RodeoPureLuck15557Tests",
+"SourceSheetRecordedTime13263Tests",
+"VoiceOverOneStop13724Tests"
+],
+"core": [
+"ACalendarDeadlineKeepsItsDeclaredDay4081Tests",
+"ADateBoardListsItsDrawnRowsByDate10374Tests",
+"AFightsTwoPercentsAgree6816Tests",
+"AGolfTournamentCardOpensThatTournament1471Tests",
+"APIClientFeedEditionTransport5105Tests",
+"APIClientFeedIdentityTests",
+"APIClientFeedStoreTests",
+"APIClientPublications4974Tests",
+"APageAndItsChartShareOneHistoryRead10090Tests",
+"APullOnDiscoverCompletesAndSaysSo7074Tests",
+"ARefreshReportsItsOwnOutcome7170Tests",
+"ARigsTapsDoNotMintPersonalizationRowsTests",
+"ASparseWindowKeepsItsRangeControls7350Tests",
+"ATouchdownOnTheChartShowsTheScoreItMade8565Tests",
+"AUFCCardOpensThatFightCard6667Tests",
+"AboutApprovedCopy12672Tests",
+"AccountDeletionAppleGrant15370Tests",
+"AccountDeletionIsReachableAndHonest678Tests",
+"AccountDeletionRotatesSessionIdentity678Tests",
+"AccountPitchCard14536Tests",
+"AdaptiveDarkMode108Tests",
+"AppClip12307Tests",
+"AskBainLuck12417Tests",
+"BadgeLettersResolveTeamColourThroughTheFloor7036Tests",
+"BiggerPictureAndFeedGameMarksTests",
+"BugReportReceiptTests",
+"CalibrationCensoredSourceRow6211Tests",
+"CalibrationMathTests",
+"CalibrationRowOrderingTests",
+"CalibrationServedSourceLabels3393Tests",
+"ChartHistoryRange13606Tests",
+"ChartReadoutNamesPhaseAndTime9483Tests",
+"ChartSingleClock12628Tests",
+"CollectionCardSourceMark11920Tests",
+"CompactGameCard12616Tests",
+"ContainerDiscoveryServiceTests",
+"ContainerHubNavigationTests",
+"ContainerHubServiceTests",
+"ContainerHubTransientRetry108Tests",
+"DailyGameAccountSync15290Tests",
+"DailyGameBackTomorrowPendingE2_15268Tests",
+"DailyGameBoardIdentity555Tests",
+"DailyGameCall376TypedNamesTests",
+"DailyGameCardRating15018Tests",
+"DailyGameIPadMacSidebar14822A2Tests",
+"DailyGameLargestText14822A8Tests",
+"DailyGamePackVersion545Tests",
+"DailyGameTrack3BoardSyncTests",
+"DetailReadClockExchange10090Tests",
+"DiscoverFeedAvailabilityTests",
+"DiscoverFuturesCardSumsTo100Tests",
+"DiscoverGroupBanner12840Tests",
+"DiscoverGroupedCardsSwipeAndActionBar14193Tests",
+"DiscoverPrincipalGateTests",
+"DiscoverRightSwipeAndLikeHeart420DTests",
+"DiscoverTilesAndContrast14561Tests",
+"DistributionCardSubOnePercent108Tests",
+"EventAtlasHeadlineE1_11666Tests",
+"EventAtlasMlbCardsE6a_11666Tests",
+"EventAtlasNhlCardsE6b_11666Tests",
+"EventAtlasSoccerCardsE6c_11666Tests",
+"EventAtlasSoccerStoryCards11666Tests",
+"EventAtlasTennisCardsE6d_11666Tests",
+"EventPropsMatrix10236Tests",
+"EventPublicationAdoption4974Tests",
+"EvolutionArchiveProvenance683Tests",
+"EvolutionChartMarksResolveTeamColourThroughTheFloor7036Tests",
+"FilmAndDistributionPosters15079Tests",
+"FooterRefreshSaysWhatItIsDoing1472Tests",
+"FormattingNumbers13266Tests",
+"FuturesAgeAndCanonicalHistory12633Tests",
+"FuturesAtlasPresentation11666Tests",
+"FuturesUnpricedInPlayLeads15378Tests",
+"GolfPlayoffDeadlineSourceMarksTests",
+"GroupingMachinery12288Tests",
+"IntentRouteCloser10873Tests",
+"InterruptedPricePairRecovery837Tests",
+"LargerTextMainScreens12312Tests",
+"LeagueMarketsDecodeAgainstProduction888Tests",
+"LiveCardSourceMarkSheetTenthsTests",
+"LiveUpdatePopover12938Tests",
+"MacMainWindow10878Tests",
+"MacReadingPlace10878Tests",
+"MachineryProposalControls14353Tests",
+"MarketChartFastLoad14373Tests",
+"MarketDetailsPlainCopy14194Tests",
+"MetricKitForwarder12309Tests",
+"MyStuffPinnedStability14337Tests",
+"MyStuffTeamFuturesFailure13552Tests",
+"NativeAccountIsolationTests",
+"NativeLabelingDriftGateTests",
+"NoFirstScreenPicker192ATests",
+"NoRuledWordsAndVoiceOverParity14701Tests",
+"OutgoingShareURLAndAnalytics14758Tests",
+"PairedCardSourceSheet14326Tests",
+"PlayDoorStats15594Tests",
+"PlayDoorWelcomeBack15310Tests",
+"PoliticsCardMoreCountIsThePagesCount9109Tests",
+"PriceAgeMarkTests",
+"ProductionNetworkGuard15087Tests",
+"ProjectedAgeAndOpeningScore12578Tests",
+"PublicationJourney4974Tests",
+"RacingFieldPageAdapter10868Tests",
+"RateLimitQuietRetry14911Tests",
+"ReadableCompactEventMarkets10830Tests",
+"ReduceMotionGuard12527Tests",
+"ReleaseReadinessWalk107Tests",
+"RenderedPercentContractTests",
+"RevisionRereadBypassesLocalCache837Tests",
+"Rodeo14973Tests",
+"RodeoAndShowdownRules14919Tests",
+"Ruling201ChartScaleAndHeaderTests",
+"Search840DTests",
+"SearchAndHubSourceMarks12865Tests",
+"SearchNumberShortcuts15578Tests",
+"ServerBuiltFixturesDecodeTests",
+"SetShareButton13103Tests",
+"SettledSourceMarkSheet15958Tests",
+"SeveralCanHappenCard14561Tests",
+"Showdown14973Tests",
+"SignOutDeviceDetach12569Tests",
+"SignalBarsTapAndPopup15082Tests",
+"SixCPIBlocksAreSixDistinctReleases2564Tests",
+"SixItemsA11yAndAX5Sweep108Tests",
+"SourceMark12581Tests",
+"SourceMarkRenderedPercent13326Tests",
+"SportsFeedNetworkTraceTests",
+"SportsTabPillsAndLeagueGames13001Tests",
+"SpotlightIndex10874Tests",
+"SuspendedNoResult563A14432Tests",
+"TasteArenaModeSwitchingTests",
+"TasteArenaReduceMotionTests",
+"TeamChampionshipPathSourceMarks12959Tests",
+"TeamPageProbabilities6444Tests",
+"TeamScheduleSourceMarks12926Tests",
+"TeamSeasonFuturesSourceMarks12957Tests",
+"TennisRecordedChanceBeforeScheduledStart9483Tests",
+"TextSitesResolveTeamColourThroughTheFloor7036Tests",
+"TheEventPageEkgBeatsOnlyOnEvidence10090Tests",
+"TheEventPageGivesTheChartTheRoom10830Tests",
+"TheServedEvidenceContractDecidesWhereTheLineBreaks7878Tests",
+"TheWidestChartAsksForTheWholeRecoveredHistory683Tests",
+"TournamentHubPresentationTests",
+"TournamentResultSourceMarks12962Tests",
+"UnifiedCategoryTemplate498ATests",
+"UniversalLinkCollections13103Tests",
+"VerifiedTitleHistory10244Tests",
+"VerifiedTitleReconciliation9387Tests",
+"VoiceOverWeekScreensSweep13662Tests",
+"WalkRoundTwoMac14341Tests",
+"WatchDiscoveryHTTPTests",
+"WatchFutures846Tests",
+"WidgetFeedDecodeTests"
+],
+"wide": [],
+"pics": [
+"SweepPicJArenaTests"
+],
+"extra": [
+{
+"sha": "ef79e71d8acf233a3856ffa3bea4b9fd0a4062a3",
+"key": "16490",
+"name": "plain master with only #16490",
+"classes": [
+"TasteArenaModeSwitchingTests",
+"TasteArenaReduceMotionTests",
+"ReduceMotionGuard12527Tests",
+"ProductionNetworkGuard15087Tests",
+"APIClientFeedStoreTests",
+"APIClientFeedEditionTransport5105Tests",
+"APIClientPublications4974Tests",
+"APageAndItsChartShareOneHistoryRead10090Tests",
+"AccountDeletionAppleGrant15370Tests",
+"ChartHistoryRange13606Tests",
+"ContainerDiscoveryServiceTests",
+"ContainerHubServiceTests",
+"DailyGameAccountSync15290Tests",
+"DailyGameBoardIdentity555Tests",
+"DailyGameCall376TypedNamesTests",
+"DailyGamePackVersion545Tests",
+"DailyGameTrack3BoardSyncTests",
+"DetailReadClockExchange10090Tests",
+"EventPublicationAdoption4974Tests",
+"InterruptedPricePairRecovery837Tests",
+"MachineryProposalControls14353Tests",
+"MarketChartFastLoad14373Tests",
+"PlayDoorStats15594Tests",
+"PlayDoorWelcomeBack15310Tests",
+"RateLimitQuietRetry14911Tests",
+"RevisionRereadBypassesLocalCache837Tests",
+"RodeoAndShowdownRules14919Tests",
+"SearchNumberShortcuts15578Tests",
+"ServerBuiltFixturesDecodeTests",
+"SignOutDeviceDetach12569Tests",
+"TheWidestChartAsksForTheWholeRecoveredHistory683Tests",
+"VerifiedTitleReconciliation9387Tests",
+"WatchDiscoveryHTTPTests",
+"AFightsTwoPercentsAgree6816Tests",
+"AGolfTournamentCardOpensThatTournament1471Tests",
+"APIClientFeedIdentityTests",
+"ARigsTapsDoNotMintPersonalizationRowsTests",
+"ATouchdownOnTheChartShowsTheScoreItMade8565Tests",
+"AUFCCardOpensThatFightCard6667Tests",
+"AccountDeletionIsReachableAndHonest678Tests",
+"AccountDeletionRotatesSessionIdentity678Tests",
+"AskBainLuck12417Tests",
+"BugReportReceiptTests",
+"CalibrationMathTests",
+"CalibrationServedSourceLabels3393Tests",
+"ContainerHubTransientRetry108Tests",
+"DailyGameBackTomorrowPendingE2_15268Tests",
+"DailyGameCardRating15018Tests",
+"DiscoverFeedAvailabilityTests",
+"DiscoverFuturesCardSumsTo100Tests",
+"DiscoverPrincipalGateTests",
+"GroupingMachinery12288Tests",
+"LeagueMarketsDecodeAgainstProduction888Tests",
+"MetricKitForwarder12309Tests",
+"NativeAccountIsolationTests",
+"PoliticsCardMoreCountIsThePagesCount9109Tests",
+"PublicationJourney4974Tests",
+"RacingFieldPageAdapter10868Tests",
+"RenderedPercentContractTests",
+"NativeLabelingDriftGateTests",
+"SixCPIBlocksAreSixDistinctReleases2564Tests",
+"SportsFeedNetworkTraceTests",
+"SpotlightIndex10874Tests",
+"TeamPageProbabilities6444Tests",
+"TheServedEvidenceContractDecidesWhereTheLineBreaks7878Tests",
+"UnifiedCategoryTemplate498ATests",
+"VerifiedTitleHistory10244Tests"
+],
+"need_minutes": 20,
+"mac": false,
+"pics": [
+"SweepPicJArenaTests"
+],
+"shots": "after"
+},
+{
+"sha": "983895759da185f5368d30b72f1d4e5e5ef5a9fc",
+"key": "16467",
+"name": "plain master with only #16467",
+"classes": [
+"ACalendarDeadlineKeepsItsDeclaredDay4081Tests",
+"ADateBoardListsItsDrawnRowsByDate10374Tests",
+"AboutApprovedCopy12672Tests",
+"AdaptiveDarkMode108Tests",
+"BiggerPictureAndFeedGameMarksTests",
+"CollectionCardSourceMark11920Tests",
+"DiscoverRightSwipeAndLikeHeart420DTests",
+"DiscoverTilesAndContrast14561Tests",
+"DistributionCardSubOnePercent108Tests",
+"FilmAndDistributionPosters15079Tests",
+"FormattingNumbers13266Tests",
+"GolfPlayoffDeadlineSourceMarksTests",
+"LargerTextMainScreens12312Tests",
+"LiveCardSourceMarkSheetTenthsTests",
+"PairedCardSourceSheet14326Tests",
+"PriceAgeMarkTests",
+"ReleaseReadinessWalk107Tests",
+"SearchAndHubSourceMarks12865Tests",
+"SettledSourceMarkSheet15958Tests",
+"SeveralCanHappenCard14561Tests",
+"SignalBarsTapAndPopup15082Tests",
+"SixItemsA11yAndAX5Sweep108Tests",
+"SourceMark12581Tests",
+"ProjectedAgeAndOpeningScore12578Tests",
+"SourceMarkRenderedPercent13326Tests",
+"SourceSheetRecordedTime13263Tests",
+"SportsTabPillsAndLeagueGames13001Tests",
+"TeamChampionshipPathSourceMarks12959Tests",
+"TeamScheduleSourceMarks12926Tests",
+"TeamSeasonFuturesSourceMarks12957Tests",
+"TournamentResultSourceMarks12962Tests",
+"VoiceOverWeekScreensSweep13662Tests"
+],
+"need_minutes": 8,
+"mac": false,
+"pics": [],
+"shots": "after"
+},
+{
+"sha": "b09c744b2cc50d2c8cf408e24aa3bc7ef28ac7c9",
+"key": "master",
+"name": "plain master",
+"classes": [
+"TasteArenaModeSwitchingTests",
+"TasteArenaReduceMotionTests",
+"ReduceMotionGuard12527Tests",
+"ProductionNetworkGuard15087Tests",
+"APIClientFeedStoreTests",
+"APIClientFeedEditionTransport5105Tests",
+"APIClientPublications4974Tests",
+"APageAndItsChartShareOneHistoryRead10090Tests",
+"AccountDeletionAppleGrant15370Tests",
+"ChartHistoryRange13606Tests",
+"ContainerDiscoveryServiceTests",
+"ContainerHubServiceTests",
+"DailyGameAccountSync15290Tests",
+"DailyGameBoardIdentity555Tests",
+"DailyGameCall376TypedNamesTests",
+"DailyGamePackVersion545Tests",
+"DailyGameTrack3BoardSyncTests",
+"DetailReadClockExchange10090Tests",
+"EventPublicationAdoption4974Tests",
+"InterruptedPricePairRecovery837Tests",
+"MachineryProposalControls14353Tests",
+"MarketChartFastLoad14373Tests",
+"PlayDoorStats15594Tests",
+"PlayDoorWelcomeBack15310Tests",
+"RateLimitQuietRetry14911Tests",
+"RevisionRereadBypassesLocalCache837Tests",
+"RodeoAndShowdownRules14919Tests",
+"SearchNumberShortcuts15578Tests",
+"ServerBuiltFixturesDecodeTests",
+"SignOutDeviceDetach12569Tests",
+"TheWidestChartAsksForTheWholeRecoveredHistory683Tests",
+"VerifiedTitleReconciliation9387Tests",
+"WatchDiscoveryHTTPTests",
+"ACalendarDeadlineKeepsItsDeclaredDay4081Tests",
+"ADateBoardListsItsDrawnRowsByDate10374Tests",
+"AboutApprovedCopy12672Tests",
+"AdaptiveDarkMode108Tests",
+"BiggerPictureAndFeedGameMarksTests",
+"CollectionCardSourceMark11920Tests",
+"DiscoverRightSwipeAndLikeHeart420DTests",
+"DiscoverTilesAndContrast14561Tests",
+"DistributionCardSubOnePercent108Tests",
+"FilmAndDistributionPosters15079Tests",
+"FormattingNumbers13266Tests",
+"GolfPlayoffDeadlineSourceMarksTests",
+"LargerTextMainScreens12312Tests",
+"LiveCardSourceMarkSheetTenthsTests",
+"PairedCardSourceSheet14326Tests",
+"PriceAgeMarkTests",
+"ReleaseReadinessWalk107Tests",
+"SearchAndHubSourceMarks12865Tests",
+"SettledSourceMarkSheet15958Tests",
+"SeveralCanHappenCard14561Tests",
+"SignalBarsTapAndPopup15082Tests",
+"SixItemsA11yAndAX5Sweep108Tests",
+"SourceMark12581Tests",
+"ProjectedAgeAndOpeningScore12578Tests",
+"SourceMarkRenderedPercent13326Tests",
+"SportsTabPillsAndLeagueGames13001Tests",
+"TeamChampionshipPathSourceMarks12959Tests",
+"TeamScheduleSourceMarks12926Tests",
+"TeamSeasonFuturesSourceMarks12957Tests",
+"TournamentResultSourceMarks12962Tests",
+"VoiceOverWeekScreensSweep13662Tests",
+"AFightsTwoPercentsAgree6816Tests",
+"AGolfTournamentCardOpensThatTournament1471Tests",
+"APIClientFeedIdentityTests",
+"ARigsTapsDoNotMintPersonalizationRowsTests",
+"ATouchdownOnTheChartShowsTheScoreItMade8565Tests",
+"AUFCCardOpensThatFightCard6667Tests",
+"AccountDeletionIsReachableAndHonest678Tests",
+"AccountDeletionRotatesSessionIdentity678Tests",
+"AskBainLuck12417Tests",
+"BugReportReceiptTests",
+"CalibrationMathTests",
+"CalibrationServedSourceLabels3393Tests",
+"ContainerHubTransientRetry108Tests",
+"DailyGameBackTomorrowPendingE2_15268Tests",
+"DailyGameCardRating15018Tests",
+"DiscoverFeedAvailabilityTests",
+"DiscoverFuturesCardSumsTo100Tests",
+"DiscoverPrincipalGateTests",
+"GroupingMachinery12288Tests",
+"LeagueMarketsDecodeAgainstProduction888Tests",
+"MetricKitForwarder12309Tests",
+"NativeAccountIsolationTests",
+"PoliticsCardMoreCountIsThePagesCount9109Tests",
+"PublicationJourney4974Tests",
+"RacingFieldPageAdapter10868Tests",
+"RenderedPercentContractTests",
+"NativeLabelingDriftGateTests",
+"SixCPIBlocksAreSixDistinctReleases2564Tests",
+"SportsFeedNetworkTraceTests",
+"SpotlightIndex10874Tests",
+"TeamPageProbabilities6444Tests",
+"TheServedEvidenceContractDecidesWhereTheLineBreaks7878Tests",
+"UnifiedCategoryTemplate498ATests",
+"VerifiedTitleHistory10244Tests"
+],
+"need_minutes": 8,
+"mac": false,
+"pics": [
+"SweepPicJArenaTests"
+],
+"shots": "before"
+},
+{
+"sha": "35eda2d995f6aaeecc7f149e21de0148111868ad",
+"key": "mac-16479",
+"name": "the Mac app, plain master with only #16479",
+"classes": [
+"MacMainWindow10878Tests",
+"DailyGameIPadMacSidebar14822A2Tests"
+],
+"need_minutes": 18,
+"mac": true,
+"pics": [],
+"shots": "after"
+},
+{
+"sha": "d75da98fb15aafc64615d7c61ee7867acdb2de8c",
+"key": "mac-all",
+"name": "the Mac app, plain master with all ten app pull requests",
+"classes": [
+"MacMainWindow10878Tests",
+"DailyGameIPadMacSidebar14822A2Tests"
+],
+"need_minutes": 8,
+"mac": true,
+"pics": [],
+"shots": "after"
+},
+{
+"sha": "99ddc18e5634593fb926d9fe1d87556d6693fcb5",
+"key": "mac-master",
+"name": "the Mac app, plain master",
+"classes": [
+"MacMainWindow10878Tests",
+"DailyGameIPadMacSidebar14822A2Tests"
+],
+"need_minutes": 8,
+"mac": true,
+"pics": [],
+"shots": "after"
+}
+],
+"mid": [],
+"after_only": [],
+"after_only_classes": [],
+"only_steps": true,
+"limit_minutes": 86,
+"wide_minutes": 14,
+"baseline_reserve_minutes": 22
+}

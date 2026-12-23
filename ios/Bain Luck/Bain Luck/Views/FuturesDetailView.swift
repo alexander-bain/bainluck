@@ -112,10 +112,13 @@ func futuresDetailShareMessage(_ market: FuturesMarketDetail?) -> String {
                 marketResolved: true
             ) == .won && !SettledResultDisplay698.isUnknown(outcome, in: market)
         }
+        // #15366: a finished ladder shares the cutoff its page names, not the first won row served.
+        let shape = FuturesAtlasPresentation11666.classifyShape(market: market)
+        let ladderResult = FuturesAtlasPresentation11666.finishedLadderResult15366(market, shape: shape)
         return buildMarketShareSentence656A(
             name: market.name,
             resolved: true,
-            winner: winner?.name,
+            winner: (ladderResult ?? winner)?.name,
             isBinaryYesNo: isBinary
         )
     }
@@ -826,7 +829,7 @@ struct FuturesDetailView: View {
                         Text("Updated")
                             .font(.system(size: text12Size12312, weight: .medium))
                             .foregroundStyle(DS.textMuted)
-                        Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
+                        Text("\(date, format: .dateTime.month(.abbreviated).day().hour().minute()) \(clockZoneLabel(for: date))")
                             .font(.system(size: text12Size12312, weight: .semibold, design: .monospaced))
                             .foregroundStyle(DS.textMuted)
                             .fixedSize(horizontal: false, vertical: true)

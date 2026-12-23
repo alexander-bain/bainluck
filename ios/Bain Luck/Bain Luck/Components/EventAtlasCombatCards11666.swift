@@ -1768,8 +1768,8 @@ enum EventAtlasCombatCards11666 {
         guard let commenceDate = event.commenceTime?.asDate else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "America/New_York") ?? .current
-        formatter.dateFormat = "EEE, MMM d · h:mm a 'ET'"
+        formatter.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .current
+        formatter.dateFormat = "EEE, MMM d · h:mm a 'PT'"
         let formattedStart = formatter.string(from: commenceDate)
         return "Scheduled start · \(formattedStart)"
     }
@@ -1787,11 +1787,11 @@ enum EventAtlasCombatCards11666 {
                 return "\(sourceCount) sources"
             }
             guard let raw = rawSource?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-                return "Market blend"
+                return "Market data"
             }
             switch raw.lowercased() {
-            case "betting", "sportsbook", "the_odds_api": return "Sportsbook blend"
-            default: return "Market blend"
+            case "betting", "sportsbook", "the_odds_api": return "Sportsbooks"
+            default: return "Market data"
             }
         }()
 
