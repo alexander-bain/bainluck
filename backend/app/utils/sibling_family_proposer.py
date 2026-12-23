@@ -20,7 +20,7 @@ import re
 from typing import Any, Callable, Mapping, Optional, Sequence
 import urllib.request
 
-from app.services.llm_models import LEGACY_MODEL
+from app.services.llm_models import LEGACY_MODEL, live_model, model_request_kwargs
 from app.utils.roundup_containers import (
     RoundupMembers,
     RoundupRefusal,
@@ -891,10 +891,11 @@ def _call_openai_json(
 ) -> tuple[dict[str, Any], int, int]:
     """Call OpenAI Chat Completions in JSON mode and return ``(parsed_json, prompt_tokens, completion_tokens)``."""
     payload = {
-        "model": model,
+        # The list of models knows which one still runs and what its request looks like (#11042).
+        **model_request_kwargs(
+            live_model(model), max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS, temperature=0.0
+        ),
         "response_format": {"type": "json_object"},
-        "temperature": 0.0,
-        "max_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
         "messages": [
             {
                 "role": "system",
@@ -970,7 +971,7 @@ def propose_sibling_families(
 
     total_in_toks = 0
     total_out_toks = 0
-    effective_model = model if (use_llm or model_caller is not None) else "rules-only"
+    effective_model = live_model(model) if (use_llm or model_caller is not None) else "rules-only"
     families_out: list[dict[str, Any]] = []
 
     for idx, fam in enumerate(nominated):

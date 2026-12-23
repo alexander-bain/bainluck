@@ -1538,6 +1538,13 @@ _CLUB_SYNONYM_PAIRS: frozenset[tuple[str, str]] = _build_club_synonym_pairs()
 #: that table is ESPN's naming and feeds the rail; this is a venue's.
 _STATE_QUALIFIED_SCHOOL_NAMES: dict[str, str] = {
     "Miami (FL)": "Miami Hurricanes",
+    # #2318: three more schools a venue names one way and our row another, each on
+    # a real refused pair ("The Citadel vs Charlotte", "Houston Christian vs Rice",
+    # "Louisiana-Monroe vs Mississippi St."). Houston Christian is Houston Baptist
+    # renamed.
+    "The Citadel": "Citadel Bulldogs",
+    "Houston Christian": "Houston Baptist Huskies",
+    "Louisiana-Monroe": "UL Monroe Warhawks",
 }
 
 
