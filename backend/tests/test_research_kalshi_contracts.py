@@ -170,3 +170,126 @@ def test_raw_offer_excludes_a_bare_revision_without_exposing_sibling():
         ]
     )
     assert offered == {"a", "b"}
+
+
+@pytest.fixture
+def revisions(tmp_path):
+    from contextlib import closing
+
+    from tools.research_loop.schema import init_warehouse
+
+    path = tmp_path / "revisions.sqlite"
+    with closing(init_warehouse(path)) as db, db:
+        db.execute(
+            "INSERT INTO catalog_snapshots VALUES('fresh','2026-12-21T01:00:00Z','test',4,0,NULL)"
+        )
+        db.executemany(
+            """INSERT INTO market_atoms
+            (atom_id,snapshot_id,source,external_id,atom_kind,raw_title,canonical_proposition,
+            book_valid,taste_valid,twin_equivalence_id,entailment_group_id,story_cluster_id,cv_fold)
+            VALUES(:id,'fresh',:source,:ticker,'binary_market',:id,:id,1,1,:id,:id,:id,1)""",
+            [
+                {"id": "target", "source": "kalshi", "ticker": "M"},
+                {"id": "sibling", "source": "kalshi", "ticker": "E:N"},
+                {"id": "prefix", "source": "kalshi", "ticker": "E"},
+                {"id": "other", "source": "polymarket", "ticker": "M"},
+            ],
+        )
+    return path
+
+
+@pytest.mark.parametrize("prior,current", [("E:M", "M"), ("M", "E:M"), ("M", "M")])
+@pytest.mark.parametrize("reserved", [False, True])
+def test_fresh_screen_blocks_revisions_even_when_prior_row_is_gone(
+    revisions, prior, current, reserved, monkeypatch
+):
+    from contextlib import closing
+    from datetime import datetime
+
+    from tools.research_loop import prospective
+    from tools.research_loop.exposure import offer_components
+    from tools.research_loop.fresh_trial import FreshTrial
+    from tools.research_loop.schema import init_warehouse
+
+    class TrialClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            stamp = cls(2026, 12, 22, tzinfo=UTC)
+            return stamp.astimezone(tz) if tz else stamp.replace(tzinfo=None)
+
+    monkeypatch.setattr(prospective, "datetime", TrialClock)
+    with closing(init_warehouse(revisions)) as db, db:
+        db.execute(
+            "UPDATE market_atoms SET external_id=? WHERE atom_id='target'", (current,)
+        )
+        for grader in ("first", "second"):
+            blocked, groups = offer_components(db, grader)
+            evidence = {
+                "grader_id": grader,
+                "snapshot_id": "fresh",
+                "through_wave": 10,
+                "public_inventory": True,
+                "complete_history": True,
+                "scores": {},
+                "waves": {str(w): [{"atom_id": f"old{w}"}] for w in range(1, 11)},
+                "reserved": [{"atom_id": "reserve"}],
+                "screen": {k: {"entity_cluster": f"cluster {k}"} for k in groups},
+                "first_public_at": {k: "2026-12-20T01:00:00Z" for k in groups},
+            }
+            bucket = evidence["reserved"] if reserved else evidence["waves"]["7"]
+            bucket.append(
+                {"atom_id": "prior", "source": "kalshi", "external_id": prior}
+            )
+            trial = FreshTrial(
+                db,
+                evidence,
+                groups,
+                blocked,
+                grader,
+                prospective.datetime.now(UTC),
+            )
+            assert trial.allowed == {"sibling", "prefix", "other"}
+            assert trial.partition["target"] is None
+
+
+@pytest.mark.parametrize("side", ["left_keys", "right_keys"])
+def test_rejected_display_still_records_exposure_without_admitting_vote(
+    revisions, side
+):
+    from contextlib import closing
+
+    from tests.test_research_grade_checks import _comparison
+    from tests.test_research_prospective import write
+    from tools.research_loop.exposure import offer_components
+    from tools.research_loop.reconcile import reconcile_all_grades
+    from tools.research_loop.schema import init_warehouse
+
+    row = _comparison()
+    row["shown"]["position"] += 1
+    row["shown"]["comparison"][side] = ["fun:kalshi:E:M"]
+    page = write(
+        revisions.parent / "comparison.json",
+        {
+            "grades": [row],
+            "count": 1,
+            "total": 1,
+            "offset": 0,
+            "limit": 50,
+            "has_more": False,
+        },
+    )
+    reconcile_all_grades(
+        revisions,
+        revisions.parent / "missing.sqlite",
+        sources_config={"comparisons_861": page},
+        founder_id=row["grader_id"],
+    )
+    with closing(init_warehouse(revisions)) as db:
+        assert db.execute("SELECT count(*) FROM unified_judgments").fetchone()[0] == 0
+        assert offer_components(db, "unrelated")[0] == set()
+        assert offer_components(db, row["grader_id"])[0] == {"target"}
+        identities = {r[0] for r in db.execute("SELECT identity FROM comparison_keys")}
+        assert {
+            choice_identity("fun:kalshi:E:M"),
+            choice_identity("fun:kalshi:M"),
+        } <= identities
