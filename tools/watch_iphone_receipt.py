@@ -190,6 +190,7 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--suite-name", default="All tests")
     parser.add_argument("--min-tests", default=1, type=int)
+    parser.add_argument("--part", type=Path, help="JSON that says which half ran, if one did")
     args = parser.parse_args()
     receipt, failure_message = build_receipt(
         args.log.read_text(errors="replace"),
@@ -198,10 +199,17 @@ def main() -> None:
         suite_name=args.suite_name,
         min_tests=args.min_tests,
     )
+    part = json.loads(args.part.read_text()) if args.part else {}
+    if part.get("half"):
+        receipt["part"] = part
+        if receipt["verdict"] == "PASS":
+            receipt["verdict"] = "HALF PASS"
     args.output.write_text(json.dumps(receipt, indent=2) + "\n")
     if failure_message is not None:
         raise SystemExit(failure_message)
     print(f"Source: {args.sha}\n{receipt['summary']}")
+    if "part" in receipt:
+        print("This is one half of the suite, not the whole. The other half runs on the next night.")
 
 
 if __name__ == "__main__":
