@@ -163,7 +163,7 @@ describe("evals freshness registry (Call 572)", () => {
     expect(report.counts.unavailable).toBe(1); // watchers: 9 fresh, 0 overdue, 3 missing
     // Partial coverage (9 fresh, 0 overdue, 3 missing) must stay unavailable at group level.
     expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("unavailable");
-    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T14:29:04Z");
+    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T15:12:06Z");
     expect(report.watcherSummary).toMatchObject({
       total: 12,
       fresh: 9,
@@ -187,11 +187,11 @@ describe("evals freshness registry (Call 572)", () => {
     const anchorPast = evaluateEvalsFreshness(pastAnchor48h, buildDefaultEvalSources());
     expect(anchorPast.watcherSummary).toMatchObject({ fresh: 8, overdue: 1, missing: 3, status: "overdue" });
 
-    const atMatching48h = new Date("2026-12-25T14:29:04Z");
+    const atMatching48h = new Date("2026-12-25T15:12:06Z");
     const matchingExact = evaluateEvalsFreshness(atMatching48h, buildDefaultEvalSources());
     expect(matchingExact.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
 
-    const pastMatching48h = new Date("2026-12-25T14:29:05Z");
+    const pastMatching48h = new Date("2026-12-25T15:12:07Z");
     const matchingPast = evaluateEvalsFreshness(pastMatching48h, buildDefaultEvalSources());
     expect(matchingPast.watcherSummary).toMatchObject({ fresh: 0, overdue: 9, missing: 3, status: "overdue" });
 

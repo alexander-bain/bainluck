@@ -61,9 +61,9 @@
     },
     "matching-reconciliation": {
       "run": {
-        "quote": "Still RED: 8 near-term event/source pair(s) have an open linked market with a stored price but no win-prob snapshot for that event and source — a priced source the curve writer has not drawn (fingerprint `c1da0eff8f8a`).",
-        "from": "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7996308091",
-        "posted_at": "2026-12-23T14:29:04Z",
+        "quote": "Still RED: 4 near-term event/source pair(s) have an open linked market with a stored price but no win-prob snapshot for that event and source — a priced source the curve writer has not drawn (fingerprint `c1da0eff8f8a`).",
+        "from": "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7997716988",
+        "posted_at": "2026-12-23T15:12:06Z",
         "kind": "reported"
       },
       "earlier": {
