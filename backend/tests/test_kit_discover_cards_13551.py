@@ -32,7 +32,7 @@ SET = json.loads(FIXTURE.read_text(encoding="utf-8"))
 CARDS = {c["case"]: c for c in SET["cards"]}
 NOW = datetime.fromisoformat(SET["now"])
 #: The website's test names the same one, so neither copy changes alone.
-FINGERPRINT = "6527a670e1185a47b678d0bbbe5a522c4ebc832945ec9503eae90dda591453a4"
+FINGERPRINT = "961a57a37d5e2e4c5748a25db3f12cc991e8a0dcb17d95e7e9da99491e5cbf08"
 
 
 class InventedPictures:
@@ -211,9 +211,35 @@ def test_a_row_with_its_result_keeps_todays_card(result: dict[str, Any]) -> None
     assert _build(item)["reason"] == "A row on this card already has its result"
 
 
-def test_a_shown_member_that_is_over_keeps_todays_card() -> None:
-    item = _item("stack")
-    _members(item)[0]["status"] = "resolved"
+@pytest.mark.parametrize(
+    ("case", "over"),
+    [
+        ("stack", {"status": "resolved"}),
+        ("stack", {"deadline_member": {"settlement": {"is_settled": True}}}),
+        ("stack", {"deadline_member": {"settlement": {"is_trading_closed": True}}}),
+        ("slate", {"completed_at": "2020-03-02T05:00:00Z"}),
+    ],
+)
+def test_a_shown_member_that_is_over_keeps_todays_card(
+    case: str, over: dict[str, Any]
+) -> None:
+    item = _item(case)
+    _members(item)[0]["deadline_member"] = {
+        "settlement": {"is_settled": False, "result": None}
+    }
+    assert _build(item)["fits"]
+    _members(item)[0].update(over)
+    assert _build(item)["reason"] == "A member of this card already has its result"
+
+
+def test_a_market_that_does_not_say_how_many_can_win_ends_with_its_first_winner() -> (
+    None
+):
+    item = _item("long_field")
+    field = _members(item)[0]
+    field["top_outcomes"][1]["is_winner"] = True  # an outcome that no row prints
+    assert _build(item)["fits"]
+    field.pop("mutually_exclusive")
     assert not _build(item)["fits"]
 
 
@@ -257,6 +283,90 @@ def test_a_market_that_has_its_result_but_still_says_open_is_not_a_chance() -> N
     one_answer = _item("axis")
     _members(one_answer)[0]["top_outcomes"][2]["is_winner"] = True
     assert not _build(one_answer)["fits"]
+
+
+def _tried(trial: dict[str, Any]) -> dict[str, Any]:
+    """The invented card with one row's chance, and maybe a result, changed as the feed would."""
+    item = _item(trial["case"])
+    row = _machinery_rows(item)[trial["place"]]
+    outcomes = next(m for m in _members(item) if m["id"] == row["market_id"])[
+        "top_outcomes"
+    ]
+    shown = next(o for o in outcomes if o["id"] == row["outcome_id"])
+    for holder in (row, item["data"]["roundup"]["rows"][trial["place"]], shown):
+        holder.update(probability=trial["raw"], rendered_percent=trial["percent"])
+        holder.pop("unfloored_percent", None)
+    if trial["won"] == "shown":
+        shown["is_winner"] = True
+    if trial["won"] == "other":
+        next(o for o in outcomes if o is not shown)["is_winner"] = True
+    return item
+
+
+def test_one_in_n_is_drawn_for_open_chances_of_a_true_1_percent_and_no_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the address's own function, one row changed at a time, in each of three places.
+
+    0.4%, 0.6% and 0.99% all print as 1%, and none of them is "1 in 100". A row whose own
+    outcome has won shows a result on today's card; another winner of its field does not count.
+    """
+    monkeypatch.setattr(kit, "discover_art_resolver", InventedPictures)
+    monkeypatch.setattr(
+        "app.routes.containers.KIT_DISCOVER_MAX_CARDS", len(SET["trials"])
+    )
+    from app.routes.containers import _build_kit_discover_answers
+
+    cards = [{"key": str(n), "item": _tried(t)} for n, t in enumerate(SET["trials"])]
+    answers = _build_kit_discover_answers(json.dumps({"cards": cards}).encode())[
+        "cards"
+    ]
+    for n, trial in enumerate(SET["trials"]):
+        answer = answers[str(n)]
+        assert ('"one_in_n"' in json.dumps(answer)) is trial["long_shot"], trial
+        if trial["won"] == "shown":
+            assert (
+                not answer["fits"] and "already has its result" in answer["reason"]
+            ), trial
+        if trial["long_shot"]:
+            marks = answer["kit_card"]["body"]["items"][trial["place"]]["marks"]
+            shown = [m["display"] for m in marks if m["mark"] == "number"]
+            assert shown == [
+                f"1 in {round(100 / trial['percent'])}",
+                f"{trial['percent']}%",
+            ]
+
+
+def test_the_trials_cover_what_was_asked() -> None:
+    kinds = [
+        (t["case"], t["won"], t["percent"] > 1, t["long_shot"]) for t in SET["trials"]
+    ]
+    assert {k: kinds.count(k) for k in kinds} == {
+        ("long_field", "shown", True, False): 9,
+        ("long_shots", "shown", True, False): 9,
+        ("long_field", None, True, True): 9,
+        ("long_shots", None, True, True): 9,
+        ("long_field", "other", True, True): 3,
+        ("long_shots", None, False, False): 9,
+        ("long_shots", None, False, True): 6,
+    }
+
+
+def test_a_row_without_an_outcome_id_is_matched_by_its_name() -> None:
+    """An award row names its film and no id. The film that won is a result, another film is not."""
+    item = _item("grid")
+    nominees = _members(item)[1]["top_outcomes"]
+    assert all(o.get("id") is None for o in nominees)
+    nominees[3]["is_winner"] = True  # Copper Moon, which today's card does not print
+    assert _build(item)["reason"] != "A row on this card already has its result"
+    nominees[0]["is_winner"] = True
+    assert _build(item)["reason"] == "A row on this card already has its result"
+
+
+def test_a_card_without_rows_keeps_todays_look_once_an_outcome_has_won() -> None:
+    item = _item("tiles")
+    _members(item)[0]["top_outcomes"][0]["is_winner"] = True
+    assert _build(item)["reason"] == "A member of this card already has its result"
 
 
 def test_a_decided_award_stage_keeps_todays_card() -> None:
@@ -517,10 +627,16 @@ def test_the_address_is_matched_before_a_collection_of_that_name() -> None:
 
 
 def _write_answers() -> None:
-    cards = [{**c, "answer": _build(copy.deepcopy(c["item"]))} for c in SET["cards"]]
-    lines = ",\n".join(json.dumps(card, ensure_ascii=False) for card in cards)
-    head = json.dumps({k: v for k, v in SET.items() if k != "cards"})[:-1]
-    FIXTURE.write_text(f'{head}, "cards": [\n{lines}\n]}}\n', encoding="utf-8")
+    SET["cards"] = [
+        {**c, "answer": _build(copy.deepcopy(c["item"]))} for c in SET["cards"]
+    ]
+    lists = {
+        key: ",\n".join(json.dumps(x, ensure_ascii=False) for x in SET[key])
+        for key in ("cards", "trials")
+    }
+    head = json.dumps({k: v for k, v in SET.items() if k not in lists})[:-1]
+    tail = ", ".join(f'"{key}": [\n{lines}\n]' for key, lines in lists.items())
+    FIXTURE.write_text(f"{head}, {tail}}}\n", encoding="utf-8")
     print(hashlib.sha256(FIXTURE.read_bytes()).hexdigest())
 
 

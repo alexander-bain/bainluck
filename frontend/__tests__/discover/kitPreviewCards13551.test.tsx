@@ -14,16 +14,40 @@ import INVENTED from "../fixtures/kitDiscover13551.json";
 type Answer = { fits: boolean; layout: string | null; kit_card: Record<string, unknown> | null };
 type Card = { case: string; item: FeedItem; answer: Answer };
 type Answers = Record<string, unknown>;
+type Trial = {
+  case: string;
+  place: number;
+  raw: number;
+  percent: number;
+  won: "shown" | "other" | null;
+};
 
 /** The server's test names the same one, so neither copy changes alone. */
-const FINGERPRINT = "6527a670e1185a47b678d0bbbe5a522c4ebc832945ec9503eae90dda591453a4";
-const SET = INVENTED as unknown as { now: string; cards: Card[] };
+const FINGERPRINT = "961a57a37d5e2e4c5748a25db3f12cc991e8a0dcb17d95e7e9da99491e5cbf08";
+const SET = INVENTED as unknown as { now: string; cards: Card[]; trials: Trial[] };
 const CARDS = SET.cards;
 const idOf = (item: FeedItem) => String((item.data as { id: string }).id);
 const copyOf = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 const named = (name: string) => copyOf(CARDS.find((c) => c.case === name)!);
 const stored = (cards: Card[]): Answers =>
   Object.fromEntries(cards.map((c) => [idOf(c.item), c.answer]));
+/** The invented card with one row's chance, and maybe a result, changed as the feed would. */
+function tried(trial: Trial): FeedItem {
+  const { item } = named(trial.case);
+  const data = item.data as Record<string, any>;
+  const row = data.roundup.machinery_card.rows[trial.place];
+  const outcomes: Record<string, any>[] = data.items.find(
+    (m: { data: { id: number } }) => m.data.id === row.market_id,
+  ).data.top_outcomes;
+  const shown = outcomes.find((o) => o.id === row.outcome_id)!;
+  for (const holder of [row, data.roundup.rows[trial.place], shown]) {
+    Object.assign(holder, { probability: trial.raw, rendered_percent: trial.percent });
+    delete holder.unfloored_percent;
+  }
+  if (trial.won === "shown") shown.is_winner = true;
+  if (trial.won === "other") outcomes.find((o) => o !== shown)!.is_winner = true;
+  return item;
+}
 const FITTING = CARDS.filter((c) => c.answer.fits).map((c) => c.case);
 
 jest.mock("next/link", () => ({
@@ -241,6 +265,26 @@ describe("the owner's page", () => {
       "resolved";
     await page.draw([settled]);
     expect(page.kit(item)).toBeNull();
+  });
+});
+
+describe("what the server judges by", () => {
+  it("every raw chance and every result is sent as the page holds it", () => {
+    const { sentCard } =
+      require("@/lib/discover/kitPreview") as typeof import("@/lib/discover/kitPreview");
+    for (const trial of SET.trials) {
+      const held = tried(trial).data as Record<string, any>;
+      const sent = JSON.parse(sentCard(tried(trial))!.body).data;
+      const { machinery_card: card, rows } = sent.roundup;
+      expect(card.rows).toEqual(held.roundup.machinery_card.rows);
+      expect(card.rows[trial.place].probability).toBe(trial.raw);
+      expect(rows).toEqual(held.roundup.rows);
+      const outcomes = (data: Record<string, any>) =>
+        data.items.map((m: Record<string, any>) => m.data.top_outcomes);
+      expect(outcomes(sent)).toEqual(outcomes(held));
+      const winners = outcomes(sent).flat().filter((o: { is_winner: boolean }) => o.is_winner);
+      expect(winners).toHaveLength(trial.won ? 1 : 0);
+    }
   });
 });
 

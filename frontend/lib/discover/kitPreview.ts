@@ -72,6 +72,7 @@ const SENT_OF_A_GAME = [
   "home_art",
   "away_art",
   "commence_time",
+  "completed_at",
   "status",
   "is_live",
   "winner",
@@ -81,6 +82,8 @@ const SENT_OF_A_GAME = [
 ];
 /** Set only when something on the card has its result. */
 const RESULT_MARKS = new Set([
+  "completed_at",
+  "is_settled",
   "is_winner",
   "resolved",
   "result",

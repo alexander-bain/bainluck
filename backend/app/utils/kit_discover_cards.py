@@ -27,7 +27,7 @@ import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 from functools import lru_cache
-from typing import Any
+from typing import Any, NamedTuple
 
 from app.utils.container_machinery import (
     _default_art_resolver,
@@ -60,11 +60,23 @@ _RESULT_KEYS = (
     "is_winner",
     "is_resolved",
     "resolved",
+    "completed_at",
 )
-#: Heavy event fields the kit never draws; the page may send them, nobody copies them.
+#: Event fields the builder must not see: heavy ones it never draws, and the raw
+#: chance, which it would round by itself. A game's printed pair is given instead.
 _UNUSED_EVENT_KEYS = frozenset(
-    {"bookmaker_odds", "espn", "highlight", "metadata", "ei", "pulse"}
+    {
+        "bookmaker_odds",
+        "ei",
+        "espn",
+        "hero_probability",
+        "hero_probability_away",
+        "highlight",
+        "metadata",
+        "pulse",
+    }
 )
+_UNUSED_ROW_KEYS = frozenset({"away_prob", "away_short", "home_prob", "home_short"})
 _ASKS = re.compile(
     r"^(will|when|who|whom|whose|what|which|where|why|how|is|are|was|were|do|does|did|can|could|has|have)\b",
     re.IGNORECASE,
@@ -155,12 +167,23 @@ def _is_over(row: Mapping[str, Any]) -> bool:
     """True for a market or game that has ended, or a row that shows a result."""
     if str(row.get("status") or "").strip().lower() in _FINISHED:
         return True
+    deadline = row.get("deadline_member")
+    settlement = deadline.get("settlement") if isinstance(deadline, dict) else None
+    if isinstance(settlement, dict) and any(
+        settlement.get(key) for key in ("is_settled", "is_trading_closed", "result")
+    ):
+        return True
     return any(row.get(key) for key in _RESULT_KEYS)
 
 
 def _is_decided(outcome: Mapping[str, Any]) -> bool:
     """An outcome with a result, or priced at exactly 0 or 1, is not a chance any more."""
     return _is_over(outcome) or _number(outcome.get("probability")) in (0.0, 1.0)
+
+
+def _has_won(outcome: Mapping[str, Any]) -> bool:
+    won = outcome.get("is_winner") or outcome.get("winner")
+    return bool(won) or _number(outcome.get("probability")) == 1.0
 
 
 def _has_ended(card: Mapping[str, Any]) -> bool:
@@ -174,10 +197,31 @@ def _has_ended(card: Mapping[str, Any]) -> bool:
     outcomes = _dicts(card.get("top_outcomes"))
     if outcomes and {_norm(o.get("name")) for o in outcomes} <= {"yes", "no"}:
         return any(_is_decided(o) for o in outcomes)
-    return card.get("mutually_exclusive") is True and any(
-        o.get("is_winner") or o.get("winner") or _number(o.get("probability")) == 1.0
-        for o in outcomes
-    )
+    # A market that does not say whether several can win is read as one answer.
+    return card.get("mutually_exclusive") is not False and any(map(_has_won, outcomes))
+
+
+class _Chance(NamedTuple):
+    """A chance as the page holds it: the raw number, and the percent printed for it.
+
+    The set builder decides on the raw number (a "1 in N" needs a true 1%) and
+    prints the percent, so one never stands in for the other.
+    """
+
+    raw: Any
+    percent: int
+
+    def on(self, holder: Mapping[str, Any]) -> dict[str, Any]:
+        printed = {"rendered_percent": self.percent, "unfloored_percent": self.percent}
+        return {**holder, "probability": self.raw, **printed}
+
+
+class _PrintedRow(NamedTuple):
+    market: Any
+    outcome: Any
+    name: str
+    raw: Any
+    percent: int | None
 
 
 def _source_keys(card: Mapping[str, Any]) -> set[str]:
@@ -261,25 +305,74 @@ class _PageCard:
             on_the_card = not self.rows or (kind, card["id"]) in shown
             if on_the_card and (kind, card["id"]) in self.ended:
                 raise _KeepsToday("A member of this card already has its result")
+        # Asked before a decided outcome is taken out of its member, below.
+        if any(self._shows_a_result(row) for row in self._printed_rows()):
+            raise _KeepsToday("A row on this card already has its result")
+        if not self.rows and any(
+            _has_won(o) for _k, c in self.members for o in _dicts(c.get("top_outcomes"))
+        ):
+            raise _KeepsToday("A member of this card already has its result")
 
-    def _printed_market_percents(self) -> dict[tuple[Any, str], int]:
-        """``(market, outcome) -> percent`` for every outcome today's card prints."""
-        printed: dict[tuple[Any, str], int] = {}
-        for row in reversed(self.rows):
-            market, pct = row.get("market_id"), page_percent(row)
-            if market is None or pct is None:
-                continue
-            outcome = row.get("outcome_id")
-            printed[(market, "leader" if outcome is None else f"id:{outcome}")] = pct
+    def _printed_rows(self) -> Iterator[_PrintedRow]:
+        """Every market row today's card prints, an award's two stages included."""
         for entry in _dicts(self.paired.get("entries")):
             for stage in ("stage_1", "stage_2"):
                 served = self.paired.get(f"{stage}_market") or {}
-                market = entry.get(f"{stage}_market_id") or served.get("id")
-                name = entry.get(f"{stage}_outcome") or entry.get("subject")
-                pct = page_percent(entry, prefix=f"{stage}_")
-                if market is not None and pct is not None:
-                    printed[(market, f"name:{_norm(name)}")] = pct
+                yield _PrintedRow(
+                    market=entry.get(f"{stage}_market_id") or served.get("id"),
+                    outcome=entry.get(f"{stage}_outcome_id"),
+                    name=_norm(entry.get(f"{stage}_outcome") or entry.get("subject")),
+                    raw=entry.get(f"{stage}_probability"),
+                    percent=page_percent(entry, prefix=f"{stage}_"),
+                )
+        for row in self.rows:
+            yield _PrintedRow(
+                market=row.get("market_id"),
+                outcome=row.get("outcome_id"),
+                name=_norm(row.get("name") or row.get("label")),
+                raw=row.get("probability"),
+                percent=page_percent(row),
+            )
+
+    def _printed_chances(self) -> dict[tuple[Any, str], _Chance]:
+        """``(market, outcome) -> chance`` for every outcome today's card prints."""
+        printed: dict[tuple[Any, str], _Chance] = {}
+        for row in self._printed_rows():
+            if row.market is None or row.percent is None:
+                continue
+            keys = [f"id:{row.outcome}"]
+            if row.outcome is None:
+                keys = [f"name:{row.name}", "leader"]
+            for key in keys:
+                printed.setdefault((row.market, key), _Chance(row.raw, row.percent))
         return printed
+
+    def _shows_a_result(self, row: _PrintedRow) -> bool:
+        """Has the very outcome this row prints its result, in any copy of its market?
+
+        Another outcome of the field may have won: that leaves this row alone.
+        """
+        for kind, card in self.members:
+            if kind == "event" or card["id"] != row.market:
+                continue
+            outcomes = _dicts(card.get("top_outcomes"))
+            same = [
+                o
+                for o in outcomes
+                if row.outcome is not None and str(o.get("id")) == str(row.outcome)
+            ] or [
+                o
+                for o in outcomes
+                if (name := _norm(o.get("name")))
+                and (row.name == name or row.name.endswith((f" · {name}", f": {name}")))
+            ]
+            if any(_is_decided(o) for o in same):
+                return True
+            if not same and any(_has_won(o) for o in outcomes):
+                return (
+                    True  # one has won, and the row does not say whether it is the one
+                )
+        return False
 
     def _event_percents(self, card: Mapping[str, Any]) -> tuple[int, int] | None:
         """``(home, away)`` as today's card prints this game, or None when it does not."""
@@ -303,7 +396,7 @@ class _PageCard:
     # -- what the builder is given -------------------------------------------
 
     def _market_input(
-        self, card: dict[str, Any], printed: Mapping[tuple[Any, str], int]
+        self, card: dict[str, Any], printed: Mapping[tuple[Any, str], _Chance]
     ) -> dict[str, Any] | None:
         outcomes = [o for o in _dicts(card.get("top_outcomes")) if not _is_decided(o)]
         if not outcomes:
@@ -319,16 +412,17 @@ class _PageCard:
             priced.sort(key=lambda po: -(po[0] if po[0] is not None else -1))
         rows = []
         for idx, (pct, outcome) in enumerate(priced):
+            chance = None if pct is None else _Chance(outcome.get("probability"), pct)
             for key in (
                 f"id:{outcome.get('id')}",
                 f"name:{_norm(outcome.get('name'))}",
                 "leader" if idx == 0 else "",
             ):
-                pct = printed.get((card["id"], key), pct) if key else pct
-            if pct is None:
+                chance = printed.get((card["id"], key), chance) if key else chance
+            if chance is None:
                 continue
-            self.percents.add(pct)
-            rows.append({**outcome, "probability": pct / 100, "rendered_percent": pct})
+            self.percents.add(chance.percent)
+            rows.append(chance.on(outcome))
         if not rows:
             return None
         out = {**card, "top_outcomes": rows}
@@ -349,9 +443,7 @@ class _PageCard:
                 if pct is None or _is_decided(rung):
                     continue
                 self.percents.add(pct)
-                points.append(
-                    {**rung, "probability": pct / 100, "rendered_percent": pct}
-                )
+                points.append(_Chance(rung.get("probability"), pct).on(rung))
             out["discover_card"] = {**discover, "threshold_points": points}
         return out
 
@@ -362,8 +454,7 @@ class _PageCard:
         self._read_codes(card)
         self.percents.update(percents)
         out = {k: v for k, v in card.items() if k not in _UNUSED_EVENT_KEYS}
-        out["hero_probability"] = percents[0] / 100
-        return out
+        return {**out, "home_pct": percents[0], "away_pct": percents[1]}
 
     def _read_codes(self, card: Mapping[str, Any]) -> None:
         """Each team's real short code: its record's, else the one on its crest."""
@@ -387,15 +478,12 @@ class _PageCard:
                 )
             self._read_codes(row)
             self.percents.update((home, away))
-            out = {
-                k: v for k, v in row.items() if k not in ("home_short", "away_short")
-            }
-            return {**out, "home_prob": home / 100, "away_prob": away / 100}
+            return {k: v for k, v in row.items() if k not in _UNUSED_ROW_KEYS}
         pct = page_percent(row)
         if pct is None:
             return row
         self.percents.add(pct)
-        return {**row, "probability": pct / 100, "rendered_percent": pct}
+        return _Chance(row.get("probability"), pct).on(row)
 
     def builder_inputs(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """``(bundle, collection)`` for the set builder, holding only the page's numbers.
@@ -405,7 +493,7 @@ class _PageCard:
         carries every member of its set.
         """
         self._refuse_shown_results()
-        printed = self._printed_market_percents()
+        printed = self._printed_chances()
         items: list[dict[str, Any]] = []
         section: list[dict[str, Any]] = []
         for kind, card in self.members:
@@ -629,6 +717,13 @@ def _refuse_untrue(card: dict[str, Any], page: _PageCard, now: datetime) -> None
                 "no",
             }:
                 raise _KeepsToday("A countdown row has several answers and names none")
+    if any(mark.get("unit") == "one_in_n" for mark in _marks(body)):
+        # "1 in 100" needs a true 1%. The builder may know only the percent, and 0.6% prints as 1%.
+        drawn_rows = len(_dicts(body.get("items")))
+        for row in _dicts(page.machinery.get("rows"))[:drawn_rows]:
+            raw = _number(row.get("probability"))
+            if raw is None or not 0.01 <= raw < 1:
+                raise _KeepsToday('A chance under 1% is not drawn as "1 in N"')
     for mark in _marks(body):
         deadline = mark.get("deadline_iso")
         if isinstance(deadline, str) and datetime.fromisoformat(deadline) <= now:
