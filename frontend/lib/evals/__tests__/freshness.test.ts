@@ -16,7 +16,7 @@ import { loadScoreboard } from "@/lib/evals/scoreboard";
 import { loadWatchers, watcherHealth, type WatcherList } from "@/lib/evals/watchers";
 
 describe("evals freshness registry (Call 572)", () => {
-  const PINNED_NOW = new Date("2026-12-22T19:00:00Z");
+  const PINNED_NOW = new Date("2026-12-23T01:00:00Z");
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -103,9 +103,9 @@ describe("evals freshness registry (Call 572)", () => {
   it("recovers cleanly when late data arrives with a newer evidence date", () => {
     const list = loadWatchers()!;
     const current = watcherHealth(list, PINNED_NOW);
-    expect(current.working).toBe(1); // matching-reconciliation advanced to Dec 22
-    expect(current.foundProblems).toBe(1);
-    expect(current.overdue).toBe(8);
+    expect(current.working).toBe(8); // watchdog, matching, anchor, flow, tournament, horizon, board, schedule
+    expect(current.foundProblems).toBe(8);
+    expect(current.overdue).toBe(1);
     expect(current.unknown).toBe(3);
 
     const recoveredList: WatcherList = {
@@ -147,13 +147,13 @@ describe("evals freshness registry (Call 572)", () => {
     const report = evaluateEvalsFreshness(PINNED_NOW, buildDefaultEvalSources());
     expect(report.counts.total).toBe(17);
     expect(report.counts.unavailable).toBe(0);
-    // Partial refresh (1 fresh, 8 overdue, 3 missing) must stay overdue at group level.
+    // Partial refresh (8 fresh, 1 overdue, 3 missing) must stay overdue at group level.
     expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("overdue");
-    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-22T18:12:05Z");
+    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T00:47:31Z");
     expect(report.watcherSummary).toMatchObject({
       total: 12,
-      fresh: 1,
-      overdue: 8,
+      fresh: 8,
+      overdue: 1,
       stopped: 0,
       missing: 3,
       status: "overdue",
@@ -164,25 +164,50 @@ describe("evals freshness registry (Call 572)", () => {
     expect(report.entries.find((e) => e.id === "combinations-study")?.status).toBe("dated_study");
   });
 
-  it("flips matching-reconciliation at exact elapsed 48 hours and catches the 71-hour control", () => {
-    const at48hExact = new Date("2026-12-24T18:12:05Z");
-    const exactReport = evaluateEvalsFreshness(at48hExact, buildDefaultEvalSources());
-    expect(exactReport.watcherSummary.fresh).toBe(1);
-    expect(exactReport.watcherSummary.overdue).toBe(8);
-    expect(exactReport.watcherSummary.missing).toBe(3);
-    expect(exactReport.watcherSummary.status).toBe("overdue");
+  it("flips matching-reconciliation and data-quality-watchdog at exact elapsed 48 hours and catches the 71-hour control", () => {
+    // At Dec 24, 10:12:06 AM PT (Checker's explicit check), matching and watchdog both remain fresh.
+    const atDec24Morning = new Date("2026-12-24T18:12:06Z");
+    const dec24Morning = evaluateEvalsFreshness(atDec24Morning, buildDefaultEvalSources());
+    expect(dec24Morning.watcherSummary).toMatchObject({ fresh: 2, overdue: 7, missing: 3, status: "overdue" });
 
-    const past48h = new Date("2026-12-24T18:12:06Z");
-    const pastReport = evaluateEvalsFreshness(past48h, buildDefaultEvalSources());
-    expect(pastReport.watcherSummary.fresh).toBe(0);
-    expect(pastReport.watcherSummary.overdue).toBe(9);
-    expect(pastReport.watcherSummary.missing).toBe(3);
-    expect(pastReport.watcherSummary.status).toBe("overdue");
+    const atMatching48h = new Date("2026-12-25T00:12:09Z");
+    const matchingExact = evaluateEvalsFreshness(atMatching48h, buildDefaultEvalSources());
+    expect(matchingExact.watcherSummary.fresh).toBe(2); // matching + watchdog
+    expect(matchingExact.watcherSummary.overdue).toBe(7);
+    expect(matchingExact.watcherSummary.missing).toBe(3);
+    expect(matchingExact.watcherSummary.status).toBe("overdue");
 
-    // Checker's 71-hour control using Nov 17 matching-reconciliation run.
+    const pastMatching48h = new Date("2026-12-25T00:12:10Z");
+    const matchingPast = evaluateEvalsFreshness(pastMatching48h, buildDefaultEvalSources());
+    expect(matchingPast.watcherSummary.fresh).toBe(1); // watchdog alone remains
+    expect(matchingPast.watcherSummary.overdue).toBe(8);
+    expect(matchingPast.watcherSummary.missing).toBe(3);
+    expect(matchingPast.watcherSummary.status).toBe("overdue");
+
+    const atWatchdog48h = new Date("2026-12-25T00:47:31Z");
+    const watchdogExact = evaluateEvalsFreshness(atWatchdog48h, buildDefaultEvalSources());
+    expect(watchdogExact.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
+
+    const pastWatchdog48h = new Date("2026-12-25T00:47:32Z");
+    const watchdogPast = evaluateEvalsFreshness(pastWatchdog48h, buildDefaultEvalSources());
+    expect(watchdogPast.watcherSummary).toMatchObject({ fresh: 0, overdue: 9, missing: 3, status: "overdue" });
+
+    // Checker's 71-hour control when all dated watchers are reset to Nov 17/Nov 6.
     const novCopy = JSON.parse(JSON.stringify(WATCHERS_RAW));
-    const novMatching = novCopy.watchers.find((w: { id: string }) => w.id === "matching-reconciliation");
-    novMatching.verdict.run_at = "2026-11-17T13:28:08Z";
+    const novDates: Record<string, string> = {
+      "data-quality-watchdog": "2026-11-17T01:10:36Z",
+      "matching-reconciliation": "2026-11-17T13:28:08Z",
+      "anchor-schedule-sentinel-daily": "2026-11-17T06:44:35Z",
+      "flow-sentinel-daily": "2026-11-17T07:22:17Z",
+      "grid-sentinel-daily": "2026-11-06T07:42:15Z",
+      "tournament-register-sentinel-daily": "2026-11-17T07:46:59Z",
+      "horizon-sentinel-daily": "2026-11-17T07:47:08Z",
+      "board-sentinel-daily": "2026-11-17T07:59:39Z",
+      "schedule-sentinel-daily": "2026-11-17T08:00:40Z",
+    };
+    for (const w of novCopy.watchers) {
+      if (w.verdict && novDates[w.id]) w.verdict.run_at = novDates[w.id];
+    }
     const at71h = new Date("2026-11-20T12:28:08Z");
     const summary71 = evaluateWatchersFreshness(novCopy, at71h);
     expect(summary71).toMatchObject({ fresh: 0, overdue: 9, missing: 3, status: "overdue" });
@@ -190,8 +215,8 @@ describe("evals freshness registry (Call 572)", () => {
     const novList: WatcherList = {
       ...baseList,
       watchers: baseList.watchers.map((w) =>
-        w.id === "matching-reconciliation" && w.verdict
-          ? { ...w, verdict: { ...w.verdict, runAt: "2026-11-17T13:28:08Z" } }
+        w.verdict && novDates[w.id]
+          ? { ...w, verdict: { ...w.verdict, runAt: novDates[w.id] } }
           : w
       ),
     };
@@ -203,18 +228,18 @@ describe("evals freshness registry (Call 572)", () => {
     const script = path.resolve(process.cwd(), "scripts", "check-evals-freshness.mjs");
     const out = execFileSync(
       process.execPath,
-      [script, "--as-of", "2026-12-22T16:00:00-08:00", "--json", "--skip-scoreboard-diff"],
+      [script, "--as-of", "2026-12-22T17:00:00-08:00", "--json", "--skip-scoreboard-diff"],
       { encoding: "utf8" }
     );
     const parsed = JSON.parse(out);
     expect(parsed.entries.find((e: { id: string }) => e.id === "watchers").status).toBe("overdue");
     expect(parsed.entries.find((e: { id: string }) => e.id === "speed").ownerLane).toBe("Builder E");
-    expect(parsed.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
+    expect(parsed.watcherSummary).toMatchObject({ fresh: 8, overdue: 1, missing: 3, status: "overdue" });
 
-    // Confirm Pacific inventoryDate matches 2026-12-22 even though UTC is 2026-12-23T00:00:00Z.
+    // Confirm Pacific inventoryDate matches 2026-12-22 even though UTC is 2026-12-23T01:00:00Z.
     const outWithDiff = execFileSync(
       process.execPath,
-      [script, "--as-of", "2026-12-22T16:00:00-08:00", "--json"],
+      [script, "--as-of", "2026-12-22T17:00:00-08:00", "--json"],
       { encoding: "utf8" }
     );
     const parsedDiff = JSON.parse(outWithDiff);
