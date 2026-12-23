@@ -47,7 +47,11 @@ from app.utils.resolution_authority import (
 from app.utils.kalshi_fabricated_loss import RETRACTION_SOURCE
 from app.utils.kalshi_retention import PROVABLY_PURGED_AGE_DAYS
 from app.utils.box_score_capture import box_is_live_capture
-from app.utils.datagolf_ids import DataGolfId, parse_datagolf_id  # #13985
+from app.utils.datagolf_ids import (  # #13985
+    DataGolfId,
+    datagolf_id,
+    parse_datagolf_id,
+)
 from app.utils.price_change_stamp import price_changed_at_value
 from app.utils.soccer_three_way import (  # #1011
     SOCCER_THREE_WAY_CONTRACT,
@@ -7041,6 +7045,14 @@ async def _resolve_kalshi_period_props():
     return stats
 
 
+#: #13985: the DataGolf rows (`fm`) whose tournament was played in one calendar year.
+#: The same three dates, in the same order, as `tasks/datagolf.py::edition_rows`.
+_DATAGOLF_PLAYED_IN_SQL = """
+    COALESCE(fm.commence_time, fm.resolution_date, fm.created_at) >= :year_start
+    AND COALESCE(fm.commence_time, fm.resolution_date, fm.created_at) < :year_end
+"""
+
+
 async def _resolve_golf_from_historical_outrights():
     """Resolve DataGolf golf outcomes using historical outrights settlement data.
 
@@ -7051,7 +7063,9 @@ async def _resolve_golf_from_historical_outrights():
     This is MORE authoritative than leaderboard inference because it uses
     the sportsbook's own settlement — no position parsing or cut-line guessing.
 
-    Processes all tours (pga, euro, kft, liv, opp, alt) and years 2025-2026.
+    Processes all tours (pga, euro, kft, liv, opp, alt), this calendar year and last.
+    DataGolf reuses an event id every year, so each year's results only ever grade the
+    rows that began in that year (#13985).
     """
     import asyncio
     from app.services.datagolf_api import DataGolfAPIService
@@ -7089,7 +7103,8 @@ async def _resolve_golf_from_historical_outrights():
         make_cut_codes = ["make_cut", "mc"]
         # Books to try for make_cut (not all books carry all markets)
         books_to_try = ["pinnacle", "bet365", "fanduel", "betmgm"]
-        years = [2026, 2025]
+        this_year = datetime.now(timezone.utc).year
+        years = [this_year, this_year - 1]
 
         for tour in tours:
             # Get event list for this tour
@@ -7114,17 +7129,27 @@ async def _resolve_golf_from_historical_outrights():
                     continue
 
                 stats["events_checked"] += 1
+                year = int(cal_year)
+                played_in = {
+                    "year_start": datetime(year, 1, 1, tzinfo=timezone.utc),
+                    "year_end": datetime(year + 1, 1, 1, tzinfo=timezone.utc),
+                }
 
-                # Check if we have DB markets for this event
+                # Check if we have DB markets for this event in this year
                 async with get_task_session() as session:
                     db_check = await session.execute(
-                        text("""
-                            SELECT COUNT(*) FROM futures_markets
-                            WHERE source = 'datagolf'
-                              AND external_id LIKE :prefix
-                              AND status = 'resolved'
+                        text(f"""
+                            SELECT COUNT(*) FROM futures_markets fm
+                            WHERE fm.source = 'datagolf'
+                              AND (fm.external_id LIKE :plain OR fm.external_id LIKE :dated)
+                              AND {_DATAGOLF_PLAYED_IN_SQL}
+                              AND fm.status = 'resolved'
                         """),
-                        {"prefix": f"datagolf:{tour}:{event_id}:%"},
+                        {
+                            "plain": f"{datagolf_id(tour, event_id, '')}%",
+                            "dated": f"{datagolf_id(tour, event_id, '', year)}%",
+                            **played_in,
+                        },
                     )
                     if db_check.scalar() == 0:
                         stats["skipped_no_db_markets"] += 1
@@ -7143,7 +7168,7 @@ async def _resolve_golf_from_historical_outrights():
                             rows = await service.get_historical_outrights(
                                 tour=tour,
                                 event_id=event_id,
-                                year=int(cal_year) if cal_year else None,
+                                year=year,
                                 market=code,
                                 book=book,
                             )
@@ -7189,21 +7214,25 @@ async def _resolve_golf_from_historical_outrights():
                         continue
 
                     # Match against DB outcomes
-                    market_ext = f"datagolf:{tour}:{event_id}:{market_type}"
                     async with get_task_session() as session:
                         # Load all outcomes for this market at once
                         outcomes_result = await session.execute(
-                            text("""
+                            text(f"""
                                 SELECT fo.id, fo.external_id
                                 FROM futures_outcomes fo
                                 JOIN futures_markets fm ON fm.id = fo.market_id
                                 WHERE fm.source = 'datagolf'
-                                  AND fm.external_id = :ext
+                                  AND fm.external_id IN (:plain, :dated)
+                                  AND {_DATAGOLF_PLAYED_IN_SQL}
                                   AND fm.status = 'resolved'
                                   AND COALESCE(fo.resolution_source, '') NOT IN
                                       ('datagolf_settlement', 'api_settlement')
                             """),
-                            {"ext": market_ext},
+                            {
+                                "plain": datagolf_id(tour, event_id, market_type),
+                                "dated": datagolf_id(tour, event_id, market_type, year),
+                                **played_in,
+                            },
                         )
                         db_outcomes = outcomes_result.all()
 

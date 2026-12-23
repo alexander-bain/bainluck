@@ -231,6 +231,38 @@ def _market_belongs_to_current_edition(market, current_event) -> bool:
     return True
 
 
+def _edition_cutoff(event) -> Optional[datetime]:
+    """A stored row that began before this is an EARLIER year of ``event`` (#13985).
+
+    New Year's Day of the event's year, or three weeks before the event when that comes
+    first, so a first-week-of-January tournament whose date moves across the new year is
+    still one edition. None when the schedule gives no start date: nothing can be told.
+    """
+    start = _to_utc_dt(getattr(event, "start_date", None))
+    if start is None:
+        return None
+    return min(start.replace(month=1, day=1), start - EDITION_DATE_MATCH_WINDOW)
+
+
+def edition_rows(tour: str, event):
+    """SQL for the stored rows of ``event`` THIS year: its dated ids, and the plain ones
+    unless they are an earlier year's (#13985)."""
+    from app.models.models import FuturesMarket
+
+    plain = FuturesMarket.external_id.like(f"{_external_id(tour, event.event_id, '')}%")
+    cutoff = _edition_cutoff(event)
+    if cutoff is None:
+        return plain
+    year = _to_utc_dt(event.start_date).year
+    dated = f"{_external_id(tour, event.event_id, '', year)}%"
+    began = sa_func.coalesce(
+        FuturesMarket.commence_time,
+        FuturesMarket.resolution_date,
+        FuturesMarket.created_at,
+    )
+    return or_(FuturesMarket.external_id.like(dated), and_(plain, began >= cutoff))
+
+
 def _normalize_event_label(name: str | None) -> str:
     base = (name or "").lower().rsplit(" - ", 1)[0]
     return " ".join(base.split())
@@ -1040,23 +1072,22 @@ async def _poll_datagolf_markets() -> dict:
                     # completed tournaments go straight to 'resolved' (not
                     # 'closed') — the backfill_winners pipeline only processes
                     # status='resolved'.
-                    completed_event_ids = [
-                        t.event_id for t in schedule
+                    completed_events = [
+                        t for t in schedule
                         if t.status == "completed" and _has_valid_event_id(t.event_id)
                     ]
-                    if completed_event_ids:
+                    if completed_events:
                         resolved_count = 0
                         # #1076 class guard: never resolve a market dated to end in
                         # the future — DataGolf's status string is unreliable, so a
                         # bad "completed" flag must not resolve an upcoming event.
                         resolve_now = datetime.now(timezone.utc)
-                        for eid in completed_event_ids:
-                            prefix = f"datagolf:{tour}:{eid}:"
+                        for completed in completed_events:
                             resolve_result = await session.execute(
                                 update(FuturesMarket)
                                 .where(
                                     FuturesMarket.source == "datagolf",
-                                    FuturesMarket.external_id.like(f"{prefix}%"),
+                                    edition_rows(tour, completed),
                                     FuturesMarket.status.in_(["open", "closed"]),
                                     or_(
                                         FuturesMarket.resolution_date.is_(None),
@@ -1072,7 +1103,7 @@ async def _poll_datagolf_markets() -> dict:
                         if resolved_count:
                             logger.info(
                                 "DataGolf: resolved %d markets for %d completed events on tour=%s",
-                                resolved_count, len(completed_event_ids), tour,
+                                resolved_count, len(completed_events), tour,
                             )
                             stats["markets_resolved"] = stats.get("markets_resolved", 0) + resolved_count
 
@@ -1122,20 +1153,19 @@ async def _poll_datagolf_live() -> dict:
                         # still have open DataGolf markets, resolve them.
                         try:
                             schedule = await service.get_schedule(tour=tour)
-                            completed_ids = [
-                                t.event_id for t in (schedule or [])
+                            completed_events = [
+                                t for t in (schedule or [])
                                 if t.status == "completed" and _has_valid_event_id(t.event_id)
                             ]
-                            if completed_ids:
+                            if completed_events:
                                 # #1076 class guard: never resolve a future-dated market.
                                 resolve_now = datetime.now(timezone.utc)
-                                for eid in completed_ids:
-                                    prefix = f"datagolf:{tour}:{eid}:"
+                                for completed in completed_events:
                                     resolve_result = await session.execute(
                                         update(FuturesMarket)
                                         .where(
                                             FuturesMarket.source == "datagolf",
-                                            FuturesMarket.external_id.like(f"{prefix}%"),
+                                            edition_rows(tour, completed),
                                             FuturesMarket.status.in_(["open", "closed"]),
                                             or_(
                                                 FuturesMarket.resolution_date.is_(None),
@@ -1150,7 +1180,7 @@ async def _poll_datagolf_live() -> dict:
                                     if resolve_result.rowcount:
                                         logger.info(
                                             "DataGolf live: resolved %d stale markets for completed event %s on tour=%s",
-                                            resolve_result.rowcount, eid, tour,
+                                            resolve_result.rowcount, completed.event_id, tour,
                                         )
                                         stats["markets_resolved"] = stats.get("markets_resolved", 0) + resolve_result.rowcount
                         except Exception as sched_exc:

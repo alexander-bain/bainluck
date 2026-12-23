@@ -13,34 +13,178 @@ safe if everything else can tell the two years apart, which is what this file ho
 * both writers mint the new year beside the old one and leave the old one alone;
 * the finished page and the grid show the right year.
 
-Every tournament, player and date here is made up, in 2020 and 2021. Code that asks
-what time it is gets a frozen clock.
+Every tournament, player and date here is made up, in 2020 and 2021 (2019 is only ever
+"the year before"). Code that asks what time it is gets a frozen clock.
 """
 
 from __future__ import annotations
 
 import ast
+import asyncio
+import importlib
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import event as sa_event
+from sqlalchemy import select, text
+from sqlalchemy.orm.attributes import set_committed_value
 
+from app.models.models import FuturesMarket, FuturesOutcome
 from app.routes import golf as golf_route
-from app.tasks import datagolf
+from app.routes import playoffs
+from app.services import datagolf_api
+from app.tasks import datagolf, redis_state
+from app.tasks import kalshi as kalshi_task
 from app.utils.datagolf_ids import datagolf_id, parse_datagolf_id, pick_edition
 from app.utils.golf_event_format import datagolf_market_type
 from app.utils.tournament_stages import get_datagolf_prefix
+from tests.test_golf_finished_winner_from_readings import _AsyncShim, _sqlite_session
+
+# `from app.tasks import backfill_winners` is the Celery task of that name.
+winners = importlib.import_module("app.tasks.backfill_winners")
 
 BACKEND = Path(__file__).resolve().parents[1]
 
 PLAIN = "datagolf:pga:14:win"
 DATED = "datagolf:pga:14-2021:win"
 
+#: The made-up tournament, two years running. DataGolf calls it 14 both times.
+NAME = "Harbor Point Invitational"
+SLUG = "harbor-point-invitational"
+TYPES = [market_type for market_type, _ in datagolf.MARKET_TYPES]
+
 
 def _day(year: int, month: int, day: int, hour: int = 0) -> datetime:
     return datetime(year, month, day, hour, tzinfo=timezone.utc)
+
+
+FIRST_DAY = {2020: _day(2020, 4, 9), 2021: _day(2021, 4, 8)}
+
+
+def _event(first_day: datetime | None, *, event_id="14", status="upcoming"):
+    """A DataGolf schedule row."""
+    last_day = first_day + timedelta(days=3) if first_day else None
+    return datagolf_api.DataGolfTournament(
+        event_id=event_id,
+        event_name=NAME,
+        course="Harbor Point",
+        start_date=first_day and first_day.strftime("%Y-%m-%d"),
+        end_date=last_day and last_day.strftime("%Y-%m-%d"),
+        status=status,
+        tour="pga",
+    )
+
+
+def _seed(
+    session,
+    external_id: str,
+    first_day: datetime | None,
+    field=(),
+    *,
+    source="datagolf",
+    name=f"{NAME} - Winner",
+    status="resolved",
+    closes: datetime | None = None,
+    created_at: datetime | None = None,
+) -> FuturesMarket:
+    """One stored market. ``field``: (player, probability, is_winner)."""
+    market = FuturesMarket(
+        source=source,
+        external_id=external_id,
+        name=name,
+        category="championship",
+        llm_sport_category="golf",
+        status=status,
+        mutually_exclusive=True,
+        commence_time=first_day,
+        resolution_date=closes or (first_day and first_day + timedelta(days=3)),
+        market_metadata={"datagolf_event_id": "14"} if source == "datagolf" else {},
+        created_at=created_at or first_day,
+    )
+    session.add(market)
+    session.flush()
+    for number, (player, probability, is_winner) in enumerate(field, 1):
+        session.add(
+            FuturesOutcome(
+                market_id=market.id,
+                external_id=f"dg_{number}",
+                name=player,
+                current_probability=probability,
+                opening_probability=0.1,
+                is_winner=is_winner,
+                resolution_source="leaderboard" if is_winner is not None else None,
+            )
+        )
+    session.commit()
+    return market
+
+
+class _Db(_AsyncShim):
+    """The SQLite session, with the rest of what a task calls on one."""
+
+    def add(self, row):
+        self._s.add(row)
+
+    async def flush(self):
+        self._s.flush()
+
+    async def commit(self):
+        self._s.commit()
+
+    async def __aenter__(self):
+        self._s.expunge_all()  # a new session has nothing loaded
+        return self
+
+    async def __aexit__(self, *_exc):
+        self._s.commit()
+        return False
+
+
+def _use(monkeypatch, module, db):
+    monkeypatch.setattr(module, "get_task_session", lambda **_budget: db)
+
+
+class _AnyDatetime(type(datetime)):
+    def __instancecheck__(cls, value):
+        return isinstance(value, datetime)
+
+
+def _clock(monkeypatch, module, now: datetime) -> None:
+    """``module`` believes it is ``now``."""
+
+    class _Clock(datetime, metaclass=_AnyDatetime):
+        def __new__(cls, *args, **kwargs):
+            return datetime(*args, **kwargs)  # noqa: DTZ001
+
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(module, "datetime", _Clock)
+
+
+def _both_years(session, *, field_2021=(), status_2021="open") -> None:
+    """2020 finished and graded under the plain ids; 2021 stored under the dated ones."""
+    for market_type in TYPES:
+        win = market_type == "win"
+        _seed(
+            session,
+            datagolf_id("pga", "14", market_type),
+            FIRST_DAY[2020],
+            [("Ann Archer", 1.0, True), ("Ben Birdie", 0.0, False)] if win else (),
+            name=f"{NAME} - {datagolf._market_label(market_type)}",
+        )
+        _seed(
+            session,
+            datagolf_id("pga", "14", market_type, 2021),
+            FIRST_DAY[2021],
+            field_2021 if win else (),
+            name=f"{NAME} - {datagolf._market_label(market_type)}",
+            status=status_2021,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -278,4 +422,145 @@ class TestTheMarketsOwnDatesChooseTheYear:
         assert pick_edition(only, _day(2020, 5, 3, 1)) is None
 
     def test_a_date_with_no_time_zone_is_read_as_utc(self):
-        assert pick_edition(TWO_YEARS, datetime(2021, 4, 12)) == "2021"
+        no_zone = _day(2021, 4, 12).replace(tzinfo=None)
+        assert pick_edition(TWO_YEARS, no_zone) == "2021"
+
+
+# ---------------------------------------------------------------------------
+# A schedule row finds the rows of its own year
+# ---------------------------------------------------------------------------
+
+
+def _found(session, event) -> list[str]:
+    statement = select(FuturesMarket.external_id).where(
+        datagolf.edition_rows("pga", event)
+    )
+    return sorted(session.execute(statement).scalars())
+
+
+class _SettledBets:
+    """DataGolf's settled bets. Player 1 won in 2020 and player 2 in 2021."""
+
+    async def get_event_list(self, *, tour):
+        listed = [(14, 2019), (14, 2020), (14, 2021), (15, 2020)]
+        return [
+            {"event_id": event_id, "calendar_year": year}
+            for event_id, year in listed
+            if tour == "pga"
+        ]
+
+    async def get_historical_outrights(self, *, year, market, **_):
+        won = {2020: 1, 2021: 2}[year]
+        return [
+            {"dg_id": player, "bet_outcome_numeric": int(player == won)}
+            for player in (1, 2)
+            if market == "win"
+        ]
+
+    async def close(self):
+        return None
+
+
+GRADES = (
+    "SELECT m.external_id, o.external_id, o.is_winner FROM futures_outcomes o "
+    "JOIN futures_markets m ON m.id = o.market_id "
+    "WHERE o.resolution_source = 'datagolf_settlement'"
+)
+SETTLED = [
+    (DATED, "dg_1", False),
+    (DATED, "dg_2", True),
+    (PLAIN, "dg_1", True),
+    (PLAIN, "dg_2", False),
+]
+
+
+def _settle(monkeypatch, db) -> None:
+    """Run the settled-bets pass on the Monday after the second tournament."""
+
+    async def _no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr(datagolf_api, "DataGolfAPIService", _SettledBets)
+    monkeypatch.setattr(asyncio, "sleep", _no_wait)
+    _clock(monkeypatch, winners, _day(2021, 4, 13))
+    _use(monkeypatch, winners, db)
+    stats = asyncio.run(winners._resolve_golf_from_historical_outrights())
+    assert stats["errors"] == []
+
+
+class TestAScheduleRowFindsItsOwnYear:
+    def test_each_year_finds_its_five_markets_and_not_the_others(self):
+        session = _sqlite_session()
+        _both_years(session)
+        _seed(session, "datagolf:pga:140:win", FIRST_DAY[2021])
+        _seed(session, "datagolf:opp:14:win", FIRST_DAY[2021])
+        for year, dated in ((2020, None), (2021, 2021)):
+            assert _found(session, _event(FIRST_DAY[year])) == sorted(
+                datagolf_id("pga", "14", market_type, dated) for market_type in TYPES
+            )
+
+    def test_a_tournament_that_never_left_keeps_its_plain_ids(self):
+        """Every tournament until the first one comes back."""
+        session = _sqlite_session()
+        _seed(session, PLAIN, FIRST_DAY[2021])
+        assert _found(session, _event(FIRST_DAY[2021])) == [PLAIN]
+
+    @pytest.mark.parametrize(
+        "stored, scheduled, same_year",
+        [
+            # Moved by a few days, across the new year.
+            (_day(2020, 12, 30), _day(2021, 1, 2), True),
+            (_day(2021, 1, 2), _day(2021, 1, 2), True),
+            # The year before, in the same first week.
+            (_day(2020, 1, 2), _day(2021, 1, 2), False),
+            # Five months apart and in two calendar years: two playings.
+            (_day(2020, 11, 12), _day(2021, 4, 8), False),
+            # Put off within one year: still that year's, as it always was.
+            (_day(2020, 4, 9), _day(2020, 11, 12), True),
+        ],
+    )
+    def test_where_one_year_ends_and_the_next_begins(
+        self, stored, scheduled, same_year
+    ):
+        session = _sqlite_session()
+        _seed(session, PLAIN, stored)
+        assert _found(session, _event(scheduled)) == ([PLAIN] if same_year else [])
+
+    @pytest.mark.parametrize("stored_in, same_year", [(2020, False), (2021, True)])
+    def test_a_row_with_no_dates_is_the_year_it_was_stored(self, stored_in, same_year):
+        session = _sqlite_session()
+        _seed(session, PLAIN, None, created_at=_day(stored_in, 4, 5))
+        assert bool(_found(session, _event(FIRST_DAY[2021]))) is same_year
+
+    def test_a_schedule_row_with_no_date_reads_the_plain_ids_as_before(self):
+        session = _sqlite_session()
+        _both_years(session)
+        assert PLAIN in _found(session, _event(None))
+        assert DATED not in _found(session, _event(None))
+
+    @pytest.mark.parametrize("year", [2020, 2021])
+    async def test_the_golf_grid_draws_this_years_readings(self, year):
+        """Its trend line and movers hang off these outcome ids."""
+        session = _sqlite_session()
+        _both_years(session, field_2021=[("Ann Archer", 0.2, None)])
+        ids = await playoffs._lookup_datagolf_outcome_ids(
+            _AsyncShim(session), "pga", _event(FIRST_DAY[year])
+        )
+        assert set(ids) == (
+            {"ann archer", "ben birdie"} if year == 2020 else {"ann archer"}
+        )
+        outcome = session.get(FuturesOutcome, ids["ann archer"]["win"])
+        market = session.get(FuturesMarket, outcome.market_id)
+        assert market.external_id == (PLAIN if year == 2020 else DATED)
+
+    def test_settled_bets_grade_only_the_year_they_were_placed_on(self, monkeypatch):
+        """DataGolf lists event 14 once a year. Ann won the first, Ben the second."""
+        session = _sqlite_session()
+        session.connection().connection.create_function("NOW", 0, lambda: "2021-04-13")
+        field = [("Ann Archer", 0.4, None), ("Ben Birdie", 0.3, None)]
+        _seed(session, PLAIN, FIRST_DAY[2020], field)
+        _seed(session, DATED, FIRST_DAY[2021], field)
+        # First stored in 2021, and only its results of the year before are out.
+        _seed(session, "datagolf:pga:15:win", FIRST_DAY[2021], field)
+        _settle(monkeypatch, _Db(session))
+        assert sorted(session.execute(text(GRADES)).all()) == SETTLED
