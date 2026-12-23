@@ -255,6 +255,7 @@ async def test_day_blocks_shared_market_and_shared_named_subject_across_cards_14
         name="Will Taylor Swift win Album of the Year?",
         resolution_date=future_res.isoformat(),
     )
+    details[base + 99]["description"] = "Tour stops come ahead of the summer festivals."
     cards = _sample_written_cards(base_mid=base)
 
     # Same market_id as cards[0] (different outcome/copy) -> duplicate_day_market
