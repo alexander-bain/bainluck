@@ -29994,6 +29994,13 @@ async def _build_game_markets(
                     continue
                 markets.append(m)
 
+    # #2231: a season-long market is not this game's market, whichever arm above
+    # found it. The matcher unlinks these, but only while they are open, so a
+    # resolved one stays linked to a finished game. Same rule as that unlink.
+    from app.utils.prediction_market_matching import filter_shadowed_futures_markets
+
+    markets = filter_shadowed_futures_markets(markets)
+
     if not markets:
         return (
             {
