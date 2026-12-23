@@ -82,6 +82,7 @@ async def _read(rc: _Redis, *, times: int = 1, slug: str = "mlb", send=None):
     )
     with (
         patch("app.tasks.redis_state.get_async_redis_client", return_value=rc),
+        patch.object(request_cache, "get_shared_async_redis", AsyncMock(return_value=rc)),
         patch.object(pg, "get_playoff_grid", live_build),
         patch.object(refresh_playoff_grid, "apply_async", send),
     ):
@@ -136,6 +137,24 @@ async def test_any_redis_trouble_means_the_copy_and_no_rebuild():
     send.assert_not_called()
 
 
+async def test_the_lock_uses_the_shared_connection_and_a_stuck_one_is_not_waited_for():
+    copy = _copy(minutes=6)
+    rc = _Redis(copy)
+    rc.aclose = AsyncMock(side_effect=AssertionError("the shared connection stays open"))
+    with patch.object(request_cache, "get_shared_async_redis", AsyncMock(return_value=rc)) as shared:
+        with patch.object(refresh_playoff_grid, "apply_async", MagicMock()):
+            assert await pg._start_one_grid_rebuild("mlb") is True
+            assert await pg._start_one_grid_rebuild("mlb") is False
+    assert shared.await_count == 2
+
+    async def stuck(*_args, **_kwargs):
+        await asyncio.sleep(60)
+
+    rc.set = stuck
+    with patch.object(request_cache, "get_shared_async_redis", AsyncMock(return_value=rc)):
+        assert await asyncio.wait_for(pg._start_one_grid_rebuild("nba"), timeout=5) is False
+
+
 async def test_a_worker_queue_that_refuses_still_costs_the_reader_nothing():
     copy = _copy(minutes=6)
     answers, send = await _read(
@@ -151,7 +170,7 @@ async def test_the_name_that_reaches_the_worker_is_ours_and_never_the_address():
     send.assert_called_once_with(args=["ncaa-basketball"], expires=300)
 
     made_up = _Redis(_copy(minutes=6))
-    with patch("app.tasks.redis_state.get_async_redis_client", return_value=made_up):
+    with patch.object(request_cache, "get_shared_async_redis", AsyncMock(return_value=made_up)):
         assert await pg._start_one_grid_rebuild("mlb\nFAKE LOG LINE") is False
     assert list(made_up.store) == [MLB]
 

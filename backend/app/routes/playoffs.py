@@ -4515,20 +4515,23 @@ async def _start_one_grid_rebuild(league_slug: str) -> bool:
         import asyncio
 
         from app.tasks import refresh_playoff_grid
-        from app.tasks.redis_state import get_async_redis_client
-        from app.utils.request_cache import schedule_background
+        from app.utils.request_cache import (
+            bounded_redis_call,
+            get_shared_async_redis,
+            schedule_background,
+        )
 
-        rc = get_async_redis_client()
-        try:
-            first = await rc.set(
+        # The process's one shared connection pool, never a pool per reader (#1197, #6515).
+        rc = await get_shared_async_redis()
+        first = await bounded_redis_call(
+            lambda: rc.set(
                 f"bainluck:category:playoffs:{slug}:refreshing",
                 "1",
                 nx=True,
                 ex=GRID_REFRESH_AFTER_S,
             )
-        finally:
-            await rc.aclose()
-        if not first:
+        )
+        if not first.value:
             return False
         schedule_background(
             asyncio.to_thread(
