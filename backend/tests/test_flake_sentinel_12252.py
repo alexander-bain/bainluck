@@ -533,3 +533,35 @@ def test_a_run_whose_database_never_started_is_one_issue_and_last_weeks_is_none_
     # Nothing is hidden: the report still names every burst of the week.
     summary = fs.report(events, [], [], SimpleNamespace(calls=5), None, rig_bursts=bursts, rig_filed=lines)
     assert summary.count("[run 33, attempt 1]") == 5
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_the_order_of_the_history_changes_no_ticket_16518(filed, newest_first):
+    """GitHub lists runs newest first, a saved history may not. The tickets are the same."""
+
+    def lost(run, attempt, at, jobs):
+        return [
+            fs.Event(f"tests/integration/test_made_up_{i}_pg.py::test_case", f"sha{run}", run, attempt,
+                     f"database-integration ({job})", at, "retry")
+            for job in jobs for i in range(6)
+        ]
+
+    events = [
+        *lost(40, 1, "2026-10-30T09:00:00Z", ["shared", "isolated"]),  # history
+        *lost(41, 1, "2026-11-06T13:00:00Z", ["shared", "isolated"]),
+        *lost(41, 2, "2026-11-06T14:00:00Z", ["shared", "isolated"]),  # the retry fell over as well
+        *lost(42, 1, "2026-11-06T15:00:00Z", ["shared-2"]),
+        *lost(43, 1, "2026-11-06T16:00:00Z", ["shared-2"]),            # the same job, the same day
+    ]
+    _, bursts = fs.split_rig_bursts(events[::-1] if newest_first else events)
+    fs.file_rig_bursts(bursts, NOW, dry=False)
+
+    assert [call["title"] for call in filed] == [
+        "Rig: 2 jobs lost their tests together in one run",
+        "Rig: 2 jobs lost their tests together in one run",
+        "Rig: 6 tests failed together in database-integration (shared-2)",
+    ]
+    assert ["attempt 1" in filed[0]["body"], "attempt 2" in filed[1]["body"]] == [True, True]
+    assert len({call["fingerprint"] for call in filed}) == 3
+    assert all(run in filed[2]["body"] for run in ("42", "43"))
+    assert not any("sha40" in call["body"] for call in filed)
