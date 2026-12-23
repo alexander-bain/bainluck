@@ -29,7 +29,12 @@ import {
 } from "@/lib/probabilityEvidence";
 import type { WinProbabilitySources } from "@/lib/probabilityEvidence";
 import { PROBABILITY_SOURCE_KEYS } from "@/lib/confidence";
-import { renderedComplementPercents, renderedDuelPercents, renderedPercent } from "@/lib/renderedPercent";
+import {
+  renderedBlendPercents,
+  renderedComplementPercents,
+  renderedDuelPercents,
+  renderedPercent,
+} from "@/lib/renderedPercent";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import type { PeriodBoundary } from "@/lib/periodMarkers";
 import { observedPlayStartMs } from "@/lib/observedPlayStart";
@@ -1123,11 +1128,8 @@ export function resolveProbability(
       // The live blend and chart carry one value. Decide only its DISPLAY pair
       // together; SSE/history raw complements must not change the printed tie.
       // Preserve independently served pairs and an explicitly withheld side.
-      if (awayProb === 1 - homeProb || awayProb === Number((1 - homeProb).toFixed(6))) {
-        const [awayPct, homePct] = renderedComplementPercents(homeProb);
-        return { ...resolved, homePct, awayPct };
-      }
-      return resolved;
+      const [awayPct, homePct] = renderedBlendPercents(awayProb, homeProb);
+      return { ...resolved, homePct, awayPct };
     }
 
     // No blend yet — show current odds, cross-checked against history

@@ -14,7 +14,9 @@ import {
   hasNoPriceForShare,
   hasNoReportedResultForShare,
   isFinishedForShare,
+  shareWinChance,
 } from "@/lib/eventShareMeta";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { resolveEventOutcome } from "@/lib/eventOutcome";
 import { prematchReading } from "@/lib/prematchReading";
 import { awayIsTheComplement } from "@/lib/drawPricedWinner";
@@ -175,8 +177,11 @@ export default async function Image({ params }: { params: { id: string } }) {
   }
 
   const event = lookup.event;
-  const homeProbability = event.current_odds?.home_probability ?? 0.5;
-  const awayProbability = event.current_odds?.away_probability ?? 0.5;
+  // #14707 — the page hero's own pair, so the picture and the page it opens name
+  // one number. The words of the same link read it too.
+  const chance = shareWinChance(event);
+  const homeProbability = chance.home ?? 0.5;
+  const awayProbability = chance.away ?? 0.5;
   // #4963 — THE TWO NUMBERS ON THIS CARD ARE ONE DECISION, AND THE SERVER
   // ALREADY MAKES IT. UX-P114 moved the duel's whole percents to
   // `current_odds.{away,home}_rendered_percent` precisely because a game strip
@@ -198,15 +203,15 @@ export default async function Image({ params }: { params: { id: string } }) {
   // the league label below (`sport_key` then `sport`), so no row changes which
   // key it is read by. `sportVocab` holds the declaration.
   const awayWithheld = awayIsTheComplement(
-    event.current_odds?.away_probability,
-    event.current_odds?.home_probability,
+    chance.away,
+    chance.home,
     event.sport_key || event.sport,
   );
   const [awayRendered, homeRendered] = servedDuelPercents(
     awayProbability,
     homeProbability,
-    event.current_odds?.away_rendered_percent,
-    event.current_odds?.home_rendered_percent,
+    chance.awayRendered,
+    chance.homeRendered,
   );
   // #6119 — these two are now only ever read on the branch where
   // `hasNoPriceForShare` is FALSE, i.e. where both probabilities are real, so the
@@ -215,8 +220,9 @@ export default async function Image({ params }: { params: { id: string } }) {
   // and notice 34's "leave the space empty" is now enforced a rung above by
   // `forecastWithheld` dropping the slot entirely instead of filling it with a
   // dash.
-  const awayPct = awayRendered != null ? `${awayRendered}%` : "--";
-  const homePct = homeRendered != null ? `${homeRendered}%` : "--";
+  // #14703 — only a game still open draws these two, so neither is ever 0% or 100%.
+  const awayPct = formatProbabilityPercent(awayProbability, { rendered: awayRendered, open: true });
+  const homePct = formatProbabilityPercent(homeProbability, { rendered: homeRendered, open: true });
 
   const awayTeam = event.away_team || "Away";
   const homeTeam = event.home_team || "Home";
