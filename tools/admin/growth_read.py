@@ -321,11 +321,11 @@ def render_step_shares(
         "",
     ]
     if len(sets) > 1:
-        lines += [
+        two_bases = (
             "These steps come in by different doors, so each set below has its own base. "
-            "Shares from two sets are not added up or compared.",
-            "",
-        ]
+            "Shares from two sets are not added up or compared."
+        )
+        lines += [two_bases, ""]
     for letters, members in sets.items():
         shown = [s for s in steps if s in members or s == "arrived"]
         lines += _step_set(funnel, letters, shown, at_least)
