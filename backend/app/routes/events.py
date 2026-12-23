@@ -34,6 +34,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.models import Event, OddsSnapshot, Sport, ScoreSnapshot, EIPercentile, FuturesMarket, FuturesOutcome, Team, User
 from app.models.models import OpenFuturesOutcome
 from app.dependencies.auth import get_optional_user
+from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db, get_db_rw, OddsAPIService, fetch_current_odds
 from app.services.anchor_channel import (
     is_drain_candidate_row,
@@ -8769,6 +8770,7 @@ def _build_league_ticker_match(expanded: list[tuple[str, str | None]]):
 @router.post("/discover")
 @router.get("/discover")
 async def discover_all_events(
+    request: Request,
     categories: Optional[str] = Query(
         None,
         description="Comma-separated category prefixes to discover (e.g., 'rugby,cricket,aussierules'). If not specified, discovers ALL sports."
@@ -8776,7 +8778,7 @@ async def discover_all_events(
     db: AsyncSession = Depends(get_db_rw),
 ):
     """
-    Discover and create events for all sports from The Odds API.
+    Discover and create events for all sports from The Odds API. Requires admin auth.
 
     This fetches events from the API and upserts them into the database,
     along with their odds snapshots. Use this to populate events for
@@ -8785,6 +8787,7 @@ async def discover_all_events(
     Supports both GET and POST for compatibility.
     Call /api/sports/sync first to ensure sports exist in DB.
     """
+    _check_admin_secret(request=request)
     service = OddsAPIService()
 
     try:
@@ -8934,7 +8937,7 @@ async def discover_all_events(
             except Exception as e:
                 # Rollback failed transaction so subsequent sports can proceed
                 await db.rollback()
-                errors.append(f"{sport.key}: {str(e)}")
+                errors.append(f"{sport.key}: {type(e).__name__}")
                 continue
 
         return {
@@ -21307,14 +21310,15 @@ async def debug_all_events(
 
 
 @router.get("/debug/api-bookmakers/{sport_key}")
-async def debug_api_bookmakers(sport_key: str):
+async def debug_api_bookmakers(sport_key: str, request: Request):
     """
-    Debug endpoint to check what bookmakers the API is returning.
+    Debug endpoint to check what bookmakers the API is returning. Requires admin auth.
 
     This makes a direct call to the-odds-api.com to see all available
     bookmakers for a sport. Useful for diagnosing why only one bookmaker
     appears in the data.
     """
+    _check_admin_secret(request=request)
     service = OddsAPIService()
     try:
         events_data = await service.get_odds(sport_key)
@@ -21348,7 +21352,7 @@ async def debug_api_bookmakers(sport_key: str):
         }
     except Exception as e:
         return {
-            "error": str(e),
+            "error": type(e).__name__,
             "sport_key": sport_key,
         }
     finally:
