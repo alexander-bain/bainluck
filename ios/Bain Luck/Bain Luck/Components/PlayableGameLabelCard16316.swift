@@ -138,9 +138,10 @@ nonisolated struct SavedGameCard16316: Sendable {
     }
 }
 
-/// A saved Game card in the grading inbox, drawn the way the Daily game draws it (#16316): the
-/// choices first, and no chance on screen until a guess or a peek. The guess is only for feel and
-/// is never sent. The grade is still one of the buttons under the card.
+/// A saved Game card in the grading inbox, drawn as the card a player taps (#16316): two choices
+/// with "or" between them, four in a two-by-two grid, and no chance on screen until a guess or a
+/// peek. The guess is only for feel and is never sent. The grade is still one of the buttons
+/// under the card.
 struct PlayableGameLabelCard16316: View {
     let prompt: String
     let card: UnifiedCardPayload14562
@@ -241,10 +242,10 @@ struct PlayableGameLabelCard16316: View {
             pills(saved.options.map(\.label), perRow: 2) { .option($0) }
         case .versus:
             hint(DailyGameCopy12619.versusQuestionHint)
-            pills(saved.options.map(\.label), perRow: 1) { .option($0) }
+            pills(saved.options.map(\.label), perRow: 1, saysOr: true) { .option($0) }
         case .leader:
             hint(DailyGameCopy12619.leaderQuestionHint)
-            pills(saved.options.map(\.label), perRow: 1) { .option($0) }
+            pills(saved.options.map(\.label), perRow: 2) { .option($0) }
         case .chance:
             slider
         case .plain:
@@ -261,7 +262,8 @@ struct PlayableGameLabelCard16316: View {
 
     /// Every choice is its own button in a plain stack, so VoiceOver reaches all of them.
     private func pills(
-        _ titles: [String], perRow: Int, pick: @escaping (Int) -> SavedGameCard16316.Guess
+        _ titles: [String], perRow: Int, saysOr: Bool = false,
+        pick: @escaping (Int) -> SavedGameCard16316.Guess
     ) -> some View {
         let columns = dynamicTypeSize.isAccessibilitySize ? 1 : perRow
         let rows: [[Int]] = stride(from: 0, to: titles.count, by: columns).map { start in
@@ -269,6 +271,7 @@ struct PlayableGameLabelCard16316: View {
         }
         return VStack(spacing: 10) {
             ForEach(rows, id: \.self) { row in
+                if saysOr, row.first != 0 { orMark }
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(row, id: \.self) { index in
                         pill(titles[index], centered: perRow > 1) { guess = pick(index) }
@@ -280,6 +283,13 @@ struct PlayableGameLabelCard16316: View {
         }
     }
 
+    private var orMark: some View {
+        Text("or")
+            .font(.subheadline.weight(.heavy))
+            .foregroundStyle(DS.textSecondaryReadable)
+            .accessibilityHidden(true)
+    }
+
     private func pill(_ title: String, centered: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
@@ -287,18 +297,15 @@ struct PlayableGameLabelCard16316: View {
                 .foregroundStyle(DS.textPrimary)
                 .multilineTextAlignment(centered ? .center : .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 13)
-                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .padding(.horizontal, 14)
                 .frame(
-                    maxWidth: .infinity, minHeight: 44, maxHeight: .infinity,
+                    maxWidth: .infinity, minHeight: 60, maxHeight: .infinity,
                     alignment: centered ? .center : .leading
                 )
-                .background(DS.trackBg)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(DS.border, lineWidth: 1.2)
-                )
+                .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 22))
+                .overlay(RoundedRectangle(cornerRadius: 22).stroke(DS.border, lineWidth: 2))
+                .contentShape(RoundedRectangle(cornerRadius: 22))
         }
         .buttonStyle(.plain)
     }
@@ -489,13 +496,27 @@ private struct SavedCardWords16316: View {
         }
     }
 
+    /// The app's own mark for the topic. "Daily · Weather" is read as Weather.
+    private static func mark(for category: String) -> String {
+        let topic = (category.split(separator: "·").last.map(String.init) ?? category)
+            .trimmingCharacters(in: .whitespaces).lowercased()
+        if let tile = OnboardingSportsData.sports.first(where: { $0.name.lowercased() == topic || $0.key == topic }) {
+            return tile.emoji
+        }
+        return FuturesHero.emoji(for: topic.split(separator: " ").first.map(String.init))
+    }
+
     private func chip(_ category: String) -> some View {
-        Text(category.isEmpty ? fallbackCategory : category)
-            .font(.caption.weight(.bold))
-            .foregroundStyle(DS.greenReadable)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(DS.greenReadable.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        HStack(spacing: 5) {
+            Text(Self.mark(for: category))
+                .accessibilityHidden(true)
+            Text(category.isEmpty ? fallbackCategory : category)
+        }
+        .font(.caption.weight(.bold))
+        .foregroundStyle(DS.greenReadable)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(DS.greenReadable.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     @ViewBuilder

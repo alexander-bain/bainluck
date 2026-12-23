@@ -1,5 +1,21 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Bain_Luck
+
+/// Hands Discover one prepared answer after another.
+private nonisolated final class ScriptedFeed14346: DiscoverFeedProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    private var pages: [FeedResponse]
+
+    init(_ pages: [FeedResponse]) { self.pages = pages }
+
+    nonisolated func fetchDiscoverFeed(
+        limit: Int, offset: Int, eventPct: Double?, cacheTTL: TimeInterval?
+    ) async throws -> FeedResponse {
+        lock.withLock { pages.removeFirst() }
+    }
+}
 
 /// Decision 548: A (#14346): More, Normal, Less and Hide, and Hide is real. In the same
 /// screen, a choice the account did not get says so and can be sent again (#15268).
@@ -89,6 +105,76 @@ final class InterestLevels14346Tests: XCTestCase {
                        "one save, with the untouched sports left out and the web-only one kept")
         await fulfillment(of: [reachedDiscover], timeout: 2)
         XCTAssertFalse(model.interestsNotSaved)
+    }
+
+    // MARK: - Discover after a Hide
+
+    private func page(ids: [Int], notice: String? = nil) throws -> FeedResponse {
+        let items = ids.map { id in
+            """
+            {"type":"futures","score":90,"data":{"id":\(id),"name":"Made-up market \(id)","llm_sport_category":"economics","source":"kalshi","status":"open","top_outcomes":[{"id":\(id * 10),"name":"A","probability":0.55,"rank":1}],"outcome_count":1}}
+            """
+        }.joined(separator: ",")
+        let said = notice.map { #","hidden_sports_notice":"\#($0)""# } ?? ""
+        let json = """
+        {"items":[\(items)],"total":\(ids.count),"limit":20,"offset":0,"has_more":false\(said)}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(FeedResponse.self, from: Data(json.utf8))
+    }
+
+    func testAReaderWhoHidEverythingIsToldSoAndGetsCardsBackAfterUndoingIt() async throws {
+        let said = "Some sports are hidden on Discover."
+        let first = try page(ids: [1, 2, 3])
+        let hidden = try page(ids: [], notice: said)
+        let undone = try page(ids: [2])
+        let vm = DiscoverViewModel(client: ScriptedFeed14346([first, hidden, undone]), lastGood: nil, telemetry: nil)
+        vm.openingEditionEnabled = false
+
+        await vm.load()
+        XCTAssertEqual(vm.items.count, 3)
+        XCTAssertNil(vm.hiddenSportsNotice)
+        XCTAssertFalse(vm.everyCardIsHidden14346)
+
+        await vm.reloadForSavedInterests14346()
+        XCTAssertTrue(vm.items.isEmpty, "the hidden cards are gone")
+        XCTAssertEqual(vm.hiddenSportsNotice, said)
+        XCTAssertTrue(vm.everyCardIsHidden14346, "an empty page says why it is empty")
+
+        await vm.reloadForSavedInterests14346()
+        XCTAssertEqual(vm.items.count, 1, "a sport no longer hidden comes back without a pull")
+        XCTAssertNil(vm.hiddenSportsNotice)
+        XCTAssertFalse(vm.everyCardIsHidden14346)
+    }
+
+    func testTheEndCardSaysSportsAreHiddenAndOpensTheChoices() throws {
+        var opened = 0
+        let card = NativeFeedEndCard(
+            onRefresh: {},
+            phase: .idle,
+            hiddenSportsNotice: "Some sports are hidden on Discover.",
+            onReviewInterests: { opened += 1 }
+        )
+        let host = hostForMeasurement(card.frame(width: 358))
+        let frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        window.frame = frame
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+        let words = DailyGameAXTreeCall227.text(in: host)
+        XCTAssertTrue(words.contains("Some sports are hidden on Discover."), words)
+        let link = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(identifiedBy: "discover-review-interests-14346", in: host), words
+        )
+        XCTAssertTrue(link.accessibilityActivate())
+        XCTAssertEqual(opened, 1)
     }
 
     // MARK: - A save the account did not get (#15268)

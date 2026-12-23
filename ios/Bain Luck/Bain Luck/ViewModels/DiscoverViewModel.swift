@@ -383,6 +383,15 @@ final class DiscoverViewModel: ObservableObject {
     /// the API has no more pages.
     @Published private(set) var hasMore = true
 
+    /// #14346: why this deck is short, for a reader who hid sports. The end card prints it.
+    @Published private(set) var hiddenSportsNotice: String?
+
+    /// #14346: the whole deck is hidden by the reader's own choices. That page says so with
+    /// the end card, and is never blank. A load in flight or a failed one keeps its own words.
+    var everyCardIsHidden14346: Bool {
+        items.isEmpty && !loading && error == nil && !isRecovering && hiddenSportsNotice != nil
+    }
+
     /// True while the currently rendered `items` came from the last-good disk
     /// cache and have not yet been replaced by a fresh server response (#1465).
     /// Lets the view stay honest that content is being revalidated.
@@ -1236,6 +1245,7 @@ final class DiscoverViewModel: ObservableObject {
                     }
                     let mergeMs = Self.elapsedMs(since: mergeStart)
                     hasMore = cached.response.hasMore
+                    hiddenSportsNotice = cached.response.hiddenSportsNotice
                     nextOffset = Self.pageBoundary(cached.response, from: 0)
                     loading = false
                     error = nil
@@ -1557,6 +1567,7 @@ final class DiscoverViewModel: ObservableObject {
                 }
                 let mergeMs = Self.elapsedMs(since: mergeStart)
                 hasMore = response.hasMore
+                hiddenSportsNotice = response.hiddenSportsNotice
                 // Advance by the SERVER page boundary (offset + limit), not the
                 // decoded item count — the tolerant decoder drops malformed rows,
                 // so initial and incremental loads must share one contract (C29).
@@ -1909,10 +1920,11 @@ final class DiscoverViewModel: ObservableObject {
 
     /// #14346: the reader changed how much of a sport they want, and the account has it.
     /// Only a load that may reorder drops painted cards, so this asks for one: a sport just
-    /// hidden is gone when the reader comes back. An unopened deck loads fresh anyway.
+    /// hidden is gone when the reader comes back, and one no longer hidden fills an empty
+    /// deck again. An unopened deck loads fresh anyway.
     @MainActor
     func reloadForSavedInterests14346() async {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty || hiddenSportsNotice != nil else { return }
         await load()
     }
 
@@ -1948,6 +1960,7 @@ final class DiscoverViewModel: ObservableObject {
         awaitingEditionReplacement = false
         nextOffset = 0
         hasMore = true
+        hiddenSportsNotice = nil
         isShowingCachedContent = false
         refreshFailedShowingCache = false
         lastPriceRefreshFailed = false
