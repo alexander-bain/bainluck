@@ -3536,7 +3536,8 @@ async def test_14522_elections_rain_weather_lead_top_three(
     }, weather_names
 
 
-async def test_alias_recall_and_headline_on_both_http_readers(monkeypatch):
+@pytest.mark.parametrize("props", [1, 10])
+async def test_alias_recall_and_headline_on_both_http_readers(monkeypatch, props):
     """#14073: an active headline above a prop, with expired and closed traps."""
     from uuid import uuid4
 
@@ -3573,18 +3574,18 @@ async def test_alias_recall_and_headline_on_both_http_readers(monkeypatch):
                 join_transaction_mode="create_savepoint",
             ) as db:
                 for i, title in enumerate(cases.values()):
-                    for j, (status, delta, tier) in enumerate(
+                    for j, (status, delta, tier, suffix) in enumerate(
                         [
-                            ("open", 14, 1),
-                            ("open", 14, 5),
-                            ("closed", 14, 1),
-                            ("open", -1, 1),
+                            ("open", 14, 1, ""),
+                            *(("open", 14, 5, f" prop {k}") for k in range(props)),
+                            ("closed", 14, 1, " settled"),
+                            ("open", -1, 1, " expired"),
                         ]
                     ):
                         m = FuturesMarket(
                             source="polymarket",
                             external_id=f"sample-{i}-{j}",
-                            name=title + ["", " prop", " settled", " expired"][j],
+                            name=title + suffix,
                             market_tier=tier,
                             volume=1000 * (j + 1),
                             status=status,
@@ -3632,6 +3633,11 @@ async def test_alias_recall_and_headline_on_both_http_readers(monkeypatch):
                         if path == "search":
                             assert data["pagination"]["page"] == 1
                             names = [r["name"] for r in data["futures"]]
+                            assert len(names) == min(props + 1, 10)
+                            # The grouped card renders above the flat list.
+                            family = data["futures_families"][0]
+                            assert family["headline"]["name"] == expected
+                            assert len(family["members"]) == min(props, 4)
                         else:
                             assert len(data["suggestions"]) <= 7
                             names = [
@@ -3639,6 +3645,7 @@ async def test_alias_recall_and_headline_on_both_http_readers(monkeypatch):
                                 for r in data["suggestions"]
                                 if r["type"] == "futures"
                             ]
+                            assert len(names) == min(props + 1, 5)
                         assert names and names[0] == expected, (path, query, names)
                         assert not any(
                             n.endswith(("settled", "expired")) for n in names

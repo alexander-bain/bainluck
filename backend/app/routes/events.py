@@ -4775,6 +4775,11 @@ def _rerank_search_futures(
     # settled market still stored open — yields its place to the same question's
     # live row, so the volume sort above cannot hand dedup the dead one.
     ordered = _topic_core_matches_first(ordered, expanded)
+    # #14073: reserve the headline while both readers still have the whole
+    # window. The dropdown and grouped card each expose only five markets.
+    from app.utils.search_instant_page import prioritize_window
+
+    ordered = prioritize_window(ordered, expanded)
     ordered = _exact_name_matches_first(ordered, raw_query)
     return _live_twin_first(ordered)
 

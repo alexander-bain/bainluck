@@ -116,6 +116,33 @@ def headline(query: str, cards: list[dict], *, dropdown: bool = False) -> dict |
     return eligible[winners[0].key] if winners else None
 
 
+def prioritize_window(markets: list, expanded: list) -> list:
+    """Reorder loaded candidates only, leaving admission and dedup to the route."""
+    query = " ".join(term for term, _ in expanded).casefold()
+    if len(markets) < 2 or (query != "oscars" and query not in _ALTERNATIVES):
+        return markets
+
+    cards = []
+    for m in markets:
+        expiry = getattr(m, "resolution_date", None)
+        cards.append(
+            {
+                "id": getattr(m, "id", None),
+                "name": getattr(m, "name", None),
+                "status": getattr(m, "status", None),
+                "market_tier": getattr(m, "market_tier", None),
+                "resolution_date": expiry.isoformat()
+                if isinstance(expiry, datetime)
+                else expiry,
+            }
+        )
+    winner = headline(query, cards)
+    if winner is None or winner is cards[0]:
+        return markets
+    index = cards.index(winner)
+    return [markets[index], *markets[:index], *markets[index + 1 :]]
+
+
 def promote_market(payload: dict) -> dict:
     """Copy on write. Keep pagination, member counts, and game order intact."""
     query = payload.get("query")
