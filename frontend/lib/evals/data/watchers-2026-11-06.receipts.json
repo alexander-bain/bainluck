@@ -53,17 +53,17 @@
   "verdicts": {
     "data-quality-watchdog": {
       "run": {
-        "quote": "Watchdog re-observed **odds_api_sparsity** at 2026-12-23T00:47:31+00:00 — value `2`, threshold `0` (lte), severity P1 (fingerprint `e919aaa1061e`).",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12833#issuecomment-7973913880",
-        "posted_at": "2026-12-23T00:47:31Z",
+        "quote": "Watchdog re-observed **espn_capture_gap** at 2026-12-23T07:03:09+00:00 — value `1`, threshold `0` (lte), severity P1 (fingerprint `1b2502285822`).",
+        "from": "https://github.com/alexander-bain/bainluck/issues/1132#issuecomment-7983174620",
+        "posted_at": "2026-12-23T07:03:10Z",
         "kind": "reported"
       }
     },
     "matching-reconciliation": {
       "run": {
-        "quote": "Still RED: 3 near-term event/source pair(s) have an open linked market with a stored price but no win-prob snapshot for that event and source — a priced source the curve writer has not drawn (fingerprint `c1da0eff8f8a`).",
-        "from": "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7981103167",
-        "posted_at": "2026-12-23T05:42:03Z",
+        "quote": "Still RED: 7 near-term event/source pair(s) have an open linked market with a stored price but no win-prob snapshot for that event and source — a priced source the curve writer has not drawn (fingerprint `c1da0eff8f8a`).",
+        "from": "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7992966877",
+        "posted_at": "2026-12-23T12:42:04Z",
         "kind": "reported"
       },
       "earlier": {
@@ -73,18 +73,36 @@
     },
     "anchor-schedule-sentinel-daily": {
       "run": {
-        "quote": "Still drifting as of 2026-12-22T06:40:00.101964+00:00 — `plan_only: examined=330/330 pages=4 drift=3 placeholders_applied=0 · agrees=311 authority_moves_us=3 teams_disagree=16 no_answer=0 refused_completed=0 refused_settled=0 refused_outranked=0`",
-        "from": "https://github.com/alexander-bain/bainluck/issues/2978#issuecomment-7940130301",
-        "posted_at": "2026-12-22T06:43:07Z",
+        "quote": "Still drifting as of 2026-12-23T06:40:00.173258+00:00 — `plan_only: examined=272/272 pages=3 drift=5 placeholders_applied=0 · agrees=258 authority_moves_us=5 teams_disagree=9 no_answer=0 refused_completed=0 refused_settled=0 refused_outranked=0`",
+        "from": "https://github.com/alexander-bain/bainluck/issues/2978#issuecomment-7982624163",
+        "posted_at": "2026-12-23T06:42:33Z",
         "kind": "reported"
       }
     },
     "flow-sentinel-daily": {
       "run": {
-        "quote": "Flow Sentinel re-observed this failure: **1 failing, 2 checked** (fingerprint `bbbe68ed999f`). Still open.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12749#issuecomment-7940905620",
-        "posted_at": "2026-12-22T07:12:43Z",
+        "quote": "Flow Sentinel re-observed this failure: **1 failing, 1 checked** (fingerprint `2e1bdad3c1b1`). Still open.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/13834#issuecomment-7983437312",
+        "posted_at": "2026-12-23T07:12:52Z",
         "kind": "reported"
+      },
+      "post2": {
+        "quote": "## Flow Sentinel finding",
+        "from": "https://github.com/alexander-bain/bainluck/issues/16420",
+        "posted_at": "2026-12-23T07:12:54Z",
+        "kind": "reported"
+      },
+      "post3": {
+        "quote": "Flow Sentinel re-observed this failure: **1 failing, 2 checked** (fingerprint `bbbe68ed999f`). Still open.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/12749#issuecomment-7983438497",
+        "posted_at": "2026-12-23T07:12:55Z",
+        "kind": "reported"
+      },
+      "post4": {
+        "quote": "Flow Sentinel re-checked GREEN — `unlinked_held` now passes (2000 checked, 0 failing; fingerprint `6a31e44ac345`). Auto-closing; a future recurrence opens a fresh episode.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/16284#issuecomment-7983439025",
+        "posted_at": "2026-12-23T07:12:56Z",
+        "kind": "closed"
       },
       "earlier": {
         "quote": "the Flow Sentinel's ordinary scheduled run on Nov 4 at 11:10 PM PT filed **#12071, #12072, #12073** and commented on **#1511**",
@@ -93,10 +111,10 @@
     },
     "grid-sentinel-daily": {
       "run": {
-        "quote": "Grid Sentinel re-checked GREEN — the MLB grid has 0 real defects (fingerprint `655b9f1d5e2a`). Auto-closing; a future recurrence opens a fresh episode.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/13927#issuecomment-7668203900",
-        "posted_at": "2026-12-13T07:28:50Z",
-        "kind": "closed"
+        "quote": "## Grid Sentinel finding",
+        "from": "https://github.com/alexander-bain/bainluck/issues/16422",
+        "posted_at": "2026-12-23T07:28:47Z",
+        "kind": "reported"
       },
       "earlier": {
         "quote": "the Grid Sentinel's ordinary scheduled run on Nov 4 at 11:37 PM PT filed **#12074** (`[Grid Sentinel] MLB grid has 1 real defect(s)`, created 07:37:07Z Nov 5)",
@@ -106,45 +124,45 @@
     "tournament-register-sentinel-daily": {
       "run": {
         "quote": "Sentinel re-observed this failure (fingerprint `b8db9f7579cb4896`). Still open.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12429#issuecomment-7941621662",
-        "posted_at": "2026-12-22T07:36:02Z",
+        "from": "https://github.com/alexander-bain/bainluck/issues/12429#issuecomment-7984053531",
+        "posted_at": "2026-12-23T07:36:01Z",
         "kind": "reported"
       }
     },
     "horizon-sentinel-daily": {
       "run": {
-        "quote": "Horizon Sentinel re-observed: **grammy-awards** still has no edition after 2027-02-07 (47 day(s) left) — fingerprint `ee014ceefc3a`.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12430#issuecomment-7941749721",
-        "posted_at": "2026-12-22T07:40:01Z",
+        "quote": "Horizon Sentinel re-observed: **grammy-awards** still has no edition after 2027-02-07 (46 day(s) left) — fingerprint `ee014ceefc3a`.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/12430#issuecomment-7984159696",
+        "posted_at": "2026-12-23T07:40:01Z",
         "kind": "reported"
       },
       "post2": {
-        "quote": "Horizon Sentinel re-observed: **super-bowl** still has no edition after 2027-02-07 (47 day(s) left) — fingerprint `97fc510dbdce`.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12431#issuecomment-7941749964",
-        "posted_at": "2026-12-22T07:40:02Z",
+        "quote": "Horizon Sentinel re-observed: **super-bowl** still has no edition after 2027-02-07 (46 day(s) left) — fingerprint `97fc510dbdce`.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/12431#issuecomment-7984159944",
+        "posted_at": "2026-12-23T07:40:01Z",
+        "kind": "reported"
+      },
+      "post3": {
+        "quote": "Horizon Sentinel re-observed: **academy-awards** still has no edition after 2027-03-14 (81 day(s) left) — fingerprint `6ce5b6974678`.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/15752#issuecomment-7984160218",
+        "posted_at": "2026-12-23T07:40:02Z",
         "kind": "reported"
       }
     },
     "board-sentinel-daily": {
       "run": {
-        "quote": "Board Sentinel re-observed 748 board-hygiene defect(s) (fingerprint `4571dcf6fd3e`). Still open.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/1449#issuecomment-7942370723",
-        "posted_at": "2026-12-22T07:59:59Z",
+        "quote": "Board Sentinel re-observed 93 board-hygiene defect(s) (fingerprint `4571dcf6fd3e`). Still open.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/1449#issuecomment-7984638131",
+        "posted_at": "2026-12-23T07:57:52Z",
         "kind": "reported"
       }
     },
     "schedule-sentinel-daily": {
       "run": {
-        "quote": "Schedule Sentinel re-observed 3 real defect(s) on the NCAAB schedule over 2026-12-21..2026-12-23 (fingerprint `4cffe73322e6`). Still open.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/15983#issuecomment-7942379928",
-        "posted_at": "2026-12-22T08:00:17Z",
+        "quote": "Schedule Sentinel re-observed 1 real defect(s) on the NCAAB schedule over 2026-12-22..2026-12-24 (fingerprint `4cffe73322e6`). Still open.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/15983#issuecomment-7984695520",
+        "posted_at": "2026-12-23T08:00:02Z",
         "kind": "reported"
-      },
-      "post2": {
-        "quote": "Schedule Sentinel re-checked GREEN — the EPL schedule reconciles against its authority with 0 real defects over 2026-12-21..2026-12-23 (fingerprint `f0c0a0533ae5`). Auto-closing; a future recurrence opens a fresh episode.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/16270#issuecomment-7942380265",
-        "posted_at": "2026-12-22T08:00:18Z",
-        "kind": "closed"
       }
     }
   }
