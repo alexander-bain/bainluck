@@ -16,12 +16,14 @@ Proves against real PostgreSQL partial unique indexes and cascades:
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timezone
 import os
+from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.dependencies import auth as auth_deps
@@ -112,8 +114,55 @@ def _make_answers(prefix: str, guess_value: int) -> list[dict]:
     ]
 
 
+async def _assert_group_attachment_waits_for_uncommitted_first_daily_save():
+    """A signed Add must wait even when SELECT FOR UPDATE cannot see the game yet."""
+    assert DB_URL is not None
+    engine = create_async_engine(DB_URL)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    day = date(2025, 11, 15)
+    try:
+        await _ensure_sync_tables(engine)
+        async with sessions() as first, sessions() as second:
+            uid = uuid4().hex
+            user = User(firebase_uid=uid, email=f"{uid}@example.invalid", display_name="Fixture")
+            first.add(user)
+            await first.flush()
+            payload = guess_sync_routes.GuessUserGameSaveIn(
+                game_kind="daily",
+                day_pt=day,
+                client_game_id=uid,
+                answers=_make_answers("fixture", 50),
+            )
+            await guess_sync_routes._save_user_game(first, user_id=user.id, payload=payload)
+            writer = await first.scalar(text("SELECT pg_backend_pid()"))
+            reader = await second.scalar(text("SELECT pg_backend_pid()"))
+            pending = asyncio.create_task(
+                guess_sync_routes.attach_board_entry_to_existing_daily_game(
+                    second, user_id=user.id, day_pt=day, board_entry_id=1, group_code="fixture1"
+                )
+            )
+            try:
+                for _ in range(100):
+                    blockers = await first.scalar(
+                        text("SELECT pg_blocking_pids(:pid)"), {"pid": reader}
+                    )
+                    if writer in blockers or pending.done():
+                        break
+                    await asyncio.sleep(0.01)
+                assert writer in blockers
+            finally:
+                # No test data committed. An aborted save leaves no row to attach.
+                await first.rollback()
+                attached = await asyncio.wait_for(pending, timeout=5)
+            assert attached is False
+    finally:
+        await engine.dispose()
+
+
 async def test_guess_user_games_sync_pg_idempotency_rule2_and_isolation(monkeypatch):
     assert DB_URL is not None
+    await _assert_group_attachment_waits_for_uncommitted_first_daily_save()
+
     day = date(2025, 11, 15)
     prev_day = date(2025, 11, 14)
 

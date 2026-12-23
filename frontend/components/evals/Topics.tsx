@@ -1,20 +1,32 @@
 "use client";
 
+import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 
+import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import Figure, { Example, Exhibit } from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import ResultChip from "@/components/evals/ResultChip";
 import TruthChip from "@/components/evals/TruthChip";
 import { DOT_CLASS, ReviewerMarks, WatcherAlarms, type Dot } from "@/components/evals/TopScreen";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
-import { STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
+import { useNow } from "@/components/evals/useNow";
+import { stalenessHeadline, stalenessInputSentence } from "@/lib/calibrationStaleness";
+import {
+  COMBINATION_ROUND_ORDER,
+  combinationsStudyTruth,
+  otherCount,
+  waveSevenBStudyTruth,
+  waveSixStudyTruth,
+  type CombinationsStudy,
+} from "@/lib/evals/combinationsStudy";
+import { FORWARD_COPY, STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
 import { EXAMPLE_AMERICAN_ODDS, EXAMPLE_CONTRACT_CENTS, americanOddsText, americanToPercent } from "@/lib/evals/example";
 import { UNGRADED_OUTCOMES_ISSUE, barPointsText } from "@/lib/evals/forwardRecord";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
-import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
+import { issueRef, pacificClockLabel, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
 import { acrossPasses, examTruth, type TwinExam } from "@/lib/evals/twinExam";
 import { watcherHealth, type WatcherList } from "@/lib/evals/watchers";
 
@@ -42,23 +54,38 @@ export function renderIllustrativeTokens(text: string): ReactNode {
 
 export function Chapter({
   id,
+  step,
   title,
   paragraphs,
   children,
 }: {
   id: string;
+  step?: string;
   title: string;
   paragraphs: readonly string[];
   /** The chapter's picture, if it has one. */
   children?: ReactNode;
 }) {
   return (
-    <section id={`chapter-${id}`} data-evals-chapter={id} aria-labelledby={`chapter-${id}-title`} className="space-y-3 scroll-mt-4">
-      <h2 id={`chapter-${id}-title`} className="text-title-3 text-text-primary">
+    <section
+      id={`chapter-${id}`}
+      data-evals-chapter={id}
+      aria-labelledby={`chapter-${id}-title`}
+      className="rounded-2xl border border-surface-border bg-surface-card p-5 sm:p-6 space-y-3 scroll-mt-4"
+    >
+      {step && (
+        <div
+          data-chapter-step=""
+          className="text-micro font-semibold uppercase tracking-[0.06em] text-accent-brand"
+        >
+          {step}
+        </div>
+      )}
+      <h2 id={`chapter-${id}-title`} className="!mt-1 text-title-3 text-text-primary">
         {renderIllustrativeTokens(title)}
       </h2>
       {paragraphs.map((text, i) => (
-        <p key={i} className="text-body text-text-primary">
+        <p key={i} className="text-body text-text-primary max-w-3xl">
           {renderIllustrativeTokens(text)}
         </p>
       ))}
@@ -104,6 +131,204 @@ function PictureCard({ name, scope, children, footer }: { name: string; scope: F
       {children}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-micro text-text-secondary">{footer}</div>
     </div>
+  );
+}
+
+function pacificMoment(iso: string | null): string | null {
+  if (!iso) return null;
+  const day = pacificDayLabel(iso);
+  const clock = pacificClockLabel(iso);
+  return day && clock ? `${day}, ${clock}` : day;
+}
+
+/** Per-source accuracy summary inside Step three, paired with the pooled live record. */
+export function SourcesAccuracyPicture({ state }: { state: ForwardRecordState }) {
+  const C = TOPIC_COPY.sourcesAccuracy;
+  const renderUnavailable = (retry?: (() => void) | null, refreshError?: string | null) => (
+    <div
+      data-chapter-picture="sources-accuracy"
+      data-sources-accuracy-slot="unavailable"
+      className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-3"
+    >
+      <div className="space-y-1">
+        <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
+        <p className="text-caption text-text-secondary" data-sources-accuracy-unavailable="">
+          {TOP_COPY.truthUnavailable}
+        </p>
+      </div>
+      {refreshError && retry ? (
+        <EvalsRefreshNotice
+          message={refreshError}
+          onRetry={retry}
+          testId="sources-accuracy-retry"
+        />
+      ) : (
+        retry && (
+          <button
+            type="button"
+            onClick={retry}
+            data-sources-accuracy-retry=""
+            className="inline-flex min-h-[44px] items-center rounded-xl border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+          >
+            Try again
+          </button>
+        )
+      )}
+    </div>
+  );
+  if (state.status === "loading") {
+    return (
+      <div
+        data-chapter-picture="sources-accuracy"
+        data-sources-accuracy-slot="loading"
+        className="bg-surface-card rounded-xl border border-surface-border p-4 min-h-[220px]"
+      >
+        <p className="text-caption text-text-secondary">{TOP_COPY.truthLoading}</p>
+      </div>
+    );
+  }
+  if (state.status === "unavailable") {
+    return renderUnavailable(state.reason === "error" ? state.onRetry : null);
+  }
+  const measuredRows = state.view.sourceRows.filter((r) => r.state === "measured" && r.ece !== null);
+  const withheldRows = state.view.sourceRows.filter((r) => r.state !== "measured");
+  const { proof, staleness } = state.view;
+  if (measuredRows.length === 0 && !proof) {
+    return renderUnavailable(state.refreshError ? state.onRetry : null, state.refreshError);
+  }
+  const { truth } = state;
+  const staged = staleness ? pacificMoment(staleness.stagedAt) : null;
+  const built = staleness ? pacificMoment(staleness.generatedAt) : null;
+  return (
+    <PictureCard
+      name="sources-accuracy"
+      scope={truth.kind}
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <TruthChip truth={truth} />
+          <Link
+            href="/calibration"
+            className="inline-flex min-h-[44px] items-center text-caption font-medium text-accent-brand hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent-brand"
+          >
+            {C.moreLink}
+          </Link>
+        </div>
+      }
+    >
+      <div className="space-y-1">
+        <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
+        <p className="text-caption text-text-secondary">{C.lead}</p>
+      </div>
+      {state.refreshError && state.onRetry && (
+        <EvalsRefreshNotice
+          message={state.refreshError}
+          onRetry={state.onRetry}
+          testId="sources-accuracy-retry"
+        />
+      )}
+      {staleness && (
+        <p
+          role="status"
+          data-sources-accuracy-staleness=""
+          data-staleness-kind={staleness.kind}
+          className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-caption text-text-secondary"
+        >
+          <strong className="text-text-primary">{stalenessHeadline(staleness)}</strong>{" "}
+          {staleness.kind === "frozen-inputs" && staged && (
+            <>
+              {FORWARD_COPY.stagedBefore} <time dateTime={staleness.stagedAt ?? undefined}>{staged}</time>.
+            </>
+          )}
+          {staleness.kind === "last-good" && built && (
+            <>
+              {FORWARD_COPY.builtBefore} <time dateTime={staleness.generatedAt ?? undefined}>{built}</time>.
+            </>
+          )}
+          {staleness.kind === "undisclosed" && stalenessInputSentence(staleness)}
+        </p>
+      )}
+      <Exhibit truth={truth} label={C.chartLabel}>
+        <div className="space-y-2">
+          {measuredRows.map((row) => {
+            const ece = row.ece as number;
+            return (
+              <div
+                key={row.provider}
+                data-source-row={row.provider}
+                data-row-state={row.state}
+                className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2"
+              >
+                <div className="min-w-0 flex flex-wrap items-baseline gap-x-1.5">
+                  <span className="text-body font-medium text-text-primary">{row.label}</span>
+                  <span aria-hidden="true" className="text-text-secondary">
+                    ·
+                  </span>
+                  <span className="text-caption text-text-secondary whitespace-nowrap">
+                    <Figure truth={truth} value={String(row.n)}>
+                      {row.n.toLocaleString("en-US")}
+                    </Figure>{" "}
+                    {C.outcomesLabel}
+                  </span>
+                </div>
+                <div className="text-body text-text-primary">
+                  <Figure truth={truth} value={String(ece)} className="text-title-3 font-semibold text-accent-brand">
+                    {ece.toFixed(1)}
+                  </Figure>{" "}
+                  <span className="text-caption text-text-secondary">{C.pointsOffAfter}</span>
+                </div>
+              </div>
+            );
+          })}
+          {proof && (
+            <div
+              data-sources-pooled=""
+              className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-lg border border-surface-border bg-surface-card px-3 py-2"
+            >
+              <div className="min-w-0 flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-body font-semibold text-text-primary">{C.pooledLabel}</span>
+                <span aria-hidden="true" className="text-text-secondary">
+                  ·
+                </span>
+                <span className="text-caption text-text-secondary whitespace-nowrap">
+                  <Figure truth={truth} value={String(proof.outcomes)}>
+                    {proof.outcomesText}
+                  </Figure>{" "}
+                  {C.outcomesLabel}
+                </span>
+              </div>
+              <div className="text-body text-text-primary">
+                <Figure truth={truth} value={String(proof.errorPp)} className="text-title-3 font-semibold text-text-primary">
+                  {proof.errorText}
+                </Figure>{" "}
+                <span className="text-caption text-text-secondary">{C.pointsOffAfter}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </Exhibit>
+      {withheldRows.length > 0 && (
+        <div
+          className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 space-y-1.5"
+          data-sources-withheld=""
+        >
+          <p className="text-caption text-text-secondary">{C.withheldNote}</p>
+          <ul className="flex flex-wrap gap-1.5">
+            {withheldRows.map((row) => (
+              <li
+                key={row.provider}
+                data-source-row={row.provider}
+                data-row-state={row.state}
+                className="inline-flex items-center gap-1.5 rounded-full border border-surface-border bg-surface-card px-2.5 py-0.5 text-micro text-text-secondary"
+              >
+                <span className="font-medium text-text-primary">{row.label}</span>
+                <span aria-hidden="true">·</span>
+                <span>{C.notRankedLabel}.</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </PictureCard>
   );
 }
 
@@ -229,6 +454,88 @@ export function ExamPicture({ exam }: { exam: TwinExam }) {
   );
 }
 
+/** Combining markets: clean horizontal stacked bars plus one honest comparison callout. */
+export function CombiningPicture({ study }: { study: CombinationsStudy }) {
+  const truth = combinationsStudyTruth(study);
+  const w6Truth = waveSixStudyTruth(study);
+  const w7bTruth = waveSevenBStudyTruth(study);
+  const C = TOPIC_COPY.combining;
+  const w6Ctrl = study.wave_six_prospective.combinations.groups.matched_control;
+  const w7bCtrl = study.wave_seven_b_prospective.combinations.groups.matched_control;
+  const renderNum = (figTruth: FigureTruth, value: number, className = "") => (
+    <Figure truth={figTruth} value={String(value)} className={className}>
+      {value.toLocaleString("en-US")}
+    </Figure>
+  );
+  const n = (value: number, className = "") => renderNum(truth, value, className);
+  return (
+    <PictureCard name="combining" scope={truth.kind} footer={<TruthChip truth={truth} />}>
+      <div className="space-y-1">
+        <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
+        <p className="text-caption text-text-secondary">{C.lead}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-text-secondary">
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm bg-accent-brand" />
+          {C.legendGreat}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm bg-accent-brand/50" />
+          {C.legendKeep}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm border border-surface-border bg-surface-deep" />
+          {C.legendOther}
+        </span>
+      </div>
+      <Exhibit truth={truth} label={C.chartLabel}>
+        <div className="space-y-3">
+          {COMBINATION_ROUND_ORDER.map((roundId) => {
+            const row = study.rounds[roundId];
+            const other = otherCount(row);
+            const greatPct = row.total > 0 ? (100 * row.great) / row.total : 0;
+            const keepPct = row.total > 0 ? (100 * row.keep) / row.total : 0;
+            return (
+              <div key={roundId} className="space-y-1" data-combining-round={roundId}>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-caption">
+                  <span className="font-medium text-text-primary">{C.roundLabels[roundId]}</span>
+                  <span className="text-text-secondary">
+                    {n(row.great, "font-semibold text-accent-brand")} {C.legendGreat} ·{" "}
+                    {n(row.keep, "font-semibold text-text-primary")} {C.legendKeep} ·{" "}
+                    {n(other)} {C.otherSuffix} ({C.ofWord} {n(row.total)})
+                  </span>
+                </div>
+                <div
+                  className="flex h-3 w-full overflow-hidden rounded-full border border-surface-border bg-surface-deep"
+                  data-combining-bar={roundId}
+                  aria-hidden="true"
+                >
+                  {row.great > 0 && (
+                    <div className="h-full bg-accent-brand" style={{ width: `${greatPct}%` }} />
+                  )}
+                  {row.keep > 0 && (
+                    <div className="h-full bg-accent-brand/50" style={{ width: `${keepPct}%` }} />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Exhibit>
+      <p
+        className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2 text-caption text-text-secondary"
+        data-combining-random-callout=""
+      >
+        {C.randomCalloutBefore}{" "}
+        {renderNum(w6Truth, w6Ctrl.great, "font-semibold text-text-primary")} {C.randomCalloutMiddle}{" "}
+        {renderNum(w6Truth, w6Ctrl.total)} {C.randomCalloutWaveSevenBefore}{" "}
+        {renderNum(w7bTruth, w7bCtrl.great, "font-semibold text-text-primary")} {C.ofWord}{" "}
+        {renderNum(w7bTruth, w7bCtrl.total)} {C.randomCalloutWaveSevenAfter}
+      </p>
+    </PictureCard>
+  );
+}
+
 /** Our own tests: one block per planted breakage, green when a test caught it, and the honest limit beside it. */
 export function BreakagesPicture({ board }: { board: Scoreboard }) {
   const truth = biteTruth(board);
@@ -273,7 +580,8 @@ export function BreakagesPicture({ board }: { board: Scoreboard }) {
 
 /** The checks, larger: one alarm per check, the working count, and a legend with counts. */
 export function ChecksPicture({ list }: { list: WatcherList }) {
-  const health = watcherHealth(list);
+  const now = useNow();
+  const health = watcherHealth(list, now);
   const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
   const C = TOPIC_COPY.checks;
   const n = (value: number, className = "") => (
@@ -284,10 +592,15 @@ export function ChecksPicture({ list }: { list: WatcherList }) {
   const counts: Record<Dot, number> = {
     problems: health.foundProblems,
     fixed: health.foundFixed,
+    overdue: health.overdue,
     stopped: health.stopped,
     unknown: health.unknown,
   };
-  const order: Dot[] = ["problems", "fixed", "stopped", "unknown"];
+  const order: Dot[] = ["problems", "fixed", "overdue", "stopped", "unknown"];
+  const legendLabel: Record<Dot, string> = {
+    ...C.legend,
+    overdue: "overdue (last recorded run is too old)",
+  };
   return (
     <PictureCard name="checks" scope={truth.kind} footer={<TruthChip truth={truth} />}>
       <p className="text-body text-text-primary">
@@ -301,7 +614,7 @@ export function ChecksPicture({ list }: { list: WatcherList }) {
             <li key={d} className="flex items-center gap-2" data-checks-legend-row={d}>
               <span aria-hidden="true" className={`inline-block h-3 w-3 shrink-0 rounded-full bg-current ${DOT_CLASS[d]}`} />
               <span>
-                {n(counts[d])} {C.legend[d]}
+                {n(counts[d])} {legendLabel[d]}
                 {d === "unknown" && (
                   <>
                     {" "}

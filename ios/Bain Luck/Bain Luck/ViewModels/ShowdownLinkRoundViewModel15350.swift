@@ -349,17 +349,24 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
                 roundCode: targetCode,
                 seatToken: savedToken
             )
-            guard loadGeneration == generation, roundCode == targetCode else { return }
+            guard !Task.isCancelled,
+                  loadGeneration == generation,
+                  roundCode == targetCode else { return }
             if case .playing = phase { return }
             if case .result = phase { return }
             applyLoadedState(state, saved: saved)
         } catch let linkError as ShowdownLinkError15350 {
-            guard loadGeneration == generation, roundCode == targetCode else { return }
+            guard !Task.isCancelled,
+                  loadGeneration == generation,
+                  roundCode == targetCode else { return }
             if case .playing = phase { return }
             if case .result = phase { return }
             phase = .failed(linkError.errorDescription ?? ShowdownLinkCopy15350.unavailableMessage)
         } catch {
-            guard loadGeneration == generation, roundCode == targetCode else { return }
+            if error is CancellationError { return }
+            guard !Task.isCancelled,
+                  loadGeneration == generation,
+                  roundCode == targetCode else { return }
             if case .playing = phase { return }
             if case .result = phase { return }
             phase = .failed(ShowdownLinkCopy15350.unavailableMessage)
@@ -368,18 +375,22 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
 
     func refreshResult(silent: Bool = false) async {
         guard !isRefreshing, !roundCode.isEmpty else { return }
+        let targetCode = roundCode
+        let generation = loadGeneration
         isRefreshing = true
         if !silent { refreshError = nil }
         defer { isRefreshing = false }
 
-        let requestedRound = roundCode
-        let activeToken = store.round(code: requestedRound)?.seatToken ?? seatToken
+        let activeToken = store.round(code: targetCode)?.seatToken ?? seatToken
         do {
             let state = try await service.fetchShowdownLinkRound15350(
-                roundCode: requestedRound,
+                roundCode: targetCode,
                 seatToken: activeToken
             )
-            guard roundCode == requestedRound, case .result = phase else { return }
+            guard !Task.isCancelled,
+                  loadGeneration == generation,
+                  roundCode == targetCode,
+                  case .result = phase else { return }
             if state.viewerSeat != nil {
                 seatToken = activeToken
                 applyResultState(state)
@@ -387,12 +398,17 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
                 refreshError = silent ? nil : ShowdownLinkCopy15350.unavailableMessage
             }
         } catch let linkError as ShowdownLinkError15350 {
-            guard roundCode == requestedRound else { return }
+            guard !Task.isCancelled,
+                  loadGeneration == generation,
+                  roundCode == targetCode else { return }
             if !silent {
                 refreshError = linkError.errorDescription ?? ShowdownLinkCopy15350.unavailableMessage
             }
         } catch {
-            guard roundCode == requestedRound else { return }
+            if error is CancellationError { return }
+            guard !Task.isCancelled,
+                  loadGeneration == generation,
+                  roundCode == targetCode else { return }
             if !silent {
                 refreshError = ShowdownLinkCopy15350.unavailableMessage
             }

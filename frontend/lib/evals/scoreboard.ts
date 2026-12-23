@@ -94,6 +94,10 @@ export const FAMILY_WORDS: Record<string, { name: string; checks: string }> = {
     name: "Search",
     checks: "That search finds the right answer, and says so plainly when it has none.",
   },
+  guess_card_quality: {
+    name: "Daily game card quality",
+    checks: "That daily game cards pass copy review and owner rating checks.",
+  },
 };
 
 export interface FamilyView {

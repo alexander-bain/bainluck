@@ -225,3 +225,36 @@ describe("a malformed row drops the section, never one row", () => {
     expect(loadWatchers({ ...RAW, watchers: [...RAW.watchers, row] })).toBeNull();
   });
 });
+
+describe("watcher freshness and overdue health (Call 572)", () => {
+  it("counts recent verdicts as working and stale verdicts as overdue without mutating runAt", () => {
+    const { isWatcherVerdictStale, watcherHealth } = require("@/lib/evals/watchers") as typeof import("@/lib/evals/watchers");
+    const list = loadWatchers()!;
+    const freshNow = new Date("2026-11-17T20:00:00Z");
+    const fresh = watcherHealth(list, freshNow);
+    expect(fresh.working).toBe(8);
+    expect(fresh.foundProblems).toBe(8);
+    expect(fresh.overdue).toBe(1); // 2026-11-06 closed_fixed is >48h old on Nov 17
+    expect(fresh.unknown).toBe(3);
+    expect(fresh.working + fresh.overdue + fresh.stopped + fresh.unknown).toBe(fresh.total);
+
+    const lateNow = new Date("2026-12-22T19:00:00Z");
+    const stale = watcherHealth(list, lateNow);
+    expect(stale.working).toBe(1); // matching-reconciliation reported Dec 22 18:12Z
+    expect(stale.foundProblems).toBe(1);
+    expect(stale.foundFixed).toBe(0);
+    expect(stale.overdue).toBe(8);
+    expect(stale.unknown).toBe(3);
+    expect(stale.working + stale.overdue + stale.stopped + stale.unknown).toBe(stale.total);
+
+    const oldWatcher = list.watchers.find((w) => w.id === "data-quality-watchdog")!;
+    expect(isWatcherVerdictStale(oldWatcher.verdict!, lateNow)).toBe(true);
+    expect(oldWatcher.verdict!.runAt).toMatch(/^2026-11-/);
+    const matching = list.watchers.find((w) => w.id === "matching-reconciliation")!;
+    expect(isWatcherVerdictStale(matching.verdict!, lateNow)).toBe(false);
+    expect(matching.verdict!.runAt).toBe("2026-12-22T18:12:05Z");
+    expect(matching.verdict!.receipt.href).toBe(
+      "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7962242421"
+    );
+  });
+});

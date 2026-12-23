@@ -14,6 +14,7 @@ export type EvalsSectionId =
   | "fun-picks"
   | "exam"
   | "confusion"
+  | "combinations-study"
   | "market-understanding"
   | "timeline"
   | "forward-record"
@@ -203,8 +204,8 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
   {
     id: "matching-reconciliation-newest-run",
     label: "Matching check, newest run on GitHub",
-    date: "2026-11-17",
-    href: `${REPO}/issues/10523#issuecomment-6949418976`,
+    date: "2026-12-22",
+    href: `${REPO}/issues/10523#issuecomment-7962242421`,
     usedBy: ["watchers"],
   },
   {
@@ -284,6 +285,76 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     date: "2026-11-03",
     href: `${REPO}/pull/11951`,
     usedBy: ["gaps"],
+  },
+  {
+    id: "combinations-study-receipt",
+    label: "Combination rounds and part check, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14077#issuecomment-7922514154`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "singles-study-receipt",
+    label: "Single-market rounds, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7922513689`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "wave-three-prospective-receipt",
+    label: "Wave three blind check, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7925935308`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "wave-four-prospective-receipt",
+    label: "Wave four blind check, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7926566975`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "wave-five-prospective-receipt",
+    label: "Wave five blind check, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7927062938`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "wave-six-prospective-receipt",
+    label: "Wave six blind check, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7927740810`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "wave-six-freshness-receipt",
+    label: "Wave six combinations freshness split, aggregate addendum",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7928311647`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "wave-seven-b-prospective-receipt",
+    label: "Wave seven B blind check, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7932730929`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "wave-seven-b-exact-addendum",
+    label: "Wave seven B exact-match and missing-score addendum",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7933749571`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "behavioral-taste-flywheel",
+    label: "Plan to connect play and feed signals to global ranking",
+    date: "2026-12-21",
+    href: `${REPO}/issues/16311`,
+    usedBy: ["combinations-study"],
   },
   {
     id: "cu-repeatability-run",

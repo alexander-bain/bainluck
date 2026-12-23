@@ -205,6 +205,7 @@ export interface UnifiedLabelAnswerResponse {
   item_key: string;
   position: number;
   answer: string;
+  note?: string | null;
   grader: string;
   expert: boolean;
   check_feedback?: AnswerCheckFeedback;

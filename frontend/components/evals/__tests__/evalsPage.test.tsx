@@ -60,7 +60,6 @@ import Watchers from "@/components/evals/Watchers";
 import { fetchCalibration } from "@/lib/api";
 import { compactOutcomeCount, proofCohortFigures } from "@/lib/calibrationProofFigures";
 import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, findBannedCopy } from "@/lib/copyBans";
-import { PROGRAM_TOP_COPY } from "@/lib/evals/copy";
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import { calibrationFixture, calibrationFixtureBuckets } from "@/lib/evals/fixtures/calibration";
 import { forwardRecordView } from "@/lib/evals/forwardRecord";
@@ -173,13 +172,14 @@ describe("/evals S1 renders the shell", () => {
     const sections = Array.from(page.querySelectorAll("[data-evals-section]")).map((s) =>
       s.getAttribute("data-evals-section")
     );
-    // The fresh picks and the gaps stay visible above the full record.
+    // The gaps stay visible above the full record; dense record tables sit inside the fold.
     expect(sections).toEqual([
-      "fun-picks",
       "gaps",
+      "fun-picks",
       "forward-record",
       "exam",
       "confusion",
+      "combinations-study",
       "market-understanding",
       "timeline",
       "tests-for-tests",
@@ -220,38 +220,19 @@ describe("/evals S1 renders the shell", () => {
         expect(targetEl?.textContent).toContain("Not scheduled yet");
       }
     }
-    const expectedPlans: Record<(typeof allProgramPlanned)[number], string> = {
-      "pages-open-fast": PROGRAM_TOP_COPY.speedPlan,
-      "search-finds-it": PROGRAM_TOP_COPY.searchPlan,
-      "matching-audit": PROGRAM_TOP_COPY.plannedRows["matching-audit"].plan,
-      "biggest-first": PROGRAM_TOP_COPY.plannedRows["biggest-first"].plan,
-      "discover-mix": PROGRAM_TOP_COPY.plannedRows["discover-mix"].plan,
-      "numbers-fresh": PROGRAM_TOP_COPY.plannedRows["numbers-fresh"].plan,
-      "combined-probability": PROGRAM_TOP_COPY.plannedRows["combined-probability"].plan,
-    };
-    for (const id of allProgramPlanned) {
-      const entry = GAP_TARGETS.gaps[id];
-      expect(entry).toBeDefined();
-      const row = page.querySelector(`[data-evals-program-row="${id}"]`);
-      expect(row).not.toBeNull();
-      const planText = expectedPlans[id];
-      expect(planText.length).toBeGreaterThan(10);
-      expect(planText.endsWith(".")).toBe(false);
-      expect(row?.textContent).toContain(planText);
-      const link = row?.querySelector("a[data-evals-ref]");
-      expect(link?.getAttribute("href")).toBe(
-        `https://github.com/alexander-bain/bainluck/issues/${entry.issue}`
-      );
-      if (entry.target) {
-        const timeEl = row?.querySelector("time");
-        expect(timeEl?.getAttribute("dateTime")).toBe(entry.target);
-        expect(timeEl?.textContent).toBe(pacificDayLabel(`${entry.target}T12:00:00Z`));
-        expect(row?.textContent).toContain(`${planText} · Expected ${timeEl?.textContent} · #${entry.issue}`);
-      } else {
-        expect(row?.textContent).toContain("Not scheduled yet");
-        expect(row?.textContent).toContain(`${planText} · Not scheduled yet · #${entry.issue}`);
-      }
-    }
+    // Screen 1 shows no grey PLANNED boxes; it links calmly to #gaps instead.
+    const programTop = page.querySelector("[data-evals-program-top]");
+    expect(programTop?.querySelectorAll("[data-planned-item]")).toHaveLength(0);
+    expect(programTop?.querySelector('a[data-evals-gaps-link]')?.getAttribute("href")).toBe("#gaps");
+    const speedRow = programTop?.querySelector('[data-evals-program-row="pages-open-fast"]');
+    expect(speedRow?.textContent).toContain("8.8%");
+    expect(speedRow?.textContent).toContain("0.3%");
+    expect(speedRow?.textContent).toContain("50.0%");
+    expect(speedRow?.querySelector('[data-truth-chip][data-truth="last_run"]')).not.toBeNull();
+    const cardQualityRow = programTop?.querySelector('[data-evals-program-row="card-quality"]');
+    expect(cardQualityRow?.textContent).toContain("98.1%");
+    expect(cardQualityRow?.textContent).toContain("98.6%");
+    expect(cardQualityRow?.querySelector('[data-truth-chip][data-truth="last_run"]')).not.toBeNull();
   });
 
   it("program top rows show live calibration, dated coverage and code checks (#14082)", async () => {
@@ -332,11 +313,94 @@ describe("/evals S1 renders the shell", () => {
     const listed = Array.from(page.querySelectorAll("[data-source-id]")).map((s) =>
       s.getAttribute("data-source-id")
     );
-    const onPage = ["fun-picks", "exam", "confusion", "market-understanding", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
+    const onPage = ["fun-picks", "exam", "confusion", "combinations-study", "market-understanding", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
     expect(listed).toEqual(
       EVALS_SOURCES.filter((s) => s.usedBy.some((id) => onPage.includes(id))).map((s) => s.id)
     );
     expect(listed.length).toBe(EVALS_SOURCES.length);
+  });
+
+  it("every Wave 3, Wave 4, Wave 5, and Wave 6 figure attributes to its own wave readback comment, never another wave", async () => {
+    const page = await mountPage();
+    const w3Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-three] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-three"] [data-evals-figure]')),
+    ];
+    expect(w3Nodes.length).toBeGreaterThan(50);
+    for (const fig of w3Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7925935308");
+    }
+
+    const w4Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-four] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-four"] [data-evals-figure]')),
+    ];
+    expect(w4Nodes.length).toBeGreaterThan(50);
+    for (const fig of w4Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7926566975");
+    }
+
+    const w5Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-five] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-five"] [data-evals-figure]')),
+    ];
+    expect(w5Nodes.length).toBeGreaterThan(50);
+    for (const fig of w5Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927062938");
+    }
+
+    const w6FreshnessTable = page.querySelector('[data-testid="evals-wave-six-combos-freshness"]')!;
+    const w6SizeNodes = Array.from(w6FreshnessTable.querySelectorAll('[data-w6-cohort-size] [data-evals-figure]'));
+    expect(w6SizeNodes).toHaveLength(4);
+    for (const fig of w6SizeNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7928311647");
+    }
+    const w6OutcomeNodes = Array.from(w6FreshnessTable.querySelectorAll('[data-w6-cohort-outcome] [data-evals-figure]'));
+    expect(w6OutcomeNodes).toHaveLength(12);
+    for (const fig of w6OutcomeNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");
+    }
+    const freshCtrlRow = w6FreshnessTable.querySelector('[data-w6-combo-cohort="control-fresh"]')!;
+    expect(freshCtrlRow.querySelector('[data-w6-cohort-size]')?.textContent?.trim()).toBe("0");
+    expect(freshCtrlRow.textContent).toContain("No observations");
+    expect(freshCtrlRow.textContent).not.toContain("0 of 10");
+    const archivedCtrlRow = w6FreshnessTable.querySelector('[data-w6-combo-cohort="control-archived"]')!;
+    expect(archivedCtrlRow.querySelector('[data-w6-cohort-size]')?.textContent?.trim()).toBe("10");
+    expect(archivedCtrlRow.textContent).toContain("0 of 10");
+    expect(archivedCtrlRow.textContent).not.toContain("10 of 10");
+
+    const w6Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-six] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-six"] [data-evals-figure]')),
+    ].filter((fig) => !fig.closest('[data-w6-cohort-size]'));
+    expect(w6Nodes.length).toBeGreaterThan(50);
+    for (const fig of w6Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");
+    }
+
+    const w7bExactNodes = Array.from(
+      page.querySelectorAll('[data-w7b-exact-addendum] [data-evals-figure]')
+    );
+    expect(w7bExactNodes).toHaveLength(3);
+    for (const fig of w7bExactNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7933749571");
+    }
+
+    const w7bNodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-seven-b] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-seven-b"] [data-evals-figure]')),
+    ].filter((fig) => !fig.closest('[data-w7b-exact-addendum]'));
+    expect(w7bNodes.length).toBeGreaterThan(50);
+    for (const fig of w7bNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7932730929");
+    }
+
+    const trajectoryText = page.querySelector('[data-testid="evals-three-wave-summary"]')?.textContent ?? "";
+    expect(trajectoryText).toContain("0.717");
+    expect(trajectoryText).toContain("0.815");
+    expect(trajectoryText).toContain("0.928");
+    expect(trajectoryText).toContain("0.417");
+    expect(trajectoryText).toContain("0.936");
   });
 
   it("the words a render assembles pass the bans too", async () => {

@@ -14,6 +14,8 @@ export interface SavedGroupBoardEntry {
   entryKey: string | null;
   nickname: string | null;
   answers?: number[];
+  playerEntryIds?: Record<string, number>;
+  ownerUid?: string | null;
 }
 
 const UNSAFE_GROUP_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -36,13 +38,18 @@ export interface RefusedBoardName {
   groupCode: string;
   name: string;
   error?: string;
+  ownerUid?: string | null;
 }
 
 export interface SavedGame {
   packId: string;
+  packVersion?: string | null;
+  packChanged?: boolean;
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
+  groupEntriesByOwner?: Record<string, Record<string, SavedGroupBoardEntry>>;
+  resultOwnerUid?: string | null;
   refusedBoardName?: RefusedBoardName | null;
   boardNickname?: string | null;
   boardEntryId?: number | null;
@@ -488,6 +495,46 @@ export function loadGame(pack: GamePack): SavedGame | null {
       typeof raw.boardEntryKey === "string" && raw.boardEntryKey.trim()
         ? raw.boardEntryKey.trim()
         : null;
+    const parseSavedGroupEntry = (entry: Record<string, unknown>): SavedGroupBoardEntry => {
+      const entryId =
+        typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0
+          ? entry.entryId
+          : null;
+      const entryKey =
+        typeof entry.entryKey === "string" && entry.entryKey.trim()
+          ? entry.entryKey.trim()
+          : null;
+      const nickname =
+        typeof entry.nickname === "string" && entry.nickname.trim()
+          ? entry.nickname.trim().slice(0, 12)
+          : null;
+      const answers = Array.isArray(entry.answers)
+        ? entry.answers.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+        : undefined;
+      let playerEntryIds: Record<string, number> | undefined;
+      if (entry.playerEntryIds && typeof entry.playerEntryIds === "object" && !Array.isArray(entry.playerEntryIds)) {
+        const map = new Map<string, number>();
+        for (const [pk, pv] of Object.entries(entry.playerEntryIds as Record<string, unknown>)) {
+          if (!pk || UNSAFE_GROUP_RECORD_KEYS.has(pk)) continue;
+          if (typeof pv === "number" && Number.isInteger(pv) && pv > 0) {
+            map.set(pk, pv);
+          }
+        }
+        if (map.size > 0) playerEntryIds = Object.fromEntries(map);
+      }
+      const ownerUid =
+        typeof entry.ownerUid === "string" && entry.ownerUid.trim()
+          ? entry.ownerUid.trim()
+          : undefined;
+      return {
+        entryId,
+        entryKey,
+        nickname,
+        ...(answers && answers.length > 0 ? { answers } : {}),
+        ...(playerEntryIds ? { playerEntryIds } : {}),
+        ...(ownerUid ? { ownerUid } : {}),
+      };
+    };
     const rawGroupEntries =
       raw.groupEntries && typeof raw.groupEntries === "object"
         ? (raw.groupEntries as Record<string, Record<string, unknown>>)
@@ -496,29 +543,30 @@ export function loadGame(pack: GamePack): SavedGame | null {
     if (rawGroupEntries) {
       for (const [gCode, entry] of Object.entries(rawGroupEntries)) {
         if (!gCode || UNSAFE_GROUP_RECORD_KEYS.has(gCode) || !entry || typeof entry !== "object") continue;
-        const entryId =
-          typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0
-            ? entry.entryId
-            : null;
-        const entryKey =
-          typeof entry.entryKey === "string" && entry.entryKey.trim()
-            ? entry.entryKey.trim()
-            : null;
-        const nickname =
-          typeof entry.nickname === "string" && entry.nickname.trim()
-            ? entry.nickname.trim().slice(0, 12)
-            : null;
-        const answers = Array.isArray(entry.answers)
-          ? entry.answers.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
-          : undefined;
-        groupEntryMap.set(gCode, {
-          entryId,
-          entryKey,
-          nickname,
-          ...(answers && answers.length > 0 ? { answers } : {}),
-        });
+        groupEntryMap.set(gCode, parseSavedGroupEntry(entry));
       }
     }
+    const rawByOwner =
+      raw.groupEntriesByOwner && typeof raw.groupEntriesByOwner === "object" && !Array.isArray(raw.groupEntriesByOwner)
+        ? (raw.groupEntriesByOwner as Record<string, unknown>)
+        : null;
+    const byOwnerEntries: Array<[string, Record<string, SavedGroupBoardEntry>]> = [];
+    if (rawByOwner) {
+      for (const [ownerKey, bucket] of Object.entries(rawByOwner)) {
+        if (!ownerKey || UNSAFE_GROUP_RECORD_KEYS.has(ownerKey) || !bucket || typeof bucket !== "object" || Array.isArray(bucket)) continue;
+        const inner = new Map<string, SavedGroupBoardEntry>();
+        for (const [gCode, entry] of Object.entries(bucket as Record<string, unknown>)) {
+          if (!gCode || UNSAFE_GROUP_RECORD_KEYS.has(gCode) || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+          inner.set(gCode, parseSavedGroupEntry(entry as Record<string, unknown>));
+        }
+        if (inner.size > 0) byOwnerEntries.push([ownerKey, Object.fromEntries(inner)]);
+      }
+    }
+    const groupEntriesByOwner = byOwnerEntries.length > 0 ? Object.fromEntries(byOwnerEntries) : undefined;
+    const resultOwnerUid =
+      typeof raw.resultOwnerUid === "string" && raw.resultOwnerUid.trim()
+        ? raw.resultOwnerUid.trim()
+        : null;
     if (
       groupCode &&
       !UNSAFE_GROUP_RECORD_KEYS.has(groupCode) &&
@@ -546,6 +594,12 @@ export function loadGame(pack: GamePack): SavedGame | null {
       raw.refusedBoardName && typeof raw.refusedBoardName === "object"
         ? (raw.refusedBoardName as Record<string, unknown>)
         : null;
+    const refusedOwnerUid =
+      typeof rawRefused?.ownerUid === "string" && rawRefused.ownerUid.trim()
+        ? rawRefused.ownerUid.trim()
+        : rawRefused?.ownerUid === null
+          ? null
+          : undefined;
     const refusedBoardName: RefusedBoardName | null =
       rawRefused &&
       typeof rawRefused.groupCode === "string" &&
@@ -558,13 +612,23 @@ export function loadGame(pack: GamePack): SavedGame | null {
             ...(typeof rawRefused.error === "string" && rawRefused.error.trim()
               ? { error: rawRefused.error.trim() }
               : {}),
+            ...(refusedOwnerUid !== undefined ? { ownerUid: refusedOwnerUid } : {}),
           }
         : null;
+    const packVersion =
+      typeof raw.packVersion === "string" && raw.packVersion.trim()
+        ? raw.packVersion.trim()
+        : null;
+    const packChanged = raw.packChanged === true;
     return {
       packId: pack.id,
+      ...(packVersion ? { packVersion } : {}),
+      ...(packChanged ? { packChanged: true } : {}),
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),
+      ...(groupEntriesByOwner ? { groupEntriesByOwner } : {}),
+      ...(resultOwnerUid ? { resultOwnerUid } : {}),
       ...(refusedBoardName ? { refusedBoardName } : {}),
       boardNickname,
       boardEntryId,
@@ -809,16 +873,46 @@ export interface SavedDailySubmissionRecord {
   groupCode: string | null;
   entryId: number | null;
   nickname: string | null;
+  packVersion?: string | null;
+  ownerUid?: string | null;
 }
 
-export function buildDailySubmissionFingerprint(answers: readonly number[], stepTimes: readonly number[]): string {
-  return `${answers.join(",")}|${stepTimes.join(",")}`;
+function normalizeSubmissionOwnerUid(ownerUid?: string | null): string | null {
+  return typeof ownerUid === "string" && ownerUid.trim() ? ownerUid.trim() : null;
 }
 
-export function loadSavedDailySubmission(day: string, fingerprint: string): SavedDailySubmissionRecord | null {
+export function buildDailySubmissionFingerprint(
+  answers: readonly number[],
+  stepTimes: readonly number[],
+  packVersion?: string | null,
+): string {
+  const version = typeof packVersion === "string" && packVersion.trim() ? packVersion.trim() : null;
+  const body = `${answers.join(",")}|${stepTimes.join(",")}`;
+  return version ? `v:${version}|${body}` : body;
+}
+
+function readExplicitSubmissionOwner(rec: { ownerUid?: unknown }): { known: boolean; owner: string | null } {
+  if (!Object.prototype.hasOwnProperty.call(rec, "ownerUid")) {
+    return { known: false, owner: null };
+  }
+  if (rec.ownerUid === null) {
+    return { known: true, owner: null };
+  }
+  if (typeof rec.ownerUid === "string") {
+    return { known: true, owner: normalizeSubmissionOwnerUid(rec.ownerUid) };
+  }
+  return { known: false, owner: null };
+}
+
+export function loadSavedDailySubmission(
+  day: string,
+  fingerprint: string,
+  ownerUid?: string | null,
+): SavedDailySubmissionRecord | null {
   if (typeof window === "undefined") return null;
   const cleanDay = day.trim();
   if (!cleanDay || !fingerprint) return null;
+  const requestedOwner = normalizeSubmissionOwnerUid(ownerUid);
   try {
     const raw = window.localStorage.getItem(`${SAVED_SUBMISSIONS_PREFIX}${cleanDay}`);
     if (!raw) return null;
@@ -831,12 +925,22 @@ export function loadSavedDailySubmission(day: string, fingerprint: string): Save
           groupCode?: unknown;
           entryId?: unknown;
           nickname?: unknown;
+          packVersion?: unknown;
+          ownerUid?: unknown;
         };
+        const recordOwner = readExplicitSubmissionOwner(rec);
+        if (!recordOwner.known || recordOwner.owner !== requestedOwner) {
+          continue;
+        }
+        const packVersion =
+          typeof rec.packVersion === "string" && rec.packVersion.trim() ? rec.packVersion.trim() : null;
         return {
           fingerprint: rec.fingerprint,
           groupCode: typeof rec.groupCode === "string" && rec.groupCode.trim() ? rec.groupCode.trim() : null,
           entryId: typeof rec.entryId === "number" && rec.entryId > 0 ? rec.entryId : null,
           nickname: typeof rec.nickname === "string" && rec.nickname.trim() ? rec.nickname.trim() : null,
+          ...(packVersion ? { packVersion } : {}),
+          ownerUid: recordOwner.owner,
         };
       }
     }
@@ -851,6 +955,7 @@ export function saveSavedDailySubmission(day: string, record: SavedDailySubmissi
   const cleanDay = day.trim();
   if (!cleanDay || !record.fingerprint) return;
   const key = `${SAVED_SUBMISSIONS_PREFIX}${cleanDay}`;
+  const incomingOwner = normalizeSubmissionOwnerUid(record.ownerUid);
   try {
     const raw = window.localStorage.getItem(key);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
@@ -860,12 +965,25 @@ export function saveSavedDailySubmission(day: string, record: SavedDailySubmissi
             Boolean(item && typeof item === "object" && typeof (item as { fingerprint?: unknown }).fingerprint === "string"),
         )
       : [];
-    const idx = existing.findIndex((r) => r.fingerprint === record.fingerprint);
+    const idx = existing.findIndex((r) => {
+      if (r.fingerprint !== record.fingerprint) return false;
+      const existingOwner = readExplicitSubmissionOwner(r);
+      return existingOwner.known && existingOwner.owner === incomingOwner;
+    });
+    const incomingVersion =
+      typeof record.packVersion === "string" && record.packVersion.trim() ? record.packVersion.trim() : null;
+    const prevVersion =
+      idx >= 0 && typeof existing[idx].packVersion === "string" && existing[idx].packVersion?.trim()
+        ? existing[idx].packVersion!.trim()
+        : null;
+    const resolvedVersion = incomingVersion ?? prevVersion;
     const merged: SavedDailySubmissionRecord = {
       fingerprint: record.fingerprint,
       groupCode: record.groupCode ?? (idx >= 0 ? existing[idx].groupCode : null),
       entryId: record.entryId ?? (idx >= 0 ? existing[idx].entryId : null),
       nickname: record.nickname ?? (idx >= 0 ? existing[idx].nickname : null),
+      ...(resolvedVersion ? { packVersion: resolvedVersion } : {}),
+      ownerUid: incomingOwner,
     };
     const next = idx >= 0 ? existing.map((r, i) => (i === idx ? merged : r)) : [...existing, merged];
     window.localStorage.setItem(key, JSON.stringify(next));

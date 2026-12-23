@@ -45,10 +45,10 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/matching_reconciliation.py",
       "verdict": {
         "state": "red_reporting",
-        "run_at": "2026-11-17T13:28:08Z",
+        "run_at": "2026-12-22T18:12:05Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-6949418976"
+          "href": "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7962242421"
         },
         "issues": [
           10523

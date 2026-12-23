@@ -1,0 +1,331 @@
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { COMBINATIONS_COPY } from "@/lib/evals/copy";
+import {
+  buildDefaultEvalSources,
+  compareScoreboardInventory,
+  evaluateEvalsFreshness,
+  evaluateWatchersFreshness,
+  type EvalSourceRecord,
+  type RawScoreboardSnapshot,
+} from "@/lib/evals/freshness";
+import { buildAdminEvalRows } from "@/lib/evals/programRows";
+import SCOREBOARD_RAW from "@/lib/evals/data/scoreboard-2026-11-03.json";
+import WATCHERS_RAW from "@/lib/evals/data/watchers-2026-11-06.json";
+import { loadScoreboard } from "@/lib/evals/scoreboard";
+import { loadWatchers, watcherHealth, type WatcherList } from "@/lib/evals/watchers";
+
+describe("evals freshness registry (Call 572)", () => {
+  const PINNED_NOW = new Date("2026-12-22T19:00:00Z");
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(PINNED_NOW);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("classifies fresh, overdue, unavailable, and dated study sources honestly", () => {
+    const sources: EvalSourceRecord[] = [
+      {
+        id: "fresh-rec",
+        label: "Fresh recurring",
+        file: "fresh.json",
+        kind: "recurring",
+        evidenceDate: "2026-12-21T12:00:00Z",
+        producer: "test",
+        cadenceDays: 7,
+        sourceIssue: 1,
+        ownerLane: "Builder E",
+      },
+      {
+        id: "overdue-rec",
+        label: "Overdue recurring",
+        file: "overdue.json",
+        kind: "recurring",
+        evidenceDate: "2026-12-10T12:00:00Z",
+        producer: "test",
+        cadenceDays: 7,
+        sourceIssue: 2,
+        ownerLane: "Speed",
+      },
+      {
+        id: "missing-rec",
+        label: "Missing recurring",
+        file: "missing.json",
+        kind: "recurring",
+        evidenceDate: null,
+        producer: "test",
+        cadenceDays: 7,
+        sourceIssue: 3,
+        ownerLane: "Ops",
+      },
+      {
+        id: "study",
+        label: "One-time study",
+        file: "study.json",
+        kind: "dated_study",
+        evidenceDate: "2026-11-05",
+        producer: "study",
+        cadenceDays: null,
+        sourceIssue: 4,
+        ownerLane: "Builder E",
+      },
+    ];
+
+    const report = evaluateEvalsFreshness(PINNED_NOW, sources);
+    expect(report.counts).toEqual({
+      total: 4,
+      fresh: 1,
+      overdue: 1,
+      datedStudy: 1,
+      unavailable: 1,
+    });
+    expect(report.entries.map((e) => [e.id, e.status])).toEqual([
+      ["fresh-rec", "fresh"],
+      ["overdue-rec", "overdue"],
+      ["missing-rec", "unavailable"],
+      ["study", "dated_study"],
+    ]);
+  });
+
+  it("never resets evidenceDate when re-evaluated at a later timestamp", () => {
+    const before = evaluateEvalsFreshness(new Date("2026-12-14T00:00:00Z"));
+    const after = evaluateEvalsFreshness(new Date("2027-01-15T00:00:00Z"));
+    const byIdBefore = Object.fromEntries(before.entries.map((e) => [e.id, e.evidenceDate]));
+    const byIdAfter = Object.fromEntries(after.entries.map((e) => [e.id, e.evidenceDate]));
+    expect(byIdAfter).toEqual(byIdBefore);
+    expect(after.counts.overdue).toBeGreaterThan(before.counts.overdue);
+  });
+
+  it("recovers cleanly when late data arrives with a newer evidence date", () => {
+    const list = loadWatchers()!;
+    const current = watcherHealth(list, PINNED_NOW);
+    expect(current.working).toBe(1); // matching-reconciliation advanced to Dec 22
+    expect(current.foundProblems).toBe(1);
+    expect(current.overdue).toBe(8);
+    expect(current.unknown).toBe(3);
+
+    const recoveredList: WatcherList = {
+      ...list,
+      watchers: list.watchers.map((w) =>
+        w.verdict
+          ? {
+              ...w,
+              verdict: {
+                ...w.verdict,
+                runAt: "2026-12-22T12:00:00Z",
+              },
+            }
+          : w
+      ),
+    };
+    const recovered = watcherHealth(recoveredList, PINNED_NOW);
+    expect(recovered.working).toBe(9);
+    expect(recovered.overdue).toBe(0);
+  });
+
+  it("keeps programRows and watcherHealth in exact agreement on overdue counts", () => {
+    const watchers = loadWatchers()!;
+    const health = watcherHealth(watchers, PINNED_NOW);
+    const rows = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      watchers,
+      now: PINNED_NOW,
+    });
+    const codeRow = rows.find((r) => r.id === "code-checks")!;
+    expect(codeRow.status).toBe("missed");
+    expect(codeRow.todayText).toContain(`${health.working}/${health.total} watchers`);
+    expect(codeRow.todayText).toContain(`${health.overdue} overdue`);
+    const watcherItem = codeRow.breakdown!.items.find((i) => i.label === "Live site watchers")!;
+    expect(watcherItem.note).toContain(`${health.overdue} overdue`);
+  });
+
+  it("tracks all 17 committed /evals files and marks partial watcher refresh overdue", () => {
+    const report = evaluateEvalsFreshness(PINNED_NOW, buildDefaultEvalSources());
+    expect(report.counts.total).toBe(17);
+    expect(report.counts.unavailable).toBe(0);
+    // Partial refresh (1 fresh, 8 overdue, 3 missing) must stay overdue at group level.
+    expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("overdue");
+    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-22T18:12:05Z");
+    expect(report.watcherSummary).toMatchObject({
+      total: 12,
+      fresh: 1,
+      overdue: 8,
+      stopped: 0,
+      missing: 3,
+      status: "overdue",
+    });
+    expect(report.entries.find((e) => e.id === "scoreboard")?.status).toBe("overdue");
+    expect(report.entries.find((e) => e.id === "speed")?.ownerLane).toBe("Builder E");
+    expect(report.entries.find((e) => e.id === "card-quality")?.status).toBe("fresh");
+    expect(report.entries.find((e) => e.id === "combinations-study")?.status).toBe("dated_study");
+  });
+
+  it("flips matching-reconciliation at exact elapsed 48 hours and catches the 71-hour control", () => {
+    const at48hExact = new Date("2026-12-24T18:12:05Z");
+    const exactReport = evaluateEvalsFreshness(at48hExact, buildDefaultEvalSources());
+    expect(exactReport.watcherSummary.fresh).toBe(1);
+    expect(exactReport.watcherSummary.overdue).toBe(8);
+    expect(exactReport.watcherSummary.missing).toBe(3);
+    expect(exactReport.watcherSummary.status).toBe("overdue");
+
+    const past48h = new Date("2026-12-24T18:12:06Z");
+    const pastReport = evaluateEvalsFreshness(past48h, buildDefaultEvalSources());
+    expect(pastReport.watcherSummary.fresh).toBe(0);
+    expect(pastReport.watcherSummary.overdue).toBe(9);
+    expect(pastReport.watcherSummary.missing).toBe(3);
+    expect(pastReport.watcherSummary.status).toBe("overdue");
+
+    // Checker's 71-hour control using Nov 17 matching-reconciliation run.
+    const novCopy = JSON.parse(JSON.stringify(WATCHERS_RAW));
+    const novMatching = novCopy.watchers.find((w: { id: string }) => w.id === "matching-reconciliation");
+    novMatching.verdict.run_at = "2026-11-17T13:28:08Z";
+    const at71h = new Date("2026-11-20T12:28:08Z");
+    const summary71 = evaluateWatchersFreshness(novCopy, at71h);
+    expect(summary71).toMatchObject({ fresh: 0, overdue: 9, missing: 3, status: "overdue" });
+    const baseList = loadWatchers()!;
+    const novList: WatcherList = {
+      ...baseList,
+      watchers: baseList.watchers.map((w) =>
+        w.id === "matching-reconciliation" && w.verdict
+          ? { ...w, verdict: { ...w.verdict, runAt: "2026-11-17T13:28:08Z" } }
+          : w
+      ),
+    };
+    const health71 = watcherHealth(novList, at71h);
+    expect(health71).toMatchObject({ working: 0, overdue: 9, unknown: 3 });
+  });
+
+  it("CLI uses Pacific calendar date for inventoryDate and evaluates watchers individually", () => {
+    const script = path.resolve(process.cwd(), "scripts", "check-evals-freshness.mjs");
+    const out = execFileSync(
+      process.execPath,
+      [script, "--as-of", "2026-12-22T16:00:00-08:00", "--json", "--skip-scoreboard-diff"],
+      { encoding: "utf8" }
+    );
+    const parsed = JSON.parse(out);
+    expect(parsed.entries.find((e: { id: string }) => e.id === "watchers").status).toBe("overdue");
+    expect(parsed.entries.find((e: { id: string }) => e.id === "speed").ownerLane).toBe("Builder E");
+    expect(parsed.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
+
+    // Confirm Pacific inventoryDate matches 2026-12-22 even though UTC is 2026-12-23T00:00:00Z.
+    const outWithDiff = execFileSync(
+      process.execPath,
+      [script, "--as-of", "2026-12-22T16:00:00-08:00", "--json"],
+      { encoding: "utf8" }
+    );
+    const parsedDiff = JSON.parse(outWithDiff);
+    expect(parsedDiff.scoreboardInventoryDrift.inventoryDate).toBe("2026-12-22");
+    expect(parsedDiff.scoreboardInventoryDrift.lastResultDate).toBe("2026-11-03");
+  });
+
+  it("never counts old committed readings as measured today and never flips Missed to Met when watchers are missing", () => {
+    const scoreboard = loadScoreboard()!;
+    const watchers = loadWatchers()!;
+
+    const withBoth = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      latency: null,
+      guessSummary: null,
+      scoreboard,
+      watchers,
+      now: PINNED_NOW,
+    });
+    expect(withBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(withBoth.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(2);
+    expect(withBoth.find((r) => r.id === "code-checks")?.status).toBe("missed");
+
+    // Losing the watcher source while keeping 40/40 scoreboard must stay Missed.
+    const withoutWatchers = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      latency: null,
+      guessSummary: null,
+      scoreboard,
+      watchers: null,
+      now: PINNED_NOW,
+    });
+    const codeMissingWatchers = withoutWatchers.find((r) => r.id === "code-checks")!;
+    expect(codeMissingWatchers.status).toBe("missed");
+    expect(codeMissingWatchers.todayText).toContain("watcher record unavailable");
+    expect(codeMissingWatchers.breakdown!.items.find((i) => i.label === "Live site watchers")?.value).toBe(
+      "Unavailable"
+    );
+    expect(withoutWatchers.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+
+    // Losing both scoreboard and watchers leaves only source coverage (older recorded).
+    const withoutBoth = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      latency: null,
+      guessSummary: null,
+      scoreboard: null,
+      watchers: null,
+      now: PINNED_NOW,
+    });
+    expect(withoutBoth.find((r) => r.id === "code-checks")?.status).toBe("unmeasured");
+    expect(withoutBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(withoutBoth.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(1);
+  });
+
+  it("marks Wave 7B calibration wording as historical without claiming next-wave calibration", () => {
+    const modelLabel = COMBINATIONS_COPY.waveSevenB.statComboBrierModel;
+    const allLabel = COMBINATIONS_COPY.waveSevenB.statComboBrierAll;
+    expect(modelLabel).not.toMatch(/calibrated in next wave/i);
+    expect(allLabel).not.toMatch(/calibrated in next wave/i);
+    expect(modelLabel).toMatch(/historical plan/i);
+    expect(allLabel).toMatch(/historical plan/i);
+    expect(modelLabel).not.toContain("—");
+    expect(allLabel).not.toContain("—");
+  });
+
+  it("detects scoreboard inventory drift while preserving lastResultDate separately from inventoryDate", () => {
+    const committed = SCOREBOARD_RAW as RawScoreboardSnapshot;
+    const generated: RawScoreboardSnapshot = JSON.parse(JSON.stringify(SCOREBOARD_RAW));
+    const cal = generated.families.find((f) => f.canonical === "calibration_population_integrity")!;
+    cal.cases = 228;
+    generated.families.push({
+      canonical: "guess_card_quality",
+      cases: 208,
+      members: [{ name: "guess_card_quality", cases: 208, last_result: null }],
+    });
+    generated.registry.registered = 114;
+    generated.registry.unregistered = 7;
+    generated.registry.unregistered_names = [
+      "card_judge_agreement",
+      "guess_card_comparison",
+      "guess_card_judge_comparison",
+      "guess_cards_report",
+      "guess_daily_eval_runner",
+      "owner_card_ratings",
+      "search_practice",
+    ];
+
+    const diff = compareScoreboardInventory(committed, generated, "2026-12-22");
+    expect(diff.hasDrift).toBe(true);
+    expect(diff.lastResultDate).toBe("2026-11-03");
+    expect(diff.inventoryDate).toBe("2026-12-22");
+    expect(diff.committedFamilies).toBe(10);
+    expect(diff.generatedFamilies).toBe(11);
+    expect(diff.committedRegistered).toBe(110);
+    expect(diff.generatedRegistered).toBe(114);
+    expect(diff.committedUnregistered).toBe(0);
+    expect(diff.generatedUnregistered).toBe(7);
+    expect(diff.addedFamilies).toEqual(["guess_card_quality"]);
+    expect(diff.changedFamilies).toEqual([
+      {
+        canonical: "calibration_population_integrity",
+        committedCases: 227,
+        generatedCases: 228,
+        addedMembers: [],
+        removedMembers: [],
+      },
+    ]);
+    expect(
+      diff.unrecordedMembers.filter((m) => m.canonical === "guess_card_quality")
+    ).toEqual([
+      { canonical: "guess_card_quality", name: "guess_card_quality", cases: 208 },
+    ]);
+  });
+});

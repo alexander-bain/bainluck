@@ -385,4 +385,18 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(html.replace(/<[^>]+>/g, " ")).not.toMatch(forbidden);
     expect(html).not.toContain("Expected Not scheduled yet");
   });
+
+  it("reports older committed readings separately instead of counting them as measured today", () => {
+    useForwardRecordMock.mockReturnValue({ status: "unavailable" });
+    useSWRMock.mockImplementation(() => ({
+      data: undefined,
+      error: new Error("unavailable"),
+      isLoading: false,
+    }));
+    const html = renderToStaticMarkup(
+      <AdminEvalsStrip dashboardData={null} dashboardError={true} secret="test-secret" />
+    );
+    expect(html).toContain("0 of 20 rows measured today, 2 older recorded");
+    expect(html).not.toContain("2 of 20 rows measured today");
+  });
 });

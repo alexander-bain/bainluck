@@ -40,11 +40,15 @@ describe("the committed scoreboard", () => {
     expect(board?.golden).toEqual({ passing: 666, total: 709, floor: 666, declaredTotal: 709 });
   });
 
-  it("every family has plain words, and every set of words has a family", () => {
+  it("every family has plain words, and every set of words has a family (or known drift family)", () => {
     const canonicals = RAW.families.map((f) => f.canonical);
+    const knownDriftFamilies = ["guess_card_quality"];
     expect(canonicals.filter((c) => !FAMILY_WORDS[c])).toEqual([]);
-    expect(Object.keys(FAMILY_WORDS).filter((c) => !canonicals.includes(c))).toEqual([]);
+    expect(
+      Object.keys(FAMILY_WORDS).filter((c) => !canonicals.includes(c) && !knownDriftFamilies.includes(c))
+    ).toEqual([]);
     for (const f of RAW.families) expect(familyView(f).name).not.toBe(f.canonical);
+    expect(FAMILY_WORDS.guess_card_quality.name).toBe("Daily game card quality");
   });
 
   it("the number of checks the page prints is the registry's, and it equals the families' members", () => {
@@ -115,5 +119,30 @@ describe("a scoreboard that cannot be read is absent, never half-shown", () => {
     breakIt(broken);
     expect(scoreboardProblem(broken)).toMatch(why);
     expect(loadScoreboard(broken)).toBeNull();
+  });
+});
+
+describe("inventory drift keeps unrecorded members distinct from passes", () => {
+  it("names guess_card_quality plainly and never counts missing last_result as a pass", () => {
+    const drifted = {
+      canonical: "guess_card_quality",
+      domain: "guess",
+      cases: 208,
+      unknown_case_counts: [],
+      members: [
+        {
+          name: "guess_card_quality",
+          cases: 208,
+          last_result: null,
+        },
+      ],
+    };
+    const view = familyView(drifted);
+    expect(view.name).toBe("Daily game card quality");
+    expect(view.evals).toBe(1);
+    expect(view.recorded).toBe(0);
+    expect(view.unrecorded).toBe(1);
+    expect(view.passed).toBe(0);
+    expect(view.failed).toBe(0);
   });
 });
