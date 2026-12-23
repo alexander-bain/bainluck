@@ -14,7 +14,7 @@ struct UnifiedLabelCard14562: View {
     private var face: Face {
         guard kind == "keep_fix_drop" || kind == "assigned_card" else { return .review }
         if Self.isGameCardLabelFace(prompt: prompt, source: card.source, category: card.category) { return .game }
-        let source = (card.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let source = card.source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return source == "discover" ? .discover : .review
     }
 
