@@ -91,6 +91,67 @@ final class DailyLabelingViewModel14562: ObservableObject {
     ]
     @Published private(set) var pendingRating: LabelChoiceSpec14562?
 
+    // MARK: - Back (#16314)
+
+    /// The last answer saved in this sitting, with what was typed beside it.
+    nonisolated struct AnsweredCard: Equatable, Sendable {
+        let item: UnifiedLabelItem14562
+        let answer: String
+        let note: String
+        let fixNote: String
+    }
+
+    /// What was typed on the open card, and its clock, while an earlier card is reopened.
+    private struct OpenCardDraft {
+        var note = ""
+        var fixNote = ""
+        var clock = LabelAnswerClock()
+    }
+
+    /// The server refuses an edit to these sets (`post_unified_label_answer`).
+    private static let setsWithoutBack: Set<String> = ["label-fun-choice-v1"]
+
+    @Published private(set) var lastAnswered: AnsweredCard?
+    /// The saved card Back reopened, or nil while the open card is on screen.
+    @Published private(set) var revising: AnsweredCard?
+    private var openCardDraft = OpenCardDraft()
+
+    var canGoBack: Bool {
+        lastAnswered != nil && revising == nil && pendingFixChoice == nil
+            && !isSubmitting && !isLoading && selectedBatchId == detail?.batchId
+    }
+
+    /// Reopens the last answered card with its saved choice. Nothing is sent until a choice is tapped.
+    func goBack() {
+        guard canGoBack, let lastAnswered else { return }
+        answerClock.setActive(false, at: uptime())
+        openCardDraft = OpenCardDraft(note: noteText, fixNote: fixNoteText, clock: answerClock)
+        revising = lastAnswered
+        noteText = lastAnswered.note
+        fixNoteText = lastAnswered.fixNote
+        lastFeedbackLine = nil
+        lastFeedbackCaught = nil
+        errorMessage = nil
+        restartClock()
+    }
+
+    /// Returns to the open card as it was left. The saved answer stays as the server has it.
+    func leaveRevision() {
+        guard revising != nil else { return }
+        revising = nil
+        pendingFixChoice = nil
+        noteText = openCardDraft.note
+        fixNoteText = openCardDraft.fixNote
+        answerClock = openCardDraft.clock
+        openCardDraft = OpenCardDraft()
+        answerClock.setActive(isActive && currentItem != nil && !isSubmitting, at: uptime())
+    }
+
+    private var allowsBack: Bool {
+        guard let batchId = detail?.batchId else { return false }
+        return !isInbox && !isLocalInbox && !Self.setsWithoutBack.contains(batchId)
+    }
+
     var isPlayedTask: Bool {
         isInbox && (offeredChoices.contains { Self.ratingKeys.contains($0.value) } ||
             ["Daily", "Rodeo"].contains(currentItem?.card.category ?? ""))
@@ -286,8 +347,9 @@ final class DailyLabelingViewModel14562: ObservableObject {
         self.loadedDayPT = pacificDayProvider()
     }
 
+    /// The card on screen: the one Back reopened, or the first one still open.
     var currentItem: UnifiedLabelItem14562? {
-        remainingItems.first
+        revising?.item ?? remainingItems.first
     }
 
     static let feedbackAnchor = "daily-labeling-feedback-14562"
@@ -367,6 +429,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
             }
 
             guard let targetId else {
+                leaveRevision()
+                lastAnswered = nil
                 detail = nil
                 selectedBatchId = nil
                 noteText = ""
@@ -449,6 +513,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
             errorMessage = "Could not verify this set. Pull to refresh."
             return
         }
+        leaveRevision()
+        if detail?.batchId != loaded.batchId { lastAnswered = nil }
         // Retain an unsaved draft only if a refresh returns the very same prompt.
         let changed = detail?.batchId != loaded.batchId || currentItem != loaded.items.first
         if changed {
@@ -517,6 +583,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
                   Self.playedReasons.contains(where: { $0.value == playedReason }) else { return }
         }
         let isSearch = isSearchTask
+        let revision = revising
+        let typed = (note: noteText, fixNote: fixNoteText)
         if isSearch && choice.value == "skip" { clearSearch() }
         isSubmitting = true
         answerClock.setActive(false, at: uptime())
@@ -557,7 +625,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
             note: isInbox || choice.value == "skip" || outgoingNote.isEmpty ? nil : outgoingNote,
             elapsedMs: answerClock.milliseconds(at: uptime()),
             previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
-            playedReason: playedReason
+            playedReason: playedReason,
+            revise: revision == nil ? nil : true
         )
 
         do {
@@ -574,6 +643,16 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 errorMessage = "Could not verify the saved answer. Pull to refresh."
                 return
             }
+            let answered = AnsweredCard(item: item, answer: req.answer, note: typed.note, fixNote: typed.fixNote)
+            if revision != nil {
+                // A changed answer is the same card: no count, badge or pay moves.
+                if selectedBatchId == submittedBatchId, revising == revision {
+                    leaveRevision()
+                    lastAnswered = answered
+                }
+                if let streak = res.dailyStreak { dailyStreak = streak }
+                return
+            }
             // Publish before advancing. A write that reaches the limit must warn on the next card.
             if !isLocalInbox {
                 answerEarnings = res.earningDetail.flatMap { $0.valid ? $0 : nil }
@@ -584,6 +663,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
                     if choice.value == "skip" { sessionSkipped += 1 } else { sessionSaved += 1 }
                 }
                 clearSearch()
+                // A check card keeps its first answer on the server, so there is nothing to go back to.
+                lastAnswered = allowsBack && res.checkFeedback?.isCheck != true ? answered : nil
                 remainingItems.removeAll { $0.itemKey == submittedItemKey }
                 restartClock()
                 noteText = ""
@@ -615,6 +696,13 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 )
             }
             if selectedBatchId == submittedBatchId && remainingItems.isEmpty { await refreshCompletion() }
+        } catch APIError.httpError(let code, _) where revision != nil && [404, 409, 422].contains(code) {
+            guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration,
+                  selectedBatchId == submittedBatchId, currentItem == item else { return }
+            // The server has no answer it will change here. Go on with the open card.
+            leaveRevision()
+            lastAnswered = nil
+            errorMessage = "That answer can’t be changed."
         } catch APIError.httpError(let code, _) where submittedBatchId.hasPrefix("label-cu-") && [404, 409, 422].contains(code) {
             guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration,
                   selectedBatchId == submittedBatchId, currentItem == item else { return }
@@ -890,6 +978,9 @@ private struct DailyLabelingSession: View {
             }
             .onChange(of: showingIntro) { _, _ in
                 if let id = vm.currentItem?.id { reader.scrollTo(id, anchor: .top) }
+            }
+            .onChange(of: vm.revising?.item.itemKey) { _, _ in
+                reader.scrollTo(vm.currentItem?.id ?? "finished", anchor: .top)
             }
             .onChange(of: vm.savedAnswers) { _, _ in
                 if let target = vm.answerScrollTarget {
@@ -1366,8 +1457,20 @@ private struct DailyLabelingSession: View {
         .disabled(!vm.canSubmit(pick))
     }
 
+    /// The mark on the choice a reopened card was saved with (#16314).
+    private var currentChoiceMark: some View {
+        Text("Current")
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(DS.textPrimary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+
     private func choiceButton(_ choice: LabelChoiceSpec14562) -> some View {
         let tint = choiceColor(for: choice.value)
+        let isCurrent = vm.revising?.answer == choice.value
+        let borderWidth: CGFloat = isCurrent ? 2.5 : 1
         return Button {
             if !vm.isInbox && choice.value.lowercased() == "fix" {
                 vm.pendingFixChoice = choice
@@ -1387,6 +1490,7 @@ private struct DailyLabelingSession: View {
                     .font(.subheadline.weight(.bold))
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.center)
+                if isCurrent { currentChoiceMark }
                 if !choice.hint.isEmpty {
                     Text(choice.hint)
                         .font(.caption2)
@@ -1408,11 +1512,12 @@ private struct DailyLabelingSession: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(tint.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: 1)
+                    .stroke(tint.opacity(colorScheme == .dark ? 0.65 : 0.45), lineWidth: borderWidth)
             )
             .foregroundStyle(DS.textPrimary)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .disabled(!vm.canSubmit(choice))
         .accessibilityIdentifier("daily-labeling-choice-\(choice.value)-14562")
     }
@@ -1580,7 +1685,7 @@ private struct DailyLabelingSession: View {
 
     @ViewBuilder
     private func savedAnswerBadge(for item: UnifiedLabelItem14562, choices: [LabelChoiceSpec14562]) -> some View {
-        if let savedRaw = item.effectiveSavedAnswer {
+        if let savedRaw = vm.revising?.answer ?? item.effectiveSavedAnswer {
             let label = UnifiedLabelItem14562.formatSavedAnswerLabel(savedRaw, choices: choices)
             let tint = choiceColor(for: savedRaw)
             let pill = Text(label)
@@ -1704,6 +1809,12 @@ private struct DailyLabelingSession: View {
                 .foregroundStyle(DS.textSecondaryReadable)
                 .accessibilityIdentifier("daily-labeling-done-saved-371")
 
+            if vm.canGoBack {
+                turnButton("Back to last card", icon: "arrow.uturn.backward", id: "daily-labeling-done-back-16314") {
+                    vm.goBack()
+                }
+            }
+
             if let recommendation {
                 startButton(recommendation)
             } else if let nextWaiting {
@@ -1796,6 +1907,7 @@ private struct DailyLabelingSession: View {
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
+                    if !dynamicTypeSize.isAccessibilitySize { backControls }
                     Text("\(vm.remainingCount) left")
                         .font(.caption.weight(.bold))
                         .monospacedDigit()
@@ -1806,6 +1918,7 @@ private struct DailyLabelingSession: View {
                 .onTapGesture {
                     dismissNoteKeyboard()
                 }
+                if dynamicTypeSize.isAccessibilitySize { backControls }
 
                 if !vm.isLocalInbox && item.hasCardWords {
                     Button {
@@ -1909,6 +2022,41 @@ private struct DailyLabelingSession: View {
                 .accessibilityIdentifier("label-next-searches")
             }
         }
+    }
+
+    /// Beside the count: Back reopens the last answered card, and Next leaves it as it was (#16314).
+    @ViewBuilder
+    private var backControls: some View {
+        if vm.canGoBack {
+            turnButton("Back", icon: "arrow.uturn.backward", id: "daily-labeling-back-16314") { vm.goBack() }
+        } else if vm.revising != nil {
+            turnButton("Next", icon: "arrow.right", id: "daily-labeling-next-16314") { vm.leaveRevision() }
+        }
+    }
+
+    private func turnButton(
+        _ title: String, icon: String, id: String, action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            dismissNoteKeyboard()
+            action()
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: true)
+                .padding(.horizontal, 12)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.barTrack.opacity(0.55), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.isSubmitting)
+        .accessibilityIdentifier(id)
     }
 
     private func introScreen(detail: UnifiedBatchDetailResponse14562, reopenedFromCard: Bool) -> some View {
