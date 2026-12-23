@@ -9,15 +9,15 @@ import { createHash } from "crypto";
 import { readFileSync } from "fs";
 import { join } from "path";
 import type { FeedItem } from "@/lib/types";
+import INVENTED from "../fixtures/kitDiscover13551.json";
 
 type Answer = { fits: boolean; layout: string | null; kit_card: Record<string, unknown> | null };
 type Card = { case: string; item: FeedItem; answer: Answer };
 type Answers = Record<string, unknown>;
 
-const FILE = readFileSync(join(__dirname, "../fixtures/kitDiscover13551.json"), "utf8");
 /** The server's test names the same one, so neither copy changes alone. */
 const FINGERPRINT = "6527a670e1185a47b678d0bbbe5a522c4ebc832945ec9503eae90dda591453a4";
-const SET: { now: string; cards: Card[] } = JSON.parse(FILE);
+const SET = INVENTED as unknown as { now: string; cards: Card[] };
 const CARDS = SET.cards;
 const idOf = (item: FeedItem) => String((item.data as { id: string }).id);
 const copyOf = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -110,8 +110,9 @@ function shut() {
 
 /** The percents a card prints. Neighbouring blocks are read apart, the way they are drawn. */
 function percents(el: Element | null): string[] {
-  const text = (el?.innerHTML ?? "").replace(/<\/(?:div|p|h3|li|span)>/g, " ");
-  return text.replace(/<[^>]+>/g, "").replace(/(\d) +%/g, "$1%").match(/\d+%/g) ?? [];
+  const copy = el?.cloneNode(true) as Element | undefined;
+  copy?.querySelectorAll("div, p, h3, li, span").forEach((block) => block.append(" "));
+  return copy?.textContent?.replace(/(\d) +%/g, "$1%").match(/\d+%/g) ?? [];
 }
 
 beforeAll(() => {
@@ -135,7 +136,8 @@ afterEach(() => {
 const all = CARDS.map((c) => c.item);
 
 it("the invented cards are the ones the server's test answers", () => {
-  expect(createHash("sha256").update(FILE).digest("hex")).toBe(FINGERPRINT);
+  const file = readFileSync(join(__dirname, "../fixtures/kitDiscover13551.json"));
+  expect(createHash("sha256").update(file).digest("hex")).toBe(FINGERPRINT);
 });
 
 describe("everybody but the owner", () => {
