@@ -18,6 +18,7 @@ Runs against ``SEARCH_TEST_DATABASE_URL`` (CI ``database-integration`` job,
 
 from __future__ import annotations
 
+import asyncio
 import os
 import random
 import time
@@ -201,7 +202,14 @@ async def _isolated_pg_schema(*, prob_not_null: bool = True, include_market_tabl
 
 
 async def _vacuum_analyze_current_schema(db: AsyncSession) -> None:
-    """Run ``VACUUM ANALYZE futures_odds_snapshots`` outside any SA transaction."""
+    """``VACUUM ANALYZE futures_odds_snapshots`` outside any SA transaction, until it takes.
+
+    VACUUM marks a page all-visible only when no session in this database holds a
+    snapshot older than its rows. An autoanalyze of another case's table is such a
+    session: the VACUUM then succeeds with no page marked, an index-only scan is
+    costed as a heap visit per row, and the planner rightly picks the other index
+    (#15545). So the precondition is checked, and vacuumed again until it holds.
+    """
     assert DB_URL
     schema_name = (await db.execute(text("SELECT current_schema()"))).scalar_one()
     await db.commit()
@@ -209,7 +217,24 @@ async def _vacuum_analyze_current_schema(db: AsyncSession) -> None:
     try:
         schema_q = str(schema_name).replace('"', '""')
         await v_conn.execute(f'SET search_path TO "{schema_q}"')
-        await v_conn.execute("VACUUM ANALYZE futures_odds_snapshots")
+        give_up = time.monotonic() + 60.0
+        while True:
+            await v_conn.execute("VACUUM ANALYZE futures_odds_snapshots")
+            pages, visible = await v_conn.fetchrow(
+                "SELECT relpages, relallvisible FROM pg_class "
+                "WHERE oid = 'futures_odds_snapshots'::regclass"
+            )
+            if visible >= pages:
+                return
+            holders = await v_conn.fetch(
+                "SELECT pid, backend_type, state, left(query, 80) AS query FROM pg_stat_activity "
+                "WHERE backend_xmin IS NOT NULL AND pid <> pg_backend_pid()"
+            )
+            assert time.monotonic() < give_up, (
+                f"{visible} of {pages} pages all-visible after 60 s; "
+                f"held back by {[dict(h) for h in holders]}"
+            )
+            await asyncio.sleep(0.1)
     finally:
         await v_conn.close()
 

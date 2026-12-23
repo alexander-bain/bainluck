@@ -77,6 +77,7 @@ class TestAuditMatch:
     @patch("app.services.llm._get_client")
     def test_uses_json_response_format(self, mock_get_client):
         from app.services.llm import audit_match
+        from app.services.llm_models import resolve_model
 
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
@@ -91,7 +92,8 @@ class TestAuditMatch:
         call_kwargs = client.chat.completions.create.call_args.kwargs
         assert call_kwargs["response_format"] == {"type": "json_object"}
         assert call_kwargs["temperature"] == 0
-        assert call_kwargs["model"] == "gpt-4o-mini"
+        # The registry picks the model, and changes it by date (#11042).
+        assert call_kwargs["model"] == resolve_model("audit_match")
 
     @patch("app.services.llm._get_client")
     def test_complex_json_response(self, mock_get_client):
