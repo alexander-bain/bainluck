@@ -293,6 +293,8 @@ export function dealOrder(count: number, random: () => number = Math.random): nu
 export const SPREAD_DEAL_BLOCK = 10;
 export const SPREAD_DEAL_TOPIC_CAP = 3;
 export const SPREAD_DEAL_NEAR = 5;
+/** A deal leaves out the cards a person voted down only while this many cards are left (#16312). */
+export const MIN_DEAL_WITHOUT_VOTED_DOWN = 10;
 
 export interface SpreadDealCard {
   id: string;
@@ -358,18 +360,22 @@ function spreadTake<T extends SpreadDealCard>(
 
 /**
  * Partition shuffled `bank` into unplayed (`first`) and already-seen (`rest`),
- * preserving an `id -> card` lookup for cross-round cluster history.
+ * preserving an `id -> card` lookup for cross-round cluster history. A card
+ * the person voted down counts as seen, and is left out of `rest` unless the
+ * deal would fall under `MIN_DEAL_WITHOUT_VOTED_DOWN` cards.
  */
 function partitionUnplayedCards(
   bank: readonly (string | SpreadDealCard)[],
   playedIds: readonly string[],
   random: () => number = Math.random,
+  votedDownIds: readonly string[] = [],
 ): {
   first: (SpreadDealCard & { bankIdx: number })[];
   rest: (SpreadDealCard & { bankIdx: number })[];
   byId: Map<string, SpreadDealCard>;
 } {
-  const played = new Set(playedIds);
+  const votedDown = new Set(votedDownIds);
+  const played = new Set([...playedIds, ...votedDownIds]);
   const shuffled = dealOrder(bank.length, random);
   const first: (SpreadDealCard & { bankIdx: number })[] = [];
   const rest: (SpreadDealCard & { bankIdx: number })[] = [];
@@ -385,7 +391,9 @@ function partitionUnplayedCards(
       first.push(card);
     }
   }
-  return { first, rest, byId };
+  const kept = rest.filter((card) => !votedDown.has(card.id));
+  const enough = first.length + kept.length >= MIN_DEAL_WITHOUT_VOTED_DOWN;
+  return { first, rest: enough ? kept : rest, byId };
 }
 
 /**
@@ -433,7 +441,8 @@ export function spreadDeal<T extends SpreadDealCard>(
  * The order to deal in for someone who has played before: the cards they have
  * not seen yet first, then the ones they have. Each half is shuffled and
  * passed through `spreadDeal` (Call 384), and every card still comes once
- * before any card comes twice.
+ * before any card comes twice. The order holds positions in `bank`; with
+ * `votedDownIds` (solo Rodeo only, #16312) it can be shorter than the bank.
  */
 export function dealUnplayedFirst(
   bank: readonly (string | SpreadDealCard)[],
@@ -441,8 +450,9 @@ export function dealUnplayedFirst(
   random: () => number = Math.random,
   avoidingFirst?: string | null,
   recentIds: readonly string[] = [],
+  votedDownIds: readonly string[] = [],
 ): number[] {
-  const { first, rest, byId } = partitionUnplayedCards(bank, playedIds, random);
+  const { first, rest, byId } = partitionUnplayedCards(bank, playedIds, random, votedDownIds);
   if (avoidingFirst) {
     if (first.length > 0 && first[0].id === avoidingFirst) {
       const alt = first.findIndex((c) => c.id !== avoidingFirst);
@@ -478,6 +488,7 @@ export function resumeRodeo(
   random: () => number = Math.random,
   alsoSeenIds: string[] = [],
   savedRun?: number,
+  votedDownIds: readonly string[] = [],
 ): RodeoResume {
   const run = savedRun ?? currentRun(plays);
   return {
@@ -489,6 +500,9 @@ export function resumeRodeo(
       bank,
       [...plays.map((p) => p.cardId), ...alsoSeenIds],
       random,
+      undefined,
+      [],
+      votedDownIds,
     ),
   };
 }

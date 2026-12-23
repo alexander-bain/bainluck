@@ -44,7 +44,7 @@ import {
   yardstickLine,
 } from "@/lib/guess/rodeo";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
-import { isServedRodeoCardId } from "@/lib/guess/api";
+import { isServedRodeoCardId, loadVotedDownCardIds } from "@/lib/guess/api";
 import { useRodeoDeck, type ServedDeckSourceState } from "@/lib/guess/rodeoServed";
 import {
   clearRodeo,
@@ -199,6 +199,7 @@ function RodeoGame({
       Math.random,
       loadShowdownSeen(),
       saved.run,
+      loadVotedDownCardIds(),
     );
     setPlays(saved.plays);
     setBest(resumed.best);
@@ -322,7 +323,7 @@ function RodeoGame({
       setRunPlays([]);
     }
     setRestored(null);
-    const nextPosition = occupiesDeckPosition ? position + 1 : position;
+    let nextPosition = occupiesDeckPosition ? position + 1 : position;
     if (occupiesDeckPosition && nextPosition % order.length === 0) {
       const recentTailIds = order
         .slice(-SPREAD_DEAL_NEAR)
@@ -335,8 +336,12 @@ function RodeoGame({
           Math.random,
           card?.id ?? null,
           recentTailIds,
+          loadVotedDownCardIds(),
         ),
       );
+      // A deal without the cards voted down can be shorter than the last one,
+      // so each deal is read from its own first card.
+      nextPosition = 0;
     }
     setPosition(nextPosition);
     setGuess(50);
