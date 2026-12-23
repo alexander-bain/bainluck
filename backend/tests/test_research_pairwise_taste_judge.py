@@ -63,6 +63,13 @@ def test_no_harm_no_mutation_and_no_borrowed_validation():
             (v, {c.key: "dull" if i == 0 else "great" for i, c in enumerate(v)})
         )
     assert mask(evidence) == ("review",) + quiet[1:]
+    whole = [replace(c, stratum=("test", "pair")) for c in cards]
+    for changed in (whole, whole[:1] + cards[1:]):
+        assert (
+            j.screen_discover_top10_with_judge(changed, m, validation=evidence) == quiet
+        )
+    mismatched = [replace(c, stratum=("test", "pair")) for c in evidence[0][0]]
+    assert mask([(mismatched, evidence[0][1]), *evidence[1:]]) == quiet
     assert mask([]) == mask(evidence[:-1]) == quiet
     assert mask(evidence[:1] * 50) == quiet
     assert (
@@ -130,14 +137,25 @@ def test_transitive_component_folds_and_held_label_flip():
             0,
             3,
         ]
+        strict = []
         for f, m, test, roots in folds:
             assert not m.seen & j._groups(test)
             assert roots["0"] == roots["2"]
             for a, b in j.pairs(test):
+                assert roots[a.key] != roots[b.key]
                 if y[a.key] != y[b.key]:
+                    strict.append(
+                        (
+                            roots[a.key],
+                            roots[b.key],
+                            m.choose(a, b).p_a,
+                            int(j.LEVEL[y[a.key]] > j.LEVEL[y[b.key]]),
+                        )
+                    )
                     assert (m.choose(a, b).p_a > 0.5) == (
                         j.LEVEL[y[a.key]] > j.LEVEL[y[b.key]]
                     )
+        assert j.selective_curve(strict, draws=10)["n"] == 415
         _, model, held, _ = folds[0]
         flipped = {**y, **{c.key: "drop" for c in held}}
         assert next(j.crossfit(cards[::-1], flipped, arm=arm))[1] == model
@@ -159,3 +177,18 @@ def test_selective_threshold_respects_ties_and_null():
     assert j.selective_curve([(1, 2, 0.8, 0)])["tau"] is None
     with pytest.raises(ValueError):
         j.selective_curve([(1, 1, 0.8, 1)])
+
+
+@pytest.mark.parametrize("kind", ["single", "pair"])
+def test_cross_kind_bridge_blocks_only_connected_endpoints(kind):
+    a, b, c = page(0)[:3]
+    a, b, c = (replace(p, stratum=("earlier", kind)) for p in (a, b, c))
+    bridge = replace(
+        profile(10, 0.5), groups=a.groups | b.groups, stratum=("later", "pair")
+    )
+    for rows in ([a, b, c, bridge], [bridge, c, b, a]):
+        assert {(x.key, y.key) for x, y in j.pairs(rows)} == {
+            (a.key, c.key),
+            (b.key, c.key),
+        }
+    assert len(list(j.pairs([a, b, c]))) == 3

@@ -133,7 +133,7 @@ def profile(archive, card, vectors):
     return Profile(
         e.get("draft_id") or card.wave + card.kind + e["card_id"],
         roots,
-        (card.wave, card.kind),
+        (card.wave, card.kind, "single" if single else "pair"),
         x,
         anchor,
         vector,
@@ -174,12 +174,20 @@ def _groups(items):
 
 def pairs(items):
     """Only independent members of the same wave and card type."""
+    # Compute independence before stratification. A card of a different
+    # kind or vintage can connect two otherwise disjoint endpoints.
+    items = tuple(items)
+    if not items:
+        return
+    _, roots = split(items, 1)
+    component = {x.key: r for x, r in zip(items, roots, strict=True)}
+    require(len(component) == len(items), "repeated comparison key")
     buckets = defaultdict(list)
     for item in items:
         buckets[item.stratum].append(item)
     for k in sorted(buckets):
         for a, b in combinations(sorted(buckets[k], key=lambda c: c.key), 2):
-            if a.groups.isdisjoint(b.groups):
+            if component[a.key] != component[b.key]:
                 yield a, b
 
 
@@ -329,6 +337,11 @@ def screen_discover_top10_with_judge(cards, judge, *, validation=()):
     withheld = ("abstain",) * 10
     if judge.arm != "structure":
         return withheld
+    # Never transfer a standalone validation licence to a whole card or
+    # vice versa. The wave may differ, but the audience and task may not.
+    scope = cards[0].stratum[1:]
+    if not scope or scope[-1] not in {"single", "pair"}:
+        return withheld
     groups = set(judge.seen)
     keys = set(judge.keys)
 
@@ -336,7 +349,7 @@ def screen_discover_top10_with_judge(cards, judge, *, validation=()):
         if len(page) != 10:
             return False
         for c in page:
-            if c.key in keys or c.groups & groups:
+            if c.stratum[1:] != scope or c.key in keys or c.groups & groups:
                 return False
             keys.add(c.key)
             groups.update(c.groups)
