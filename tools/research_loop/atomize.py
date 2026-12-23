@@ -29,8 +29,10 @@ from pathlib import Path
 from typing import Any
 
 from .checkpoints import StageError, warehouse_path
+from .contract_keys import contract_keys
 from .schema import init_warehouse, sha256_file, sha256_json, sha256_text
-from .split_guard import QUESTION_START_RE as _QUESTION_START_RE, subject_key, subject_keys
+from .split_guard import QUESTION_START_RE as _QUESTION_START_RE
+from .split_guard import subject_key, subject_keys
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
 if str(_BACKEND_DIR) not in sys.path:
@@ -433,7 +435,7 @@ def _identity_digests(atom):
         yield bytes.fromhex(sha256_json(["alias", key]))
     for field, value in (
         ("atom", atom["atom_id"]),
-        ("venue", [atom["source"], atom["external_id"]]),
+        *(("venue", value) for value in contract_keys(atom["source"], atom["external_id"])),
         ("parent", atom["parent_group_id"]),
         ("twin", atom["twin_equivalence_id"]),
         ("entailment", atom["entailment_group_id"]),
@@ -493,6 +495,22 @@ def _inherit_splits(path, uf, positions, as_of):
                 raise StageError(
                     "Predecessor inventory no longer matches its split registry"
                 )
+        # Older registries pinned only the full venue key. Derive a leg's
+        # ticker from the same row only after verifying that exact binding.
+        for source, external, cid in conn.execute(
+            """SELECT source,external_id,story_cluster_id FROM market_atoms
+               WHERE lower(source)='kalshi' AND instr(external_id, ':')>0"""
+        ):
+            keys = contract_keys(source, external)
+            if len(keys) < 2:
+                continue
+            pos = previous[cid][0]
+            full = bytes.fromhex(sha256_json(["venue", keys[0]]))
+            if positions.get(full) != pos:
+                raise StageError("Unbound predecessor contract")
+            for key in keys[1:]:
+                digest = bytes.fromhex(sha256_json(["venue", key]))
+                uf.union(pos, positions.setdefault(digest, pos))
         # Both semantic roles can change between snapshots. Carry forward
         # their exclusion aliases even if the old source disappears.
         for alias, primary, secondary, cid in conn.execute(

@@ -881,6 +881,11 @@ export interface TeamPageResponse {
   futures: TeamFutureItem[];
   championship_path: ChampionshipPathEntry[];
   championship_path_market_ids?: number[];
+  // #13604: sent only when the futures read did not finish. Absent means the
+  // `futures` list is the whole answer.
+  futures_unavailable?: boolean;
+  futures_partial?: boolean;
+  futures_omitted_count?: number;
 }
 
 export interface TeamChampionshipPathResponse {

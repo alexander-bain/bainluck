@@ -280,7 +280,7 @@ export function buildDefaultEvalSources(): EvalSourceRecord[] {
     },
     {
       id: "speed",
-      label: "Speed 24h GET log sample",
+      label: "Speed 7-day & 24h GET log read",
       file: "frontend/lib/evals/speed.ts",
       kind: "recurring",
       evidenceDate: asDateString(SPEED_LOG_SAMPLE.truth.asOf),

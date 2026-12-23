@@ -12,6 +12,8 @@ import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { recordedDate, type Scoreboard } from "@/lib/evals/scoreboard";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
+import { DISCOVER_MIX_OBSERVATION, STORED_AGE_OBSERVATION } from "@/lib/evals/observations572";
+import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import { compactOutcomeCount } from "@/lib/calibrationProofFigures";
 import { pacificDayLabel } from "@/lib/evals/truth";
 import { watcherHealth, type WatcherList } from "@/lib/evals/watchers";
@@ -748,19 +750,61 @@ function buildCodeChecksRow(
 
 function buildSpeedRow(
   spec: ProgramRowSpec,
-  latency: AdminLatencyStatsInput | null | undefined,
-  explicitStatus?: "loading" | "ready" | "unavailable"
+  _latency: AdminLatencyStatsInput | null | undefined,
+  _explicitStatus: "loading" | "ready" | "unavailable" | undefined,
+  todayPt: string | null
 ): AdminEvalRowView {
-  const readStatus = resolveReadStatus(explicitStatus, latency);
-  if (readStatus === "loading") {
-    return unmeasuredRow(spec, "loading");
-  }
-  if (readStatus === "unavailable") {
-    return unmeasuredRow(spec, "unavailable");
-  }
-  // #14074's bar (share of all reads over 2 seconds across seven nights) has
-  // no reading yet; keep the 60-minute sample linked below without a verdict.
-  return unmeasuredRow(spec, "unmeasured");
+  const s = SPEED_LOG_SAMPLE;
+  const seven = s.sevenDay;
+  const measuredDate = pacificIsoDay(s.truth.asOf);
+  const items: BreakdownItem[] = [
+    {
+      label: "Seven-day total (Dec 16, 5:48 AM PT to Dec 23, 5:48 AM PT)",
+      value: `${seven.sharePct.toFixed(1)}% (${seven.overTwoSec.toLocaleString("en-US")} / ${seven.reads.toLocaleString("en-US")})`,
+      tone: seven.clearedFirstStep ? "good" : "danger",
+      note: `Highest day ${seven.maxDaySharePct.toFixed(1)}%. Clears ruled 5% first-step bar; next step is 1%.`,
+    },
+    {
+      label: "Discover (last 24 hours)",
+      value: `${s.discover.sharePct.toFixed(1)}% (${s.discover.overTwoSec} / ${s.discover.reads.toLocaleString("en-US")})`,
+      tone: s.discover.sharePct <= seven.firstStepBarPct ? "good" : "danger",
+    },
+    {
+      label: "Search (last 24 hours)",
+      value: `${s.search.sharePct.toFixed(1)}% (${s.search.overTwoSec} / ${s.search.reads.toLocaleString("en-US")})`,
+      tone: s.search.sharePct <= seven.firstStepBarPct ? "good" : "danger",
+    },
+    {
+      label: "Game page related markets (last 24 hours)",
+      value: `${s.relatedMarkets.sharePct.toFixed(1)}% (${s.relatedMarkets.overTwoSec} / ${s.relatedMarkets.reads.toLocaleString("en-US")})`,
+      tone: "danger",
+      note: "Still misses the 5% bar separately from the seven-day aggregate.",
+    },
+  ];
+  return {
+    id: spec.id,
+    promise: spec.promise,
+    bar: spec.bar,
+    todayText: `${seven.sharePct.toFixed(1)}% (${seven.overTwoSec.toLocaleString("en-US")} of ${seven.reads.toLocaleString("en-US")}) over 7 nights · related markets ${s.relatedMarkets.sharePct.toFixed(1)}% (${s.relatedMarkets.overTwoSec}/${s.relatedMarkets.reads})`,
+    status: seven.clearedFirstStep ? "met" : "missed",
+    statusLabel: seven.clearedFirstStep ? "Met" : "Missed",
+    lastMeasured: formatMeasuredStamp(s.truth.asOf),
+    measuredDate,
+    measuredToday: Boolean(measuredDate && todayPt && measuredDate === todayPt),
+    sincePriorDay: "Not saved yet",
+    sinceLastWeek: "Not saved yet",
+    issue: spec.issue,
+    issueUrl: issueHref(spec.issue),
+    expectedDate: spec.expectedDate,
+    expectedLabel: formatExpectedDate(spec.expectedDate),
+    adminSectionHref: spec.adminSectionHref,
+    adminSectionLabel: spec.adminSectionLabel,
+    breakdown: {
+      summary: `${seven.coverageNote} Source: #14074`,
+      items,
+      footnote: "Next step in Decision 512: A is 1%. Separate related-markets route still misses 5%.",
+    },
+  };
 }
 
 function formatDayDelta(todayVal: number, yesterdayVal: number | undefined): string {
@@ -876,7 +920,17 @@ export function buildAdminEvalRows(input: BuildAdminEvalsInput): AdminEvalRowVie
           todayPt
         );
       case "pages-open-fast":
-        return buildSpeedRow(spec, input.latency, input.latencyStatus);
+        return buildSpeedRow(spec, input.latency, input.latencyStatus, todayPt);
+      case "discover-mix":
+        return {
+          ...unmeasuredRow(spec),
+          todayText: `not measured yet (blind sample); single Dec 23 5:44 AM PT snapshot: ${DISCOVER_MIX_OBSERVATION.politicsAndWorldCount}/${DISCOVER_MIX_OBSERVATION.cardsChecked} politics & world affairs, ${DISCOVER_MIX_OBSERVATION.pastEndDate} past end date`,
+        };
+      case "numbers-fresh":
+        return {
+          ...unmeasuredRow(spec),
+          todayText: `not measured yet (source lag); Dec 23 5:44 AM PT stored age: ${STORED_AGE_OBSERVATION.liveGamesChecked} live games <${STORED_AGE_OBSERVATION.liveMaxMinutes}m, upcoming Polymarket ${STORED_AGE_OBSERVATION.polymarketUpcomingMedianHours.toFixed(1)}h median / ${STORED_AGE_OBSERVATION.polymarketUpcomingOldestDays.toFixed(1)}d oldest, ${STORED_AGE_OBSERVATION.discoverOverOneDayCount}/~${STORED_AGE_OBSERVATION.discoverMarketsApprox} Discover >1d`,
+        };
       case "guessing-game":
         return buildGuessRow(spec, input.guessSummary, input.guessStatus, todayPt);
       default:

@@ -90,13 +90,18 @@ async def arena_state(
 async def arena_next_duel(
     request: Request,
     free_play: bool = False,
+    client_request_id: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
 ):
     _check_admin_secret(request=request, min_level="labeler")
     uid, _email, _display_name, level = _caller_identity(request)
     try:
         return await build_next_duel(
-            db, user_id=uid, level=level, free_play=bool(free_play)
+            db,
+            user_id=uid,
+            level=level,
+            free_play=bool(free_play),
+            client_request_id=client_request_id,
         )
     except DurableWriteError as write_error:
         raise HTTPException(status_code=503, detail=str(write_error)) from write_error
