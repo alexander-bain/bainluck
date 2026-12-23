@@ -60,7 +60,7 @@ def _one_edit(a, b):
     return True
 
 
-def _match(terms, c):
+def _match(terms, c) -> tuple[int, int, int, int] | None:
     names = [_words(v) for v in c.entities]
     title = _words(c.name)
     words = set(title).union(*names)
@@ -79,7 +79,7 @@ def _match(terms, c):
         elif 5 <= len(t) <= 32 and any(_one_edit(t, v) for v in entity if len(v) >= 5):
             strength.append(1)
         else:
-            return ()
+            return None
     return min(strength), int(terms == title), int(terms in names), sum(strength)
 
 
@@ -147,8 +147,10 @@ def rank_instant_answers(query: str, candidates, *, now: datetime):
             continue
         score = _match(terms, c)
         if expanded != terms:
-            score = max(score, _match(expanded, c))
-        if not score:
+            alias_score = _match(expanded, c)
+            if alias_score is not None and (score is None or alias_score > score):
+                score = alias_score
+        if score is None:
             continue
         salience = math.log1p(c.volume) + 0.7 * math.log1p(c.sources)
         ranked.append(((int(_active(c, now)), *score, salience), c))
