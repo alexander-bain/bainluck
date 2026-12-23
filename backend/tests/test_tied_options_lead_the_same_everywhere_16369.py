@@ -33,6 +33,7 @@ from app.utils.hook_staleness import (
 )
 from app.utils.outcome_display import chance_order_key
 from app.utils.personalization import PersonalizationContext
+from app.utils.principal_independent_cache import clear_shared_builds
 from tests.test_card_and_page_share_the_withheld_set_7632 import (
     _sports_db,
     _SportsBoard,
@@ -89,6 +90,8 @@ def _sports_market(towns):
 
 
 async def _serve(builder, db):
+    # Discover keeps one copy of a market for two minutes; each load here reads its own rows.
+    clear_shared_builds()
     none = AsyncMock(return_value={})
     with (
         patch(
