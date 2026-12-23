@@ -24,7 +24,7 @@ from app.utils.container_machinery import _load_snapshot_from_db
 
 NOW = datetime(2031, 1, 8, 18, 0, tzinfo=timezone.utc)
 STALLS = ("Birch Market", "Harbor Market", "Mill Market")
-DAYS = {"January 31": 0.06, "February 28": 0.08, "March 31": 0.18}
+DAYS = {"By spring": 0.06, "By summer": 0.08, "By autumn": 0.18}
 
 DEFINITION = {
     "slug": "machinery-stalls",
