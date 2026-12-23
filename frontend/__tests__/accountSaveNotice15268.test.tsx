@@ -74,13 +74,18 @@ import { forgetUnsavedChoices } from "@/lib/accountSaveNotice";
 const LINE = "Not saved to your account.";
 const refused = () => Promise.reject(new Error("refused"));
 
-/** A page with one card whose pin can be tapped. */
+/** A page with two cards whose pins can be tapped. */
 function Card() {
   const { togglePin, isPinned } = usePinnedEvents();
   return (
-    <button data-testid="pin" aria-pressed={isPinned(12)} onClick={() => togglePin(12)}>
-      Pin
-    </button>
+    <>
+      <button data-testid="pin" aria-pressed={isPinned(12)} onClick={() => togglePin(12)}>
+        Pin
+      </button>
+      <button data-testid="other-pin" aria-pressed={isPinned(34)} onClick={() => togglePin(34)}>
+        Pin
+      </button>
+    </>
   );
 }
 
@@ -218,6 +223,61 @@ describe("a choice the account did not get (#15268, child E3)", () => {
     await tap(pin());
     await tap(pin());
     await act(async () => refuse(new Error("late")));
+    expect(host.textContent).not.toContain(LINE);
+  });
+
+  it("taking a refused pin off again leaves nothing to try again, even while that is on its way", async () => {
+    // What the account holds, in the order the requests reach it.
+    const received: string[] = [];
+    mockApi.addPin.mockImplementation(async () => {
+      received.push("add");
+      if (received.length === 1) throw new Error("refused");
+    });
+    let answer: (value: unknown) => void = () => {};
+    mockApi.removePin.mockImplementation(() => {
+      received.push("remove");
+      return new Promise((resolve) => (answer = resolve));
+    });
+    await open("/discover", <Card />);
+    await tap(pin());
+    expect(host.textContent).toContain(LINE);
+
+    await tap(pin());
+    expect(host.textContent).not.toContain(LINE);
+    expect(button("Try again")).toBeUndefined();
+
+    await act(async () => answer({}));
+    expect(host.textContent).not.toContain(LINE);
+    expect(pin()!.getAttribute("aria-pressed")).toBe("false");
+    expect(received).toEqual(["add", "remove"]);
+  });
+
+  it("when the changed choice is refused too, Try again sends only the newest one", async () => {
+    mockApi.addPin.mockImplementationOnce(refused);
+    mockApi.removePin.mockImplementationOnce(refused);
+    await open("/discover", <Card />);
+    await tap(pin());
+    await tap(pin());
+    expect(host.textContent).toContain(LINE);
+
+    await tap(button("Try again"));
+    expect(mockApi.addPin).toHaveBeenCalledTimes(1);
+    expect(mockApi.removePin.mock.calls).toEqual([["event", 12], ["event", 12]]);
+    expect(host.textContent).not.toContain(LINE);
+    expect(pin()!.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("changing one refused pin keeps the retry for the other", async () => {
+    mockApi.addPin.mockImplementationOnce(refused).mockImplementationOnce(refused);
+    await open("/discover", <Card />);
+    await tap(pin());
+    await tap(host.querySelector('[data-testid="other-pin"]'));
+    await tap(pin());
+    expect(host.textContent).toContain(LINE);
+
+    await tap(button("Try again"));
+    expect(mockApi.addPin.mock.calls).toEqual([["event", 12], ["event", 34], ["event", 34]]);
+    expect(mockApi.removePin.mock.calls).toEqual([["event", 12]]);
     expect(host.textContent).not.toContain(LINE);
   });
 

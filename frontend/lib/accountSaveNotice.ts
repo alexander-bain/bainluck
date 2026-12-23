@@ -8,9 +8,10 @@
  * draws one line for whatever is still unsaved.
  *
  * Two rules keep the line true:
- *   • One entry per thing chosen. A later tap on the same pin replaces the earlier
- *     one, and only the latest attempt may settle it, so a slow failure cannot
- *     bring back a choice the reader has already changed.
+ *   • One entry per thing chosen. A later tap on the same pin takes the earlier
+ *     one's entry away as soon as it is made, so "Try again" can never send the
+ *     older choice after the newer one. Only the latest attempt may settle it, so a
+ *     slow failure cannot bring back a choice the reader has already changed.
  *   • An entry belongs to the account it was made in. Changing accounts drops it,
  *     so "Try again" can never write one reader's choice into another's account
  *     (#1496).
@@ -89,6 +90,8 @@ export async function saveToAccount(save: AccountSave): Promise<void> {
   const id = `${save.kind}:${save.key}`;
   const attempt = ++attempts;
   latest.set(id, attempt);
+  // A changed choice. "Try again" sends the entry itself, and that one stays.
+  if (unsaved.get(id) !== save && unsaved.delete(id)) publish();
   let saved = true;
   try {
     await save.send();
