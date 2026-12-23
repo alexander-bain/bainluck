@@ -36,12 +36,14 @@ WHAT IT CHECKS, every matching cycle:
   Target 0; above 0, "never attempted" is still possible.
 * **linked_unsourced** — attached is not sourced. A market can hold an
   ``event_id`` and still write no price, which is what Bublik and Harris looked
-  like on 9/2: linked, outcomes priced, and no polymarket curve on the card.
-* **receipt_contradicts_link** — the receipt and the database disagree about
-  where a market sits. Without this arm a link lost to a sibling market's
-  rollback is invisible to every other check here: coverage counts markets with
-  NO receipt and this one has one, linked_unsourced joins through the now-NULL
-  ``event_id``, and golden only sees its fixed 709 ids. Target 0.
+  like on 9/2: linked, outcomes priced, and no polymarket curve on the card. Only
+  a market the curve writer's own gates admit can be accused, and it is named.
+* **receipt_contradicts_link** — a receipt from the last 48 hours and the
+  database disagree about where a market sits. Without this arm a link lost to a
+  sibling market's rollback is invisible to every other check here: coverage
+  counts markets with NO receipt and this one has one, linked_unsourced joins
+  through the now-NULL ``event_id``, and golden only sees its fixed 709 ids.
+  Target 0.
 
 FILING. One deduped issue per SUBJECT via the shared sentinel rail
 (``app/tasks/sentinel_filing.py``), so each check has its own fingerprint, its
@@ -60,6 +62,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import BigInteger, bindparam, text
@@ -361,6 +364,14 @@ UNSOURCED_AFTER_MINUTES = 90
 #: has legitimately not reached the event, and counting those is what made the
 #: first draft of this check transient.
 UNSOURCED_WINDOW_HOURS = 6
+
+#: Event/source pairs read in one pass. The writer's own gates are asked in Python
+#: after this cut, so it must sit far above any real slate: at 200, two hundred
+#: pairs holding only spreads and props could hide the one real gap (#10523).
+UNSOURCED_PAIR_LIMIT = 2000
+
+#: Markets named per pair in the ticket body, and pairs named in its one-line finding.
+MAX_UNDRAWN_NAMED = 5
 
 #: #12145: how recent a receipt has to be to say the matcher IS losing links. A
 #: receipt is one row per market and keeps its last word for ever, so an old one is
@@ -805,6 +816,34 @@ async def check_receipt_coverage(session) -> dict:
     )
 
 
+def _the_curve_writer_may_draw(source, venue_id, name, venue_label, outcome_names) -> bool:
+    """Would the curve writer's own gates let this market speak for a game (#10523)?
+
+    Imported, never copied: a series added to the writer's list is asked about here
+    in the same release. Kalshi says it in the ticker (``feeds_win_prob_blend``,
+    through ``is_game_winner_market``). Polymarket has no such mark, so the shared
+    title recognizer, the venue's own label and the outcome names decide, all three
+    inside ``admissible_as_blend_speaker``. Kickoff and result are not passed on
+    purpose: those clauses are about a price's AGE, and a market of the right kind
+    that went stale or settled with no curve at all is a gap, not a skip.
+    """
+    from app.utils.content_understanding import CONTENT_UNDERSTANDING_KEY
+    from app.utils.live_blend import admissible_as_blend_speaker, is_game_winner_market
+
+    if isinstance(venue_label, str):  # a JSONB value read by a text query
+        venue_label = json.loads(venue_label)
+    market = SimpleNamespace(
+        source=source, external_id=venue_id, name=name,
+        market_metadata={CONTENT_UNDERSTANDING_KEY: venue_label},
+    )
+    if source == "kalshi":
+        return is_game_winner_market(market)
+    return admissible_as_blend_speaker(
+        market, is_primary=False,
+        outcomes=[SimpleNamespace(name=outcome) for outcome in outcome_names or []],
+    )
+
+
 async def check_linked_unsourced(session) -> dict:
     """Attached is not sourced: a source on the card with no line behind it.
 
@@ -828,18 +867,20 @@ async def check_linked_unsourced(session) -> dict:
     the alert accused a writer of skipping a price that did not exist. A market
     counts only if at least one of its outcomes carries a stored price, tested
     with EXISTS (no outcome-count multiplication) BEFORE grouping and LIMIT so
-    unpriced pairs can never crowd priced ones out of the 200. Zero is a price.
-    Nothing further is required of the market — not the writer's ticker gate,
-    not orientation — because a priced market the writer refuses is exactly
-    the failure this alert exists to catch.
+    unpriced pairs can never crowd priced ones out of the cut. Zero is a price.
 
-    ONE STRUCTURAL EXCEPTION: A NUMERIC-THRESHOLD MARKET (#10523). A market
-    stored with ``market_type = 'quantity'`` (a total, a spread, an O/U ladder)
-    can never be a game winner, so its price is no price the curve writer could
-    draw. On 2026-11-10 the only RED pair was Polymarket on Rubini v Roncadelli,
-    whose sole linked market was "Total Sets O/U 2.5". This keys on the stored
-    SHAPE only. A priced market with no shape, or one the writer's own gates
-    refuse, still counts.
+    AND IT HAS TO BE A MARKET THE WRITER MAY DRAW (#10523). A market stored with
+    ``market_type = 'quantity'`` is left out in SQL. That was not enough: Kalshi
+    spread, total and "advances" series and Polymarket props and containers are
+    stored under other shapes, the writer is right to skip every one of them, and
+    the alarm rang on them for weeks without naming one. So each pair's markets are
+    put to the writer's own gates (:func:`_the_curve_writer_may_draw`), the pair is
+    RED only when one passes, and the row names that market. What the writer
+    skips on purpose is a count.
+
+    The gates ask what KIND of market it is, and nothing more is excused. A
+    game-winner market whose title names no side of our event, or that nobody
+    has looked at since kickoff, passes them, draws nothing, and is a real gap.
     """
     rows = (await session.execute(text(
         """
@@ -865,23 +906,80 @@ async def check_linked_unsourced(session) -> dict:
             WHERE w.event_id = fm.event_id AND w.source = fm.source
         )
         ORDER BY 3 DESC
-        LIMIT 200
+        LIMIT :pairs
         """
     ), {"mins": UNSOURCED_AFTER_MINUTES,
          "hrs": UNSOURCED_WINDOW_HOURS,
-         "quantity": SHAPE_QUANTITY})).all()
-    listed = [
-        {"event_id": int(r[0]), "source": r[1], "priced_linked_markets": int(r[2]),
-         "commence_time": r[3].isoformat() if r[3] else None}
-        for r in rows
-    ]
-    return _finding(
+         "quantity": SHAPE_QUANTITY,
+         "pairs": UNSOURCED_PAIR_LIMIT})).all()
+
+    drawable: dict[tuple[int, str], list[dict]] = {}
+    if rows:
+        from app.utils.content_understanding import CONTENT_UNDERSTANDING_KEY
+
+        # The same tests of a market as above, for the pairs just read.
+        markets = (await session.execute(text(
+            """
+            SELECT fm.event_id, fm.source, fm.id, fm.external_id, fm.name,
+                   fm.market_metadata -> CAST(:label AS text) AS venue_label,
+                   ARRAY(SELECT fo.name FROM futures_outcomes fo
+                         WHERE fo.market_id = fm.id) AS outcome_names
+            FROM futures_markets fm
+            WHERE fm.event_id = ANY(:event_ids)
+              AND fm.source IN ('kalshi', 'polymarket')
+              AND fm.status = 'open'
+              AND fm.created_at < NOW() - (:mins * INTERVAL '1 minute')
+              AND fm.market_type IS DISTINCT FROM :quantity
+              AND EXISTS (
+                  SELECT 1 FROM futures_outcomes fo
+                  WHERE fo.market_id = fm.id
+                    AND fo.current_probability IS NOT NULL
+              )
+            ORDER BY fm.id
+            """
+        ), {"event_ids": sorted({int(r[0]) for r in rows}),
+            "label": CONTENT_UNDERSTANDING_KEY,
+            "mins": UNSOURCED_AFTER_MINUTES,
+            "quantity": SHAPE_QUANTITY})).all()
+        for event_id, source, market_id, venue_id, name, label, outcomes in markets:
+            if _the_curve_writer_may_draw(source, venue_id, name, label, outcomes):
+                drawable.setdefault((int(event_id), source), []).append(
+                    {"market_id": int(market_id), "venue_id": venue_id, "name": name}
+                )
+
+    listed, skipped_pairs = [], 0
+    for r in rows:
+        found = drawable.get((int(r[0]), r[1]))
+        if not found:
+            skipped_pairs += 1
+            continue
+        listed.append({
+            "event_id": int(r[0]), "source": r[1],
+            "priced_linked_markets": int(r[2]),
+            "undrawn_markets": found[:MAX_UNDRAWN_NAMED],
+            "markets_the_writer_skips": max(0, int(r[2]) - len(found)),
+            "commence_time": r[3].isoformat() if r[3] else None,
+        })
+    named = ", ".join(
+        f"market {row['undrawn_markets'][0]['market_id']} on event {row['event_id']}"
+        for row in listed[:MAX_UNDRAWN_NAMED]
+    )
+    out = _finding(
         "linked_unsourced", bool(listed), len(listed),
-        f"{len(listed)} near-term event/source pair(s) have an open linked market "
-        "with a stored price but no win-prob snapshot for that event and source — "
-        "a priced source the curve writer has not drawn",
+        f"{len(listed)} near-term event/source pair(s) have an open game-winner "
+        "market with a stored price but no win-prob snapshot for that event and "
+        "source — a priced source the curve writer has not drawn"
+        + (f" ({named}{', …' if len(listed) > MAX_UNDRAWN_NAMED else ''})" if named else "")
+        + f"; {skipped_pairs} more pair(s) hold only priced markets the writer "
+        "skips on purpose (spreads, totals, props)",
         listed,
     )
+    # The skipped counts move as games enter and leave the window. Only a change
+    # in which pairs are undrawn is news, so only that posts a new comment.
+    out["digest_basis"] = json.dumps(
+        sorted([row["event_id"], row["source"]] for row in listed)
+    )
+    return out
 
 
 async def check_receipt_contradicts_link(session) -> dict:
@@ -1164,6 +1262,7 @@ def file_findings(findings: list[dict], open_issues=None) -> list[dict]:
                     f"Still RED: {finding['detail']} (fingerprint `{fp}`)."
                 ),
                 open_issues=open_issues,
+                red_digest_basis=finding.get("digest_basis"),
             )
         else:
             res = reconcile_issue(

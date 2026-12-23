@@ -752,14 +752,93 @@ def test_receipt_coverage_is_green_at_zero():
     assert out["red"] is False
 
 
+def _unsourced(pairs, markets):
+    """The check over ``pairs`` (event, source, priced markets, start) and the
+    priced markets it then reads: (event, source, id, venue id, name, label, outcomes)."""
+    return asyncio.run(mrec.check_linked_unsourced(_Session([pairs, markets])))
+
+
 def test_linked_unsourced_catches_attached_but_not_charting():
     """Bublik and Harris: linked, outcomes priced, no curve on the card."""
-    out = asyncio.run(mrec.check_linked_unsourced(_Session([
+    out = _unsourced(
         [(15299463, "polymarket", 11, None)],
-    ])))
+        [(15299463, "polymarket", 71, "0xwin", "Alexander Bublik vs. Hugo Harris", None,
+          ["Alexander Bublik", "Hugo Harris"])],
+    )
     assert out["red"] is True
     assert out["rows"][0]["event_id"] == 15299463
     assert out["rows"][0]["priced_linked_markets"] == 11
+
+
+@pytest.mark.parametrize(
+    ("source", "skipped", "winner"),
+    [
+        (
+            "kalshi",
+            [("KXNBASPREAD-20JAN05AAABBB-AAA5", "Northside wins by over 5.5 points?", None, ["Yes", "No"]),
+             ("KXNBATOTAL-20JAN05AAABBB-220", "Northside at Harbor: Total Points", None, ["Over", "Under"]),
+             ("KXUCLADVANCE-20JAN05AAABBB-AAA", "Northside to advance?", None, ["Yes", "No"])],
+            ("KXNBAGAME-20JAN05AAABBB", "Northside at Harbor", None, ["Northside", "Harbor"]),
+        ),
+        (
+            "polymarket",
+            [("0xhalf", "Northside vs. Harbor - Halftime Result", None, ["Northside", "Harbor"]),
+             # The container: the match's own title, a handicap among its outcomes.
+             ("90210", "Northside vs. Harbor", None, ["Harbor", "Spread -16.5"]),
+             # The venue's own label says it is not who wins, as JSON text.
+             ("0xdone", "Harbor Open: Completed Match: Ann Vale vs Bo Reed",
+              json.dumps({"v": 1, "semantic_type": "moneyline",
+                          "venue_type": "tennis_completed_match"}), ["Yes", "No"])],
+            ("0xwin", "Northside vs. Harbor", None, ["Northside", "Harbor"]),
+        ),
+    ],
+)
+def test_linked_unsourced_asks_the_curve_writers_own_gates(source, skipped, winner):
+    """#10523. A spread, a total, a prop: the writer is right to draw none of
+    them, so a pair holding nothing else is counted and not RED. Add one priced
+    game winner to the same pair and it rings, and says which market."""
+    markets = [(5, source, 100 + i, *m) for i, m in enumerate(skipped)]
+    quiet = _unsourced([(5, source, len(markets), None)], markets)
+    assert quiet["red"] is False and quiet["rows"] == []
+    assert "1 more pair(s) hold only priced markets the writer skips" in quiet["detail"]
+
+    markets.append((5, source, 777, *winner))
+    rings = _unsourced([(5, source, len(markets), None)], markets)
+    assert rings["red"] is True and rings["count"] == 1
+    assert rings["rows"][0]["undrawn_markets"] == [
+        {"market_id": 777, "venue_id": winner[0], "name": winner[1]}
+    ]
+    assert rings["rows"][0]["markets_the_writer_skips"] == len(skipped)
+    assert "market 777 on event 5" in rings["detail"]
+
+
+def test_linked_unsourced_still_rings_on_a_winner_market_that_names_no_side():
+    """What the writer cannot use is not what it skips on purpose: the reader's page
+    is short of a source, and that is the alarm's whole subject."""
+    out = _unsourced(
+        [(5, "kalshi", 1, None)],
+        [(5, "kalshi", 31, "KXLIGUE1GAME-20JAN05RENLIL", "Stade Harbor vs Lille", None,
+          ["Stade Harbor", "Lille", "Tie"])],
+    )
+    assert out["red"] is True
+
+
+def test_linked_unsourced_comments_again_only_when_the_pairs_change():
+    """Its counts move as games enter and leave the window; the pairs are the news."""
+    def basis(skipped_pairs, event_id=5):
+        pairs = [(event_id, "kalshi", 2, None)]
+        pairs += [(900 + i, "kalshi", 1, None) for i in range(skipped_pairs)]
+        calls = []
+        with patch("app.tasks.sentinel_filing.reconcile_issue",
+                   lambda **kw: calls.append(kw) or {"action": "commented"}):
+            mrec.file_findings([_unsourced(pairs, [
+                (event_id, "kalshi", 31, "KXNBAGAME-20JAN05AAABBB", "A at B", None, ["A", "B"]),
+            ])], open_issues=[])
+        return calls[0]["red_comment"], calls[0]["red_digest_basis"]
+
+    (first, a), (second, b), (_third, c) = basis(1), basis(4), basis(1, event_id=6)
+    assert first != second and a == b
+    assert a != c
 
 
 def test_linked_unsourced_requires_a_stored_price_before_grouping():
@@ -780,9 +859,10 @@ def test_linked_unsourced_requires_a_stored_price_before_grouping():
 
 def test_linked_unsourced_does_not_claim_the_card_shows_a_source():
     """The query never observes a rendered card; its finding must not say it does."""
-    out = asyncio.run(mrec.check_linked_unsourced(_Session([
+    out = _unsourced(
         [(15323417, "kalshi", 1, None)],
-    ])))
+        [(15323417, "kalshi", 9, "KXCS2GAME-20JAN05AAABBB", "A vs B", None, ["A", "B"])],
+    )
     assert "card shows" not in out["detail"]
     assert "stored price" in out["detail"]
 
