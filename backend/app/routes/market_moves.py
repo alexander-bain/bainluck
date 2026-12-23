@@ -6,12 +6,15 @@ and futures markets with the biggest post-game shifts. Shows how the betting
 market misjudged outcomes — a daily highlight reel of market surprises.
 """
 
+import asyncio
+import json
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+import re
+from datetime import UTC, datetime, timedelta, timezone
+from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, and_, or_, func, case
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select, and_, or_, func, case, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -19,7 +22,18 @@ from app.models import Event, Sport, FuturesMarket, FuturesOutcome
 from app.services import get_db
 from app.utils.highlights import LEAGUE_TIERS
 from app.utils.sport_keys import sport_display_name
+from app.utils import movement_pool
+from app.utils.capture_census import NO_VOLUME_SOURCES
+from app.utils.exceptional_discover_cards import is_discover_junk_v9
 from app.utils.futures_market_snapshot import reader_change_24h  # #10248
+from app.utils.market_shock_detector import (
+    MarketSeries,
+    Reading,
+    Shock,
+    detect_shock,
+    group_storylines,
+    storyline_payload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -251,3 +265,320 @@ async def get_market_was_wrong(
         "hours": hours,
         "generated_at": now.isoformat(),
     }
+
+
+# ── Moving now: real moves, grouped into storylines ─────────────────────────
+#
+# The measuring and the grouping live in `app/utils/market_shock_detector.py`.
+# This half only reads: a bounded pool of markets, their readings for the last
+# day, and nothing else. The answer is cached, so a reader costs one Redis read.
+
+#: Sources whose own readings ARE the number the product shows. A sportsbook
+#: market shows a consensus of several books, and stored history holds each book
+#: raw, so a sportsbook move cannot be measured like-for-like here.
+RIPPLE_SOURCES: tuple[str, ...] = ("kalshi", "polymarket")
+RIPPLES_CACHE_KEY = "bainluck:market_moves:ripples:v1"
+RIPPLES_CACHE_TTL_SECONDS = 120
+RIPPLES_MAX_STORYLINES = 12
+
+#: The pool is the markets with the largest stored 24-hour change. See
+#: `movement_pool.market_pool_subquery` for why that bound is index-friendly.
+_RIPPLE_POOL_MARKETS = 60
+_RIPPLE_OUTCOMES_PER_MARKET = 2
+_RIPPLE_HISTORY = timedelta(hours=26)
+#: Past this many rows the read is refused, never served in part.
+_RIPPLE_ROW_CAP = 40_000
+#: A history row is written when a number changes, not on every read. So "the
+#: new level is still there" can only be inferred: no newer row, while the same
+#: source is still writing rows for other markets. Past this silence it is not.
+_RIPPLE_SOURCE_QUIET = timedelta(minutes=20)
+
+_GENERIC_OUTCOME_RE = re.compile(
+    r"^(?:yes|no|over|under|other|others|none|field|draw|tie|any other)\b|^[<>≤≥$\d]",
+    re.IGNORECASE,
+)
+
+_RIPPLE_READINGS_SQL = text(
+    """
+    SELECT s.outcome_id, s.bookmaker, s.probability, s.yes_bid, s.yes_ask, s.captured_at
+      FROM futures_odds_snapshots s
+     WHERE s.outcome_id = ANY(CAST(:ids AS integer[]))
+       AND s.bookmaker = ANY(CAST(:books AS text[]))
+       AND s.captured_at >= :since
+    UNION ALL
+    SELECT fo.id, b.bookmaker, b.probability, b.yes_bid, b.yes_ask, b.captured_at
+      FROM futures_outcomes fo
+      JOIN LATERAL (
+            SELECT bookmaker, probability, yes_bid, yes_ask, captured_at
+              FROM futures_odds_snapshots
+             WHERE outcome_id = fo.id
+               AND bookmaker = ANY(CAST(:books AS text[]))
+               AND captured_at < :since
+             ORDER BY captured_at DESC
+             LIMIT 1
+      ) b ON TRUE
+     WHERE fo.id = ANY(CAST(:ids AS integer[]))
+     LIMIT :cap
+    """
+)
+
+_ripples_build_lock = asyncio.Lock()
+
+
+class RipplesUnavailable(RuntimeError):
+    """The moves could not be read whole. Never answered as "nothing moved"."""
+
+
+def _utc(moment: datetime | None) -> datetime | None:
+    if moment is None:
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def _number(value: Any) -> float | None:
+    return None if value is None else float(value)
+
+
+def _ripple_candidates(rows: list[Any]) -> list[Any]:
+    """The outcomes worth reading history for: one side of a yes-or-no market,
+    the biggest stored movers of a field."""
+    by_market: dict[int, list[Any]] = {}
+    for row in rows:
+        by_market.setdefault(row.market_id, []).append(row)
+
+    chosen: list[Any] = []
+    for market_rows in by_market.values():
+        first = market_rows[0]
+        if is_discover_junk_v9(
+            first.market_name or "",
+            first.llm_sport_category or "",
+            outcome_labels=[r.name for r in market_rows if r.name],
+        ):
+            continue
+        if any(r.is_winner is True for r in market_rows):
+            # A result is in, whatever the market's status still says.
+            continue
+        names = {(r.name or "").strip().lower() for r in market_rows}
+        binary = len(market_rows) == 1 or names <= {"yes", "no"}
+        open_rows = market_rows
+        if binary:
+            yes_side = [r for r in open_rows if (r.name or "").strip().lower() != "no"]
+            picked = yes_side[:1]
+        else:
+            picked = sorted(
+                open_rows,
+                key=lambda r: (-abs(float(r.probability_change_24h or 0.0)), r.id),
+            )[:_RIPPLE_OUTCOMES_PER_MARKET]
+        chosen.extend((r, binary) for r in picked)
+    return chosen
+
+
+async def build_breaking_ripples(
+    db: AsyncSession, *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Read the pool, measure every candidate, and group what really moved."""
+    clock = _utc(now) or datetime.now(UTC)
+    pool = movement_pool.market_pool_subquery(
+        pool_size=_RIPPLE_POOL_MARKETS,
+        statuses=("open", "active"),
+        conditions=(
+            FuturesMarket.source.in_(RIPPLE_SOURCES),
+            FuturesMarket.event_id.is_(None),
+        ),
+    )
+    rows = (
+        await db.execute(
+            select(
+                FuturesOutcome.id,
+                FuturesOutcome.market_id,
+                FuturesOutcome.name,
+                FuturesOutcome.team_id,
+                FuturesOutcome.current_probability,
+                FuturesOutcome.probability_change_24h,
+                FuturesOutcome.last_updated,
+                FuturesOutcome.is_winner,
+                FuturesMarket.name.label("market_name"),
+                FuturesMarket.source,
+                FuturesMarket.volume_24h,
+                FuturesMarket.created_at,
+                FuturesMarket.resolution_date,
+                FuturesMarket.llm_league,
+                FuturesMarket.llm_sport_category,
+                FuturesMarket.group_id,
+            )
+            .join(FuturesMarket, FuturesMarket.id == FuturesOutcome.market_id)
+            .where(
+                FuturesOutcome.market_id.in_(pool),
+                FuturesOutcome.current_probability.isnot(None),
+            )
+        )
+    ).all()
+    candidates = _ripple_candidates(list(rows))
+    counts = {
+        "markets": len({row.market_id for row, _binary in candidates}),
+        "outcomes": len(candidates),
+        "moves": 0,
+    }
+    if not candidates:
+        return {
+            "storylines": [],
+            "generated_at": clock.isoformat(),
+            "considered": counts,
+        }
+
+    readings_rows = (
+        await db.execute(
+            _RIPPLE_READINGS_SQL,
+            {
+                "ids": [row.id for row, _binary in candidates],
+                "books": list(RIPPLE_SOURCES),
+                "since": clock - _RIPPLE_HISTORY,
+                "cap": _RIPPLE_ROW_CAP + 1,
+            },
+        )
+    ).all()
+    if len(readings_rows) > _RIPPLE_ROW_CAP:
+        raise RipplesUnavailable(f"more than {_RIPPLE_ROW_CAP} readings in the pool")
+
+    readings: dict[int, list[Reading]] = {}
+    newest_by_source: dict[str, datetime] = {}
+    for reading_row in readings_rows:
+        captured = _utc(reading_row.captured_at)
+        if captured is None or reading_row.probability is None:
+            continue
+        readings.setdefault(reading_row.outcome_id, []).append(
+            Reading(
+                at=captured,
+                probability=float(reading_row.probability),
+                bid=_number(reading_row.yes_bid),
+                ask=_number(reading_row.yes_ask),
+            )
+        )
+        newest = newest_by_source.get(reading_row.bookmaker)
+        if newest is None or captured > newest:
+            newest_by_source[reading_row.bookmaker] = captured
+
+    shocks: list[Shock] = []
+    for row, binary in candidates:
+        own = sorted(readings.get(row.id, []), key=lambda r: r.at)
+        if not own:
+            continue
+        source_newest = newest_by_source.get(row.source)
+        source_writing = (
+            source_newest is not None and clock - source_newest <= _RIPPLE_SOURCE_QUIET
+        )
+        last = own[-1]
+        seen = (
+            clock if source_writing else max(last.at, _utc(row.last_updated) or last.at)
+        )
+        own[-1] = Reading(
+            at=last.at,
+            probability=last.probability,
+            last_seen=seen,
+            bid=last.bid,
+            ask=last.ask,
+        )
+        name = (row.name or "").strip()
+        subject = None if binary or _GENERIC_OUTCOME_RE.search(name) else name
+        verdict = detect_shock(
+            MarketSeries(
+                outcome_id=row.id,
+                market_id=row.market_id,
+                market_title=row.market_name or "",
+                outcome_name=name,
+                source=row.source,
+                readings=own,
+                shown_probability=_number(row.current_probability),
+                volume_24h=_number(row.volume_24h),
+                reports_volume=row.source not in NO_VOLUME_SOURCES,
+                created_at=_utc(row.created_at),
+                resolves_at=_utc(row.resolution_date),
+                is_binary=binary,
+                league=row.llm_league,
+                team_id=row.team_id,
+                group_id=row.group_id,
+                subject=subject,
+            ),
+            clock,
+        )
+        if verdict.shock is not None:
+            shocks.append(verdict.shock)
+
+    counts["moves"] = len(shocks)
+    storylines = group_storylines(shocks, limit=RIPPLES_MAX_STORYLINES)
+    return {
+        "storylines": [storyline_payload(storyline) for storyline in storylines],
+        "generated_at": clock.isoformat(),
+        "considered": counts,
+    }
+
+
+def _clamp_ripples_limit(limit: int) -> int:
+    return max(1, min(int(limit), RIPPLES_MAX_STORYLINES))
+
+
+def _ripples_view(payload: dict[str, Any], limit: int) -> dict[str, Any]:
+    return {**payload, "storylines": list(payload["storylines"])[:limit]}
+
+
+@router.get("/ripples")
+async def get_breaking_ripples(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    limit: Annotated[int, Query(description="Max storylines to return")] = 6,
+) -> dict[str, Any]:
+    """Moves that are real, dated and confirmed, grouped into storylines.
+
+    A storyline is one lead move plus the related moves that came with it. It
+    says they moved together and never says why. An empty list means nothing
+    qualified; a read that could not be completed answers 503, never an empty
+    list.
+    """
+    from app.tasks.redis_state import get_redis_client
+
+    limit = _clamp_ripples_limit(limit)
+
+    def _read_cache(client: Any) -> dict[str, Any] | None:
+        if client is None:
+            return None
+        try:
+            cached = client.get(RIPPLES_CACHE_KEY)
+            parsed = json.loads(cached) if cached else None
+        except Exception:  # noqa: BLE001 - a cache miss, never an outage
+            return None
+        # An entry without its list is damaged, and is rebuilt rather than
+        # served as "nothing moved".
+        if isinstance(parsed, dict) and isinstance(parsed.get("storylines"), list):
+            return parsed
+        return None
+
+    redis: Any = None
+    try:
+        redis = get_redis_client()
+    except Exception:  # noqa: BLE001 - Redis down means build, not fail
+        redis = None
+
+    cached = _read_cache(redis)
+    if cached is not None:
+        return _ripples_view(cached, limit)
+
+    async with _ripples_build_lock:
+        cached = _read_cache(redis)
+        if cached is not None:
+            return _ripples_view(cached, limit)
+        try:
+            payload = await build_breaking_ripples(db)
+        except RipplesUnavailable as exc:
+            logger.warning("market moves ripples refused: %s", exc)
+            raise HTTPException(
+                status_code=503, detail="Moves are unavailable right now."
+            ) from exc
+        if redis is not None:
+            try:
+                redis.setex(
+                    RIPPLES_CACHE_KEY,
+                    RIPPLES_CACHE_TTL_SECONDS,
+                    json.dumps(payload, default=str),
+                )
+            except Exception:
+                logger.debug("market moves ripples cache write failed", exc_info=True)
+    return _ripples_view(payload, limit)
