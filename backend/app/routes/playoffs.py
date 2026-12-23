@@ -4573,7 +4573,8 @@ async def get_playoff_grid_cached(
     # two doors build the same grid, which is the precondition for them sharing
     # a key at all.
     league_slug = resolve_league_slug(league_slug)
-    expected_season = _effective_grid_season(get_league_config(league_slug))
+    league_config = get_league_config(league_slug)
+    expected_season = _effective_grid_season(league_config)
 
     # Only cache default/simple requests (no debug, default params)
     cache_eligible = not debug and hours is None and top == 10
@@ -4679,10 +4680,13 @@ async def get_playoff_grid_cached(
 
     if cache_eligible:
         if not _grid_payload_usable(result):
+            safe_slug = (
+                league_config.slug if league_config is not None else "unknown"
+            ).replace("\r", "").replace("\n", "")
             logger.warning(
                 "Playoff grid %s built an unusable/empty payload — keeping "
                 "last-good and skipping cache write (#16422)",
-                league_slug,
+                safe_slug,
             )
         else:
             try:
@@ -4696,7 +4700,9 @@ async def get_playoff_grid_cached(
                 await rc.set(f"{cache_key}:stale", payload, ex=86400)
                 await rc.aclose()
             except Exception:
-                pass
+                # Non-fatal: the response is already built; a transient Redis error
+                # must not fail the reader's request.
+                logger.debug("Playoff grid cache write skipped on Redis error", exc_info=True)
 
     return result
 
