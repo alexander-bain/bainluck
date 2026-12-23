@@ -271,8 +271,9 @@ class TestFilingDedupsNightOverNight:
     #: A night in the middle of the 2026 US Open.
     MID_EVENT = datetime(2026, 9, 5, 7, 36, tzinfo=timezone.utc)
 
-    def _night(self, monkeypatch, result, open_issues, now=MID_EVENT):
-        """One sentinel run; returns every GitHub call it made."""
+    def _night(self, monkeypatch, result, open_issues, now=MID_EVENT, rows=None):
+        """One sentinel run; returns every GitHub call it made. With ``rows`` the
+        real comparison runs over that inventory instead of handing back ``result``."""
         import asyncio
 
         from app.services import database
@@ -293,7 +294,13 @@ class TestFilingDedupsNightOverNight:
             return dict(result)
 
         monkeypatch.setattr(database, "async_session_maker", lambda: _Session())
-        monkeypatch.setattr(sentinel, "_run_tournament", fake_run)
+        async def fake_inventory(session, register):
+            return rows
+
+        if rows is None:
+            monkeypatch.setattr(sentinel, "_run_tournament", fake_run)
+        else:
+            monkeypatch.setattr(sentinel, "build_candidates", fake_inventory)
         monkeypatch.setattr(sentinel_filing, "fetch_open_alert_issues", lambda: open_issues)
         monkeypatch.setattr(sentinel_filing, "_claim_fingerprint", lambda *a: "no_redis")
         monkeypatch.setattr(gh, "GITHUB_TOKEN", "tok")
@@ -382,27 +389,114 @@ class TestFilingDedupsNightOverNight:
         )
         assert calls == []
 
-    def test_a_finished_tournament_is_not_compared_and_its_old_alarm_ends(self, monkeypatch):
-        """#12429: the event ended on Sep 13 and the alarm was still being repeated
-        every night in December. The fake below would report the same drift again."""
+    #: The first night the 2026 US Open counts as over.
+    AFTER = datetime(2026, 9, 17, 7, 36, tzinfo=timezone.utc)
+
+    def _open(self, *issues):
         from app.tasks.sentinel_filing import OpenIssuesResult
 
-        open_alarm = {
-            "number": 9999,
-            "title": self.LEGACY_TITLE,
-            "body": build_drift_issue_body(self._red()),
-        }
-        after = datetime(2026, 9, 17, 7, 36, tzinfo=timezone.utc)
-        calls = self._night(
-            monkeypatch, self._red(), OpenIssuesResult(ok=True, issues=[open_alarm]), now=after
-        )
-        assert calls == [("close", 9999)]
+        return OpenIssuesResult(ok=True, issues=[
+            {"number": n, "title": self.LEGACY_TITLE, "body": body} for n, body in issues
+        ])
+
+    def _ended(self, *without_result):
+        """The inventory after the final: everything settled, one winner, and no
+        winner flag on the rows at these positions."""
+        rows = [
+            {**row, "status": "settled", "terminal_result": "won" if i == 0 else "eliminated"}
+            for i, row in enumerate(_candidates_matching(_register()))
+        ]
+        for i in without_result:
+            rows[i]["terminal_result"] = None
+        return rows
+
+    def test_a_finished_tournament_with_every_result_ends_its_alarm_once(self, monkeypatch):
+        """#12429, the ordinary case: nothing is left for a person to decide."""
+        old_alarm = self._open((9999, build_drift_issue_body(self._red())))
+        assert self._night(monkeypatch, None, old_alarm, now=self.AFTER, rows=self._ended()) == [("close", 9999)]
         assert self.stats["finished"] == ["us-open 2026"]
-        assert self.stats["results"] == []
-        assert self.stats["terminal"] == "no_work", "nothing was compared, so nothing is complete"
+        assert self.stats["terminal"] == "complete"
 
         # The night after, with no alarm open, there is nothing left to say.
-        assert self._night(monkeypatch, self._red(), OpenIssuesResult(ok=True, issues=[]), now=after) == []
+        assert self._night(monkeypatch, None, self._open(), now=self.AFTER, rows=self._ended()) == []
+
+    def test_a_finished_tournament_keeps_the_alarm_for_a_market_with_no_result(self, monkeypatch):
+        """#12429, the missing-result case, beside ordinary settlements: it is a
+        person's to settle, so the alarm names it, is said once and stays open."""
+        rows = self._ended(3, 200)
+        old_alarm = self._open((9999, build_drift_issue_body(self._red())))
+        first = self._night(monkeypatch, None, old_alarm, now=self.AFTER, rows=rows)
+        assert [c[:2] for c in first] == [("comment", 9999), ("body", 9999)]
+        text = first[1][2]
+        assert "`SETTLEMENT_WITHOUT_RESULT`" in text and "Settled with no result: 2 of 454" in text
+        listed = [line for line in text.splitlines() if ": market `" in line]
+        assert len(listed) == 2
+        for i, line in zip((3, 200), listed):
+            assert f"market `{rows[i]['market_id']}`, outcome `{rows[i]['outcome_id']}`" in line
+
+        # Later nights: the same finding, the alarm still open, not one more word.
+        for _ in range(2):
+            assert self._night(monkeypatch, None, self._open((9999, text)), now=self.AFTER, rows=rows) == []
+            assert self.stats["filed"] == [{"action": "left_open_unchanged", "issue": 9999}]
+
+        # One of the two gets its result: the alarm says so, and still stays open.
+        fewer = self._night(monkeypatch, None, self._open((9999, text)), now=self.AFTER, rows=self._ended(200))
+        assert [c[:2] for c in fewer] == [("comment", 9999), ("body", 9999)]
+        # Both have one: now it ends.
+        assert self._night(
+            monkeypatch, None, self._open((9999, fewer[1][2])), now=self.AFTER, rows=self._ended()
+        ) == [("close", 9999)]
+
+    def test_a_missing_result_is_filed_after_the_end_when_no_alarm_is_open(self, monkeypatch):
+        calls = self._night(monkeypatch, None, self._open(), now=self.AFTER, rows=self._ended(3))
+        assert [c[0] for c in calls] == ["create"]
+        again = self._night(monkeypatch, None, self._open((9999, calls[0][2])), now=self.AFTER, rows=self._ended(3))
+        assert again == []
+
+    def test_a_vanished_market_is_still_a_persons_after_the_end(self, monkeypatch):
+        """Only ordinary settlement goes quiet; every other finding keeps its alarm."""
+        old_alarm = self._open((9999, build_drift_issue_body(self._red())))
+        calls = self._night(monkeypatch, None, old_alarm, now=self.AFTER, rows=self._ended()[:-1])
+        assert [c[:2] for c in calls] == [("comment", 9999), ("body", 9999)]
+        assert "`REGISTERED_IDENTITY_NOT_OBSERVED`" in calls[1][2]
+
+    def test_a_long_list_is_counted_not_poured_into_the_alarm(self, monkeypatch):
+        calls = self._night(monkeypatch, None, self._open(), now=self.AFTER, rows=self._ended(*range(1, 101)))
+        text = calls[0][2]
+        assert "Settled with no result: 100 of 454" in text and "- and 60 more" in text
+        assert len([line for line in text.splitlines() if ": market `" in line]) == 40
+
+
+class TestAResultIsReadInTheRegistersOwnWords:
+    """#12429: the observer said "lost", the comparator knows "won" and
+    "eliminated", so every graded loser was reported as settled with no result."""
+
+    @pytest.mark.parametrize(
+        "is_winner,expected",
+        [
+            (True, ["UNAMBIGUOUS_SETTLEMENT_DRIFT"]),
+            (False, ["UNAMBIGUOUS_SETTLEMENT_DRIFT"]),
+            (None, ["SETTLEMENT_WITHOUT_RESULT"]),
+        ],
+    )
+    async def test_only_a_market_nobody_graded_has_no_result(self, is_winner, expected):
+        from app.utils.tournament_register import priced_source_blocks
+
+        register = _register()
+
+        class _Session:
+            async def execute(self, statement):
+                class _Rows:
+                    def all(self_inner):
+                        return [
+                            (b["outcome_id"], b.get("source_name"), b["market_id"], is_winner, b["source"], "settled")
+                            for b in priced_source_blocks(register)
+                            if b.get("status") != "missing"
+                        ]
+                return _Rows()
+
+        candidates = await build_candidates(_Session(), register)
+        assert diff_against_inventory(register, candidates) == expected
 
 
 class TestWhenATournamentIsOver:
