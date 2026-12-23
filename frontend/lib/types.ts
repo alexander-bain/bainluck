@@ -1346,6 +1346,10 @@ export interface FuturesMarketDetailResponse extends FuturesMarket {
   /** #14658: on a single-date container_member, its parent `field` ladder
    *  (same `group_id`). Absent when none or not a single-date member. */
   parent_ladder?: { id: number; name: string } | null;
+  /** #15292: another venue's open next-team board for the same player, which
+   *  Search folded under one row. `closes` is that board's own closing date.
+   *  Absent when there is none. */
+  related_board?: { id: number; closes: string | null };
   /** #9387/#10224 — the EFFECTIVE representation, present only when the caller
    *  opted in. Absent ⇒ source (old server, or a caller that did not ask). */
   representation?: FuturesRepresentation;

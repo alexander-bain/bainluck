@@ -5781,7 +5781,77 @@ async def get_futures_market(
         )
         if member_rps:
             apply_board_member_rendered_percents(served_outcomes, member_rps)
+    # #15292: the board Search folded under this one, so the page can link it.
+    related_board = await _related_next_team_board(db, market)
+    if related_board is not None:
+        detail["related_board"] = related_board
     return detail
+
+
+async def _related_next_team_board(
+    db: AsyncSession, market: FuturesMarket, *, now: datetime | None = None
+) -> dict | None:
+    """Another venue's open next-team board for the same player, else ``None`` (#15292).
+
+    Search shows one row per player when two venues each list such a board (Call
+    260), so this page is the only place a reader can learn the other exists. The
+    two are never blended: they can close on different days and can treat "he
+    stays" differently. Returned as ``{"id": int, "closes": ISO instant or None}``,
+    the earliest to close first.
+
+    THE TEST IS SEARCH'S, IMPORTED AND NOT RE-SPELLED, so the page never names a
+    board Search would not have folded. It compares whole normalized names
+    ("Luka Doncic" is "Luka Dončić"), which SQL cannot, so the read asks only for
+    open next-team boards. Any other market issues no read. FAILS OPEN under a
+    savepoint: an error costs the line, never the page.
+    """
+    # events.py imports this module at load time, so the reverse import is lazy.
+    from app.routes.events import _search_next_team_key
+
+    player = _search_next_team_key(market)
+    if player is None:
+        return None
+    current = now or datetime.now(timezone.utc)
+    savepoint = await db.begin_nested()
+    try:
+        rows = (
+            await db.execute(
+                select(
+                    FuturesMarket.id,
+                    FuturesMarket.name,
+                    FuturesMarket.source,
+                    FuturesMarket.status,
+                    FuturesMarket.market_type,
+                    FuturesMarket.mutually_exclusive,
+                    FuturesMarket.resolution_date,
+                )
+                .where(
+                    FuturesMarket.name.ilike("%next team%"),
+                    FuturesMarket.market_type == "field",
+                    FuturesMarket.mutually_exclusive.is_(True),
+                    FuturesMarket.status.in_(("open", "active")),
+                    FuturesMarket.source != market.source,
+                    or_(
+                        FuturesMarket.resolution_date.is_(None),
+                        FuturesMarket.resolution_date > current,
+                    ),
+                )
+                .order_by(
+                    FuturesMarket.resolution_date.asc().nullslast(),
+                    FuturesMarket.id.asc(),
+                )
+            )
+        ).all()
+    except Exception:
+        await savepoint.rollback()
+        logger.warning("related next-team board read failed; no link", exc_info=True)
+        return None
+    await savepoint.commit()
+    for row in rows:
+        if _search_next_team_key(row) == player:
+            closes = row.resolution_date
+            return {"id": int(row.id), "closes": closes.isoformat() if closes else None}
+    return None
 
 
 async def _container_member_parent_ladder(
