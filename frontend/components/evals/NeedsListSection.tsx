@@ -6,7 +6,7 @@ import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { EvalsGroupingsState } from "@/components/evals/useEvalsGroupings";
 import type { EvalsSearchState } from "@/components/evals/useEvalsSearch";
-import { SEARCH_RIGHT_FIRST_BAR_PCT, sharePct } from "@/lib/evals/bars";
+import { GROUPS_KEPT_BAR_PCT, SEARCH_RIGHT_FIRST_BAR_PCT, gradeShare } from "@/lib/evals/bars";
 import { NEEDS_LIST_COPY as COPY, STORY_COPY } from "@/lib/evals/copy";
 import { LATER_LIST_ISSUE } from "@/lib/evals/gaps";
 import { MATCHING_AUDIT } from "@/lib/evals/matchingAudit";
@@ -178,7 +178,7 @@ function SearchStatus({ state }: { state?: EvalsSearchState }) {
     asOf: as_of,
     source: SEARCH_EVALS_SOURCE,
   };
-  const rightPct = `${sharePct(practice.right_first, practice.total_weight, SEARCH_RIGHT_FIRST_BAR_PCT)}%`;
+  const { share } = gradeShare(practice.right_first, practice.total_weight, SEARCH_RIGHT_FIRST_BAR_PCT);
   return (
     <div
       data-truth-scope={truth.kind}
@@ -187,7 +187,7 @@ function SearchStatus({ state }: { state?: EvalsSearchState }) {
       <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
       <span>
         {COPY.searchBefore} <N truth={truth} value={practice.graded} plain /> {COPY.searchOf}{" "}
-        <N truth={truth} value={practice.searches} plain /> {COPY.searchMiddle} <N truth={truth} value={rightPct} />{" "}
+        <N truth={truth} value={practice.searches} plain /> {COPY.searchMiddle} <N truth={truth} value={share} />{" "}
         {COPY.searchAfter}
       </span>
       <TruthChip truth={truth} />
@@ -228,7 +228,10 @@ function GroupingsStatus({
   const liveDay = liveReady
     ? pacificDayLabel(groupingsState.data.as_of) ?? groupingsState.data.as_of
     : null;
-  const keepPct = liveReady ? Math.round(groupingsState.data.keep_rate * 100) : 0;
+  // The same number, words and verdict as the groups row on the owner's page.
+  const liveGrade = liveReady
+    ? gradeShare(groupingsState.data.keep, groupingsState.data.total, GROUPS_KEPT_BAR_PCT)
+    : null;
 
   return (
     <div className="space-y-1.5 text-caption text-text-secondary">
@@ -256,37 +259,17 @@ function GroupingsStatus({
           <RepoRefLink repoRef={issueRef(14077)} />
         </div>
       )}
-      {liveReady && liveTruth && liveDay ? (
+      {liveReady && liveTruth && liveDay && liveGrade ? (
         <div
           data-truth-scope={liveTruth.kind}
           className="flex flex-wrap items-center gap-x-2 gap-y-1"
         >
           <span className="font-semibold text-text-primary">Owner Keep/Kill:</span>
           <span>
-            <Figure
-              truth={liveTruth}
-              value={String(groupingsState.data.keep)}
-              className="font-semibold text-text-primary"
-            >
-              {String(groupingsState.data.keep)}
-            </Figure>{" "}
-            kept of{" "}
-            <Figure
-              truth={liveTruth}
-              value={String(groupingsState.data.total)}
-              className="font-semibold text-text-primary"
-            >
-              {String(groupingsState.data.total)}
-            </Figure>{" "}
-            proposed groupings (
-            <Figure
-              truth={liveTruth}
-              value={`${keepPct}%`}
-              className="font-semibold text-text-primary"
-            >
-              {`${keepPct}%`}
-            </Figure>
-            )
+            <N truth={liveTruth} value={groupingsState.data.keep} /> {COPY.groupingsOf}{" "}
+            <N truth={liveTruth} value={groupingsState.data.total} /> {COPY.groupingsKept} (
+            <N truth={liveTruth} value={liveGrade.share} />). {liveGrade.verdict}
+            {COPY.groupingsBar}
           </span>
           <time dateTime={groupingsState.data.as_of} className="text-micro text-text-secondary">
             {liveDay}

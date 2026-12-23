@@ -424,6 +424,7 @@ describe("AdminEvalsStrip (#14082)", () => {
   it("works met or missed out on the counts, never on the rounded share", () => {
     for (const [part, whole, share, verdict] of [
       [400, 500, "80%", "Met"],
+      [39, 49, "79.6%", "Missed"],
       [399, 499, "79.96%", "Missed"],
       [398, 499, "79.8%", "Missed"],
       [79999, 100000, "79.999%", "Missed"],

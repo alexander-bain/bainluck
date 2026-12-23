@@ -1,8 +1,9 @@
 /**
  * Grading a live share against its bar (#14073, #14077).
  *
- * The verdict is worked out on the counts and the printed share follows it, so a
- * near miss can neither be rounded into a pass nor be printed as the bar itself.
+ * The owner's page and /evals both print what `gradeShare` returns, so the two can
+ * not disagree. The verdict is worked out on the counts and the printed share
+ * follows it: a near miss is never rounded into a pass or printed as the bar.
  */
 
 /** The right result first at least this percent of the time, each search weighted by how often it is typed. */
@@ -10,20 +11,21 @@ export const SEARCH_RIGHT_FIRST_BAR_PCT = 80;
 /** People keep at least this many of 100 groups, as a new kind of group already must. */
 export const GROUPS_KEPT_BAR_PCT = 80;
 
-/** Is `part` of `whole` at least `barPct` of 100? Whole counts only, nothing rounded. */
-export function reachesBar(part: number, whole: number, barPct: number): boolean {
-  return whole > 0 && part * 100 >= barPct * whole;
+export interface BarGrade {
+  /** The share as both pages print it, such as "79.6%". */
+  share: string;
+  met: boolean;
+  verdict: "Met" | "Missed";
 }
 
 /**
- * A share in percent, to one decimal. A miss that would round up to its own bar
- * gets as many decimals as it takes to show the gap: 399 of 499 against a bar of
- * 80 is 79.96, never 80.
+ * `part` of `whole` against `barPct` of 100. One decimal, or as many as it takes
+ * for a miss to print below its bar: 399 of 499 against 80 is 79.96%, never 80%.
  */
-export function sharePct(part: number, whole: number, barPct = 0): number {
+export function gradeShare(part: number, whole: number, barPct = 0): BarGrade {
+  const met = part * 100 >= barPct * whole;
   const exact = (100 * part) / whole;
-  const missed = !reachesBar(part, whole, barPct);
   let decimals = 1;
-  while (missed && decimals < 10 && Number(exact.toFixed(decimals)) >= barPct) decimals += 1;
-  return Number(exact.toFixed(decimals));
+  while (!met && decimals < 10 && Number(exact.toFixed(decimals)) >= barPct) decimals += 1;
+  return { share: `${Number(exact.toFixed(decimals))}%`, met, verdict: met ? "Met" : "Missed" };
 }

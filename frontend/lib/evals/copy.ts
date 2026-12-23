@@ -209,6 +209,10 @@ export const NEEDS_LIST_COPY = {
   matchingListAfter: "in the right spot.",
   groupingsExamBefore: "On set-aside grouped cards, a person rated",
   groupingsExamAfter: "better than a single market alone.",
+  groupingsOf: "of",
+  groupingsKept: "groups kept",
+  // The bar in words (GROUPS_KEPT_BAR_PCT): it is a rule, not a reading.
+  groupingsBar: ": the bar is at least eight in ten kept.",
   coverageBeforeShown: "NBA points, rebounds and assists ·",
   coverageShownMiddle: "of",
   coverageShownAfter: "shown before tip-off.",

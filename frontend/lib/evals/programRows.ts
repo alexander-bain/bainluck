@@ -7,7 +7,7 @@
  */
 
 import type { EvalsGroupingsSummary, EvalsSearchSummary } from "@/lib/api";
-import { GROUPS_KEPT_BAR_PCT, SEARCH_RIGHT_FIRST_BAR_PCT, reachesBar, sharePct } from "@/lib/evals/bars";
+import { GROUPS_KEPT_BAR_PCT, SEARCH_RIGHT_FIRST_BAR_PCT, gradeShare, type BarGrade } from "@/lib/evals/bars";
 import type { ForwardRecordView } from "@/lib/evals/forwardRecord";
 import { GAP_TARGETS, LATER_LIST_ISSUE } from "@/lib/evals/gaps";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
@@ -828,14 +828,14 @@ function buildSpeedRow(
 function measuredRow(
   spec: ProgramRowSpec,
   todayPt: string | null,
-  reading: { asOf: string; todayText: string; met: boolean; breakdown: EvalRowBreakdown }
+  reading: { asOf: string; todayText: string; grade: BarGrade; breakdown: EvalRowBreakdown }
 ): AdminEvalRowView {
   const measuredDate = pacificIsoDay(reading.asOf);
   return {
     ...unmeasuredRow(spec),
     todayText: reading.todayText,
-    status: reading.met ? "met" : "missed",
-    statusLabel: reading.met ? "Met" : "Missed",
+    status: reading.grade.met ? "met" : "missed",
+    statusLabel: reading.grade.verdict,
     lastMeasured: formatMeasuredStamp(reading.asOf),
     measuredDate,
     measuredToday: Boolean(measuredDate && todayPt && measuredDate === todayPt),
@@ -866,21 +866,20 @@ function buildSearchRow(
   }
   const { practice, held_back, as_of } = reading.data;
   const typed = practice.total_weight;
-  const rightPct = sharePct(practice.right_first, typed, SEARCH_RIGHT_FIRST_BAR_PCT);
-  const met = reachesBar(practice.right_first, typed, SEARCH_RIGHT_FIRST_BAR_PCT);
+  const grade = gradeShare(practice.right_first, typed, SEARCH_RIGHT_FIRST_BAR_PCT);
   const item = (label: string, value: number, tone: BreakdownItem["tone"], bar = 0): BreakdownItem => ({
     label,
-    value: `${sharePct(value, typed, bar)}% (${count(value)} of ${count(typed)} searches typed)`,
+    value: `${gradeShare(value, typed, bar).share} (${count(value)} of ${count(typed)} searches typed)`,
     tone,
   });
   return measuredRow(spec, todayPt, {
     asOf: as_of,
-    todayText: `Right result first ${rightPct}% of the time, weighted by how often each search is typed (${count(practice.graded)} searches graded)`,
-    met,
+    todayText: `Right result first ${grade.share} of the time, weighted by how often each search is typed (${count(practice.graded)} searches graded)`,
+    grade,
     breakdown: {
       summary: "A person's grade of the first result, each search counted as often as it is typed",
       items: [
-        item("Right result first", practice.right_first, met ? "good" : "danger", SEARCH_RIGHT_FIRST_BAR_PCT),
+        item("Right result first", practice.right_first, grade.met ? "good" : "danger", SEARCH_RIGHT_FIRST_BAR_PCT),
         item("Wrong result first", practice.wrong_first, "neutral"),
         item("Could not tell what they wanted", practice.unclear, "neutral"),
         item("Nothing shown", practice.nothing_shown, "neutral"),
@@ -907,17 +906,16 @@ function buildGroupsRow(
     return unmeasuredRow(spec, state === "ready" ? "unmeasured" : state);
   }
   const { keep, kill, total, as_of } = reading.data;
-  const keptPct = sharePct(keep, total, GROUPS_KEPT_BAR_PCT);
-  const met = reachesBar(keep, total, GROUPS_KEPT_BAR_PCT);
+  const grade = gradeShare(keep, total, GROUPS_KEPT_BAR_PCT);
   const gate = exam?.gates.find((g) => g.id === "card_vs_single_member")?.observed;
   return measuredRow(spec, todayPt, {
     asOf: as_of,
-    todayText: `${count(keep)} of ${count(total)} groups kept (${keptPct}%)`,
-    met,
+    todayText: `${count(keep)} of ${count(total)} groups kept (${grade.share})`,
+    grade,
     breakdown: {
       summary: "Keep or Kill, one answer for each group shown",
       items: [
-        { label: "Kept", value: count(keep), tone: met ? "good" : "danger" },
+        { label: "Kept", value: count(keep), tone: grade.met ? "good" : "danger" },
         { label: "Killed", value: count(kill), tone: "neutral" },
         ...(exam && gate
           ? [

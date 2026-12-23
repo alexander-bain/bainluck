@@ -32,7 +32,9 @@ import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
 import { libraryTruth, loadScoreboard } from "@/lib/evals/scoreboard";
 import { loadSiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
+import { GROUPS_KEPT_BAR_PCT } from "@/lib/evals/bars";
 import { MATCHING_AUDIT } from "@/lib/evals/matchingAudit";
+import { buildAdminEvalRows } from "@/lib/evals/programRows";
 import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import { loadExam } from "@/lib/evals/twinExam";
 
@@ -262,7 +264,9 @@ describe("/evals eight needs list (#14083)", () => {
       />,
     );
     const readyRow = readyPage.querySelector('[data-evals-need="grouping-creativity"]');
-    expect(readyRow?.textContent).toContain("18 kept of 42 proposed groupings (43%)");
+    expect(readyRow?.textContent).toContain(
+      "18 of 42 groups kept (42.9%). Missed: the bar is at least eight in ten kept.",
+    );
     expect(readyRow?.querySelector('[data-truth-chip][data-truth="live"]')).not.toBeNull();
     expect(scanEvalsDom(readyPage).bareNumbers).toEqual([]);
 
@@ -280,5 +284,30 @@ describe("/evals eight needs list (#14083)", () => {
     const unavailRow = unavailPage.querySelector('[data-evals-need="grouping-creativity"]');
     expect(unavailRow?.textContent).toContain("not available");
     expect(unavailRow?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
+  });
+
+  it("prints the groups with the owner's page's own number, words and verdict, on both sides of the bar (#14077)", async () => {
+    expect(GROUPS_KEPT_BAR_PCT).toBe(80); // the bar's words say eight in ten
+    for (const [keep, total, words, verdict] of [
+      [39, 49, "39 of 49 groups kept (79.6%)", "Missed"],
+      [399, 499, "399 of 499 groups kept (79.96%)", "Missed"],
+      [400, 500, "400 of 500 groups kept (80%)", "Met"],
+    ] as const) {
+      const data = { as_of: "2024-06-16T08:00:00Z", total, keep, kill: total - keep, keep_rate: keep / total };
+      const owner = buildAdminEvalRows({
+        forward: { status: "unavailable" },
+        groupingGrades: { status: "ready", data },
+      }).find((r) => r.id === "sets-hold-together")!;
+      expect([owner.todayText, owner.statusLabel]).toEqual([words, verdict]);
+
+      const page = await mount(
+        <NeedsListSection exam={null} siblingExam={null} board={null} groupingsState={{ status: "ready", data }} />,
+      );
+      expect(page.querySelector('[data-evals-need="grouping-creativity"]')?.textContent).toContain(
+        `${owner.todayText}. ${owner.statusLabel}: the bar is at least eight in ten kept.`,
+      );
+      await act(async () => root?.unmount());
+      host?.remove();
+    }
   });
 });
