@@ -36,6 +36,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from app.utils.discover_image_policy import _lookup_team_or_nation_logo
+from app.utils.graded_card import rendered_percent
 from app.utils.kit_v1_spec import (
     _adaptive_team_color,
     _has_first_and_last_name,
@@ -1701,6 +1702,14 @@ def _select_chronological_tiles_with_peak(
 _BUNDLE_MARKET_TYPES = ("futures", "market")
 
 
+def _open_kit_record(record: dict[str, Any]) -> bool:
+    """A displayed price cannot override a market or outcome result."""
+    return _is_open_grid_market({"card": record}) and not any(
+        record.get(key)
+        for key in ("is_winner", "settled_out", "settled", "resolved", "settled_winner", "winning_outcome")
+    )
+
+
 def _grouped_field(
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
@@ -1748,7 +1757,7 @@ def _grouped_field(
             if type(card.get("id")) not in (int, str):
                 return None, conflict
             original = by_id.pop(card["id"], None)
-            if not original or not _is_open_grid_market(member) or not _is_open_grid_market({"card": member}):
+            if not original or not _open_kit_record(card) or not _open_kit_record(member):
                 return None, conflict
             if any(
                 card.get(k) != original.get(k)
@@ -1763,14 +1772,14 @@ def _grouped_field(
 
 def _open_field_member(card: dict[str, Any], parent: dict[str, Any], now: datetime) -> bool:
     end = _parse_iso_dt(card.get("resolution_date"))
-    if not end or end <= now or card.get("status") != "open" or not _is_open_grid_market({"card": card}):
+    if not end or end <= now or card.get("status") != "open" or not _open_kit_record(card):
         return False
     if card is parent:
         return True
     rows = card.get("top_outcomes") or []
     if card.get("outcome_count", len(rows)) != 2 or len(rows) != 2:
         return False
-    if any(not isinstance(row, dict) or row.get("is_winner") or row.get("settled_at") for row in rows):
+    if any(not isinstance(row, dict) or not _open_kit_record(row) for row in rows):
         return False
     return {str(row.get("name")).casefold() for row in rows} == {"yes", "no"}
 
@@ -1804,8 +1813,7 @@ def _field_rows(
             or type(p) not in (int, float)
             or not 0 <= p <= 1
             or row.get("rendered_percent", round(p * 100)) != round(p * 100)
-            or row.get("is_winner")
-            or row.get("settled_at")
+            or not _open_kit_record(row)
         ):
             return "", [], "Invalid or duplicate field outcome"
         names.add(name.casefold())
@@ -2383,7 +2391,7 @@ def _scale_markets_open(
     ids = {str(m["id"]) for m in markets if m.get("id") is not None}
 
     def open_record(record: dict[str, Any]) -> bool:
-        if record.get("is_winner") or not _is_open_grid_market({"card": record}):
+        if not _open_kit_record(record):
             return False
         if "resolution_date" in record:
             end = _parse_iso_dt(record["resolution_date"])
@@ -2561,6 +2569,22 @@ def _try_build_shared_scale(
     return card, None
 
 
+def _long_chance_percent(row: dict[str, Any]) -> int | None:
+    """Match Discover (#16474). Qualify before rounding, derive N from the printed percent."""
+    chance = row.get("probability")
+    if isinstance(chance, str):
+        # Cached rows can carry a decimal string. Match the web probability parser.
+        if not re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", chance.strip()):
+            return None
+        chance = float(chance)
+    if type(chance) not in (int, float) or not 0.01 <= chance < 1:
+        return None
+    for key in ("unfloored_percent", "rendered_percent"):
+        if row.get(key) is not None:
+            return row[key] if type(row[key]) is int else None
+    return rendered_percent(chance)
+
+
 def _try_build_one_in_n(
     *,
     slug: str,
@@ -2583,7 +2607,9 @@ def _try_build_one_in_n(
         return None, None
 
     top3 = mc_rows[:3]
-    pcts = [_safe_pct(r.get("probability"), r.get("rendered_percent")) for r in top3]
+    if not all(_open_kit_record(row) for row in top3):
+        return None, "A displayed contender already has a result"
+    pcts = [_long_chance_percent(row) for row in top3]
     if any(p is None or p < 1 or p > 25 for p in pcts):
         return None, None
 

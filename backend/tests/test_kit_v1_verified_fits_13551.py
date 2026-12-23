@@ -345,6 +345,75 @@ def test_shared_scale_checks_the_member_and_all_copies(change):
     assert not render(bundle, container, Posters())["fits"]
 
 
+def long_chances(probability, *, authored=False):
+    bundle = grouped()
+    parent = bundle["data"]["items"][0]["data"]
+    for row, p in zip(parent["top_outcomes"], (0.18, 0.08, probability), strict=True):
+        row.update(probability=p, art=Pictures().resolve(row["name"]))
+    if authored:
+        bundle["data"]["roundup"] = {
+            "machinery_card": {"look": "one_in_n", "rows": parent["top_outcomes"]}
+        }
+    return bundle
+
+
+@pytest.mark.parametrize("authored", [False, True])
+@pytest.mark.parametrize("chance", [0.0051, 0.006, 0.0099])
+def test_rounded_one_percent_cannot_qualify_for_reciprocal_odds(chance, authored):
+    bundle = long_chances(chance, authored=authored)
+    bundle["data"]["items"][0]["data"]["top_outcomes"][2]["rendered_percent"] = 1
+    result = render(bundle)
+    assert result["variant"] != "one_in_n"
+    assert "1 in 100" not in str(result["kit_card"])
+
+
+@pytest.mark.parametrize(
+    "chance, printed, odds",
+    [
+        (0.01, 1, 100),
+        ("0.010", 1, 100),
+        (0.045, 4, 25),
+        (0.045, 5, 20),
+        (0.125, None, 8),
+        (0.254, 25, 4),
+    ],
+)
+def test_one_in_n_uses_the_served_percent_after_checking_raw_price(chance, printed, odds):
+    bundle = long_chances(chance, authored=True)
+    if printed is not None:
+        bundle["data"]["roundup"]["machinery_card"]["rows"][2]["rendered_percent"] = printed
+    card = render(bundle)["kit_card"]
+    assert card["variant"] == "one_in_n"
+    marks = card["body"]["items"][2]["marks"]
+    assert f"1 in {odds}" in {m.get("display") for m in marks}
+    assert f"{printed or 13}%" in {m.get("display") for m in marks}
+
+
+@pytest.mark.parametrize("chance", [None, False, "0.00", "unavailable"])
+def test_rendered_percent_alone_cannot_supply_reciprocal_odds(chance):
+    bundle = long_chances(chance, authored=True)
+    bundle["data"]["roundup"]["machinery_card"]["rows"][2]["rendered_percent"] = 1
+    assert render(bundle)["variant"] != "one_in_n"
+
+
+@pytest.mark.parametrize("authored", [False, True])
+@pytest.mark.parametrize("evidence", [{"settled_out": True}, {"is_resolved": True}])
+def test_decided_outcomes_cannot_fall_through_to_another_layout(authored, evidence):
+    bundle = long_chances(0.01, authored=authored)
+    assert render(bundle)["variant"] == "one_in_n"
+    bundle["data"]["items"][0]["data"]["top_outcomes"][2].update(evidence)
+    result = render(bundle)
+    assert not result["fits"] and result["kit_card"]["fallback_today"]
+
+
+def test_one_in_n_follows_the_unfloored_allocation_when_supplied():
+    bundle = long_chances(0.095, authored=True)
+    row = bundle["data"]["roundup"]["machinery_card"]["rows"][2]
+    row.update(rendered_percent=10, unfloored_percent=9)
+    marks = render(bundle)["kit_card"]["body"]["items"][2]["marks"]
+    assert {"9%", "1 in 11"} <= {m.get("display") for m in marks}
+
+
 def serialized_roundup(members):
     producer = RoundupProducer(
         slug="cup",
