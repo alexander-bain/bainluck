@@ -1321,7 +1321,7 @@ struct MyStuffMarketRowCardContent15205: View {
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(formatProbability(market.probability, renderedPercent: market.renderedPercent))
+                    Text(formatProbability(market.probability))
                         .font(.title3.weight(.bold).monospacedDigit())
                         .foregroundStyle(
                             market.primaryColor != nil
@@ -1334,7 +1334,6 @@ struct MyStuffMarketRowCardContent15205: View {
                     if let mark = SourceMarkButton(
                         market.sourceMark,
                         number: market.probability,
-                        renderedPercent: market.renderedPercent,
                         subject: market.outcomeLabel,
                         subtitle: market.marketTitle,
                         numberSize: 16,
@@ -1374,7 +1373,7 @@ struct MyStuffMarketRowCardContent15205: View {
                     Spacer(minLength: 8)
 
                     HStack(spacing: 4) {
-                        Text(formatProbability(market.probability, renderedPercent: market.renderedPercent))
+                        Text(formatProbability(market.probability))
                             .font(.title3.weight(.bold).monospacedDigit())
                             .foregroundStyle(
                                 market.primaryColor != nil
@@ -1387,7 +1386,6 @@ struct MyStuffMarketRowCardContent15205: View {
                         if let mark = SourceMarkButton(
                             market.sourceMark,
                             number: market.probability,
-                            renderedPercent: market.renderedPercent,
                             subject: market.outcomeLabel,
                             subtitle: market.marketTitle,
                             numberSize: 16,

@@ -112,13 +112,10 @@ func futuresDetailShareMessage(_ market: FuturesMarketDetail?) -> String {
                 marketResolved: true
             ) == .won && !SettledResultDisplay698.isUnknown(outcome, in: market)
         }
-        // #15366: a finished ladder shares the cutoff its page names, not the first won row served.
-        let shape = FuturesAtlasPresentation11666.classifyShape(market: market)
-        let ladderResult = FuturesAtlasPresentation11666.finishedLadderResult15366(market, shape: shape)
         return buildMarketShareSentence656A(
             name: market.name,
             resolved: true,
-            winner: (ladderResult ?? winner)?.name,
+            winner: winner?.name,
             isBinaryYesNo: isBinary
         )
     }
