@@ -634,7 +634,7 @@ export default function LeagueShowcasePage() {
 
         {/* Championship Grid — before evolution chart for team sports, after for golf */}
         {sportSlug !== "golf" && grid && grid.teams && grid.teams.length > 0 && (
-          <section>
+          <section className="[overflow-anchor:none]">
             {/* UX-P062 (#1743), register E5: "View full grid →" linked to the
                 page it was already on. A link that goes nowhere teaches a reader
                 their tap did not register. The grid IS the full grid here. */}
@@ -669,7 +669,7 @@ export default function LeagueShowcasePage() {
 
         {/* Championship Grid — after evolution chart for golf */}
         {sportSlug === "golf" && grid && grid.teams && grid.teams.length > 0 && (
-          <section>
+          <section className="[overflow-anchor:none]">
             {/* UX-P062 (#1743), register E5: "View full grid →" linked to the
                 page it was already on. A link that goes nowhere teaches a reader
                 their tap did not register. The grid IS the full grid here. */}

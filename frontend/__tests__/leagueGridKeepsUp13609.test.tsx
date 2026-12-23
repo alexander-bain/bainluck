@@ -162,6 +162,14 @@ test("an open page shows the new grid without a reload", async () => {
   expect(champion()).not.toContain("25%");
 });
 
+test("rows that swap places never pull the page along", () => {
+  // Chrome keeps the row at the top edge of the screen in place, so when a newer grid moved
+  // that row by one, the whole page moved by one row under the reader.
+  expect(host.querySelector("table")?.closest("section")?.className).toContain(
+    "[overflow-anchor:none]"
+  );
+});
+
 test("a read that fails or comes back empty leaves the grid the reader has", async () => {
   askForGrid.mockRejectedValueOnce(new Error("offline"));
   await minutes(1);
