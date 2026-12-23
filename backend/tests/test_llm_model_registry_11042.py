@@ -21,8 +21,9 @@ import ast
 import json
 import pathlib
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -339,6 +340,45 @@ def test_on_the_shutdown_day_every_task_has_a_live_model_with_a_price():
         assert request["model"] == spec.model
         limit = "max_completion_tokens" if spec.reasoning else "max_tokens"
         assert request[limit] == 50, (task, request)
+
+
+@pytest.mark.parametrize("day, model, limit", [
+    (BEFORE_SHUTDOWN, LEGACY_MODEL, "max_tokens"),
+    (SHUTDOWN, REPLACEMENT_MODEL, "max_completion_tokens"),
+])
+def test_the_hand_run_proposer_follows_the_list_by_date_too(monkeypatch, day, model, limit):
+    """It posts to the provider by itself, and used to name the old model for good."""
+    from app.utils import sibling_family_proposer as proposer
+
+    sent = []
+
+    @contextmanager
+    def urlopen(request, timeout):
+        sent.append(json.loads(request.data))
+        yield SimpleNamespace(read=lambda: b'{"choices": [{"message": {"content": "{}"}}]}')
+
+    monkeypatch.setattr(llm_models, "_today_utc", lambda: day)
+    monkeypatch.setattr(proposer.urllib.request, "urlopen", urlopen)
+    proposer._call_openai_json("Which two markets?", api_key="test")
+    (request,) = sent
+    assert request["model"] == model
+    assert {k for k in request if k.startswith("max_")} == {limit}
+    assert request[limit] == proposer.DEFAULT_MAX_OUTPUT_TOKENS
+
+
+def test_only_known_files_post_to_the_provider_by_themselves():
+    """A plain web request is invisible to the call-site guards, so each one is named here."""
+    root = APP.parents[1]
+    found = {
+        path.relative_to(root).as_posix()
+        for folder in ("backend/app", "backend/scripts", "scripts", "tools")
+        for path in (root / folder).rglob("*.py")
+        if "tests" not in path.parts and "chat/completions" in path.read_text(errors="ignore")
+    }
+    assert found == {
+        "backend/app/utils/sibling_family_proposer.py",
+        "scripts/factory/notes.py",
+    }
 
 
 def test_every_retiring_model_names_a_live_replacement():
