@@ -2900,12 +2900,7 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertEqual(vm.pendingFixChoice?.value, "fix")
         vm.noteText = "Header unclear"
         vm.fixNoteText = "Needs team name"
-        let taggedNote = DailyLabelFixReasons14562.formatFixReasonNote(
-            reasonTag: "[name]",
-            fixText: vm.fixNoteText,
-            optionalText: vm.noteText
-        )
-        await vm.submit(choice: fixChoice, noteOverride: taggedNote)
+        await vm.saveFix(fixChoice, reason: DailyLabelFixReasons14562.options[0])
         XCTAssertEqual(submitted.count, 2)
         XCTAssertEqual(submitted[1].answer, "fix")
         XCTAssertEqual(submitted[1].note, "[name] Needs team name Header unclear")
