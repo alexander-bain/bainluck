@@ -23,6 +23,7 @@ import asyncio
 import importlib
 import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -40,11 +41,13 @@ from app.routes.playoffs import (
     _effective_grid_name,
     _effective_grid_season,
     _extract_season_max_year,
+    _get_team_progression_for_event_uncached,
     _grid_payload_matches_season,
     _is_future_season_market,
     _is_past_season_market,
     _serve_grid_degraded,
     get_playoff_grid_cached,
+    list_leagues,
 )
 from app.utils import season_windows
 
@@ -348,3 +351,177 @@ class TestGridAlarmAndOffseasonOmissionsIntact:
             "pennant",
         ]
         assert grid_sentinel.grid_verdict(classified) == "green"
+
+
+def _make_fake_market(
+    market_id: int,
+    external_id: str,
+    name: str,
+    home_prob: float,
+    away_prob: float,
+    home_name: str = "Boston Red Sox",
+    away_name: str = "Chicago Cubs",
+    source: str = "kalshi",
+):
+    return SimpleNamespace(
+        id=market_id,
+        external_id=external_id,
+        name=name,
+        source=source,
+        status="open",
+        market_tier=1,
+        outcomes=[
+            SimpleNamespace(
+                id=market_id * 10 + 1,
+                name=home_name,
+                current_probability=home_prob,
+                current_yes_bid=home_prob - 0.01,
+                current_yes_ask=home_prob + 0.01,
+            ),
+            SimpleNamespace(
+                id=market_id * 10 + 2,
+                name=away_name,
+                current_probability=away_prob,
+                current_yes_bid=away_prob - 0.01,
+                current_yes_ask=away_prob + 0.01,
+            ),
+        ],
+    )
+
+
+def _db_returning_markets(markets):
+    db = MagicMock()
+    scalars = MagicMock()
+    scalars.unique.return_value.all.return_value = markets
+    exec_res = MagicMock()
+    exec_res.scalars.return_value = scalars
+    db.execute = AsyncMock(return_value=exec_res)
+    return db
+
+
+def _stage_by_key(team_row: dict, key: str) -> dict:
+    return next(s for s in team_row["stages"] if s["key"] == key)
+
+
+class TestGeneratedResponsesAgreeAcrossSurfaces:
+    @pytest.mark.asyncio
+    async def test_list_leagues_uses_effective_name_before_and_after_rollover(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(season_windows, "_now", lambda now=None: now or BEFORE_ROLLOVER)
+        before_by_slug = {row["slug"]: row for row in (await list_leagues())["leagues"]}
+        assert before_by_slug["mlb"]["name"] == "MLB Playoffs 2026"
+        assert before_by_slug["nfl"]["name"] == NFL_CONFIG.name
+        assert before_by_slug["nba"]["name"] == NBA_CONFIG.name
+
+        monkeypatch.setattr(season_windows, "_now", lambda now=None: now or OFFSEASON_DAY)
+        after_by_slug = {row["slug"]: row for row in (await list_leagues())["leagues"]}
+        assert after_by_slug["mlb"]["name"] == "MLB Playoffs 2027"
+        assert after_by_slug["nfl"]["name"] == NFL_CONFIG.name
+        assert after_by_slug["nba"]["name"] == NBA_CONFIG.name
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "clock,expected_name,expected_home,expected_away,expected_market_name",
+        [
+            (BEFORE_ROLLOVER, "MLB Playoffs 2026", 0.31, 0.19, "2026 World Series"),
+            (OFFSEASON_DAY, "MLB Playoffs 2027", 0.14, 0.09, "2027 World Series"),
+        ],
+    )
+    async def test_event_team_progression_selects_active_year_and_matching_league_name(
+        self,
+        monkeypatch,
+        clock,
+        expected_name,
+        expected_home,
+        expected_away,
+        expected_market_name,
+    ):
+        monkeypatch.setattr(season_windows, "_now", lambda now=None: now or clock)
+        markets = [
+            _make_fake_market(101, "KXMLB-26", "2026 World Series", 0.31, 0.19),
+            _make_fake_market(102, "KXMLB-27", "2027 World Series", 0.14, 0.09),
+            _make_fake_market(103, "KXMLB-28", "2028 World Series", 0.05, 0.03),
+        ]
+        db = _db_returning_markets(markets)
+
+        with patch(
+            "app.routes.playoffs._get_team_metadata",
+            new=AsyncMock(return_value={}),
+        ), patch(
+            "app.routes.playoffs._compute_movers",
+            new=AsyncMock(return_value={}),
+        ):
+            resp = await _get_team_progression_for_event_uncached(
+                db, 999999, "Boston Red Sox", "Chicago Cubs", "baseball_mlb"
+            )
+
+        assert resp is not None
+        assert resp["league"] == "mlb"
+        assert resp["league_name"] == expected_name
+        home_stage = _stage_by_key(resp["home_team"], "championship")
+        away_stage = _stage_by_key(resp["away_team"], "championship")
+        assert home_stage["probability"] == expected_home
+        assert away_stage["probability"] == expected_away
+        assert [s["market_name"] for s in home_stage["sources"]] == [expected_market_name]
+        assert [s["market_name"] for s in away_stage["sources"]] == [expected_market_name]
+
+    @pytest.mark.asyncio
+    async def test_event_team_progression_non_mlb_control_keeps_configured_season_and_name(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(season_windows, "_now", lambda now=None: now or OFFSEASON_DAY)
+        markets = [
+            _make_fake_market(
+                201,
+                "KXNFL-25",
+                "2025-26 NFL Super Bowl",
+                0.35,
+                0.15,
+                home_name="Kansas City Chiefs",
+                away_name="Buffalo Bills",
+            ),
+            _make_fake_market(
+                202,
+                "KXNFL-26",
+                "2026-27 NFL Super Bowl",
+                0.22,
+                0.12,
+                home_name="Kansas City Chiefs",
+                away_name="Buffalo Bills",
+            ),
+            _make_fake_market(
+                203,
+                "KXNFL-27",
+                "2027-28 NFL Super Bowl",
+                0.08,
+                0.04,
+                home_name="Kansas City Chiefs",
+                away_name="Buffalo Bills",
+            ),
+        ]
+        db = _db_returning_markets(markets)
+
+        with patch(
+            "app.routes.playoffs._get_team_metadata",
+            new=AsyncMock(return_value={}),
+        ), patch(
+            "app.routes.playoffs._compute_movers",
+            new=AsyncMock(return_value={}),
+        ):
+            resp = await _get_team_progression_for_event_uncached(
+                db,
+                888888,
+                "Kansas City Chiefs",
+                "Buffalo Bills",
+                "americanfootball_nfl",
+            )
+
+        assert resp is not None
+        assert resp["league"] == "nfl"
+        assert resp["league_name"] == NFL_CONFIG.name
+        home_stage = _stage_by_key(resp["home_team"], "championship")
+        assert home_stage["probability"] == 0.22
+        assert [s["market_name"] for s in home_stage["sources"]] == [
+            "2026-27 NFL Super Bowl"
+        ]

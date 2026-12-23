@@ -7580,9 +7580,10 @@ async def list_leagues():
     for slug in get_all_league_slugs():
         config = get_league_config(slug)
         if config:
+            effective_season = _effective_grid_season(config)
             leagues.append({
                 "slug": config.slug,
-                "name": config.name,
+                "name": _effective_grid_name(config, effective_season),
                 "sport_category": config.sport_category,
                 "column_count": len(config.columns),
             })
@@ -7993,7 +7994,7 @@ async def _get_team_progression_for_event_uncached(
     return {
         "event_id": event_id,
         "league": config.slug,
-        "league_name": config.name,
+        "league_name": _effective_grid_name(config, _prog_season),
         "grid_url": f"/playoffs/{config.slug}",
         "columns": [
             {"key": c.key, "label": c.label, "order": c.order}
