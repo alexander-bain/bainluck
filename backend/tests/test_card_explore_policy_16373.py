@@ -207,7 +207,7 @@ def test_national_us_politics_and_foreign_culture_are_allowed():
     assert evaluate_card(card(us, abroad)).arm is Arm.EXPLOIT
 
 
-@pytest.mark.parametrize("size", [3, 4])
+@pytest.mark.parametrize("size", [2, 3, 4])
 @pytest.mark.parametrize(
     ("field", "value", "reason"),
     [
@@ -216,22 +216,23 @@ def test_national_us_politics_and_foreign_culture_are_allowed():
         ("market_id", "M-A", Reason.REPEATED_MARKET),
     ],
 )
-def test_larger_cards_share_nothing_between_any_two_options(size, field, value, reason):
+def test_no_card_shares_anything_between_any_two_options(size, field, value, reason):
     for at in range(1, size):
-        legs = multiway(size)
+        legs = multiway(max(size, 3))[:size]
         legs[at] = replace(legs[at], **{field: value})
         assert evaluate_card(card(*legs)).reasons == (reason,)
 
 
-def test_a_pair_may_share_a_subject_but_not_a_story_or_market():
-    a, b = leg("a", "0.2"), leg("b", "0.4")
-    assert evaluate_card(card(a, replace(b, entities=a.entities))).arm is Arm.EXPLOIT
-    for field, reason in (
-        ("story_key", Reason.SHARED_STORY),
-        ("market_id", Reason.REPEATED_MARKET),
-    ):
-        twin = replace(b, **{field: getattr(a, field)})
-        assert evaluate_card(card(a, twin)).reasons == (reason,)
+def test_two_stories_about_one_subject_are_refused_in_both_pair_arms():
+    for spread, arm in (("0.2", Arm.EXPLOIT), ("0.4", Arm.EXPLORE_WIDE_SPREAD)):
+        a, b = pair(spread).legs
+        assert evaluate_card(card(a, b)).arm is arm
+        # One name in common is enough, however many others differ.
+        b = replace(b, entities=b.entities | a.entities)
+        assert a.story_key != b.story_key
+        for order in ((a, b), (b, a)):
+            assert evaluate_card(card(*order)).reasons == (Reason.SHARED_ENTITY,)
+            assert allocate_slots([card(*order)], 20).slots == ()
 
 
 # ── Wide pairs must surprise a reader ───────────────────────────────────────
@@ -313,6 +314,19 @@ def test_the_explore_share_rounds_down(slots, quota):
     result = allocate_slots(deck(100, 50, 50, 50), slots)
     assert (len(result.slots), result.unfilled) == (slots, 0)
     assert counts(result)[0] == slots - quota
+
+
+def test_no_policy_can_explore_more_than_fifteen_percent():
+    for share in ("0.1501", "0.20", "1"):
+        with pytest.raises(ValueError, match="explore_share"):
+            CardPolicy(explore_share=D(share))
+        with pytest.raises(ValueError, match="explore_share"):
+            replace(DEFAULT_POLICY, explore_share=D(share))
+    # A smaller share is fine, down to none.
+    cards = deck(30, 5, 5, 5)
+    for share, explore in (("0.15", 3), ("0.10", 2), ("0", 0)):
+        result = allocate_slots(cards, 20, CardPolicy(explore_share=D(share)))
+        assert counts(result)[0] == 20 - explore and len(result.slots) == 20
 
 
 def test_twenty_slots_split_seventeen_to_three_and_every_slot_is_tagged():

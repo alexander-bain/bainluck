@@ -30,6 +30,7 @@ MIN_GAP = Decimal("0.08")
 EXPLOIT_MAX_SPREAD = Decimal("0.30")
 WIDE_MIN_SPREAD = Decimal("0.31")
 WIDE_MAX_SPREAD = Decimal("0.55")
+MAX_EXPLORE_SHARE = Decimal("0.15")
 
 #: Profile topics where only a United States market is allowed.
 POLITICAL_TOPICS = frozenset({"politics", "geopolitics", "elections"})
@@ -143,7 +144,7 @@ class CardCandidate:
 
 @dataclass(frozen=True)
 class CardPolicy:
-    explore_share: Decimal = Decimal("0.15")
+    explore_share: Decimal = MAX_EXPLORE_SHARE  # may be lowered, never raised
     #: Same floor as `select_odd_and_culture_sleepers`.
     min_leg_quality: Decimal = Decimal("0.30")
     wide_min_leg_quality: Decimal = Decimal("0.50")
@@ -155,6 +156,8 @@ class CardPolicy:
     def __post_init__(self) -> None:
         for name, value in vars(self).items():
             _unit(name, value)
+        if self.explore_share > MAX_EXPLORE_SHARE:
+            raise ValueError(f"explore_share cannot exceed {MAX_EXPLORE_SHARE}")
 
 
 DEFAULT_POLICY = CardPolicy()
@@ -290,8 +293,7 @@ def _evaluate(
         reasons.add(Reason.REPEATED_MARKET)
     if _overlaps([frozenset({_norm(leg.story_key)}) for leg in legs]):
         reasons.add(Reason.SHARED_STORY)
-    # A pair may be about one person or company in two stories. Larger cards may not.
-    if multiway and _overlaps([frozenset(map(_norm, leg.entities)) for leg in legs]):
+    if _overlaps([frozenset(map(_norm, leg.entities)) for leg in legs]):
         reasons.add(Reason.SHARED_ENTITY)
     if min_gap < MIN_GAP:
         reasons.add(Reason.GAP_TOO_SMALL)
