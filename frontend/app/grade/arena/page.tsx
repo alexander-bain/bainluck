@@ -49,10 +49,11 @@ function writeStoredKeys(storageName: string, map: Record<string, string>): void
 /**
  * The key a pair is asked for with, kept while the pair could still be lost (#16313).
  *
- * The server answers a repeated key with the pair it already dealt. A reply can be
- * lost, or can land after the page was left, so the key has to outlive the page. A
- * wave has only so many pairs, so its pair keeps the key until it is answered. A
- * live pair keeps it until an open page has drawn it. One slot per grader and mode.
+ * For one key the server gives the same pair until that pair is answered, and then a
+ * new one. A reply can be lost, or can land after the page was left, so the key has to
+ * outlive the page. A wave has only so many pairs, so its key stays: nothing has to
+ * clear it, and an old page's late reply cannot. A live pair lets go of its key once
+ * an open page has drawn it. One slot per grader and mode.
  */
 function dealKeySlot(userId: number | null | undefined, freePlay: boolean): string {
   return `${userId ?? "unknown"}:${freePlay ? "practice" : "wave"}`;
@@ -195,7 +196,7 @@ function TasteArenaShell() {
     promise: Promise<NextDuelResponse>;
   } | null>(null);
   const lastUserIdRef = useRef<number | null>(null);
-  // The pair that belongs to the stored key, until that key is let go.
+  // The pair that belongs to the stored key, until an open page has drawn it.
   const keyedPairRef = useRef<{ slot: string; duelId: string } | null>(null);
 
   const updateStashedNextDuel = useCallback((next: StashedDuelSnapshot | null) => {
@@ -215,10 +216,9 @@ function TasteArenaShell() {
   useEffect(() => {
     const keyed = keyedPairRef.current;
     if (!duel || keyed?.duelId !== duel.duel_id) return;
-    if (duel.deck?.mode === "staged_wave" && !result) return;
     keyedPairRef.current = null;
-    dropDealKey(keyed.slot);
-  }, [duel, result]);
+    if ((duel.deck?.mode ?? "live_pool") === "live_pool") dropDealKey(keyed.slot);
+  }, [duel]);
 
   const isOwner = Boolean(arena?.is_owner || accessLevel === "owner");
 

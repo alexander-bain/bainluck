@@ -2445,6 +2445,10 @@ describe("TasteArenaPage never loses a pair it was dealt (#16313)", () => {
   /** What happens to the next replies, after the server has already saved the offer. */
   let dropNextDuelReply: boolean;
   let held: Promise<void> | null;
+  /** The server saves the answer, and only its reply waits. */
+  let heldSaveReply: Promise<void> | null;
+  /** The next request for a pair waits before the server sees it. */
+  let heldRequest: Promise<void> | null;
   let failState: boolean;
 
   const waveDeck = {
@@ -2484,20 +2488,21 @@ describe("TasteArenaPage never loses a pair it was dealt (#16313)", () => {
     });
     await flushEffects();
   };
-  /** Holds back the replies from now on. The returned call lets them through. */
-  const holdReplies = () => {
+  /** Holds back what `keep` is given. The returned call lets it through. */
+  const holdBack = (keep: (until: Promise<void> | null) => void) => {
     let release!: () => void;
-    held = new Promise<void>((resolve) => {
+    keep(new Promise<void>((resolve) => {
       release = resolve;
-    });
+    }));
     return async () => {
-      held = null;
+      keep(null);
       await act(async () => {
         release();
       });
       await flushEffects();
     };
   };
+  const holdReplies = () => holdBack((until) => { held = until; });
   const stayInTest = (event: Event) => event.preventDefault();
 
   beforeEach(() => {
@@ -2514,7 +2519,24 @@ describe("TasteArenaPage never loses a pair it was dealt (#16313)", () => {
     staged = false;
     dropNextDuelReply = false;
     held = null;
+    heldSaveReply = null;
+    heldRequest = null;
     failState = false;
+    const deal = (offerId: string): Promise<Response> => {
+      const kept = offers.get(offerId);
+      if (!kept || answered.has(kept.duel_id)) {
+        const pair = dealt === 0 ? pairOne : pairTwo;
+        offers.set(offerId, {
+          ...pair,
+          duel_id: `${pair.duel_id}_${dealt}`,
+          ...(staged ? { deck: waveDeck } : {}),
+        });
+        dealt += 1;
+      }
+      if (dropNextDuelReply) return Promise.reject(new Error("Connection dropped"));
+      const reply = jsonRes(offers.get(offerId)) as unknown as Response;
+      return held ? held.then(() => reply) : Promise.resolve(reply);
+    };
     global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/taste-arena/state")) {
@@ -2527,32 +2549,21 @@ describe("TasteArenaPage never loses a pair it was dealt (#16313)", () => {
         const key = new URL(url, "http://localhost").searchParams.get("client_request_id") ?? "";
         keysSent.push(key);
         const offerId = `${mockUserId}:${key}`;
-        const kept = key ? offers.get(offerId) : undefined;
-        if (!kept || answered.has(kept.duel_id)) {
-          const pair = dealt === 0 ? pairOne : pairTwo;
-          offers.set(offerId, {
-            ...pair,
-            duel_id: `${pair.duel_id}_${dealt}`,
-            ...(staged ? { deck: waveDeck } : {}),
-          });
-          dealt += 1;
-        }
-        if (dropNextDuelReply) return Promise.reject(new Error("Connection dropped"));
-        const reply = jsonRes(offers.get(offerId));
-        return held ? held.then(() => reply) : Promise.resolve(reply);
+        const onTheWay = heldRequest;
+        heldRequest = null;
+        return onTheWay ? onTheWay.then(() => deal(offerId)) : deal(offerId);
       }
       if (url.includes("/api/admin/taste-arena/turn")) {
         answered.add(JSON.parse(String(init?.body)).duel_id);
-        return Promise.resolve(
-          jsonRes({
-            actual_a: 60, actual_b: 40,
-            options_a: [{ label: "Yes", pct: 60 }, { label: "No", pct: 40 }],
-            options_b: [{ label: "Yes", pct: 40 }, { label: "No", pct: 60 }],
-            reveal_line_a: "60% Yes", reveal_line_b: "40% Yes",
-            accuracy_a_pts: 10, accuracy_b_pts: 10, earned_cents: 25, xp_gained: 30,
-            stage_up: false, revised: false, clover_state: cloverState, wallet: walletState, quip: "Saved.",
-          }),
-        );
+        const saved = jsonRes({
+          actual_a: 60, actual_b: 40,
+          options_a: [{ label: "Yes", pct: 60 }, { label: "No", pct: 40 }],
+          options_b: [{ label: "Yes", pct: 40 }, { label: "No", pct: 60 }],
+          reveal_line_a: "60% Yes", reveal_line_b: "40% Yes",
+          accuracy_a_pts: 10, accuracy_b_pts: 10, earned_cents: 25, xp_gained: 30,
+          stage_up: false, revised: false, clover_state: cloverState, wallet: walletState, quip: "Saved.",
+        });
+        return heldSaveReply ? heldSaveReply.then(() => saved) : Promise.resolve(saved);
       }
       return Promise.resolve(jsonRes({}));
     }) as unknown as typeof fetch;
@@ -2623,9 +2634,56 @@ describe("TasteArenaPage never loses a pair it was dealt (#16313)", () => {
     expect(dealt).toBe(2);
     await click("verdict-a_better");
     expect([...answered]).toEqual(["duel_pair_1_0", "duel_pair_2_1"]);
-    // The answered pair has let go of its key.
     await click("next-duel-btn");
-    expect(keysSent[3]).not.toBe(keysSent[2]);
+    expect(dealt).toBe(3);
+  });
+
+  it.each([
+    ["is on screen", "shown"],
+    ["is still loading", "loading"],
+    ["never reached the page", "lost"],
+    ["is on screen and the old page is still alive", "old page alive"],
+  ])("keeps a wave's last pair that %s when an old page's save reply lands late", async (_what, state) => {
+    staged = true;
+    await open();
+    const letSaveReplyThrough = holdBack((until) => { heldSaveReply = until; });
+    await click("verdict-a_better");
+    expect([...answered]).toEqual(["duel_pair_1_0"]);
+    const oldRoot = root;
+    if (state !== "old page alive") await close();
+
+    dropNextDuelReply = state === "lost";
+    const letPairThrough = state === "loading" ? holdReplies() : null;
+    await open();
+    expect(dealt).toBe(2);
+    await letSaveReplyThrough();
+    await close();
+    await letPairThrough?.();
+    await act(async () => {
+      oldRoot.unmount();
+    });
+
+    dropNextDuelReply = false;
+    await open();
+    expect(container.textContent).toContain("Pair Two Card A");
+    expect(dealt).toBe(2);
+  });
+
+  it("keeps every pair of a wave when an old page's request reaches the server late", async () => {
+    staged = true;
+    await open();
+    await click("verdict-a_better");
+    const letRequestThrough = holdBack((until) => { heldRequest = until; });
+    await click("next-duel-btn");
+    await close();
+
+    await open();
+    expect(container.textContent).toContain("Pair Two Card A");
+    await click("verdict-a_better");
+    await letRequestThrough();
+    expect(dealt).toBe(3);
+    await click("next-duel-btn");
+    expect(dealt).toBe(3);
   });
 
   it("brings a wave's open pair back until it is answered", async () => {
@@ -2640,7 +2698,6 @@ describe("TasteArenaPage never loses a pair it was dealt (#16313)", () => {
 
     await open();
     expect(container.textContent).toContain("Pair Two Card A");
-    expect(keysSent[2]).not.toBe(keysSent[0]);
   });
 
   it("keeps a wave's last pair when Back is pressed on it and the page is left", async () => {
