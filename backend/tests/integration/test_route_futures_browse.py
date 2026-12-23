@@ -448,16 +448,11 @@ class TestFuturesMoversEndpoint:
 
 
 class TestFuturesAvailableEndpoint:
-    """GET /api/futures/available — available sources and categories.
+    """GET /api/futures/available — requires admin auth (calls The Odds API)."""
 
-    This endpoint calls the external Odds API service, so it returns 502
-    when the service is unavailable (expected in mock environment).
-    """
-
-    async def test_returns_200_or_502(self, client):
-        """Returns 200 when Odds API is reachable, 502 otherwise."""
+    async def test_requires_admin_auth(self, client):
         resp = await client.get("/api/futures/available")
-        assert resp.status_code in (200, 502)
+        assert resp.status_code == 403
 
 
 # ============================================================================

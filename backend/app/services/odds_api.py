@@ -14,8 +14,18 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+from app.log_redaction import _redact_exception_chain
 from app.services.base_api import BaseAPIClient
 from pydantic import BaseModel
+
+
+def _raise_for_status_redacted(response: httpx.Response) -> None:
+    """Call ``raise_for_status()`` while redacting query credentials from ``str(exc)``."""
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        _redact_exception_chain(exc)
+        raise
 
 
 class OddsSnapshot(BaseModel):
@@ -105,7 +115,7 @@ class OddsAPIService(BaseAPIClient):
             f"{self.BASE_URL}/sports",
             params={"apiKey": self.api_key}
         )
-        response.raise_for_status()
+        _raise_for_status_redacted(response)
         self._capture_quota(response)
         return response.json()
 
@@ -142,7 +152,7 @@ class OddsAPIService(BaseAPIClient):
                 "oddsFormat": odds_format,
             }
         )
-        response.raise_for_status()
+        _raise_for_status_redacted(response)
         self._capture_quota(response)
         return response.json()
 
@@ -166,7 +176,7 @@ class OddsAPIService(BaseAPIClient):
             f"{self.BASE_URL}/sports/{sport_key}/events",
             params={"apiKey": self.api_key},
         )
-        response.raise_for_status()
+        _raise_for_status_redacted(response)
         self._capture_quota(response)
         return response.json()
 
@@ -199,7 +209,7 @@ class OddsAPIService(BaseAPIClient):
                 "daysFrom": days_from,
             }
         )
-        response.raise_for_status()
+        _raise_for_status_redacted(response)
         self._capture_quota(response)
         return response.json()
     
@@ -235,7 +245,7 @@ class OddsAPIService(BaseAPIClient):
                 "oddsFormat": odds_format,
             }
         )
-        response.raise_for_status()
+        _raise_for_status_redacted(response)
         return response.json()
 
     async def get_all_odds(
@@ -388,7 +398,7 @@ class OddsAPIService(BaseAPIClient):
                 "oddsFormat": odds_format,
             }
         )
-        response.raise_for_status()
+        _raise_for_status_redacted(response)
         self._capture_quota(response)
         return response.json()
 
