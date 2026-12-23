@@ -11,8 +11,8 @@ file in ``backend/data`` and that change is merged (575: A). From then on the se
 it every time it builds the page and hides it as soon as it is no longer true.
 
 Not yet, though: a page that is open streams new chances by itself, and it does not make
-this check on them. ``test_none_is_stored_before_an_open_page_can_check_it`` fails when a
-caption is stored before it does.
+this check on them. ``test_none_is_stored_before_an_open_page_can_check_it`` fails as
+long as that is so, and the change that teaches the page the check takes it out.
 
 --drafts takes a file of {slug: "two sentences"} from a person. A draft is used only when
 the fact sheet proves every word of it.

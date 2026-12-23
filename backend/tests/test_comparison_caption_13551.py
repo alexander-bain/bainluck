@@ -504,9 +504,10 @@ def test_the_page_shows_it_and_drops_it_when_the_order_flips():
 def test_none_is_stored_before_an_open_page_can_check_it():
     """The website goes on streaming chances into a page that is open.
 
-    The server checks a caption when it builds the page. Until the page compares its
-    own new numbers with ``order``, an open page could keep words that are no longer
-    true, so no collection may hold a comparison caption before that.
+    The server checks a caption when it builds the page. The page does not yet compare
+    its own new numbers with ``order``, so an open page could keep words that are no
+    longer true. Until it does, no collection may hold a comparison caption. The change
+    that teaches the page this check takes this test out.
     """
     stored = [
         path.name
@@ -514,9 +515,7 @@ def test_none_is_stored_before_an_open_page_can_check_it():
         for path in (BACKEND / "data" / folder).rglob("*.json")
         if re.search(r'"kind":\s*"comparison"', path.read_text(encoding="utf-8"))
     ]
-    page = BACKEND.parent / "frontend" / "lib" / "collections.ts"
-    checks = page.is_file() and "holds_over" in page.read_text(encoding="utf-8")
-    assert not stored or checks, stored
+    assert stored == []
 
 
 # ── Never inside a request ──────────────────────────────────────────────────
