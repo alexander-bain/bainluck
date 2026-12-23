@@ -101,3 +101,10 @@ def test_dropdown_promotion_retains_raw_evidence_and_member_count():
     ranked = rank_with_keys("mahommes", rows)
     assert [r for _, r in ranked] == [target, prop]
     assert ranked[0][0] == rank_with_keys("mahommes", rows[1:])[0][0]
+
+
+def test_awards_keep_the_singular_but_never_promote_a_person():
+    person = {**market(1), "name": "Oscar Alvarez"}
+    award = {**market(2), "name": "Academy Awards best picture"}
+    assert headline("oscars", [person, award]) is award
+    assert headline("oscars", [person]) is None

@@ -14,7 +14,6 @@ _ALTERNATIVES = {
     "gta 6": ("grand theft auto", "vi"),
     "gta vi": ("grand theft auto", "6"),
     "fed cut": ("federal reserve", "cut"),
-    "oscars": ("academy awards",),
 }
 
 
@@ -38,9 +37,13 @@ def _owned(text: str, query: str) -> bool:
         return (" fed " in full or " federal reserve " in full) and any(
             f" {word} " in full for word in ("cut", "cuts", "cutting")
         )
-    return f" {_ALTERNATIVES[query][0]} " in full or (
-        query == "oscars" and " oscars " in full
-    )
+    if query == "oscars":
+        # Keep the existing singular recall arm and awards twin folding.
+        # Never promote a person solely for having the first name Oscar.
+        return any(
+            form in full for form in (" oscars ", " academy awards ", " oscar winner ")
+        )
+    return f" {_ALTERNATIVES[query][0]} " in full
 
 
 def headline(query: str, cards: list[dict], *, dropdown: bool = False) -> dict | None:
@@ -52,7 +55,7 @@ def headline(query: str, cards: list[dict], *, dropdown: bool = False) -> dict |
     if not query:
         return None
     query = " ".join(query.casefold().split())
-    if query not in _ALTERNATIVES:
+    if query != "oscars" and query not in _ALTERNATIVES:
         return None
     now = datetime.now(UTC)
     eligible = {}
@@ -92,7 +95,7 @@ def headline(query: str, cards: list[dict], *, dropdown: bool = False) -> dict |
         seen.add(str(key))
         # Bind the known alias only after the title or an outcome establishes
         # its owner. Use the canonical name for the ranker's expanded match.
-        canonical = _SHORT.get(query, _ALTERNATIVES[query][0])
+        canonical = _SHORT.get(query) or _ALTERNATIVES[query][0]
         # Key the final tie by the upstream (volume-ranked) position.
         order = f"{index:08d}"
         tiers.setdefault(priority, []).append(

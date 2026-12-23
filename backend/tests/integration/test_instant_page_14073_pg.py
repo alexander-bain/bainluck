@@ -17,7 +17,7 @@ CASES = {
     "wemby": "Victor Wembanyama MVP winner",
     "gta 6": "Grand Theft Auto VI release",
     "fed cut": "Federal Reserve rate cut",
-    "oscars": "Academy Awards best picture",
+    "oscars": "Oscar Winner: Best Picture",
 }
 
 
