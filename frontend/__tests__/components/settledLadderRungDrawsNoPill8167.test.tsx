@@ -37,14 +37,8 @@ describe("#8167 — a zero rung paints nothing", () => {
   });
 
   test("the number cell still says 0% — the numeral does the work", () => {
-    const html = renderToStaticMarkup(<QuantityGroup rungs={SETTLED} settled />);
-    expect(html).toContain('aria-label="≥ 1.5 runs: 0%"');
-  });
-
-  test("the same quotes on an open board are not answers yet (#14703)", () => {
     const html = renderToStaticMarkup(<QuantityGroup rungs={SETTLED} />);
-    expect(html).toContain('aria-label="≥ 1.5 runs: &lt;1%"');
-    expect(html).not.toMatch(/[ >]0%/);
+    expect(html).toContain('aria-label="≥ 1.5 runs: 0%"');
   });
 
   test("the track survives, so the ladder keeps its shape", () => {

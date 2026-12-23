@@ -142,16 +142,15 @@ describe("NOW 2.3 live kept-kind collections website reader", () => {
     global.fetch = realFetch;
   });
 
-  it("formats missing/invalid prices as '—', a real zero as <1%, and disambiguates outcomes", () => {
+  it("formats missing/invalid prices as '—' while keeping real 0% and disambiguating outcomes", () => {
     expect(formatLiveMemberPrice({ probability: null })).toBe("—");
     expect(formatLiveMemberPrice({ probability: undefined })).toBe("—");
     expect(formatLiveMemberPrice({ probability: Number.NaN })).toBe("—");
     expect(formatLiveMemberPrice({ probability: 1.4 })).toBe("—");
     expect(formatLiveMemberPrice({ probability: -0.1 })).toBe("—");
-    // These rows are open markets, so a quoted zero is its floor (#14703).
-    expect(formatLiveMemberPrice({ probability: 0 })).toBe("<1%");
-    expect(formatLiveMemberPrice({ probability: 0, rendered_percent: null })).toBe("<1%");
-    expect(formatLiveMemberPrice({ probability: 0, rendered_percent: 0 })).toBe("<1%");
+    expect(formatLiveMemberPrice({ probability: 0 })).toBe("0%");
+    expect(formatLiveMemberPrice({ probability: 0, rendered_percent: null })).toBe("0%");
+    expect(formatLiveMemberPrice({ probability: 0, rendered_percent: 0 })).toBe("0%");
     expect(formatLiveMemberPrice({ probability: 0.44 })).toBe("44%");
 
     // Outcomes fallback: only Yes on a binary or matching outcome_id / primary_outcome_id

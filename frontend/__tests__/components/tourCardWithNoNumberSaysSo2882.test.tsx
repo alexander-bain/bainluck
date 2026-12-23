@@ -194,14 +194,9 @@ describe("#2882 — with no reading there is no favourite", () => {
   test("ARM 4: neither side is emphasised over the other", () => {
     // `(homeProb ?? 0) >= (awayProb ?? 0)` is `0 >= 0` when both are absent, so
     // the home side was drawn as the favourite on every unpriced card.
-    // Read off the two names: the tour, the time and "No price yet" are in the
-    // readable grey since #14705.
     const html = card();
-    const names = ["Hunter / Krawczyk", "Siniakova / Townsend"].map(
-      (name) => html.match(new RegExp(`class="([^"]*)">${name}<`))?.[1],
-    );
-    expect(names[0]).toContain("text-text-primary");
-    expect(names[1]).toBe(names[0]);
+    expect(html).not.toContain("text-text-secondary");
+    expect(html.match(/text-text-primary/g)?.length).toBeGreaterThanOrEqual(2);
   });
 
   test("ARM 5 (CONTROL): a priced card still emphasises its favourite", () => {

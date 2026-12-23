@@ -62,10 +62,10 @@ function railNumbers(child: EventConceptChild): string[] {
   return printed(renderToStaticMarkup(<MatchupsRail items={[child]} sport="ufc" />));
 }
 
-function heroNumbers(competitors: EventConceptCompetitor[], settled = false): string[] {
+function heroNumbers(competitors: EventConceptCompetitor[]): string[] {
   return printed(
     renderToStaticMarkup(
-      <TwoSidedTimeline competitors={competitors} label="Main event" evolutionMarketId={null} settled={settled} />,
+      <TwoSidedTimeline competitors={competitors} label="Main event" evolutionMarketId={null} />,
     ),
   );
 }
@@ -211,13 +211,12 @@ describe("#6816 — what was deliberately left alone", () => {
   });
 
   test("a genuinely settled 1 / 0 prints the result, and a real 50 / 50 stays 50 / 50", () => {
-    const atTheEnds = [
-      { name: "A", probability: 1, rendered_percent: 100 },
-      { name: "B", probability: 0, rendered_percent: 0 },
-    ] as EventConceptCompetitor[];
-    expect(heroNumbers(atTheEnds, true)).toEqual(["100%", "0%"]);
-    // The same two quotes before the fight is over are bounds (#14703).
-    expect(heroNumbers(atTheEnds)).toEqual([">99%", "<1%"]);
+    expect(
+      heroNumbers([
+        { name: "A", probability: 1, rendered_percent: 100 },
+        { name: "B", probability: 0, rendered_percent: 0 },
+      ] as EventConceptCompetitor[]),
+    ).toEqual(["100%", "0%"]);
     expect(
       heroNumbers([
         { name: "A", probability: 0.5, rendered_percent: 50 },

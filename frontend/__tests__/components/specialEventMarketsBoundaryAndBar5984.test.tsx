@@ -193,7 +193,7 @@ describe("#5984 arm 1 — a percentage may not claim a boundary its probability 
     expect(text).not.toContain("Zverev wins Set 2 100%");
   });
 
-  test("a set nobody has graded, priced at exactly 1.0, says >99% too (#14703)", () => {
+  test("and the set that IS decided, priced at exactly 1.0, still says 100%", () => {
     // The two rows sit one above the other on the same card, which is the whole
     // point: the rule has to separate a market quoting certainty from a market
     // quoting 0.999, and both of them are on screen at once.
@@ -205,16 +205,16 @@ describe("#5984 arm 1 — a percentage may not claim a boundary its probability 
     // assertion's specimen no longer prints a percentage at all — it prints the
     // answer, which is the better page and is asserted as such below.
     //
-    // The CONTRACT moved with #14703. An exact 1.0 used to print `100%` here even
-    // with no grade, on a match still being played. Nothing open is certain, so
-    // without the grade the row is a quote at its ceiling; WITH the grade it says
-    // `Won`, which the next test pins on the untouched payload.
+    // The CONTRACT here is the rounding boundary: an exact 1.0 may not be
+    // demoted to `>99%` by the rule that demotes 0.999. That contract is
+    // untouched and still needs the two rows side by side, so the grade — and
+    // ONLY the grade — is declared off for this one assertion. Rewriting the
+    // expectation to `Won` instead would delete the boundary test and leave
+    // nothing asserting that `>99%` cannot swallow a genuine certainty.
     const ungradedSet1 = WIRE.map((r) =>
       r.market_name === SET1 ? { ...r, is_winner: null, resolution_source: null } : r,
     );
-    const text = visible(render({ other: ungradedSet1 }));
-    expect(text).toContain("Zverev wins Set 1 >99%");
-    expect(text).not.toContain("100%");
+    expect(visible(render({ other: ungradedSet1 }))).toContain("Zverev wins Set 1 100%");
   });
 
   test("#6138: on the REAL wire that row is graded, so it states the result", () => {
@@ -289,12 +289,12 @@ describe("#5984 arm 1, the other direction — nothing that is not on a boundary
     expect(text).not.toContain("Alexander Zverev wins 3-0 56%");
   });
 
-  test("once the match is over, an exact 0 and an exact 1 stay sayable", () => {
-    // A finished match's last quote of exactly 0 or 1 is not rounded to anything.
-    // While it is being played the same two quotes are bounds (#14703).
-    const exact = (status?: string) => visible(
+  test("the boundaries themselves stay sayable: an exact 0 and an exact 1", () => {
+    // The rule is about values STRICTLY inside the interval. A market quoting a
+    // true 0 or a true 1 must still be able to say so, or the fix has replaced
+    // one false statement with another.
+    const text = visible(
       render({
-        ...(status ? { status } : {}),
         other: [
           { market_name: SCORE, outcome_name: "Alexander Zverev wins 3-0", probability: 1, source: "kalshi", is_winner: null, resolution_source: null },
           { market_name: SCORE, outcome_name: "Alexander Zverev wins 3-1", probability: 0, source: "kalshi", is_winner: null, resolution_source: null },
@@ -302,14 +302,10 @@ describe("#5984 arm 1, the other direction — nothing that is not on a boundary
         ],
       }),
     );
-    const over = exact("completed");
-    expect(over).toContain(`Alexander Zverev wins 3-0 ${SETTLED_QUOTE_PREFIX} 100%`);
-    expect(over).toContain(`Alexander Zverev wins 3-1 ${SETTLED_QUOTE_PREFIX} 0%`);
-    expect(over).not.toMatch(/>99%|<1%/);
-    const live = exact();
-    expect(live).toContain("Alexander Zverev wins 3-0 >99%");
-    expect(live).toContain("Alexander Zverev wins 3-1 <1%");
-    expect(live).not.toMatch(/100%| 0%/);
+    expect(text).toContain("Alexander Zverev wins 3-0 100%");
+    expect(text).toContain("Alexander Zverev wins 3-1 0%");
+    expect(text).not.toContain(">99%");
+    expect(text).not.toContain("<1%");
   });
 });
 

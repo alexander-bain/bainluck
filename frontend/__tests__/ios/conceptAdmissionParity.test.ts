@@ -455,7 +455,7 @@ d("both web renderers can print what the gate admits", () => {
   it.each(RENDERERS)("%s renders leader name + probability", (path) => {
     const src = readFileSync(path, "utf8");
     expect(src).toContain("leader.name");
-    // Through the shared formatter, so an open leader is never "100%" (#14703).
+    // Through the shared formatter, so 99.8% never reads "100%" (#14703).
     expect(src).toMatch(/formatProbabilityPercent\(leader\.probability/);
     // One movement formatter, shared — not a second copy per renderer.
     expect(src).toContain("formatConceptMovement");

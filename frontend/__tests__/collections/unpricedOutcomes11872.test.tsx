@@ -59,8 +59,7 @@ describe("#11872: absence of a price is one note, not a wall of unavailable rows
       { name: "Georgia", probability: 0 }, { name: "Kansas", probability: null },
     ] })} />);
     expect(html).toContain("Georgia");
-    // …and on an open market it prints as its floor, never as an answer (#14703).
-    expect(html).toContain("&lt;1%");
+    expect(html).toContain("0%");
     expect(html).toContain("1 more");
     expect(html).not.toContain("Kansas");
   });

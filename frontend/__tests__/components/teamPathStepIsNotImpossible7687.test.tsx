@@ -120,9 +120,9 @@ describe("#7687 a path step never rounds a live chance into an impossible one", 
     expect(printed(html)).toEqual(["12%"]);
   });
 
-  test("a step quoted at exactly 0 or 1 is still a live step (#14703)", () => {
-    expect(printed(draw([entry({ probability: 0 })]))).toEqual(["&lt;1%"]);
-    expect(printed(draw([entry({ probability: 1 })]))).toEqual(["&gt;99%"]);
+  test("CONTROL: the absolutes the payload is entitled to state still print", () => {
+    expect(printed(draw([entry({ probability: 0 })]))).toEqual(["0%"]);
+    expect(printed(draw([entry({ probability: 1 })]))).toEqual(["100%"]);
   });
 
   test("CONTROL: a null probability still renders the dash, not a number", () => {

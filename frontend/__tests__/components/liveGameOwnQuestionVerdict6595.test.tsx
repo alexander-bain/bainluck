@@ -184,9 +184,7 @@ describe("SHIP: a live game's own question carries no verdict", () => {
     // told it is a result.
     const html = render(payload());
     expect(visible(html)).toContain("New York Yankees");
-    // Mid-game the number is a bound, never a flat 100% (#14703).
-    expect(visible(html)).toMatch(/(&gt;|>)99%|last quote/i);
-    expect(visible(html)).not.toMatch(/\b100%/);
+    expect(visible(html)).toMatch(/100%|last quote/i);
   });
 });
 

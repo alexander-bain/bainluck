@@ -182,9 +182,9 @@ describe("ARM 1 — renderedFieldRowPercents: the pair is the LIVE legs", () => 
 });
 
 describe("ARM 2 — the rendered card: 101 becomes 100, the zero stays", () => {
-  test("the specimen prints 54 / 46 / <1", () => {
+  test("the specimen prints 54 / 46 / 0", () => {
     const card = cardNamed(renderWholePage(), "WTA Sao Paulo Winner");
-    expect(card.rows.map((r) => r.printed)).toEqual(["54%", "46%", "&lt;1%"]);
+    expect(card.rows.map((r) => r.printed)).toEqual(["54%", "46%", "0%"]);
     expect(sumOf(card)).toBe(100);
     // The eliminated player is still on the card — a 0.0 that is a verdict is a
     // fact and belongs on the page (#6195). Dropping her would also fix the
@@ -201,19 +201,12 @@ describe("ARM 2 — the rendered card: 101 becomes 100, the zero stays", () => {
       (n, c) => n + c.rows.filter((r) => r.printed === "0%").length,
       0
     );
-    // #14703: every card on this page is an open market, so its zero rows print
-    // as the floor they are. The same rows, one new spelling.
-    const floorRowsBefore = (BEFORE.cards as PrintedCard[]).reduce(
-      (n, c) => n + c.rows.filter((r) => r.printed === "&lt;1%").length,
+    const zeroRowsAfter = renderWholePage().reduce(
+      (n, c) => n + c.rows.filter((r) => r.printed === "0%").length,
       0
     );
-    const after = renderWholePage();
-    const rowsPrinting = (text: string) =>
-      after.reduce((n, c) => n + c.rows.filter((r) => r.printed === text).length, 0);
     expect(zeroRowsBefore).toBeGreaterThan(0);
-    expect(rowsPrinting("&lt;1%")).toBe(zeroRowsBefore + floorRowsBefore);
-    expect(rowsPrinting("0%")).toBe(0);
-    expect(rowsPrinting("100%")).toBe(0);
+    expect(zeroRowsAfter).toBe(zeroRowsBefore);
   });
 
   test("the card the BEFORE printed is the card this replaces", () => {

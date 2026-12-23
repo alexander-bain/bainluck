@@ -156,8 +156,7 @@ describe("QuantityGroup", () => {
       />,
     );
     expect(html).not.toContain("No current price");
-    // An open rung quoted at zero is still open (#14703); a graded one is not.
-    expect(html).toContain('aria-label="zero: &lt;1%"');
+    expect(html).toContain('aria-label="zero: 0%"');
     expect(html).toContain('aria-label="priced: 21%"');
     expect(html).toContain('aria-label="winner: 100%, Won"');
     expect(html).toContain('aria-label="loser: 0%, Lost"');

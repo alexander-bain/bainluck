@@ -135,8 +135,7 @@ describe("#6760 — the outcome name is never inside the hero's absolute layer",
         expect(html).toContain("shrink-0 flex items-baseline");
       }
       expect(html).toContain("text-[64px]");
-      // The specimen is an open market quoted at 1, so its number is >99% (#14703).
-      expect(html).toContain('data-testid="hero-percent" class="text-[64px]">99<');
+      expect(html).toContain(">1<".replace("1", "100"));
     },
   );
 

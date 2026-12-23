@@ -179,14 +179,13 @@ function decodeEntities(text: string): string {
 }
 
 describe("#6195 — the web search card prints a stored zero as a number", () => {
-  it("prints a number, <1%, on every zero rung of the production specimen", () => {
+  it("prints 0% on every eliminated rung of the production specimen", () => {
     const cells = probabilityCells(market(SPECIMEN));
     // The card slices to five rows, leader first (#2789), so the reader sees the
     // 99% winner and four of the five zeros.
     expect(cells).toHaveLength(5);
     expect(cells[0]).toBe("99%");
-    // The market is open, so a quoted zero prints as its floor (#14703).
-    expect(cells.slice(1)).toEqual(["<1%", "<1%", "<1%", "<1%"]);
+    expect(cells.slice(1)).toEqual(["0%", "0%", "0%", "0%"]);
   });
 
   it("prints no dash at all on a card whose every row we can price", () => {
@@ -199,7 +198,7 @@ describe("#6195 — the web search card prints a stored zero as a number", () =>
     }
   });
 
-  it("omits an unpriced leg and prints <1% for the three stored zeros", () => {
+  it("omits an unpriced leg and prints 0% for the three stored zeros", () => {
     const withNull = market([
       SPECIMEN[0],
       outcome(89617306, "NBA Finals", null),
@@ -209,12 +208,14 @@ describe("#6195 — the web search card prints a stored zero as a number", () =>
     expect(renderToStaticMarkup(<FuturesCard market={withNull} />)).not.toContain(
       "NBA Finals",
     );
-    expect(probabilityCells(withNull)).toEqual(["99%", "<1%", "<1%", "<1%"]);
+    expect(probabilityCells(withNull)).toEqual(["99%", "0%", "0%", "0%"]);
   });
 
   it("keeps UX-P046's floor: a small-but-real price is <1%, never 0%", () => {
-    // Once the market is over, a stored zero is an answer and a small price is
-    // not. On the open card above the two print alike (#14703).
+    // The opposite regression. `probabilityParts` separates these two with
+    // `rounded <= 0 && prob > 0`; delete that clause to make a genuine zero print
+    // `<1%`, or delete the zero handling to make this row print `0%`, and one of
+    // these two assertions fails either way.
     const withTinyPrice = [
       SPECIMEN[0],
       outcome(89617306, "NBA Finals", 0.0004),
@@ -222,6 +223,6 @@ describe("#6195 — the web search card prints a stored zero as a number", () =>
     ];
     const cells = probabilityCells(market(withTinyPrice));
     expect(cells).toContain(BELOW_ONE_PERCENT);
-    expect(cells).not.toContain("0%");
+    expect(cells).toContain("0%");
   });
 });

@@ -202,8 +202,7 @@ describe("#10955 (360) the sidebar prints results, real readings and absences ho
   it("a genuinely observed 100% and an ungraded leg keep their real readings", () => {
     render();
     const byName = Object.fromEntries(rows().map((r) => [r.name, r.value]));
-    // Not graded, so a reading at the very top prints as the bound (#14703).
-    expect(byName["Echo Observed"]).toBe(">99.9%");
+    expect(byName["Echo Observed"]).toBe("100.0%");
     expect(byName["Delta Live"]).toBe("22.0%");
   });
 
@@ -211,7 +210,7 @@ describe("#10955 (360) the sidebar prints results, real readings and absences ho
     render();
     openPicker();
     const p = pickerEntries();
-    expect(p["Foxtrot Zero"]).toBe("<0.1%");
+    expect(p["Foxtrot Zero"]).toBe("0.0%");
     expect(p["Golf Recorded"]).toBe("Settled");
     expect(p["Hotel Empty"]).toBe("—");
     expect(p["India Low"]).toBe("Lost");

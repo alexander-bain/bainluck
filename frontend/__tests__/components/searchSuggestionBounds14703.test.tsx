@@ -1,9 +1,10 @@
 /** @jest-environment jsdom */
 /**
- * #14703: the answer under a search suggestion is an open market's chance, so it
- * is never a flat "0%" or "100%". Both search boxes print it: the one in the
- * header and the full-screen one on a phone. An ordinary number stays the
- * server's own whole percent (#14707).
+ * #14703: the answer under a search suggestion never rounds onto "0%" or "100%".
+ * Both search boxes print it: the one in the header and the full-screen one on a
+ * phone. They put a percent sign after the server's whole number, so 0.2% read
+ * "0%" and 99.8% read "100%". An ordinary number stays the server's own whole
+ * percent (#14707).
  */
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -82,12 +83,12 @@ describe.each([
     document.body.innerHTML = "";
   });
 
-  test("a quote at 1 or 0 is a bound while the market is open", async () => {
-    expect(await answerFor(box(), [1, 100], [0, 0])).toBe("Riverton >99% · Lakeside <1%");
+  test("a chance that only rounds to 100 or 0 is a bound", async () => {
+    expect(await answerFor(box(), [0.998, 100], [0.002, 0])).toBe("Riverton >99% · Lakeside <1%");
   });
 
-  test("a chance that only rounds to 100 or 0 is a bound too", async () => {
-    expect(await answerFor(box(), [0.998, 100], [0.002, 0])).toBe("Riverton >99% · Lakeside <1%");
+  test("control: a quote exactly at 1 or 0 keeps its number, as everywhere else", async () => {
+    expect(await answerFor(box(), [1, 100], [0, 0])).toBe("Riverton 100% · Lakeside 0%");
   });
 
   test("control: an ordinary answer keeps the server's own whole percent", async () => {

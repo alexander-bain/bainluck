@@ -1,10 +1,11 @@
 /**
  * #14704: something that is over never shows a last chance.
  *
- * Three places still did. The golf card kept the winner's last price, the four
+ * Four places still did. The golf card kept the winner's last price, the four
  * players behind the winner and the side markets. `/sport/golf/<tour>` filed a
  * tournament with a winner under "Live Now", because it read the dates alone.
- * And a round-up row whose market had settled went on printing its old number.
+ * A round-up row whose market had settled went on printing its old number. And
+ * the Sports card printed last chances beside the word "Resolved".
  *
  * Every block has the open twin beside it, which must keep its chances.
  */
@@ -16,7 +17,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 jest.mock("next/navigation", () => ({
   __esModule: true,
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }),
+  usePathname: () => "/sports",
 }));
+jest.mock("@/components/Analytics", () => ({ __esModule: true, useAnalyticsContext: () => ({ track: () => {} }) }));
 jest.mock("next/link", () => ({
   __esModule: true,
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
@@ -26,10 +29,13 @@ jest.mock("next/link", () => ({
   ),
 }));
 
+import FeedCard from "@/components/FeedCard";
 import TournamentCard from "@/components/TournamentCard";
 import { TournamentCard as DiscoverTournamentCard } from "@/components/discover/TournamentCard";
 import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
+import type { LeagueMarket } from "@/lib/api";
 import { buildRoundupCardModel } from "@/lib/discover/roundupCard";
+import { dateLadder } from "@/lib/leagueCards";
 import type {
   FeedRoundupContract,
   FeedRoundupRow,
@@ -138,6 +144,60 @@ describe("#14704: the Discover golf card", () => {
     expect(t).toContain("Avery Stone");
     expect(t).not.toMatch(/Champion|Won|Final/);
   });
+});
+
+describe("#14704: a market on the Sports and My Stuff card", () => {
+  const draw = (over: object) => {
+    const rows = [
+      ["Riverton", 0.97],
+      ["Lakeside", 0.03],
+    ].map(([name, probability], i) => ({ id: i + 1, name, probability, rank: i + 1, movement: null, rendered_percent: i ? 3 : 97 }));
+    const data = {
+      id: 7,
+      name: "Harbour Cup Winner",
+      llm_sport_category: "culture",
+      source: "kalshi",
+      source_count: 1,
+      status: "open",
+      resolution_date: null,
+      top_outcomes: rows,
+      ...over,
+    };
+    return visible(
+      renderToStaticMarkup(<FeedCard item={{ type: "futures", score: 50, reason: "", headline: null, data } as never} />),
+    );
+  };
+
+  test("over: Won and Lost, and no last chance", () => {
+    const t = draw({ resolved: true, winner: "Riverton" });
+    expect(t).toMatch(/Riverton Won Lakeside Lost/);
+    expect(t).not.toContain("%");
+  });
+
+  test("a winner that is not among the rows marks nobody as lost", () => {
+    expect(draw({ resolved: true, winner: "Somebody Else" })).not.toMatch(/Won|Lost/);
+  });
+
+  test("control: an open market keeps its chances", () => {
+    expect(draw({})).toMatch(/Riverton 97% Lakeside 3%/);
+  });
+});
+
+test("#14704: a league's date ladder says Won or Lost on the dates that are answered", () => {
+  const row = (id: number, name: string, probability: number, answer?: boolean) => ({
+    id,
+    name,
+    probability,
+    ...(answer === undefined ? {} : { settled: true, is_winner: answer }),
+  });
+  const ladder = dateLadder({
+    top_outcomes: [
+      row(1, "Before Jan 1, 2019", 0, false),
+      row(2, "Before Jun 1, 2019", 0.4),
+      row(3, "Before Jan 1, 2020", 0.7),
+    ],
+  } as unknown as LeagueMarket);
+  expect(ladder?.rungs.map((rung) => rung.verdict)).toEqual(["lost", null, null]);
 });
 
 describe("#14704: which list a tournament is under", () => {

@@ -40,7 +40,8 @@
 import fs from "fs";
 import path from "path";
 
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
+import { formatProbability } from "@/lib/api";
+import { probabilityParts } from "@/lib/probabilityDisplay";
 import { renderedDuelPercents } from "@/lib/renderedPercent";
 
 /**
@@ -53,8 +54,8 @@ function printedBar(yesPercent: number): [string, string] {
   const noPercent = 100 - yesPercent;
   const [yesPct, noPct] = renderedDuelPercents(yesPercent / 100, noPercent / 100);
   return [
-    formatOpenPercent(yesPercent, yesPct),
-    formatOpenPercent(noPercent, noPct),
+    formatProbability(yesPercent / 100, { rendered: yesPct }),
+    formatProbability(noPercent / 100, { rendered: noPct }),
   ];
 }
 
@@ -62,7 +63,10 @@ const integerSum = (printed: string[]) =>
   printed.reduce((t, s) => t + (s.endsWith("%") ? parseInt(s.replace(/[^0-9]/g, ""), 10) : 0), 0);
 
 /** `ProbPct`'s rule, same extraction. */
-const printedRow = (percent: number) => formatOpenPercent(percent);
+const printedRow = (percent: number) => {
+  const { marker, digits } = probabilityParts(percent / 100);
+  return `${marker ?? ""}${digits}%`;
+};
 
 describe("#2566 the four binary cards a reader saw printing 101", () => {
   /**
@@ -137,11 +141,9 @@ describe("#2566 the boundary rule composes with the pair rule", () => {
     expect(printedBar(0.4)).toEqual(["<1%", ">99%"]);
   });
 
-  it("a row quoted at exactly zero, or exactly 100, is still open (#14703)", () => {
-    // This page lists open markets only, so neither end is an answer yet.
-    expect(printedRow(0)).toBe("<1%");
-    expect(printedRow(100)).toBe(">99%");
-    expect(printedBar(0)).toEqual(["<1%", ">99%"]);
+  it("the rows a market really has priced at zero still print 0%", () => {
+    // Exact zero IS the boundary, so it is printed plainly (probabilityDisplay).
+    expect(printedRow(0)).toBe("0%");
   });
 });
 
@@ -170,7 +172,7 @@ describe("#2566 the nine rows that printed 0% over a real price", () => {
    * THE BLAST RADIUS, PINNED. 502 of the 511 rows must render exactly as they
    * did. These are the values the page actually carries at each shape.
    */
-  it.each([53, 47, 54, 12, 98, 27, 86, 2.1, 93.5, 65.5, 7.2, 99])(
+  it.each([53, 47, 54, 12, 98, 27, 86, 2.1, 93.5, 65.5, 7.2, 99, 100])(
     "%s%% is byte-identical to what the page printed before",
     (percent) => {
       expect(printedRow(percent)).toBe(`${Math.round(percent)}%`);
@@ -204,15 +206,15 @@ describe("#2566 the page is actually wired to the rules", () => {
     expect(PAGE).not.toMatch(/\{Math\.round\(value\)\}/);
   });
 
-  it("ProbPct prints through the UX-P046 split seam, as an open market (#14703)", () => {
+  it("ProbPct prints through the UX-P046 split seam", () => {
     // #10195 passes a pair's jointly-rounded integer through the same seam.
-    expect(PAGE).toMatch(/openPercentParts\(value, rendered\)/);
+    expect(PAGE).toMatch(/probabilityParts\(value \/ 100(, \{ rendered \})?\)/);
   });
 
   it("the bar decides both sides together", () => {
     expect(PAGE).toMatch(/renderedDuelPercents\(yes \/ 100, no \/ 100\)/);
-    expect(PAGE).toMatch(/formatOpenPercent\(yes, yesPct\)/);
-    expect(PAGE).toMatch(/formatOpenPercent\(no, noPct\)/);
+    expect(PAGE).toMatch(/formatProbability\(yes \/ 100, \{ rendered: yesPct \}\)/);
+    expect(PAGE).toMatch(/formatProbability\(no \/ 100, \{ rendered: noPct \}\)/);
   });
 
   /**

@@ -109,8 +109,7 @@ describe("#6991 — a longer field's top two are not a duel", () => {
     // The coincidence that reaches the band in the first place.
     expect(TONYS_BEST_MUSICAL[0].probability! + TONYS_BEST_MUSICAL[1].probability!).toBe(0.99);
 
-    // Not announced yet, so the nominee quoted at zero is "<1%" (#14703).
-    expect(heroNumbers(TONYS_BEST_MUSICAL)).toEqual(["99%", "<1%"]);
+    expect(heroNumbers(TONYS_BEST_MUSICAL)).toEqual(["99%", "0%"]);
   });
 
   test("the certainty is what was manufactured: >99% appears nowhere", () => {

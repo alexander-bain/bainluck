@@ -559,7 +559,7 @@ export default function EventCard({
       ? "text-text-primary"
       : won
         ? "font-semibold text-text-primary"
-        : "text-text-secondary";
+        : "text-text-muted";
   // live/207 — a SUSPENDED card emphasises neither side, for the same reason a
   // finished card with no winner and a card with no reading do not. Emphasis
   // here is `homeFavorite`, which is computed from `current_odds` — the stale
@@ -720,7 +720,7 @@ export default function EventCard({
           <div className="flex items-center justify-between gap-2 mb-2.5">
             <div className="flex items-center gap-1.5 min-w-0">
               {showSport && event.sport && (
-                <span className="text-micro-xs text-text-secondary uppercase tracking-widest truncate">
+                <span className="text-micro-xs text-text-muted uppercase tracking-widest truncate">
                   {getSportLabel(event.sport, event.sport_name)}
                 </span>
               )}
@@ -741,7 +741,7 @@ export default function EventCard({
                   cannot see the layout has never had this ambiguity. */}
               {hostCue && (
                 <span
-                  className="text-micro-xs text-text-secondary whitespace-nowrap flex-shrink-0"
+                  className="text-micro-xs text-text-muted whitespace-nowrap flex-shrink-0"
                   data-testid="event-card-host-cue"
                   data-host={hostCue.name}
                 >
@@ -759,7 +759,7 @@ export default function EventCard({
                   label is identical on both halves of a doubleheader. */}
               {gameNumber !== null && (
                 <span
-                  className="text-micro-xs text-text-secondary whitespace-nowrap flex-shrink-0"
+                  className="text-micro-xs text-text-muted whitespace-nowrap flex-shrink-0"
                   data-testid="event-card-game-number"
                   data-game-number={gameNumber}
                 >
@@ -845,7 +845,7 @@ export default function EventCard({
                 const stoppage = calledOffStoppage ?? sourceStoppage;
                 return (
                   <span
-                    className="text-micro-xs text-text-secondary"
+                    className="text-micro-xs text-text-muted"
                     data-venue-settled={venueSettledSentence ? "true" : undefined}
                   >
                     {venueSettledSentence ??
@@ -860,12 +860,12 @@ export default function EventCard({
                 );
               })()}
               {!isLive && !isFinished && !isSuspended && hasGameTime && (
-                <span className="text-micro text-text-secondary">{dateTimeStr}</span>
+                <span className="text-micro text-text-muted">{dateTimeStr}</span>
               )}
               {isFinished && (
                 <>
-                  {finishedDateStr && <span className="text-micro-xs text-text-secondary">{finishedDateStr}</span>}
-                  <span className="text-micro-xs text-text-secondary uppercase">Final</span>
+                  {finishedDateStr && <span className="text-micro-xs text-text-muted">{finishedDateStr}</span>}
+                  <span className="text-micro-xs text-text-muted uppercase">Final</span>
                 </>
               )}
               {/* Pin button */}
@@ -903,21 +903,21 @@ export default function EventCard({
               <div className="text-center">
                 <div className={cn(
                   "font-mono text-lg font-bold",
-                  event.home_score! > event.away_score! ? "text-text-primary" : "text-text-secondary",
+                  event.home_score! > event.away_score! ? "text-text-primary" : "text-text-muted",
                 )}>
                   {event.home_score}
                 </div>
-                <div className="text-[9px] text-text-secondary uppercase">{homeShort}</div>
+                <div className="text-[9px] text-text-muted uppercase">{homeShort}</div>
               </div>
               <span className="text-text-muted text-xs">—</span>
               <div className="text-center">
                 <div className={cn(
                   "font-mono text-lg font-bold",
-                  event.away_score! > event.home_score! ? "text-text-primary" : "text-text-secondary",
+                  event.away_score! > event.home_score! ? "text-text-primary" : "text-text-muted",
                 )}>
                   {event.away_score}
                 </div>
-                <div className="text-[9px] text-text-secondary uppercase">{awayShort}</div>
+                <div className="text-[9px] text-text-muted uppercase">{awayShort}</div>
               </div>
             </div>
           )}
@@ -954,7 +954,7 @@ export default function EventCard({
                     cannot see the layout has nothing. */}
                 {prematch && prematch.homePercent !== null && (
                   <span
-                    className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-secondary"
+                    className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
                     data-testid="event-card-prematch-home"
                     data-prematch={prematch.homeProbability}
                     data-prematch-source={prematch.source}
@@ -995,7 +995,7 @@ export default function EventCard({
               {isLive && !noReading && (
                 <AnimatedProbability
                   percent={chipHomePct}
-                  className="font-mono tabular-nums text-xs text-text-secondary"
+                  className="font-mono tabular-nums text-xs text-text-muted"
                 />
               )}
             </div>
@@ -1027,7 +1027,7 @@ export default function EventCard({
                 card saying two things about one absence. */}
             {!isFinished && !isSuspended && noReading && (
               <p
-                className="text-xs text-text-secondary py-0.5"
+                className="text-xs text-text-muted py-0.5"
                 data-testid="event-card-no-probability"
               >
                 No price yet
@@ -1068,7 +1068,7 @@ export default function EventCard({
                     event.sport,
                   ) && (
                   <span
-                    className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-secondary"
+                    className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
                     data-testid="event-card-prematch-away"
                     data-prematch={prematch.awayProbability}
                     data-prematch-source={prematch.source}
@@ -1104,7 +1104,7 @@ export default function EventCard({
               {isLive && !noReading && !awayWithheld && (
                 <AnimatedProbability
                   percent={chipAwayPct}
-                  className="font-mono tabular-nums text-xs text-text-secondary"
+                  className="font-mono tabular-nums text-xs text-text-muted"
                 />
               )}
             </div>
@@ -1148,7 +1148,7 @@ export default function EventCard({
           {prematch?.label && (
             <div className="mt-2 pt-2 border-t border-surface-border/50 text-micro">
               <span
-                className="text-[11px] text-text-secondary"
+                className="text-[11px] text-text-muted"
                 data-testid="event-card-prematch-label"
                 data-prematch-source={prematch.source}
               >
@@ -1174,19 +1174,19 @@ export default function EventCard({
                    so it names its survivor, in native's words
                    (`EventCardView.footerRow`). Short name via the PAIR helper,
                    never per side — #3430. */
-                <span className="text-text-secondary">
+                <span className="text-text-muted">
                   Opened{" "}
                   <span className="font-mono text-text-secondary">
                     {teamShortNames({ name: event.home_team }, { name: event.away_team }, event.sport).home} {openedHomePct}%
                   </span>
                 </span>
               ) : isLive && opening && openedHomePct !== null && openedAwayPct !== null ? (
-                <span className="text-text-secondary">
+                <span className="text-text-muted">
                   Opened <span className="font-mono text-text-secondary">{openedHomePct}/{openedAwayPct}</span>
                 </span>
               ) : null}
               {event.espn?.broadcast && (
-                <span className="text-text-secondary truncate ml-auto">
+                <span className="text-text-muted truncate ml-auto">
                   {event.espn.broadcast.split(",")[0].trim()}
                 </span>
               )}

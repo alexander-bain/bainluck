@@ -1346,7 +1346,7 @@ function EventFeedCard({
               )}
               {openedContext && (
                 <span
-                  className="text-[11px] text-text-secondary flex-shrink-0"
+                  className="text-[11px] text-text-muted flex-shrink-0"
                   data-testid="feed-card-opened"
                   aria-label={openedSaid}
                 >

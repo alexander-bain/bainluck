@@ -106,9 +106,8 @@ describe("#9819 the footer covers the printed prices and no printed result", () 
     expect(pip(wire.nlds)).toBe("As of Sep 30");
   });
 
-  it("ALCS (open): Toronto prints a number, <1%, so its Sep 23 age stays on the card", () => {
-    // The market is open, so a quoted zero is its floor and not a result (#14703).
-    expect(rowText(wire.alcs, "Toronto Blue Jays")).toMatch(/^\s*(&lt;|<)1%/);
+  it("ALCS (open): Toronto prints a numeric 0%, so its Sep 23 age stays on the card", () => {
+    expect(rowText(wire.alcs, "Toronto Blue Jays")).toMatch(/^\s*0%/);
     expect(rowText(wire.alcs, "Toronto Blue Jays")).not.toMatch(/Won|Lost/);
     expect(pip(wire.alcs)).toBe("As of Sep 23");
   });

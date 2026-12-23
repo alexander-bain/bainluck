@@ -230,7 +230,7 @@ describe("#7416 the percentages — a priced team never reads 0%", () => {
     ]);
   });
 
-  it("prints a quote at zero as <1%: the game has not been played (#14703)", () => {
+  it("prints a genuine zero as 0% — the marker is for values rounding ACROSS the boundary", () => {
     const event: RelatedEvent = {
       ...FALCONS_PANTHERS,
       linked_teams: [
@@ -239,8 +239,8 @@ describe("#7416 the percentages — a priced team never reads 0%", () => {
       ],
     };
 
-    // Away first, so the quote at zero (Atlanta, home) is the second reading.
-    expect(percents(markup(<RelatedEventRow event={event} />))).toStrictEqual(["<1%", "<1%"]);
+    // Away first, so the genuine zero (Atlanta, home) is the second reading.
+    expect(percents(markup(<RelatedEventRow event={event} />))).toStrictEqual(["<1%", "0%"]);
   });
 
   it("prints no percentage at all for a team the market has not priced", () => {
