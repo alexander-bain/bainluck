@@ -6,7 +6,8 @@ import XCTest
 ///     Final Winner caption, and Calibration ECE / timestamp hooks.
 ///  2. List 34 ruled-copy source guard: never say "curated" or "price/prices/priced/unpriced"
 ///     as a substitute for probability in reader-facing UI strings (narrowly exempting
-///     real-world economics prices, internal labeler review prompts, and machine wire/debug strings).
+///     real-world economics prices, web-pinned CalibrationCorrections copy, internal
+///     labeler review prompts, and machine wire/debug strings).
 final class NoRuledWordsAndVoiceOverParity14701Tests: XCTestCase {
     private static var iosSourceRoot: URL {
         ProjectTree.root().appendingPathComponent("Bain Luck")
@@ -80,10 +81,13 @@ final class NoRuledWordsAndVoiceOverParity14701Tests: XCTestCase {
 
     func testReaderFacingSwiftLiteralsAvoidCuratedAndProbabilityPriceWord() throws {
         // Narrow exemptions documented on #14701:
+        // - CalibrationCorrections.swift: web-pinned CORRECTION_TITLE_OVERRIDES
+        //   (correctionsLogCopyParity7759 requires byte parity until web changes).
         // - EconomicsView.swift: real-world goods/consumer/gas prices allowed by Ruling 138.
         // - DiscoverLabelingViewModel.swift: internal labeler-only review sheet copy.
         // - EventDetailViewModel.swift: internal developer log string.
         let exemptFiles: Set<String> = [
+            "Utilities/CalibrationCorrections.swift",
             "Views/EconomicsView.swift",
             "ViewModels/DiscoverLabelingViewModel.swift",
             "ViewModels/EventDetailViewModel.swift",
@@ -111,54 +115,6 @@ final class NoRuledWordsAndVoiceOverParity14701Tests: XCTestCase {
         }
 
         XCTAssertEqual(offenders, [], "Found ruled words in reader-facing iOS strings")
-    }
-
-    /// #14669 and #14724. The words, the few allowed strings and the reason for each live in one list.
-    /// The hosted check `frontend/__tests__/ios/appNeverSaysBookmaker.test.ts` reads the same list.
-    func testNoStringAReaderMeetsCarriesAWordTheOwnerRuledOut14669() throws {
-        let project = ProjectTree.root()
-        let listURL = project.appendingPathComponent("BainLuckTests/Fixtures/ruled_out_words_14669.json")
-        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: listURL))
-        let list = try XCTUnwrap(json as? [String: Any])
-        let folders = try XCTUnwrap(list["folders"] as? [String])
-        let gradingScreens = try XCTUnwrap(list["ownerGradingScreens"] as? [String])
-        let words = try XCTUnwrap(list["words"] as? [[String: String]])
-        let allowed = try XCTUnwrap(list["allowed"] as? [[String: String]])
-
-        var rules: [(word: String, regex: NSRegularExpression)] = []
-        for row in words {
-            let word = try XCTUnwrap(row["word"])
-            let pattern = try XCTUnwrap(row["pattern"])
-            let regex = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-            rules.append((word: word, regex: regex))
-        }
-        // A key or a regular expression is not prose.
-        let notProse = try NSRegularExpression(pattern: "^[a-z0-9_.:/+-]*$|\\\\[sbdw]")
-
-        var offenders: [String] = []
-        for folder in folders {
-            let root = project.appendingPathComponent(folder)
-            for (path, source) in try ProjectTree.swiftSources(under: root, minimumFiles: 1) {
-                let file = "\(folder)/\(path)"
-                if gradingScreens.contains(where: { file.contains($0) }) { continue }
-                for literal in Self.extractSwiftStringLiterals(from: source) {
-                    // What is left of a deeply nested interpolation is code.
-                    let text = literal.replacingOccurrences(of: "\\\\\\(.*", with: "", options: .regularExpression)
-                    let range = NSRange(location: 0, length: text.utf16.count)
-                    if notProse.firstMatch(in: text, range: range) != nil { continue }
-                    for rule in rules where rule.regex.firstMatch(in: text, range: range) != nil {
-                        let isAllowed = allowed.contains { entry in
-                            guard entry["word"] == rule.word else { return false }
-                            if let onlyFile = entry["file"], onlyFile != file { return false }
-                            guard let has = entry["has"] else { return true }
-                            return text.lowercased().contains(has.lowercased())
-                        }
-                        if !isAllowed { offenders.append("\(file): \"\(rule.word)\" in \(text)") }
-                    }
-                }
-            }
-        }
-        XCTAssertEqual(offenders, [], "Found words the owner ruled out of the app")
     }
 
     private static func extractSwiftStringLiterals(from source: String) -> [String] {

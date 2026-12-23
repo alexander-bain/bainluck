@@ -187,13 +187,13 @@ enum ClipLoader12307 {
         }
     }
 
-    /// The observation clock, absolute: "3:42 PM PT" today, "Oct 15, 3:42 PM PT" otherwise.
+    /// The observation clock, absolute: "3:42 PM" today, "Oct 15, 3:42 PM" otherwise.
     static func clock(_ date: Date?, relativeTo now: Date) -> String? {
         guard let date else { return nil }
         if Calendar.current.isDate(date, inSameDayAs: now) {
-            return "\(date.formatted(date: .omitted, time: .shortened)) \(clockZoneLabel(for: date))"
+            return date.formatted(date: .omitted, time: .shortened)
         }
-        return "\(date.formatted(.dateTime.month(.abbreviated).day().hour().minute())) \(clockZoneLabel(for: date))"
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 
     static let session: URLSession = {

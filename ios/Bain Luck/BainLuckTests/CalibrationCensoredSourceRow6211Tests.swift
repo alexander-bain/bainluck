@@ -124,7 +124,7 @@ final class CalibrationCensoredSourceRow6211Tests: XCTestCase {
                        "measured first; the censored row joins the unranked tail")
         XCTAssertNotNil(vm.sourceRows.first?.ece)
         XCTAssertTrue(CalibrationRowOrdering.withheld(vm.sourceRows).isEmpty,
-                      "the 'no outcomes in this group' set is absence only")
+                      "the 'no outcomes in this cohort' set is absence only, as on web")
     }
 
     /// The default cohort is unchanged: DataGolf has no traded outcomes, so it is

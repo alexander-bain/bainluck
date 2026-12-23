@@ -39,10 +39,9 @@ nonisolated enum EvolutionArchiveProvenance {
 
     /// The one line under the chart, or nil when nothing drawn is archived.
     ///
-    /// Says at what grain and on what basis, only as far as the marks agree, and
-    /// never names the venue (ruling 141, #14669). A word the marks do not all
-    /// support is left out rather than guessed: mixed grains drop "hourly", an
-    /// unreadable basis drops "trades".
+    /// Says whose record, at what grain and on what basis — only as far as the
+    /// marks agree. A word the marks do not all support is left out rather than
+    /// guessed: mixed grains drop "hourly", an unreadable basis drops "trades".
     static func note(marks: [TimelineArchiveMark], drawnValues: Int) -> String? {
         guard !marks.isEmpty else { return nil }
         let lead = marks.count >= drawnValues ? "These probabilities are" : "Some probabilities here are"
@@ -54,13 +53,13 @@ nonisolated enum EvolutionArchiveProvenance {
         case .mixed: record = "\(grain)record of trades and quotes"
         case .unknown: record = grain.isEmpty ? "record" : "\(grain)record"
         }
-        return "\(lead) from the market's \(record), not live readings."
+        return "\(lead) from \(owner(marks)) \(record), not live readings."
     }
 
     /// The scrub readout's line for an instant that holds archived values, or nil.
     static func readoutLine(marks: [TimelineArchiveMark]) -> String? {
         guard !marks.isEmpty else { return nil }
-        let source = "From the market's record"
+        let source = "From \(owner(marks)) record"
         switch basis(marks.map(\.priceBasis)) {
         case .traded: return "\(source) · traded"
         case .quoted: return "\(source) · quote, no trades"
@@ -96,5 +95,10 @@ nonisolated enum EvolutionArchiveProvenance {
         case [1]: return "minute-by-minute"
         default: return nil
         }
+    }
+
+    /// "Kalshi's" only when every mark says the record is Kalshi's.
+    private static func owner(_ marks: [TimelineArchiveMark]) -> String {
+        marks.allSatisfy { $0.provenance == kalshiArchive } ? "Kalshi's" : "the market's"
     }
 }

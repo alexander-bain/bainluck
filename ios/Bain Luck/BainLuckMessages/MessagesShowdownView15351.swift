@@ -359,7 +359,7 @@ struct MessagesShowdownActiveRoundView15351: View {
                     .font(.caption.weight(.heavy))
                     .foregroundStyle(DS.textSecondaryReadable)
                 Spacer(minLength: 8)
-                Text("\(card.emoji) \(RodeoTopic14919.label(forServed: card.topic))")
+                Text("\(card.emoji) \(card.topic)")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                     .padding(.horizontal, 10)
