@@ -18,6 +18,7 @@ import math
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from decimal import Decimal
 from time import monotonic
 
 from sqlalchemy import select, update, text, func, or_
@@ -5477,6 +5478,106 @@ async def _regrade_kalshi_total_inversions():
     return stats
 
 
+#: "Under 2.5" / "over 2.5 goals" — the word, not a name that starts with it.
+_UNDER_OVER_RE = re.compile(r"^(under|over)(?![a-z])", re.IGNORECASE)
+
+
+def _under_over_line(name: str | None) -> tuple[str, str] | None:
+    """``(side, line)`` for an Under/Over or No/Yes leg, else ``None``. Pure.
+
+    ``line`` is every number the name carries, in order, so "Under 2.5" and
+    "Over 2.5" share a line and "Over 3.5" does not. A name with no number is
+    its own line, and Yes/No never shares one with Under/Over.
+    """
+    if name in ("Yes", "No"):
+        return ("over" if name == "Yes" else "under"), "yes/no"
+    word = _UNDER_OVER_RE.match(name or "")
+    if not word:
+        return None
+    return word.group(1).lower(), " ".join(re.findall(r"[0-9]+(?:\.[0-9]+)?", name))
+
+
+def _unders_holding_their_overs_value(legs) -> list:
+    """The Under/No legs of ONE market that hold their OWN Over/Yes value. Pure.
+
+    A line counts only when the market has exactly one Under and one Over at
+    it. Such an Under is turned when its value is the Over's (within 0.02), it
+    is a real price away from even, and turning it brings the pair NEARER to
+    adding up to one. That last clause is what makes a second run a no-op for
+    every pair: a turned leg fails it by construction, near even included.
+    """
+    lines: dict[str, dict[str, list]] = {}
+    for leg in legs:
+        found = _under_over_line(leg.name)
+        if found:
+            side, line = found
+            lines.setdefault(line, {"under": [], "over": []})[side].append(leg)
+    turned = []
+    for sides in lines.values():
+        if len(sides["under"]) != 1 or len(sides["over"]) != 1:
+            continue
+        leg, over = sides["under"][0], sides["over"][0]
+        if leg.cp is None or over.cp is None:
+            continue
+        u, o = Decimal(str(leg.cp)), Decimal(str(over.cp))
+        if not Decimal("0.001") < u < Decimal("0.999"):
+            continue
+        if Decimal("0.49") <= u <= Decimal("0.51"):
+            continue
+        if abs(u - o) >= Decimal("0.02") or abs(u + o - 1) <= abs(u - o):
+            continue
+        turned.append(leg)
+    return turned
+
+
+#: Legs of every market where an Under/No sits on the value of an Over/Yes that
+#: carries the same numbers. Only narrows what is read; the rule above decides.
+_UNDER_SIGNFLIP_LEGS_SQL = """
+    SELECT fo.id, fo.market_id, fo.name, fo.calibration_probability AS cp
+    FROM futures_outcomes fo
+    WHERE (fo.name ILIKE 'under%' OR fo.name ILIKE 'over%'
+           OR fo.name IN ('Yes', 'No'))
+      AND fo.market_id IN (
+          SELECT u.market_id
+          FROM futures_outcomes u
+          JOIN futures_markets m ON m.id = u.market_id
+          WHERE m.source = 'polymarket'
+            AND (u.name ILIKE 'under%' OR u.name = 'No')
+            AND u.calibration_probability > 0.001
+            AND u.calibration_probability < 0.999
+            AND (u.calibration_probability < 0.49
+                 OR u.calibration_probability > 0.51)
+            AND EXISTS (
+                SELECT 1 FROM futures_outcomes o
+                WHERE o.market_id = u.market_id
+                  AND o.id <> u.id
+                  AND (o.name ILIKE 'over%' OR o.name = 'Yes')
+                  AND o.calibration_probability IS NOT NULL
+                  AND ABS(u.calibration_probability
+                          - o.calibration_probability) < 0.02
+                  AND regexp_replace(u.name, '[^0-9.]+', ' ', 'g')
+                      = regexp_replace(o.name, '[^0-9.]+', ' ', 'g')
+            )
+      )
+"""
+
+#: One leg, and only while it still holds the value the rule was read on.
+_UNDER_SIGNFLIP_TURN_SQL = """
+    UPDATE futures_outcomes
+    SET calibration_probability = 1.0 - calibration_probability,
+        opening_probability = CASE
+            WHEN opening_probability IS NOT NULL
+                 AND opening_probability > 0.001
+                 AND opening_probability < 0.999
+            THEN 1.0 - opening_probability
+            ELSE opening_probability
+        END,
+        last_updated = NOW()
+    WHERE id = :id
+      AND calibration_probability = :cp
+"""
+
+
 async def _regrade_polymarket_under_signflip():
     """#137 Item 1: fix the Polymarket "Under"/"No" sign-flip class.
 
@@ -5498,50 +5599,34 @@ async def _regrade_polymarket_under_signflip():
     cp vs opening). The Over/Yes sibling is already correct, so flipping only the
     Under/No side restores sum≈1.
 
-    Safe + idempotent: only touches rows whose cp still equals the over sibling's
-    (the bug state); after the flip cp no longer matches, so a re-run is a no-op.
-    Excludes the both-sides=1.0 class (handled by the opening-artifact repair) and
-    the tiny 0.49–0.51 band (near-50/50, ~0 impact, the only oscillation risk).
+    #16296 — an Under is compared with ITS OWN Over and no other. It used to be
+    compared with every Over in the market, so a market with lines at 70/30 and
+    30/70 was wrong after one run and right after the next: 175 or 177 stored
+    chances turned over on 23 of 25 runs, under a note here that said a re-run
+    was a no-op. The rule is `_unders_holding_their_overs_value`; a market such
+    a run left wrong is put right by the first run of it, and stays.
+    Excludes the both-sides=1.0 class (handled by the opening-artifact repair).
     """
-    stats = {"cp_flipped": 0, "errors": []}
+    stats = {"markets_read": 0, "cp_flipped": 0, "errors": []}
     try:
         async with get_task_session() as session:
-            result = await session.execute(text("""
-                UPDATE futures_outcomes u
-                SET calibration_probability = 1.0 - u.calibration_probability,
-                    opening_probability = CASE
-                        WHEN u.opening_probability IS NOT NULL
-                             AND u.opening_probability > 0.001
-                             AND u.opening_probability < 0.999
-                        THEN 1.0 - u.opening_probability
-                        ELSE u.opening_probability
-                    END,
-                    last_updated = NOW()
-                FROM futures_markets m
-                WHERE u.market_id = m.id
-                  AND m.source = 'polymarket'
-                  AND (u.name ILIKE 'under%' OR u.name = 'No')
-                  AND u.calibration_probability IS NOT NULL
-                  AND u.calibration_probability > 0.001
-                  AND u.calibration_probability < 0.999
-                  AND (u.calibration_probability < 0.49
-                       OR u.calibration_probability > 0.51)
-                  AND EXISTS (
-                      SELECT 1 FROM futures_outcomes o
-                      WHERE o.market_id = u.market_id
-                        AND o.id <> u.id
-                        AND (o.name ILIKE 'over%' OR o.name = 'Yes')
-                        AND o.calibration_probability IS NOT NULL
-                        AND ABS(u.calibration_probability
-                                - o.calibration_probability) < 0.02
-                  )
-            """))
+            by_market: dict[int, list] = {}
+            for leg in (await session.execute(text(_UNDER_SIGNFLIP_LEGS_SQL))).all():
+                by_market.setdefault(leg.market_id, []).append(leg)
+            stats["markets_read"] = len(by_market)
+            for legs in by_market.values():
+                for leg in _unders_holding_their_overs_value(legs):
+                    result = await session.execute(
+                        text(_UNDER_SIGNFLIP_TURN_SQL), {"id": leg.id, "cp": leg.cp}
+                    )
+                    stats["cp_flipped"] += result.rowcount
             await session.commit()
-            stats["cp_flipped"] = result.rowcount
         if stats["cp_flipped"]:
             logger.info(
-                "Polymarket Under sign-flip re-grade (#137): flipped %d outcomes",
+                "Polymarket Under sign-flip re-grade (#137): flipped %d outcomes "
+                "in %d markets read",
                 stats["cp_flipped"],
+                stats["markets_read"],
             )
     except Exception as e:
         stats["errors"].append(str(e))
