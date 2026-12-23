@@ -1,0 +1,230 @@
+{
+"master": "a79e866c403e4e95ec53c9255d217d99c5d1c3e4",
+"pulls": [
+"16490"
+],
+"heads": {
+"16490": "6a36c8ac7da643675334b757863578f1270284a2"
+},
+"files": {
+"ios/Bain Luck/Bain Luck/Services/APIClient.swift": [
+"16490"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/TasteArenaViewModel.swift": [
+"16490"
+],
+"ios/Bain Luck/Bain Luck/Views/TasteArenaView.swift": [
+"16490"
+],
+"ios/Bain Luck/BainLuckTests/TasteArenaDealKey16313Tests.swift": [
+"16490"
+],
+"ios/Bain Luck/BainLuckTests/TasteArenaModeSwitchingTests.swift": [
+"16490"
+]
+},
+"baseline": "763cbca37ed2eb4cebe8918e00109433f86a3978",
+"variants": [],
+"full": "b5fa530e5bc24bc1e3a0892291365f1662c743ce",
+"suspects": [],
+"new": [],
+"core": [
+"AFightsTwoPercentsAgree6816Tests",
+"AGolfTournamentCardOpensThatTournament1471Tests",
+"APIClientFeedEditionTransport5105Tests",
+"APIClientFeedIdentityTests",
+"APIClientFeedStoreTests",
+"APIClientPublications4974Tests",
+"APageAndItsChartShareOneHistoryRead10090Tests",
+"ARigsTapsDoNotMintPersonalizationRowsTests",
+"ATouchdownOnTheChartShowsTheScoreItMade8565Tests",
+"AUFCCardOpensThatFightCard6667Tests",
+"AccountDeletionAppleGrant15370Tests",
+"AccountDeletionIsReachableAndHonest678Tests",
+"AccountDeletionRotatesSessionIdentity678Tests",
+"AskBainLuck12417Tests",
+"BugReportReceiptTests",
+"CalibrationMathTests",
+"CalibrationServedSourceLabels3393Tests",
+"ChartHistoryRange13606Tests",
+"ContainerDiscoveryServiceTests",
+"ContainerHubServiceTests",
+"ContainerHubTransientRetry108Tests",
+"DailyGameAccountSync15290Tests",
+"DailyGameBackTomorrowPendingE2_15268Tests",
+"DailyGameBoardIdentity555Tests",
+"DailyGameCall376TypedNamesTests",
+"DailyGameCardRating15018Tests",
+"DailyGamePackVersion545Tests",
+"DailyGameTrack3BoardSyncTests",
+"DetailReadClockExchange10090Tests",
+"DiscoverFeedAvailabilityTests",
+"DiscoverFuturesCardSumsTo100Tests",
+"DiscoverPrincipalGateTests",
+"EventPublicationAdoption4974Tests",
+"GroupingMachinery12288Tests",
+"InterruptedPricePairRecovery837Tests",
+"LeagueMarketsDecodeAgainstProduction888Tests",
+"MachineryProposalControls14353Tests",
+"MarketChartFastLoad14373Tests",
+"MetricKitForwarder12309Tests",
+"NativeAccountIsolationTests",
+"NativeLabelingDriftGateTests",
+"PlayDoorStats15594Tests",
+"PlayDoorWelcomeBack15310Tests",
+"PoliticsCardMoreCountIsThePagesCount9109Tests",
+"ProductionNetworkGuard15087Tests",
+"PublicationJourney4974Tests",
+"RacingFieldPageAdapter10868Tests",
+"RateLimitQuietRetry14911Tests",
+"ReduceMotionGuard12527Tests",
+"RenderedPercentContractTests",
+"RevisionRereadBypassesLocalCache837Tests",
+"RodeoAndShowdownRules14919Tests",
+"SearchNumberShortcuts15578Tests",
+"ServerBuiltFixturesDecodeTests",
+"SignOutDeviceDetach12569Tests",
+"SixCPIBlocksAreSixDistinctReleases2564Tests",
+"SportsFeedNetworkTraceTests",
+"SpotlightIndex10874Tests",
+"TasteArenaModeSwitchingTests",
+"TasteArenaReduceMotionTests",
+"TeamPageProbabilities6444Tests",
+"TheServedEvidenceContractDecidesWhereTheLineBreaks7878Tests",
+"TheWidestChartAsksForTheWholeRecoveredHistory683Tests",
+"UnifiedCategoryTemplate498ATests",
+"VerifiedTitleHistory10244Tests",
+"VerifiedTitleReconciliation9387Tests",
+"WatchDiscoveryHTTPTests"
+],
+"wide": [],
+"pics": [
+"SweepPicJArenaTests"
+],
+"extra": [
+{
+"sha": "9ea05e58a9f95e7336d4d60354146784104bb1a5",
+"key": "16490",
+"name": "plain master with only #16490 at 6a36c8ac7d",
+"classes": [],
+"need_minutes": 12,
+"mac": false,
+"pics": [
+"SweepPicJArenaTests"
+],
+"shots": "after",
+"groups": [
+[
+"ReduceMotionGuard12527Tests",
+"ProductionNetworkGuard15087Tests",
+"APIClientFeedStoreTests",
+"APIClientFeedEditionTransport5105Tests",
+"APIClientPublications4974Tests",
+"APageAndItsChartShareOneHistoryRead10090Tests",
+"AccountDeletionAppleGrant15370Tests",
+"ChartHistoryRange13606Tests",
+"ContainerDiscoveryServiceTests",
+"ContainerHubServiceTests",
+"DailyGameAccountSync15290Tests",
+"DailyGameBoardIdentity555Tests",
+"DailyGameCall376TypedNamesTests",
+"DailyGamePackVersion545Tests",
+"DailyGameTrack3BoardSyncTests",
+"DetailReadClockExchange10090Tests",
+"EventPublicationAdoption4974Tests",
+"InterruptedPricePairRecovery837Tests",
+"MachineryProposalControls14353Tests",
+"MarketChartFastLoad14373Tests",
+"PlayDoorStats15594Tests",
+"PlayDoorWelcomeBack15310Tests",
+"RateLimitQuietRetry14911Tests",
+"RevisionRereadBypassesLocalCache837Tests",
+"RodeoAndShowdownRules14919Tests",
+"SearchNumberShortcuts15578Tests",
+"ServerBuiltFixturesDecodeTests",
+"SignOutDeviceDetach12569Tests",
+"TheWidestChartAsksForTheWholeRecoveredHistory683Tests",
+"VerifiedTitleReconciliation9387Tests",
+"WatchDiscoveryHTTPTests",
+"AFightsTwoPercentsAgree6816Tests",
+"AGolfTournamentCardOpensThatTournament1471Tests",
+"APIClientFeedIdentityTests",
+"ARigsTapsDoNotMintPersonalizationRowsTests",
+"ATouchdownOnTheChartShowsTheScoreItMade8565Tests",
+"AUFCCardOpensThatFightCard6667Tests",
+"AccountDeletionIsReachableAndHonest678Tests",
+"AccountDeletionRotatesSessionIdentity678Tests",
+"AskBainLuck12417Tests",
+"BugReportReceiptTests",
+"CalibrationMathTests",
+"CalibrationServedSourceLabels3393Tests",
+"ContainerHubTransientRetry108Tests",
+"DailyGameBackTomorrowPendingE2_15268Tests",
+"DailyGameCardRating15018Tests",
+"DiscoverFeedAvailabilityTests",
+"DiscoverFuturesCardSumsTo100Tests",
+"DiscoverPrincipalGateTests",
+"GroupingMachinery12288Tests",
+"LeagueMarketsDecodeAgainstProduction888Tests",
+"MetricKitForwarder12309Tests",
+"NativeAccountIsolationTests",
+"PoliticsCardMoreCountIsThePagesCount9109Tests",
+"PublicationJourney4974Tests",
+"RacingFieldPageAdapter10868Tests",
+"RenderedPercentContractTests",
+"NativeLabelingDriftGateTests",
+"SixCPIBlocksAreSixDistinctReleases2564Tests",
+"SportsFeedNetworkTraceTests",
+"SpotlightIndex10874Tests",
+"TeamPageProbabilities6444Tests",
+"TheServedEvidenceContractDecidesWhereTheLineBreaks7878Tests",
+"UnifiedCategoryTemplate498ATests",
+"VerifiedTitleHistory10244Tests"
+]
+],
+"leave_minutes": 0,
+"first": [
+"TasteArenaDealKey16313Tests",
+"TasteArenaModeSwitchingTests",
+"TasteArenaReduceMotionTests"
+],
+"first_minutes": 4,
+"env": null,
+"baseline_of": null
+},
+{
+"sha": "161a07d9dd98d79038855ec6a6010c79167daf07",
+"key": "master",
+"name": "plain master",
+"classes": [],
+"need_minutes": 12,
+"mac": false,
+"pics": [
+"SweepPicJArenaTests"
+],
+"shots": "before",
+"groups": [
+[
+"TasteArenaModeSwitchingTests",
+"TasteArenaReduceMotionTests"
+]
+],
+"leave_minutes": 0,
+"first": null,
+"first_minutes": 7,
+"env": null,
+"baseline_of": [
+"16490"
+]
+}
+],
+"mid": [],
+"after_only": [],
+"after_only_classes": [],
+"only_steps": true,
+"scratch_in_trees": true,
+"limit_minutes": 28,
+"workers": 1,
+"wide_minutes": 14,
+"baseline_reserve_minutes": 22
+}
