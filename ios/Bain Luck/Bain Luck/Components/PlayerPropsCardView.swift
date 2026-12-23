@@ -716,7 +716,7 @@ struct PlayerPropsCardView: View {
                 Section("Market") {
                     Text("\(item.card.name) · \(item.group.type)")
                         .font(.subheadline)
-                    Link("Full contract terms",
+                    Link("Kalshi's full contract terms",
                          destination: PlayerPropsFamily.participationRuleTermsURL)
                         .font(.subheadline)
                 }

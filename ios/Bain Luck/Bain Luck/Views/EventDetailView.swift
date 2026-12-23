@@ -1891,7 +1891,6 @@ struct EventDetailView: View {
                 priceStreamingEligible: priceStreamingEligible,
                 lastReceivedAt: vm.priceActivity?.receivedAt,
                 confirmedAt: vm.event.flatMap { vm.displayedConfirmation($0) },
-                priceObservedAt: vm.event.flatMap { vm.displayedProbabilityObservedAt($0) }?.ISO8601Format(),
                 revealForecast: revealForecast11296
             )
         }
@@ -2683,7 +2682,7 @@ struct EventDetailView: View {
         if event.startIsTbd == true {
             if let tbd = RelativeTimeText.tbdText(for: event.commenceTime, relativeDays: false) { parts.append(tbd) }
         } else if let date = event.commenceTime?.asDate {
-            parts.append("\(date.formatted(.dateTime.month(.abbreviated).day().hour().minute())) \(clockZoneLabel(for: date))")
+            parts.append(date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -3207,12 +3206,12 @@ struct EventDetailView: View {
                             Image(systemName: "clock")
                                 .font(.system(size: text10Size12312))
                             if isFinished {
-                                Text("Final · \(date, format: .dateTime.month(.abbreviated).day().hour().minute()) \(clockZoneLabel(for: date))")
+                                Text("Final · \(date, format: .dateTime.month(.abbreviated).day().hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
                                     .fixedSize(horizontal: false, vertical: true)
                             } else if isLive {
-                                Text("Started \(date, format: .dateTime.hour().minute()) \(clockZoneLabel(for: date))")
+                                Text("Started \(date, format: .dateTime.hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -3224,7 +3223,7 @@ struct EventDetailView: View {
                                 // the identical sentence it prints for a fixture
                                 // next week. It DID start; the date stays
                                 // because the day is the surprising part.
-                                Text("Started \(date, format: .dateTime.month(.abbreviated).day()) at \(date, format: .dateTime.hour().minute()) \(clockZoneLabel(for: date))")
+                                Text("Started \(date, format: .dateTime.month(.abbreviated).day()) at \(date, format: .dateTime.hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -3237,7 +3236,7 @@ struct EventDetailView: View {
                                     .fontWeight(.medium)
                                     .fixedSize(horizontal: false, vertical: true)
                             } else {
-                                Text("\(date, format: .dateTime.month(.abbreviated).day()) at \(date, format: .dateTime.hour().minute()) \(clockZoneLabel(for: date))")
+                                Text("\(date, format: .dateTime.month(.abbreviated).day()) at \(date, format: .dateTime.hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
                                     .fixedSize(horizontal: false, vertical: true)

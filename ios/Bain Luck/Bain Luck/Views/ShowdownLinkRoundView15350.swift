@@ -251,7 +251,7 @@ struct ShowdownLinkRoundView15350: View {
                 .accessibilityIdentifier("showdown15350.cardCount")
 
             VStack(alignment: .leading, spacing: 12) {
-                Text(RodeoTopic14919.label(forServed: card.topic))
+                Text(card.topic)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)

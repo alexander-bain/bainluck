@@ -122,10 +122,6 @@ final class Ruling201ChartScaleAndHeaderTests: XCTestCase {
             50.0,
             "Ruling 202-A: field peaking at 28% keeps 0-to-50% ceiling above the leader, not 0-to-100%"
         )
-        // #13255: two lower steps, so a leader near 7% or 17% fills its box.
-        for (peak, ceiling) in [(7.0, 10.0), (8.0, 10.0), (16.67, 20.0), (18.0, 20.0), (18.5, 30.0)] {
-            XCTAssertEqual(ChartScaleRule201.futuresCeilingPercent(peakPercent: peak), ceiling, "peak \(peak)%")
-        }
     }
 
     // MARK: - 2. Header At Rest Has Zero Legend & Zero Tap-Hint Lines; Scrub Still Works

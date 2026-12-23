@@ -314,7 +314,7 @@ extension ProbabilityAnswer10873 {
             return RelativeTimeText.tbdText(for: commenceTime, relativeDays: false)
         }
         guard let date = commenceTime?.asDate else { return nil }
-        return "\(date.formatted(.dateTime.month(.abbreviated).day().hour().minute())) \(clockZoneLabel(for: date))"
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 
     // MARK: - Markets
@@ -341,8 +341,6 @@ extension ProbabilityAnswer10873 {
             return Self(kind: .noResult,
                         text: "\(market.name) has closed. The result for \(outcome.name) is not known.\(recorded)",
                         figure: nil)
-        case .voided:
-            return Self(kind: .noResult, text: "\(market.name) was voided. Neither side won.", figure: nil)
         case .none:
             return Self(kind: .unavailable,
                         text: "\(market.name): Bain Luck has no probability for \(outcome.name) right now.",

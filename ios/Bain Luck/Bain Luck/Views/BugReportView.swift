@@ -396,7 +396,7 @@ struct BugReportView: View {
                     // the question "did my last one go through?" is answerable
                     // on arrival rather than from memory.
                     if !submitted, let prior = priorReceipt {
-                        Text("Last report sent: #\(prior.id) · \(prior.submittedAt.formatted(date: .abbreviated, time: .shortened)) \(clockZoneLabel(for: prior.submittedAt))")
+                        Text("Last report sent: #\(prior.id) · \(prior.submittedAt.formatted(date: .abbreviated, time: .shortened))")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal)

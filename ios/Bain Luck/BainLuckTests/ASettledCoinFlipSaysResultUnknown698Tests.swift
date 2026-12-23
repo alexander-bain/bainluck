@@ -84,7 +84,7 @@ final class ASettledCoinFlipSaysResultUnknown698Tests: XCTestCase {
         // A verdict word this build does not know, a non-string verdict, a
         // missing basis: the outcome still decodes and the row says unknown.
         for display in [
-            #"{"verdict":"a_new_word","basis":"a_new_basis"}"#,
+            #"{"verdict":"void","basis":"a_new_basis"}"#,
             #"{"verdict":7,"basis":["x"]}"#,
             #"{"basis":"stored_terminal_agreement"}"#,
             #"{}"#,
@@ -252,41 +252,6 @@ final class ASettledCoinFlipSaysResultUnknown698Tests: XCTestCase {
         XCTAssertNil(SettledResultDisplay698.certainty(midrange, marketSource: "kalshi", marketStatus: "resolved"))
     }
 
-    // MARK: - #12656: a voided market
-
-    /// The venue called the market off. Whatever price or grade was stored, no row
-    /// says Won or Lost, nobody wears the badge, and no number is printed.
-    @MainActor
-    func testAVoidedMarketSaysNeitherSideWonAndPrintsNoNumber() throws {
-        let void: [String: Any] = ["settlement_display": ["verdict": "void", "basis": "venue_voided"]]
-        let m = try market("62134744", .contract, edit: [
-            234738381: void.merging(["is_winner": true]) { _, new in new }, 234738382: void,
-        ])
-        XCTAssertEqual(SettledResultDisplay698.voidedWords, "Voided · neither side won")
-        for row in m.outcomes {
-            let value = FuturesDetailRowValue.of(row, marketStatus: m.status, marketSource: m.source)
-            XCTAssertEqual(value, .voided, row.name)
-            XCTAssertFalse(value.printsMovement)
-            XCTAssertTrue(SettledResultDisplay698.isVoided(row, in: m), row.name)
-            XCTAssertFalse(SettledResultDisplay698.heroWearsWinnerBadge(row, in: m), row.name)
-        }
-        XCTAssertEqual(SettledResultDisplay698.board(m), .all)
-        XCTAssertNil(FeedFuturesData(savedPinDetail: m).winner)
-
-        let shared = futuresDetailShareMessage(m)
-        XCTAssertFalse(shared.contains("%") || shared.contains("won"), shared)
-        let spoken = ProbabilityAnswer10873.market(m, outcomeID: m.outcomes[0].id)
-        XCTAssertTrue(spoken.text.hasSuffix("was voided. Neither side won."), spoken.text)
-        XCTAssertNil(spoken.figure)
-    }
-
-    /// The served word is the answer on any venue. An open market is never voided.
-    func testAVoidFromAnotherVenueReadsTheSameAndAnOpenMarketDoesNot() throws {
-        let o = try outcome(#"{"id":1,"name":"Yes","probability":0.5,"is_winner":false,"resolution_source":"api_settlement","settlement_display":{"verdict":"void","basis":"venue_voided"}}"#)
-        XCTAssertEqual(FuturesDetailRowValue.of(o, marketStatus: "resolved", marketSource: "kalshi"), .voided)
-        XCTAssertEqual(FuturesDetailRowValue.of(o, marketStatus: "open", marketSource: "kalshi"), .price(0.5))
-    }
-
     // MARK: - The page reads these decisions (static: no SwiftUI render here)
 
     private func pageSource() throws -> String {
@@ -306,7 +271,6 @@ final class ASettledCoinFlipSaysResultUnknown698Tests: XCTestCase {
         XCTAssertTrue(row.contains("marketSource: marketSource)"))
         XCTAssertTrue(row.contains("case .resultUnknown(let lastRecorded):"))
         XCTAssertTrue(row.contains("Text(\"Result unknown\")"))
-        XCTAssertTrue(row.contains("Text(SettledResultDisplay698.voidedWords)"))
         XCTAssertTrue(row.contains("Last recorded"))
         XCTAssertTrue(source.contains("marketSource: market.source"))
     }
@@ -319,7 +283,6 @@ final class ASettledCoinFlipSaysResultUnknown698Tests: XCTestCase {
         let hero = String(source[start.upperBound..<end.lowerBound])
         XCTAssertTrue(hero.contains("SettledResultDisplay698.isUnknown("))
         XCTAssertTrue(hero.contains("if heroResultUnknown {"))
-        XCTAssertTrue(hero.contains("heroVoided ? SettledResultDisplay698.voidedWords"))
         XCTAssertTrue(hero.contains("SettledResultDisplay698.heroWearsWinnerBadge(leader, in: market)"))
         XCTAssertFalse(hero.contains("leader.isWinner == true"), "`is_winner` alone does not crown")
     }

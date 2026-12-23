@@ -444,13 +444,10 @@ final class DailyGameViewModel12619: ObservableObject {
         let day = DailyGameBadge625A.pacificDayString(for: date)
         if accountUserID != nil, let accountDays = restoredAccountDaysPlayed {
             if accountDays > 0 {
-                // A game finished on this phone counts at once. The account read says whether it already
-                // holds today, so today is added only until it does, and never twice.
-                let today = hasCompletedTodayOnDevice(date: date) && restoredAccountIncludesDayPT != day ? 1 : 0
                 return PlayDoorWelcomeBackSummary15310(
                     givenName: playerGivenName,
-                    gamesPlayed: accountDays + today,
-                    streakDays: max(0, restoredAccountStreak) + today
+                    gamesPlayed: accountDays,
+                    streakDays: max(0, restoredAccountStreak)
                 )
             }
             guard hasFinishedAnyGameOnDevice(date: date) else { return nil }
@@ -597,12 +594,11 @@ final class DailyGameViewModel12619: ObservableObject {
         excludeUnusableToday: Bool = false
     ) {
         let serverClaimsToday = response.dailyPlayed == true || response.dailyGame != nil
-        // A saved result this phone cannot open is offered again, so both numbers leave today out.
-        let leftOut = (excludeUnusableToday && serverClaimsToday) ? 1 : 0
         if let rawDays = response.dailyDaysPlayed ?? (response.dailyGame != nil ? 1 : nil) {
-            restoredAccountDaysPlayed = max(0, rawDays - leftOut)
+            let adjusted = (excludeUnusableToday && serverClaimsToday) ? rawDays - 1 : rawDays
+            restoredAccountDaysPlayed = max(0, adjusted)
         }
-        restoredAccountStreak = max(0, response.dailyStreak - leftOut)
+        restoredAccountStreak = max(0, response.dailyStreak)
         restoredAccountFetchedDayPT = response.dayPt ?? defaultDayPT
         if !excludeUnusableToday && serverClaimsToday {
             restoredAccountIncludesDayPT = response.dayPt ?? defaultDayPT

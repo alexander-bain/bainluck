@@ -26,9 +26,6 @@ nonisolated struct MyStuffMarketItem295A: Identifiable, Sendable {
     let sourceMark: SourceMark?
     var isTeamSubject: Bool = false
     var twoOutcomeRows: [TwoOutcomePairDisplay15205.Row] = []
-    /// #16327: the whole number the server fitted for this reading (0.504 can be served as 51).
-    /// The row prints it, as the market's own page does; nil rounds `probability`.
-    var renderedPercent: Int? = nil
 
     /// Draw a team crest on a My Stuff market row only when the row has an explicit crest URL
     /// or represents a team with a known crest (#14350 — never draw fake team initials for non-team rows).
@@ -637,8 +634,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                         movementNote: move.text,
                         sourceMark: rawMarket.sourceMark,
                         isTeamSubject: rawMarket.isTeamSubject,
-                        twoOutcomeRows: rawMarket.twoOutcomeRows,
-                        renderedPercent: rawMarket.renderedPercent
+                        twoOutcomeRows: rawMarket.twoOutcomeRows
                     )
                 }
                 appendMarket(item)
@@ -683,10 +679,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                             changePoints: move?.points,
                             movementNote: move?.text,
                             sourceMark: f.sourceMark,
-                            twoOutcomeRows: twoPair,
-                            renderedPercent: MyStuffLandingViewModel295A.servedPercent16327(
-                                name: top.0, probability: prob, in: f.topOutcomes
-                            )
+                            twoOutcomeRows: twoPair
                         )
                     )
                 }
@@ -1751,8 +1744,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                                     changePoints: move?.points,
                                     movementNote: move?.text,
                                     sourceMark: top.sourceMark ?? feed.sourceMark,
-                                    twoOutcomeRows: twoPair,
-                                    renderedPercent: top.renderedPercent
+                                    twoOutcomeRows: twoPair
                                 )
                             )
                         case .unsupported:
@@ -1793,8 +1785,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                         probability: prob,
                         changePoints: move?.points,
                         movementNote: move?.text,
-                        sourceMark: leader.sourceMark,
-                        renderedPercent: leader.renderedPercent
+                        sourceMark: leader.sourceMark
                     )
                 )
             case .tournament, .concept:
@@ -1828,8 +1819,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                                 movementNote: move?.text,
                                 sourceMark: nil,
                                 isTeamSubject: false,
-                                twoOutcomeRows: twoPair,
-                                renderedPercent: lead.renderedPercent
+                                twoOutcomeRows: twoPair
                             )
                         )
                     }
@@ -1875,8 +1865,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                             changePoints: nil,
                             movementNote: nil,
                             sourceMark: nil,
-                            twoOutcomeRows: twoPair,
-                            renderedPercent: top.renderedPercent
+                            twoOutcomeRows: twoPair
                         )
                     )
                 }
@@ -1887,17 +1876,6 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             }
         }
         return pack
-    }
-
-    /// #16327: the whole number served for exactly this reading. A followed team's own row carries
-    /// its raw chance, which a card may show on another scale, so a number is taken only from an
-    /// outcome with the same name and the same chance.
-    nonisolated static func servedPercent16327(
-        name: String,
-        probability: Double,
-        in outcomes: [FeedFuturesOutcome]?
-    ) -> Int? {
-        outcomes?.first(where: { $0.name == name && $0.probability == probability })?.renderedPercent
     }
 
     nonisolated static func cleanMarketTitle(_ raw: String) -> String {

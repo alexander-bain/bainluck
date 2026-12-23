@@ -272,13 +272,6 @@ nonisolated struct FuturesParentLadderRef: Decodable, Equatable, Sendable {
     let name: String?
 }
 
-/// #15292 — another venue's open next-team board for the same player, which Search
-/// folded under one row. `closes` is that board's own closing date.
-nonisolated struct FuturesRelatedBoardRef: Decodable, Equatable, Sendable {
-    let id: Int
-    let closes: String?
-}
-
 nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     let id: Int
     let name: String
@@ -327,8 +320,6 @@ nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     /// #15187: provider grouping key and parent board reference when `marketType == "container_member"`.
     var groupId: String? = nil
     var parentLadder: FuturesParentLadderRef? = nil
-    /// #15292: absent unless a second board for the same player is open.
-    var relatedBoard: FuturesRelatedBoardRef? = nil
 }
 
 /// #9387 — the provider-backed question a verified response answers. Every field
@@ -588,8 +579,7 @@ nonisolated struct ProbabilityTimelineResponse: Decodable, Sendable {
     /// `var` only so `VerifiedTitleHistory.drawing(_:over:)` can put `/history`'s
     /// consensus lines on a copy (#10244), with the coverage keys measured off them.
     var timeline: [TimelineEntry]
-    /// `var` so a newer read's numbers can sit on a longer history (#14007).
-    var outcomes: [TimelineOutcomeMeta]
+    let outcomes: [TimelineOutcomeMeta]
 
     /// How much of the requested window this market was ACTUALLY observed for,
     /// and on how many distinct instants (#7077, live/399's producer half).
@@ -618,12 +608,6 @@ nonisolated struct ProbabilityTimelineResponse: Decodable, Sendable {
     /// much of the venue's record was recovered (`EvolutionFullRange683.swift`).
     /// `var` so a verified chart can carry `/history`'s block with its lines.
     @LenientDecode var historyRange: FuturesHistoryRange? = nil
-    /// #14007 — only on a SHORTER chart sent because the one asked for was not ready: the hours
-    /// it does reach back, whether the rest is being prepared, and how long to wait before asking
-    /// again. `var` for the same reason as `historyRange`.
-    @LenientDecode var servedHours: Int? = nil
-    @LenientDecode var preparingFullRange: Bool? = nil
-    @LenientDecode var retryAfterSeconds: Double? = nil
     /// #12633 — what `/probability-timeline` says about its own venue-history block.
     /// When `scale == "venue_yes_probability_raw"` and `pointsServed > 0`, raw venue
     /// YES points sit on an unnormalized footing that can disagree with a normalized
