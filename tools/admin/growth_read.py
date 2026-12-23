@@ -284,24 +284,28 @@ def render_step_shares(
     def enough(count: int) -> str:
         return "yes" if count >= at_least else "no"
 
+    # `arrived` is what every share is a share of. Asking for it as well adds its
+    # own row and column, and changes no other number.
+    steps = list(dict.fromkeys(steps))
+    taps = [step for step in steps if step != "arrived"]
+
     # A step's share is of the people who arrived by a door that sends it: the
     # app's arrivals say nothing about a button only the website has.
     every_door = list(funnel.get("doors") or [])
     doors = [
-        d for d in every_door if any((d.get("totals") or {}).get(s) for s in steps)
+        d for d in every_door if any((d.get("totals") or {}).get(s) for s in taps)
     ] or every_door
-    arrived = _sum_doors(doors, "arrived")
-    counts = {step: _sum_doors(doors, step) for step in steps}
-    together = sum(counts.values())
+    counts = {step: _sum_doors(doors, step) for step in ("arrived", *taps)}
+    arrived = counts["arrived"]
+    together = sum(counts[step] for step in taps)
 
+    # The days add up the same keys as the window, each of them once.
     by_day: dict[str, dict[str, int]] = {}
     for door in doors:
         for row in door.get("per_day") or []:
-            day = by_day.setdefault(str(row.get("day")), {})
-            for step in ("arrived", *steps):
-                day[step] = day.get(step, 0) + int(
-                    (row.get("counts") or {}).get(step) or 0
-                )
+            day = by_day.setdefault(str(row.get("day")), dict.fromkeys(counts, 0))
+            for step in counts:
+                day[step] += int((row.get("counts") or {}).get(step) or 0)
 
     lines = [
         "Shares-only step read (safe to post on GitHub; base sizes are shown in bands, with no raw counts).",
@@ -318,10 +322,11 @@ def render_step_shares(
         "|---|---:|---:|---|",
     ]
     for step in steps:
+        of_these = "" if step == "arrived" else f"{share(counts[step], together)} "
         lines.append(
-            f"| `{step}` | {share(counts[step], arrived)} | {share(counts[step], together)} | {enough(counts[step])} |"
+            f"| `{step}` | {share(counts[step], arrived)} | {of_these}| {enough(counts[step])} |"
         )
-    if len(steps) > 1:
+    if len(taps) > 1:
         lines.append(
             f"| All of these together | {share(together, arrived)} | | {enough(together)} |"
         )
@@ -329,7 +334,7 @@ def render_step_shares(
     days = [
         day
         for day in sorted(by_day, reverse=True)
-        if any(by_day[day][s] for s in steps)
+        if any(by_day[day][s] for s in taps or steps)
     ]
     lines.extend(["", "## By day (share of that day's arrivals)", ""])
     if not days:
@@ -397,6 +402,8 @@ def main() -> int:
         help="With --steps: say yes or no to 'counted at least this many times' (default 100).",
     )
     args = parser.parse_args()
+    if args.at_least < 1:
+        parser.error("--at-least needs a whole number of 1 or more")
 
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)

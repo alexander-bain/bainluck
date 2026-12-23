@@ -207,3 +207,104 @@ def test_an_unknown_step_or_an_unread_funnel_never_prints_as_zero(tmp_path, monk
     with pytest.raises(SystemExit, match="could not be read \\(table_missing\\)"):
         _run_steps(mod, tmp_path, monkeypatch, unread, "--steps", "tell_app")
     assert not (tmp_path / "out" / "growth-read-steps.md").exists()
+
+
+def _row(report: str, first: str) -> list[str]:
+    """The cells of the table row whose first cell is `first`."""
+    line = next(ln for ln in report.splitlines() if ln.startswith(f"| {first} |"))
+    return [cell.strip() for cell in line[1:-1].split("|")]
+
+
+def _one_day(arrived: int, answered: int, by_another_door: int = 5003) -> dict:
+    """A window of one day, so the day's row and the window's row have the same input."""
+
+    def door(name: str, counts: dict) -> dict:
+        return {"door": name, "totals": counts, "per_day": [{"day": "2020-05-02", "counts": counts}]}
+
+    return {
+        "available": True,
+        "start_day": "2020-05-02",
+        "end_day": "2020-05-02",
+        "steps": [*_STEPS, "first_card_answered"],
+        "doors": [
+            door("G", {"arrived": arrived, "first_card_answered": answered}),
+            # This door never sends the step, so its arrivals are not the step's base.
+            door("S", {"arrived": by_another_door}),
+        ],
+        "campaigns": [],
+    }
+
+
+def _render(mod, funnel: dict, steps: list[str], at_least: int = 100) -> str:
+    return mod.render_step_shares(funnel=funnel, steps=steps, at_least=at_least, report_day="2020-05-03")
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        ["first_card_answered"],
+        ["arrived", "first_card_answered"],
+        ["first_card_answered", "arrived"],
+        ["arrived", "first_card_answered", "arrived", "first_card_answered"],
+    ],
+)
+def test_a_day_and_the_window_agree_with_arrived_asked_for_or_not(asked):
+    report = _render(_load_growth_read(), _one_day(1038, 519), asked)
+    day = dict(zip(_row(report, "Day"), _row(report, "2020-05-02")))
+    expected = {"arrived": "100.0%", "first_card_answered": "50.0%"}
+    for step in asked:
+        assert _row(report, f"`{step}`")[1] == expected[step]
+        assert day[f"`{step}`"] == expected[step]
+    # Arrivals are the base and not an answer, so one step was asked about.
+    assert _row(report, "`first_card_answered`")[2] == "100.0%"
+    assert "All of these together" not in report
+
+
+def test_asking_for_arrived_too_changes_no_other_number():
+    mod = _load_growth_read()
+    answers = ["tell_app", "tell_email", "tell_none"]
+    plain = _render(mod, _funnel_with_answers(), answers)
+    with_base = _render(mod, _funnel_with_answers(), ["arrived", *answers])
+    assert _row(with_base, "`arrived`") == ["`arrived`", "100.0%", "", "yes"]
+    for first in (*(f"`{step}`" for step in answers), "All of these together"):
+        assert _row(with_base, first) == _row(plain, first)
+    for day in ("2020-05-02", "2020-05-01"):
+        cells = _row(with_base, day)
+        assert cells[:2] + cells[3:] == _row(plain, day)
+    assert "2020-04-30" not in with_base
+
+
+@pytest.mark.parametrize(
+    ("arrived", "answered", "share", "enough"),
+    [
+        (1038, 99, "9.5%", "no"),
+        (1038, 100, "9.6%", "yes"),
+        (1038, 101, "9.7%", "yes"),
+        (50, 25, "50.0%", "no"),
+        (49, 25, "too few to say", "no"),
+        (1038, 0, "0.0%", "no"),
+        (0, 0, "too few to say", "no"),
+    ],
+)
+def test_the_edges_of_the_threshold_and_of_the_base(arrived, answered, share, enough):
+    report = _render(_load_growth_read(), _one_day(arrived, answered, by_another_door=0), ["first_card_answered"])
+    row = _row(report, "`first_card_answered`")
+    assert (row[1], row[3]) == (share, enough)
+    if answered:
+        assert _row(report, "2020-05-02")[2] == share
+    else:
+        assert "None of these steps was counted on any day in this window." in report
+    if not arrived:
+        assert "base size: **none**" in report
+
+
+def test_a_threshold_under_one_is_refused_before_anything_is_read(tmp_path, monkeypatch, capsys):
+    mod = _load_growth_read()
+    monkeypatch.setattr(mod, "_run_readonly", lambda *_args: pytest.fail("read before the threshold was checked"))
+    argv = ["growth_read.py", "--out-dir", str(tmp_path / "out"), "--steps", "tell_app", "--at-least", "0"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as refused:
+        mod.main()
+    assert refused.value.code == 2
+    assert "--at-least needs a whole number of 1 or more" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
