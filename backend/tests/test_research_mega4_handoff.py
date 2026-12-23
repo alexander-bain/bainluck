@@ -2,6 +2,7 @@ import json
 import sys
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -222,6 +223,24 @@ def test_daily_split():
         h.reserve_daily(rows, days=days, blocked=set())
 
 
+class Links:
+    def __init__(self):
+        self.parent = {}
+
+    def find(self, k):
+        while self.parent.setdefault(k, k) != k:
+            k = self.parent[k]
+        return k
+
+    def join(self, keys):
+        roots = {self.find(k) for k in keys}
+        for r in roots:
+            self.parent[r] = min(roots)
+
+    def add(self, x):
+        self.find(("atom", x["atom_id"]))
+
+
 @pytest.mark.parametrize("subject", ["sem__primary_entity", "sem__secondary_entity"])
 @pytest.mark.parametrize(
     "field",
@@ -235,29 +254,11 @@ def test_daily_split():
 )
 @pytest.mark.parametrize("reserved", [True, False])
 def test_exposure_connectors(subject, field, reserved):
-    from types import SimpleNamespace
-
-    class Links:
-        def __init__(self):
-            self.parent = {}
-
-        def find(self, k):
-            while self.parent.setdefault(k, k) != k:
-                k = self.parent[k]
-            return k
-
-        def join(self, keys):
-            roots = {self.find(k) for k in keys}
-            for r in roots:
-                self.parent[r] = min(roots)
-
-        def add(self, x):
-            self.find(("atom", x["atom_id"]))
-
     block = {("atom", "a")}
     a = SimpleNamespace(
         atoms={"a": {"atom_id": "a", subject: "Alpha Beta"}},
         groups=Links(),
+        extra=SimpleNamespace(choices=set()),
         seen=set() if reserved else block,
         reserved=block if reserved else set(),
     )
@@ -285,3 +286,75 @@ def test_exposure_connectors(subject, field, reserved):
 
             r = h.pool_counts(a, files, through=START)
             assert r["outside_known"] == r["window_groups"] == 1 and r["certified"] == 0
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("resolved", [False, True])
+@pytest.mark.parametrize("kind", [None, "binary_market", "field_market"])
+def test_comparison_first_seen_in_later_catalog(reverse, resolved, kind):
+    from tools.research_loop.exposure import choice_identity
+
+    key = choice_identity("fun:example:late")
+    binding = SimpleNamespace(choices={key}, resolved={key} if resolved else set())
+    a = SimpleNamespace(
+        atoms={},
+        groups=Links(),
+        seen=set(),
+        reserved=set(),
+        extra=binding,
+    )
+
+    def row(k, source, external, **kw):
+        return {
+            "source": source,
+            "external_id": external,
+            "atom_id": k,
+            "volume_24h": 1,
+            "p_market": 0.3,
+            "resolution_date": END,
+            **kw,
+        }
+
+    shown = row("a", "example", "late", sem__secondary_entity="Alpha Beta")
+    if resolved:
+        # An unavailable connector still excludes its related candidate.
+        shown["volume_24h"] = 0
+    if kind is not None:
+        shown["atom_kind"] = kind
+    rows = [
+        shown,
+        row("b", "example", "other", primary_entity="ALPHA-BETA"),
+        row("c", "another", "late"),
+        row("d", "example", "different"),
+    ]
+    if reverse:
+        rows.reverse()
+
+    def files(path):
+        return [] if path.endswith(".jsonl") else {"markets": rows}
+
+    counts = h.pool_counts(a, files, through=START)
+    assert counts["raw"] == 4
+    assert counts["outside_known"] == counts["components"] == 2
+    assert counts["window"] == counts["window_groups"] == 2
+    assert counts["certified"] == 0
+    assert binding.choices == {key}
+    assert binding.resolved == ({key} if resolved else set())
+    assert not a.groups.parent and not a.seen and not a.reserved
+
+
+@pytest.mark.parametrize("bindings", [None, {"fun:example:raw"}, "unknown"])
+def test_absent_or_malformed_exposure_index_is_not_empty_history(bindings):
+    a = SimpleNamespace(
+        atoms={},
+        groups=Links(),
+        seen=set(),
+        reserved=set(),
+        extra=SimpleNamespace(choices=bindings),
+    )
+
+    def files(path):
+        return [] if path.endswith(".jsonl") else {"markets": []}
+
+    with pytest.raises(ValueError, match="handoff evidence"):
+        h.pool_counts(a, files, through=START)
