@@ -7676,6 +7676,7 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         ESPN_ID_RELEASED_TAG_PREFIX,
         released_espn_id,
         replaced_player,
+        same_kind_competitions,
         with_held_competitions,
         authority_write,
         games_line_write,
@@ -7766,14 +7767,18 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         logger.warning("Tennis ESPN sync: authority dark, both tours failed: %s", errors)
         return {"status": "authority_dark", **stats}
 
-    competitions = espn_tennis.scoreboard_competitions(payloads)
+    # Singles AND doubles (#12450). A doubles match both venues list was two
+    # rows for good, because no pass here ever read the draw it is in.
+    competitions = espn_tennis.scoreboard_competitions(
+        payloads, slugs=espn_tennis.SINGLES_SLUGS + espn_tennis.DOUBLES_SLUGS
+    )
     stats["competitions"] = len(competitions)
     by_id = {c["espn_competition_id"]: c for c in competitions}
 
     if not competitions:
-        # A 200 that mentions no singles competition is an empty answer wearing
-        # a 200 — no tournament today, or a scoreboard that has rolled over.
-        logger.info("Tennis ESPN sync: no singles competitions on the board")
+        # A 200 that mentions no competition is an empty answer wearing a 200
+        # — no tournament today, or a scoreboard that has rolled over.
+        logger.info("Tennis ESPN sync: no competitions on the board")
         return {"status": "no_competitions", **stats}
 
     now = datetime.now(timezone.utc)
@@ -7926,9 +7931,19 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                 # Without it, 58 competitions were claimed by more than one of
                 # our events and the authority write became a channel for
                 # copying the US Open's state onto a Cincinnati row.
+                #
+                # `same_kind_competitions` keeps a doubles row on the doubles
+                # draws and every other row on the singles ones (#12450): a pair
+                # written with full names holds every word of each player's own.
+                ours = [event.home_team_name, event.away_team_name]
                 receipt = anchor_receipt(
-                    [event.home_team_name, event.away_team_name],
-                    generic_competitions if event.id in generic_ids else competitions,
+                    ours,
+                    same_kind_competitions(
+                        ours,
+                        generic_competitions
+                        if event.id in generic_ids
+                        else competitions,
+                    ),
                     our_commence_time=event.commence_time,
                 )
             except Exception as exc:  # noqa: BLE001
