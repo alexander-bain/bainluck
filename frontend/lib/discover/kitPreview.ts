@@ -97,6 +97,20 @@ const RESULT_MARKS = new Set([
   "winning_outcome",
 ]);
 const IS_OVER = /^(resolved|closed|settled|final|finalized|completed|cancell?ed|voided)$/i;
+/** `RETRACTED_RESOLUTION_SOURCE`, written out: a grade that was taken back is no result. */
+export const TAKEN_BACK = "ungradeable_result";
+
+/**
+ * Does this field say that what holds it has its result? The server's own rule
+ * (`_is_decided`): a date settled No can say so by its source alone, and an answer
+ * at exactly 0 or 1 is not a chance any more.
+ */
+function saysItIsOver(key: string, value: unknown): boolean {
+  if (key === "status") return IS_OVER.test(String(value));
+  if (key === "probability") return value === 0 || value === 1;
+  if (key === "resolution_source") return Boolean(value) && value !== TAKEN_BACK;
+  return Boolean(value) && RESULT_MARKS.has(key);
+}
 
 function sourceKeys(mark: unknown): { sources: { key: unknown }[] } {
   const listed = (mark as { sources?: { key?: unknown }[] } | null)?.sources;
@@ -128,10 +142,11 @@ export function sentCard(card: Pick<FeedItem, "headline" | "data">): SentCard | 
       data: { ...data, items: members.map(sentMember) },
     };
     const cast = members.map((m) => `${m.type} ${idOf(m)}`);
-    const body = JSON.stringify(sent, (key, value) => {
+    const body = JSON.stringify(sent, function (this: Record<string, unknown>, key, value) {
       if (NOT_SENT.has(key)) return undefined;
-      if (key === "status" ? IS_OVER.test(String(value)) : value && RESULT_MARKS.has(key)) {
-        cast.push(`${key} ${String(value)}`);
+      if (saysItIsOver(key, value)) {
+        const whose = this.id ?? this.outcome_id ?? this.name ?? this.label ?? "";
+        cast.push(`${key} ${String(value)} ${String(whose)}`);
       }
       return key.endsWith("source_mark") ? sourceKeys(value) : value;
     });

@@ -8,10 +8,12 @@ import {
   KIT_PREVIEW_STORAGE_SLOT,
   KIT_WAIT_MS,
   SIGN_IN_MARKS,
+  TAKEN_BACK,
   createKitPreview,
   sentCard,
   type KitPreviewWorld,
 } from "@/lib/discover/kitPreview";
+import { RETRACTED_RESOLUTION_SOURCE } from "@/components/futures/OutcomeRow";
 import type { KitV1CardSpec } from "@/components/discover/kit/types";
 import type { FeedItem } from "@/lib/types";
 
@@ -251,6 +253,79 @@ describe("which card is drawn", () => {
     await pass(50);
     expect(headline(kit, grouped("a", three(10)))).toBe("10,30,20");
     expect(headline(kit, grouped("a", members))).toBe("today");
+  });
+
+  describe("an answer that has its result", () => {
+    const DATES = ["By March", "By April", "By May"];
+    /** Three markets with three dates each; `change` is laid over one of the nine. */
+    const calendar = (at?: number, change: object = {}) =>
+      grouped(
+        "a",
+        [0, 1, 2].map((m) =>
+          market(m + 1, 0, {
+            top_outcomes: DATES.map((name, d) => ({
+              id: 100 * m + d,
+              name,
+              probability: [0.06, 0.08, 0.18][d],
+              rendered_percent: [6, 8, 18][d],
+              ...(at === 3 * m + d ? change : {}),
+            })),
+          }),
+        ),
+      );
+    const NINE = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    const lost = { is_winner: false, resolution_source: "api_settlement" };
+
+    /** The kit card is drawn for the open calendar; what is left of it for the next one? */
+    async function afterRefresh(next: FeedItem) {
+      let asked = 0;
+      const { kit } = openPage({
+        ask: (body) =>
+          ++asked === 1
+            ? Promise.resolve(answerAll(body))
+            : new Promise((ok) => setTimeout(() => ok({}), 3_100)),
+      });
+      await pass(10);
+      kit.want(sentCard(calendar()), onScreen);
+      await pass(50);
+      expect(headline(kit, calendar())).toBe("6,6,6");
+      kit.want(sentCard(next), onScreen);
+      const seen = [headline(kit, next)];
+      for (const wait of [2_250, 450, 1_000]) {
+        await pass(wait);
+        seen.push(headline(kit, next));
+      }
+      return seen;
+    }
+
+    it.each([
+      ["lost at zero", { ...lost, probability: 0, rendered_percent: 0 }],
+      ["lost and kept its last price", lost],
+      ["won", { is_winner: true }],
+      ["stands at exactly zero, with nobody saying why", { probability: 0 }],
+    ])("a date that %s ends the kit card at once, wherever it stands", async (_what, change) => {
+      for (const at of NINE) {
+        expect(await afterRefresh(calendar(at, change))).toEqual(Array(4).fill("today"));
+      }
+    });
+
+    it.each([
+      ["moves in price", { probability: 0.07, rendered_percent: 7 }],
+      ["had its grade taken back", { is_winner: null, resolution_source: TAKEN_BACK }],
+      ["is only marked as not won", { is_winner: false }],
+    ])("a date that %s keeps the kit card until its answer is due", async (_what, change) => {
+      const kept = [expect.stringContaining(","), expect.stringContaining(","), "today", "today"];
+      for (const at of NINE) expect(await afterRefresh(calendar(at, change))).toEqual(kept);
+    });
+
+    it("one date settling while another is taken back is not the same card", () => {
+      const cast = (at: number) => sentCard(calendar(at, lost))!.cast;
+      expect(new Set(NINE.map(cast)).size).toBe(9);
+    });
+
+    it("knows a grade that was taken back by the name the market page uses", () => {
+      expect(TAKEN_BACK).toBe(RETRACTED_RESOLUTION_SOURCE);
+    });
   });
 
   it.each([
