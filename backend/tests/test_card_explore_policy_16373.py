@@ -519,3 +519,178 @@ def test_the_policy_reads_nothing_and_changes_nothing():
     before = list(cards)
     first = allocate_slots(iter(cards), 20)
     assert cards == before and allocate_slots(cards, 20) == first
+
+
+# ── Contrasting-fate pairs and series cap (#16373) ──────────────────────────
+
+
+def test_contrasting_fate_same_subject_pair_is_allowed_in_both_pair_arms():
+    for spread, arm in (("0.2", Arm.EXPLOIT), ("0.4", Arm.EXPLORE_WIDE_SPREAD)):
+        high = Context(prec=60).add(D("0.2"), D(spread))
+        a = leg(
+            "a",
+            "0.2",
+            title="Will Acme launch its flagship product in 2027?",
+            entities=frozenset({"Acme"}),
+            predicate_family="product_launch",
+        )
+        b = leg(
+            "b",
+            high,
+            title="Will Acme file for bankruptcy in 2027?",
+            entities=frozenset({"acme"}),
+            predicate_family="bankruptcy",
+        )
+        for order in ((a, b), (b, a)):
+            verdict = evaluate_card(card(*order))
+            assert verdict.arm is arm
+            assert verdict.reasons == ()
+
+
+def test_same_subject_pair_with_blank_or_matching_predicate_is_refused():
+    for pred_a, pred_b in (("", ""), ("launch", ""), ("launch", "LAUNCH")):
+        a = leg(
+            "a",
+            "0.2",
+            title="Will Acme launch product Alpha?",
+            entities=frozenset({"Acme"}),
+            predicate_family=pred_a,
+        )
+        b = leg(
+            "b",
+            "0.4",
+            title="Will Acme acquire Beta Corp?",
+            entities=frozenset({"Acme"}),
+            predicate_family=pred_b,
+        )
+        assert evaluate_card(card(a, b)).reasons == (Reason.SHARED_ENTITY,)
+
+
+def test_monotone_deadline_and_strike_ladders_are_refused():
+    # Explicit shared deadline_family blocks even with distinct predicate_family labels.
+    a = leg(
+        "a",
+        "0.2",
+        title="Will Acme launch before June 2027?",
+        entities=frozenset({"Acme"}),
+        predicate_family="early_launch",
+        deadline_family="acme-launch-date",
+    )
+    b = leg(
+        "b",
+        "0.45",
+        title="Will Acme launch before December 2027?",
+        entities=frozenset({"Acme"}),
+        predicate_family="late_launch",
+        deadline_family="acme-launch-date",
+    )
+    assert evaluate_card(card(a, b)).reasons == (Reason.MONOTONE_DEADLINE,)
+    assert allocate_slots([card(a, b)], 20).slots == ()
+
+    # Title skeleton catches monotone deadlines/strikes even when deadline_family is blank.
+    c = leg(
+        "c",
+        "0.2",
+        title="Will Acme hit 120 stores in 2027?",
+        entities=frozenset({"Acme"}),
+        predicate_family="target_high",
+    )
+    d = leg(
+        "d",
+        "0.4",
+        title="Will Acme hit 100 stores in 2027?",
+        entities=frozenset({"Acme"}),
+        predicate_family="target_low",
+    )
+    assert evaluate_card(card(c, d)).reasons == (Reason.MONOTONE_DEADLINE,)
+
+
+def test_multiway_cards_and_cross_card_slates_still_forbid_shared_entities():
+    a = leg(
+        "a",
+        "0.2",
+        title="Will Acme launch its phone in 2027?",
+        entities=frozenset({"Acme"}),
+        predicate_family="launch",
+    )
+    b = leg(
+        "b",
+        "0.4",
+        title="Will Acme go bankrupt in 2027?",
+        entities=frozenset({"Acme"}),
+        predicate_family="bankruptcy",
+    )
+    c = leg(
+        "c",
+        "0.6",
+        title="Will Acme replace its CEO in 2027?",
+        entities=frozenset({"Other"}),
+        predicate_family="ceo_change",
+    )
+    assert evaluate_card(card(a, b, c)).reasons == (Reason.SHARED_ENTITY,)
+
+    # Two separate contrasting-fate cards sharing Acme may not both enter one slate.
+    e1 = card(a, b, score="0.9")
+    e2 = card(
+        leg(
+            "d",
+            "0.25",
+            title="Will Acme win Design Award in 2027?",
+            entities=frozenset({"Acme"}),
+            predicate_family="award",
+        ),
+        leg(
+            "e",
+            "0.45",
+            title="Will Acme be fined in 2027?",
+            entities=frozenset({"Acme"}),
+            predicate_family="fine",
+        ),
+        score="0.8",
+    )
+    result = allocate_slots([e1, e2], 2)
+    assert len(result.slots) == 1
+    assert result.slots[0].card == e1
+    assert result.unfilled == 1
+
+
+def test_lowering_explore_share_mid_series_never_exceeds_ceiling():
+    cards = deck(50, 30, 30, 30)
+    shown, prior_slots, prior_explore = set(), 0, 0
+    for share in ("0.15", "0.15", "0.15", "0.15", "0.12"):
+        result = allocate_slots(
+            cards,
+            5,
+            CardPolicy(explore_share=D(share)),
+            prior_slots=prior_slots,
+            prior_explore_slots=prior_explore,
+            exposed=shown,
+        )
+        assert len(result.slots) == 5
+        prior_slots += len(result.slots)
+        prior_explore += sum(s.arm is not Arm.EXPLOIT for s in result.slots)
+        for slot in result.slots:
+            shown |= exposure_keys(slot.card)
+    assert (prior_slots, prior_explore) == (25, 3)
+
+    # Conservative default when prior_explore_slots is omitted also pauses at 3/25.
+    shown2 = set()
+    total_explore = 0
+    for step, share in enumerate(("0.15", "0.15", "0.15", "0.15", "0.12")):
+        result = allocate_slots(
+            cards,
+            5,
+            CardPolicy(explore_share=D(share)),
+            prior_slots=step * 5,
+            exposed=shown2,
+        )
+        total_explore += sum(s.arm is not Arm.EXPLOIT for s in result.slots)
+        for slot in result.slots:
+            shown2 |= exposure_keys(slot.card)
+    assert total_explore == 3
+
+
+def test_invalid_prior_explore_slots_fails_loudly():
+    for bad in (-1, True, 1.5, 6):
+        with pytest.raises(ValueError, match="prior_explore_slots"):
+            allocate_slots([], 5, prior_slots=5, prior_explore_slots=bad)

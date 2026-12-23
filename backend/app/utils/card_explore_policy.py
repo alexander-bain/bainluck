@@ -81,6 +81,7 @@ class Reason(str, Enum):
     REPEATED_MARKET = "repeated_market"
     SHARED_STORY = "shared_story"
     SHARED_ENTITY = "shared_entity"
+    MONOTONE_DEADLINE = "monotone_deadline"
     GAP_TOO_SMALL = "gap_too_small"
     BETWEEN_ARMS = "between_arms"
     SPREAD_TOO_WIDE = "spread_too_wide"
@@ -116,6 +117,8 @@ class CardLeg:
     unaided_prior: Decimal | None = None  # what a reader would guess, 0 to 1
     junk_flags: frozenset[str] = frozenset()
     outcome_labels: tuple[str, ...] = ()
+    predicate_family: str = ""
+    deadline_family: str = ""
 
     def __post_init__(self) -> None:
         _unit("probability", self.probability)
@@ -237,6 +240,70 @@ def _overlaps(sets: Sequence[frozenset[str]]) -> bool:
     return len(frozenset().union(*sets)) != sum(map(len, sets))
 
 
+_MONTH_WORDS = frozenset(
+    {
+        "jan",
+        "january",
+        "feb",
+        "february",
+        "mar",
+        "march",
+        "apr",
+        "april",
+        "may",
+        "jun",
+        "june",
+        "jul",
+        "july",
+        "aug",
+        "august",
+        "sep",
+        "sept",
+        "september",
+        "oct",
+        "october",
+        "nov",
+        "november",
+        "dec",
+        "december",
+    }
+)
+
+
+def _deadline_skeleton(title: str) -> tuple[str, tuple[str, ...]]:
+    """Split a title into non-numeric words and varying date/threshold tokens."""
+    words: list[str] = []
+    markers: list[str] = []
+    for raw in _norm(title).split():
+        cleaned = raw.strip(".,?!:;()[]\"'$%")
+        if not cleaned:
+            continue
+        has_digit = any(ch.isdigit() for ch in cleaned)
+        if has_digit or cleaned in _MONTH_WORDS:
+            markers.append(cleaned)
+        else:
+            words.append(cleaned)
+    return " ".join(words), tuple(markers)
+
+
+def _is_monotone_deadline_pair(a: CardLeg, b: CardLeg) -> bool:
+    """True when two legs look like the same ladder/threshold/deadline question."""
+    da, db = _norm(a.deadline_family), _norm(b.deadline_family)
+    if da and db and da == db:
+        return True
+    skel_a, markers_a = _deadline_skeleton(a.title)
+    skel_b, markers_b = _deadline_skeleton(b.title)
+    return bool(skel_a and skel_a == skel_b and markers_a and markers_b and markers_a != markers_b)
+
+
+def _allows_fate_paradox(legs: Sequence[CardLeg]) -> bool:
+    """A 2-way pair sharing a subject is allowed only as contrasting fates."""
+    if len(legs) != 2:
+        return False
+    pa, pb = _norm(legs[0].predicate_family), _norm(legs[1].predicate_family)
+    return bool(pa and pb and pa != pb and not _is_monotone_deadline_pair(legs[0], legs[1]))
+
+
 def _wide_pair_reasons(
     low: CardLeg, high: CardLeg, spread: Decimal, policy: CardPolicy
 ) -> set[Reason]:
@@ -294,7 +361,15 @@ def _evaluate(
     if _overlaps([frozenset({_norm(leg.story_key)}) for leg in legs]):
         reasons.add(Reason.SHARED_STORY)
     if _overlaps([frozenset(map(_norm, leg.entities)) for leg in legs]):
-        reasons.add(Reason.SHARED_ENTITY)
+        if not multiway and _is_monotone_deadline_pair(legs[0], legs[1]):
+            reasons.add(Reason.MONOTONE_DEADLINE)
+        elif not multiway and _allows_fate_paradox(legs):
+            # Contrasting-fate pair on the same subject (#16373, Wave 9's best type).
+            # Shared story, repeated market, cross-card entity overlap, and monotone
+            # deadline/strike ladders remain strictly rejected.
+            pass
+        else:
+            reasons.add(Reason.SHARED_ENTITY)
     if min_gap < MIN_GAP:
         reasons.add(Reason.GAP_TOO_SMALL)
     if not exposure_keys(card).isdisjoint(shown):
@@ -370,6 +445,7 @@ def allocate_slots(
     policy: CardPolicy = DEFAULT_POLICY,
     *,
     prior_slots: int = 0,
+    prior_explore_slots: int | None = None,
     exposed: Collection[str] = frozenset(),
 ) -> Allocation:
     """Fill up to ``total_slots``, with explore never above its share.
@@ -380,10 +456,19 @@ def allocate_slots(
     * No market, story or entity appears on two cards, in either arm.
     * ``prior_slots`` counts slots already given out in the same series, so
       small sets still reach the share over time (15% of a set of 5 is zero).
+    * ``prior_explore_slots`` carries the actual number of exploratory cards
+      already issued in the series. When omitted, prior use is conservatively
+      reserved at ``MAX_EXPLORE_SHARE`` so lowering the rate mid-series pauses
+      new exploration instead of exceeding the cap.
     """
     for name, count in (("total_slots", total_slots), ("prior_slots", prior_slots)):
         if type(count) is not int or count < 0:
             raise ValueError(f"{name} must be a whole number, zero or more")
+    if prior_explore_slots is not None:
+        if type(prior_explore_slots) is not int or prior_explore_slots < 0:
+            raise ValueError("prior_explore_slots must be a whole number, zero or more")
+        if prior_explore_slots > prior_slots:
+            raise ValueError("prior_explore_slots cannot exceed prior_slots")
 
     shown = _shown(exposed)
     allowed: list[CardSlot] = []
@@ -413,11 +498,15 @@ def allocate_slots(
         (slot for slot in allowed if slot.arm is Arm.EXPLOIT), total_slots, set()
     )
     explore = [slot for slot in allowed if slot.arm is not Arm.EXPLOIT]
-    turn = explore_quota(prior_slots, policy)
+    if prior_explore_slots is None:
+        prior_explore_used = explore_quota(prior_slots, DEFAULT_POLICY)
+    else:
+        prior_explore_used = prior_explore_slots
+    turn = prior_explore_used
 
     slots: tuple[CardSlot, ...] = ()
     for filled in range(total_slots, 0, -1):
-        wanted = explore_quota(prior_slots + filled, policy) - turn
+        wanted = max(0, explore_quota(prior_slots + filled, policy) - prior_explore_used)
         # Fewer explore cards need more exploit cards, which can block more
         # explore cards. `wanted` only falls, so this ends.
         while filled - wanted <= len(exploit):
