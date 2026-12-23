@@ -11,11 +11,18 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 let mockPayload: unknown;
+jest.mock("next/navigation", () => ({
+  __esModule: true,
+  useRouter: () => ({ push: () => {}, replace: () => {}, prefetch: () => {} }),
+  usePathname: () => "/sports",
+}));
+jest.mock("@/components/Analytics", () => ({ __esModule: true, useAnalyticsContext: () => ({ track: () => {} }) }));
 jest.mock("swr", () => ({
   __esModule: true,
   default: () => ({ data: mockPayload, error: undefined, isLoading: false, mutate: () => undefined }),
 }));
 
+import FeedCard from "@/components/FeedCard";
 import CompactMarketMap from "@/components/event/CompactMarketMap";
 import SeasonComparison from "@/components/event/SeasonComparison";
 import { OpenRowsContext } from "@/components/event/openRows";
@@ -132,6 +139,41 @@ describe("#14703: a block that outlives its game", () => {
     };
     expect(percents(<Map {...props} />)).toEqual(BOUNDS);
     expect(percents(<Map {...props} status="done" />)).toEqual(RESULTS);
+  });
+});
+
+describe("#14703: a market on the Sports and My Stuff card", () => {
+  const card = (over: object) => {
+    const rows = [
+      ["Riverton", 1],
+      ["Lakeside", 0],
+    ].map(([name, probability], i) => ({ id: i + 1, name, probability, rank: i + 1, movement: null, rendered_percent: i ? 0 : 100 }));
+    const data = {
+      id: 7,
+      name: "Harbour Cup Winner",
+      llm_sport_category: "culture",
+      source: "kalshi",
+      source_count: 1,
+      status: "open",
+      resolution_date: null,
+      top_outcomes: rows,
+      ...over,
+    };
+    return <FeedCard item={{ type: "futures", score: 50, reason: "", headline: null, data } as never} />;
+  };
+  const words = (element: React.ReactElement) => renderToStaticMarkup(element).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  test("open: bounds. Over: Won and Lost, and no number", () => {
+    expect(percents(card({}))).toEqual([">99%", ">99%", "<1%"]);
+    const over = card({ resolved: true, winner: "Riverton" });
+    expect(percents(over)).toEqual([]);
+    expect(words(over)).toMatch(/Riverton Won Lakeside Lost/);
+  });
+
+  test("a winner that is not among the rows marks nobody as lost", () => {
+    const over = card({ resolved: true, winner: "Somebody Else" });
+    expect(words(over)).not.toMatch(/Lost/);
+    expect(percents(over)).toEqual(["100%", "100%", "0%"]);
   });
 });
 

@@ -8,6 +8,7 @@ import { flattenFeedBundles } from "@/lib/feedSections";
 import { formatProbability } from "@/lib/api";
 import { servedDuelPercents } from "@/lib/servedDuelPercents";
 import { formatMovementPoints, formatOpenPercent, formatProbabilityPercent, isRenderedMove } from "@/lib/probabilityDisplay";
+import { SettledMark } from "@/components/SettledOutcomeMark";
 import { headlineEchoesReason } from "@/lib/headlineEcho";
 // `servedDuelPercents` for the CURRENT line (LAT-P120: prefer the server's own
 // rendered pair when it publishes one); `renderedDuelPercents` for the OPENING
@@ -1497,6 +1498,10 @@ function FuturesFeedCard({
   // how the two surfaces would have drifted back apart. Same slice (leader-first,
   // 3) and therefore the same answer as the inline form it replaces.
   const heroPercent = renderedLeaderPercent(data.top_outcomes, leader);
+  // A market that is over prints its result, not a number (#14703). Only when the
+  // named winner is one of these rows: otherwise every row would read "Lost".
+  const winnerRow =
+    data.resolved && data.top_outcomes?.some((o) => o.name === data.winner) ? data.winner : null;
 
   // Category emoji
   const catKey = data.llm_sport_category ?? "";
@@ -1717,7 +1722,7 @@ function FuturesFeedCard({
                     {mo.probability !== null && (
                       <span className="ml-1 font-mono text-text-secondary">
                         {mo.rank != null && `#${mo.rank} \u00B7 `}
-                        {formatProbabilityPercent(mo.probability, { open: !data.resolved })}
+                        {winnerRow ? <SettledMark won={mo.name === winnerRow} /> : formatProbabilityPercent(mo.probability, { open: !data.resolved })}
                       </span>
                     )}
                   </span>
@@ -1735,7 +1740,7 @@ function FuturesFeedCard({
                   summing to 0.99 shows 57% here and 58% one line down. Same
                   `{ rendered }` channel the event card already uses. */}
               <div className="font-mono text-sm font-bold text-text-primary">
-                {formatProbability(leaderProb, { rendered: heroPercent, open: !data.resolved })}
+                {winnerRow ? <SettledMark won={leader.name === winnerRow} /> : formatProbability(leaderProb, { rendered: heroPercent, open: !data.resolved })}
               </div>
               {/* #4245, second half — `truncate` was on this FLEX container, and that
                   never ellipsises. text-overflow applies to the box that owns the text;
@@ -1840,6 +1845,7 @@ function FuturesFeedCard({
                       on every card is the same instrument, and the name takes
                       what is left. */}
                   <div
+                    hidden={winnerRow != null}
                     className="w-28 sm:w-44 shrink-0 h-1.5 rounded-full bg-surface-border overflow-hidden"
                     role="progressbar"
                     aria-valuenow={renderedPercent(row.probability) ?? undefined}
@@ -1853,7 +1859,7 @@ function FuturesFeedCard({
                     />
                   </div>
                   <span className="font-mono tabular-nums text-[11px] font-bold text-text-primary w-8 text-right">
-                    {pct}
+                    {winnerRow ? <SettledMark won={row.label === winnerRow} /> : pct}
                   </span>
                 </div>
               );
@@ -1901,7 +1907,7 @@ function FuturesFeedCard({
                 >
                   {outcome.name}
                 </span>
-                <div className="w-28 sm:w-44 shrink-0 h-1.5 rounded-full bg-surface-border overflow-hidden" role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100} aria-label={`${outcome.name} probability`}>
+                <div hidden={winnerRow != null} className="w-28 sm:w-44 shrink-0 h-1.5 rounded-full bg-surface-border overflow-hidden" role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100} aria-label={`${outcome.name} probability`}>
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${isFavoriteRow ? "bg-accent-brand" : "bg-text-muted/30"}`}
                     style={{ width: `${(outcome.probability ?? 0) * 100}%` }}
@@ -1909,7 +1915,7 @@ function FuturesFeedCard({
                 </div>
                 {pct !== null && pct !== undefined && (
                   <span className="font-mono tabular-nums text-[11px] font-bold text-text-primary w-8 text-right">
-                    {formatProbabilityPercent(outcome.probability ?? pct / 100, { rendered: pct, open: !data.resolved })}
+                    {winnerRow ? <SettledMark won={outcome.name === winnerRow} /> : formatProbabilityPercent(outcome.probability ?? pct / 100, { rendered: pct, open: !data.resolved })}
                   </span>
                 )}
               </div>
