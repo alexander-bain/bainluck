@@ -48,7 +48,11 @@ if sentry_dsn:
     # WorkerLostError), omitted SoftTimeLimitExceeded entirely, and tested
     # `"redis" in str(exc)` against a message that only ever names the EC2
     # endpoint — so it dropped almost nothing even in the web dyno.
-    from app.utils.sentry_filter import build_before_send
+    from app.utils.sentry_filter import (
+        build_before_send,
+        redact_breadcrumb,
+        redact_transaction,
+    )
 
     _before_send = build_before_send()
 
@@ -60,6 +64,8 @@ if sentry_dsn:
         profiles_sample_rate=0.1,
         send_default_pii=False,
         before_send=_before_send,
+        before_send_transaction=redact_transaction,
+        before_breadcrumb=redact_breadcrumb,
     )
 
 
