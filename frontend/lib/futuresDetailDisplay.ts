@@ -1,5 +1,7 @@
 import { formatShareProbability } from "./share";
 import { ladderInclusionRanks, parseLadderDate } from "./futuresLadder";
+import { isVoided } from "./settledResultDisplay";
+import type { SettlementDisplay } from "./types";
 import { BELOW_ONE_PERCENT } from "./probabilityDisplay";
 // #7906 — the ONE shape measured to hold true peers. Every other shape was read
 // against production and rejected; the tally is in `gradedWinner`'s comment.
@@ -23,6 +25,7 @@ export interface MovementLeader {
   opening_american_odds?: number | null;
   probability_change_24h?: number | null;
   rendered_percent?: number | null;
+  settlement_display?: SettlementDisplay | null;
 }
 
 /**
@@ -1274,9 +1277,11 @@ function openingIsTheOtherSidesPrice(leader: MovementLeader): boolean {
  * and the table's opening pair all read the opening through here, so a withheld
  * opening is withheld everywhere on the page, never compared in one place and
  * printed in another. Null means the same as a missing opening: nothing to print.
+ *
+ * #12656 (175: A) — nor on a market the venue voided, which shows no chance at all.
  */
 export function readableOpeningProbability(leader: MovementLeader): number | null {
-  if (openingIsTheOtherSidesPrice(leader)) return null;
+  if (isVoided(leader) || openingIsTheOtherSidesPrice(leader)) return null;
   return leader.opening_probability ?? null;
 }
 

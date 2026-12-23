@@ -137,6 +137,7 @@ describe("a voided market", () => {
     for (const row of rows(h)) {
       expect(row).not.toMatch(/\d%/);
       expect(row).not.toContain('data-testid="outcome-price"');
+      expect(row).not.toContain('data-testid="outcome-open"');
       expect(row).not.toContain('data-testid="outcome-verdict"');
     }
     expect(h).not.toContain('data-testid="hero-percent"');

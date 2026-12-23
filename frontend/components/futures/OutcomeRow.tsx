@@ -448,8 +448,7 @@ export default function OutcomeRow({
   const change = outcome.probability_change_24h;
   const rankChange = outcome.rank_change_24h;
   const printsMove = outcomeRowPrintsMove(outcome, isResolved);
-  // #12656 (175: A) — a voided market shows no chance, the opening one included.
-  const openingShown = isVoided(outcome) ? null : readableOpeningProbability(outcome);
+  const openingShown = readableOpeningProbability(outcome);
   // #4788: the ONE settled-state decision for this row. Every branch below reads
   // it — never `isResolved && outcome.is_winner === X`, which counts a defaulted
   // `false` as a grader's verdict.

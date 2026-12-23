@@ -17,7 +17,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.routes.futures import _format_market_detail
+from app.routes.futures import (
+    _apply_settled_loser_freeze,
+    _apply_settled_winner_freeze,
+    _format_market_detail,
+)
 from app.utils.kalshi_resolution_window import derive_venue_void
 from app.utils.settlement_display import voided_market_display
 
@@ -137,6 +141,59 @@ def test_a_grade_of_our_own_does_not_undo_the_void(source):
         assert (
             row["source_mark"]["state"] == "none"
         ), "it must not say Won beside Voided"
+
+
+def _chart_ends(market) -> dict[str, tuple[float, str]]:
+    """Where each line of the page's chart stops, after both settled steps ran."""
+    lines = {
+        leg.id: {
+            "history": [
+                {
+                    "timestamp": "2020-02-14T12:00:00+00:00",
+                    "probability": float(leg.current_probability),
+                    "bookmaker": "kalshi",
+                }
+            ]
+        }
+        for leg in market.outcomes
+    }
+    names = {leg.id: leg.name for leg in market.outcomes}
+    _apply_settled_winner_freeze(market, lines, names, settle_ts=STAMP)
+    _apply_settled_loser_freeze(market, lines, STAMP)
+    last = {names[i]: line["history"][-1] for i, line in lines.items()}
+    return {name: (pt["probability"], pt["bookmaker"]) for name, pt in last.items()}
+
+
+@pytest.mark.parametrize("ticker", ["KXMADEUPMATCH-20FEB14", "KXMADEUPLADDER-20FEB14"])
+@pytest.mark.parametrize("source", ["binary_higher_wins", "game_score"])
+def test_the_chart_of_a_voided_market_ends_on_its_last_recorded_chance(source, ticker):
+    """Our own grader had picked a side. A last point at 100% prints "Won" in the
+    chart, under a header that says neither side won (or that nobody knows)."""
+    legs = [
+        _leg(1, "Harbor Gulls", "0.47", False, source),
+        _leg(2, "Pine Owls", "0.53", True, source),
+    ]
+    assert _chart_ends(_market(*legs, ticker=ticker)) == {
+        "Harbor Gulls": (0.47, "kalshi"),
+        "Pine Owls": (0.53, "kalshi"),
+    }
+
+
+def test_the_chart_of_a_graded_market_still_ends_at_its_result():
+    """The control: the same legs with no void, and a venue grade after the note."""
+    ours = [
+        _leg(1, "Harbor Gulls", "0.47", False, "game_score"),
+        _leg(2, "Pine Owls", "0.53", True, "game_score"),
+    ]
+    venue = [
+        _leg(1, "Harbor Gulls", "0", False, "api_settlement"),
+        _leg(2, "Pine Owls", "1", True, "api_settlement"),
+    ]
+    for market in (_market(*ours, voided=False), _market(*venue)):
+        assert _chart_ends(market) == {
+            "Harbor Gulls": (0.0, "settlement"),
+            "Pine Owls": (1.0, "settlement"),
+        }
 
 
 @pytest.mark.parametrize("series", ["KXMADEUPESCALATORYDS", "KXMADEUPLADDERREC"])

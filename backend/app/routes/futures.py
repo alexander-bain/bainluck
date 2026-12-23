@@ -683,7 +683,13 @@ def _detail_withholds_result(market, outcome) -> bool:
     (`applies_to_market`: resolved Polymarket); every other market answers
     False and both freeze arms behave exactly as before. A withheld line ends
     on its own last observed point, like any ungraded line.
+
+    #12656: and a market the venue voided. A grader of our own may have picked a
+    side from the score, and that pick would end its line at 100% and print "Won"
+    in the chart, on a page that says neither side won.
     """
+    if voided_market_display(market, market.outcomes or []) is not None:
+        return True
     if not settlement_display_applies(market):
         return False
     verdict = settlement_display(
