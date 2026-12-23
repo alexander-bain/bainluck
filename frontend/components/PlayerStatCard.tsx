@@ -7,10 +7,10 @@
 
 import { motion } from "@/components/motion";
 import { staggerItem } from "@/lib/animations";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { cn } from "@/lib/utils";
 import { espnHeadshotUrl, sportKeyToEspnHeadshotSport, getWikipediaImage } from "@/lib/images";
 import { useEntityImage } from "@/lib/entityImage";
-import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 interface StatLine {
   id: number;

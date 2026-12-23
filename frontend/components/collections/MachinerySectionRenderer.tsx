@@ -5,6 +5,7 @@ import { useState } from "react";
 import Link from "next/link";
 import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
 import EventCard183A, { buildUnifiedCardFromEvent } from "@/components/EventCard183A";
+import { formatOpenPercent } from "@/lib/probabilityDisplay";
 import {
   normalizeContainerHref,
   type CollectionMember,
@@ -16,7 +17,7 @@ import type { Event } from "@/lib/types";
 import {
   describeMachineryOutcomeDisplay,
 } from "@/lib/machineryOutcomeDisplay";
-import { formatGroupedProbability, formatOpenPercent } from "@/lib/probabilityDisplay";
+import { formatGroupedProbability } from "@/lib/probabilityDisplay";
 import { renderedPercent } from "@/lib/renderedPercent";
 
 export function isMachinerySlice1Enabled(): boolean {
