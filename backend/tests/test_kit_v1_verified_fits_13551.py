@@ -1170,3 +1170,109 @@ def test_resolved_member_metadata_blocks_even_if_the_parent_is_open():
     assert render(b, c)["fits"]
     members[1]["card"]["top_outcomes"][0]["is_winner"] = True
     assert not render(b)["fits"]
+
+
+def leaders_roundup(*, with_ids=False, exclusive=False):
+    members = []
+    for index, name in enumerate(NAMES):
+        leaders = [
+            {"name": name, "probability": 0.54},
+            {"name": "Moonlit Cove", "probability": 0.46},
+        ]
+        if with_ids:
+            for i, outcome in enumerate(leaders):
+                outcome["id"] = 100 * (index + 1) + i
+        card = {
+            "id": index + 1,
+            "name": f"League {index + 1}",
+            "status": "open",
+            "mutually_exclusive": exclusive,
+            "top_outcomes": leaders,
+            "resolution_date": "2001-06-01T12:00:00Z",
+        }
+        members.append(
+            {"id": card["id"], "type": "market", "card": card, "destination": {}}
+        )
+    return serialized_roundup(deepcopy(members)), {"sections": [{"members": members}]}
+
+
+@pytest.mark.parametrize("copy", ["feed", "container", "both"])
+@pytest.mark.parametrize("index", range(3))
+@pytest.mark.parametrize("fault", ["winner", "closed", "due", "wrapper"])
+def test_casting_leader_checks_displayed_sources(copy, index, fault):
+    bundle, container = leaders_roundup()
+    assert render(bundle, container)["variant"] == "casting_sheet"
+    for source, member in (
+        ("feed", bundle["data"]["items"][index]),
+        ("container", container["sections"][0]["members"][index]),
+    ):
+        if copy not in (source, "both"):
+            continue
+        card = member.get("data") or member["card"]
+        if fault == "winner":
+            card["top_outcomes"][0]["is_winner"] = True
+        elif fault == "closed":
+            card["status"] = "closed"
+        elif fault == "due":
+            card["resolution_date"] = NOW.isoformat()
+        else:
+            member["is_settled"] = True
+    result = first_report_card(bundle, container)
+    assert not result["fits"] and result["kit_card"]["fallback_today"]
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+@pytest.mark.parametrize("shown", [False, True])
+def test_casting_leader_uses_identity_and_exclusivity(exclusive, shown):
+    bundle, container = leaders_roundup(with_ids=True, exclusive=exclusive)
+    card = bundle["data"]["items"][1]["data"]
+    target = card["top_outcomes"][0 if shown else 1]
+    card["outcomes"] = [{"outcome_id": str(target["id"]), "is_winner": True}]
+    assert render(bundle, container)["fits"] == (not exclusive and not shown)
+
+
+@pytest.mark.parametrize("winner", [None, 0, 1, 2])
+def test_casting_spotlight_checks_projected_leaders(monkeypatch, winner):
+    market = {
+        "id": 1,
+        "name": "Autumn Cup",
+        "status": "open",
+        "mutually_exclusive": True,
+        "top_outcomes": [
+            {"id": i + 11, "name": name, "probability": p, "is_winner": i == winner}
+            for i, (name, p) in enumerate(zip(NAMES, (0.40, 0.35, 0.25), strict=True))
+        ],
+        "outcome_count": 3,
+        "resolution_date": "2001-06-01T12:00:00Z",
+    }
+    query = {"kind": "markets", "max_items": 1, "min_items": 1, "max_outcomes": 3}
+    bundle, container = project_markets(monkeypatch, [market], query)
+    projection = bundle["data"]["roundup"]["machinery_card"]
+    assert projection["form_id"] == "contender_spotlight"
+    for row in projection["rows"]:
+        row["art"] = Pictures().resolve(row["name"])
+    for extra in (None, container):
+        result = first_report_card(bundle, extra)
+        if winner is None:
+            assert result["variant"] == "casting_sheet"
+        else:
+            assert not result["fits"] and result["kit_card"]["fallback_today"]
+
+
+@pytest.mark.parametrize("from_feed", [False, True])
+@pytest.mark.parametrize("verified", [False, True])
+def test_kit_does_not_claim_stored_leaders_without_checking_order(from_feed, verified):
+    bundle, container = leaders_roundup()
+    container["container"] = {"slug": "cup", "name": "Autumn Cup"}
+    if not from_feed:
+        bundle = None
+    else:
+        bundle["headline"] = ""
+        bundle["data"].pop("shared_question", None)
+    clean = render(bundle, container)
+    assert clean["variant"] == "casting_sheet"
+    container["caption"] = {
+        "commentary": "Another team leads the Autumn Cup.",
+        "no_number_verified": verified,
+    }
+    assert render(bundle, container) == clean

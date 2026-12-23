@@ -997,7 +997,7 @@ def _derive_slug_and_copy(
         mc.get("subtitle"),
         d.get("shared_question"),
         (container or {}).get("subtitle"),
-        (container or {}).get("caption"),
+        # Stored collection commentary needs a separate check of the current leader order.
         fallback_stat,
     ):
         txt = _scrub_card_copy(str(cand or ""))
@@ -2661,11 +2661,13 @@ def _long_chance_percent(row: dict[str, Any]) -> int | None:
     return rendered_percent(chance)
 
 
-def _odds_source_refusal(
+def _projected_source_refusal(
     rows: list[dict[str, Any]],
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
     now: datetime,
+    *,
+    reciprocal: bool,
 ) -> str | None:
     """A projected row can lose its result flag. Join on both source IDs."""
     wanted = {
@@ -2694,7 +2696,7 @@ def _odds_source_refusal(
                         return unverified
                     # History rows reconstruct probability as current_pct / 100.
                     # A rounded row can never establish the raw floor on its own.
-                    if _raw_odds_chance(outcome.get("probability")) is None:
+                    if reciprocal and _raw_odds_chance(outcome.get("probability")) is None:
                         return "One-in-N needs a source price of at least 1% and below 100%"
                     found.add(key)
                 elif card.get("mutually_exclusive") and outcome.get("is_winner"):
@@ -2734,7 +2736,7 @@ def _try_build_one_in_n(
         row.get("market_id") is None or row.get("outcome_id") is None for row in top3
     ):
         return None, "Missing history outcome identity"
-    if refusal := _odds_source_refusal(top3, bundle, container, now):
+    if refusal := _projected_source_refusal(top3, bundle, container, now, reciprocal=True):
         return None, refusal
     pcts = [_long_chance_percent(row) for row in top3]
     if any(p is None or p < 1 or p > 25 for p in pcts):
@@ -3545,6 +3547,45 @@ def _try_build_scoreboard_grid(
     return card, None
 
 
+def _casting_leader_open(
+    selected: dict[str, Any],
+    leader: dict[str, Any],
+    bundle: dict[str, Any] | None,
+    container: dict[str, Any] | None,
+    now: datetime,
+) -> bool:
+    """A container leader can have a result on a separately serialized feed copy."""
+    market = selected.get("card") or {}
+    mid = market.get("id", selected.get("id"))
+    oid = leader.get("id", leader.get("outcome_id"))
+    name = str(leader.get("name") or "").strip().casefold()
+    if not name or not _open_kit_record(leader, now):
+        return False
+    for member, card in itertools.chain([(selected, market)], _market_copies(bundle, container)):
+        other = card.get("id", member.get("id"))
+        if mid is not None and other is not None:
+            if str(mid) != str(other):
+                continue
+        elif market.get("name") != card.get("name"):
+            continue
+        if not _open_kit_record(member, now) or not _open_kit_record(card, now):
+            return False
+        for row in itertools.chain(card.get("top_outcomes") or [], card.get("outcomes") or []):
+            if not isinstance(row, dict):
+                return False
+            if row.get("is_winner") and (market.get("mutually_exclusive") or card.get("mutually_exclusive")):
+                return False
+            candidate = row.get("id", row.get("outcome_id"))
+            same = (
+                str(candidate) == str(oid)
+                if oid is not None and candidate is not None
+                else str(row.get("name") or "").strip().casefold() == name
+            )
+            if same and not _open_kit_record(row, now):
+                return False
+    return True
+
+
 def _try_build_casting_sheet(
     *,
     slug: str,
@@ -3556,6 +3597,7 @@ def _try_build_casting_sheet(
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
     resolver: Any,
+    now: datetime,
 ) -> tuple[dict[str, Any] | None, str | None]:
     d = (bundle or {}).get("data") or {}
     ru = d.get("roundup") or {}
@@ -3565,6 +3607,13 @@ def _try_build_casting_sheet(
 
     if mc_form == "probability_history_chart":
         return None, "Movers history card lacks multi-point series on bundle payload"
+
+    # Spotlight projections bypass one_in_n. Check their sources without its price floor.
+    if mc_form == "contender_spotlight":
+        if any(not isinstance(row, dict) or not _open_kit_record(row, now) for row in mc_rows[:3]):
+            return None, "A displayed contender already has a result"
+        if refusal := _projected_source_refusal(mc_rows[:3], bundle, container, now, reciprocal=False):
+            return None, refusal
 
     # (nm, pct, url_or_none, s_kind, accent_hex, art_required)
     candidate_rows: list[tuple[str, int, str | None, str, str | None, bool]] = []
@@ -3614,6 +3663,8 @@ def _try_build_casting_sheet(
             if not outs:
                 return None, "Container member missing top outcome"
             top = outs[0]
+            if not isinstance(top, dict) or not _casting_leader_open(m, top, bundle, container, now):
+                return None, "Cannot confirm that every displayed leader is open"
             leader = str(top.get("name") or "").strip()
             if leader.casefold() in {"yes", "no"}:
                 return None, "Binary side is not a contender"
@@ -3898,7 +3949,7 @@ def build_kit_card_for_real_set(
         ),
         lambda: _try_build_casting_sheet(
             slug=slug, kicker=kicker, common=common, stat=stat, route=route,
-            source_count=source_count, bundle=bundle, container=container, resolver=active_resolver,
+            source_count=source_count, bundle=bundle, container=container, now=resolved_now, resolver=active_resolver,
         ),
     ]
 
