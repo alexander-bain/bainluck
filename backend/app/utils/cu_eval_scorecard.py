@@ -14,7 +14,14 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from app.utils.cu_event_facts import cu_event_facts
-from app.utils.cu_fact_labeling import EVENT_DATE_CANNOT_TELL, score_event_date_against_key
+from app.utils.cu_fact_labeling import (
+    EVENT_DATE_CANNOT_TELL,
+    _subject_tokens,
+    _subjects_match,
+    count_paired_names,
+    named_parties,
+    score_event_date_against_key,
+)
 from app.utils.cu_frame import NO_SUBJECT_MARKER, UNRESOLVED_PREFIX
 from app.utils.cu_junk_flags import cu_junk_flags
 
@@ -159,27 +166,6 @@ def _is_said_not_known(value: Any, kind: str) -> bool:
     return False
 
 
-def _subject_tokens(name: str) -> tuple[str, ...]:
-    cleaned = re.sub(r"['’]", "", name.strip().lower())
-    cleaned = re.sub(r"[^\w]+", " ", cleaned).replace("_", " ")
-    return tuple(tok for tok in cleaned.split() if tok)
-
-
-def _contains_token_subsequence(seq: tuple[str, ...], sub: tuple[str, ...]) -> bool:
-    if not sub or len(sub) > len(seq):
-        return False
-    return any(seq[idx : idx + len(sub)] == sub for idx in range(len(seq) - len(sub) + 1))
-
-
-def _subjects_match(labeled: str, predicted: str) -> bool:
-    """True when either normalized subject is a contiguous whole-word match of the other."""
-    ltok = _subject_tokens(labeled)
-    ptok = _subject_tokens(predicted)
-    if not ltok or not ptok:
-        return False
-    return _contains_token_subsequence(ptok, ltok) or _contains_token_subsequence(ltok, ptok)
-
-
 def _extract_entity_names(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -193,10 +179,11 @@ def _extract_entity_names(value: Any) -> list[str]:
 
 
 def _evaluate_entities(expected: Any, predicted: Any) -> tuple[str, int]:
-    """Compare named subjects ignoring type, using whole-word containment.
+    """Compare named subjects ignoring type, by the labeling page's own name rule.
 
-    Every labeled subject must be matched by at least one writer name for the
-    row to score right. Extra writer names are counted separately, not as wrong.
+    Every labeled party must have a writer name of its own for the row to score
+    right, so one shared word never stands in for two parties (#13900). Extra
+    writer names are counted separately, not as wrong.
     """
     if _is_said_not_known(predicted, "entities"):
         return ("said_not_known", 0)
@@ -208,8 +195,13 @@ def _evaluate_entities(expected: Any, predicted: Any) -> tuple[str, int]:
         return ("right", 0) if not pred_names else ("wrong", len(pred_names))
     if not pred_names:
         return ("blank", 0)
-    all_found = all(any(_subjects_match(lbl, pred) for pred in pred_names) for lbl in labeled)
-    extra = sum(1 for pred in pred_names if not any(_subjects_match(lbl, pred) for lbl in labeled))
+    labeled_parties = named_parties(labeled)
+    all_found = count_paired_names(labeled_parties, named_parties(pred_names)) == len(labeled_parties)
+    extra = sum(
+        1
+        for pred in pred_names
+        if not any(_subjects_match(lbl, part) for part in named_parties([pred]) for lbl in labeled_parties)
+    )
     return ("right" if all_found else "wrong", extra)
 
 

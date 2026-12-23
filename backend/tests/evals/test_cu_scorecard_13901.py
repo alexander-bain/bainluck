@@ -665,3 +665,23 @@ def test_cross_venue_short_and_singleton_template_guards():
     )
     assert s_res["family_deduped"]["family_count"] == 1
     assert s_res["family_deduped"]["repeated_families"] == []
+
+
+def test_one_shared_word_never_stands_in_for_two_named_parties():
+    """The scorecard uses the labeling page's name rule: one writer name per party (#13900)."""
+
+    def _outcome(labeled: list[str], written: list[str]) -> tuple[str, int]:
+        result = score_cu_eval_run(
+            [{"market_id": 4101, "answers": {"entities": labeled}}],
+            [{"market_id": 4101, "profile": {"entities": [{"name": n, "type": "org"} for n in written]}}],
+            as_of="2020-06-15",
+            dataset="sealed",
+        )
+        row = next(r for r in result["fields"] if r["field"] == "entities")
+        return ("right" if row["total"]["right"] == 1 else "wrong", row["extra_names"])
+
+    assert _outcome(["Northfield Otters", "Westfield Otters"], ["Otters"]) == ("wrong", 0)
+    assert _outcome(["Avaland and Bexland"], ["Avaland"]) == ("wrong", 0)
+    assert _outcome(["Avaland and Bexland"], ["Bexland", "Avaland"]) == ("right", 0)
+    # Short names still count, and an extra writer name is reported, not marked wrong.
+    assert _outcome(["Northfield Otters", "Westfield Bears"], ["Otters", "Bears", "Cup"]) == ("right", 1)
