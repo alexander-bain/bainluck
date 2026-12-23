@@ -206,7 +206,7 @@ struct TasteArenaView: View {
                             if unpaired > 0 || offeredUnanswered > 0 {
                                 let parts = [
                                     unpaired > 0 ? "\(unpaired) left without a partner — finish single cards in Classic Inbox." : nil,
-                                    offeredUnanswered > 0 ? "\(offeredUnanswered) previously opened without a saved answer." : nil,
+                                    offeredUnanswered > 0 ? "\(offeredUnanswered) previously offered without a saved answer (may not have reached your screen)." : nil,
                                 ].compactMap { $0 }.joined(separator: " ")
                                 Text(parts)
                                     .font(.caption)

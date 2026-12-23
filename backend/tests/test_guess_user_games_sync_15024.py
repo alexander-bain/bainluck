@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import contextlib
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -1492,6 +1493,73 @@ async def test_first_save_refuses_unequal_board_entry_id_and_allows_equal_15493(
             assert r_ok.status_code == 200
             assert r_ok.json()["status"] == "saved"
             assert r_ok.json()["game"]["board_entry_id"] == 802
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+class _SaveLandsBetweenReads(_SyncAsyncSession):
+    """Saves one more finished game right after the first read of the player's games."""
+
+    def __init__(self, session, game):
+        super().__init__(session)
+        self._game = game
+
+    async def scalars(self, statement):
+        rows = self._session.scalars(statement).all()
+        if self._game is not None and "guess_user_games" in str(statement):
+            self._session.add(self._game)
+            self._session.commit()
+            self._game = None
+        return SimpleNamespace(all=lambda: rows)
+
+
+@pytest.mark.asyncio
+async def test_day_count_holds_today_exactly_when_daily_played_says_so_15310(
+    monkeypatch,
+):
+    """The app adds today's game to the count only while ``daily_played`` is false."""
+    engine, db_sess, _ = _setup_db()
+    day = date(2025, 11, 15)
+
+    def _daily(day_pt: date) -> GuessUserGame:
+        return GuessUserGame(
+            user_id=101,
+            game_kind="daily",
+            day_pt=day_pt,
+            client_game_id=f"daily-{day_pt.isoformat()}",
+        )
+
+    db_sess.add(
+        User(id=101, firebase_uid="uid-u1", email="u1@example.com", access_level="user")
+    )
+    db_sess.add_all([_daily(day - timedelta(days=1)), _daily(day - timedelta(days=2))])
+    db_sess.commit()
+    async_db = _SaveLandsBetweenReads(db_sess, _daily(day))
+
+    async def _override():
+        yield async_db
+
+    app.dependency_overrides[get_db] = _override
+    app.dependency_overrides[get_db_rw] = _override
+    monkeypatch.setattr(guess_sync_routes, "today_pt", lambda now=None: day)
+    monkeypatch.setattr(auth_deps, "verify_id_token", lambda token: {"uid": "uid-u1"})
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            reply = await client.get(
+                "/api/guess/me/games?game_kind=daily",
+                headers={"Authorization": "Bearer tok-u1"},
+            )
+        assert reply.status_code == 200
+        body = reply.json()
+        assert async_db._game is None, "the save must land between the two reads"
+        expected = 3 if body["daily_played"] else 2
+        assert body["daily_days_played"] == expected
+        assert body["daily_streak"] == expected
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
