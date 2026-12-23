@@ -925,7 +925,7 @@ async def _archive_series(
     #12818. Two to three months after a market settles Kalshi moves it out of the
     addresses the tiers above read, and those then answer 200 with nothing. The
     chart opened with one point, the result, while the archive held the whole
-    journey. Asked only for contracts those tiers had nothing for, and only for a
+    journey. Asked only when those tiers answered and had nothing, and only for a
     market that settled before the venue's own cutoff, so an ordinary fill makes
     no extra request.
 
@@ -1267,7 +1267,14 @@ async def build_generic_history(
             unanswered = [
                 c["ticker"] for c in contracts.values() if not by_ticker.get(c["ticker"])
             ]
-            if unanswered and (market.status or "").lower() in _SETTLED_STATUSES:
+            # Only a silence earns the second question. An address that failed may
+            # still hold the prices, and a 429 asked us to stop: the next attempt
+            # starts from the usual address again.
+            if (
+                unanswered
+                and not stats.get("window_errors")
+                and (market.status or "").lower() in _SETTLED_STATUSES
+            ):
                 archived = await _archive_series(
                     kalshi_service, market, unanswered, now=now, stats=stats
                 )

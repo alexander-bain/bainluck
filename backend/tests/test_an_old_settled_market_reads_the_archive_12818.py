@@ -157,6 +157,20 @@ async def test_an_open_market_never_asks_the_archive():
     assert venue.archive_requests == []
 
 
+@pytest.mark.parametrize("status", [429, 500])
+async def test_a_refusal_at_the_usual_address_never_asks_the_archive(status):
+    """Only a silence earns the second question: the next attempt starts over."""
+    venue = Venue({"KXTOWN-20-HARBOR": journey()})
+
+    async def refuse(**_window):
+        raise refusal(status)
+
+    venue.get_markets_candlesticks_raw = refuse
+    payload = await build(a_market("Harbor"), venue)
+    assert venue.archive_requests == [] and payload["status"] == "degraded"
+    assert not fill.attempt_reached_the_venue(payload)
+
+
 async def test_only_the_contracts_the_live_address_had_nothing_for_are_asked():
     at = SETTLED - timedelta(hours=3)
     live = {
