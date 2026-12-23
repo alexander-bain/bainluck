@@ -212,7 +212,7 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     id: "matching-reconciliation-newest-run",
     label: "Matching check, newest run on GitHub",
     date: "2026-12-23",
-    href: `${REPO}/issues/10523#issuecomment-7992966877`,
+    href: `${REPO}/issues/10523#issuecomment-7997716988`,
     usedBy: ["watchers"],
   },
   {
@@ -291,6 +291,27 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     label: "The plan for this page, its gaps section",
     date: "2026-11-03",
     href: `${REPO}/pull/11951`,
+    usedBy: ["gaps"],
+  },
+  {
+    id: "speed-7day-reading",
+    label: "Production log · seven-day and twenty-four-hour reads",
+    date: "2026-12-23",
+    href: `${REPO}/issues/14074#issuecomment-7996165510`,
+    usedBy: ["gaps"],
+  },
+  {
+    id: "discover-mix-observation",
+    label: "Signed-out Discover mix snapshot",
+    date: "2026-12-23",
+    href: `${REPO}/issues/14075#issuecomment-7996168263`,
+    usedBy: ["gaps"],
+  },
+  {
+    id: "stored-age-observation",
+    label: "Public reads stored-age snapshot",
+    date: "2026-12-23",
+    href: `${REPO}/issues/14076#issuecomment-7996170938`,
     usedBy: ["gaps"],
   },
   {

@@ -151,10 +151,16 @@ function TasteArenaShell() {
   const overviewGenRef = useRef(0);
   const freePlayIntentRef = useRef(false);
   const stashedNextDuelRef = useRef<StashedDuelSnapshot | null>(null);
+  const pendingNextRequestIdRef = useRef<{
+    sessionGen: number;
+    useFreePlay: boolean;
+    requestId: string;
+  } | null>(null);
   const pendingNextOfferRef = useRef<{
     sessionGen: number;
     ownerGen: number;
     useFreePlay: boolean;
+    requestId: string;
     promise: Promise<NextDuelResponse>;
   } | null>(null);
   const lastUserIdRef = useRef<number | null>(null);
@@ -187,6 +193,13 @@ function TasteArenaShell() {
     submitGenRef.current += 1;
     setNextLoadFailed(false);
     setError(null);
+    if (
+      opts?.freePlay !== undefined &&
+      pendingNextRequestIdRef.current &&
+      pendingNextRequestIdRef.current.useFreePlay !== opts.freePlay
+    ) {
+      pendingNextRequestIdRef.current = null;
+    }
     const stashed = stashedNextDuelRef.current;
     if (stashed && Boolean(stashed.freePlay) === useFreePlay) {
       updateStashedNextDuel(null);
@@ -215,6 +228,7 @@ function TasteArenaShell() {
       sessionGen: number;
       ownerGen: number;
       useFreePlay: boolean;
+      requestId: string;
       promise: Promise<NextDuelResponse>;
     };
     const pending = pendingNextOfferRef.current;
@@ -227,9 +241,29 @@ function TasteArenaShell() {
       offerRef = pending;
       offerPromise = pending.promise;
     } else {
+      let requestId: string;
+      const existingReq = pendingNextRequestIdRef.current;
+      if (
+        existingReq &&
+        existingReq.sessionGen === reqSessionGen &&
+        existingReq.useFreePlay === useFreePlay
+      ) {
+        requestId = existingReq.requestId;
+      } else {
+        requestId =
+          typeof globalThis.crypto?.randomUUID === "function"
+            ? `next-${globalThis.crypto.randomUUID()}`
+            : `next-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        pendingNextRequestIdRef.current = {
+          sessionGen: reqSessionGen,
+          useFreePlay,
+          requestId,
+        };
+      }
+      const encodedReqId = encodeURIComponent(requestId);
       const nextUrl = useFreePlay
-        ? "/api/admin/taste-arena/next-duel?free_play=true"
-        : "/api/admin/taste-arena/next-duel";
+        ? `/api/admin/taste-arena/next-duel?free_play=true&client_request_id=${encodedReqId}`
+        : `/api/admin/taste-arena/next-duel?client_request_id=${encodedReqId}`;
       offerPromise = adminFetchJSON<NextDuelResponse>(
         nextUrl,
         secretRef.current,
@@ -239,6 +273,7 @@ function TasteArenaShell() {
         sessionGen: reqSessionGen,
         ownerGen: gen,
         useFreePlay,
+        requestId,
         promise: offerPromise,
       };
       pendingNextOfferRef.current = offerRef;
@@ -251,6 +286,12 @@ function TasteArenaShell() {
         pendingNextOfferRef.current = null;
       }
       if (reqSessionGen !== sessionGenRef.current) return;
+      if (
+        isCurrentPending &&
+        pendingNextRequestIdRef.current?.requestId === offerRef.requestId
+      ) {
+        pendingNextRequestIdRef.current = null;
+      }
       const isStopResponse =
         !next.duel_id ||
         next.duel_id.startsWith("stop_") ||
@@ -325,6 +366,7 @@ function TasteArenaShell() {
     nextDuelGenRef.current += 1;
     submitGenRef.current += 1;
     overviewGenRef.current += 1;
+    pendingNextRequestIdRef.current = null;
     pendingNextOfferRef.current = null;
     activeDuelIdRef.current = null;
     elapsedMsSoFarRef.current = 0;
@@ -1031,7 +1073,7 @@ function TasteArenaShell() {
                     : null}
                   {unpaired > 0 && offeredUnanswered > 0 ? " " : null}
                   {offeredUnanswered > 0
-                    ? `${offeredUnanswered} ${offeredUnanswered === 1 ? "card" : "cards"} previously opened without a saved answer.`
+                    ? `${offeredUnanswered} ${offeredUnanswered === 1 ? "card" : "cards"} previously offered without a saved answer (may not have reached your screen).`
                     : null}
                 </p>
               )}

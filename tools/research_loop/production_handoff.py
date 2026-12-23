@@ -19,6 +19,7 @@ from hashlib import sha256
 
 from .archetype_expansion import competitive_trial_pair
 from .blind_trial import verify_seven_draw
+from .contract_keys import comparison_keys
 from .exposure import choice_identity
 from .grade_checks import _utc
 from .schema import sha256_json
@@ -262,11 +263,8 @@ def pool_counts(a, files, *, through):
         g.add(x)
         source = x.get("source") or x.get("venue")
         external = x.get("external_id")
-        if (
-            choices
-            and source
-            and external is not None
-            and choice_identity(f"fun:{source}:{external}") in choices
+        if choices and any(
+            choice_identity(key) in choices for key in comparison_keys(source, external)
         ):
             late.add(("atom", x["atom_id"]))
         identities = [("atom", x["atom_id"])]

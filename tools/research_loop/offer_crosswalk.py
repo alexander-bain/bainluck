@@ -33,6 +33,7 @@ import sys
 from collections import defaultdict
 from typing import Any
 
+from .contract_keys import comparison_keys, contract_keys
 from .exposure import choice_identity
 from .grade_checks import _unique_keys
 from .real_wave_adapter import WAVES, Closure
@@ -116,7 +117,9 @@ def _link(graph: Closure, row: Row) -> None:
     graph.join(
         [
             *((field, _key(row.get(field))) for field in _STRUCTURAL),
-            ("source", sha256_json(_contract(row))),
+            # Link both Kalshi spellings without counting aliases as extra
+            # sealed inventory in the coverage check.
+            *(("source", sha256_json(key)) for key in contract_keys(*_contract(row))),
         ]
     )
 
@@ -166,11 +169,13 @@ def _history(
     resolved_arena, resolved_choices = set(), set()
     for row in catalog:
         venue, external = _contract(row)
+        # Resolve earlier comparison hashes against historical rows only.
         for source in {row["source"], venue}:
-            choice = choice_identity(f"fun:{source}:{external}")
-            if choice in choices:
-                resolved_choices.add(choice)
-                shown.add(row["atom_id"])
+            for key in comparison_keys(source, external):
+                choice = choice_identity(key)
+                if choice in choices:
+                    resolved_choices.add(choice)
+                    shown.add(row["atom_id"])
         if row.get("market_id") is not None and _id(row["market_id"]) in arena:
             resolved_arena.add(_id(row["market_id"]))
             shown.add(row["atom_id"])

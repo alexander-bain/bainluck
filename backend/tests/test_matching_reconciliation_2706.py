@@ -132,19 +132,20 @@ def _row(market_id, event_id, external_id=None, event_missing=False):
     return (market_id, event_id, external_id, event_missing)
 
 
-def _run_golden(pairs, current_rows, accepted=None):
+def _run_golden(pairs, current_rows, accepted=None, ruled=None):
     """Run the check over synthetic pairs.
 
-    ``accepted`` defaults to EMPTY, never to the shipped map: a synthetic market
-    id must never collide with a real adjudicated one, and the default in a test
-    should be the default in production — nothing is accepted until somebody
-    adjudicates it.
+    ``accepted`` and ``ruled`` default to EMPTY, never to the shipped maps: a
+    synthetic market id must never collide with a real adjudicated one, and the
+    default in a test should be the default in production — nothing is accepted
+    or ruled until somebody adjudicates it.
     """
     # Tolerate the 2-tuples the pre-provenance tests were written with: those
     # cases turn on the pair, not on what it attached to.
     rows = [tuple(r) + (None, False)[len(r) - 2:] for r in current_rows]
     with patch.object(mrec, "FIXTURE_PATH") as fp, \
-            patch.object(mrec, "ACCEPTED_ATTACHMENTS", dict(accepted or {})):
+            patch.object(mrec, "ACCEPTED_ATTACHMENTS", dict(accepted or {})), \
+            patch.object(mrec, "RULED_ATTACHMENTS", dict(ruled or {})):
         fp.read_text.return_value = _fake_fixture(pairs)
         return asyncio.run(mrec.check_golden_pairs(_Session([rows])))
 
@@ -587,13 +588,11 @@ def test_the_12144_adjudication_reads_as_recorded_against_the_shipped_fixture():
     This is the adjudication's own receipt: the one ``regressed`` positive
     becomes ``recovered`` (the amended answer is where production put it), the
     22 ``unadjudicated`` negatives become ``baseline_stale`` (accepted, and
-    still provider-anchored), and the two id-less rows stay ``self_answered`` —
-    RED on purpose, because nothing outside the matcher can vouch for either
-    destination and one of them is a real twin defect (#12275). A map entry
-    cannot promote them even by mistake: provenance is checked before the map,
-    which is why 59173215's entry (its adjudicated destination 15291115) does
-    not move it out of RED while it sits on the twin, and is reported on the
-    row as ``accepted_event_id`` so the sentinel body says where it belongs.
+    still provider-anchored), and the two id-less rows are ``ruled``: judged on
+    Nov 7, unable to go green alone, named in the detail line and not RED. Until
+    Dec 23 they were RED ``self_answered`` rows, and the alarm rang every day on
+    a state nobody could change. A map entry in ``ACCEPTED_ATTACHMENTS`` cannot
+    promote them even by mistake: neither destination is anchored.
     """
     pairs, _ = mrec.load_golden_baseline()
     reported = {m: (e, x) for m, e, x in _ROWS_12144}
@@ -613,49 +612,93 @@ def test_the_12144_adjudication_reads_as_recorded_against_the_shipped_fixture():
     assert out["baseline_stale"] == 22
     assert out["recovered"] == 1          # 59977706, onto 15306137
     assert out["vanished"] == 0
-    assert out["self_answered"] == 2
-    assert out["by_provenance"] == {"schedule_provider": 22, "idless": 2}
-    by_row = {r["market_id"]: r for r in out["rows"]}
-    assert set(by_row) == {59173215, 59701031}
-    assert all(r["verdict"] == "self_answered" for r in by_row.values())
-    # Still RED — on exactly those two, and for the right reason.
-    assert out["red"] is True and out["count"] == 2
+    assert out["self_answered"] == 0
+    assert out["ruled"] == 2
+    assert out["by_provenance"] == {"schedule_provider": 22}
+    # Green, because nothing here is news, and still said out loud.
+    assert out["red"] is False and out["count"] == 0 and out["rows"] == []
     assert out["detail"].startswith(
-        "0 adjudicated pairs regressed, 2 negative pairs attached to an event "
-        "no outside provider corroborates (2 idless), and 0 attached to a "
+        "0 adjudicated pairs regressed, 0 negative pairs attached to an event "
+        "no outside provider corroborates (none), and 0 attached to a "
         "provider-anchored event nobody has adjudicated them onto, of 709 pairs "
         "(22 sit on one of the 28 adjudicated-accepted fixtures"
     )
-    # The decisions are recorded, not just implied. The wrong row names where
-    # it belongs and is RED anyway; the unknown row has no entry at all; the
-    # positive row's amended answer is the fixture's answer.
-    assert by_row[59173215]["accepted_event_id"] == 15291115
-    assert by_row[59173215]["actual_event_id"] == 15298708
+    assert out["detail"].endswith(
+        "2 already ruled on and not counted: "
+        "market 59173215 on event 15298708 (wrong event, repair kept on #12275), "
+        "market 59701031 on event 15297320 (no outside schedule covers this cup)"
+    )
+    # Ruled is not accepted: the wrong row still names where it belongs, and the
+    # unknown row has no accepted destination at all.
+    assert mrec.ACCEPTED_ATTACHMENTS[59173215] == 15291115
     assert 59701031 not in mrec.ACCEPTED_ATTACHMENTS
-    assert "accepted_event_id" not in by_row[59701031]
     by_market = {int(p["market_id"]): p for p in pairs}
     assert by_market[59977706]["correct_event_id"] == 15306137
 
 
-def test_the_wrong_idless_row_goes_green_only_by_landing_on_its_adjudicated_fixture():
-    """#12275's fix must not need a second baseline PR, and must not be
-    satisfiable by any OTHER provider-anchored destination either."""
+@pytest.mark.parametrize("market_id", [59173215, 59701031])
+def test_a_ruled_pair_is_quiet_on_its_ruled_event_and_red_on_any_other(market_id):
+    """#12144. The ruling is about ONE pair on ONE event, never about a market."""
     pairs, _ = mrec.load_golden_baseline()
-    pair = next(p for p in pairs if int(p["market_id"]) == 59173215)
+    pair = next(p for p in pairs if int(p["market_id"]) == market_id)
     assert pair["correct_event_id"] is None and pair["market"]["event_id_at_capture"] is None
+    ruled_event, ruling = mrec.RULED_ATTACHMENTS[market_id]
+
+    def run(event_id, external_id=None, event_missing=False):
+        return _run_golden(
+            [_pair(market_id, None, None)],
+            [_row(market_id, event_id, external_id, event_missing)],
+            accepted=mrec.ACCEPTED_ATTACHMENTS, ruled=mrec.RULED_ATTACHMENTS,
+        )
+
+    at_rest = run(ruled_event)
+    assert at_rest["red"] is False and at_rest["ruled"] == 1
+    assert ruling in at_rest["detail"]
+    # Moved: onto another event nobody outside vouches for, onto a real game nobody
+    # judged it onto, or the ruled event's own row cannot be read.
+    for moved, verdict in (
+        (run(ruled_event + 1), "self_answered"),
+        (run(15290723, _ODDS_API_ID), "unadjudicated"),
+        (run(ruled_event, event_missing=True), "self_answered"),
+    ):
+        assert moved["red"] is True and moved["ruled"] == 0
+        assert moved["rows"][0]["verdict"] == verdict
+
+
+def test_the_wrong_idless_row_is_accepted_only_on_its_adjudicated_fixture():
+    """#12275's fix must not need a second baseline PR."""
     accepted = mrec.ACCEPTED_ATTACHMENTS[59173215]
     assert accepted == 15291115
+    moved = _run_golden(
+        [_pair(59173215, None, None)],
+        [_row(59173215, accepted, "3e8cb1ccc68725b086d8e0af6bbc72ce")],  # its real id
+        accepted=mrec.ACCEPTED_ATTACHMENTS, ruled=mrec.RULED_ATTACHMENTS,
+    )
+    assert moved["red"] is False and moved["baseline_stale"] == 1 and moved["ruled"] == 0
 
-    def run(event_id, external_id):
-        return _run_golden([_pair(59173215, None, None)], [_row(59173215, event_id, external_id)],
-                           accepted={59173215: accepted})
 
-    on_twin = run(15298708, None)
-    assert on_twin["red"] is True and on_twin["self_answered"] == 1
-    moved = run(15291115, "3e8cb1ccc68725b086d8e0af6bbc72ce")   # the fixture's real id
-    assert moved["red"] is False and moved["baseline_stale"] == 1
-    elsewhere = run(15290723, _ODDS_API_ID)                      # some other real fixture
-    assert elsewhere["red"] is True and elsewhere["unadjudicated"] == 1
+def test_a_new_pair_on_an_event_without_an_outside_id_still_rings():
+    """The control for the ruled map: it silences two pairs, not the class."""
+    out = _run_golden(
+        [_pair(7, None, None, cls="a-no-event"), _pair(59173215, None, None)],
+        [_row(7, 15298708, external_id=None), _row(59173215, 15298708, external_id=None)],
+        ruled=mrec.RULED_ATTACHMENTS,
+    )
+    assert out["red"] is True and out["count"] == 1 and out["ruled"] == 1
+    assert out["rows"][0]["market_id"] == 7
+
+
+def test_the_ruled_pairs_are_the_two_from_12144_and_never_a_known_answer():
+    """A tripwire on the map's exact contents, like the accepted map's: a third
+    entry has to be somebody's judgement, said in a diff."""
+    assert {m: e for m, (e, _why) in mrec.RULED_ATTACHMENTS.items()} == {
+        59173215: 15298708, 59701031: 15297320,
+    }
+    by_market = {int(p["market_id"]): p for p in mrec.load_golden_baseline()[0]}
+    for market_id, (event_id, why) in mrec.RULED_ATTACHMENTS.items():
+        assert by_market[market_id]["correct_event_id"] is None
+        assert mrec.ACCEPTED_ATTACHMENTS.get(market_id) != event_id
+        assert why.strip()
 
 
 def test_a_market_that_no_longer_exists_is_counted_not_accused():
@@ -709,14 +752,186 @@ def test_receipt_coverage_is_green_at_zero():
     assert out["red"] is False
 
 
+def _unsourced(pairs, markets):
+    """The check over ``pairs`` (event, source, priced markets, start) and the
+    priced markets it then reads: (event, source, id, venue id, name, label, outcomes)."""
+    return asyncio.run(mrec.check_linked_unsourced(_Session([pairs, markets])))
+
+
 def test_linked_unsourced_catches_attached_but_not_charting():
     """Bublik and Harris: linked, outcomes priced, no curve on the card."""
-    out = asyncio.run(mrec.check_linked_unsourced(_Session([
+    out = _unsourced(
         [(15299463, "polymarket", 11, None)],
-    ])))
+        [(15299463, "polymarket", 71, "0xwin", "Alexander Bublik vs. Hugo Harris", None,
+          ["Alexander Bublik", "Hugo Harris"])],
+    )
     assert out["red"] is True
     assert out["rows"][0]["event_id"] == 15299463
     assert out["rows"][0]["priced_linked_markets"] == 11
+
+
+@pytest.mark.parametrize(
+    ("source", "skipped", "winner"),
+    [
+        (
+            "kalshi",
+            [("KXNBASPREAD-20JAN05AAABBB-AAA5", "Northside wins by over 5.5 points?", None, ["Yes", "No"]),
+             ("KXNBATOTAL-20JAN05AAABBB-220", "Northside at Harbor: Total Points", None, ["Over", "Under"]),
+             ("KXUCLADVANCE-20JAN05AAABBB-AAA", "Northside to advance?", None, ["Yes", "No"])],
+            ("KXNBAGAME-20JAN05AAABBB", "Northside at Harbor", None, ["Northside", "Harbor"]),
+        ),
+        (
+            "polymarket",
+            [("0xhalf", "Northside vs. Harbor - Halftime Result", None, ["Northside", "Harbor"]),
+             # The container: the match's own title, a handicap among its outcomes.
+             ("90210", "Northside vs. Harbor", None, ["Harbor", "Spread -16.5"]),
+             # The venue's own label says it is not who wins, as JSON text.
+             ("0xdone", "Harbor Open: Completed Match: Ann Vale vs Bo Reed",
+              json.dumps({"v": 1, "semantic_type": "moneyline",
+                          "venue_type": "tennis_completed_match"}), ["Yes", "No"])],
+            ("0xwin", "Northside vs. Harbor", None, ["Northside", "Harbor"]),
+        ),
+    ],
+)
+def test_linked_unsourced_asks_the_curve_writers_own_gates(source, skipped, winner):
+    """#10523. A spread, a total, a prop: the writer is right to draw none of
+    them, so a pair holding nothing else is counted and not RED. Add one priced
+    game winner to the same pair and it rings, and says which market."""
+    markets = [(5, source, 100 + i, *m) for i, m in enumerate(skipped)]
+    quiet = _unsourced([(5, source, len(markets), None)], markets)
+    assert quiet["red"] is False and quiet["rows"] == []
+    assert "1 more pair(s) hold only priced markets the writer skips" in quiet["detail"]
+
+    markets.append((5, source, 777, *winner))
+    rings = _unsourced([(5, source, len(markets), None)], markets)
+    assert rings["red"] is True and rings["count"] == 1
+    assert rings["rows"][0]["undrawn_markets"] == [
+        {"market_id": 777, "venue_id": winner[0], "name": winner[1],
+         "why": mrec.WRITER_ADMITS}
+    ]
+    assert rings["rows"][0]["markets_the_writer_skips"] == len(skipped)
+    assert "market 777 on event 5" in rings["detail"]
+
+
+def test_linked_unsourced_still_rings_on_a_winner_market_that_names_no_side():
+    """What the writer cannot use is not what it skips on purpose: the reader's page
+    is short of a source, and that is the alarm's whole subject."""
+    out = _unsourced(
+        [(5, "kalshi", 1, None)],
+        [(5, "kalshi", 31, "KXLIGUE1GAME-20JAN05RENLIL", "Stade Harbor vs Lille", None,
+          ["Stade Harbor", "Lille", "Tie"])],
+    )
+    assert out["red"] is True
+
+
+def test_linked_unsourced_rings_when_the_writers_own_list_is_the_fault(monkeypatch):
+    """How this ticket began: the men's ITF series was missing from the writer's list, so
+    a priced winner drew nothing for a whole match. Asking only the list calls that a
+    skip on purpose. It has to ring, name the series and say where to add it."""
+    from app.utils import prediction_market_matching as pmm
+
+    pair = [(5, "kalshi", 2, None)]
+    markets = [
+        (5, "kalshi", 30, "KXITFMATCHSPREAD-20JAN05VALREE", "Vale vs Reed: Spread", None, ["Yes", "No"]),
+        (5, "kalshi", 31, "KXITFMATCH-20JAN05VALREE", "Vale vs Reed", None, ["Vale", "Reed"]),
+    ]
+    listed = _unsourced(pair, markets)
+    assert listed["rows"][0]["undrawn_markets"][0]["why"] == mrec.WRITER_ADMITS
+
+    monkeypatch.setattr(pmm, "TENNIS_MATCH_WINNER_PREFIXES",
+                        pmm.TENNIS_MATCH_WINNER_PREFIXES - {"kxitfmatch"})
+    out = _unsourced(pair, markets)
+    assert out["red"] is True and out["count"] == 1
+    assert [m["market_id"] for m in out["rows"][0]["undrawn_markets"]] == [31]
+    assert "market 31 on event 5" in out["detail"]
+    why = "Kalshi series kxitfmatch is not on the chart writer's list"
+    assert f"1 of them because {why}" in out["detail"]
+    body = mrec.build_body(out, mrec.receipts_hint_for(out))
+    assert why in body and "add it to the winner lists in `app/utils/prediction_market" in body
+
+
+def test_every_match_winner_in_the_golden_sample_rings_and_no_other_market_does():
+    """The sample's 630 Kalshi markets, by the titles and tickers the venue gave them."""
+    rings, quiet = set(), set()
+    for pair in mrec.load_golden_baseline()[0]:
+        market = pair["market"]
+        if market["source"] == "kalshi":
+            why = mrec._why_a_line_is_owed(
+                "kalshi", market["external_id"], market["name"], None, None
+            )
+            series = market["external_id"].split("-", 1)[0].lower()
+            (rings if why else quiet).add(series)
+    assert not rings & quiet
+    assert {"kxatpmatch", "kxttelitematch", "kxttstarmatch"} <= rings
+    assert {"kxleaguescupadvance", "kxatpexactmatch", "kxeplspread", "kxcs2map"} <= quiet
+    other = ("spread", "total", "advance", "exact", "1h", "2h", "map", "corners", "ftts")
+    assert not [series for series in rings if any(word in series for word in other)]
+
+
+@pytest.mark.parametrize(
+    ("venue_type", "outcomes", "rings"),
+    [
+        ("moneyline", ["Northside", "Harbor"], True),
+        (None, ["Northside", "Harbor"], False),  # nothing but our own reader to go by
+        ("child_moneyline", ["Northside", "Harbor"], False),  # one map, not the match
+        ("moneyline", ["Harbor", "Spread -16.5"], False),  # its outcomes say no
+    ],
+)
+def test_polymarkets_own_label_rings_when_our_title_reader_is_the_fault(
+    venue_type, outcomes, rings,
+):
+    title = "Harbor Cup, leg two: Northside & friends"
+    label = json.dumps({"v": 1, "semantic_type": "other", "venue_type": venue_type})
+    out = _unsourced(
+        [(5, "polymarket", 1, None)],
+        [(5, "polymarket", 41, "0xcup", title, label, outcomes)],
+    )
+    assert out["red"] is rings
+    if rings:
+        assert "Polymarket calls it the match winner" in out["detail"]
+
+
+def test_a_day_of_one_unlisted_series_cannot_hide_what_the_writer_missed():
+    """The body lists 25 rows. Forty games of a series nobody listed are one gap; the
+    one market the writer should have drawn is listed first and named first."""
+    pairs = [(900 + i, "kalshi", 9, None) for i in range(40)] + [(5, "kalshi", 1, None)]
+    markets = [
+        (900 + i, "kalshi", 200 + i, f"KXPEBBLEMATCH-20JAN05G{i}", "Vale vs Reed", None, ["Vale", "Reed"])
+        for i in range(40)
+    ] + [(5, "kalshi", 31, "KXNBAGAME-20JAN05AAABBB", "A at B", None, ["A", "B"])]
+    out = _unsourced(pairs, markets)
+    assert out["count"] == 41 and out["rows"][0]["event_id"] == 5
+    assert "(market 31 on event 5, " in out["detail"]
+    assert "40 of them because Kalshi series kxpebblematch is not on" in out["detail"]
+
+
+def test_linked_unsourced_comments_again_only_when_the_pairs_change():
+    """Its counts move as games enter and leave the window; the pairs are the news."""
+    def basis(skipped_pairs, event_id=5):
+        pairs = [(event_id, "kalshi", 2, None)]
+        pairs += [(900 + i, "kalshi", 1, None) for i in range(skipped_pairs)]
+        calls = []
+        with patch("app.tasks.sentinel_filing.reconcile_issue",
+                   lambda **kw: calls.append(kw) or {"action": "commented"}):
+            mrec.file_findings([_unsourced(pairs, [
+                (event_id, "kalshi", 31, "KXNBAGAME-20JAN05AAABBB", "A at B", None, ["A", "B"]),
+            ])], open_issues=[])
+        return calls[0]["red_comment"], calls[0]["red_digest_basis"]
+
+    (first, a), (second, b), (_third, c) = basis(1), basis(4), basis(1, event_id=6)
+    assert first != second and a == b
+    assert a != c
+
+    def unlisted(series, *event_ids):
+        return _unsourced(
+            [(event_id, "kalshi", 1, None) for event_id in event_ids],
+            [(event_id, "kalshi", event_id, f"{series}-20JAN05G{event_id}", "Vale vs Reed",
+              None, ["Vale", "Reed"]) for event_id in event_ids],
+        )["digest_basis"]
+
+    # An unlisted series is one gap however many of its games are on; a second is news.
+    assert unlisted("KXPEBBLEMATCH", 7) == unlisted("KXPEBBLEMATCH", 8, 9)
+    assert unlisted("KXPEBBLEMATCH", 7) != unlisted("KXMARBLEMATCH", 7)
 
 
 def test_linked_unsourced_requires_a_stored_price_before_grouping():
@@ -737,9 +952,10 @@ def test_linked_unsourced_requires_a_stored_price_before_grouping():
 
 def test_linked_unsourced_does_not_claim_the_card_shows_a_source():
     """The query never observes a rendered card; its finding must not say it does."""
-    out = asyncio.run(mrec.check_linked_unsourced(_Session([
+    out = _unsourced(
         [(15323417, "kalshi", 1, None)],
-    ])))
+        [(15323417, "kalshi", 9, "KXCS2GAME-20JAN05AAABBB", "A vs B", None, ["A", "B"])],
+    )
     assert "card shows" not in out["detail"]
     assert "stored price" in out["detail"]
 
@@ -1200,7 +1416,8 @@ class _SeededSession:
         # Scalars answer in check order, so seeding one subject cannot
         # accidentally light up another and make "one violation, one issue"
         # pass for the wrong reason.
-        self._scalars = [unattempted, links_not_durable]
+        # (The last two are the lost-link check's older totals, never counted.)
+        self._scalars = [unattempted, links_not_durable, 200, 161]
 
     async def execute(self, stmt, params=None):
         return _Result(self._queue.pop(0))
@@ -1382,11 +1599,37 @@ def test_the_write_time_downgrades_are_reported_too_not_just_the_lies():
     publication. It must still be reported: nonzero means the matcher IS losing
     links, even though the receipt no longer misstates it."""
     out = asyncio.run(mrec.check_receipt_contradicts_link(
-        _Session([[]], scalar=7)
+        _Session([[], [(9, 42, None, "pass2_general", None)]], scalar=7)
     ))
     assert out["red"] is True
     assert out["count"] == 7
     assert "link_not_durable" in out["detail"]
+    # #12145: and named, with the game the matcher had put it on.
+    ((market, claimed, said),) = [
+        (r["market_id"], r["matcher_claimed_event_id"], r["database_said_event_id"])
+        for r in out["rows"]
+    ]
+    assert (market, claimed, said) == (9, 42, None)
+    body = mrec.build_body(out, mrec.receipts_hint_for(out))
+    assert "`GET /api/admin/match-receipts?market_id=9`" in body
+
+
+def test_old_disagreements_are_one_plain_line_and_never_ring():
+    """#12145: all 25 rows the alarm listed were ten weeks old or more, and its two
+    counts had not moved for weeks. History is told, not rung. The time limit and
+    the collection records are proved on a real database in
+    tests/integration/test_linked_unsourced_priced_10529_pg.py."""
+
+    class _History(_Session):
+        async def scalar(self, stmt):
+            sql = str(stmt)
+            if "last_attempted_at <= NOW()" not in sql:
+                return 0
+            return 161 if "link_not_durable" in sql else 200
+
+    out = asyncio.run(mrec.check_receipt_contradicts_link(_History([[]])))
+    assert out["red"] is False and out["count"] == 0
+    assert out["detail"].endswith("Older and not counted: at least 200 and 161")
 
 
 def test_agreement_between_receipt_and_database_is_green():

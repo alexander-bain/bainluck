@@ -145,9 +145,9 @@ MAX_EXISTENCE_PROBES = 200
 LOOKBACK_DAYS = 120
 
 #: Share of the per-run budget reserved for the AT-RISK live-tier pass
-#: (``3 * limit // 4 = 300/hr = 7,200/day`` at default ``limit=400``), beating
-#: both ~3,240/day current edge inflow and historical 5,200–6,500/day peaks
-#: while still leaving headroom for the main pass.
+#: (``3 * limit // 4 = 1,200/hr = 28,800/day`` at the scheduled ``limit=1600``),
+#: beating both ~3,240/day current edge inflow and historical 5,200–6,500/day
+#: peaks while still leaving headroom for the main pass.
 AT_RISK_BUDGET_NUMERATOR = 3
 AT_RISK_BUDGET_DENOMINATOR = 4
 MIN_AT_RISK_LIMIT = 25
@@ -1871,8 +1871,10 @@ class _LiveBatchFetcher:
         """Return ``(batched, candles, error, fetched_now)`` for row ``idx``."""
         if not callable(self._batch_fn) or not self._is_live(res_dt):
             return False, None, None, False
+        # `pop`: a row is asked for once, so a long run holds one batch of candles
+        # at a time, not every batch it has read (#14296).
         if idx <= self._fetched_up_to:
-            return True, self._prefetched.get(idx), self._batch_error, False
+            return True, self._prefetched.pop(idx, None), self._batch_error, False
 
         chunk: list[tuple[int, Any, int, int]] = []
         min_start: int | None = None
@@ -1920,7 +1922,7 @@ class _LiveBatchFetcher:
                 if c.get("t") is None or s_ts <= int(c["t"]) <= e_ts
             ]
         self._fetched_up_to = chunk[-1][0]
-        return True, self._prefetched.get(idx), None, True
+        return True, self._prefetched.pop(idx, None), None, True
 
 
 async def _drain_one(

@@ -886,14 +886,20 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   }, [market, leader, leadOutcome, atlasSelectedOutcome]);
 
   const atlasChartCohort = useMemo(() => {
-    if (!atlasEnabled || (atlasBodyKind !== "field" && atlasBodyKind !== "qualifier")) {
+    // #15378 Fault 4: with no option still in play priced, the only rows left are
+    // out. They have no line, and the chart card says there is no recent probability.
+    if (
+      !atlasEnabled ||
+      openFieldNoLivePrices ||
+      (atlasBodyKind !== "field" && atlasBodyKind !== "qualifier")
+    ) {
       return [];
     }
     const chartOutcomes = pricedOutcomes.filter(
       (outcome) => currentOutcomeBound(outcome, market?.status === "resolved") === null,
     );
     return buildAtlasFieldCohort(chartOutcomes, atlasSelectedOutcomeId, 3);
-  }, [atlasEnabled, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId, market?.status]);
+  }, [atlasEnabled, openFieldNoLivePrices, atlasBodyKind, pricedOutcomes, atlasSelectedOutcomeId, market?.status]);
 
   const atlasColorSlotsRef = useRef<Record<string, number>>({});
   const atlasOutcomeColors = useMemo(() => {

@@ -16,6 +16,7 @@ jest.mock("next/navigation", () => ({
 }));
 
 let ACTIVE_MARKET: unknown = null;
+let ACTIVE_HISTORY: unknown = undefined;
 
 jest.mock("swr", () => ({
   __esModule: true,
@@ -25,6 +26,9 @@ jest.mock("swr", () => ({
     if (tag === "futures-market") {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return { data: ACTIVE_MARKET as any, error: null, isLoading: false, mutate: () => {} };
+    }
+    if (tag === "futures-history") {
+      return { data: ACTIVE_HISTORY, error: null, isLoading: false, mutate: () => {} };
     }
     return { data: undefined, error: null, isLoading: false, mutate: () => {} };
   },
@@ -45,8 +49,9 @@ import FuturesDetailPage from "../app/futures/[id]/page";
 
 const PRIOR_READING_ISO = new Date(Date.now() - 26 * 24 * 60 * 60 * 1000).toISOString();
 
-function renderPage(market: unknown, query = ""): string {
+function renderPage(market: unknown, query = "", history: unknown = undefined): string {
   ACTIVE_MARKET = market;
+  ACTIVE_HISTORY = history;
   SEARCH = query;
   return renderToStaticMarkup(<FuturesDetailPage params={{ id: "99915378" }} />);
 }
@@ -192,5 +197,56 @@ describe("#15378 Fault 3: no recent probability with settled out outcomes", () =
     expect(html).toContain("Harbor Song");
     expect(html).toContain("42%");
     expect(html).toContain("1 other: no recent probability");
+  });
+});
+
+/** Past readings for every option, the ones that are out included. */
+function historyFor(market: ReturnType<typeof makeFourInPlaySixOutMarket>) {
+  return {
+    market_id: market.id,
+    market_name: market.name,
+    hours: 168,
+    total_data_points: 60,
+    sparse: false,
+    outcomes: market.outcomes.map((o) => ({
+      outcome_id: o.id,
+      name: o.name,
+      history: Array.from({ length: 6 }, (_, h) => ({
+        timestamp: new Date(Date.UTC(2020, 5, 1, h * 4)).toISOString(),
+        probability: 0.02 + o.id / 100,
+        american_odds: null,
+        bookmaker: "consensus",
+      })),
+    })),
+  };
+}
+
+describe("#15378 Fault 4: the chart draws no line for an option that is out", () => {
+  // As `fetchFuturesMarket` hands it to the page: a row the server calls out has no number.
+  function marketAsFetched(overrides: Record<string, unknown> = {}) {
+    const market = makeFourInPlaySixOutMarket(overrides);
+    return {
+      ...market,
+      outcomes: market.outcomes.map((o) =>
+        o.is_winner === false ? { ...o, is_out: true, probability: null } : o,
+      ),
+    };
+  }
+
+  it.each(["", "atlas=1"])("says there is no recent probability where the chart would be (query %p)", (query) => {
+    const market = marketAsFetched();
+    const html = renderPage(market, query, historyFor(market));
+
+    expect(html).toMatch(/data-testid="futures-trend-no-current-prices"[^>]*>No recent probability\.</);
+    expect(html).not.toContain('data-testid="chart-y-label"');
+  });
+
+  it("CONTROL: a live option still draws its line under ?atlas=1", () => {
+    const market = marketAsFetched();
+    market.outcomes[0] = { ...market.outcomes[0], probability: 0.42 };
+    const html = renderPage(market, "atlas=1", historyFor(market));
+
+    expect(html).not.toContain('data-testid="futures-trend-no-current-prices"');
+    expect(html).toContain('data-testid="chart-y-label"');
   });
 });

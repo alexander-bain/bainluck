@@ -388,3 +388,54 @@ def test_alias_chain_between_unoffered_members_invalidates_both_only(sample):
     result = audit(m, data)
     assert result["duplicate_members"] == result["flagged_pairs"] == 2
     assert result["offered_subject_members"] == result["holdout_members"] == 0
+
+
+@pytest.mark.parametrize("composite_first", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_kalshi_alias_on_unanswered_offer_and_undrawn_reserve(
+    sample, composite_first, reverse
+):
+    m, data = sample
+    # The second leg changed every identifier except its ticker.
+    old = next(r for r in data["catalog"] if r["atom_id"] == "other")
+    for drawn, prior, ticker in [(True, old, "M"), (False, data["sealed"][0], "N")]:
+        current = member(m, data, drawn, 1)
+        full, bare = (prior, current) if composite_first else (current, prior)
+        full.update(source="Kalshi", external_id=f"E:{ticker}")
+        bare.update(source="kalshi", external_id=ticker)
+    if reverse:
+        data["catalog"].reverse()
+        data["current"].reverse()
+    result = audit(m, data)
+    assert result["offered_identity_members"] == result["holdout_members"] == 1
+    assert result["sealed_contracts"] == 1  # Derived keys cannot pad coverage.
+    assert result["duplicate_members"] == result["offered_subject_members"] == 0
+    assert result["flagged_pairs"] == 2 and result["flagged_drawn"] == 1
+
+
+@pytest.mark.parametrize(
+    "source, external, expected",
+    [("kalshi", "M", 2), ("kalshi", "E:N", 0), ("kalshi", "E", 0), ("other", "M", 0)],
+)
+def test_kalshi_alias_duplicates_across_draw_boundary(
+    sample, source, external, expected
+):
+    m, data = sample
+    member(m, data, True, 1).update(source="kalshi", external_id="E:M")
+    member(m, data, False, 1).update(source=source, external_id=external)
+    result = audit(m, data)
+    assert result["duplicate_members"] == result["flagged_pairs"] == expected
+    assert result["flagged_drawn"] == expected // 2
+
+
+def test_kalshi_bare_comparison_requires_a_historical_binding(sample):
+    m, data = sample
+    data["comparison_keys"] = [{"identity": choice_identity("fun:kalshi:M")}]
+    member(m, data, False).update(source="kalshi", external_id="M")
+    data["catalog"].append(row("sibling", source="kalshi", external_id="E:N"))
+    with pytest.raises(ValueError, match="crosswalk"):
+        audit(m, data)
+    data["catalog"].append(row("prior", source="kalshi", external_id="E:M"))
+    result = audit(m, data)
+    assert result["offered_identity_members"] == result["flagged_pairs"] == 1
+    assert result["flagged_drawn"] == 0
