@@ -429,6 +429,178 @@ def serialized_roundup(members):
     return bundle
 
 
+def produced_odds(monkeypatch, *, field, position, price, winner=None, fourth=False):
+    """Use the producer's actual projection. Only the snapshot and art are invented."""
+    import asyncio
+    import json
+
+    from app.utils import container_machinery as machinery
+
+    class NoArtwork:
+        def resolve(self, label, **kwargs):
+            return {}
+
+    markets = []
+    titles = ["Sunset ballot", "Canopy ballot", "Peak ballot"]
+    if fourth:
+        titles.append("Orchard ballot")
+    for i, title in enumerate(titles):
+        p = price if i == position else (0.06, 0.08, 0.18, 0.04)[i]
+        if field:
+            # Keep two further printable choices below even a 0.51% leader.
+            # Otherwise the producer switches this field to a benchmark strip.
+            choices = [
+                (("Copper", "Bamboo", "Juniper", "Cedar")[i], p),
+                ("Fern", min(0.03, p - 0.00001)),
+                ("Forest", min(0.02, p - 0.00002)),
+            ]
+        else:
+            choices = [("Yes", p), ("No", 1 - p)]
+        outcomes = [
+            {
+                "id": i * 100 + j + 11,
+                "name": name,
+                "probability": value,
+                "is_winner": (i == position and j == winner) or (i == 3 and j == 0),
+            }
+            for j, (name, value) in enumerate(choices)
+        ]
+        markets.append(
+            {
+                "id": i + 1,
+                "name": title,
+                "status": "open",
+                "top_outcomes": outcomes,
+                "mutually_exclusive": not field,
+                "outcome_count": len(outcomes),
+                "resolution_date": "2001-06-01T12:00:00Z",
+            }
+        )
+
+    async def snapshot(*args):
+        return {
+            "markets": markets,
+            "events": [],
+            "paired_sets": [],
+            "market_histories": {},
+        }
+
+    monkeypatch.setattr(machinery, "_load_snapshot_from_db", snapshot)
+    monkeypatch.setattr(machinery, "_default_art_resolver", NoArtwork)
+    query = {"kind": "markets", "max_outcomes": 3 if field else 1}
+    rule = {"sections": [{"key": "cup", "title": "Local votes", "atom_query": query}]}
+    definition = {
+        "slug": "cup",
+        "name": "Three ballots",
+        "title": "Three ballots",
+        "rule": rule,
+    }
+    members = asyncio.run(
+        machinery.produce_container_machinery(None, definition, now=NOW)
+    )
+    producer = RoundupProducer(
+        slug="cup",
+        name="Three ballots",
+        kicker="Votes",
+        footer="",
+        produce=lambda _: None,
+    )
+    feed = compose_roundup_feed_item(producer, members)
+    container = {"sections": [{"members": members.members}]}
+    return json.loads(json.dumps([feed, container]))
+
+
+@pytest.mark.parametrize("field", [False, True])
+@pytest.mark.parametrize("position", range(3))
+@pytest.mark.parametrize("price", [0.06, 0.08, 0.18])
+def test_projected_winner_refuses_reciprocal_odds(monkeypatch, field, position, price):
+    for winning_index in (None, 0, 1):
+        bundle, container = produced_odds(
+            monkeypatch,
+            field=field,
+            position=position,
+            price=price,
+            winner=winning_index,
+        )
+        data = bundle["data"]
+        display = data["roundup"]["machinery_card"]
+        assert display["form_id"] == (
+            "sibling_fields_grid" if field else "benchmark_strip"
+        )
+        row = next(r for r in display["rows"] if r["market_id"] == position + 1)
+        source = next(
+            it["data"] for it in data["items"] if it["data"]["id"] == position + 1
+        )
+        assert row["outcome_id"] == source["top_outcomes"][0]["id"]
+        assert not row.get("is_winner")
+        for extra in (None, container):
+            result = render(bundle, extra)
+            if winning_index is None or (field and winning_index == 1):
+                assert result["variant"] == "one_in_n"
+            else:
+                assert not result["fits"] and result["kit_card"]["fallback_today"]
+
+
+@pytest.mark.parametrize("source", ["bundle", "container"])
+@pytest.mark.parametrize("bank", ["top_outcomes", "outcomes"])
+def test_duplicate_outcome_evidence_survives_projection(monkeypatch, source, bank):
+    bundle, container = produced_odds(
+        monkeypatch, field=True, position=1, price=0.08, winner=None
+    )
+    cards = (
+        [i["data"] for i in bundle["data"]["items"]]
+        if source == "bundle"
+        else [m["card"] for m in container["sections"][0]["members"]]
+    )
+    card = next(c for c in cards if c["id"] == 2)
+    card[bank] = deepcopy(card["top_outcomes"])[::-1]
+    card[bank][-1]["settled_out"] = True
+    assert not render(bundle, container)["fits"]
+
+
+@pytest.mark.parametrize("field", [False, True])
+@pytest.mark.parametrize("position", range(3))
+def test_serialized_odds_check_the_unrounded_price(monkeypatch, field, position):
+    for price in (0.0051, 0.006, 0.0099, 0.01, 0.0101):
+        bundle, container = produced_odds(monkeypatch, field=field, position=position, price=price)
+        display = bundle["data"]["roundup"]["machinery_card"]
+        assert display["form_id"] == ("sibling_fields_grid" if field else "benchmark_strip")
+        rows = display["rows"]
+        row = next(r for r in rows if r["market_id"] == position + 1)
+        assert row["probability"] == price and row["rendered_percent"] == 1
+        for extra in (None, container):
+            result = render(bundle, extra)
+            if price < 0.01:
+                assert result["variant"] != "one_in_n"
+            else:
+                assert result["variant"] == "one_in_n"
+                marks = result["kit_card"]["body"]["items"][rows.index(row)]["marks"]
+                assert {"1%", "1 in 100"} <= {m.get("display") for m in marks}
+
+
+@pytest.mark.parametrize("field", [False, True])
+@pytest.mark.parametrize("position", range(3))
+def test_winner_in_undisplayed_market_does_not_block_the_three_rows(monkeypatch, field, position):
+    for price in (0.06, 0.08, 0.18):
+        bundle, container = produced_odds(
+            monkeypatch, field=field, position=position, price=price, fourth=True,
+        )
+        data = bundle["data"]
+        rows = data["roundup"]["machinery_card"]["rows"]
+        assert {row["market_id"] for row in rows} == {1, 2, 3}
+        fourth = next(it["data"] for it in data["items"] if it["data"]["id"] == 4)
+        assert fourth["top_outcomes"][0]["is_winner"]
+        for extra in (None, container):
+            assert render(bundle, extra)["variant"] == "one_in_n"
+
+
+def test_odds_cannot_borrow_a_matching_outcome_id_from_a_different_market(monkeypatch):
+    bundle, _ = produced_odds(monkeypatch, field=True, position=1, price=0.08)
+    rows = bundle["data"]["roundup"]["machinery_card"]["rows"]
+    rows[0]["outcome_id"] = rows[1]["outcome_id"]
+    assert not render(bundle)["fits"]
+
+
 def odds_roundup(chance, *, decided=False, authored=False):
     """Keep three independent copies, as after the page payload crosses JSON."""
     parent, child = [item["data"] for item in grouped()["data"]["items"]]

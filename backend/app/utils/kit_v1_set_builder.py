@@ -29,6 +29,7 @@ import itertools
 import json
 import math
 import re
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1702,11 +1703,15 @@ def _select_chronological_tiles_with_peak(
 _BUNDLE_MARKET_TYPES = ("futures", "market")
 
 
-def _open_kit_record(record: dict[str, Any]) -> bool:
+def _open_kit_record(record: dict[str, Any], now: datetime | None = None) -> bool:
     """A displayed price cannot override a market or outcome result."""
+    if now is not None and "resolution_date" in record:
+        end = _parse_iso_dt(record["resolution_date"])
+        if not end or end <= now:
+            return False
     return _is_open_grid_market({"card": record}) and not any(
         record.get(key)
-        for key in ("is_winner", "settled_out", "settled", "resolved", "settled_winner", "winning_outcome")
+        for key in ("is_winner", "settled_out", "is_settled", "settled", "resolved", "settled_winner", "winning_outcome")
     )
 
 
@@ -2389,6 +2394,20 @@ def _scale_peak(
     return span[0], span[1], pct, name
 
 
+def _market_copies(
+    bundle: dict[str, Any] | None,
+    container: dict[str, Any] | None,
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """Inspect both representations before any name or market deduplication."""
+    for item in ((bundle or {}).get("data") or {}).get("items") or []:
+        if item.get("type") in _BUNDLE_MARKET_TYPES:
+            yield item, item.get("data") or {}
+    for section in (container or {}).get("sections") or []:
+        for member in section.get("members") or []:
+            if member.get("type") == "market":
+                yield member, member.get("card") or {}
+
+
 def _scale_markets_open(
     markets: list[dict[str, Any]],
     bundle: dict[str, Any] | None,
@@ -2398,34 +2417,17 @@ def _scale_markets_open(
     """A deduplicated card must not hide settlement evidence on another copy."""
     names = {str(m["name"]).strip().casefold() for m in markets}
     ids = {str(m["id"]) for m in markets if m.get("id") is not None}
-
-    def open_record(record: dict[str, Any]) -> bool:
-        if not _open_kit_record(record):
-            return False
-        if "resolution_date" in record:
-            end = _parse_iso_dt(record["resolution_date"])
-            return end is not None and end > now
-        return True
-
-    def eligible(member: dict[str, Any], key: str) -> bool:
-        card = member.get(key) or {}
+    for member, card in _market_copies(bundle, container):
         if str(card.get("id")) not in ids and str(card.get("name") or "").strip().casefold() not in names:
-            return True
-        return open_record(member) and open_record(card) and all(
-            isinstance(outcome, dict) and open_record(outcome)
+            continue
+        if not _open_kit_record(member, now) or not _open_kit_record(card, now):
+            return False
+        if any(
+            not isinstance(outcome, dict) or not _open_kit_record(outcome, now)
             for outcome in card.get("top_outcomes") or []
-        )
-
-    return all(
-        eligible(member, "card")
-        for section in (container or {}).get("sections") or []
-        for member in section.get("members") or []
-        if member.get("type") == "market"
-    ) and all(
-        eligible(item, "data")
-        for item in ((bundle or {}).get("data") or {}).get("items") or []
-        if item.get("type") in _BUNDLE_MARKET_TYPES
-    )
+        ):
+            return False
+    return True
 
 
 def _try_build_shared_scale(
@@ -2594,6 +2596,44 @@ def _long_chance_percent(row: dict[str, Any]) -> int | None:
     return rendered_percent(chance)
 
 
+def _odds_sources_open(
+    rows: list[dict[str, Any]],
+    bundle: dict[str, Any] | None,
+    container: dict[str, Any] | None,
+    now: datetime,
+) -> bool:
+    """A projected row can lose its result flag. Join on both source IDs."""
+    wanted = {
+        (str(row["market_id"]), str(row["outcome_id"]))
+        for row in rows
+        if row.get("market_id") is not None and row.get("outcome_id") is not None
+    }
+    if not wanted:
+        return True  # Unkeyed layouts are checked directly on the displayed rows.
+    markets = {mid for mid, _ in wanted}
+    found = set()
+    for member, card in _market_copies(bundle, container):
+        mid = str(card.get("id", member.get("id")))
+        if mid not in markets:
+            continue
+        if not _open_kit_record(member, now) or not _open_kit_record(card, now):
+            return False
+        for bank in ("top_outcomes", "outcomes"):
+            for outcome in card.get(bank) or []:
+                if not isinstance(outcome, dict):
+                    return False
+                key = mid, str(outcome.get("id", outcome.get("outcome_id")))
+                if key in wanted:
+                    if not _open_kit_record(outcome, now):
+                        return False
+                    found.add(key)
+                elif card.get("mutually_exclusive") and outcome.get("is_winner"):
+                    # A winning complement settles a binary market. Independent
+                    # outcomes in a nonexclusive field can resolve separately.
+                    return False
+    return found == wanted
+
+
 def _try_build_one_in_n(
     *,
     slug: str,
@@ -2603,6 +2643,8 @@ def _try_build_one_in_n(
     route: dict[str, Any],
     source_count: int,
     bundle: dict[str, Any] | None,
+    container: dict[str, Any] | None,
+    now: datetime,
     resolver: Any,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Build stack/one_in_n for long-shot boards (`1%..25%`) BEFORE casting_sheet."""
@@ -2616,8 +2658,10 @@ def _try_build_one_in_n(
         return None, None
 
     top3 = mc_rows[:3]
-    if not all(_open_kit_record(row) for row in top3):
+    if not all(isinstance(row, dict) and _open_kit_record(row, now) for row in top3):
         return None, "A displayed contender already has a result"
+    if not _odds_sources_open(top3, bundle, container, now):
+        return None, "Cannot confirm that every displayed outcome is open"
     pcts = [_long_chance_percent(row) for row in top3]
     if any(p is None or p < 1 or p > 25 for p in pcts):
         return None, None
@@ -3772,7 +3816,7 @@ def build_kit_card_for_real_set(
         ),
         lambda: _try_build_one_in_n(
             slug=slug, kicker=kicker, common=common, stat=stat, route=route,
-            source_count=source_count, bundle=bundle, resolver=active_resolver,
+            source_count=source_count, bundle=bundle, container=container, now=resolved_now, resolver=active_resolver,
         ),
         lambda: _try_build_scoreboard_grid(
             slug=slug, kicker=kicker, common=common, stat=stat, route=route,
