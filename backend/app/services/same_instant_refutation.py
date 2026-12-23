@@ -67,18 +67,18 @@ live state. Never raises into a page: the caller's `except` is the belt
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-#: No team starts two games this close together. See the module docstring.
-ONE_GAME_AT_A_TIME = timedelta(minutes=60)
+#: No team starts two games this few minutes apart. See the module docstring.
+ONE_GAME_MINUTES = 60
 
 _AT_THE_KICKOFF = "r.commence_time = c.commence_time"
-_INSIDE_THE_HOUR = """r.commence_time BETWEEN c.commence_time - CAST(:one_game AS interval)
-                               AND c.commence_time + CAST(:one_game AS interval)"""
+_INSIDE_THE_HOUR = """r.commence_time BETWEEN c.commence_time - make_interval(mins => :one_game)
+                               AND c.commence_time + make_interval(mins => :one_game)"""
 
 
 def _refuter(side: str, opp: str, when: str) -> str:
@@ -181,7 +181,7 @@ async def same_instant_refuted_on_page(
         return {}
     result = await session.execute(
         _SAME_INSTANT_REFUTATION,
-        {"event_ids": candidates, "now": now, "one_game": ONE_GAME_AT_A_TIME},
+        {"event_ids": candidates, "now": now, "one_game": ONE_GAME_MINUTES},
     )
     return {
         int(row._mapping["event_id"]): (
