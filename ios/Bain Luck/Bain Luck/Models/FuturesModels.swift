@@ -272,13 +272,6 @@ nonisolated struct FuturesParentLadderRef: Decodable, Equatable, Sendable {
     let name: String?
 }
 
-/// #15292 — another venue's open next-team board for the same player, which Search
-/// folded under one row. `closes` is that board's own closing date.
-nonisolated struct FuturesRelatedBoardRef: Decodable, Equatable, Sendable {
-    let id: Int
-    let closes: String?
-}
-
 nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     let id: Int
     let name: String
@@ -327,8 +320,6 @@ nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     /// #15187: provider grouping key and parent board reference when `marketType == "container_member"`.
     var groupId: String? = nil
     var parentLadder: FuturesParentLadderRef? = nil
-    /// #15292: absent unless a second board for the same player is open.
-    var relatedBoard: FuturesRelatedBoardRef? = nil
 }
 
 /// #9387 — the provider-backed question a verified response answers. Every field

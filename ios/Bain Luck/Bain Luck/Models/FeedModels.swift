@@ -81,9 +81,6 @@ nonisolated struct FeedResponse: Decodable, Sendable {
     /// A malformed row is skipped while decoding, so `items[i]` is not raw slot `i`
     /// once anything has been dropped; the boundary must be read through this.
     let rawPositions: [Int]
-    /// #14346: the server's sentence for a reader whose hidden sports leave less than one
-    /// page of cards. Nil for everyone else, and on an older backend.
-    let hiddenSportsNotice: String?
 
     /// The edition status meaning the requested order was held for this page.
     static let pinnedEditionStatus = "pinned"
@@ -149,7 +146,6 @@ nonisolated struct FeedResponse: Decodable, Sendable {
         // must never do is take the whole feed down over a string.
         edition = try? c.decodeIfPresent(String.self, forKey: .edition)
         editionStatus = try? c.decodeIfPresent(String.self, forKey: .editionStatus)
-        hiddenSportsNotice = try? c.decodeIfPresent(String.self, forKey: .hiddenSportsNotice)
 
         var itemsContainer = try c.nestedUnkeyedContainer(forKey: .items)
         var decoded: [FeedItem] = []
@@ -181,7 +177,7 @@ nonisolated struct FeedResponse: Decodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case items, total, limit, offset, hasMore, cache, buildQuality, degradedReason
-        case edition, editionStatus, continuationStart, hiddenSportsNotice
+        case edition, editionStatus, continuationStart
     }
 }
 

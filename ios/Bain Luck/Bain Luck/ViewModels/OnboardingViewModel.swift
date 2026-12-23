@@ -248,7 +248,8 @@ final class OnboardingViewModel: ObservableObject {
     }
 
     func affinityLevel(for key: String) -> AffinityLevel {
-        AffinityLevel.level(forStored: sportAffinities[key])
+        guard let value = sportAffinities[key] else { return .nah }
+        return AffinityLevel.allCases.min(by: { abs($0.rawValue - value) < abs($1.rawValue - value) }) ?? .nah
     }
 
     // MARK: - Navigation

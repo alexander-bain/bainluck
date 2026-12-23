@@ -5,7 +5,7 @@ import UIKit
 import AppKit
 #endif
 
-/// #13103 — presents the system share sheet for a set URL (`bainluck.com/containers/<name>`)
+/// #13103 — presents the system share sheet for a set URL (`bainluck.com/collections/<slug>`)
 /// from a `.contextMenu` `Button` so the menu item both presents the native share UI
 /// and fires its share instrumentation callback without adding uninstrumentable
 /// `ShareLink` entries to `MENU_SITES` (#5525).
