@@ -215,10 +215,39 @@ describe("#14649 share previews", () => {
     expect(meta.openGraph?.description).toBe(expected);
     expect(meta.twitter?.description).toBe(expected);
 
+    // #13103: the picture prints a chance only beside the time it was read. This market
+    // has no reading time, so the picture's sentence leaves the chance out.
     await CollectionOgImage({ params: Promise.resolve({ slug: "oscars-2027" }) });
-    const ogProps = (mockedImageResponse.mock.calls[0][0] as { props: { verdict?: string } }).props;
-    expect(ogProps.verdict).toBe(expected);
+    type PictureProps = { verdict?: string | null; note?: string | null; rows: unknown[] };
+    const ogProps = (mockedImageResponse.mock.calls[0][0] as { props: PictureProps }).props;
+    expect(ogProps.verdict).toBe("Oscars 2027. 421 markets, each one clear percentage.");
+    expect(ogProps.rows).toEqual([]);
     assertAllowedVoice(expected);
+
+    // With a reading time, the same leader, chance and market are the picture's row, with the date.
+    const [titleSection] = rawOscars.sections;
+    const [director] = titleSection.members;
+    const readOscars = {
+      ...rawOscars,
+      sections: [
+        {
+          ...titleSection,
+          members: [{ ...director, card: { ...director.card, prices_updated_at: "2020-10-04T13:05:00Z" } }],
+        },
+      ],
+    };
+    mockedFetchCollection.mockResolvedValue(parseCollection(readOscars, "oscars-2027"));
+    await CollectionOgImage({ params: Promise.resolve({ slug: "oscars-2027" }) });
+    const datedProps = (mockedImageResponse.mock.calls[1][0] as { props: PictureProps }).props;
+    expect(datedProps.rows).toEqual([
+      expect.objectContaining({
+        name: "Christopher Nolan",
+        probability: expectedPct,
+        sublabel: "Oscar Winner: Best Director",
+      }),
+    ]);
+    expect(datedProps.note).toMatch(/^As of [A-Z][a-z]{2} 4, 6:05 AM PT$/);
+    expect(datedProps.verdict).toBeNull();
 
     // Collection holding only settled markets omits leader sentence and never prints >99%
     const settledOscars = parseCollection(
