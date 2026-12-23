@@ -205,7 +205,9 @@ final class ASparseWindowKeepsItsRangeControls7350Tests: XCTestCase {
             windowInstants: 4, totalInstants: 4, windowWord: "in the last 7 days")
 
         XCTAssertEqual(copy.note, "4 readings seen so far")
-        XCTAssertNil(copy.hint, "there is nothing older to reach")
+        XCTAssertEqual(
+            copy.hint, "Too few for the choices shown to draw a line",
+            "there is nothing older to reach, so the hint says why there is no line (#14449)")
         XCTAssertNotEqual(
             copy.note, "No probability history yet",
             "four prices are not an absence")
@@ -244,7 +246,7 @@ final class ASparseWindowKeepsItsRangeControls7350Tests: XCTestCase {
 
         XCTAssertEqual(copy.note, "9 readings seen so far")
         XCTAssertFalse(copy.note.contains("in this range"))
-        XCTAssertNil(copy.hint)
+        XCTAssertNotEqual(copy.hint, "Try a longer range", "there is no longer range than this one")
     }
 
     /// The tap-driven journey (`AReaderCanReachOlderPricesFromASparseChart7350Tests`)
@@ -318,6 +320,16 @@ final class ASparseWindowKeepsItsRangeControls7350Tests: XCTestCase {
                 hint.lowercased().contains("hour") || hint.lowercased().contains("minute"),
                 "the replacement line must not smuggle the same promise back in: \(hint)")
         }
+    }
+
+    /// #14449: in light mode the card is white on a white page, so it needs the plot card's border.
+    func testTheSparseCardDrawsTheSameBorderAsThePlotCard() throws {
+        let chart = try code(named: "Bain Luck/Components/EvolutionChartView.swift")
+        let start = try XCTUnwrap(chart.range(of: "case .sparse(let copy):"))
+        let end = try XCTUnwrap(chart.range(of: "case .plot:", range: start.upperBound..<chart.endIndex))
+        let border = ".stroke(Color.primary.opacity(0.08), lineWidth: isFirstScreenInline192A ? 1 : 0)"
+        XCTAssertTrue(chart[start.upperBound..<end.lowerBound].contains(border), "the sparse card has no border")
+        XCTAssertTrue(chart[end.upperBound...].contains(border), "the plot card's border moved; keep the two alike")
     }
 
     private func code(named path: String) throws -> String {
