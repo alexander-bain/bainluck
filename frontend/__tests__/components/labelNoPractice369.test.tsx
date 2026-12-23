@@ -102,6 +102,8 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
             batch_id: "label-rodeo-pair-v1",
             title: "Rodeo side-by-side",
             intro: "Pick the clearer Rodeo card.",
+            total_items: 1,
+            already_completed: 0,
             instructions: ["Choose A, B, or Tie."],
             choices: [
               { value: "a", label: "Card A", hint: "Left card is sharper" },
@@ -243,6 +245,8 @@ describe("/grade/label owner-graded batch with no practice (#15676 Call 369)", (
             title: "Claim Check",
             intro: "Verify claims against the card.",
             instructions: ["Choose True, False, or Can't tell."],
+            total_items: 1,
+            already_completed: 0,
             choices: [
               { value: "true", label: "True", hint: "Supported by the card" },
               { value: "false", label: "False", hint: "Contradicted by the card" },

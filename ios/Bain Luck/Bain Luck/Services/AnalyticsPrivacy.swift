@@ -228,6 +228,9 @@ enum AnalyticsPrivacy {
         "push_permission_result", "live_activity_action", "widget_open",
         // Set hubs, game-page interactions & shares (#13261 rows 9 & 10, #14758)
         "collection_hub_action", "game_page_action", "share",
+        // Messages Showdown extension trial counts (#15351, zero migration / zero PII)
+        "messages_showdown_started", "messages_showdown_completed",
+        "messages_showdown_composer_inserted", "messages_showdown_reply_submitted",
     ]
 
     /// Keys that must NEVER reach Firebase, even if some caller adds them. Raw

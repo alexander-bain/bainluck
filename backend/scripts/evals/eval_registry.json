@@ -290,6 +290,11 @@
           "name": "blend_scorer",
           "relation": "extends",
           "target": "calibration_population_integrity"
+        },
+        {
+          "name": "blend_replay_reliability",
+          "relation": "extends",
+          "target": "calibration_population_integrity"
         }
       ]
     },

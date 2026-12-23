@@ -7,6 +7,19 @@ nonisolated struct DailyGameSyncMetaJson15290: Codable, Equatable, Sendable {
     let source: String
     let groupCode: String?
     let rawGuessOverrides: [String: Int]?
+    let packVersion: String?
+
+    init(
+        source: String,
+        groupCode: String?,
+        rawGuessOverrides: [String: Int]?,
+        packVersion: String? = nil
+    ) {
+        self.source = source
+        self.groupCode = groupCode
+        self.rawGuessOverrides = rawGuessOverrides
+        self.packVersion = packVersion
+    }
 }
 
 nonisolated struct DailyGameSyncAnswerPayload15290: Codable, Equatable, Sendable {
@@ -91,6 +104,7 @@ nonisolated struct DailyGameAccountRead15290: Decodable, Sendable {
         struct Meta: Decodable, Sendable {
             let groupCode: String?
             let rawGuessOverrides: [String: Int]?
+            let packVersion: String?
         }
 
         let dayPt: String
@@ -101,9 +115,13 @@ nonisolated struct DailyGameAccountRead15290: Decodable, Sendable {
         let answers: [Answer]
         let metaJson: Meta?
 
-        func completion(for pack: DailyGamePack12619) -> DailyGameReturnPing12619.CompletionSnapshot? {
+        func completion(
+            for pack: DailyGamePack12619,
+            expectedPackVersion: String? = nil
+        ) -> DailyGameReturnPing12619.CompletionSnapshot? {
             guard dayPt == pack.id,
                   editionCode == nil || editionCode == pack.code,
+                  metaJson?.packVersion == expectedPackVersion,
                   answers.count == pack.cards.count else {
                 return nil
             }
@@ -128,7 +146,8 @@ nonisolated struct DailyGameAccountRead15290: Decodable, Sendable {
                 dayPT: dayPt,
                 answers: guesses,
                 timedOutIndices: [],
-                stepTimes: stepTimes.map { Int(exactly: $0.rounded()) ?? 0 }
+                stepTimes: stepTimes.map { Int(exactly: $0.rounded()) ?? 0 },
+                packVersion: metaJson?.packVersion
             )
         }
     }
@@ -202,7 +221,8 @@ nonisolated enum DailyGameAccountSyncBuilder15290 {
         stepTimes: [Int],
         boardEntryId: Int? = nil,
         groupCode: String? = nil,
-        source: String = "live"
+        source: String = "live",
+        packVersion: String? = nil
     ) -> DailyGameSyncSavePayload15290 {
         let resolvedDayPT = (dayPT?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
@@ -321,7 +341,8 @@ nonisolated enum DailyGameAccountSyncBuilder15290 {
         let metaJson = DailyGameSyncMetaJson15290(
             source: source,
             groupCode: resolvedGroup,
-            rawGuessOverrides: rawGuessOverrides.isEmpty ? nil : rawGuessOverrides
+            rawGuessOverrides: rawGuessOverrides.isEmpty ? nil : rawGuessOverrides,
+            packVersion: packVersion
         )
 
         let cleanedEditionCode = pack.code.trimmingCharacters(in: .whitespacesAndNewlines)

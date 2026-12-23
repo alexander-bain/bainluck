@@ -29,6 +29,8 @@ nonisolated enum DailyGameBoardSendOutcomeCall211: Equatable, Sendable {
     case alreadySent(groupCode: String, nickname: String)
     case skippedIncomplete
     case skippedNoSavedGame
+    case staleIgnored
+    case packChanged(String)
     case failed(String)
 }
 
@@ -50,6 +52,14 @@ final class DailyGameBoardAutoSenderCall211 {
     private let codeGenerator: () -> String
     private let playerNumberGenerator: () -> Int
     private var inFlightKeys: Set<String> = []
+    private var sendGeneration: Int = 0
+    private(set) var lastAcceptedBoard: DailyGameGroupBoardResponse12619?
+
+    func invalidatePendingSubmissions() {
+        sendGeneration += 1
+        inFlightKeys.removeAll()
+        lastAcceptedBoard = nil
+    }
 
     init(
         store: DailyGameGroupStore12619 = .shared,
@@ -75,7 +85,8 @@ final class DailyGameBoardAutoSenderCall211 {
         answers: [Int],
         stepTimes: [Int],
         preferredNickname: String? = nil,
-        incomingGroupCode: String? = nil
+        incomingGroupCode: String? = nil,
+        packVersion: String? = nil
     ) async -> DailyGameBoardSendOutcomeCall211 {
         let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedDay.isEmpty, !answers.isEmpty else {
@@ -89,19 +100,24 @@ final class DailyGameBoardAutoSenderCall211 {
         let code = (incomingGroupCode.flatMap { DailyGameGroupBoardLogic12619.isValidGroupCode($0) ? $0 : nil })
             ?? store.ensureKeptGroupCode(generator: codeGenerator)
 
-        if store.hasSubmitted(groupCode: code, dayPT: trimmedDay) {
+        if store.hasSubmitted(groupCode: code, dayPT: trimmedDay, packVersion: packVersion) {
             let existing = store.submittedNickname(groupCode: code, dayPT: trimmedDay)
                 ?? store.effectiveBoardName(generator: playerNumberGenerator)
             return .alreadySent(groupCode: code, nickname: existing)
         }
 
-        let dedupKey = "\(trimmedDay)|\(code)"
+        let dedupKey = "\(trimmedDay)|\(code)|\(packVersion ?? "")"
         if inFlightKeys.contains(dedupKey) {
             let pendingName = store.effectiveBoardName(generator: playerNumberGenerator)
             return .alreadySent(groupCode: code, nickname: pendingName)
         }
         inFlightKeys.insert(dedupKey)
-        defer { inFlightKeys.remove(dedupKey) }
+        let generation = sendGeneration
+        defer {
+            if generation == sendGeneration {
+                inFlightKeys.remove(dedupKey)
+            }
+        }
 
         let cleanedPreferred: String? = {
             guard let cleaned = DailyGameChallengeLink639A.cleanNickname(preferredNickname),
@@ -123,22 +139,63 @@ final class DailyGameBoardAutoSenderCall211 {
                 day: trimmedDay,
                 nickname: candidateNickname,
                 answers: answers.map { Optional($0) },
-                stepTimes: stepTimes
+                stepTimes: stepTimes,
+                packVersion: packVersion
             )
             do {
                 let board = try await submitter(code, submission)
+                guard generation == sendGeneration else {
+                    return .staleIgnored
+                }
+                guard DailyGameGroupBoardViewModel12619.responseMatchesSubmittedPackVersion(
+                    submitted: submission.packVersion,
+                    returned: board.packVersion
+                ) else {
+                    return .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+                }
+                let isOwned = DailyGameGroupBoardViewModel12619.isOwnedSubmissionReceipt555(
+                    board: board,
+                    submittedNickname: candidateNickname
+                )
+                guard isOwned else {
+                    return .sent(
+                        groupCode: code,
+                        nickname: candidateNickname,
+                        entryId: nil
+                    )
+                }
                 let matched = board.entries.first {
                     $0.nickname.caseInsensitiveCompare(candidateNickname) == .orderedSame
                 }
                 let finalNickname = DailyGameChallengeLink639A.cleanNickname(matched?.nickname)
                     ?? candidateNickname
                 let resolvedEntryId = matched?.entryId ?? board.entryId
+                lastAcceptedBoard = board
+                if let snapshotRow = board.entries.first(where: { entry in
+                    if let resolvedEntryId {
+                        return entry.entryId == resolvedEntryId
+                    }
+                    return entry.nickname.caseInsensitiveCompare(finalNickname) == .orderedSame
+                }) {
+                    store.saveConfirmedSelfSnapshot(
+                        DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                            groupCode: board.groupCode,
+                            day: board.day,
+                            packVersion: board.packVersion,
+                            entryId: snapshotRow.entryId,
+                            nickname: snapshotRow.nickname,
+                            points: snapshotRow.points,
+                            stepPoints: snapshotRow.stepPoints
+                        )
+                    )
+                }
                 store.recordSubmitted(
                     groupCode: code,
                     dayPT: trimmedDay,
                     nickname: finalNickname,
                     entryId: resolvedEntryId,
-                    entryKey: board.entryKey
+                    entryKey: board.entryKey,
+                    packVersion: board.packVersion ?? submission.packVersion
                 )
                 if !usingGeneratedDefault {
                     store.saveBoardName(finalNickname)
@@ -149,6 +206,15 @@ final class DailyGameBoardAutoSenderCall211 {
                     entryId: resolvedEntryId
                 )
             } catch let APIError.httpError(statusCode, body) {
+                guard generation == sendGeneration else {
+                    return .staleIgnored
+                }
+                if DailyGameGroupBoardViewModel12619.isDailyPackChangedResponse(
+                    statusCode: statusCode,
+                    body: body
+                ) {
+                    return .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+                }
                 if usingGeneratedDefault && statusCode == 409 && attempt + 1 < maxAttempts {
                     candidateNickname = store.regenerateDefaultPlayerName(
                         excluding: candidateNickname,
@@ -162,6 +228,9 @@ final class DailyGameBoardAutoSenderCall211 {
                 )
                 break
             } catch {
+                guard generation == sendGeneration else {
+                    return .staleIgnored
+                }
                 lastErrorMessage = "Could not add your score right now."
                 break
             }
@@ -174,7 +243,8 @@ final class DailyGameBoardAutoSenderCall211 {
         pack: DailyGamePack12619,
         dayPT: String? = nil,
         preferredNickname: String? = nil,
-        incomingGroupCode: String? = nil
+        incomingGroupCode: String? = nil,
+        expectedPackVersion: String? = nil
     ) async -> DailyGameBoardSendOutcomeCall211 {
         let targetDay = dayPT ?? pack.id
         guard let saved = tracker.loadLocalCompletion(for: targetDay) else {
@@ -188,6 +258,11 @@ final class DailyGameBoardAutoSenderCall211 {
             if saved.answers[index] == nil && !timedOutSet.contains(index) {
                 return .skippedIncomplete
             }
+        }
+        if let savedVersion = saved.packVersion,
+           let expectedPackVersion,
+           savedVersion != expectedPackVersion {
+            return .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
         }
 
         let normalizedAnswers = DailyGameScoring12619.submissionAnswers(
@@ -207,7 +282,8 @@ final class DailyGameBoardAutoSenderCall211 {
             answers: normalizedAnswers,
             stepTimes: normalizedStepTimes,
             preferredNickname: preferredNickname,
-            incomingGroupCode: incomingGroupCode
+            incomingGroupCode: incomingGroupCode,
+            packVersion: saved.packVersion
         )
     }
 }

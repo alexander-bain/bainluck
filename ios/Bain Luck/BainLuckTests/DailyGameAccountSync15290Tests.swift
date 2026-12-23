@@ -789,7 +789,7 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         window.isHidden = true
         window.rootViewController = nil
 
-        // 2. Fallback: restored game has board_entry_id == nil, recovered uniquely by answers on the group board.
+        // 2. Call 555: restored game with board_entry_id == nil must NOT claim a peer row by matching answers alone.
         let (defaults2, suite2) = makeDefaults()
         defer { defaults2.removePersistentDomain(forName: suite2) }
         let tracker2 = DailyGameReturnPing12619(defaults: defaults2, endpointURLProvider: { nil }, deliveryAllowed: { false })
@@ -859,10 +859,9 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         }
         let strings2 = DailyGameAXTreeCall227.strings(in: host2)
         let flat2 = strings2.joined(separator: " ")
-        XCTAssertTrue(flat2.contains("You"), "Recovered row without board_entry_id must show 'You': \(flat2)")
-        XCTAssertFalse(flat2.contains("Mara (You)"), "Recovered row must say 'You', never 'Mara (You)': \(flat2)")
-        XCTAssertFalse(flat2.contains("See how you and Mara did."), "Recovered row must not say 'See how you and Mara did.': \(flat2)")
-        XCTAssertEqual(strings2.filter { $0 == "More row actions" }.count, 1, "Recovered row must suppress Report menu on Mara: \(strings2)")
+        XCTAssertTrue(flat2.contains("Mara"), "Id-less restored game must leave peer row Mara under its own name: \(flat2)")
+        XCTAssertFalse(flat2.contains("Mara (You)"), "Id-less restored game must never label a peer 'Mara (You)': \(flat2)")
+        XCTAssertEqual(strings2.filter { $0 == "More row actions" }.count, 2, "Id-less restored game must leave both rows reportable (never infer self from matching answers): \(strings2)")
     }
 
     func testRestoredAccountGameWithMissingBoardEntryIdDoesNotClaimRivalWithIdenticalPicks() async throws {

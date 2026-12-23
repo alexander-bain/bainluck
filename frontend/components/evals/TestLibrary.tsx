@@ -6,9 +6,16 @@ import EvalsSection from "@/components/evals/EvalsSection";
 import Figure from "@/components/evals/Figure";
 import ResultChip from "@/components/evals/ResultChip";
 import { LIBRARY_COPY } from "@/lib/evals/copy";
-import { familyView, libraryTruth, recordedClock, type Scoreboard } from "@/lib/evals/scoreboard";
+import {
+  SCOREBOARD_INVENTORY_SHA,
+  familyView,
+  inventoryTruth,
+  libraryTruth,
+  recordedClock,
+  type Scoreboard,
+} from "@/lib/evals/scoreboard";
 import { sourceLink } from "@/lib/evals/sources";
-import { pacificDayLabel, type MeasuredTruth } from "@/lib/evals/truth";
+import { pacificDayLabel, type FigureTruth, type MeasuredTruth } from "@/lib/evals/truth";
 
 const REPO = "https://github.com/alexander-bain/bainluck";
 
@@ -25,12 +32,14 @@ const REPO = "https://github.com/alexander-bain/bainluck";
  */
 export default function TestLibrary({ board, children }: { board: Scoreboard; children?: ReactNode }) {
   const truth = libraryTruth(board);
+  const inventory = inventoryTruth();
   const golden: MeasuredTruth = { ...truth, source: sourceLink("golden-baseline") };
   const day = pacificDayLabel(truth.asOf);
+  const inventoryDay = pacificDayLabel(inventory.asOf);
   const clock = recordedClock(board.recordedAtPt);
   const shortSha = board.recordedSourceSha.slice(0, 10);
   const families = board.families.map(familyView);
-  const n = (value: number, t: MeasuredTruth = truth) => (
+  const n = (value: number, t: FigureTruth = truth) => (
     <Figure truth={t} value={String(value)}>
       {value.toLocaleString("en-US")}
     </Figure>
@@ -62,9 +71,31 @@ export default function TestLibrary({ board, children }: { board: Scoreboard; ch
             </a>
             .
           </p>
-          <p>
-            {n(board.registry.registered)} {LIBRARY_COPY.checksIn} {n(families.length)} {LIBRARY_COPY.families}{" "}
-            {n(board.registry.grandfathered)} {LIBRARY_COPY.olderAfter}
+          <p data-testid="evals-library-inventory-source">
+            {LIBRARY_COPY.inventoryBefore}{" "}
+            <time dateTime={inventory.asOf}>{inventoryDay}</time>{" "}
+            {LIBRARY_COPY.recordedAt}{" "}
+            <a
+              href={inventory.source.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-evals-ref=""
+              data-inventory-sha={SCOREBOARD_INVENTORY_SHA}
+              className="font-mono text-micro text-accent-brand hover:underline"
+            >
+              {SCOREBOARD_INVENTORY_SHA}
+            </a>
+            .
+          </p>
+          <p data-truth-scope={inventory.kind}>
+            {n(board.registry.registered, inventory)} {LIBRARY_COPY.checksIn} {n(families.length, inventory)}{" "}
+            {LIBRARY_COPY.families} {n(board.registry.grandfathered, inventory)} {LIBRARY_COPY.olderAfter}
+            {board.registry.unregistered > 0 && (
+              <>
+                {" "}
+                {n(board.registry.unregistered, inventory)} {LIBRARY_COPY.unregisteredAfter}.
+              </>
+            )}
           </p>
         </div>
 
@@ -81,8 +112,11 @@ export default function TestLibrary({ board, children }: { board: Scoreboard; ch
                       {f.name}
                       {f.failed > 0 && <ResultChip result="fail" />}
                     </span>
-                    <span className="text-caption text-text-secondary whitespace-nowrap">
-                      {n(f.cases)} {f.casesAtLeast ? LIBRARY_COPY.casesAtLeast : LIBRARY_COPY.cases}
+                    <span
+                      data-truth-scope={inventory.kind}
+                      className="text-caption text-text-secondary whitespace-nowrap"
+                    >
+                      {n(f.cases, inventory)} {f.casesAtLeast ? LIBRARY_COPY.casesAtLeast : LIBRARY_COPY.cases}
                     </span>
                   </span>
                   <span className="mt-0.5 block pl-4 text-micro text-text-secondary">
@@ -94,16 +128,23 @@ export default function TestLibrary({ board, children }: { board: Scoreboard; ch
                     )}
                     .
                     {f.unrecorded > 0 && (
-                      <>
+                      <span data-truth-scope={inventory.kind}>
                         {" "}
-                        {n(f.unrecorded)} {LIBRARY_COPY.unrecordedOf} {n(f.evals)}{" "}
-                        {f.unrecorded === 1 ? LIBRARY_COPY.unrecordedAfterOne : LIBRARY_COPY.unrecordedAfter}
-                      </>
+                        {n(f.unrecorded, inventory)} {LIBRARY_COPY.unrecordedOf} {n(f.evals, inventory)}{" "}
+                        {f.unrecorded === 1
+                          ? f.evals === 1
+                            ? LIBRARY_COPY.unrecordedAfterOneOfOne
+                            : LIBRARY_COPY.unrecordedAfterOne
+                          : LIBRARY_COPY.unrecordedAfter}
+                      </span>
                     )}
                   </span>
                 </summary>
                 <p className="mt-1.5 pl-4 text-caption text-text-secondary">
-                  {f.checks} {n(f.evals)} {LIBRARY_COPY.checks}.
+                  {f.checks}{" "}
+                  <span data-truth-scope={inventory.kind}>
+                    {n(f.evals, inventory)} {f.evals === 1 ? LIBRARY_COPY.checksOne : LIBRARY_COPY.checks}.
+                  </span>
                 </p>
               </details>
             </li>

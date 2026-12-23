@@ -24,7 +24,7 @@ import { EarningsStrip, useCardEarnings, validEarning, type EarningsView } from 
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
-import { adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
+import { AdminApiError, adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { describeLoadFailure } from "@/lib/loadFailure";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
@@ -169,7 +169,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; }, []);
+  const batchDetailRequest = useRef(0);
+  useEffect(() => () => {
+    summaryRequest.current += 1;
+    batchDetailRequest.current += 1;
+  }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -177,6 +181,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : expert;
   const [grader, setGrader] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>("intro");
+  const stageRef = useRef<Stage>("intro");
+  stageRef.current = stage;
+  const expectedServerGraderRef = useRef<string | null>(null);
   useCardEarnings(showEarnings && stage !== "intro" && stage !== "summary", secret, earnings, setEarnings);
   const [exampleIdx, setExampleIdx] = useState(0);
   const [examplePick, setExamplePick] = useState<string | null>(null);
@@ -190,6 +197,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [fixNote, setFixNote] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
   const [pendingFix, setPendingFix] = useState(false);
+  const [pendingFixTag, setPendingFixTag] = useState<string | null>(null);
   const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
   const comparing = batchDetail?.batch_id === FUN_CHOICE;
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
@@ -203,7 +211,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const { elapsed, waitForResult } = useVisibleLabelTime(visibleItem ? `${batchDetail?.batch_id}:${visibleItem.item_key}` : null);
   const [sessionSaved, setSessionSaved] = useState(0);
   const [sessionSkipped, setSessionSkipped] = useState(0);
+  const [sessionHistory, setSessionHistory] = useState<
+    Array<{ itemIdx: number; itemKey: string; answer: string; note: string }>
+  >([]);
+  const [sessionAnswers, setSessionAnswers] = useState<
+    Record<
+      string,
+      { answer: string; note: string; fixNote: string; fixTag: string | null; lockedCheck?: boolean }
+    >
+  >({});
+  const canUseBack = !inInbox && !comparing && !searchTask && !played;
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
+  const sessionOwnerKey = isAccountLabeler
+    ? `acct:${accessLevel ?? ""}:${email ?? ""}:${displayName ?? ""}`
+    : `name:${grader ?? ""}`;
+  const sessionOwnerKeyRef = useRef(sessionOwnerKey);
+  sessionOwnerKeyRef.current = sessionOwnerKey;
+
+  useEffect(() => {
+    setSessionHistory([]);
+    setSessionAnswers({});
+    setPendingFixTag(null);
+    expectedServerGraderRef.current = null;
+  }, [sessionOwnerKey]);
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
   const [changes, setChanges] = useState<FlaggedChange[]>([]);
@@ -234,6 +264,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     () => !((accessLevel === "admin" || accessLevel === "owner") && Boolean(secret)),
   );
   const [otherGradingFailedCount, setOtherGradingFailedCount] = useState(0);
+  const [confirmArchiveBatchId, setConfirmArchiveBatchId] = useState<string | null>(null);
+  const [archivingBatchId, setArchivingBatchId] = useState<string | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const archivedBatchIdsRef = useRef<Set<string>>(new Set());
   const { notice, startWait, clearNotice } = useRetryNotice();
 
   useEffect(() => {
@@ -286,6 +321,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (
           !res ||
           !Array.isArray(res.batches) ||
+          (isAccountLabeler && !local && "grader" in res && (typeof res.grader !== "string" || !res.grader.trim())) ||
           res.batches.some(
             (b) =>
               !b ||
@@ -297,6 +333,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           throw new Error("Unexpected inbox payload");
         }
         const listed = res.batches.filter((b) =>
+          !archivedBatchIdsRef.current.has(b.batch_id) &&
           (b.total_items > 0 || (b.batch_id === FUN_CHOICE && b.unavailable_reason)) &&
           (!local || b.batch_id.startsWith("label-cu-")) &&
           (b.batch_id === FUN_CHOICE ? canCompare && b.surface === FUN_SURFACE : b.surface !== FUN_SURFACE),
@@ -326,7 +363,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const standard = available.find((b) => b.completed_count < b.total_items);
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
-        setError(null);
+        if (typeof res.grader === "string" && res.grader.trim() && !expectedServerGraderRef.current) {
+          expectedServerGraderRef.current = res.grader;
+        }
+        setError((prev) => (prev && stageRef.current === "summary" ? prev : null));
         setBatchesError(false);
         setBatchesErrorStatus(null);
       } catch (e: unknown) {
@@ -457,55 +497,126 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   }, [accessLevel, secret, mode, displayName, email, probeAttempt]);
 
   const loadSummary = useCallback(
-    async (detail: UnifiedBatchDetailResponse, graderName: string) => {
+    async (detail: UnifiedBatchDetailResponse, graderName: string, knownCompletedOverride?: number) => {
       const request = ++summaryRequest.current;
       const batchId = detail.batch_id;
-      try {
-        const res = await read<UnifiedLabelSummaryResponse>(
-          batchSummaryPath(batchId),
-          secret,
-          batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
-        );
-        if (request !== summaryRequest.current) return;
-        if (batchId === FUN_CHOICE) {
-          if (res?.batch_id !== batchId || res.surface !== FUN_SURFACE ||
-              res.total_items !== detail.total_items || res.done_count !== detail.total_items) {
-            setError("Could not verify these totals. Reopen this set to check your progress.");
+      setSummary(null);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const usedSecret = activeSecret.current ?? secret;
+        try {
+          const res = await read<UnifiedLabelSummaryResponse>(
+            batchSummaryPath(batchId),
+            usedSecret,
+            batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
+          );
+          if (request !== summaryRequest.current) return;
+          const requireStrictSignedIn = isAccountLabeler && !local && batchId !== FUN_CHOICE && !batchId.startsWith("label-cu-");
+          const rawSummaryGrader = (res as { grader?: unknown })?.grader;
+          const summaryGraderPresent = res !== null && typeof res === "object" && "grader" in res;
+          const summaryGraderBad =
+            (requireStrictSignedIn || expectedServerGraderRef.current || summaryGraderPresent) &&
+            (typeof rawSummaryGrader !== "string" ||
+              !rawSummaryGrader.trim() ||
+              (requireStrictSignedIn && expectedServerGraderRef.current === null) ||
+              (expectedServerGraderRef.current !== null &&
+                rawSummaryGrader.toLowerCase() !== expectedServerGraderRef.current.toLowerCase()));
+          const summarySurfacePresent = res !== null && typeof res === "object" && "surface" in res;
+          const summarySurfaceBad =
+            (requireStrictSignedIn || summarySurfacePresent) &&
+            Boolean(detail.surface) &&
+            (typeof (res as { surface?: unknown }).surface !== "string" ||
+              (res as { surface?: unknown }).surface !== detail.surface);
+          const summaryTotalPresent = res !== null && typeof res === "object" && "total_items" in res;
+          const rawSummaryTotal = (res as { total_items?: unknown })?.total_items;
+          const summaryTotalBad =
+            (requireStrictSignedIn || summaryTotalPresent) &&
+            (typeof rawSummaryTotal !== "number" ||
+              !Number.isInteger(rawSummaryTotal) ||
+              rawSummaryTotal < detail.total_items);
+          const summaryDonePresent = res !== null && typeof res === "object" && "done_count" in res;
+          const rawSummaryDone = (res as { done_count?: unknown })?.done_count;
+          const baseMinDone = detail.total_items > 0 ? 1 : 0;
+          const minSummaryDone = Math.min(
+            detail.total_items,
+            Math.max(
+              baseMinDone,
+              detail.already_completed ?? 0,
+              knownCompletedOverride ?? 0,
+            ),
+          );
+          const summaryDoneBad =
+            (requireStrictSignedIn || summaryDonePresent) &&
+            (typeof rawSummaryDone !== "number" ||
+              !Number.isInteger(rawSummaryDone) ||
+              rawSummaryDone < minSummaryDone ||
+              rawSummaryDone > detail.total_items ||
+              (typeof rawSummaryTotal === "number" &&
+                Number.isInteger(rawSummaryTotal) &&
+                rawSummaryDone > rawSummaryTotal));
+          const summaryExpertPresent = res !== null && typeof res === "object" && "grader_expert" in res;
+          const summaryExpertBad =
+            isAccountLabeler &&
+            (requireStrictSignedIn || summaryExpertPresent) &&
+            (typeof (res as { grader_expert?: unknown }).grader_expert !== "boolean" ||
+              (res as { grader_expert?: unknown }).grader_expert !== effectiveExpert);
+          if (!res || res.batch_id !== batchId || summaryGraderBad || summarySurfaceBad || summaryTotalBad || summaryDoneBad || summaryExpertBad) {
+            setSummary(null);
+            setError(
+              batchId.startsWith("label-cu-")
+                ? "Could not verify the totals. Reopen this set to check your progress."
+                : "Could not verify these totals. Reopen this set to check your progress.",
+            );
+            return;
+          }
+          if (batchId === FUN_CHOICE) {
+            if (res.surface !== FUN_SURFACE ||
+                res.total_items !== detail.total_items || res.done_count !== detail.total_items) {
+              setSummary(null);
+              setError("Could not verify these totals. Reopen this set to check your progress.");
+              return;
+            }
+            setSummary(res);
+            return;
+          }
+          if (batchId.startsWith("label-cu-") && (
+              res.total_items !== detail.total_items || res.done_count !== detail.total_items ||
+              !assignedBreakdown(res, res.done_count, res.total_items))) {
+            setSummary(null);
+            setError("Could not verify the totals. Reopen this set to check your progress.");
             return;
           }
           setSummary(res);
+          if (res.flagged_changes) setChanges(res.flagged_changes);
+          if (res.check_score) {
+            setCheckScore(res.check_score);
+          }
+          if (typeof res.daily_streak === "number") {
+            setDailyStreak(res.daily_streak);
+          }
+          if (res.flagged_resolved_message !== undefined) {
+            setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
+          }
+          return;
+        } catch (e: unknown) {
+          if (request !== summaryRequest.current) return;
+          const freshSecret = activeSecret.current;
+          if (attempt === 0 && isAdminAuthError(e) && freshSecret && freshSecret !== usedSecret) {
+            continue;
+          }
+          setSummary(null);
+          if (batchId === FUN_CHOICE && !isAdminAuthError(e)) {
+            setError("Could not load your totals. Reopen this set to try again.");
+            return;
+          }
+          handleGradeDeckReadError(e, "Could not load batch summary", {
+            clearSecret,
+            setError,
+          });
           return;
         }
-        if (batchId.startsWith("label-cu-") && (res?.batch_id !== batchId ||
-            res.total_items !== detail.total_items || res.done_count !== detail.total_items ||
-            !assignedBreakdown(res, res.done_count, res.total_items))) {
-          setError("Could not verify the totals. Reopen this set to check your progress.");
-          return;
-        }
-        setSummary(res);
-        if (res.flagged_changes) setChanges(res.flagged_changes);
-        if (res.check_score) {
-          setCheckScore(res.check_score);
-        }
-        if (typeof res.daily_streak === "number") {
-          setDailyStreak(res.daily_streak);
-        }
-        if (res.flagged_resolved_message !== undefined) {
-          setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
-        }
-      } catch (e: unknown) {
-        if (request !== summaryRequest.current) return;
-        if (batchId === FUN_CHOICE && !isAdminAuthError(e)) {
-          setError("Could not load your totals. Reopen this set to try again.");
-          return;
-        }
-        handleGradeDeckReadError(e, "Could not load batch summary", {
-          clearSecret,
-          setError,
-        });
       }
     },
-    [secret, clearSecret, isAccountLabeler, read],
+    [secret, clearSecret, isAccountLabeler, local, effectiveExpert, read],
   );
 
   const startBatch = useCallback(
@@ -517,37 +628,57 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const targetBatchId = overrideBatchId ?? selectedBatchId;
       const isComparison = targetBatchId === FUN_CHOICE;
       if (isComparison && !canCompare) return;
-      if (overrideBatchId) {
-        setSelectedBatchId(overrideBatchId);
-      }
-      if (!isAccountLabeler) {
-        try {
-          localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
-        } catch {
-          // storage unavailable
-        }
-      }
+      const request = ++batchDetailRequest.current;
       setError(null);
       setLoading(true);
-      setGrader(cleanName);
-      setSessionSaved(0);
-      setSessionSkipped(0);
-      setComparisonOmit(null);
-      summaryRequest.current += 1;
-      setSummary(null);
-      setLastCheckFeedback(null);
-      setNote("");
       try {
         const detail = await read<UnifiedBatchDetailResponse>(
           batchDetailPath(targetBatchId),
           secret,
           isComparison ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : cleanName),
         );
-        if (detail?.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-")) ||
+        if (request !== batchDetailRequest.current) return;
+        const detailCountsValid =
+          typeof detail?.total_items === "number" &&
+          Number.isInteger(detail.total_items) &&
+          detail.total_items >= 0 &&
+          Array.isArray(detail.items) &&
+          detail.total_items >= detail.items.length &&
+          (detail.already_completed === undefined ||
+            (typeof detail.already_completed === "number" &&
+              Number.isInteger(detail.already_completed) &&
+              detail.already_completed >= 0));
+        if (detail?.batch_id !== targetBatchId || !detailCountsValid || (local && !targetBatchId.startsWith("label-cu-")) ||
             (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE)) {
           setError("Could not verify this set. Reopen the inbox and try again.");
           return;
         }
+        if (detail.total_items <= 0) {
+          setError("This set has no cards ready right now.");
+          return;
+        }
+        if (overrideBatchId) {
+          setSelectedBatchId(overrideBatchId);
+        }
+        if (!isAccountLabeler) {
+          try {
+            localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
+          } catch {
+            // storage unavailable
+          }
+        }
+        setSaving(false);
+        setGrader(cleanName);
+        setSessionSaved(0);
+        setSessionSkipped(0);
+        setSessionHistory([]);
+        setSessionAnswers({});
+        setPendingFixTag(null);
+        setComparisonOmit(null);
+        summaryRequest.current += 1;
+        setSummary(null);
+        setLastCheckFeedback(null);
+        setNote("");
         setBatchDetail(detail);
         if (detail.flagged_changes) setChanges(detail.flagged_changes);
         setCheckScore(detail.check_score ?? null);
@@ -560,7 +691,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setExampleIdx(0);
         setExamplePick(null);
         setItemIdx(0);
-        setNote("");
         setFixNote("");
         setNoteOpen(false);
         setPendingFix(false);
@@ -568,18 +698,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const guideKey = guideSeenStorageKey(detail.batch_id, cleanName);
         const alreadySawGuide = isComparison || Boolean(guideSeenMap[guideKey] || (!local && readSeenGuideMap()[guideKey]));
         const hasPracticeExamples = Boolean(detail.examples && detail.examples.length > 0);
-        if (detail.total_items <= 0) {
-          setStage("intro");
-          setError("This set has no cards ready right now.");
-          return;
-        }
         if (targetStage === "batch" && detail.items.length === 0) {
           setStage("summary");
-          await loadSummary(detail, cleanName);
+          await loadSummary(detail, cleanName, Math.max(detail.already_completed ?? 0, detail.total_items));
         } else if (targetStage === "examples" && !hasPracticeExamples) {
           if (detail.items.length === 0) {
             setStage("summary");
-            await loadSummary(detail, cleanName);
+            await loadSummary(detail, cleanName, Math.max(detail.already_completed ?? 0, detail.total_items));
           } else if (!alreadySawGuide) {
             setGuideNextStage("batch");
             setStage("guide");
@@ -600,17 +725,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setStage("batch");
         }
       } catch (e: unknown) {
+        if (request !== batchDetailRequest.current) return;
         if (isComparison && !isAdminAuthError(e)) {
           setError("Could not load these comparisons. Reopen this set to try again.");
           return;
         }
-        handleGradeDeckReadError(e, "Could not load this batch", {
+        handleGradeDeckReadError(e, "Could not load this set. Try again.", {
           clearSecret,
           setError,
         });
       } finally {
-        setLoading(false);
-        setInitialBatchesLoaded(true);
+        if (request === batchDetailRequest.current) {
+          setLoading(false);
+          setInitialBatchesLoaded(true);
+        }
       }
     },
     [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local, canCompare],
@@ -622,7 +750,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     setExamplesDoneMap((prev) => ({ ...prev, [batchDetail.batch_id]: true }));
     if (batchDetail.items.length === 0) {
       setStage("summary");
-      void loadSummary(batchDetail, grader);
+      void loadSummary(batchDetail, grader, Math.max(batchDetail.already_completed ?? 0, batchDetail.total_items));
     } else {
       setItemIdx(0);
       setStage("batch");
@@ -655,9 +783,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
       setSaving(true);
       setError(null);
+      const submittedOwnerKey = sessionOwnerKey;
+      const submittedDetailGen = batchDetailRequest.current;
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
-        const outgoingNote = answer === "fix" ? formatFixReasonNote(fixTag, fixNote, note) : note.trim();
+        const rawOptionalNote = note.trim();
+        const rawFixNote = fixNote.trim();
+        const outgoingNote =
+          answer === "fix" ? formatFixReasonNote(fixTag, rawFixNote, rawOptionalNote) : rawOptionalNote;
+        const isRevision = canUseBack && Boolean(sessionAnswers[item.item_key]);
+        if (isRevision && sessionAnswers[item.item_key]?.lockedCheck) {
+          setError("Check cards cannot be revised. Use Next to continue.");
+          return;
+        }
+        const requireStrictSignedInAnswer = isAccountLabeler && !local && !comparing && !inInbox;
+        if (requireStrictSignedInAnswer && !expectedServerGraderRef.current) {
+          setError("Could not verify this answer. Reload the inbox and try again.");
+          return;
+        }
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
           expert: effectiveExpert,
@@ -665,6 +808,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           item_key: item.item_key,
           answer,
           note: inInbox || comparing || answer === "skip" ? null : outgoingNote || null,
+          ...(isRevision ? { revise: true } : {}),
           ...(comparing && comparisonOmit !== null ? { comparison_omit: comparisonOmit } : {}),
           ...(played && playedReason ? { played_reason: playedReason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
@@ -688,6 +832,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             startWait,
           );
         }
+        if (submittedDetailGen !== batchDetailRequest.current || submittedOwnerKey !== sessionOwnerKeyRef.current) {
+          return;
+        }
         clearNotice();
         if (!res.ok) {
           const text = inInbox || comparing ? "" : await res.text().catch(() => "");
@@ -700,17 +847,113 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             setError("This pair changed. Return to your inbox and reopen the set.");
             return;
           }
+          if (canUseBack && res.status === 422 && /check card/i.test(text)) {
+            setSessionAnswers((prev) => {
+              const existing = prev[item.item_key];
+              return {
+                ...prev,
+                [item.item_key]: {
+                  answer: existing?.answer ?? answer,
+                  note: existing?.note ?? rawOptionalNote,
+                  fixNote: existing?.fixNote ?? rawFixNote,
+                  fixTag: existing?.fixTag ?? fixTag ?? null,
+                  lockedCheck: true,
+                },
+              };
+            });
+            setPendingFix(false);
+            setError("Check cards cannot be revised. Use Next to continue.");
+            return;
+          }
           setError(text || `Could not save (${res.status})`);
           return;
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
-        if ((inInbox || comparing) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
-            (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
-            answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
-            answerPayload.answer !== answer)) {
+        const expectedGraderKey = isAccountLabeler ? expectedServerGraderRef.current : grader;
+        const answerGraderPresent =
+          answerPayload !== null && typeof answerPayload === "object" && "grader" in answerPayload;
+        const graderMismatch = Boolean(
+          (requireStrictSignedInAnswer || expectedGraderKey || answerGraderPresent) &&
+            (typeof answerPayload?.grader !== "string" ||
+              !answerPayload.grader.trim() ||
+              (requireStrictSignedInAnswer && !expectedGraderKey) ||
+              (expectedGraderKey &&
+                answerPayload.grader.toLowerCase() !== expectedGraderKey.toLowerCase())),
+        );
+        const surfacePresent =
+          answerPayload !== null && typeof answerPayload === "object" && "surface" in answerPayload;
+        const surfaceMismatch = Boolean(
+          (requireStrictSignedInAnswer || surfacePresent) &&
+            batchDetail.surface &&
+            (typeof answerPayload?.surface !== "string" ||
+              answerPayload?.surface !== batchDetail.surface),
+        );
+        const expertPresent =
+          answerPayload !== null && typeof answerPayload === "object" && "expert" in answerPayload;
+        const expertMismatch = Boolean(
+          isAccountLabeler &&
+            (requireStrictSignedInAnswer || expertPresent) &&
+            (typeof answerPayload?.expert !== "boolean" ||
+              answerPayload?.expert !== effectiveExpert),
+        );
+        if (graderMismatch || surfaceMismatch || expertMismatch) {
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
         }
+        if (
+          answerPayload?.status === "ok" &&
+          answerPayload.batch_id === batchDetail.batch_id &&
+          answerPayload.item_key === item.item_key &&
+          answerPayload.position === item.position &&
+          answerPayload.check_feedback?.is_check === true &&
+          typeof answerPayload.answer === "string" &&
+          choices.some((c) => c.value === answerPayload.answer) &&
+          answerPayload.answer !== answer
+        ) {
+          const savedLockedNote = answerPayload.note ?? "";
+          if (answerPayload.check_feedback?.line) {
+            setLastCheckFeedback(answerPayload.check_feedback);
+          }
+          if (answerPayload.check_score) {
+            setCheckScore(answerPayload.check_score);
+          }
+          if (typeof answerPayload.daily_streak === "number") {
+            setDailyStreak(answerPayload.daily_streak);
+          }
+          setNote(savedLockedNote);
+          setNoteOpen(savedLockedNote.length > 0);
+          setFixNote("");
+          setPendingFixTag(null);
+          if (canUseBack) {
+            setSessionAnswers((prev) => ({
+              ...prev,
+              [item.item_key]: {
+                answer: answerPayload.answer,
+                note: savedLockedNote,
+                fixNote: "",
+                fixTag: null,
+                lockedCheck: true,
+              },
+            }));
+          }
+          setPendingFix(false);
+          setError("This check card was already locked with your first answer. Use Next to continue.");
+          return;
+        }
+        if (
+          answerPayload?.status !== "ok" ||
+          answerPayload.batch_id !== batchDetail.batch_id ||
+          (comparing &&
+            (answerPayload.surface !== FUN_SURFACE ||
+              (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
+          answerPayload.item_key !== item.item_key ||
+          answerPayload.position !== item.position ||
+          answerPayload.answer !== answer
+        ) {
+          setError("Could not verify this answer. Try again or reload the inbox.");
+          return;
+        }
+        const isLockedCheck = answerPayload?.check_feedback?.is_check === true;
         if (showEarnings && answerPayload?.earning_detail != null) {
           const detail = answerPayload.earning_detail;
           const matches = answerPayload.status === "ok" && answerPayload.batch_id === batchDetail.batch_id &&
@@ -720,7 +963,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           // A receipt without the updated total must not leave a stale estimate on screen.
           setEarnings((current) => current?.detail ? null : current);
         }
-        if (answerPayload?.check_feedback?.is_check && answerPayload.check_feedback.line) {
+        if (answerPayload?.check_feedback?.is_check === true && answerPayload.check_feedback.line) {
           setLastCheckFeedback(answerPayload.check_feedback);
         } else {
           setLastCheckFeedback(null);
@@ -731,15 +974,42 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (typeof answerPayload?.daily_streak === "number") {
           setDailyStreak(answerPayload.daily_streak);
         }
-        setNote("");
-        setFixNote("");
-        setNoteOpen(false);
+        const savedNote = isLockedCheck && "note" in answerPayload ? (answerPayload.note ?? "") : rawOptionalNote;
+        const savedFixNote = answer === "fix" && (!isLockedCheck || !("note" in answerPayload) || savedNote === rawFixNote) ? rawFixNote : "";
+        const savedFixTag = answer === "fix" && (!isLockedCheck || !("note" in answerPayload) || savedNote === rawFixNote) ? (fixTag ?? null) : null;
+        const nextAnswers = canUseBack
+          ? {
+              ...sessionAnswers,
+              [item.item_key]: {
+                answer,
+                note: savedNote,
+                fixNote: savedFixNote,
+                fixTag: savedFixTag,
+                lockedCheck: isLockedCheck || Boolean(sessionAnswers[item.item_key]?.lockedCheck),
+              },
+            }
+          : sessionAnswers;
+        if (canUseBack) {
+          setSessionAnswers(nextAnswers);
+          setSessionHistory((prev) => {
+            const top = prev[prev.length - 1];
+            const entry = { itemIdx, itemKey: item.item_key, answer, note: isLockedCheck && "note" in answerPayload ? (answerPayload.note ?? "") : outgoingNote };
+            if (top && top.itemKey === item.item_key) {
+              return [...prev.slice(0, -1), entry];
+            }
+            return [...prev, entry];
+          });
+        }
         setPendingFix(false);
         if (comparing) setComparisonOmit(null);
         if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
-        else setSessionSaved((s) => s + 1);
+        else if (!isRevision) setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
         if (nextIdx >= batchDetail.items.length) {
+          setNote("");
+          setFixNote("");
+          setPendingFixTag(null);
+          setNoteOpen(false);
           setBatches((prev) =>
             prev.map((b) =>
               b.batch_id === batchDetail.batch_id
@@ -748,19 +1018,113 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ),
           );
           setStage("summary");
-          void loadSummary(batchDetail, grader);
+          const savedInSet = batchDetail.items.reduce(
+            (count, it) => count + (nextAnswers[it.item_key] ? 1 : 0),
+            0,
+          );
+          void loadSummary(
+            batchDetail,
+            grader,
+            Math.min(batchDetail.total_items, (batchDetail.already_completed ?? 0) + savedInSet),
+          );
         } else {
+          const nextItem = batchDetail.items[nextIdx];
+          const savedNext = nextItem ? nextAnswers[nextItem.item_key] : undefined;
+          const nextNote = savedNext?.note ?? "";
+          setNote(nextNote);
+          setNoteOpen(nextNote.length > 0);
+          setFixNote(savedNext?.fixNote ?? "");
+          setPendingFixTag(savedNext?.fixTag ?? null);
           setItemIdx(nextIdx);
         }
       } catch (e: unknown) {
+        if (submittedDetailGen !== batchDetailRequest.current || submittedOwnerKey !== sessionOwnerKeyRef.current) {
+          return;
+        }
         clearNotice();
         setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
       } finally {
-        setSaving(false);
+        if (submittedDetailGen === batchDetailRequest.current && submittedOwnerKey === sessionOwnerKeyRef.current) {
+          setSaving(false);
+        }
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings, canUseBack, sessionAnswers, sessionOwnerKey],
   );
+
+  const canStepBack = canUseBack && !saving && !pendingFix && sessionHistory.length > 0;
+
+  const handleStepBack = useCallback(() => {
+    if (!canUseBack || saving || sessionHistory.length === 0) return;
+    batchDetailRequest.current += 1;
+    setLoading(false);
+    const previous = sessionHistory[sessionHistory.length - 1];
+    setSessionHistory((prev) => prev.slice(0, -1));
+    setItemIdx(previous.itemIdx);
+    const saved = sessionAnswers[previous.itemKey];
+    const restoredNote = saved?.note ?? "";
+    setNote(restoredNote);
+    setNoteOpen(restoredNote.length > 0);
+    setFixNote(saved?.fixNote ?? "");
+    setPendingFixTag(saved?.fixTag ?? null);
+    setPendingFix(false);
+    setError(null);
+    setLastCheckFeedback(null);
+    if (stage === "summary") {
+      summaryRequest.current += 1;
+      setStage("batch");
+    }
+  }, [canUseBack, saving, sessionHistory, sessionAnswers, stage]);
+
+  const handleStepForward = useCallback(() => {
+    if (!canUseBack || saving || !batchDetail) return;
+    const currentItem = batchDetail.items[itemIdx];
+    const savedCurrent = currentItem ? sessionAnswers[currentItem.item_key] : undefined;
+    if (!currentItem || !savedCurrent) return;
+    setSessionHistory((prev) => {
+      const top = prev[prev.length - 1];
+      const entry = {
+        itemIdx,
+        itemKey: currentItem.item_key,
+        answer: savedCurrent.answer,
+        note: savedCurrent.note,
+      };
+      if (top && top.itemKey === currentItem.item_key) {
+        return [...prev.slice(0, -1), entry];
+      }
+      return [...prev, entry];
+    });
+    setPendingFix(false);
+    setError(null);
+    const nextIdx = itemIdx + 1;
+    if (nextIdx >= batchDetail.items.length) {
+      setNote("");
+      setFixNote("");
+      setPendingFixTag(null);
+      setNoteOpen(false);
+      setStage("summary");
+      if (grader) {
+        const savedInSet = batchDetail.items.reduce(
+          (count, it) => count + (sessionAnswers[it.item_key] ? 1 : 0),
+          0,
+        );
+        void loadSummary(
+          batchDetail,
+          grader,
+          Math.min(batchDetail.total_items, (batchDetail.already_completed ?? 0) + savedInSet),
+        );
+      }
+    } else {
+      const nextItem = batchDetail.items[nextIdx];
+      const savedNext = nextItem ? sessionAnswers[nextItem.item_key] : undefined;
+      const nextNote = savedNext?.note ?? "";
+      setNote(nextNote);
+      setNoteOpen(nextNote.length > 0);
+      setFixNote(savedNext?.fixNote ?? "");
+      setPendingFixTag(savedNext?.fixTag ?? null);
+      setItemIdx(nextIdx);
+    }
+  }, [canUseBack, saving, batchDetail, itemIdx, sessionAnswers, grader, loadSummary]);
 
   const handleChoiceTrigger = useCallback(
     (choiceValue: string) => {
@@ -792,6 +1156,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const target = e.target as HTMLElement | null;
       if (e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if ((e.key === "Backspace" || e.key === "z" || e.key === "Z") && canStepBack) {
+        e.preventDefault();
+        handleStepBack();
+        return;
+      }
+      if (canUseBack && sessionAnswers[currentItem.item_key]?.lockedCheck) {
+        return;
+      }
       const idx = CHOICE_KEY_HINTS.indexOf(e.key);
       if (idx >= 0 && idx < activeChoices.length) {
         e.preventDefault();
@@ -800,12 +1172,82 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [stage, batchDetail, itemIdx, pendingFix, handleChoiceTrigger, inInbox, searchTask, played]);
+  }, [stage, batchDetail, itemIdx, pendingFix, handleChoiceTrigger, inInbox, searchTask, played, canStepBack, handleStepBack, canUseBack, sessionAnswers]);
 
   const cleanName = isAccountLabeler
     ? accountDisplayName
     : normalizeLabelerName(nameInput);
   const showOwnerResultsLink = accessLevel === "owner";
+  const isOwner = !local && isAccountLabeler && accessLevel === "owner";
+  const handleArchiveDraftBatch = useCallback(
+    async (batchId: string) => {
+      if (!isOwner || archivingBatchId) return;
+      setArchivingBatchId(batchId);
+      setArchiveError(null);
+      setArchiveNotice(null);
+      try {
+        const res = await adminFetchJSON<{
+          batch_id: string;
+          archived: boolean;
+          already_archived?: boolean;
+          count: number;
+          saved_answers: number;
+          forced?: boolean;
+        }>(
+          `/api/admin/ranking/label/drafts/${encodeURIComponent(batchId)}/archive?force=true`,
+          secret,
+          { method: "POST", credentials: "include" },
+        );
+        archivedBatchIdsRef.current.add(batchId);
+        setConfirmArchiveBatchId(null);
+        const remainingBatches = listedBatches.filter((b) => !archivedBatchIdsRef.current.has(b.batch_id));
+        const remainingAvailable = remainingBatches.filter(
+          (b) => !(b.batch_id === FUN_CHOICE && b.unavailable_reason),
+        );
+        const nextAssigned = remainingAvailable.find((b) =>
+          b.batch_id.startsWith("label-cu-") && b.completed_count < b.total_items,
+        );
+        const nextUnfinished = remainingAvailable.find(
+          (b) => !b.record_only && b.completed_count < b.total_items,
+        );
+        const nextSelectedId =
+          nextAssigned?.batch_id ?? nextUnfinished?.batch_id ?? remainingAvailable[0]?.batch_id ?? "";
+        setBatches((prev) => prev.filter((b) => !archivedBatchIdsRef.current.has(b.batch_id)));
+        if (explicitSelection.current === batchId || pickedBatch === batchId) {
+          explicitSelection.current = "";
+          setPickedBatch("");
+        }
+        setSelectedBatchId((selected) => (selected === batchId ? nextSelectedId : selected));
+        const saved = typeof res?.saved_answers === "number" ? res.saved_answers : 0;
+        setArchiveNotice(
+          saved > 0
+            ? `Archived set. ${saved} saved ${saved === 1 ? "answer stays" : "answers stay"} preserved.`
+            : "Archived set. Saved answers stay preserved.",
+        );
+        await loadBatches(listGrader);
+      } catch (e: unknown) {
+        if (isAdminAuthError(e)) {
+          clearSecret({ rejected: true });
+        } else {
+          let detail = "Could not archive this set right now.";
+          if (e instanceof AdminApiError && e.body) {
+            try {
+              const parsed = JSON.parse(e.body) as { detail?: unknown };
+              if (typeof parsed.detail === "string" && parsed.detail.trim()) {
+                detail = parsed.detail.trim();
+              }
+            } catch {
+              // Non-JSON error body; keep plain fallback.
+            }
+          }
+          setArchiveError(detail);
+        }
+      } finally {
+        setArchivingBatchId(null);
+      }
+    },
+    [isOwner, archivingBatchId, secret, listedBatches, pickedBatch, loadBatches, listGrader, clearSecret],
+  );
   const currentBatch =
     batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const updates = isAccountLabeler && !local && changes.length > 0
@@ -909,9 +1351,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const breakdown = inboxBreakdown(b);
       const progressBadge =
         b.total_items > 0 && remaining === 0 ? "Done" : `${remaining} left`;
-      return (
+      const canArchiveDraft =
+        isOwner &&
+        b.batch_id.startsWith("label-drafts-") &&
+        b.total_items === 50 &&
+        b.completed_count < 50;
+      const isConfirmingArchive = confirmArchiveBatchId === b.batch_id;
+      const isArchiving = archivingBatchId === b.batch_id;
+      const rowButton = (
         <button
-          key={b.batch_id}
+          key={canArchiveDraft ? undefined : b.batch_id}
           type="button"
           onClick={() => {
             pickBatch(b.batch_id);
@@ -943,6 +1392,71 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           <p className="mt-1 text-xs text-text-secondary-strong">{b.used_for?.trim() || purposeFor(b.question_kind, b.short_label)}</p>
           {breakdown && <p className="mt-1 text-xs text-text-secondary-strong">{breakdown}</p>}
         </button>
+      );
+      if (!canArchiveDraft) return rowButton;
+      return (
+        <div key={b.batch_id} className="space-y-1.5">
+          {rowButton}
+          {!isConfirmingArchive ? (
+            <div className="flex justify-end px-1">
+              <button
+                type="button"
+                data-testid="archive-draft-batch-btn"
+                data-batch-id={b.batch_id}
+                disabled={Boolean(archivingBatchId)}
+                onClick={() => {
+                  setArchiveError(null);
+                  setArchiveNotice(null);
+                  setConfirmArchiveBatchId(b.batch_id);
+                }}
+                className="rounded-md px-2 py-1 text-xs font-medium text-text-secondary-strong transition-colors hover:bg-surface-elevated hover:text-accent-danger disabled:opacity-50"
+              >
+                Archive set
+              </button>
+            </div>
+          ) : (
+            <div
+              role="region"
+              aria-label="Confirm archive set"
+              data-testid="archive-draft-batch-confirm"
+              className="rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-primary"
+            >
+              <p className="font-medium">
+                {b.completed_count === 0
+                  ? "Archive this unanswered set?"
+                  : `Archive this partly answered set? Your ${b.completed_count} saved ${b.completed_count === 1 ? "answer stays" : "answers stay"} preserved.`}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="archive-draft-batch-confirm-btn"
+                  disabled={isArchiving}
+                  onClick={() => void handleArchiveDraftBatch(b.batch_id)}
+                  className="min-h-[36px] rounded-lg bg-accent-danger px-3 py-1.5 text-xs font-semibold text-text-inverse disabled:opacity-50"
+                >
+                  {isArchiving ? "Archiving…" : "Confirm archive"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="archive-draft-batch-cancel-btn"
+                  disabled={isArchiving}
+                  onClick={() => {
+                    setConfirmArchiveBatchId(null);
+                    setArchiveError(null);
+                  }}
+                  className="min-h-[36px] rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+              {archiveError && (
+                <p role="alert" className="mt-1.5 text-xs font-medium text-accent-danger">
+                  {archiveError}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
       );
     };
 
@@ -1080,6 +1594,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Waiting for you
           </p>
+          {archiveNotice && (
+            <p
+              role="status"
+              data-testid="archive-draft-batch-notice"
+              className="mt-2 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
+            >
+              {archiveNotice}
+            </p>
+          )}
           <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
             {waitingRows.map(renderSlot)}
             {heldComparison && (
@@ -1533,6 +2056,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         ? (skipIndex >= 0 ? skipIndex - 1 : activeChoices.length - 1)
         : -1;
     const priorAnswer = item.prior_answer ?? item.saved_answer ?? item.owner_answer ?? null;
+    const savedSessionEntry = canUseBack ? (sessionAnswers[item.item_key] ?? null) : null;
+    const revisingAnswer = savedSessionEntry?.answer ?? null;
+    const isLockedCheckCard = Boolean(savedSessionEntry?.lockedCheck);
 
     return (
       <Shell balance={balance}>
@@ -1558,7 +2084,36 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           />
         </div>
 
-        <div className="mb-3 flex justify-end">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {canUseBack && (
+              <button
+                type="button"
+                data-testid="label-back-button"
+                disabled={!canStepBack}
+                onClick={handleStepBack}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-text-primary transition-colors [@media(hover:hover)]:hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span aria-hidden="true">←</span>
+                <span>Back</span>
+                <span className="hidden sm:inline-flex h-5 w-5 items-center justify-center rounded border border-surface-border bg-surface-elevated text-[11px] font-mono text-text-secondary-strong">
+                  Z
+                </span>
+              </button>
+            )}
+            {canUseBack && revisingAnswer && (
+              <button
+                type="button"
+                data-testid="label-forward-button"
+                disabled={saving}
+                onClick={handleStepForward}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-text-primary transition-colors [@media(hover:hover)]:hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span>Next</span>
+                <span aria-hidden="true">→</span>
+              </button>
+            )}
+          </div>
           <button
             type="button"
             data-testid="label-how-to-answer-link"
@@ -1605,14 +2160,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             {!inInbox && !pendingFix && (
               <div className="mt-2.5">
                 {!noteOpen && !typing ? (
-                  <button
-                    type="button"
-                    data-testid="label-add-note-link"
-                    onClick={() => setNoteOpen(true)}
-                    className="text-xs font-medium text-accent-brand hover:underline"
-                  >
-                    Add a note
-                  </button>
+                  !isLockedCheckCard && (
+                    <button
+                      type="button"
+                      data-testid="label-add-note-link"
+                      onClick={() => setNoteOpen(true)}
+                      className="text-xs font-medium text-accent-brand hover:underline"
+                    >
+                      Add a note
+                    </button>
+                  )
                 ) : (
                   <input
                     key={item.item_key}
@@ -1620,11 +2177,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     className="mt-1 min-h-11 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-base font-normal text-text-primary"
                     placeholder={typing ? "Use your own words" : "What looks wrong?"}
                     value={note}
-                    readOnly={saving}
+                    readOnly={saving || isLockedCheckCard}
+                    disabled={isLockedCheckCard}
                     autoComplete="off"
                     maxLength={typing ? 150 : MAX_OPTIONAL_NOTE_INPUT_LENGTH}
                     onChange={(e) => {
-                      if (saving) return;
+                      if (saving || isLockedCheckCard) return;
                       setNote(e.target.value);
                       setError(null);
                     }}
@@ -1633,7 +2191,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               </div>
             )}
 
-            {priorAnswer && (
+            {revisingAnswer && (
+              <p
+                data-testid={isLockedCheckCard ? "label-locked-check-banner" : "label-revising-banner"}
+                role="status"
+                className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-accent-brand/40 bg-accent-brand/10 px-3 py-2 text-xs text-text-primary"
+              >
+                <span className="font-medium">
+                  {isLockedCheckCard
+                    ? "Check card locked (already graded):"
+                    : "Revising previous grade:"}
+                </span>
+                <span className={`rounded border px-2 py-0.5 font-semibold ${answerBadgeClass(revisingAnswer)}`}>
+                  {formatAnswerLabel(revisingAnswer)}
+                </span>
+              </p>
+            )}
+
+            {priorAnswer && !revisingAnswer && (
               <p
                 data-testid="label-prior-answer"
                 className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-text-secondary-strong"
@@ -1684,7 +2259,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !saving) {
                         e.preventDefault();
-                        void submitAnswer("fix");
+                        void submitAnswer("fix", { fixTag: pendingFixTag ?? undefined });
                       } else if (e.key === "Escape" && !saving) {
                         e.preventDefault();
                         setPendingFix(false);
@@ -1704,7 +2279,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     <button
                       type="button"
                       disabled={saving}
-                      onClick={() => void submitAnswer("fix")}
+                      onClick={() => void submitAnswer("fix", { fixTag: pendingFixTag ?? undefined })}
                       className="min-h-[44px] rounded-xl bg-accent-brand px-4 py-2.5 text-sm font-semibold text-text-inverse disabled:opacity-50"
                     >
                       Save Fix
@@ -1732,8 +2307,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       choice={c}
                       shortcut={CHOICE_KEY_HINTS[idx]}
                       compact={useTwoByTwo}
+                      selected={revisingAnswer === c.value}
                       fullWidth={useTwoByTwo && ((inInbox && c.value === "skip") || idx === oddAnswerFullWidthIdx)}
-                      disabled={saving || activeItemNoWords || (c.value === "typed" && !note.trim())}
+                      disabled={saving || isLockedCheckCard || activeItemNoWords || (c.value === "typed" && !note.trim())}
                       onClick={() => handleChoiceTrigger(c.value)}
                     />
                   ))}
@@ -1778,20 +2354,36 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const showPeerResults = summary && !inInbox && !comparing;
   const searchesNext = !nextWaitingBatch && secret ? searchRemaining ?? 0 : 0;
 
+  const summaryPending = !summary && !error;
+  const summaryUnverified = !summary && Boolean(error);
+  const hasAcknowledgedAnswers = sessionSaved > 0 || sessionHistory.length > 0;
+
   return (
     <Shell balance={balance}>
       <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-          Finished
+          {summaryUnverified ? "Totals unverified" : summaryPending ? "Checking totals" : "Finished"}
         </p>
         <h1 className="mt-1 text-xl font-semibold text-text-primary">
-          {comparing
-            ? summary ? `${summary.done_count} choice${summary.done_count === 1 ? "" : "s"} saved` : "Choices saved"
-            : summary
-            ? inInbox && summary.answered_count !== undefined && summary.skipped_count !== undefined
-              ? `${summary.answered_count} answered · ${summary.skipped_count} skipped`
-              : `${summary.done_count} of ${finishTotalItems} cards finished, ${grader}.`
-            : inInbox ? "Set complete" : `All saved, ${grader}.`}
+          {summaryUnverified
+            ? comparing
+              ? "Choices saved. Totals could not be verified."
+              : inInbox
+              ? "Set needs verification"
+              : hasAcknowledgedAnswers
+              ? "Answers saved. Totals could not be verified."
+              : "Could not verify set totals."
+            : summaryPending
+            ? comparing
+              ? "Choices saved. Checking totals…"
+              : hasAcknowledgedAnswers
+              ? "Answers saved. Checking totals…"
+              : "Checking set totals…"
+            : comparing
+            ? `${summary!.done_count} choice${summary!.done_count === 1 ? "" : "s"} saved`
+            : inInbox && summary!.answered_count !== undefined && summary!.skipped_count !== undefined
+            ? `${summary!.answered_count} answered · ${summary!.skipped_count} skipped`
+            : `${summary!.done_count} of ${finishTotalItems} cards finished, ${grader}.`}
         </h1>
 
         {consistency && <p className="mt-3 text-sm text-text-primary">{consistency}</p>}
@@ -1888,15 +2480,36 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           data-testid="label-summary-saved"
           className="mt-3 text-xs leading-relaxed text-text-secondary-strong"
         >
-          {wording && summary?.answered_count === 0 ? "Skips saved." : "Saved."}
+          {summaryUnverified
+            ? hasAcknowledgedAnswers
+              ? "Your answers were acknowledged, but the set totals could not be verified yet."
+              : "Set totals could not be verified yet. Reopen this set to check your progress."
+            : summaryPending
+            ? hasAcknowledgedAnswers
+              ? "Your answers were acknowledged. Waiting for the set summary."
+              : "Waiting for the set summary."
+            : wording && summary?.answered_count === 0
+            ? "Skips saved."
+            : "Saved."}
         </p>
 
         <div className="mt-5 space-y-2.5">
+          {canUseBack && sessionHistory.length > 0 && batchDetail && batchDetail.items.length > 0 && (
+            <button
+              type="button"
+              data-testid="label-summary-back-button"
+              onClick={handleStepBack}
+              className="w-full min-h-[44px] rounded-xl border border-surface-border bg-surface-card px-4 py-2.5 text-sm font-semibold text-text-primary transition-colors [@media(hover:hover)]:hover:bg-surface-elevated"
+            >
+              Back to last card
+            </button>
+          )}
           {nextWaitingBatch && (
             <>
               <button
                 type="button"
                 data-testid="label-summary-next-waiting"
+                disabled={loading}
                 onClick={() => {
                   const needsPractice =
                     nextWaitingBatch.example_count > 0 &&
@@ -1904,9 +2517,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     nextWaitingBatch.completed_count === 0;
                   void startBatch(needsPractice ? "examples" : "batch", nextWaitingBatch.batch_id);
                 }}
-                className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
+                className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-60"
               >
-                Next set: {formatLabelCardEyebrowDate(nextWaitingBatch.title)}
+                {loading ? "Opening next set…" : `Next set: ${formatLabelCardEyebrowDate(nextWaitingBatch.title)}`}
               </button>
             </>
           )}
@@ -1922,6 +2535,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             type="button"
             onClick={() => {
               summaryRequest.current += 1;
+              batchDetailRequest.current += 1;
+              setLoading(false);
               // A deliberate choice still opens its summary from Past sets.
               // Leaving that summary ends the choice, so the next action
               // follows the new order even when the old row still exists.
@@ -1968,6 +2583,7 @@ function ChoiceButton({
   shortcut,
   fullWidth,
   compact = false,
+  selected = false,
   disabled,
   onClick,
 }: {
@@ -1975,16 +2591,21 @@ function ChoiceButton({
   shortcut?: string;
   fullWidth?: boolean;
   compact?: boolean;
+  selected?: boolean;
   disabled?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
-      aria-pressed={false}
+      aria-pressed={Boolean(selected)}
       disabled={disabled}
       onClick={onClick}
-      className={`flex w-full min-w-0 justify-between rounded-xl border border-surface-border bg-surface-card text-left shadow-sm transition-colors [@media(hover:hover)]:hover:bg-surface-elevated active:bg-surface-elevated disabled:opacity-50 ${
+      className={`flex w-full min-w-0 justify-between rounded-xl border text-left shadow-sm transition-colors [@media(hover:hover)]:hover:bg-surface-elevated active:bg-surface-elevated disabled:opacity-50 ${
+        selected
+          ? "border-accent-brand bg-accent-brand/10"
+          : "border-surface-border bg-surface-card"
+      } ${
         compact
           ? "h-full min-h-[56px] items-start gap-2 px-3 py-2.5"
           : "min-h-[56px] items-center gap-3 px-4 py-3"
@@ -1992,11 +2613,16 @@ function ChoiceButton({
     >
       <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <div
-          className={`whitespace-normal font-semibold text-text-primary [overflow-wrap:anywhere] ${
+          className={`flex flex-wrap items-center gap-1.5 whitespace-normal font-semibold text-text-primary [overflow-wrap:anywhere] ${
             compact ? "text-sm leading-tight" : "text-base leading-snug"
           }`}
         >
-          {choice.label}
+          <span>{choice.label}</span>
+          {selected && (
+            <span className="inline-flex items-center rounded border border-accent-brand/40 bg-surface-card px-1.5 py-0.5 text-[11px] font-semibold text-accent-brand">
+              Current
+            </span>
+          )}
         </div>
         <div
           className={`whitespace-normal text-xs text-text-secondary-strong [overflow-wrap:anywhere] ${

@@ -10674,6 +10674,511 @@
         ]
       }
     },
+    "2026-12-21": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🍿",
+            "prompt": "Shrek 5 misses its June 30, 2027 deadline for a wide U.S. release",
+            "short": "A delay for Shrek 5",
+            "context": "Theaters or streaming can meet the deadline by day’s end Eastern time. Festival shows and premium rentals don’t count.",
+            "extras": [
+              "🎬",
+              "📅"
+            ],
+            "source": {
+              "market_id": 52755665,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "prompt": "Which is more likely?",
+            "short": "Top seed in the NBA’s East",
+            "context": "Only the regular season counts. A team can take the top spot and lose in the first round.",
+            "options": [
+              {
+                "outcome_name": "Detroit",
+                "label": "Detroit gets the top playoff seed in the NBA’s East for 2026-27",
+                "short": "Detroit",
+                "emoji": "🏀",
+                "market_id": 52755711
+              },
+              {
+                "outcome_name": "Boston",
+                "label": "Boston gets the top playoff seed in the NBA’s East for 2026-27",
+                "short": "Boston",
+                "emoji": "🏀",
+                "market_id": 52755711
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🧑‍🚀",
+            "prompt": "Jeff Bezos flies at least 50 miles above sea level by December 31, 2027",
+            "short": "Jeff Bezos at the U.S. edge of space",
+            "context": "Any aircraft or spacecraft counts if he’s on board. The window runs from 7:44:23 PM on September 29, 2026 through the deadline, Eastern time.",
+            "extras": [
+              "🚀",
+              "🌎"
+            ],
+            "source": {
+              "market_id": 63336261,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎭",
+            "prompt": "Julianne Moore wins best actress outright for a comedy or musical film at the 2027 Globes",
+            "short": "Julianne Moore for best actress",
+            "context": "Zendaya is in the same race. Sharing the Golden Globe would fall short.",
+            "extras": [
+              "🎬",
+              "🏆"
+            ],
+            "source": {
+              "market_id": 70160313,
+              "outcome_name": "Julianne Moore"
+            }
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "prompt": "Miami finishes the 2026-27 NFL regular season with the worst record",
+            "short": "Miami for the worst NFL record",
+            "context": "Teams tied for last split the credit if they all miss the playoffs. Otherwise the NFL’s playoff tiebreakers decide.",
+            "extras": [
+              "🗓️",
+              "📋"
+            ],
+            "source": {
+              "market_id": 53665,
+              "outcome_name": "Miami"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "prompt": "Buffalo and San Francisco earn the two spots in the 2027 Super Bowl",
+            "short": "Buffalo and San Francisco in the Super Bowl",
+            "context": "Both teams must earn a place in the NFL title game. Once the matchup is set, it doesn’t matter who wins.",
+            "extras": [
+              "🏟️",
+              "🗓️"
+            ],
+            "source": {
+              "market_id": 56775566,
+              "outcome_name": "Buffalo vs San Francisco"
+            },
+            "answer_slot": 0
+          },
+          {
+            "id": "m2",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🎙️",
+            "prompt": "Which of these is most likely to be named or appear as a musical guest on SNL season 52?",
+            "short": "Saturday Night Live musical guests",
+            "context": "An official announcement or public credit counts even if the episode gets canceled. A recorded guest performance counts too.",
+            "market_id": 62368072,
+            "independent": true,
+            "options": [
+              {
+                "outcome_name": "Justin Bieber",
+                "label": "Justin Bieber",
+                "short": "Justin Bieber",
+                "emoji": "🎤"
+              },
+              {
+                "outcome_name": "Tate McRae",
+                "label": "Tate McRae",
+                "short": "Tate McRae",
+                "emoji": "🎤"
+              },
+              {
+                "outcome_name": "Zach Bryan",
+                "label": "Zach Bryan",
+                "short": "Zach Bryan",
+                "emoji": "🎤"
+              },
+              {
+                "outcome_name": "Chappell Roan",
+                "label": "Chappell Roan",
+                "short": "Chappell Roan",
+                "emoji": "🎤"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🚀",
+            "prompt": "SpaceX or Elon Musk announces that Starship is fully reusable by December 31, 2026",
+            "short": "Starship reuse announcement",
+            "context": "Only the upper stage counts. An official spokesperson can announce it by the end of that day Eastern time, even without a second flight.",
+            "extras": [
+              "📣",
+              "🌍"
+            ],
+            "source": {
+              "market_id": 113322,
+              "outcome_name": "Yes"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m4",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎬",
+            "prompt": "Wildwood wins best animated feature outright at the 2027 Oscars",
+            "short": "Wildwood for best animated feature",
+            "context": "A girl searches a forest for her baby brother in this film. A shared win would fall short.",
+            "extras": [
+              "🌲",
+              "🏆"
+            ],
+            "source": {
+              "market_id": 59164600,
+              "outcome_name": "Wildwood"
+            },
+            "answer_slot": 3
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Odd stuff",
+            "emoji": "☔",
+            "prompt": "Which of these cities is most likely to record precipitation on December 31, 2026?",
+            "short": "Wet weather on New Year’s Eve",
+            "context": "The Weather Company must report over zero inches of rain, snow or ice at the station shown. A trace or a missing reading counts as zero.",
+            "market_id": 73190194,
+            "independent": true,
+            "options": [
+              {
+                "outcome_name": "Tampa",
+                "label": "Tampa (KTPA)",
+                "short": "Tampa",
+                "emoji": "🌧️"
+              },
+              {
+                "outcome_name": "Honolulu",
+                "label": "Honolulu (PHNL)",
+                "short": "Honolulu",
+                "emoji": "🌧️"
+              },
+              {
+                "outcome_name": "Pittsburgh",
+                "label": "Pittsburgh (KPIT)",
+                "short": "Pittsburgh",
+                "emoji": "🌧️"
+              },
+              {
+                "outcome_name": "Dallas",
+                "label": "Dallas (KDFW)",
+                "short": "Dallas",
+                "emoji": "🌧️"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "prompt": "LeBron James becomes the majority owner of an NBA team before 2030",
+            "short": "LeBron James as an NBA team owner",
+            "context": "He needs NBA approval and over half the financial stake, even if his team joins the league. A company’s stake counts if he owns over half its votes or value.",
+            "extras": [
+              "🔑",
+              "🖊️"
+            ],
+            "source": {
+              "market_id": 172,
+              "outcome_name": "Yes"
+            },
+            "roastHigh": "{n} said {g}%. They’ve already put James on the door of the owner’s office.",
+            "roastLow": "{n} said {g}%. One small extra share could take him past halfway."
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "prompt": "Harry Styles performs live at Coachella between April 9 and 18, 2027",
+            "short": "Harry Styles onstage at Coachella",
+            "context": "Even a guest spot counts if he’s there in person. A canceled festival or a move past June 30 would rule it out.",
+            "extras": [
+              "🎶",
+              "🌴"
+            ],
+            "source": {
+              "market_id": 20566638,
+              "outcome_name": "Yes"
+            },
+            "roastHigh": "{n} said {g}%. The crowd’s already singing his encore.",
+            "roastLow": "{n} said {g}%. A guest verse could do it before the next chorus."
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🚕",
+            "prompt": "Tesla opens paid robotaxi rides to the public in Nevada before 2027",
+            "short": "Tesla robotaxi rides in Nevada",
+            "context": "Anyone must be able to order online. Trials, backup drivers on board and nonstop remote driving of each car don’t count.",
+            "extras": [
+              "📱",
+              "🚗"
+            ],
+            "source": {
+              "market_id": 25923876,
+              "outcome_name": "Nevada"
+            },
+            "roastHigh": "{n} said {g}%. The back seat already has a tip jar for the car.",
+            "roastLow": "{n} said {g}%. One small stretch of town could get paid rides."
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "prompt": "Coco Gauff wins women’s singles at the 2027 Australian Open",
+            "short": "Gauff for the Australian Open singles title",
+            "context": "The singles draw has 128 spots. Gauff has to get through seven rounds on hard courts.",
+            "extras": [
+              "🏆",
+              "👟"
+            ],
+            "source": {
+              "market_id": 61003887,
+              "outcome_name": "Coco Gauff"
+            },
+            "roastHigh": "{n} said {g}%. Someone’s already put Gauff’s name on the trophy.",
+            "roastLow": "{n} said {g}%. One last serve down the middle could seal the final."
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🎬",
+            "prompt": "No one is announced to play Miles Morales in a live-action movie by December 31, 2027",
+            "short": "No live-action Miles Morales announcement",
+            "context": "Only an official pick for the main version of Miles in a feature film counts by day’s end Eastern time. A double won’t do.",
+            "extras": [
+              "🎥",
+              "🕸️"
+            ],
+            "source": {
+              "market_id": 58858756,
+              "outcome_name": "No actor chosen by end of 2027"
+            },
+            "roastHigh": "{n} said {g}%. The casting chair already has a Do Not Disturb sign.",
+            "roastLow": "{n} said {g}%. One more round of auditions could keep the name a secret."
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🛰️",
+            "prompt": "A data center reaches Earth’s orbit by December 31, 2027",
+            "short": "A data center in orbit",
+            "context": "It must carry at least 100 chips built for heavy computing in data centers. Getting into orbit by day’s end Eastern time is enough.",
+            "extras": [
+              "🌍",
+              "🚀"
+            ],
+            "source": {
+              "market_id": 20571305,
+              "outcome_name": "December 31, 2027"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "📺",
+            "prompt": "An announcement puts the TV debut of A Court of Thorns and Roses before 2030",
+            "short": "A Court of Thorns and Roses TV plans",
+            "context": "Even a season like summer 2029 counts if the whole window falls before 2030. The show needn’t air on time.",
+            "extras": [
+              "📅",
+              "🌹"
+            ],
+            "source": {
+              "market_id": 108266,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "se3",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "🎥",
+            "prompt": "Which is more likely?",
+            "short": "Netflix’s top U.S. movie",
+            "context": "Views from December 14 to 20 decide, with ties going by title from A to Z. If the list is missing through December 25 Eastern time, neither wins.",
+            "options": [
+              {
+                "outcome_name": "Dr. Seuss' The Grinch",
+                "label": "Dr. Seuss' The Grinch tops Netflix’s December 22, 2026 U.S. movie chart",
+                "short": "Dr. Seuss' The Grinch",
+                "emoji": "🍿",
+                "market_id": 77239874
+              },
+              {
+                "outcome_name": "Give Me Some Sugah",
+                "label": "Give Me Some Sugah tops Netflix’s December 22, 2026 U.S. movie chart",
+                "short": "Give Me Some Sugah",
+                "emoji": "🍿",
+                "market_id": 77239874
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🤖",
+            "prompt": "OpenAI gives the public access to GPT-7 or a higher version by June 30, 2027",
+            "short": "OpenAI opens GPT-7 or higher to the public",
+            "context": "The name or ID of a general-purpose model must show GPT and its version. An open waiting list counts by the Eastern deadline.",
+            "extras": [
+              "💻",
+              "🔓"
+            ],
+            "source": {
+              "market_id": 60199694,
+              "outcome_name": "June 30, 2027"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🎬",
+            "prompt": "Which of these films is most likely to win best music film outright at the 2027 Grammys?",
+            "short": "The Grammy for best music film",
+            "context": "Only a win for the film itself counts. Two films sharing the prize would both fall short.",
+            "market_id": 71652292,
+            "independent": false,
+            "options": [
+              {
+                "outcome_name": "Man on the Run",
+                "label": "Man on the Run",
+                "short": "Man on the Run",
+                "emoji": "🎞️"
+              },
+              {
+                "outcome_name": "EPiC: Elvis Presley in Concert",
+                "label": "EPiC: Elvis Presley in Concert",
+                "short": "EPiC",
+                "emoji": "🎞️"
+              },
+              {
+                "outcome_name": "Hit Me Hard and Soft: The Tour Live",
+                "label": "Hit Me Hard and Soft: The Tour Live",
+                "short": "Hit Me Hard and Soft",
+                "emoji": "🎞️"
+              },
+              {
+                "outcome_name": "To Be Celestial vs. That's the Weight of the World",
+                "label": "To Be Celestial vs. That's the Weight of the World",
+                "short": "To Be Celestial",
+                "emoji": "🎞️"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "⛳",
+            "prompt": "Jordan Spieth wins the 2027 PGA Championship to complete his career Grand Slam",
+            "short": "Spieth for the career Grand Slam",
+            "context": "Even if the tournament gets delayed, he needs a win with all rounds done by December 31, 2027, Eastern time.",
+            "extras": [
+              "🏌️",
+              "🏆"
+            ],
+            "source": {
+              "market_id": 68948362,
+              "outcome_name": "Yes"
+            },
+            "roastHigh": "{n} said {g}%. The engraver’s already practicing the spelling of Spieth.",
+            "roastLow": "{n} said {g}%. One last putt could finish the whole collection."
+          },
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🤖",
+            "prompt": "Google publicly announces it has achieved artificial general intelligence before 2028",
+            "short": "Google announces artificial general intelligence",
+            "context": "Google, DeepMind or a spokesperson must say it through official channels by year’s end Eastern time. A hint falls short.",
+            "extras": [
+              "💻",
+              "📣"
+            ],
+            "source": {
+              "market_id": 72496631,
+              "outcome_name": "Yes"
+            },
+            "roastHigh": "{n} said {g}%. The microphones are already asking for a raise.",
+            "roastLow": "{n} said {g}%. One official post could say Google’s models have made it."
+          }
+        ]
+      }
+    },
     "2026-12-22": {
       "steps": [
         {

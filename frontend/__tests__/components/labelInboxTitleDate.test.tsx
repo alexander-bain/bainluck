@@ -66,7 +66,7 @@ describe("#14562 website inbox daily set title formats raw ISO dates", () => {
   });
 
   it("formats raw YYYY-MM-DD dates across inbox, guide, practice, and next-set while keeping surrounding intro words intact", async () => {
-    const mockFetch = jest.fn(async (input: RequestInfo | URL) => {
+    const mockFetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/api/admin/ranking/label/batch/daily_2026-12-15")) {
         return {
@@ -138,10 +138,22 @@ describe("#14562 website inbox daily set title formats raw ISO dates", () => {
       }
 
       if (url.includes("/api/admin/ranking/label/answer")) {
+        const body = JSON.parse(String(init?.body || "{}"));
         return {
           ok: true,
           status: 200,
-          json: async () => ({ saved: true, remaining: 0 }),
+          json: async () => ({
+            status: "ok",
+            batch_id: body.batch_id,
+            surface: "label_triage",
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+            grader: "Devon",
+            expert: false,
+            saved: true,
+            remaining: 0,
+          }),
         } as Response;
       }
 
@@ -151,9 +163,11 @@ describe("#14562 website inbox daily set title formats raw ISO dates", () => {
           status: 200,
           json: async () => ({
             batch_id: "daily_2026-12-15",
+            surface: "label_triage",
             title: "Today's Discover cards (2026-12-15)",
             short_label: "Daily Discover",
             used_for: "Helps keep Discover accurate.",
+            grader: "Devon",
             grader_name: "Devon",
             grader_expert: false,
             done_count: 19,
@@ -180,6 +194,7 @@ describe("#14562 website inbox daily set title formats raw ISO dates", () => {
         ok: true,
         status: 200,
         json: async () => ({
+          grader: "Devon",
           batches: [
             {
               batch_id: "daily_2026-12-15",

@@ -13,9 +13,10 @@
   we graded is not the number TestFlight receives — the one fact an unattended
   path most needs to be able to state.
 
-  signingStyle is manual with explicit Store distribution profiles for all five
+  signingStyle is manual with explicit Store distribution profiles for all six
   bundles in this target: com.bainluck.Bain-Luck (BainLuck App AppStore 40),
   com.bainluck.Bain-Luck.BainLuckWidget, com.bainluck.Bain-Luck.Clip,
+  com.bainluck.Bain-Luck.BainLuckMessages,
   com.bainluck.Bain-Luck.watchkitapp, and
   com.bainluck.Bain-Luck.watchkitapp.SavedGlance.
 -->
@@ -35,6 +36,8 @@
 		<string>BainLuck Widget AppStore 39</string>
 		<key>com.bainluck.Bain-Luck.Clip</key>
 		<string>BainLuck Clip AppStore</string>
+		<key>com.bainluck.Bain-Luck.BainLuckMessages</key>
+		<string>BainLuck Messages AppStore</string>
 		<key>com.bainluck.Bain-Luck.watchkitapp</key>
 		<string>BainLuck Watch AppStore 38</string>
 		<key>com.bainluck.Bain-Luck.watchkitapp.SavedGlance</key>

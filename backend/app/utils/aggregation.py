@@ -2205,3 +2205,13 @@ def compute_aggregate_probability_tiered(
     # current chance. In particular, it cannot replace a source that ruling
     # 051 refused. Historical readers use opening_* explicitly.
     return None, None
+
+
+def compute_aggregate_probability_shadow(snapshot, *, study):
+    """Opt-in offline comparison on a frozen home-win snapshot.
+
+    The study replays compute_aggregate_probability_tiered with the same
+    source admissions as compute_aggregate_probability. Ordinary callers
+    never load a study and the served probability is unchanged.
+    """
+    return study.shadow(snapshot)
