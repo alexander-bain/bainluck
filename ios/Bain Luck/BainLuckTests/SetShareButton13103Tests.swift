@@ -3,7 +3,7 @@ import XCTest
 @testable import Bain_Luck
 
 /// #13103 Part 2 (`1.0.8`): Every set has a Share button on its page (`ContainerHubView` toolbar)
-/// and in its card's press-and-hold menu, sharing `https://bainluck.com/containers/<name>` (#15382).
+/// and in its card's press-and-hold menu, sharing `https://bainluck.com/collections/<slug>`.
 @MainActor
 final class SetShareButton13103Tests: XCTestCase {
 
@@ -21,26 +21,26 @@ final class SetShareButton13103Tests: XCTestCase {
     func testCollectionShareURLBuildsOutgoingCampaignLink() {
         XCTAssertEqual(
             collectionShareURL("oscars-2027"),
-            "https://bainluck.com/containers/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=oscars-2027"
+            "https://bainluck.com/collections/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=oscars-2027"
         )
         XCTAssertEqual(
             collectionShareURL("machinery-nfl-week"),
-            "https://bainluck.com/containers/nfl-week?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=nfl-week"
+            "https://bainluck.com/collections/machinery-nfl-week?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=machinery-nfl-week"
         )
         XCTAssertEqual(
             collectionShareURL("roundup-cfb-playoff-picture"),
-            "https://bainluck.com/containers/roundup-cfb-playoff-picture?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=roundup-cfb-playoff-picture"
+            "https://bainluck.com/collections/roundup-cfb-playoff-picture?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=roundup-cfb-playoff-picture"
         )
         XCTAssertEqual(
             collectionShareURL("  oscars-2027  "),
-            "https://bainluck.com/containers/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=oscars-2027"
+            "https://bainluck.com/collections/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=oscars-2027"
         )
     }
 
     func testContainerHubShareLinkURLAndShareInstrumentationRow() {
         XCTAssertEqual(
             ContainerHubView.shareLinkURL(slug: "oscars-2027").absoluteString,
-            "https://bainluck.com/containers/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=page&content_type=collection&item_id=oscars-2027"
+            "https://bainluck.com/collections/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=page&content_type=collection&item_id=oscars-2027"
         )
 
         let event = ShareInstrumentation.shareOpenedEvent(
@@ -183,7 +183,7 @@ final class SetShareButton13103Tests: XCTestCase {
         SetShareSheetPresenter13103.shared.present(urlString: collectionShareURL("oscars-2027"))
         XCTAssertEqual(
             captured.map(\.absoluteString),
-            ["https://bainluck.com/containers/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=oscars-2027"]
+            ["https://bainluck.com/collections/oscars-2027?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=oscars-2027"]
         )
     }
 
@@ -270,7 +270,7 @@ final class SetShareButton13103Tests: XCTestCase {
                 ),
                 card: previewCard
             )?.absoluteString,
-            "https://bainluck.com/containers/unpublished-test?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=unpublished-test"
+            "https://bainluck.com/collections/machinery-unpublished-test?utm_source=share&utm_medium=native&utm_campaign=card&content_type=collection&item_id=machinery-unpublished-test"
         )
     }
 

@@ -226,7 +226,7 @@ enum FuturesAtlasPresentation11666 {
     // MARK: - Public Builder
 
     /// Decision 170-A & Ruling 188: readings older than 30 minutes keep their number
-    /// and display `"As of 1:29 PM"` (`"As of Nov 12, 4:52 PM"` across calendar days);
+    /// and display `"As of 1:29 PM PT"` (`"As of Nov 12, 4:52 PM PT"` across calendar days);
     /// there is no hard hiding limit for old priced numbers.
     nonisolated static let staleThresholdSeconds: TimeInterval = 30 * 60
 
@@ -258,7 +258,7 @@ enum FuturesAtlasPresentation11666 {
         } else {
             formatter.dateFormat = "MMM d, yyyy, h:mm a"
         }
-        return "As of \(formatter.string(from: date))"
+        return "As of \(formatter.string(from: date)) \(clockZoneLabel(for: date, in: timeZone))"
     }
 
     nonisolated static func outcomeAsOfText(
@@ -1294,7 +1294,6 @@ struct FuturesAtlasHeadlineCard192A: View {
     var unpricedInPlayRows: [FuturesAtlasPresentation11666.ContenderRow] = []
     var outNames: [String] = []
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var cleanEyebrow: String {
@@ -1315,16 +1314,9 @@ struct FuturesAtlasHeadlineCard192A: View {
             hex: EvolutionOutcomeColour.markHex(
                 name: row.name,
                 outcomes: timelineOutcomes,
-                index: index,
-                colorScheme: colorScheme
+                index: index
             )
         )
-    }
-
-    /// The letters printed on a contender's colour. White on the deep light-mode colours; the
-    /// lighter dark-mode ones take black or white, whichever reads better (#13764).
-    private func badgeLetterInk(on color: Color) -> Color {
-        colorScheme == .dark ? TeamLogoView.initialsBackdropFill(for: color, isDarkAppearance: true) : .white
     }
 
     nonisolated static func matchingTimelineOutcome(
@@ -1610,7 +1602,7 @@ struct FuturesAtlasHeadlineCard192A: View {
         } else {
             Text(badgeInitials(for: name, outcomeId: outcomeId))
                 .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(badgeLetterInk(on: color))
+                .foregroundStyle(Color.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
                 .frame(width: 22, height: 22)
