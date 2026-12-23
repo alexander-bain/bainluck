@@ -167,7 +167,7 @@ function OutcomeRow({
         {settled ? (
           <SettledMark won={o.is_winner === true} />
         ) : (
-          formatProbability(o.probability, { rendered })
+          formatProbability(o.probability, { rendered, open: true })
         )}
       </span>
     </div>

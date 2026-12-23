@@ -142,7 +142,7 @@ function SourceBreakdown({ team, stageKeys, stageLabels }: { team: PlayoffTeam; 
                 return (
                   <td key={key} className="text-center py-0.5 font-mono" style={{ color: "var(--text-secondary)" }}>
                     {srcData && Number.isFinite(srcData.probability)
-                      ? probabilityCellText(srcData.probability)
+                      ? probabilityCellText(srcData.probability, true)
                       : "—"}
                   </td>
                 );

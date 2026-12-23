@@ -1,4 +1,4 @@
-import { formatShareProbability } from "./share";
+import { formatOpenShareProbability } from "./share";
 import { ladderInclusionRanks, parseLadderDate } from "./futuresLadder";
 import { BELOW_ONE_PERCENT } from "./probabilityDisplay";
 // #7906 — the ONE shape measured to hold true peers. Every other shape was read
@@ -959,7 +959,7 @@ export function futuresTitleText(opts: {
  */
 export function futuresBoardPrice(leader: MovementLeader | null | undefined): string | null {
   if (!leader) return null;
-  return formatShareProbability(leader.probability, { rendered: leader.rendered_percent });
+  return formatOpenShareProbability(leader.probability, { rendered: leader.rendered_percent });
 }
 
 /* ───────────────────────────────────────────────────────────────────────────

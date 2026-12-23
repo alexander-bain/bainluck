@@ -462,7 +462,7 @@ function OptionDetails({ row, onDone, doneRef }: { row: OptionDetail; onDone: ()
           {row.quoted !== null && (
             <>
               <dt className="text-text-secondary">Last quote</dt>
-              <dd className="text-text-primary tabular-nums">{formatProbability(row.quoted)}</dd>
+              <dd className="text-text-primary tabular-nums">{formatProbability(row.quoted, { open: true })}</dd>
               <dt className="text-text-secondary">Quoted</dt>
               <dd className="text-text-primary">{formatSourceStamp(row.observedAt) ?? "Time unknown"}</dd>
             </>

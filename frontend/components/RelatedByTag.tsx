@@ -534,6 +534,7 @@ export default function RelatedByTag({
                           <span className={FIELD_VALUE}>
                             {formatProbability(side.probability, {
                               rendered: side.rendered,
+                              open: true,
                             })}
                           </span>
                         )}

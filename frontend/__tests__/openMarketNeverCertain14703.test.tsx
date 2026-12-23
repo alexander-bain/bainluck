@@ -161,6 +161,28 @@ const NAMED_LEFT: Record<string, number> = {
   "components/tournament/TournamentMatches.tsx": 1, // a match that is decided
 };
 
+/** Calls to the shared rule that do not say "open", and why each may stay so. */
+const SILENT_LEFT: Record<string, number> = {
+  "app/categories/golf/tournaments/[slug]/page.tsx": 2, // a page no link opens
+  "app/sport/[sport]/[league]/[slug]/page.tsx": 1, // a page no link opens
+  "components/EventHeroProbabilityPair.tsx": 1, // drawn on no page; compares two readings
+  "components/FuturesHero.tsx": 2, // where it opened; the last chance before it won
+  "components/atlas/AtlasChartMarks.tsx": 2, // a reading tapped on the chart
+  "components/atlas/AtlasDetailsSheet.tsx": 2, // where it opened; a reading tapped on the chart
+  "components/atlas/CategoryAtlasComponents.tsx": 2, // a reading tapped on the chart; the winner's opening
+  "components/event/NFLEventCards.tsx": 3, // chart ticks
+  "components/futures/FuturesShapeBody.tsx": 1, // the length of a bar
+  "components/futures/OutcomeRow.tsx": 1, // where it opened
+  "components/searchFamilyDisplay.ts": 1, // drawn on no page
+  "lib/api.ts": 1, // passes the caller's own answer on
+  "lib/event/eventHeadlinePhase.ts": 4, // the chance before the game
+  "lib/eventConceptShareMeta.ts": 2, // a pair at an end is not shared at all
+  "lib/probabilityDisplay.ts": 1, // the rule itself
+  "lib/share.ts": 2, // the settled half; `formatOpenShareProbability` is the open one
+  "lib/tenthsOptIn.ts": 1, // already a bound
+  "lib/tournamentResults.ts": 1, // the chance before the match
+};
+
 describe("#14703: nobody writes a chance by hand", () => {
   const ROOT = process.cwd();
   /** The owner's own tools and the design previews, which no reader opens. */
@@ -208,7 +230,28 @@ describe("#14703: nobody writes a chance by hand", () => {
   const over = (found: Record<string, string[]>, allowed: Record<string, number>) =>
     Object.entries(found).filter(([name, lines]) => lines.length > (allowed[name] ?? 0));
 
+  /**
+   * How many calls to the shared rule in `source` never say whether the thing is
+   * open. Such a call prints a plain 0% or 100% at the two ends.
+   */
+  const silentCalls = (source: string): number => {
+    const code = source.replace(BLOCK_COMMENT, "").replace(/^[ \t]*(?:\/\/|\*).*$/gm, "");
+    let silent = 0;
+    for (const call of code.matchAll(/(function )?\b(?:formatProbabilityPercent|formatProbability|probabilityParts)\(/g)) {
+      if (call[1]) continue;
+      let end = call.index + call[0].length;
+      for (let depth = 1; depth > 0 && end < code.length; end += 1) {
+        if (code[end] === "(") depth += 1;
+        if (code[end] === ")") depth -= 1;
+      }
+      if (!/\bopen\b/.test(code.slice(call.index, end))) silent += 1;
+    }
+    return silent;
+  };
+
   test("the scan can see the fault", () => {
+    expect(silentCalls("a(formatProbability(o.probability, { rendered: f(o) }))")).toBe(1);
+    expect(silentCalls("formatProbability(o.probability, { rendered, open: !done })")).toBe(0);
     expect(HAND_MADE.test("<b>{Math.round(m.prob)}%</b>")).toBe(true);
     expect(HAND_MADE.test("`${(p * 100).toFixed(0)}%`")).toBe(true);
     expect(HAND_MADE.test("{formatOpenPercent(m.prob)}")).toBe(false);
@@ -246,6 +289,14 @@ describe("#14703: nobody writes a chance by hand", () => {
   test("no other screen starts rounding a chance for itself", () => {
     const found = scan([...files("app"), ...files("components")], (line) => /prob/i.test(line));
     expect(over(found, LEFT)).toEqual([]);
+  });
+
+  test("every other call to the shared rule says whether the thing is open", () => {
+    const paths = [...files("app"), ...files("components"), ...files("lib")].filter((path) => !NOT_A_CHANCE.test(path));
+    const found = paths
+      .map((path) => [path, silentCalls(readFileSync(join(ROOT, path), "utf8"))] as const)
+      .filter(([path, count]) => count > (SILENT_LEFT[path] ?? 0));
+    expect(found).toEqual([]);
   });
 
   test("no other screen puts its own percent sign after a named chance", () => {

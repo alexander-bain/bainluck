@@ -526,9 +526,10 @@ export function boardRenderedPercents(
 export function formatBoardProbability(
   probability: number | null,
   rendered?: number | null,
+  open = false,
 ): string {
   if (probability === null || !Number.isFinite(probability)) return "—";
-  return formatProbabilityPercent(probability, { rendered });
+  return formatProbabilityPercent(probability, { rendered, open });
 }
 
 export function formatTrendDelta(delta: number | null): string {

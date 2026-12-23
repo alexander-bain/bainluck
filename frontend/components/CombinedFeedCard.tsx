@@ -121,6 +121,7 @@ export default function CombinedFeedCard({ group }: CombinedFeedCardProps) {
   const { merged, sources } = mergeOutcomesFromFeed(items);
   const displayed = merged.slice(0, 5);
   const hasMore = merged.length > 5;
+  const open = !items.some((i) => (i.data as FeedFuturesData).resolved);
 
   // Best reason from any of the items
   const reason = items.find((i) => i.reason)?.reason || null;
@@ -222,7 +223,7 @@ export default function CombinedFeedCard({ group }: CombinedFeedCardProps) {
                       className="w-10 text-right text-[11px] font-mono font-semibold"
                       style={{ color: sourceHex(src) }}
                     >
-                      {formatProbability(prob)}
+                      {formatProbability(prob, { open })}
                     </span>
                   );
                 })}

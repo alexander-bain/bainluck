@@ -3165,8 +3165,8 @@ export default function EventPage({ params }: EventPageProps) {
           : isLive
             ? "Live"
             : "Pregame"),
-    awayChance: readerShowsChance && awayProb != null ? formatProbability(awayProb, { rendered: awayPct }) : null,
-    homeChance: readerShowsChance && homeProb != null ? formatProbability(homeProb, { rendered: homePct }) : null,
+    awayChance: readerShowsChance && awayProb != null ? formatProbability(awayProb, { rendered: awayPct, open: !isFinished }) : null,
+    homeChance: readerShowsChance && homeProb != null ? formatProbability(homeProb, { rendered: homePct, open: !isFinished }) : null,
     finished: isFinished,
   });
   // Back returns focus to the card the reader was opened on, or the nearest

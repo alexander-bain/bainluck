@@ -141,7 +141,7 @@ function sanitizeNumberMark(mark: Record<string, unknown>): KitV1NumberMark {
 
   return {
     ...(mark as unknown as KitV1NumberMark),
-    display: rawDisplay || (unit === "%" ? formatProbabilityPercent(rawValue / 100) : String(rawValue)),
+    display: rawDisplay || (unit === "%" ? formatProbabilityPercent(rawValue / 100, { open: true }) : String(rawValue)),
   };
 }
 

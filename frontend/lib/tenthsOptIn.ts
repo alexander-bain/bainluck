@@ -30,7 +30,7 @@
  *     `partsFromTenths`).
  */
 import { useEffect, useState } from 'react';
-import { probabilityParts, type ProbabilityParts } from './probabilityDisplay';
+import { formatProbabilityPercent, probabilityParts, type ProbabilityParts } from './probabilityDisplay';
 
 export const TENTHS_STORAGE_KEY = 'bl:tenths';
 const ON = 'fit';
@@ -131,5 +131,11 @@ export function tenthsText(parts: TenthsParts): string {
 export function tenthsSideLabel(homeProb: number, away: boolean): string {
   const pair = tenthsPair(homeProb, 1 - homeProb);
   const parts = away ? pair.away : pair.home;
-  return parts ? tenthsText(parts) : '';
+  if (!parts) return '';
+  // The chart draws this only while the game is on, so both ends are bounds (#14703).
+  const atAnEnd = parts.decimal === '';
+  const p = away ? 1 - homeProb : homeProb;
+  return atAnEnd
+    ? formatProbabilityPercent(p, { rendered: p < 0.5 ? 0 : 100, open: true })
+    : tenthsText(parts);
 }

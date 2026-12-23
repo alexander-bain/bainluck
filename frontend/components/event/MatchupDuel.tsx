@@ -105,7 +105,7 @@ function TeamRow({
               big ? "text-lg" : "text-sm"
             }`}
           >
-            {formatProbability(side?.probability ?? null)}
+            {formatProbability(side?.probability ?? null, { open: true })}
           </span>
         )
       )}
