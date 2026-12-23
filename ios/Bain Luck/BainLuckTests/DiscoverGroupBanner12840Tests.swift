@@ -6,8 +6,8 @@ import XCTest
 
 /// #12840 / #12825 — iPhone Discover grouped cards (`NativeGroupCard`) decode and render
 /// served `bundle.image_url`, `bundle.image_presentation`, and `bundle.image_monogram`,
-/// wear `🎵` on Grammys/music bundles, fall back to team crest or deterministic monogram
-/// matching the website, and render cleanly in both Light and Dark mode at 390 px.
+/// wear `🎵` on Grammys/music bundles, fall back to a member's picture, a team crest or the
+/// group's symbol (never letters, #13255), and render cleanly in both Light and Dark mode at 390 px.
 @MainActor
 final class DiscoverGroupBanner12840Tests: XCTestCase {
 
@@ -244,6 +244,26 @@ final class DiscoverGroupBanner12840Tests: XCTestCase {
         XCTAssertEqual(resolvedMono.monogram.initials, "KM")
     }
 
+    /// #13255: one member without a picture does not cost the group its banner, and a crest keeps its own style.
+    func testGroupWithNoPictureTakesTheFirstMemberThatHasOne() throws {
+        let json = crestFallbackBundleJSON().replacingOccurrences(
+            of: "\"name\": \"AFC #7 Seed\",",
+            with: "\"name\": \"AFC #7 Seed\", \"image_url\": \"https://example.com/crest.png\", \"image_presentation\": \"logo\","
+        )
+        let bundle = try XCTUnwrap(decoder().decode(FeedItem.self, from: Data(json.utf8)).bundle)
+        let resolved = DiscoverBundleVisual12840.resolve(
+            title: bundle.title,
+            sharedQuestion: bundle.sharedQuestion,
+            category: "football",
+            bundleImageUrl: bundle.imageUrl,
+            bundlePresentation: "photo",
+            bundleMonogram: bundle.imageMonogram,
+            items: bundle.items
+        )
+        XCTAssertEqual(resolved.primaryURL?.absoluteString, "https://example.com/crest.png")
+        XCTAssertEqual(resolved.presentation, "logo")
+    }
+
     func testGroupedCardsRenderAt390LightAndDarkAndExportContactSheet() async throws {
         let grammys = try XCTUnwrap(decoder().decode(FeedItem.self, from: Data(grammysBundleJSON().utf8)).bundle)
         let ipos = try XCTUnwrap(decoder().decode(FeedItem.self, from: Data(iposBundleJSON().utf8)).bundle)
@@ -376,11 +396,11 @@ final class DiscoverGroupBanner12840Tests: XCTestCase {
             "GRAMMYS",
             "Where do the Grammys races stand?",
             "Who goes public, and at what price?",
-            "Where does New England's season stand?",
-            "KM"
+            "Where does New England's season stand?"
         ] {
             XCTAssertTrue(joined.contains(required), "Expected '\(required)' in 390px light+dark sheet OCR, got: \(joined)")
         }
+        XCTAssertFalse(joined.contains("KM"), "#13255: a group with no picture draws a symbol, not two letters")
         XCTAssertFalse(joined.contains("…"), "Expected zero truncation in 390px light+dark grouped cards sheet")
 
         if let dir = ProcessInfo.processInfo.environment["EXPORT_GROUP_12840_DIR"], !dir.isEmpty {

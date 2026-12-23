@@ -23,6 +23,10 @@ nonisolated struct FuturesHistoryResponse: Decodable, Sendable {
     let observationTimes: Int?
     /// #683 — the `range=full` block for the lines drawn.
     @LenientDecode var historyRange: FuturesHistoryRange? = nil
+    /// #14007 — a shorter chart than the one asked for, as on the timeline.
+    @LenientDecode var servedHours: Int? = nil
+    @LenientDecode var preparingFullRange: Bool? = nil
+    @LenientDecode var retryAfterSeconds: Double? = nil
 }
 
 nonisolated struct FuturesHistoryOutcome: Decodable, Sendable {
@@ -162,6 +166,9 @@ nonisolated enum VerifiedTitleHistory {
             drawn.observationTimes = history.observationTimes
         }
         drawn.historyRange = history.historyRange
+        drawn.servedHours = history.servedHours
+        drawn.preparingFullRange = history.preparingFullRange
+        drawn.retryAfterSeconds = history.retryAfterSeconds
         return drawn
     }
 

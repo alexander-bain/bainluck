@@ -137,6 +137,8 @@ struct TwoOutcomeRowsView15205: View {
     var percentFont: Font = .caption.weight(.semibold)
     var marketTitleForMark: String = ""
     var spacing: CGFloat = 3
+    /// Only My Stuff draws marks here, inside a card button that offers each one to VoiceOver as
+    /// a named action (#13727), so the drawn marks themselves are not spoken.
     var includeSourceMark: Bool = false
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -172,6 +174,7 @@ struct TwoOutcomeRowsView15205: View {
                                 compactRow: true
                                ) {
                                 mark.buttonStyle(.borderless)
+                                    .accessibilityHidden(true)
                             }
                         }
                     }
@@ -201,6 +204,7 @@ struct TwoOutcomeRowsView15205: View {
                                 compactRow: true
                                ) {
                                 mark.buttonStyle(.borderless)
+                                    .accessibilityHidden(true)
                             }
                         }
                     }
