@@ -8,6 +8,11 @@ interface TeamNameLinkProps {
   name: string;
   sportKey: string | null | undefined;
   className?: string;
+  /**
+   * Classes that only belong on a real link, such as `hover:underline`. A name
+   * with no team page renders as plain text and must not look tappable (#11492).
+   */
+  linkClassName?: string;
   style?: React.CSSProperties;
   children?: React.ReactNode;
 }
@@ -16,6 +21,7 @@ export default function TeamNameLink({
   name,
   sportKey,
   className,
+  linkClassName,
   style,
   children,
 }: TeamNameLinkProps) {
@@ -30,7 +36,7 @@ export default function TeamNameLink({
     <Link
       href={url}
       onClick={(e) => e.stopPropagation()}
-      className={className}
+      className={linkClassName ? `${className ?? ""} ${linkClassName}`.trim() : className}
       style={style}
     >
       {label}

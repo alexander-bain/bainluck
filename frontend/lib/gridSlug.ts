@@ -17,10 +17,21 @@ const GRID_SLUG_MAP: Record<string, string> = {
   americanfootball_ncaaf: "ncaa-football",
   basketball_nba: "nba",
   basketball_ncaab: "ncaa-basketball",
+  // #11492: the suffix fallback gave "wncaab", which the server only accepts as
+  // an alias. The grid itself is served as `ncaa-women-basketball`, so without
+  // this row the reverse lookup below had nothing to find it by.
+  basketball_wncaab: "ncaa-women-basketball",
   basketball_wnba: "wnba",
   icehockey_nhl: "nhl",
   baseball_mlb: "mlb",
 };
+
+// The same table read the other way, so the two directions cannot drift.
+const SPORT_KEY_BY_GRID_SLUG = new Map(
+  Object.entries(GRID_SLUG_MAP).map(
+    ([sportKey, gridSlug]): [string, string] => [gridSlug, sportKey],
+  ),
+);
 
 // Season-phase suffixes a team's sport.key can carry (e.g.
 // "baseball_mlb_preseason") that must be stripped before mapping — the grid is
@@ -50,4 +61,24 @@ export function sportKeyToGridSlug(sportKey: string | null | undefined): string 
   // Fallback: strip the leading provider prefix ("baseball_mlb" → "mlb").
   const suffix = canonical.split("_").slice(1).join("_");
   return suffix || canonical;
+}
+
+/**
+ * The sport key a championship grid is about, from the slug its payload
+ * carries in `league` ("mlb" -> "baseball_mlb", "la-liga" ->
+ * "soccer_spain_la_liga"), or null when there is none (#11492).
+ *
+ * A grid row links to its team page through `buildTeamPageUrl`, which is keyed
+ * on SPORT KEYS. Both grid pages handed it something else (the slug on
+ * `/playoffs/[sport]`, the grid's display name on `/sport/[sport]/[league]`),
+ * so every team name on all 13 team grids rendered as plain text that
+ * underlined like a link.
+ *
+ * Null is an answer, not a failure: golf's rows are golfers, who have no team
+ * page, and an unknown slug must not be guessed at. `buildTeamPageUrl` builds
+ * an address out of ANY key that has an underscore in it.
+ */
+export function gridSlugToSportKey(gridSlug: string | null | undefined): string | null {
+  if (typeof gridSlug !== "string") return null;
+  return SPORT_KEY_BY_GRID_SLUG.get(gridSlug.trim().toLowerCase()) ?? null;
 }
