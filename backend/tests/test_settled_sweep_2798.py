@@ -779,7 +779,7 @@ class TestTheWholeCycleIsChargedNotJustTheAttemptLoops:
         whatever the cycle can spend and still be above that floor.
         """
         headroom = self.BUDGET - pmm._BACKLOG_MIN_SECONDS_REMAINING
-        assert headroom == 300
+        assert headroom == 210  # 300 until #14183 moved the budget 780 -> 690
         # The sweep may not spend it all: it declines to start below its own
         # floor, which must sit above Pass 3's or the sweep could begin a run it
         # can only finish by eating the backlog pass.
@@ -799,10 +799,10 @@ class TestTheWholeCycleIsChargedNotJustTheAttemptLoops:
         Without this the test above proves only that today's numbers happen to
         work, not that the harness can see tomorrow's not working.
         """
-        # 0.062s/row over 5,000 rows ≈ 310s of pre-pass overhead — just past the
-        # 300s headroom the previous test derives.
+        # 0.044s/row over 5,000 rows ≈ 220s of pre-pass overhead — just past the
+        # 210s headroom the previous test derives.
         stats, clock, before_pass1, _ = self._run_full_cycle(
-            query_cost=2.0, sweep_write_cost_per_row=0.062,
+            query_cost=2.0, sweep_write_cost_per_row=0.044,
         )
         assert before_pass1 < pmm._BACKLOG_MIN_SECONDS_REMAINING
         assert stats["funnel"]["backlog_skipped_budget"] is True, (
