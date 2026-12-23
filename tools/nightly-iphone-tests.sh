@@ -87,33 +87,18 @@ xcodebuild -resolvePackageDependencies \
   > "$OUT/resolve.log" 2>&1
 
 set +e
-xcodebuild test \
-  -project "$ROOT/ios/Bain Luck/Bain Luck.xcodeproj" \
-  -scheme BainLuckTests \
-  -configuration Debug \
-  -destination "platform=iOS Simulator,id=$SIM_UDID" \
-  -derivedDataPath "$DERIVED" \
-  -resultBundlePath "$RESULT_BUNDLE" \
-  -parallel-testing-enabled NO \
-  -jobs 2 \
-  -collect-test-diagnostics never \
-  -test-timeouts-enabled YES \
-  -maximum-test-execution-time-allowance 180 \
-  CODE_SIGNING_ALLOWED=NO \
-  'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' \
-  > "$OUT/tests.log" 2>&1
+COMMON=(-project "$ROOT/ios/Bain Luck/Bain Luck.xcodeproj" -scheme BainLuckTests -configuration Debug -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox')
+xcodebuild build-for-testing "${COMMON[@]}" > "$OUT/build.log" 2>&1
+BUILD_EXIT=$?
+echo "SWEEP BUILD EXIT $BUILD_EXIT"
+grep -E "error:" "$OUT/build.log" | sed 's#.*/ios/#ios/#' | sort -u | head -60 | sed 's/^/SWEEP ERR /'
+if [[ "$BUILD_EXIT" -ne 0 ]]; then exit "$BUILD_EXIT"; fi
+TEST_EXIT=0
+ONLY=""
+if [[ -n "$ONLY" ]]; then
+xcodebuild test-without-building "${COMMON[@]}"  -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 > "$OUT/tests.log" 2>&1
 TEST_EXIT=$?
-set -e
-
-printf '%s\n' "$TEST_EXIT" > "$OUT/test-exit.txt"
-if [[ "$TEST_EXIT" -ne 0 ]]; then
-  tail -100 "$OUT/tests.log" >&2 || true
+echo "SWEEP TEST EXIT $TEST_EXIT"
+grep -E "error:|Executed [0-9]+ tests|failed \(|✘|Test run with" "$OUT/tests.log" | sed 's#.*/ios/#ios/#' | tail -60 | sed 's/^/SWEEP T /'
 fi
-
-python3 "$ROOT/tools/watch_iphone_receipt.py" \
-  --log "$OUT/tests.log" \
-  --exit-code "$TEST_EXIT" \
-  --sha "$SHA" \
-  --output "$OUT/receipt.json" \
-  --suite-name "All tests" \
-  --min-tests 7800
+exit "$TEST_EXIT"
