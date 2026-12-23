@@ -1713,7 +1713,7 @@ describe("Call 576: Back during pending Next preserves final pair and saved prog
     expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("50 of 50 answered");
   });
 
-  it("reuses the in-flight /next-duel promise when Next is pressed again before the held reply resolves", async () => {
+  it("reuses the in-flight /next-duel promise when Next is pressed again before the held reply resolves and advances to wave_complete", async () => {
     let duelCallCount = 0;
     let resolveSecondDuel!: (res: Response) => void;
     const first = makeStagedPair("duel_47_48", 47, 48, "Card 47", "Card 48", 46, 4);
@@ -1729,9 +1729,12 @@ describe("Call 576: Back during pending Next preserves final pair and saved prog
       if (url.includes("/api/admin/taste-arena/next-duel")) {
         duelCallCount += 1;
         if (duelCallCount === 1) return Promise.resolve(jsonRes(first));
-        return new Promise<Response>((resolve) => {
-          resolveSecondDuel = resolve;
-        });
+        if (duelCallCount === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveSecondDuel = resolve;
+          });
+        }
+        return Promise.resolve(jsonRes(waveComplete));
       }
       if (url.includes("/api/admin/taste-arena/turn")) {
         return Promise.resolve(jsonRes(makeTurnResponse(false)));
@@ -1772,6 +1775,23 @@ describe("Call 576: Back during pending Next preserves final pair and saved prog
     await flushEffects();
     expect(container.textContent).toContain("Card 49 Final");
     expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("48 of 50 answered");
+
+    // Save the final pair -> 50 of 50 answered, with no stale stash left behind
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-b_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(duelCallCount).toBe(2);
+    expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("50 of 50 answered");
+
+    // Next MUST request /next-duel and render wave_complete instead of replaying Card 49 Final
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(duelCallCount).toBe(3);
+    expect(container.querySelector('[data-testid="arena-wave-complete"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Card 49 Final");
   });
 
   it("keeps saved progress (48/50) when /next-duel fails before registration and succeeds on retry", async () => {
@@ -1995,5 +2015,154 @@ describe("Call 576: Back during pending Next preserves final pair and saved prog
     expect(requestedUrls.some((u) => u.includes("free_play=true"))).toBe(true);
     expect(container.textContent).toContain("Live Practice A");
     expect(container.textContent).not.toContain("Staged Final");
+  });
+
+  it("advances staged progress when a lost /turn reply is retried and returns revised: true (46->48 and 48->50), without double-counting real revisions", async () => {
+    let duelCallCount = 0;
+    let turnCallCount = 0;
+    const first = makeStagedPair("duel_47_48", 47, 48, "Card 47 Lost", "Card 48 Lost", 46, 4);
+    const last = makeStagedPair("duel_49_50", 49, 50, "Card 49 Lost", "Card 50 Lost", 48, 2);
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: 101, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        duelCallCount += 1;
+        return Promise.resolve(jsonRes(duelCallCount === 1 ? first : duelCallCount === 2 ? last : waveComplete));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        turnCallCount += 1;
+        // Simulate dropped first reply on both pairs; retry returns revised: true without deck.
+        if (turnCallCount === 1 || turnCallCount === 4) {
+          return Promise.reject(new Error("Network connection dropped."));
+        }
+        return Promise.resolve(jsonRes(makeTurnResponse(true)));
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("46 of 50 answered");
+
+    // Pair 1: first reply dropped -> retry gets revised: true -> MUST advance 46 -> 48
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("46 of 50 answered");
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("48 of 50 answered");
+
+    // Real Back + revision on already-displayed pair 1 MUST keep 48 (not 50)
+    await act(async () => {
+      (container.querySelector('[data-testid="back-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-b_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("48 of 50 answered");
+
+    // Advance to final pair 49/50: first reply dropped -> retry gets revised: true -> MUST advance 48 -> 50
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(container.textContent).toContain("Card 49 Lost");
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("48 of 50 answered");
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("50 of 50 answered");
+  });
+
+  it("drops unconfirmed pairable/unpaired counts after /turn when res.deck is absent (3 same-kind left)", async () => {
+    const pair = makeStagedPair("duel_48_49", 48, 49, "Card 48", "Card 49", 47, 2);
+    pair.deck.unpaired_cards = 1;
+    pair.deck.offered_unanswered_cards = 1;
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: 101, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return Promise.resolve(jsonRes(pair));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        return Promise.resolve(jsonRes(makeTurnResponse(false)));
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    const beforeText = container.querySelector('[data-testid="arena-wave-progress"]')?.textContent ?? "";
+    expect(beforeText).toContain("47 of 50 answered");
+    expect(beforeText).toContain("2 pairable");
+
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    const afterText = container.querySelector('[data-testid="arena-wave-progress"]')?.textContent ?? "";
+    expect(afterText).toContain("49 of 50 answered");
+    expect(afterText).not.toContain("pairable");
+    expect(afterText).not.toContain("unpaired");
+    expect(afterText).not.toContain("unanswered offer");
+  });
+
+  it("does not fabricate '4 pairable' when 3+3 cards remained before /turn and res.deck is absent", async () => {
+    const pair = makeStagedPair("duel_45_46", 45, 46, "Card 45", "Card 46", 44, 6);
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: 101, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return Promise.resolve(jsonRes(pair));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        return Promise.resolve(jsonRes(makeTurnResponse(false)));
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="arena-wave-progress"]')?.textContent).toContain("44 of 50 answered · 6 pairable");
+
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    const afterText = container.querySelector('[data-testid="arena-wave-progress"]')?.textContent ?? "";
+    expect(afterText).toContain("46 of 50 answered");
+    expect(afterText).not.toContain("pairable");
   });
 });

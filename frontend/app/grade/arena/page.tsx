@@ -67,21 +67,20 @@ interface StashedDuelSnapshot {
 function advanceStagedDeckProgress(
   deck: DeckProgress | undefined,
   res: TurnResponse,
+  alreadyCountedInUi: boolean,
 ): DeckProgress | undefined {
   if (res.deck) return res.deck;
-  if (!deck || deck.mode !== "staged_wave" || res.revised) return deck;
+  if (!deck || deck.mode !== "staged_wave" || alreadyCountedInUi) return deck;
   const prevAnswered = deck.answered_cards ?? deck.completed_cards ?? 0;
   const total = deck.total_cards ?? prevAnswered + 2;
   const nextAnswered = Math.min(total, prevAnswered + 2);
-  const nextRemaining =
-    typeof deck.remaining_cards === "number"
-      ? Math.max(0, deck.remaining_cards - 2)
-      : deck.remaining_cards;
   return {
     ...deck,
     completed_cards: nextAnswered,
     answered_cards: nextAnswered,
-    remaining_cards: nextRemaining,
+    remaining_cards: null,
+    unpaired_cards: undefined,
+    offered_unanswered_cards: undefined,
     all_answered: total > 0 && nextAnswered >= total,
   };
 }
@@ -152,6 +151,7 @@ function TasteArenaShell() {
   const stashedNextDuelRef = useRef<StashedDuelSnapshot | null>(null);
   const pendingNextOfferRef = useRef<{
     sessionGen: number;
+    ownerGen: number;
     useFreePlay: boolean;
     promise: Promise<NextDuelResponse>;
   } | null>(null);
@@ -209,12 +209,20 @@ function TasteArenaShell() {
     }
     setLoadingNext(true);
     let offerPromise: Promise<NextDuelResponse>;
+    let offerRef: {
+      sessionGen: number;
+      ownerGen: number;
+      useFreePlay: boolean;
+      promise: Promise<NextDuelResponse>;
+    };
     const pending = pendingNextOfferRef.current;
     if (
       pending &&
       pending.sessionGen === reqSessionGen &&
       pending.useFreePlay === useFreePlay
     ) {
+      pending.ownerGen = gen;
+      offerRef = pending;
       offerPromise = pending.promise;
     } else {
       const nextUrl = useFreePlay
@@ -225,14 +233,17 @@ function TasteArenaShell() {
         secretRef.current,
         { cache: "no-store" },
       );
-      pendingNextOfferRef.current = {
+      offerRef = {
         sessionGen: reqSessionGen,
+        ownerGen: gen,
         useFreePlay,
         promise: offerPromise,
       };
+      pendingNextOfferRef.current = offerRef;
     }
     try {
       const next = await offerPromise;
+      if (offerRef.ownerGen !== gen) return;
       const isCurrentPending = pendingNextOfferRef.current?.promise === offerPromise;
       if (isCurrentPending) {
         pendingNextOfferRef.current = null;
@@ -274,6 +285,9 @@ function TasteArenaShell() {
       } else if (!isStopResponse || next.deck?.mode === "practice_exhausted") {
         setFreePlayMode(true);
       }
+      if (stashedNextDuelRef.current?.duel.duel_id === next.duel_id) {
+        updateStashedNextDuel(null);
+      }
       setDuel(next);
       activeDuelIdRef.current = next.duel_id;
       setGuessA(null);
@@ -288,6 +302,7 @@ function TasteArenaShell() {
       elapsedMsSoFarRef.current = 0;
       duelStartRef.current = Date.now();
     } catch (err) {
+      if (offerRef.ownerGen !== gen) return;
       if (pendingNextOfferRef.current?.promise === offerPromise) {
         pendingNextOfferRef.current = null;
       }
@@ -432,7 +447,14 @@ function TasteArenaShell() {
         if (sGen !== submitGenRef.current || targetDuelId !== activeDuelIdRef.current) {
           return;
         }
-        const updatedDeck = advanceStagedDeckProgress(targetDuel.deck, res);
+        const alreadyCountedInUi = Boolean(
+          result && previousTurn?.duel.duel_id === targetDuelId,
+        );
+        const updatedDeck = advanceStagedDeckProgress(
+          targetDuel.deck,
+          res,
+          alreadyCountedInUi,
+        );
         const updatedDuel =
           updatedDeck !== targetDuel.deck ? { ...targetDuel, deck: updatedDeck } : targetDuel;
         if (updatedDuel !== targetDuel) {
