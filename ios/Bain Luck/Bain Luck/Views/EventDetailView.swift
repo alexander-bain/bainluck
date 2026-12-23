@@ -1891,7 +1891,6 @@ struct EventDetailView: View {
                 priceStreamingEligible: priceStreamingEligible,
                 lastReceivedAt: vm.priceActivity?.receivedAt,
                 confirmedAt: vm.event.flatMap { vm.displayedConfirmation($0) },
-                priceObservedAt: vm.event.flatMap { vm.displayedProbabilityObservedAt($0) }?.ISO8601Format(),
                 revealForecast: revealForecast11296
             )
         }
