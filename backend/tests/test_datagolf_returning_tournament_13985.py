@@ -564,3 +564,450 @@ class TestAScheduleRowFindsItsOwnYear:
         _seed(session, "datagolf:pga:15:win", FIRST_DAY[2021], field)
         _settle(monkeypatch, _Db(session))
         assert sorted(session.execute(text(GRADES)).all()) == SETTLED
+
+
+# ---------------------------------------------------------------------------
+# Passes that match by name take the year from the market's own dates
+# ---------------------------------------------------------------------------
+
+
+class _Rows:
+    """What one `execute` gives back."""
+
+    rowcount = 1
+
+    def __init__(self, rows=()):
+        self._rows = list(rows)
+
+    def all(self):
+        return self._rows
+
+    fetchall = all
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+    def scalar(self):
+        return self.first()
+
+
+class _FakeDb:
+    """Answers each SELECT by the text it contains, and keeps every UPDATE."""
+
+    def __init__(self, *answers):
+        self._answers = answers
+        self.writes: list[tuple[str, dict]] = []
+
+    async def execute(self, statement, params=None):
+        sql = " ".join(str(statement).split())
+        if sql.startswith("UPDATE"):
+            self.writes.append((sql, params or {}))
+            return _Rows()
+        for contains, rows in self._answers:
+            if contains in sql:
+                return _Rows(rows(params) if callable(rows) else rows)
+        raise AssertionError(f"unexpected statement: {sql[:200]}")
+
+    async def commit(self):
+        return None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+
+def _venue(number, *dates, name=f"{NAME} Winner"):
+    """A venue's market: its first close and its last."""
+    first, last = dates if len(dates) == 2 else dates * 2
+    return SimpleNamespace(
+        id=number,
+        name=name,
+        external_id=f"KXPGATOUR-HAPO{number}",
+        event_id=None,
+        commence_time=first,
+        resolution_date=last,
+    )
+
+
+def _stored_winner(year, leaderboard=None):
+    return SimpleNamespace(
+        name=f"{NAME} - Winner",
+        external_id=PLAIN if year == 2020 else DATED,
+        commence_time=FIRST_DAY[year],
+        market_metadata={"leaderboard": leaderboard} if leaderboard else {},
+    )
+
+
+#: Ann won the first year and Ben the second, in a field that shares both.
+LEADERBOARD = {
+    2020: [
+        {"name": "Ann Archer", "position": "1"},
+        {"name": "Ben Birdie", "position": "2"},
+    ],
+    2021: [
+        {"name": "Ben Birdie", "position": "1"},
+        {"name": "Ann Archer", "position": "CUT"},
+    ],
+}
+
+#: Id, dates, and the year whose leaderboard may grade it.
+VENUE_MARKETS = [
+    (_venue(20, _day(2020, 4, 13)), 2020),
+    (_venue(120, _day(2020, 4, 26)), 2020),  # closed two weeks after the last putt
+    (_venue(21, _day(2021, 4, 12)), 2021),
+    (_venue(19, _day(2019, 4, 15)), None),  # a year we hold no leaderboard for
+    (_venue(98, _day(2020, 4, 13), _day(2021, 4, 13)), None),  # says two years
+    (_venue(99, None), None),  # says none
+]
+
+
+def _grade(monkeypatch, *years):
+    """Run the leaderboard pass and return {(market, player): won} plus its counts."""
+    players = {"Ann Archer": 1, "Ben Birdie": 2}
+    db = _FakeDb(
+        ("source = 'datagolf'", [_stored_winner(y, LEADERBOARD[y]) for y in years]),
+        ("fm.source = 'kalshi'", [market for market, _ in VENUE_MARKETS]),
+        (
+            "FROM futures_outcomes",
+            lambda asked: [
+                SimpleNamespace(id=asked["mid"] * 10 + number, name=player)
+                for player, number in players.items()
+            ],
+        ),
+    )
+    _use(monkeypatch, winners, db)
+    stats = asyncio.run(winners._resolve_kalshi_golf_from_datagolf())
+    assert stats["errors"] == []
+    names = {number: player for player, number in players.items()}
+    graded = {
+        (write["oid"] // 10, names[write["oid"] % 10]): write["won"]
+        for _, write in db.writes
+    }
+    return graded, stats
+
+
+class TestAMarketIsGradedFromItsOwnYear:
+    def test_two_years_under_one_name_never_grade_each_other(self, monkeypatch):
+        graded, stats = _grade(monkeypatch, 2020, 2021)
+        champion = {2020: "Ann Archer", 2021: "Ben Birdie"}
+        assert graded == {
+            (market.id, player): player == champion[year]
+            for market, year in VENUE_MARKETS
+            if year
+            for player in champion.values()
+        }
+        assert stats["other_year_refused"] == 3
+
+    @pytest.mark.parametrize("years", [(2020,), (2021,)])
+    def test_the_only_leaderboard_we_hold_grades_only_its_own_year(
+        self, monkeypatch, years
+    ):
+        """Before this year's leaderboard is stored, last year's is the only one."""
+        graded, _ = _grade(monkeypatch, *years)
+        assert {number for number, _ in graded} == {
+            market.id for market, year in VENUE_MARKETS if year in years
+        }
+
+    def test_head_to_heads_ask_datagolf_for_their_own_year(self, monkeypatch):
+        """The event id is the same every year, and with no year DataGolf picks one."""
+        asked = []
+
+        class _DataGolf:
+            async def get_historical_matchups(self, **question):
+                asked.append((question["event_id"], question["year"]))
+                won = question["year"] == 2020
+                return [
+                    {
+                        "player_name": "Archer, Ann",
+                        "matchup_opponent": "Birdie, Ben",
+                        "bet_outcome_numeric": 1 if won else 0,
+                    }
+                ]
+
+            async def close(self):
+                return None
+
+        duel = f"{NAME} Head-to-Head: Ann Archer vs Ben Birdie"
+        duels = [
+            _venue(market.id, market.commence_time, market.resolution_date, name=duel)
+            for market, _ in VENUE_MARKETS
+        ]
+        db = _FakeDb(
+            ("SELECT DISTINCT fm.event_id", []),
+            ("fm.source = 'datagolf'", [_stored_winner(2020), _stored_winner(2021)]),
+            ("fm.source = 'kalshi'", duels),
+            (
+                "FROM futures_outcomes",
+                lambda asked_for: [
+                    SimpleNamespace(
+                        id=asked_for["mid"] * 10 + number, name=player, is_winner=None
+                    )
+                    for number, player in enumerate(("Ann Archer", "Ben Birdie"), 1)
+                ],
+            ),
+        )
+        _use(monkeypatch, winners, db)
+        monkeypatch.setattr(datagolf_api, "DataGolfAPIService", _DataGolf)
+        monkeypatch.setattr(
+            golf_route,
+            "_normalize_tournament",
+            lambda name, *_: "harbor_point" if NAME in name else "other",
+        )
+
+        stats = asyncio.run(winners._resolve_golf_matchups_from_datagolf())
+
+        assert stats["errors"] == []
+        assert sorted(asked) == [("14", 2020), ("14", 2021)]
+        ann_won = {
+            write["oid"] // 10: write["won"]
+            for _, write in db.writes
+            if write["oid"] % 10 == 1
+        }
+        assert ann_won == {20: True, 120: True, 21: False}
+
+
+class TestAMarketIsDatedFromItsOwnYear:
+    def _dated(self, monkeypatch, pass_name, *, years, venue, schedule=None, **options):
+        db = _FakeDb(
+            ("source = 'datagolf'", [_stored_winner(y) for y in years]),
+            ("source = 'kalshi'", venue),
+        )
+        _use(monkeypatch, kalshi_task, db)
+
+        async def _schedule():
+            return schedule
+
+        monkeypatch.setattr(golf_route, "_get_golf_schedule", _schedule)
+        asyncio.run(getattr(kalshi_task, pass_name)(**options))
+        return {
+            write["id"]: write.get("start") or write.get("ct")
+            for sql, write in db.writes
+            if "SET commence_time" in sql
+        }
+
+    #: This year's schedule row, as `_get_golf_schedule` serves it.
+    THIS_YEAR = (
+        {"key": "harbor_point_invitational", "start_date": "2021-04-08T00:00:00+00:00"},
+    )
+
+    def test_a_finished_markets_start_is_its_own_years(self, monkeypatch):
+        dated = self._dated(
+            monkeypatch,
+            "_fix_golf_commence_times",
+            years=(2020, 2021),
+            venue=[_venue(20, _day(2020, 4, 13)), _venue(21, _day(2021, 4, 12))],
+            dry_run=False,
+        )
+        # Six in the morning on the eve of round 1, each in its own year.
+        assert dated == {20: _day(2020, 4, 8, 6), 21: _day(2021, 4, 7, 6)}
+
+    def test_a_year_we_do_not_hold_is_left_alone(self, monkeypatch):
+        """Not even the guess from its own close, which moves it again on every run."""
+        dated = self._dated(
+            monkeypatch,
+            "_fix_golf_commence_times",
+            years=(2020,),
+            venue=[_venue(20, _day(2020, 4, 13)), _venue(21, _day(2021, 4, 12))],
+            dry_run=False,
+        )
+        assert dated == {20: _day(2020, 4, 8, 6)}
+
+    def test_this_years_schedule_does_not_date_last_years_market(self, monkeypatch):
+        dated = self._dated(
+            monkeypatch,
+            "_fix_golf_commence_times",
+            years=(),
+            schedule=self.THIS_YEAR,
+            venue=[_venue(20, _day(2020, 4, 13)), _venue(21, _day(2021, 4, 12))],
+            dry_run=False,
+        )
+        assert dated == {21: _day(2021, 4, 7, 6)}
+
+    @pytest.mark.parametrize("schedule, dated_to", [(None, None), (THIS_YEAR, 9)])
+    def test_a_round_market_is_not_sent_back_to_last_year(
+        self, monkeypatch, schedule, dated_to
+    ):
+        """Kalshi lists "Round 2 Leader" days before DataGolf's row for this year."""
+        round_two = _venue(22, _day(2021, 4, 25), name=f"{NAME} End of Round 2 Leader")
+        dated = self._dated(
+            monkeypatch,
+            "_fix_golf_round_leader_dates",
+            years=(2020,),
+            schedule=schedule,
+            venue=[round_two],
+        )
+        assert dated == ({22: _day(2021, 4, dated_to)} if dated_to else {})
+
+
+# ---------------------------------------------------------------------------
+# DataGolf is asked about its own event id
+# ---------------------------------------------------------------------------
+
+
+class TestDataGolfIsAskedForItsOwnEvent:
+    """It knows event 14. Asked for "14-2021" it would say there is no such event."""
+
+    @pytest.fixture
+    def asked(self, monkeypatch):
+        asked = []
+
+        class _DataGolf:
+            async def get_historical_results(self, *, tour, event_id, year):
+                asked.append((tour, event_id, year))
+                if event_id != "14":
+                    return []
+                return [
+                    {"dg_id": n, "name": f"Player {n}", "position": str(n)}
+                    for n in range(1, 61)
+                ]
+
+            async def close(self):
+                return None
+
+        async def _no_wait(_seconds):
+            return None
+
+        monkeypatch.setattr(datagolf_api, "DataGolfAPIService", _DataGolf)
+        monkeypatch.setattr(asyncio, "sleep", _no_wait)
+        return asked
+
+    def test_the_field_recovery_never_writes_off_a_dated_market(
+        self, monkeypatch, asked
+    ):
+        db = _FakeDb(
+            ("EXTRACT(YEAR", [SimpleNamespace(id=5, external_id=DATED, yr=2021)]),
+            ("SELECT market_metadata", [{}]),
+        )
+        _use(monkeypatch, winners, db)
+        redis = SimpleNamespace(
+            get=lambda _key: None, setex=lambda *_: None, delete=lambda *_: None
+        )
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda: redis)
+
+        stats = asyncio.run(winners._recover_datagolf_participation())
+
+        assert asked == [("pga", "14", 2021)]
+        assert (stats["residual_markets"], stats["errors"]) == (0, [])
+        assert not any(
+            winners.DATAGOLF_RESIDUAL_KEY in str(write) for _, write in db.writes
+        )
+
+    def test_a_refetched_leaderboard_lands_on_its_own_year_only(
+        self, monkeypatch, asked
+    ):
+        looked_for = []
+
+        def _siblings(params):
+            looked_for.append(params["prefix"])
+            return [SimpleNamespace(id=6, external_id=DATED, market_metadata={})]
+
+        db = _FakeDb(
+            ("jsonb_array_length", [SimpleNamespace(id=5, external_id=DATED)]),
+            ("EXTRACT(YEAR", [(2021,)]),
+            ("external_id LIKE :prefix", _siblings),
+        )
+        _use(monkeypatch, winners, db)
+
+        stats = asyncio.run(winners._backfill_datagolf_leaderboards())
+
+        assert stats["errors"] == [] and stats["markets_updated"] == 1
+        assert asked == [("pga", "14", 2021)]
+        assert looked_for == ["datagolf:pga:14-2021:%"]
+
+
+# ---------------------------------------------------------------------------
+# The finished page
+# ---------------------------------------------------------------------------
+
+
+async def _page(session, *, scheduled: int | None, status="completed") -> dict:
+    """`/golf/tournaments/{slug}` with the tournament off the live listing."""
+    schedule = (
+        [
+            {
+                "key": "harbor_point_invitational",
+                "name": NAME,
+                "tour": "pga",
+                "status": status,
+                "start_date": FIRST_DAY[scheduled].strftime("%Y-%m-%d"),
+                "end_date": (FIRST_DAY[scheduled] + timedelta(days=3)).strftime(
+                    "%Y-%m-%d"
+                ),
+            }
+        ]
+        if scheduled
+        else []
+    )
+    return await golf_route.get_golf_tournament(
+        slug=SLUG,
+        db=_AsyncShim(session),
+        golf_data={"tournaments": [], "biggest_movers": [], "pga_schedule": schedule},
+    )
+
+
+def _champions(page: dict) -> set[str]:
+    crowned = {g["name"] for g in page["golfers"] if g.get("won") or g.get("is_winner")}
+    named = page["tournament"].get("champion")
+    return crowned | ({named} if named else set())
+
+
+class TestTheFinishedPageShowsTheRightYear:
+    UNGRADED = (("Ben Birdie", 0.98, None), ("Cal Chipper", 0.01, None))
+    GRADED = (("Ben Birdie", 1.0, True), ("Cal Chipper", 0.0, False))
+
+    @pytest.mark.parametrize("scheduled", [None, 2020, 2021])
+    async def test_last_years_page_is_unchanged_until_the_new_year_is_stored(
+        self, scheduled
+    ):
+        session = _sqlite_session()
+        _seed(
+            session,
+            PLAIN,
+            FIRST_DAY[2020],
+            [("Ann Archer", 1.0, True), ("Ben Birdie", 0.0, False)],
+        )
+        page = await _page(session, scheduled=scheduled, status="upcoming")
+        assert _champions(page) == {"Ann Archer"}
+        assert {g["name"] for g in page["golfers"]} == {"Ann Archer", "Ben Birdie"}
+
+    @pytest.mark.parametrize("scheduled", [None, 2021])
+    async def test_a_new_year_waiting_for_its_result_does_not_crown_the_old_winner(
+        self, scheduled
+    ):
+        """The Monday after: 2021 is over and not graded, 2020 is graded."""
+        session = _sqlite_session()
+        _both_years(session, field_2021=self.UNGRADED, status_2021="resolved")
+        _seed(
+            session,
+            "KXPGATOUR-HAPO20",
+            _day(2020, 4, 13),
+            [("Ann Archer", 1.0, True), ("Ben Birdie", 0.0, False)],
+            source="kalshi",
+            name=f"{NAME} Winner",
+            closes=_day(2020, 4, 26),
+        )
+        page = await _page(session, scheduled=scheduled)
+        assert _champions(page) == set()
+        assert {g["name"] for g in page["golfers"]} == {"Ben Birdie", "Cal Chipper"}
+
+    @pytest.mark.parametrize("scheduled", [None, 2021])
+    async def test_the_new_year_crowns_its_own_winner_once_graded(self, scheduled):
+        session = _sqlite_session()
+        _both_years(session, field_2021=self.GRADED, status_2021="resolved")
+        page = await _page(session, scheduled=scheduled)
+        assert _champions(page) == {"Ben Birdie"}
+
+    def test_one_stored_year_is_never_filtered(self):
+        """Not even a venue row whose dates are far off: today's pages stay as they are."""
+        markets = [
+            _venue(1, _day(2020, 4, 13), _day(2021, 4, 13)),
+            SimpleNamespace(
+                source="datagolf",
+                commence_time=FIRST_DAY[2020],
+                resolution_date=None,
+            ),
+        ]
+        markets[0].source = "kalshi"
+        assert golf_route._one_edition(markets) is markets

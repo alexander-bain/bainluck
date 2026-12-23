@@ -32,7 +32,11 @@ from sqlalchemy.orm import selectinload
 from app.models import FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
 from app.services import get_db
 from app.utils import golf_tournament_cache
-from app.utils.datagolf_ids import parse_datagolf_id  # #13985
+from app.utils.datagolf_ids import (  # #13985
+    EDITION_DATE_MATCH_WINDOW,
+    parse_datagolf_id,
+    pick_edition,
+)
 from app.utils.golf_blended_timeline import (
     GOLF_TIMELINE_BUILD_BUDGET_S,
     GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
@@ -4895,6 +4899,35 @@ def _market_matches_golf_edition(market: FuturesMarket, start: date, end: date) 
     return close is not None and start <= close <= end + _GOLF_WINNER_CLOSE_GRACE
 
 
+def _one_edition(markets: list, start_date: Any = None) -> list:
+    """The markets of ONE year, for a finished page whose winner is not graded yet (#13985).
+
+    The page finds its markets by the tournament's name, which is the same every year.
+    Once the tournament has come back, that name also brings last year's field and last
+    year's champion, and pooled together they crowned the old winner on the new page.
+    A DataGolf row begins on the tournament's first day, so those rows say which years
+    are here: keep the one the schedule names, else (nothing stored for it yet) the
+    latest. With one year stored, which is every tournament until it comes back,
+    nothing is dropped.
+    """
+    first_days = sorted(
+        parse_golf_window_dt(m.commence_time)[0]
+        for m in markets
+        if m.source == "datagolf" and m.commence_time
+    )
+    if not first_days or first_days[-1] - first_days[0] <= EDITION_DATE_MATCH_WINDOW:
+        return markets
+    for first_day in (parse_golf_window_dt(start_date)[0], first_days[-1]):
+        kept = first_day and [
+            m
+            for m in markets
+            if pick_edition([(first_day, True)], m.commence_time, m.resolution_date)
+        ]
+        if kept:
+            return kept
+    return markets
+
+
 def _build_graded_tournament(
     key: str, markets: list[FuturesMarket], schedule: dict
 ) -> dict | None:
@@ -5148,7 +5181,7 @@ async def _build_completed_tournament(
         market_sources,
         authoritative_field_applied,
     ) = _assemble_completed_winner_field_with_membership(
-        tournament_markets
+        _one_edition(tournament_markets, start_date)
     )
 
     graded_start = start_date
@@ -7637,7 +7670,7 @@ async def _resolve_timeline_tournament_fast(
             market_sources_c,
             authoritative_field_applied,
         ) = _assemble_completed_winner_field_with_membership(
-            comp_markets
+            _one_edition(comp_markets, start_date)
         )
 
         graded_start = start_date
