@@ -32,7 +32,7 @@ function mount(node: React.ReactElement): { el: HTMLElement; unmount: () => void
 describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
   beforeEach(() => {
     jest.useFakeTimers();
-    jest.setSystemTime(new Date("2026-12-23T01:00:00Z"));
+    jest.setSystemTime(new Date("2026-12-23T13:00:00Z"));
   });
 
   afterEach(() => {
@@ -40,7 +40,15 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
   });
 
   it("never counts overdue watchers as working now and labels stale rows Overdue", () => {
-    const list = loadWatchers()!;
+    const base = loadWatchers()!;
+    const list: WatcherList = {
+      ...base,
+      watchers: base.watchers.map((w) =>
+        w.id === "grid-sentinel-daily" && w.verdict
+          ? { ...w, verdict: { ...w.verdict, runAt: "2026-12-13T07:28:50Z" } }
+          : w
+      ),
+    };
     const top = mount(
       <TopScreen
         forward={{ status: "unavailable" }}
@@ -218,7 +226,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
   });
 
   it("updates TopScreen, ChecksPicture, and Watchers in an open tab across the 48-hour boundary", () => {
-    jest.setSystemTime(new Date("2026-12-25T05:42:02Z")); // 1s before matching-reconciliation 48h expiry
+    jest.setSystemTime(new Date("2026-12-25T12:42:03Z")); // 1s before matching-reconciliation 48h expiry
     const list = loadWatchers()!;
     const view = mount(
       <div>
@@ -257,7 +265,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
         <Watchers list={list} />
       </div>
     );
-    jest.setSystemTime(new Date("2026-12-23T01:00:00Z"));
+    jest.setSystemTime(new Date("2026-12-23T13:00:00Z"));
     if (!globalThis.TextEncoder) {
       Object.assign(globalThis, { TextEncoder, TextDecoder });
     }
@@ -265,7 +273,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
     const html = renderToString(node);
 
     // Hydrate 1 second past the last watcher's 48-hour boundary on Dec 25 UTC.
-    jest.setSystemTime(new Date("2026-12-25T05:42:04Z"));
+    jest.setSystemTime(new Date("2026-12-25T12:42:05Z"));
     const el = document.createElement("div");
     el.innerHTML = html;
     document.body.appendChild(el);
