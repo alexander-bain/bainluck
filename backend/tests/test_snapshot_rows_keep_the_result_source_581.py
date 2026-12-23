@@ -22,7 +22,7 @@ from sqlalchemy.dialects import postgresql
 from app.models import FuturesMarket, FuturesOutcome
 from app.utils.container_machinery import _load_snapshot_from_db
 
-NOW = datetime(2031, 1, 8, 18, 0, tzinfo=timezone.utc)
+NOW = datetime(2020, 1, 8, 18, 0, tzinfo=timezone.utc)
 STALLS = ("Birch Market", "Harbor Market", "Mill Market")
 DAYS = {"By spring": 0.06, "By summer": 0.08, "By autumn": 0.18}
 
