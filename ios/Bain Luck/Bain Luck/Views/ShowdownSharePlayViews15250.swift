@@ -213,7 +213,7 @@ struct ShowdownSharePlayGameView15250: View {
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
-                Text(card.topic.label)
+                Text(card.topic.rawValue)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)

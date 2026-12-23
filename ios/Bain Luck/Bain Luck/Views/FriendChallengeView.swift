@@ -62,7 +62,7 @@ struct FriendChallengeView: View {
 
                 if c.friendGuess == nil && !viewModel.submitted {
                     VStack(spacing: 12) {
-                        Text("What's your guess?")
+                        Text("What's your pick?")
                             .font(.subheadline.weight(.medium))
                         HStack(spacing: 16) {
                             Button {

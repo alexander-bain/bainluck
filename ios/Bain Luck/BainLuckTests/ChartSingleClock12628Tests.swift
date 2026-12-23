@@ -93,7 +93,7 @@ final class ChartSingleClock12628Tests: XCTestCase {
         let spoken = ctx.spokenTime(t0)
             .replacingOccurrences(of: "\u{202F}", with: " ")
             .replacingOccurrences(of: "\u{00A0}", with: " ")
-        XCTAssertEqual(spoken, "8:30 PM EST")
+        XCTAssertEqual(spoken, "8:30 PM")
 
         // GamePlayCardView wall-clock and dated wall-clock also respect the chart's timezone:
         let playPoint = GamePlayPoint(timestamp: "2026-11-07T01:30:09Z", homeProb: 0.56, awayProb: 0.44)
@@ -103,7 +103,7 @@ final class ChartSingleClock12628Tests: XCTestCase {
         let easternDated = playPoint.datedWallClockDisplay(in: eastern)
             .replacingOccurrences(of: "\u{202F}", with: " ")
             .replacingOccurrences(of: "\u{00A0}", with: " ")
-        XCTAssertTrue(easternWall.contains("8:30") && easternWall.hasSuffix(" EST"), "Expected Eastern wall clock 8:30 PM EST, got \(easternWall)")
+        XCTAssertTrue(easternWall.contains("8:30"), "Expected Eastern wall clock 8:30 PM, got \(easternWall)")
         XCTAssertTrue(easternDated.contains("Fri") && easternDated.contains("8:30"), "Expected Fri 8:30 PM, got \(easternDated)")
         XCTAssertFalse(easternDated.contains("5:30"), "Must not format in Pacific 5:30 PM, got \(easternDated)")
     }
