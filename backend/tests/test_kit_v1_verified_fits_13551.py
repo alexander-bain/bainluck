@@ -576,7 +576,8 @@ def history_roundup(
 
 
 def dated_roundup(
-    monkeypatch, prices, winner=None, *, dates=DATES, exclusive=False, first_price=None
+    monkeypatch, prices, winner=None, *, dates=DATES, exclusive=False, first_price=None,
+    formatted=False,
 ):
     markets = []
     for i, title in enumerate(("Sunset ballot", "Canopy ballot", "Peak ballot")):
@@ -609,7 +610,10 @@ def dated_roundup(
                 "resolution_date": "2001-06-01T12:00:00Z",
             }
         )
-    return project_markets(monkeypatch, markets, {"kind": "markets", "max_outcomes": 3})
+    query = {"kind": "markets", "max_outcomes": 3}
+    if formatted:
+        markets = formatted_markets(monkeypatch, markets, query)
+    return project_markets(monkeypatch, markets, query)
 
 
 def first_report_card(bundle, container):
@@ -1448,3 +1452,184 @@ def test_producer_cannot_switch_to_other_side_after_binary_loss(monkeypatch, kin
     for extra in (None, container):
         result = first_report_card(bundle, extra)
         assert not result["fits"] and result["kit_card"]["fallback_today"]
+
+
+def formatted_markets(monkeypatch, markets, query):
+    """Exercise the ordinary snapshot formatter with invented detail rows and no DB."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.routes import futures
+    from app.utils.container_machinery import _load_snapshot_from_db
+
+    fields = []
+    for market in markets:
+        outcomes = [
+            SimpleNamespace(**o, current_probability=o["probability"])
+            for o in market["top_outcomes"]
+        ]
+        fields.append(
+            SimpleNamespace(
+                **market,
+                outcomes=outcomes,
+                source="kalshi",
+                volume=10,
+                image_url=None,
+                llm_sport_category="other",
+            )
+        )
+    index, rows, history = MagicMock(), MagicMock(), MagicMock()
+    index.all.return_value = [(f.id, f.name, f.volume) for f in fields]
+    rows.unique.return_value.scalars.return_value.all.return_value = fields
+    history.all.return_value = []
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[index, rows, history]))
+    detail = MagicMock(side_effect=lambda fm, *a, **kw: {"outcomes": fm.top_outcomes})
+    with monkeypatch.context() as patch:
+        patch.setattr(futures, "_format_market_detail", detail)
+        patch.setattr(futures, "_apply_verified_title_to_detail", lambda *a, **kw: None)
+        for fn, result in (
+            ("_resolve_verified_title", None),
+            ("_fleet_newest_observation", None),
+            ("out_legs_by_market", {}),
+            ("withheld_price_outcome_ids_for_markets", {}),
+        ):
+            patch.setattr(futures, fn, AsyncMock(return_value=result))
+        definition = {"rule": {"sections": [{"key": "votes", "atom_query": query}]}}
+        snapshot = asyncio.run(_load_snapshot_from_db(db, definition, NOW))
+    assert detail.call_count == len(fields) == len(snapshot["markets"])
+    return snapshot["markets"]
+
+
+@pytest.mark.parametrize("position", range(3))
+@pytest.mark.parametrize("price", [0.0, 0.002, 0.06])
+def test_real_snapshot_dates_keep_only_open_chances(monkeypatch, position, price):
+    bundle, container = dated_roundup(
+        monkeypatch,
+        (0.06, 0.08, 0.18),
+        dates=tuple("By " + d for d in DATES),
+        first_price=(position, price),
+        formatted=True,
+    )
+    for b, c in ((bundle, None), (bundle, container), (None, container)):
+        result = render(b, c)
+        if price:
+            assert result["variant"] == "dated_tiles"
+        else:
+            assert not result["fits"]
+
+
+def vote_roundup(monkeypatch, prices, *, reverse=True, winner=None, formatted=False):
+    markets = []
+    for i, price in enumerate(prices):
+        name = ("Birch", "Spruce", "Ash", "Elm", "Maple")[i]
+        rows = [
+            {
+                "id": 100 * i + j + 11,
+                "name": side,
+                "probability": p,
+                "is_winner": winner == (i, j),
+            }
+            for j, (side, p) in enumerate((("Yes", price), ("No", 1 - price)))
+        ]
+        markets.append(
+            {
+                "id": i + 1,
+                "name": f"Will the {name} vote pass?",
+                "status": "open",
+                "mutually_exclusive": True,
+                "resolution_date": "2001-02-01T12:00:00Z",
+                "top_outcomes": rows[::-1] if reverse else rows,
+            }
+        )
+    query = {
+        "kind": "markets",
+        "shape": "any",
+        "min_items": 3,
+        "max_items": 5,
+        "max_outcomes": 3,
+        "order_by": "movement_desc",
+    }
+    if formatted:
+        markets = formatted_markets(monkeypatch, markets, query)
+    return project_markets(monkeypatch, markets, query)
+
+
+@pytest.mark.parametrize("price", [0.0051, 0.006, 0.0099, 0.32])
+@pytest.mark.parametrize("position", range(3))
+@pytest.mark.parametrize("reverse", [True, False])
+def test_countdown_quotes_the_event_in_both_orders(monkeypatch, price, position, reverse):
+    prices = [0.06, 0.08, 0.18]
+    prices[position] = price
+    bundle, container = vote_roundup(monkeypatch, prices, reverse=reverse, formatted=True)
+    for extra in (None, container):
+        result = first_report_card(bundle, extra)
+        assert result["variant"] == "countdown"
+        shown = result["kit_card"]["body"]["items"]
+        assert len(shown) == 3
+        for name, p in zip(("Birch", "Spruce", "Ash"), prices, strict=True):
+            marks = next(row["marks"] for row in shown if name in str(row["marks"]))
+            assert marks[-1]["value"] == round(100 * p)
+
+
+@pytest.mark.parametrize("price", [0.006, 0.0099])
+@pytest.mark.parametrize("side", [0, 1])
+def test_countdown_checks_beyond_the_three_projected_rows(monkeypatch, price, side):
+    bundle, container = vote_roundup(
+        monkeypatch, [price, 0.08, 0.18, 0.005], winner=(3, side), formatted=True
+    )
+    for extra in (None, container):
+        assert not first_report_card(bundle, extra)["fits"]
+
+
+@pytest.mark.parametrize("fault", ["wrapper", "deadline", "winner", "endpoint", "settled"])
+def test_fourth_countdown_row_respects_the_collection_copy(monkeypatch, fault):
+    bundle, container = vote_roundup(monkeypatch, [0.006, 0.08, 0.18, 0.005])
+    feed = first_report_card(bundle, None)
+    assert feed["variant"] == "countdown"
+    fourth = feed["kit_card"]["body"]["items"][3]["marks"]
+    assert "Elm" in str(fourth)
+    assert fourth[-1]["value"] == 1
+    member = next(m for m in container["sections"][0]["members"] if m["id"] == 4)
+    card = member["card"]
+    if fault == "wrapper":
+        member["is_settled"] = True
+    elif fault == "deadline":
+        card["resolution_date"] = "2000-12-01T00:00:00Z"
+    elif fault == "winner":
+        card["top_outcomes"][0]["is_winner"] = True
+    elif fault == "endpoint":
+        card["top_outcomes"][1]["probability"] = 0.0
+    else:
+        card["outcomes"] = [{"id": 312, "resolution_source": "api_settlement"}]
+    assert not first_report_card(bundle, container)["fits"]
+
+
+@pytest.mark.parametrize("names", [("No",), ("No", "No"), ("Copper", "Bamboo")])
+def test_countdown_will_not_guess_the_affirmative_side(monkeypatch, names):
+    bundle, container = vote_roundup(monkeypatch, [0.006, 0.08, 0.18])
+    market = bundle["data"]["items"][0]["data"]
+    market["top_outcomes"] = [
+        dict(row, name=name) for row, name in zip(market["top_outcomes"], names)
+    ]
+    assert not first_report_card(bundle, container)["fits"]
+
+
+def test_undisplayed_fifth_binary_does_not_settle_the_countdown(monkeypatch):
+    bundle, container = vote_roundup(
+        monkeypatch, [0.006, 0.08, 0.18, 0.005, 0.003], winner=(4, 0)
+    )
+    result = first_report_card(bundle, container)
+    assert result["variant"] == "countdown"
+    assert "Maple" not in str(result["kit_card"])
+
+
+@pytest.mark.parametrize("price", [0, 1])
+def test_only_displayed_field_endpoints_block_the_card(monkeypatch, price):
+    bundle, container = produced_odds(monkeypatch, field=True, position=1, price=0.08)
+    card = bundle["data"]["items"][0]["data"]
+    hidden = card["top_outcomes"][-1]
+    hidden["probability"] = 0
+    assert first_report_card(bundle, container)["variant"] == "one_in_n"
+    card["top_outcomes"][0]["probability"] = price
+    assert not first_report_card(bundle, container)["fits"]

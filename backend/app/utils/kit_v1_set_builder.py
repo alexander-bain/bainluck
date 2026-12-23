@@ -1719,6 +1719,13 @@ def _open_kit_record(record: dict[str, Any], now: datetime | None = None) -> boo
     )
 
 
+def _open_kit_quote(row: dict[str, Any], now: datetime) -> bool:
+    """Ordinary snapshot rows can lose resolution_source. Refuse raw endpoints
+    for displayed chances, never a rounded 0% alone or a different contender.
+    """
+    return row.get("probability") not in (0, 1) and _open_kit_record(row, now)
+
+
 def _grouped_field(
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
@@ -1934,7 +1941,7 @@ def _dated_source_refusal(
                     )
                     oid = row.get("id", row.get("outcome_id"))
                 displayed = parsed is not None and parsed[0] in shown
-                if not _open_kit_record(row, now):
+                if not _open_kit_quote(row, now):
                     if displayed:
                         return unverified
                     if oid is not None:
@@ -2206,6 +2213,50 @@ def _try_build_dated_tiles(
     return card, None, lanes_audit
 
 
+def _countdown_percent(
+    item: dict[str, Any],
+    bundle: dict[str, Any] | None,
+    container: dict[str, Any] | None,
+    now: datetime,
+) -> int | None:
+    """The row describes the event. Only its affirmative side can price it."""
+    market = item["data"]
+    outs = market.get("top_outcomes") or []
+    if not outs or any(not isinstance(o, dict) for o in outs):
+        return None
+    labels = [str(o.get("name") or "").strip().casefold() for o in outs]
+    if sorted(labels) == ["no", "yes"]:
+        selected = outs[labels.index("yes")]
+    elif len(outs) == 1 and labels[0] != "no":
+        # Some threshold markets supply a single event price.
+        selected = outs[0]
+    else:
+        return None
+
+    # A fourth row may not occur in the three-row machinery projection.
+    # Check the actual displayed market, including the opposite side and
+    # results present only on a separate collection copy.
+    for member, card in itertools.chain([(item, market)], _market_copies(bundle, container)):
+        mid = card.get("id", member.get("id"))
+        if market.get("id") is not None and mid is not None:
+            if str(mid) != str(market["id"]):
+                continue
+        elif card.get("name") != market.get("name"):
+            continue
+        if not _open_kit_record(member, now) or not _open_kit_record(card, now):
+            return None
+        for bank in ("top_outcomes", "outcomes"):
+            if any(
+                not isinstance(row, dict) or not _open_kit_quote(row, now)
+                for row in card.get(bank) or []
+            ):
+                return None
+    pct = selected.get("rendered_percent")
+    if pct is None:
+        pct = rendered_percent(selected.get("probability"))
+    return pct if type(pct) is int and 0 <= pct <= 100 else None
+
+
 def _try_build_countdown(
     *,
     slug: str,
@@ -2215,6 +2266,7 @@ def _try_build_countdown(
     route: dict[str, Any],
     source_count: int,
     bundle: dict[str, Any] | None,
+    container: dict[str, Any] | None,
     now: datetime,
     resolver: Any,
     allow_shared_date: bool = False,
@@ -2262,10 +2314,9 @@ def _try_build_countdown(
     seen_entities: set[str] = set()
 
     for it in items_raw:
+        if len(candidate_rows) == 4:
+            break
         c = it.get("data") or {}
-        dt = _parse_iso_dt(c.get("resolution_date"))
-        if dt is not None:
-            res_dates.append(dt)
         name = _scrub_card_copy(_restate_source_question(str(c.get("name") or c.get("title") or "").strip()))
         # Strip trailing deadline suffix inside deadline cards since header already shows the date
         name = re.sub(
@@ -2274,13 +2325,14 @@ def _try_build_countdown(
             name,
             flags=re.IGNORECASE,
         ).strip()
-        outs = c.get("top_outcomes") or []
-        pct = _safe_pct((outs[0] or {}).get("probability"), (outs[0] or {}).get("rendered_percent")) if outs else None
-        if not name or pct is None:
-            continue
         ekey = _entity_key_for_row(name)
-        if ekey in seen_entities:
+        if not name or ekey in seen_entities:
             continue
+        dt = _parse_iso_dt(c.get("resolution_date"))
+        pct = _countdown_percent(it, bundle, container, now)
+        if dt is None or pct is None:
+            return None, "Cannot confirm the deadline and open side of every countdown row"
+        res_dates.append(dt)
         seen_entities.add(ekey)
 
         art_req, req_kind, _ = _row_requires_picture(name, None, resolver)
@@ -2289,8 +2341,8 @@ def _try_build_countdown(
             pic_url = None
         candidate_rows.append((name, pct, s_kind if pic_url else req_kind, pic_url, art_req))
 
-    if not res_dates:
-        return None, "Missing deadline timestamp for countdown"
+    if len({d.astimezone(PT_TZ).date() for d in res_dates}) != 1:
+        return None, "Countdown needs one shared deadline date"
 
     target_date = min(res_dates)
     raw_days = (target_date.astimezone(PT_TZ).date() - now.astimezone(PT_TZ).date()).days
@@ -2304,7 +2356,7 @@ def _try_build_countdown(
     if len(candidate_rows) < 3:
         return None, f"Only {len(candidate_rows)} valid deadline rows found"
 
-    shown = candidate_rows[:4]
+    shown = candidate_rows
     # 387: A — show verified pictures we have; rows without one get initials in the same circle
     raw_urls = [u for _nm, _pct, _sk, u, _req in shown]
     non_null_urls = [u for u in raw_urls if u]
@@ -2715,14 +2767,14 @@ def _projected_source_refusal(
                     return unverified
                 key = mid, str(outcome.get("id", outcome.get("outcome_id")))
                 if key in wanted:
-                    if not _open_kit_record(outcome, now):
+                    if not _open_kit_quote(outcome, now):
                         return unverified
                     # History rows reconstruct probability as current_pct / 100.
                     # A rounded row can never establish the raw floor on its own.
                     if reciprocal and _raw_odds_chance(outcome.get("probability")) is None:
                         return "One-in-N needs a source price of at least 1% and below 100%"
                     found.add(key)
-                elif mid in binaries and not _open_kit_record(outcome, now):
+                elif mid in binaries and not _open_kit_quote(outcome, now):
                     return unverified
                 elif card.get("mutually_exclusive") and outcome.get("is_winner"):
                     # A losing contender alone does not decide a larger field.
@@ -2754,7 +2806,7 @@ def _try_build_one_in_n(
         return None, None
 
     top3 = mc_rows[:3]
-    if not all(isinstance(row, dict) and _open_kit_record(row, now) for row in top3):
+    if not all(isinstance(row, dict) and _open_kit_quote(row, now) for row in top3):
         return None, "A displayed contender already has a result"
     if mc_form == "probability_history_chart" and any(
         row.get("market_id") is None or row.get("outcome_id") is None for row in top3
@@ -3585,7 +3637,7 @@ def _casting_leader_open(
     mid = market.get("id", selected.get("id"))
     oid = leader.get("id", leader.get("outcome_id"))
     name = str(leader.get("name") or "").strip().casefold()
-    if not name or not _open_kit_record(leader, now):
+    if not name or not _open_kit_quote(leader, now):
         return False
     for member, card in itertools.chain([(selected, market)], _market_copies(bundle, container)):
         other = card.get("id", member.get("id"))
@@ -3607,7 +3659,7 @@ def _casting_leader_open(
                 if oid is not None and candidate is not None
                 else str(row.get("name") or "").strip().casefold() == name
             )
-            if same and not _open_kit_record(row, now):
+            if same and not _open_kit_quote(row, now):
                 return False
     return True
 
@@ -3636,7 +3688,7 @@ def _try_build_casting_sheet(
 
     # Spotlight projections bypass one_in_n. Check their sources without its price floor.
     if mc_form == "contender_spotlight":
-        if any(not isinstance(row, dict) or not _open_kit_record(row, now) for row in mc_rows[:3]):
+        if any(not isinstance(row, dict) or not _open_kit_quote(row, now) for row in mc_rows[:3]):
             return None, "A displayed contender already has a result"
         if refusal := _projected_source_refusal(mc_rows[:3], bundle, container, now, reciprocal=False):
             return None, refusal
@@ -3963,7 +4015,7 @@ def build_kit_card_for_real_set(
         ),
         lambda: _try_build_countdown(
             slug=slug, kicker=kicker, common=common, stat=stat, route=route,
-            source_count=source_count, bundle=bundle, now=resolved_now, resolver=active_resolver,
+            source_count=source_count, bundle=bundle, container=container, now=resolved_now, resolver=active_resolver,
         ),
         lambda: _try_build_one_in_n(
             slug=slug, kicker=kicker, common=common, stat=stat, route=route,
@@ -4026,6 +4078,7 @@ def build_kit_card_for_real_set(
             route=route,
             source_count=source_count,
             bundle=bundle,
+            container=container,
             now=resolved_now,
             resolver=active_resolver,
             allow_shared_date=True,
