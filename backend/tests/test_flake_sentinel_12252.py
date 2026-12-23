@@ -444,9 +444,9 @@ def test_55a_retry_is_written_only_when_retry_passes(monkeypatch, tmp_path, caps
 def test_rig_bursts_file_one_rig_issue_per_job_per_day_without_quarantine(filed):
     burst_tests = [f"tests/integration/test_rig_burst_{idx}_pg.py::test_case" for idx in range(13)]
     # Five bursts in shared-tail-2 on 2026-11-06 -> 1 Rig issue; 1 burst in shared-tail on 2026-11-06 -> 1 Rig issue;
-    # 1 burst in shared-tail-2 on 2026-11-07 -> 1 distinct Rig issue; plus stale burst (>7d) ignored.
+    # 1 burst in shared-tail-2 on 2026-11-07 -> 1 distinct Rig issue; plus a burst from before the last daily run, which is not filed.
     events = [
-        fs.Event(t, f"sha{r}", r, 1, "database-integration (shared-tail-2)", f"2026-11-06T0{r}:30:00Z", "retry")
+        fs.Event(t, f"sha{r}", r, 1, "database-integration (shared-tail-2)", f"2026-11-06T1{r}:30:00Z", "retry")
         for r in range(1, 6)
         for t in burst_tests
     ] + [
@@ -456,7 +456,7 @@ def test_rig_bursts_file_one_rig_issue_per_job_per_day_without_quarantine(filed)
         fs.Event(t, "shac1", 12, 1, "database-integration (shared-tail-2)", "2026-11-07T02:00:00Z", "retry")
         for t in burst_tests[:5]
     ] + [
-        fs.Event(t, "shaold", 13, 1, "database-integration (shared-tail-2)", "2026-10-25T02:00:00Z", "retry")
+        fs.Event(t, "shaold", 13, 1, "database-integration (shared-tail-2)", "2026-11-05T02:00:00Z", "retry")
         for t in burst_tests[:5]
     ]
 
@@ -470,7 +470,7 @@ def test_rig_bursts_file_one_rig_issue_per_job_per_day_without_quarantine(filed)
     assert len(dry_lines) == 3
     assert all("would file/update" in ln for ln in dry_lines)
 
-    # Real run files 1 issue per (job, UTC day) within WINDOW_DAYS = 3 issues, NEVER quarantined
+    # Real run files 1 issue per (job, UTC day) since the last daily run = 3 issues, NEVER quarantined
     lines = fs.file_rig_bursts(bursts, NOW, dry=False)
     assert len(filed) == 3
     assert len(lines) == 3
@@ -494,5 +494,42 @@ def test_rig_bursts_file_one_rig_issue_per_job_per_day_without_quarantine(filed)
         assert fs.QUARANTINE_LABEL not in call["labels"]
 
     summary = fs.report(events, [], [], SimpleNamespace(calls=5), None, rig_bursts=bursts, rig_filed=lines)
-    assert "**Rig burst issues (one per job per day, never quarantined):**" in summary
+    assert "**Rig burst issues (one per run that lost several jobs, else one per job per day; never quarantined):**" in summary
     assert "Rig: 13 tests failed together in database-integration (shared-tail-2)" in summary
+
+
+def test_a_run_whose_database_never_started_is_one_issue_and_last_weeks_is_none_16518(filed):
+    """On Dec 23, 2026 one run of a week before was filed as nine issues."""
+    shards = ["isolated", "isolated-2", "shared", "shared-2", "shared-middle"]
+
+    def lost(run, day, jobs):
+        return [
+            fs.Event(f"tests/integration/test_made_up_{i}_pg.py::test_case", f"sha{run}", run, 1,
+                     f"database-integration ({job})", f"{day}T21:14:00Z", "rerun")
+            for job in jobs for i in range(6)
+        ]
+
+    events = [
+        *lost(31, "2026-11-06", shards),        # the database never started: every shard
+        *lost(32, "2026-11-06", ["isolated"]),  # another run lost one job only
+        *lost(33, "2026-11-01", shards),        # last week's, passed since: history
+    ]
+    _, bursts = fs.split_rig_bursts(events)
+    assert len(bursts) == 11
+    assert fs.flaky(events) == {}
+
+    lines = fs.file_rig_bursts(bursts, NOW, dry=False)
+    assert [call["title"] for call in filed] == [
+        "Rig: 5 jobs lost their tests together in one run",
+        "Rig: 6 tests failed together in database-integration (isolated)",
+    ]
+    whole = filed[0]
+    assert all(f"`database-integration ({job})`: 6 tests" in whole["body"] for job in shards)
+    assert "run 31, attempt 1" in whole["body"] and "run 32" not in whole["body"]
+    assert (fs.RIG_MARKER_KEY, whole["fingerprint"]) in declared_fingerprints(whole["body"])
+    assert fs.QUARANTINE_LABEL not in whole["labels"]
+    # The same run read again tomorrow finds its own ticket, not a second one.
+    assert fs.whole_run_issue(list(reversed([b for b in bursts if b["run_id"] == 31])))["fingerprint"] == whole["fingerprint"]
+    # Nothing is hidden: the report still names every burst of the week.
+    summary = fs.report(events, [], [], SimpleNamespace(calls=5), None, rig_bursts=bursts, rig_filed=lines)
+    assert summary.count("[run 33, attempt 1]") == 5
