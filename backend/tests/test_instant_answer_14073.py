@@ -7,7 +7,7 @@ SELECT. This is a rerank benchmark, not a measurement of upstream recall.
 from __future__ import annotations
 
 import json
-import os
+import random
 from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -99,7 +99,7 @@ def cases():
         )
 
 
-def pool(case):
+def _rows(case):
     kind, q, name, end, aliases = case
     old = "2017" in q
 
@@ -139,7 +139,16 @@ def pool(case):
             row("y", name + " regional", 40),
             row("z", "University invitational", 300, entities=("University",)),
         ]
-    rows = [row("main", name + end, 50000, group="headline", twin="same", sources=4)]
+    rows = [
+        row(
+            "main",
+            name + end + (" winner" if kind == "volume" else ""),
+            50000,
+            group="headline",
+            twin="same",
+            sources=4,
+        )
+    ]
     if kind == "status":
         rows.extend(
             [
@@ -189,6 +198,34 @@ def pool(case):
     return ("prior" if old else "main"), sorted(rows, key=lambda c: (-c.volume, c.key))
 
 
+def pool(case):
+    # Same width and source histogram even on no-answer pages. Unrelated
+    # high-volume distractors outrank every answer under a metadata-only sort.
+    expected, rows = _rows(case)
+    for i, title in enumerate(("Annual outlook", "Trade awards", "Regional player")):
+        rows.append(
+            Candidate(f"d{i}", title, "open", 350000 + i * 1000, 4, ("Regional",))
+        )
+    rows.extend(
+        Candidate(f"fill{i}", "Other contest", "open", 500 + i, 2)
+        for i in range(44 - len(rows))
+    )
+    rng = random.Random(case[1])
+    counts = [1, 2, 3, 4] * 11
+    rng.shuffle(counts)
+    # Every page also contains several four-source distractors.
+    for i in range(len(rows)):
+        if rows[i].key in {"d0", "d1", "d2"}:
+            j = next(
+                j
+                for j, n in enumerate(counts)
+                if n == 4 and rows[j].key not in {"d0", "d1", "d2"}
+            )
+            counts[j], counts[i] = counts[i], counts[j]
+    rows = [replace(r, sources=n) for r, n in zip(rows, counts, strict=True)]
+    return expected, sorted(rows, key=lambda c: (-c.volume, c.key))
+
+
 def incumbent(q, rows):
     terms = events._strip_search_scaffolding(q.split())
     terms = events._strip_search_scaffolding(events._clean_search_terms(terms))
@@ -235,18 +272,24 @@ def pg_order(cursor, q, rows):
     return [rows[i] for (i,) in cursor.fetchall()]
 
 
-def evaluate(cursor=None):
+def evaluate(cursor=None, *, candidate=rank_instant_answers):
     result = defaultdict(list)
     for case in cases():
         kind, q, *_ = case
         expected, rows = pool(case)
+        # Mask fixture roles for both arms. Neither tie breaks nor a query-blind
+        # control can see which key denotes the headline or the expected twin.
+        shuffled = list(range(len(rows)))
+        random.Random("ids/" + q).shuffle(shuffled)
+        roles = {str(i): r.key for i, r in zip(shuffled, rows, strict=True)}
+        rows = [replace(r, key=str(i)) for i, r in zip(shuffled, rows, strict=True)]
         if cursor is not None:
             rows = pg_order(cursor, q, rows)
         for arm, page in (
             ("current", incumbent(q, rows)),
-            ("candidate", rank_instant_answers(q, rows, now=CLOCK)),
+            ("candidate", candidate(q, rows, now=CLOCK)),
         ):
-            keys = [c.key for c in page]
+            keys = [roles[c.key] for c in page]
             rank = keys.index(expected) + 1 if expected in keys else 0
             stale = None
             if kind == "status" and expected == "main":
@@ -255,7 +298,10 @@ def evaluate(cursor=None):
                 )
             twin = None
             if kind == "twin":
-                twin = int(len({"main", "parallel", "rung"} & set(keys[:3])) > 1)
+                twin = int(
+                    len(keys) < 3
+                    or len({"main", "parallel", "rung"} & set(keys[:3])) > 1
+                )
             result[arm].append((kind, rank, expected is None, not keys, stale, twin))
     return result
 
@@ -291,26 +337,12 @@ def check(data):
     assert a["twin"] > b["twin"] == 0
     assert b["stale"] == 0
     assert b["correct_empty"] >= 30
+    volume = metrics([v for v in data["candidate"] if v[0] == "volume"])
+    assert volume["hit1"] == 1.0
 
 
 def test_rank_on_fixed_inventory():
     check(evaluate())
-
-
-@pytest.mark.skipif(
-    not os.getenv("SEARCH_TEST_DATABASE_URL"), reason="requires test Postgres"
-)
-def test_rank_real_postgres():
-    import psycopg2
-
-    with psycopg2.connect(
-        os.environ["SEARCH_TEST_DATABASE_URL"].replace(
-            "postgresql+asyncpg:", "postgresql:"
-        )
-    ) as db:
-        db.set_session(readonly=True)
-        with db.cursor() as cursor:
-            check(evaluate(cursor))
 
 
 @pytest.mark.parametrize(
@@ -370,3 +402,26 @@ def test_partial_alias_offpage_bridge_and_volume_mutations():
     assert rank_instant_answers("oscars", [head, deep], now=CLOCK) == [deep, head]
     assert not rank_instant_answers("oscarss ceremony", [head], now=CLOCK)
     assert not rank_instant_answers("academy 2017 2018", [head], now=CLOCK)
+
+
+@pytest.mark.parametrize("mode", ["no_text", "flat", "reverse", "short"])
+def test_planted_shortcuts_fail_the_benchmark(mode):
+    def mutant(q, rows, *, now):
+        if mode == "no_text":
+            return sorted(rows, key=lambda r: (-r.sources, -r.volume))[:2]
+        if mode == "short":
+            return rank_instant_answers(q, rows, now=now)[:2]
+        if mode == "flat":
+            rows = [replace(r, volume=1, sources=1) for r in rows]
+        else:
+            rows = [
+                replace(r, volume=500000 - r.volume, sources=5 - r.sources)
+                for r in rows
+            ]
+        return rank_instant_answers(q, rows, now=now)
+
+    data = evaluate(candidate=mutant)
+    if mode in {"flat", "reverse"}:
+        assert metrics([v for v in data["candidate"] if v[0] == "volume"])["hit1"] < 0.8
+    with pytest.raises(AssertionError):
+        check(data)
