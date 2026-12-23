@@ -2324,10 +2324,17 @@ async def run_archive_settlements(
 #: listed event, oldest first (#9543), so a month of silence is not a slow beat.
 FORGOTTEN_QUIET_DAYS = 30
 
-#: Venue reads one night may spend here.
+#: Venue reads one night may spend here, and rows either rule may withdraw.
 FORGOTTEN_BATCH_LIMIT = 300
 
-FORGOTTEN_SELECT_SQL = """
+#: No leg won, and no leg was graded a loss. A lost Yes is a result too: "no longer
+#: offered" over a known No would take it away from the reader.
+NO_LEG_HAS_A_RESULT_SQL = f"""NOT EXISTS (
+          SELECT 1 FROM futures_outcomes fo
+           WHERE fo.market_id = futures_markets.id
+             AND (fo.is_winner OR fo.resolution_source <> '{RETRACTION_SOURCE}'))"""
+
+FORGOTTEN_SELECT_SQL = f"""
     SELECT id, external_id, resolution_date, commence_time, market_tier
     FROM futures_markets
     WHERE source = 'kalshi'
@@ -2336,9 +2343,7 @@ FORGOTTEN_SELECT_SQL = """
       AND event_id IS NULL
       AND commence_time < :purge_floor
       AND updated_at < :quiet_floor
-      AND NOT EXISTS (
-          SELECT 1 FROM futures_outcomes fo
-           WHERE fo.market_id = futures_markets.id AND fo.is_winner)
+      AND {NO_LEG_HAS_A_RESULT_SQL}
     ORDER BY updated_at, id
     LIMIT :limit
 """
@@ -2356,10 +2361,12 @@ FORGOTTEN_CONTROL_SQL = """
     LIMIT 3
 """
 
-FORGOTTEN_UPDATE_SQL = """
+#: Asked again at the write: a grade can land while the venue is being read.
+FORGOTTEN_UPDATE_SQL = f"""
     UPDATE futures_markets
     SET status = 'withdrawn', updated_at = :updated_at
     WHERE id = :id AND status = 'open'
+      AND {NO_LEG_HAS_A_RESULT_SQL}
 """
 
 
@@ -2437,18 +2444,19 @@ async def run_forgotten_rows(
         }
 
     unlisted = set(report["unconfirmed_tickers"])
-    gone = [r for r in rows if r[1] in unlisted]
-    if gone:
-        async with session_maker() as session:
-            for row in gone:
-                await session.execute(
-                    text(FORGOTTEN_UPDATE_SQL), {"id": row[0], "updated_at": now}
-                )
-            await session.commit()
+    withdrawn = []
+    async with session_maker() as session:
+        for row in (r for r in rows if r[1] in unlisted):
+            done = await session.execute(
+                text(FORGOTTEN_UPDATE_SQL), {"id": row[0], "updated_at": now}
+            )
+            if done.rowcount:
+                withdrawn.append(row[1])
+        await session.commit()
     return {
         "terminal": "complete",
         "candidates": len(rows),
-        "withdrawn": [r[1] for r in gone],
+        "withdrawn": withdrawn,
         "errors": report["stats"]["errors"],
     }
 
@@ -2470,16 +2478,14 @@ UNHELD_AWARD_SELECT_SQL = f"""
     WHERE source = 'kalshi'
       AND status = 'resolved'
       AND ({" OR ".join(f"external_id LIKE '%{c.ticker}%'" for c in CEREMONIES.values())})
-      AND NOT EXISTS (
-          SELECT 1 FROM futures_outcomes fo
-           WHERE fo.market_id = futures_markets.id
-             AND (fo.is_winner OR fo.resolution_source <> '{RETRACTION_SOURCE}'))
+      AND {NO_LEG_HAS_A_RESULT_SQL}
 """
 
-UNHELD_AWARD_UPDATE_SQL = """
+UNHELD_AWARD_UPDATE_SQL = f"""
     UPDATE futures_markets
     SET status = 'withdrawn', settled_at = NULL, updated_at = :updated_at
     WHERE id = :id AND status = 'resolved'
+      AND {NO_LEG_HAS_A_RESULT_SQL}
 """
 
 
@@ -2491,12 +2497,17 @@ async def withdraw_unheld_awards(
     async with session_maker() as session:
         rows = (await session.execute(text(UNHELD_AWARD_SELECT_SQL))).all()
         early = [(r.id, r.external_id) for r in rows if ceremony_still_ahead(r, now)]
-        for market_id, _ticker in early:
-            await session.execute(
+        # The night's cap, as above. A withdrawn row leaves the selection, so the
+        # rest go the next night.
+        withdrawn = []
+        for market_id, ticker in early[:FORGOTTEN_BATCH_LIMIT]:
+            done = await session.execute(
                 text(UNHELD_AWARD_UPDATE_SQL), {"id": market_id, "updated_at": now}
             )
+            if done.rowcount:
+                withdrawn.append(ticker)
         await session.commit()
-    return [ticker for _id, ticker in early]
+    return withdrawn
 
 
 async def run_recent_finals(

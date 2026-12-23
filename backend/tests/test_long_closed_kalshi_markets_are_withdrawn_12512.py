@@ -200,6 +200,25 @@ class TestTheForgottenMarketIsWithdrawn:
         assert _statuses(engine)["KXTOPSHOW-20JUN02"] == "open"
         assert report["errors"] == 1
 
+    async def test_a_result_that_lands_during_the_read_is_kept(self):
+        """A lost Yes is a result: "no longer offered" would take it away."""
+        engine = _table(KXTOPSHOW_20JUN02={})
+
+        class _GradesMeanwhile(_Venue):
+            def _handle(self, request):
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "UPDATE futures_outcomes SET resolution_source = "
+                            "'api_settlement'"
+                        )
+                    )
+                return super()._handle(request)
+
+        report = await _run(engine, _GradesMeanwhile())
+        assert _statuses(engine)["KXTOPSHOW-20JUN02"] == "open"
+        assert (report["candidates"], report["withdrawn"]) == (1, [])
+
 
 @pytest.mark.asyncio
 class TestWhatIsNeverAsked:
@@ -211,6 +230,7 @@ class TestWhatIsNeverAsked:
             {"updated_at": NOW - timedelta(days=29)},
             {"event_id": 7},
             {"is_winner": True},
+            {"resolution_source": "api_settlement"},
             {"source": "polymarket"},
             {"status": "resolved"},
         ],

@@ -12,7 +12,7 @@ import re
 from datetime import date, datetime, timezone
 from typing import NamedTuple, Optional
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 
 from app.tasks.base import get_task_session
 from app.utils.feed_market_quality import (
@@ -4282,8 +4282,10 @@ async def _process_event_batch(
                 withdrawn = await _withdraw_book_refuted_legs(
                     session, futures_market_id, _refused_leg_books(event)
                 )
-                # #13871: the leg's own market holds a copy of that number.
-                withdrawn += await _withdraw_refused_member_prices(session, event)
+                # #13871: the leg's own market holds a copy of that number. Not in a
+                # game, whose own markets #10298 left to the live lanes.
+                if not _group_matchup_title:
+                    withdrawn += await _withdraw_refused_member_prices(session, event)
                 if withdrawn:
                     stats["legs_withdrawn_book_refuted"] = (
                         stats.get("legs_withdrawn_book_refuted", 0) + withdrawn
@@ -6390,18 +6392,40 @@ async def _withdraw_refused_member_prices(session, event) -> int:
     leg's own page went on printing a number from weeks before that the venue was
     quoting far away from. The No row reads the same book from its own side. A stored
     number inside the live book stays, with its date (198: B).
+
+    A LEG ANYBODY GRADED OR CROWNED IS NEVER ASKED ABOUT, and "anybody" is every copy.
+    The grade can sit on the group's copy alone, while the leg's own two rows carry
+    none: :func:`_withdraw_book_refuted_legs` protects a graded row, not its twins.
     """
     books = _refused_leg_books(event)
     if not books:
         return 0
-    from app.models import FuturesMarket
+    from app.models import FuturesMarket, FuturesOutcome
 
+    copies = {c: (c, f"{c}_yes", f"{c}_no") for c in books}
+    decided = set(
+        (
+            await session.execute(
+                select(FuturesOutcome.external_id).where(
+                    FuturesOutcome.external_id.in_([n for c in copies.values() for n in c]),
+                    or_(
+                        FuturesOutcome.is_winner.is_(True),
+                        FuturesOutcome.resolution_source.isnot(None),
+                    ),
+                )
+            )
+        ).scalars()
+    )
+    asked = [c for c, names in copies.items() if decided.isdisjoint(names)]
+    if not asked:
+        return 0
     members = (
         await session.execute(
             select(FuturesMarket.id, FuturesMarket.external_id).where(
                 FuturesMarket.source == "polymarket",
-                FuturesMarket.external_id.in_(list(books)),
+                FuturesMarket.external_id.in_(asked),
                 FuturesMarket.status == "open",
+                FuturesMarket.event_id.is_(None),
             )
         )
     ).fetchall()

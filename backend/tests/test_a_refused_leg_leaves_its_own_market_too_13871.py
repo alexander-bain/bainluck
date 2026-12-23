@@ -8,6 +8,9 @@ group's copy only.
 from __future__ import annotations
 
 import inspect
+from types import SimpleNamespace
+
+import pytest
 
 from app.tasks import polymarket
 from app.tasks.polymarket import _withdraw_refused_member_prices
@@ -19,7 +22,8 @@ OWN_MARKET = {CAT5: 501, CAT4: 502}
 class _Stored:
     """Each leg's own market, with the Yes and No numbers it holds."""
 
-    def __init__(self, yes: float, no: float):
+    def __init__(self, yes: float, no: float, graded: tuple = ()):
+        self.graded = graded
         self.rows = [
             (market_id * 10 + n, market_id, f"{condition}_{side}", price)
             for condition, market_id in OWN_MARKET.items()
@@ -30,8 +34,12 @@ class _Stored:
     async def execute(self, statement, params=None):
         compiled = statement.compile()
         sql, bound = str(compiled), compiled.params
+        if sql.startswith("SELECT futures_outcomes.external_id"):
+            names = set(bound["external_id_1"])
+            return SimpleNamespace(scalars=lambda: names & set(self.graded))
         if sql.startswith("SELECT futures_markets.id"):
             assert (bound["source_1"], bound["status_1"]) == ("polymarket", "open")
+            assert "futures_markets.event_id IS NULL" in sql
             return _Result(
                 (market_id, condition)
                 for condition, market_id in OWN_MARKET.items()
@@ -61,6 +69,14 @@ async def test_a_number_inside_the_live_book_stays():
     assert stored.withdrawn == {}
 
 
+@pytest.mark.parametrize("copy", [CAT5, f"{CAT5}_yes", f"{CAT5}_no"])
+async def test_a_leg_graded_on_any_copy_keeps_its_number(copy):
+    """The grade can sit on the group's copy alone, or on one of the two rows."""
+    stored = _Stored(yes=0.99, no=0.01, graded=(copy,))
+    assert await _withdraw_refused_member_prices(stored, _nolo()) == 0
+    assert stored.withdrawn == {}
+
+
 async def test_a_lone_market_has_no_second_copy_to_ask_about():
     stored = _Stored(yes=0.99, no=0.01)
     event = _nolo()
@@ -68,7 +84,8 @@ async def test_a_lone_market_has_no_second_copy_to_ask_about():
     assert await _withdraw_refused_member_prices(stored, event) == 0
 
 
-def test_the_poll_asks_before_it_ranks_the_legs():
+def test_the_poll_asks_outside_a_game_and_before_it_ranks_the_legs():
     src = inspect.getsource(polymarket._process_event_batch)
     asked = src.index("_withdraw_refused_member_prices(session, event)")
+    assert "if not _group_matchup_title:" in src[asked - 120 : asked]
     assert asked < src.index("rerank_market_field_stmt(")

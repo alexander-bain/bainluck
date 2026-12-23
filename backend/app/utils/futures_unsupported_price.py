@@ -1794,13 +1794,17 @@ def wide_book_price_since(source: Optional[str], outcome) -> Optional[datetime]:
         return None
     if row_carries_a_verdict(getattr(outcome, "resolution_source", None)):
         return None
+    # The two sides first. Nearly every row leaves here, so a row whose book is fine
+    # never has its dates compared.
     bid = getattr(outcome, "current_yes_bid", None)
     ask = getattr(outcome, "current_yes_ask", None)
-    since = getattr(outcome, "price_changed_at", None)
-    seen = getattr(outcome, "last_updated", None)
-    if None in (bid, ask, since, seen) or since >= seen:
+    if bid is None or ask is None:
         return None
     if round(float(ask) - float(bid), 4) < LIVE_PLAY_WIDE_BOOK_SPREAD:
+        return None
+    since = getattr(outcome, "price_changed_at", None)
+    seen = getattr(outcome, "last_updated", None)
+    if since is None or seen is None or since >= seen:
         return None
     if not venue_reports_no_recent_trading(
         getattr(outcome, "volume_24h", None),

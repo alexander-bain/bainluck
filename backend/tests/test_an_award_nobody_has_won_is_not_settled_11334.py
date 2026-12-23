@@ -84,6 +84,20 @@ async def test_only_an_undecided_award_before_its_ceremony_is_withdrawn(calendar
     assert after["KXOSCARSONG-21"] == "open"
 
 
+async def test_one_night_withdraws_no_more_than_its_cap(calendar, monkeypatch):
+    monkeypatch.setattr(sweep, "FORGOTTEN_BATCH_LIMIT", 1)
+    settled = {"status": "resolved", "resolution_source": RETRACTED}
+    engine = _table(KXOSCARVIS_21=settled, KXOSCARMAH_21=settled)
+
+    nights = [
+        await sweep.withdraw_unheld_awards(lambda: _Session(engine), now=NOW)
+        for _night in range(3)
+    ]
+
+    assert [len(night) for night in nights] == [1, 1, 0]
+    assert nights[0] != nights[1]
+
+
 def test_the_page_says_the_ceremony_has_not_been_held(monkeypatch):
     monkeypatch.setattr(
         majors_calendar,

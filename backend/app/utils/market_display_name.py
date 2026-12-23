@@ -342,7 +342,8 @@ PRESIDENTIAL_ELECTION_CALL_2028_ID = 112897
 
 # #13872: snow in New York on Christmas read 22% in one market and 9% in the other.
 # Both can be right: a trace of snow is a yes under the first market's rules and a no
-# under the second's. Each title says which snow it counts (839: A).
+# under the second's. Each title says which snow it counts (839: A), in its first
+# words: a phone list cuts a long title at the end.
 NYC_SNOW_ANY_TRACE_ID = 70170353
 SNOW_BY_CITY_TENTH_INCH_ID = 72427739
 
@@ -358,12 +359,12 @@ FUTURES_READER_NAME_OVERRIDES: tuple[tuple[int, str, str], ...] = (
     (
         NYC_SNOW_ANY_TRACE_ID,
         "kalshi",
-        "Will it snow in NYC on Christmas? (Even a trace counts)",
+        "Will NYC get even a trace of snow on Christmas?",
     ),
     (
         SNOW_BY_CITY_TENTH_INCH_ID,
         "polymarket",
-        "Where will it snow on Christmas 2026? (0.1 inch or more)",
+        "Where will it snow at least 0.1 inch on Christmas?",
     ),
 )
 

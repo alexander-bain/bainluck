@@ -21,12 +21,12 @@ from tests import test_futures_browse_faceted_withhold_6993 as browse
 from tests.test_a_recorded_winner_settles_the_served_market_8022 import _decided
 
 SNOW = [
-    (NYC_SNOW_ANY_TRACE_ID, "kalshi", "Will it snow in NYC?", "Even a trace counts"),
+    (NYC_SNOW_ANY_TRACE_ID, "kalshi", "Will it snow in NYC?", "even a trace"),
     (
         SNOW_BY_CITY_TENTH_INCH_ID,
         "polymarket",
         "Where will it snow?",
-        "0.1 inch or more",
+        "at least 0.1 inch",
     ),
 ]
 
@@ -42,7 +42,8 @@ def test_the_page_the_list_and_search_all_name_the_rule(
         events._format_futures_for_search(market, [], set())["name"],
     ]
     assert len(set(served)) == 1
-    assert served[0].endswith(f"({rule})")
+    # A phone list cuts a title after about 47 letters.
+    assert 0 < served[0].index(rule) < 47 - len(rule)
     assert clean_market_display_name(served[0]) == served[0]
 
 
@@ -50,7 +51,7 @@ def test_the_page_the_list_and_search_all_name_the_rule(
 async def test_the_category_lists_name_the_rule_too(monkeypatch, read):
     monkeypatch.setattr(browse, "MARKET_ID", NYC_SNOW_ANY_TRACE_ID)
     item = await read(monkeypatch, set())
-    assert item["name"].endswith("(Even a trace counts)")
+    assert "even a trace" in item["name"]
 
 
 def test_the_same_number_at_another_source_keeps_its_own_name():
