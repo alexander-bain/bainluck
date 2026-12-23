@@ -24,12 +24,10 @@ import { buildDivisionRace } from "@/lib/teamDivisionRace";
 import { teamTextColor } from "@/lib/teamColors";
 import { decidedHeadlineText, teamHeadline } from "@/lib/teamHeadline";
 import { UpcomingGameCard, RecentGameCard } from "@/components/TeamGameCards";
-import { seasonFuturesRows } from "@/lib/teamSeasonFutures";
-import { TeamChampionshipPath } from "@/components/TeamChampionshipPath";
 import { TeamSeasonJourney } from "@/components/TeamSeasonJourney";
 import { TeamDivisionRace } from "@/components/TeamDivisionRace";
 import { TeamPropFamilies } from "@/components/TeamPropFamilies";
-import { TeamFutureRow } from "@/components/TeamFutureRow";
+import { TeamSeasonFutures } from "@/components/TeamSeasonFutures";
 import { useTeamOutcomeStream } from "@/hooks/useTeamOutcomeStream";
 import { useTeamChampionshipStream } from "@/hooks/useTeamChampionshipStream";
 import { FailedReadNotice } from "@/components/FailedReadNotice";
@@ -132,6 +130,17 @@ export default function TeamPage() {
     data?.championship_path ?? NO_CHAMPIONSHIP_PATH,
     data?.championship_path_market_ids,
   );
+
+  // #13604: ask again for futures that did not load, keeping the page on screen.
+  // A failed retry leaves the notice up; an answer for a team the reader has
+  // since left is dropped.
+  const retryFutures = () => {
+    fetchTeamPage(resolvedSlug)
+      .then((next) =>
+        setData((current) => (current?.team.id === next.team.id ? next : current)),
+      )
+      .catch(() => {});
+  };
 
   // Document title
   useEffect(() => {
@@ -239,10 +248,6 @@ export default function TeamPage() {
     return oppName ? gridTeamByName.get(oppName.trim().toLowerCase()) ?? null : null;
   };
   const pageTeamLogo = team.logo_small || team.logo_large || null;
-
-  // Season futures: the championship path is surfaced as its own progression, so
-  // the remaining list is props + awards + other markets (tiers outside 1/2/4).
-  const propsAndAwards = seasonFuturesRows(futures, championship_path);
 
   const jsonLd = {
     "@context": "https://schema.org",
@@ -476,32 +481,21 @@ export default function TeamPage() {
         teamName={team.name}
       />
 
-      {/* Season Futures — championship-path progression + props/awards. */}
-      {(championship_path.length > 0 || futures.length > 0) && (
-        <section className="mb-8">
-          <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">
-            Season Futures
-          </h2>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {championship_path.length > 0 && (
-              <TeamChampionshipPath
-                entries={championship_path}
-                color={team.primary_color}
-              />
-            )}
-            {propsAndAwards.length > 0 && (
-              <div className="flex flex-col gap-3">
-                {propsAndAwards.map((item) => (
-                  <TeamFutureRow key={`${item.market_id}-${item.outcome_id}`} item={item} />
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
+      <TeamSeasonFutures
+        futures={futures}
+        championshipPath={championship_path}
+        color={team.primary_color ?? null}
+        unavailable={data.futures_unavailable}
+        partial={data.futures_partial}
+        omittedCount={data.futures_omitted_count}
+        onRetry={retryFutures}
+      />
 
       <div className="text-center text-[11px] text-text-muted mt-6">
-        {team.name} · {futures.length} market{futures.length === 1 ? "" : "s"} tracked
+        {team.name}
+        {/* #13604: no count when the read fell short — it would not be the total. */}
+        {!data.futures_unavailable && !data.futures_partial &&
+          ` · ${futures.length} market${futures.length === 1 ? "" : "s"} tracked`}
       </div>
     </div>
   );
