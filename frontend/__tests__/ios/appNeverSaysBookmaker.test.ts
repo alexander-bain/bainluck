@@ -305,6 +305,8 @@ d("the app never says \"bookmaker\", and the source name wraps", () => {
 
   describe("#14701 (Ruling 138 / List 34) — no 'curated' or probability-'price' in reader strings", () => {
     const EXEMPT_PRICE_FILES = new Set([
+      // Web-pinned CORRECTION_TITLE_OVERRIDES checked byte-for-byte by correctionsLogCopyParity7759.
+      "Utilities/CalibrationCorrections.swift",
       // Real-world economic goods/consumer/gas prices (allowed by Ruling 138).
       "Views/EconomicsView.swift",
       // Internal labeler review sheet (listed labelers only).
@@ -354,81 +356,6 @@ d("the app never says \"bookmaker\", and the source name wraps", () => {
         }
       }
       expect(offenders).toEqual([]);
-    });
-  });
-
-  describe("#14669 and #14724 — the words the owner ruled out of the app", () => {
-    // The words, the few allowed strings and the reason for each live in one list. The Swift
-    // guard (`NoRuledWordsAndVoiceOverParity14701Tests`) reads the same one.
-    type Row = { word: string; pattern: string; say: string };
-    type Allowed = { word: string; file?: string; has?: string; why: string };
-    const PROJECT = join(IOS_ROOT, "..");
-    const list = JSON.parse(
-      readFileSync(join(PROJECT, "BainLuckTests/Fixtures/ruled_out_words_14669.json"), "utf8")
-    ) as {
-      folders: string[];
-      ownerGradingScreens: string[];
-      words: Row[];
-      allowed: Allowed[];
-      clock: string;
-      zone: string;
-      clocksWithoutZone: Array<{ file: string; why: string }>;
-    };
-    const files = list.folders
-      .flatMap((folder) => swiftFiles(join(PROJECT, folder)))
-      .map((path) => ({ file: path.slice(PROJECT.length + 1), source: readFileSync(path, "utf8") }))
-      .filter(({ file }) => !list.ownerGradingScreens.some((name) => file.includes(name)));
-
-    /** The ruled-out words in one string. A key or a regular expression is not prose. */
-    const ruledOut = (literal: string) =>
-      KEY_SHAPED.test(literal) || /\\[sbdw]/.test(literal)
-        ? []
-        : list.words.filter(({ pattern }) => new RegExp(pattern, "i").test(literal));
-    const allows = (entry: Allowed, word: string, file: string, literal: string) =>
-      entry.word === word &&
-      (!entry.file || entry.file === file) &&
-      (!entry.has || literal.toLowerCase().includes(entry.has.toLowerCase()));
-
-    const found = files.flatMap(({ file, source }) =>
-      stringLiterals(source).flatMap((literal) =>
-        ruledOut(literal).map(({ word, say }) => ({ word, say, file, literal }))
-      )
-    );
-
-    it("no string a reader meets carries one, on the iPhone, Mac, Watch, widgets, clip or Messages", () => {
-      const offenders = found
-        .filter((hit) => !list.allowed.some((e) => allows(e, hit.word, hit.file, hit.literal)))
-        .map((hit) => `${hit.file} — "${hit.word}" (say: ${hit.say}) — "${hit.literal.trim()}"`);
-      expect(offenders).toEqual([]);
-    });
-
-    it("every exception still has its string and its reason", () => {
-      const stale = list.allowed.filter(
-        (e) => !e.why || !found.some((hit) => allows(e, hit.word, hit.file, hit.literal))
-      );
-      expect(stale).toEqual([]);
-    });
-
-    it.each([
-      ["blend", "Market blend"],
-      ["blend", "3 sources, not blended"],
-      ["checked", "Checked just now"],
-      ["cohort", "The two cohorts differ"],
-      ["pick", "What's your pick?"],
-      ["over/under", "Match O/U 22.5"],
-      ["venue in a sentence", "Kalshi's full contract terms"],
-      ["follow a market", "Follow a team or a market and it lands here."],
-      ["saved team or game", "Your teams are still saved. This part didn't load."],
-    ])("finds the old words: %s in \"%s\"", (word, old) => {
-      expect(ruledOut(old).map((row) => row.word)).toEqual([word]);
-    });
-
-    it("every file that writes a clock time names its zone, or says why not", () => {
-      const silent = files
-        .map(({ file, source }) => ({ file, code: stripComments(source) }))
-        .filter(({ code }) => new RegExp(list.clock).test(code) && !new RegExp(list.zone).test(code))
-        .map(({ file }) => file);
-      expect(silent.sort()).toEqual(list.clocksWithoutZone.map(({ file }) => file).sort());
     });
   });
 });

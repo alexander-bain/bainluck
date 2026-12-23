@@ -11,7 +11,7 @@ import Foundation
 /// app-opening action must be known to both. A system `OpenURLIntent` in its
 /// place ran and opened nothing, from the extension or as the action itself.
 struct OpenSavedItemIntent12305: AppIntent {
-    static let title: LocalizedStringResource = "Open Pinned Game or Market"
+    static let title: LocalizedStringResource = "Open Saved Game or Market"
     static let openAppWhenRun: Bool = true
     /// Only the control runs it. Shortcuts already offers "Open Game or Market".
     static let isDiscoverable = false

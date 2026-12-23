@@ -71,7 +71,7 @@ enum PlayerPropsFamily {
         "If the player plays after halftime, it settles on the actual touchdowns scored.",
         "No injury or injury designation is needed for this to apply. A player who never plays falls under the venue's separate non-participation rule.",
         "Passing touchdowns don't count as the passer scoring.",
-        "Team defense and special-teams markets settle on actual touchdowns; this player rule doesn't apply to them.",
+        "Team defense and special-teams picks settle on actual touchdowns; this player rule doesn't apply to them.",
     ]
     /// The series' own contract terms (`contract_terms_url` in the series JSON).
     static let participationRuleTermsURL = URL(

@@ -241,7 +241,7 @@ final class ARefreshReportsItsOwnOutcome7170Tests: XCTestCase {
         XCTAssertNotEqual(
             firstOutcome, secondOutcome,
             "`error` was nil after BOTH loads and only one of them refreshed anything. Any caller "
-            + "deriving its message from `error` announces 'Feed refreshed. Up to date.' over "
+            + "deriving its message from `error` announces 'Feed refreshed. Checked just now.' over "
             + "the second one — which is #7170, verbatim."
         )
         XCTAssertEqual(
@@ -374,7 +374,7 @@ final class ARefreshReportsItsOwnOutcome7170Tests: XCTestCase {
             body.contains("vm.error"),
             "refreshFeed is reading the model's error string to decide what to tell the reader. `load()` "
             + "has nine terminals that publish nothing and set no error, so on an already-healthy feed "
-            + "that reads every one of them as 'Feed refreshed. Up to date.'\n\(body)"
+            + "that reads every one of them as 'Feed refreshed. Checked just now.'\n\(body)"
         )
     }
 

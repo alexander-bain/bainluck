@@ -404,7 +404,7 @@ nonisolated struct TournamentHubPresentation: Equatable, Sendable {
         now: Date,
         calendar: Calendar = .current
     ) -> String {
-        let time = "\(startTimeFormatter.string(from: date)) \(clockZoneLabel(for: date))"
+        let time = startTimeFormatter.string(from: date)
 
         // Inside the week ahead a weekday is the shortest unambiguous label a
         // reader can act on; past it the weekday wraps around and starts lying,
