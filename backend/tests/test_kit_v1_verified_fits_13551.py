@@ -341,7 +341,10 @@ def test_shared_scale_checks_the_member_and_all_copies(change):
     container = {"sections": [{"members": members}]}
     bundle = {"data": {"items": [{"type": "market", "data": members[0]["card"]}]}}
     assert render(bundle, container, Posters())["variant"] == "shared_scale"
-    bundle["data"]["items"][0]["data"] = {**duplicate["card"], "name": "Alternate label"}
+    bundle["data"]["items"][0]["data"] = {
+        **duplicate["card"],
+        "name": "Alternate label",
+    }
     assert not render(bundle, container, Posters())["fits"]
 
 
@@ -378,10 +381,14 @@ def test_rounded_one_percent_cannot_qualify_for_reciprocal_odds(chance, authored
         (0.254, 25, 4),
     ],
 )
-def test_one_in_n_uses_the_served_percent_after_checking_raw_price(chance, printed, odds):
+def test_one_in_n_uses_the_served_percent_after_checking_raw_price(
+    chance, printed, odds
+):
     bundle = long_chances(chance, authored=True)
     if printed is not None:
-        bundle["data"]["roundup"]["machinery_card"]["rows"][2]["rendered_percent"] = printed
+        bundle["data"]["roundup"]["machinery_card"]["rows"][2]["rendered_percent"] = (
+            printed
+        )
     card = render(bundle)["kit_card"]
     assert card["variant"] == "one_in_n"
     marks = card["body"]["items"][2]["marks"]
@@ -566,7 +573,9 @@ def history_roundup(
     return project_markets(monkeypatch, markets, query, histories)
 
 
-def dated_roundup(monkeypatch, prices, winner=None):
+def dated_roundup(
+    monkeypatch, prices, winner=None, *, dates=DATES, exclusive=False, first_price=None
+):
     markets = []
     for i, title in enumerate(("Sunset ballot", "Canopy ballot", "Peak ballot")):
         rows = [
@@ -576,14 +585,23 @@ def dated_roundup(monkeypatch, prices, winner=None):
                 "probability": p,
                 "is_winner": (i, j) == winner,
             }
-            for j, (name, p) in enumerate(zip(DATES, prices, strict=True))
+            for j, (name, p) in enumerate(zip(dates, prices, strict=True))
         ]
+        if first_price is not None and first_price[0] == i:
+            chance = first_price[1]
+            rows[0].update(
+                probability=chance,
+                rendered_percent=max(1, round(100 * chance)) if chance else 0,
+                unfloored_percent=round(100 * chance),
+            )
+            if not chance:
+                rows[0]["resolution_source"] = "api_settlement"
         markets.append(
             {
                 "id": i + 1,
                 "name": title,
                 "status": "open",
-                "mutually_exclusive": False,
+                "mutually_exclusive": exclusive,
                 "top_outcomes": rows[::-1],
                 "outcome_count": 3,
                 "resolution_date": "2001-06-01T12:00:00Z",
@@ -754,9 +772,13 @@ def test_duplicate_outcome_evidence_survives_projection(monkeypatch, source, ban
 @pytest.mark.parametrize("position", range(3))
 def test_serialized_odds_check_the_unrounded_price(monkeypatch, field, position):
     for price in (0.0051, 0.006, 0.0099, 0.01, 0.0101):
-        bundle, container = produced_odds(monkeypatch, field=field, position=position, price=price)
+        bundle, container = produced_odds(
+            monkeypatch, field=field, position=position, price=price
+        )
         display = bundle["data"]["roundup"]["machinery_card"]
-        assert display["form_id"] == ("sibling_fields_grid" if field else "benchmark_strip")
+        assert display["form_id"] == (
+            "sibling_fields_grid" if field else "benchmark_strip"
+        )
         rows = display["rows"]
         row = next(r for r in rows if r["market_id"] == position + 1)
         assert row["probability"] == price and row["rendered_percent"] == 1
@@ -772,10 +794,16 @@ def test_serialized_odds_check_the_unrounded_price(monkeypatch, field, position)
 
 @pytest.mark.parametrize("field", [False, True])
 @pytest.mark.parametrize("position", range(3))
-def test_winner_in_undisplayed_market_does_not_block_the_three_rows(monkeypatch, field, position):
+def test_winner_in_undisplayed_market_does_not_block_the_three_rows(
+    monkeypatch, field, position
+):
     for price in (0.06, 0.08, 0.18):
         bundle, container = produced_odds(
-            monkeypatch, field=field, position=position, price=price, fourth=True,
+            monkeypatch,
+            field=field,
+            position=position,
+            price=price,
+            fourth=True,
         )
         data = bundle["data"]
         rows = data["roundup"]["machinery_card"]["rows"]
@@ -913,7 +941,12 @@ def test_shared_scale_checks_serialized_roundup_against_open_container(weather, 
 @pytest.mark.parametrize("dated", [False, True])
 def test_serialized_roundup_checks_parent_and_binary_evidence(dated):
     members = [
-        {"type": "market", "id": item["data"]["id"], "card": item["data"], "destination": {}}
+        {
+            "type": "market",
+            "id": item["data"]["id"],
+            "card": item["data"],
+            "destination": {},
+        }
         for item in grouped(dated)["data"]["items"]
     ]
     container = {"sections": [{"members": members}]}
@@ -925,7 +958,9 @@ def test_serialized_roundup_checks_parent_and_binary_evidence(dated):
 
 
 @pytest.mark.parametrize("position", [0, 1, 2])
-@pytest.mark.parametrize("terminal", [{"is_winner": True}, {"settled_at": "2000-12-31T23:59:59Z"}])
+@pytest.mark.parametrize(
+    "terminal", [{"is_winner": True}, {"settled_at": "2000-12-31T23:59:59Z"}]
+)
 def test_shared_scale_checks_even_nonleading_outcomes(position, terminal):
     members = scale_members(("3°C", "4°C", "5°C"), weather=True)
     members[1]["card"]["top_outcomes"][position].update(terminal)
@@ -942,7 +977,10 @@ def test_shared_scale_refuses_settled_field_and_missing_film_posters():
 
 @pytest.mark.parametrize(
     "other",
-    ["Lowest temperature in Pine Harbor on Monday", "Highest temperature in Pine Harbor on Friday"],
+    [
+        "Lowest temperature in Pine Harbor on Monday",
+        "Highest temperature in Pine Harbor on Friday",
+    ],
 )
 def test_shared_scale_does_not_turn_different_forecasts_into_same_day_highs(other):
     members = scale_members(("3°C", "4°C", "5°C"), weather=True)
@@ -1018,6 +1056,7 @@ def test_today_is_independent_of_the_kit_proposal(headline, dated):
 
 def test_invented_phone_reference_matches_the_four_preview_specs():
     """Refresh the 390px reference when the inputs to KitCardRenderer change."""
+
     class Missing(Pictures):
         def resolve(self, label):
             return {} if label == NAMES[1] else super().resolve(label)
@@ -1058,7 +1097,9 @@ def test_shared_scale_phone_reference():
         after = reordered["kit_card"]["body"]
         assert before["scale"] == after["scale"]
         # The series ID denotes the slot. The art, peak and price follow the market.
-        for left, right in zip(before["series"], reversed(after["series"]), strict=True):
+        for left, right in zip(
+            before["series"], reversed(after["series"]), strict=True
+        ):
             assert left["leading"] == right["leading"]
             assert left["marks"] == right["marks"]
     films[0]["card"]["top_outcomes"][-1]["name"] = "ambiguous"
@@ -1276,3 +1317,87 @@ def test_kit_does_not_claim_stored_leaders_without_checking_order(from_feed, ver
         "no_number_verified": verified,
     }
     assert render(bundle, container) == clean
+
+
+@pytest.mark.parametrize(
+    "dates", [DATES, ("May 1, 2001", "May 2, 2001", "May 3, 2001")]
+)
+@pytest.mark.parametrize(
+    "prices", [(0.20, 0.30, 0.50), (0.11, 0.32, 0.57), (0.15, 0.40, 0.45)]
+)
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_days_of_one_vote_are_not_cumulative(monkeypatch, dates, prices, exclusive):
+    labels = dates if exclusive else tuple("By " + d for d in dates)
+    bundle, container = dated_roundup(
+        monkeypatch, prices, dates=labels, exclusive=exclusive
+    )
+    for extra in (None, container):
+        result = first_report_card(bundle, extra)
+        if exclusive:
+            assert not result["fits"] and result["kit_card"]["fallback_today"]
+            assert "deadline ladder" in result["refusal_reason"]
+        else:
+            assert result["variant"] == "dated_tiles"
+
+
+@pytest.mark.parametrize("position", range(3))
+@pytest.mark.parametrize("chance", [0.0, 0.002, 0.06])
+def test_settled_no_is_not_a_small_open_chance(monkeypatch, position, chance):
+    bundle, container = dated_roundup(
+        monkeypatch,
+        (0.06, 0.08, 0.18),
+        dates=tuple("By " + d for d in DATES),
+        first_price=(position, chance),
+    )
+    for extra in (None, container):
+        result = first_report_card(bundle, extra)
+        if chance == 0:
+            assert not result["fits"] and result["kit_card"]["fallback_today"]
+        else:
+            assert result["variant"] == "dated_tiles"
+
+
+@pytest.mark.parametrize("src", ["feed", "page"])
+def test_settlement_evidence_overrides_a_stale_positive_price(monkeypatch, src):
+    bundle, container = dated_roundup(monkeypatch, (0.06, 0.08, 0.18))
+    if src == "feed":
+        card = bundle["data"]["items"][0]["data"]
+    else:
+        card = container["sections"][0]["members"][0]["card"]
+    card["top_outcomes"][0].update(resolution_source="api_settlement", is_winner=False)
+    assert not first_report_card(bundle, container)["fits"]
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_open_percentage_stack_survives_the_odds_floor(settled):
+    bundle, container = leaders_roundup(with_ids=True)
+    rows = []
+    for i, chance in enumerate((0.998, 0.002, 0.34)):
+        for market in (
+            bundle["data"]["items"][i]["data"],
+            container["sections"][0]["members"][i]["card"],
+        ):
+            top = market["top_outcomes"][0]
+            top.update(probability=chance, rendered_percent=(99, 1, 34)[i])
+            if settled and i == 1:
+                top.update(is_winner=False, resolution_source="api_settlement")
+        rows.append(
+            {
+                "market_id": market["id"],
+                "outcome_id": top["id"],
+                "name": top["name"],
+                "art": Pictures().resolve(top["name"]),
+                "probability": chance,
+                "rendered_percent": top["rendered_percent"],
+                "unfloored_percent": (100, 0, 34)[i],
+            }
+        )
+    bundle["data"]["roundup"]["machinery_card"] = {
+        "form_id": "benchmark_strip",
+        "rows": rows,
+    }
+    result = first_report_card(bundle, container)
+    if settled:
+        assert not result["fits"]
+    else:
+        assert result["variant"] == "casting_sheet"

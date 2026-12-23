@@ -56,6 +56,7 @@ from app.utils.kit_v1_spec import (
     validate_kit_v1_card,
 )
 from app.utils.sport_keys import SPORT_LEAGUE_MAP
+from app.utils.venue_settlement import VENUE_SETTLEMENT_SOURCE
 
 
 def _mark_bar_range(*, lo: float, hi: float, width: str = "flex", pct_label: str | None = None) -> dict[str, Any]:
@@ -1705,6 +1706,9 @@ _BUNDLE_MARKET_TYPES = ("futures", "market")
 
 def _open_kit_record(record: dict[str, Any], now: datetime | None = None) -> bool:
     """A displayed price cannot override a market or outcome result."""
+    # A venue can settle No while the parent field and its other dates stay open.
+    if record.get("resolution_source") == VENUE_SETTLEMENT_SOURCE:
+        return False
     if now is not None and "resolution_date" in record:
         end = _parse_iso_dt(record["resolution_date"])
         if not end or end <= now:
@@ -1881,18 +1885,19 @@ def _field_rows(
     return (headline, pictured, None) if headline else ("", [], "Incomplete field headline")
 
 
-def _dated_sources_open(
+def _dated_source_refusal(
     market: dict[str, Any],
     shown: set[tuple[int, int, int]],
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
     now: datetime,
-) -> bool:
+) -> str | None:
     """Check the displayed dates before a deduplicated lane can hide a result."""
     today = now.astimezone(PT_TZ).date()
     end = _parse_iso_dt(market.get("resolution_date"))
     last = end.astimezone(PT_TZ).date() if end else None
     year = (last or today).year
+    unverified = "Cannot confirm that every displayed deadline is open"
     selected_ids = set()
     closed_ids = set()
     for member, card in itertools.chain([({}, market)], _market_copies(bundle, container)):
@@ -1902,8 +1907,11 @@ def _dated_sources_open(
                 continue
         elif card.get("name") != market.get("name"):
             continue
+        # Exclusive dates price individual days, never a cumulative deadline.
+        if card.get("mutually_exclusive"):
+            return "One set of dates is one answer each, not a deadline ladder"
         if not _open_kit_record(member, now) or not _open_kit_record(card, now):
-            return False
+            return unverified
         points = (card.get("discover_card") or {}).get("threshold_points") or []
         for is_point, rows in (
             (False, card.get("top_outcomes") or []),
@@ -1912,7 +1920,7 @@ def _dated_sources_open(
         ):
             for row in rows:
                 if not isinstance(row, dict):
-                    return False
+                    return unverified
                 if is_point:
                     if str(row.get("unit") or "").lower() not in ("", "date"):
                         continue
@@ -1927,13 +1935,13 @@ def _dated_sources_open(
                     oid = row.get("id", row.get("outcome_id"))
                 displayed = parsed is not None and parsed[0] in shown
                 if not _open_kit_record(row, now):
-                    if displayed or (card.get("mutually_exclusive") and row.get("is_winner")):
-                        return False
+                    if displayed:
+                        return unverified
                     if oid is not None:
                         closed_ids.add(str(oid))
                 elif displayed and oid is not None:
                     selected_ids.add(str(oid))
-    return selected_ids.isdisjoint(closed_ids)
+    return None if selected_ids.isdisjoint(closed_ids) else unverified
 
 
 def _try_build_dated_tiles(
@@ -2071,8 +2079,8 @@ def _try_build_dated_tiles(
     rows_meta: list[tuple[str, dict[str, Any], list[dict[str, Any]], str | None, str, bool]] = []
     for row_title, cmap, expired_items, market in dated_rows[:3]:
         shown = {cell[0] for _, cell in _select_chronological_tiles_with_peak(cmap)}
-        if not _dated_sources_open(market, shown, bundle, container, now):
-            return None, "Cannot confirm that every displayed deadline is open", []
+        if refusal := _dated_source_refusal(market, shown, bundle, container, now):
+            return None, refusal, []
         art_req, req_kind, _ = _row_requires_picture(row_title, None, resolver)
         pic_url, pic_kind, _acc, _herr = _resolve_row_picture(row_title, None, resolver)
         if not pic_url and not field_title:
@@ -2736,10 +2744,12 @@ def _try_build_one_in_n(
         row.get("market_id") is None or row.get("outcome_id") is None for row in top3
     ):
         return None, "Missing history outcome identity"
-    if refusal := _projected_source_refusal(top3, bundle, container, now, reciprocal=True):
-        return None, refusal
     pcts = [_long_chance_percent(row) for row in top3]
-    if any(p is None or p < 1 or p > 25 for p in pcts):
+    reciprocal = all(p is not None and 1 <= p <= 25 for p in pcts)
+    # Always check settlement. The raw 1% minimum only governs reciprocal odds.
+    if refusal := _projected_source_refusal(top3, bundle, container, now, reciprocal=reciprocal):
+        return None, refusal
+    if not reciprocal:
         return None, None
 
     rows_data: list[tuple[str, int, str, str | None, bool]] = []
