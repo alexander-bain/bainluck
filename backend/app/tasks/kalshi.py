@@ -6876,6 +6876,31 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
     return stats
 
 
+def _previous_price_stamp(mkt: dict, now: datetime) -> datetime | None:
+    """When a settled market's ``previous_price_dollars`` is drawn (#12512).
+
+    That price is read after trading ended, so it is stamped at the venue's
+    close (else settlement) time, never ``open_time``. None means skip the row:
+    a time still ahead of ``now`` is not a close, and clamping it to ``now``
+    would add a new row on every run.
+    """
+    from dateutil.parser import parse as dt_parse
+
+    for key in ("close_time", "settlement_ts"):
+        raw = mkt.get(key)
+        if not raw:
+            continue
+        try:
+            stamp = dt_parse(raw)
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        if stamp <= now:
+            return stamp
+    return None
+
+
 async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | None = None):
     """Backfill previous_price snapshots for ALL settled Kalshi series.
 
@@ -6976,10 +7001,7 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                 len(series_list), _cur or "<start>",
             )
 
-            from dateutil.parser import parse as _dt_parse
             import time as _time
-
-            from app.utils.latest_observation import clamp_capture_stamp
 
             _start = _time.monotonic()
 
@@ -7034,7 +7056,6 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                             ticker = mkt.get("ticker", "")
                             result_val = mkt.get("result")
                             prev_str = mkt.get("previous_price_dollars")
-                            open_time_str = mkt.get("open_time")
                             vol = float(mkt.get("volume_fp") or 0)
 
                             # Phase A: resolve is_winner
@@ -7081,19 +7102,11 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                                 continue
                             if prev_p <= 0 or prev_p >= 1:
                                 continue
-                            try:
-                                snap_t = (
-                                    _dt_parse(open_time_str) if open_time_str else None
-                                )
-                            except Exception:
-                                snap_t = None
+                            snap_t = _previous_price_stamp(
+                                mkt, datetime.now(timezone.utc)
+                            )
                             if not snap_t:
                                 continue
-                            # #5511: clamped AFTER the skip so an absent
-                            # open_time still skips rather than becoming "now".
-                            snap_t = clamp_capture_stamp(
-                                snap_t, datetime.now(timezone.utc)
-                            )
 
                             res = await session.execute(
                                 text("""
@@ -7940,13 +7953,13 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                         # Settled markets have previous_price_dollars — the last
                         # real trade price before settlement. Much better than
                         # opening (extreme placeholder) or last_price (settlement).
-                        # Timestamp at open_time so it sorts before game start.
+                        # #12512: stamped at the close, not open_time, which drew
+                        # a post-close price before the market had traded.
                         prev_inserts = []
                         for event_data in events:
                             for mkt in event_data.get("markets") or []:
                                 ticker = mkt.get("ticker", "")
                                 prev_str = mkt.get("previous_price_dollars")
-                                open_time_str = mkt.get("open_time")
                                 vol = float(mkt.get("volume_fp") or 0)
                                 if not ticker or not prev_str or vol <= 0:
                                     continue
@@ -7956,32 +7969,21 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                     continue
                                 if prev_p <= 0 or prev_p >= 1:
                                     continue
-                                prev_inserts.append((ticker, prev_p, open_time_str))
+                                prev_inserts.append((ticker, prev_p, mkt))
 
                         if prev_inserts:
-                            from dateutil.parser import parse as _dt_parse
-
-                            from app.utils.latest_observation import (
-                                clamp_capture_stamp,
-                            )
-
                             # #969: batch the prev-price inserts into ONE
                             # unnest-joined INSERT...SELECT instead of one INSERT
                             # per ticker (the second sequential loop that, with
                             # Phase 2 above, ran the page to ~847s). Parse
-                            # timestamps first; skip rows with no usable open_time.
+                            # timestamps first; skip rows with no usable close.
                             _pv_tickers, _pv_probs, _pv_prices, _pv_ts = [], [], [], []
-                            for ticker, prev_p, ot_str in prev_inserts:
-                                try:
-                                    snap_t = _dt_parse(ot_str) if ot_str else None
-                                except Exception:
-                                    snap_t = None
+                            for ticker, prev_p, mkt in prev_inserts:
+                                snap_t = _previous_price_stamp(
+                                    mkt, datetime.now(timezone.utc)
+                                )
                                 if not snap_t:
                                     continue
-                                # #5511: clamped AFTER the skip, as above.
-                                snap_t = clamp_capture_stamp(
-                                    snap_t, datetime.now(timezone.utc)
-                                )
                                 _pv_tickers.append(ticker)
                                 _pv_probs.append(round(prev_p, 6))
                                 _pv_prices.append(round(prev_p, 4))

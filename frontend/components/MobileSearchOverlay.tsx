@@ -23,6 +23,7 @@ import {
   teamFallbackIcon,
   isMovementWorthShowing,
   toPercent,
+  outcomePercent,
 } from "@/lib/searchSuggestionDisplay";
 import { useAnalyticsContext } from "@/components/Analytics";
 
@@ -308,7 +309,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
                   return (
                     <div className="text-xs text-text-secondary truncate mt-0.5" data-testid="search-answer">
                       <span className="text-text-primary font-medium">
-                        {leader.name} {toPercent(leader.probability)}%
+                        {leader.name} {outcomePercent(leader)}%
                       </span>
                       {isMovementWorthShowing(movement) && (
                         <span className={movement > 0 ? "text-accent-live" : "text-accent-danger"}>
@@ -317,7 +318,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
                       )}
                       {second && (
                         <span className="text-text-muted">
-                          {" · "}{second.name} {toPercent(second.probability)}%
+                          {" · "}{second.name} {outcomePercent(second)}%
                         </span>
                       )}
                     </div>

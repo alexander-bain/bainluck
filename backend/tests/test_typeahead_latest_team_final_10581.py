@@ -18,8 +18,13 @@ from app.routes import events as ev
 NOW = datetime(2026, 10, 6, 3, 5, 17, tzinfo=timezone.utc)
 TEAM = "Milwaukee Brewers"
 # The retained official final tuple existed at this instant. The actual kickoff
-# is unknown; even this latest possible upper bound predates the recent window.
+# is unknown. This latest possible upper bound predated the recent window until
+# #11654 opened that window at midnight Eastern YESTERDAY (04:00Z on 2026-10-04
+# at NOW); 9:59 PM ET that day is now inside it.
 FINAL_UPPER_BOUND = datetime(2026, 10, 5, 1, 59, 40, 593348, tzinfo=timezone.utc)
+# One Eastern day further back, so still before the recent window: only the
+# #10581 fallback can answer for it. The fallback's own cases are seeded here.
+BEFORE_RECENT_WINDOW = FINAL_UPPER_BOUND - timedelta(days=1)
 
 
 def _stamp(value):
@@ -93,13 +98,26 @@ def _row(identity, when, *, status="completed", home=TEAM, tags=None):
 
 
 @pytest.mark.asyncio
-async def test_retained_padres_brewers_final_survives_a_real_next_fixture():
-    final = _row(15323985, FINAL_UPPER_BOUND)
+@pytest.mark.parametrize(
+    "kickoff, queries",
+    [
+        # The recent query finds nothing and the fallback answers: the route the
+        # upper bound itself took before #11654.
+        pytest.param(BEFORE_RECENT_WINDOW, 2, id="fallback-before-the-window"),
+        # #11654: yesterday's game is inside the window, so the recent query
+        # answers and no fallback is spent.
+        pytest.param(FINAL_UPPER_BOUND, 1, id="recent-inside-the-window"),
+    ],
+)
+async def test_retained_padres_brewers_final_survives_a_real_next_fixture(
+    kickoff, queries
+):
+    final = _row(15323985, kickoff)
     next_game = _row(9001, NOW + timedelta(hours=22), status="scheduled")
     db = _DB([final, next_game])
     finals = await ev._lead_team_finals_with_latest_fallback(db, -1, TEAM, NOW)
     assert [r.id for r in finals] == [15323985]
-    assert db.calls == 2
+    assert db.calls == queries
     # Production insertion preserves the next game and keeps the final before props.
     placed = ev._place_todays_finals([next_game], finals, lambda r: r.id == 9001)
     assert [r.id for r in placed] == [9001, 15323985]
@@ -111,6 +129,8 @@ async def test_recent_doubleheader_is_unchanged_and_needs_no_fallback_query():
         [
             _row(1, NOW - timedelta(hours=2)),
             _row(2, NOW - timedelta(hours=3)),
+            # #11654: yesterday's game is inside the window too; the two-row
+            # limit still leaves the doubleheader as it was.
             _row(3, FINAL_UPPER_BOUND),
         ]
     )
@@ -123,12 +143,13 @@ async def test_recent_doubleheader_is_unchanged_and_needs_no_fallback_query():
 async def test_fallback_returns_only_the_newest_finished_game():
     db = _DB(
         [
-            _row(1, FINAL_UPPER_BOUND, status="closed"),
-            _row(2, FINAL_UPPER_BOUND - timedelta(days=1)),
+            _row(1, BEFORE_RECENT_WINDOW, status="closed"),
+            _row(2, BEFORE_RECENT_WINDOW - timedelta(days=1)),
         ]
     )
     finals = await ev._lead_team_finals_with_latest_fallback(db, -1, TEAM, NOW)
     assert [r.id for r in finals] == [1]
+    assert db.calls == 2  # the fallback answered, not the recent query
 
 
 @pytest.mark.asyncio
@@ -148,14 +169,15 @@ async def test_fallback_refuses_future_suspended_duplicates_and_other_teams():
     db = _DB(
         [
             _row(1, NOW + timedelta(minutes=1)),
-            _row(2, FINAL_UPPER_BOUND, status="suspended"),
-            _row(3, FINAL_UPPER_BOUND, tags='["provenance:duplicate-of:15323985"]'),
-            _row(4, FINAL_UPPER_BOUND, home="Houston Astros"),
-            _row(15323985, FINAL_UPPER_BOUND),
+            _row(2, BEFORE_RECENT_WINDOW, status="suspended"),
+            _row(3, BEFORE_RECENT_WINDOW, tags='["provenance:duplicate-of:15323985"]'),
+            _row(4, BEFORE_RECENT_WINDOW, home="Houston Astros"),
+            _row(15323985, BEFORE_RECENT_WINDOW),
         ]
     )
     finals = await ev._lead_team_finals_with_latest_fallback(db, -1, TEAM, NOW)
     assert [r.id for r in finals] == [15323985]
+    assert db.calls == 2  # the fallback answered, not the recent query
 
 
 @pytest.mark.asyncio

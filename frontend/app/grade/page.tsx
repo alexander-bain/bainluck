@@ -405,7 +405,9 @@ function GradeSession() {
 
 function Shell({ children, tally }: { children: React.ReactNode; tally?: string }) {
   return (
-    <div className="min-h-screen bg-surface-deep px-4 py-6">
+    // Room under the last button for the cookie banner, so a new grader can
+    // scroll the grade buttons clear of it (#12593).
+    <div className="min-h-screen bg-surface-deep px-4 pt-6 pb-[calc(1.5rem+var(--consent-banner-height,0px))]">
       <div className="mx-auto max-w-md">
         {children}
         {tally && <p className="mt-6 text-center text-sm text-text-muted">{tally}</p>}

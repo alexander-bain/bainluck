@@ -46,7 +46,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app.utils.league_classification import get_league_class
+from app.utils.league_classification import get_league_class, is_not_promoted_league
 from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 
 __all__ = [
@@ -155,7 +155,10 @@ def _is_eligible(
     # minutes because Real Madrid resolved to the football club's logo). So the
     # rule the docstring states is checked on the league class itself. The game
     # keeps its ranked place in the mix; only the lead slot is refused.
-    if get_league_class(data.get("sport") or "") == "pro_minor":
+    # Ruling 645 (#14727): the same for a league the product does not promote.
+    # Mestis is one of the three and sits in no league class.
+    sport_key = data.get("sport") or ""
+    if get_league_class(sport_key) == "pro_minor" or is_not_promoted_league(sport_key):
         return False
 
     if status == "live":

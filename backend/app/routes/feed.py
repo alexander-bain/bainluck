@@ -190,6 +190,7 @@ from app.utils import (
     get_season_multiplier,
 )
 from app.utils.highlights import parse_game_progress, tier_12_sport_keys
+from app.utils.league_classification import is_not_promoted_league
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 from app.utils.participant_images import participant_images_for_event
 from app.utils.futures_highlights import (
@@ -15475,6 +15476,23 @@ async def _score_events(
 
     from app.utils.feed_scoring import apply_completed_freshness_decay
 
+    # Ruling 645 (#14727): the main feed never offers a game from a league the
+    # product does not promote (AHL, Liiga, Mestis). The Discover deck, the
+    # Watch list and the phone's Daily Challenge all send this request shape:
+    # no sports mode and no sport, category or tag filter. A reader who follows
+    # a side or pinned the game keeps it, as with Hide (#14346). The Sports
+    # lists (267: A, Call 266), My Stuff, a browse and a price refresh are
+    # other requests and are not decided here.
+    _main_feed = (
+        not my_teams_only
+        and price_refresh_events is None
+        and not sports_mode
+        and not sport_filter
+        and not tag_filter
+        and not static_tag_filter
+    )
+    _standing_team_ids = followed_team_ids_from_ctx(ctx) if _main_feed else frozenset()
+
     _personalized_events: list[dict] = []
     for item in scored_items:
         try:
@@ -15492,6 +15510,15 @@ async def _score_events(
                     continue
                 if event_id in ctx.recent_seen_event_ids and event_status != "live":
                     continue
+            if (
+                _main_feed
+                and is_not_promoted_league(p_in["sport_key"])
+                and event_id not in ctx.pinned_event_ids
+                and not (
+                    {p_in["home_team_id"], p_in["away_team_id"]} & _standing_team_ids
+                )
+            ):
+                continue
 
             base_score = p_in["base_score"]
             sport_key = p_in["sport_key"]
