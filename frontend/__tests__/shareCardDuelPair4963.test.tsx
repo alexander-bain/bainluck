@@ -113,6 +113,8 @@ const PAIRS: ReadonlyArray<{
   servedAway: number | null;
   /** What the card must print, `[away, home]`. */
   expect: [string, string];
+  /** What the picture prints, where it differs from the sentence. */
+  picture?: readonly string[];
 }> = [
   {
     // The live specimen. This is the row that was 48/53 on production.
@@ -153,6 +155,9 @@ const PAIRS: ReadonlyArray<{
     servedHome: 100,
     servedAway: 0,
     expect: ["0%", "100%"],
+    // #14703: the picture draws these two only for a game still open (a finished
+    // one draws its score), so there the same quotes are bounds.
+    picture: ["<1%", ">99%"],
   },
   {
     // The ordinary case, to prove the fix did not move numbers that were fine.
@@ -240,13 +245,15 @@ afterAll(() => {
 
 describe("#4963 — the event share card prints one decision, not two roundings", () => {
   it.each(PAIRS)("$name", async (row) => {
-    expect(await shareCardPercents(row)).toEqual(row.expect);
+    expect(await shareCardPercents(row)).toEqual(row.picture ?? row.expect);
   });
 
   it("never prints a pair that does not total 100", async () => {
     for (const row of PAIRS) {
       const printed = await shareCardPercents(row);
-      const total = printed.reduce((sum, p) => sum + Number.parseInt(p, 10), 0);
+      // A bound stands for the end it sits beside.
+      const whole = (p: string) => (p === "<1%" ? 0 : p === ">99%" ? 100 : Number.parseInt(p, 10));
+      const total = printed.reduce((sum, p) => sum + whole(p), 0);
       expect({ row: row.name, printed, total }).toEqual({
         row: row.name,
         printed,

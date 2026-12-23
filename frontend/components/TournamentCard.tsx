@@ -4,7 +4,13 @@ import Link from "next/link";
 import { PinButton } from "@/components/PinButton";
 import { tournamentEventKey, eventPath } from "@/lib/eventKey";
 import { formatProbability } from "@/lib/api";
-import { formatMovementPoints, isRenderedMove, probabilityParts } from "@/lib/probabilityDisplay";
+import {
+  formatMovementPoints,
+  formatOpenOneDecimal,
+  isRenderedMove,
+  openOneDecimalParts,
+  probabilityParts,
+} from "@/lib/probabilityDisplay";
 import { championRowIndex, isTournamentBeforeStart, isTournamentLive } from "@/lib/tournamentLive";
 import { normalizeCupSideName, resolveCupSideColors } from "@/lib/cupTeamSides";
 import { golfChaserLabels } from "@/lib/golfChaserLabels";
@@ -99,8 +105,10 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
   // Over: only a known winner is named. The price leader is not a result.
   const leader = over && !decided ? null : _buildLeader(tournament, over ? undefined : leaderboard);
   const chasers = over ? [] : _buildChasers(tournament, leaderboard);
-  const leaderDisplay = leader?.winProb != null && leader.renderedPercent != null
-    ? probabilityParts(leader.winProb / 100, { rendered: leader.renderedPercent, open: true })
+  const leaderDisplay = leader?.winProb != null
+    ? leader.renderedPercent != null
+      ? probabilityParts(leader.winProb / 100, { rendered: leader.renderedPercent, open: true })
+      : openOneDecimalParts(leader.winProb)
     : null;
   // #9750 — surnames, unless two chasers share one ("A. Kim" / "H. Kim"), or a
   // chaser shares the hero's ("Matt Fitzpatrick" above "A. Fitzpatrick").
@@ -161,9 +169,8 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
                   keep its last price ("100.0% Matthew Fitzpatrick · Won"). */}
               {!over && leader.winProb != null && (
                 <div className="text-[28px] font-extrabold tabular-nums tracking-tight">
-                  {leaderDisplay
-                    ? `${leaderDisplay.marker ?? ""}${leaderDisplay.digits}`
-                    : leader.winProb.toFixed(1)}
+                  {leaderDisplay?.marker}
+                  {leaderDisplay?.digits}
                   <span className="text-base font-semibold">%</span>
                 </div>
               )}
@@ -230,7 +237,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
                   <div className="text-[15px] font-bold tabular-nums">
                     {c.renderedPercent != null
                       ? formatProbability(c.winProb / 100, { rendered: c.renderedPercent, open: true })
-                      : `${c.winProb.toFixed(1)}%`}
+                      : formatOpenOneDecimal(c.winProb)}
                   </div>
                   {(c.score || c.hole) && (
                     <div className="text-[10px] text-text-tertiary">
@@ -291,8 +298,8 @@ function CupCard({ tournament, href, finished = false, pin }: { tournament: Golf
   const wonB = !!champion && normalizeCupSideName(teamB.name) === champion;
   const probA = teamA.probability * 100;
   const probB = teamB.probability * 100;
-  const partsA = teamA.rendered_percent != null ? probabilityParts(teamA.probability, { rendered: teamA.rendered_percent, open: true }) : null;
-  const partsB = teamB.rendered_percent != null ? probabilityParts(teamB.probability, { rendered: teamB.rendered_percent, open: true }) : null;
+  const partsA = teamA.rendered_percent != null ? probabilityParts(teamA.probability, { rendered: teamA.rendered_percent, open: true }) : openOneDecimalParts(probA);
+  const partsB = teamB.rendered_percent != null ? probabilityParts(teamB.probability, { rendered: teamB.rendered_percent, open: true }) : openOneDecimalParts(probB);
 
   // #8028 — the two sides' colours, resolved TOGETHER so the bar's two segments
   // can never paint the same value. The map used to be keyed on the raw
@@ -357,7 +364,7 @@ function CupCard({ tournament, href, finished = false, pin }: { tournament: Golf
               </div>
               {!over && (
                 <div className="text-[22px] font-extrabold tabular-nums tracking-tight">
-                  {partsA?.marker}{partsA?.digits ?? probA.toFixed(1)}<span className="text-sm font-semibold">%</span>
+                  {partsA.marker}{partsA.digits}<span className="text-sm font-semibold">%</span>
                 </div>
               )}
             </div>
@@ -373,7 +380,7 @@ function CupCard({ tournament, href, finished = false, pin }: { tournament: Golf
               </div>
               {!over && (
                 <div className="text-[22px] font-extrabold tabular-nums tracking-tight">
-                  {partsB?.marker}{partsB?.digits ?? probB.toFixed(1)}<span className="text-sm font-semibold">%</span>
+                  {partsB.marker}{partsB.digits}<span className="text-sm font-semibold">%</span>
                 </div>
               )}
             </div>

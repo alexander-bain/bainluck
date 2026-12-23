@@ -153,7 +153,7 @@ describe("#14707: one market, every screen", () => {
     const item = { type: "futures", score: 50, reason: "", headline: null, data: card } as unknown as FeedItem;
     expectServed(visible(renderToStaticMarkup(<FeedCard item={item} />)), ["Marlow", "Riverton"]);
     expectServed(
-      visible(renderToStaticMarkup(<DiscoverFuturesCard item={item} data={card} liked={false} setLiked={() => {}} />)),
+      visible(renderToStaticMarkup(<DiscoverFuturesCard item={item} data={card} trending={false} liked={false} setLiked={() => {}} />)),
     );
   });
 

@@ -474,7 +474,8 @@ describe("#7710 the two renderers an effect-free render cannot reach", () => {
 
   test("the Season Journey's current number does too, and grew no second %", () => {
     const text = src(JOURNEY);
-    expect(text).toContain("formatProbabilityPercent(pick.probability)");
+    // The line reads the verdict once it is decided, so the number is an open one.
+    expect(text).toContain("formatProbabilityPercent(pick.probability, { open: true })");
     expect(text).not.toContain("Math.round(pick.probability * 100)");
     // `formatProbabilityPercent` returns a `%`-suffixed string, so the JSX that
     // used to read `{currentPct}%` must not still carry the sign.

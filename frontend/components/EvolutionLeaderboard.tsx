@@ -13,6 +13,7 @@ import { splitSettlementPoints, type SettlementResult } from "@/lib/chartSettlem
 import { latestOutcomeProb, outcomesByLatestProb } from "@/lib/eventConceptDisplay";
 import { LOST_LEGEND_WORD_CLASS } from "@/components/FuturesChart";
 import { SettledMark } from "@/components/SettledOutcomeMark";
+import { formatOpenOneDecimal } from "@/lib/probabilityDisplay";
 
 /**
  * Fallback dot palette — the canonical shared series palette (L2-157). When
@@ -104,7 +105,8 @@ function Reading({
   }
   if (currentPriceAvailable === false) return <>Unavailable now</>;
   if (probability === null) return <span title="No price recorded">—</span>;
-  return <>{`${(probability * 100).toFixed(1)}%`}</>;
+  // Still open: every decided row returned above (#14703).
+  return <>{formatOpenOneDecimal(probability * 100)}</>;
 }
 
 export function EvolutionLeaderboard({

@@ -375,7 +375,7 @@ export function MarketRow({ q, prob, src, delta, leader, marketId }: {
           <div className="w-[80px] h-[4px] bg-surface-secondary rounded-full overflow-hidden">
             <div className="h-full rounded-full" style={{ width: `${Math.max(prob, 3)}%`, background: col }} />
           </div>
-          <span className="font-mono text-[18px] font-semibold w-[48px] text-right" style={{ color: col }}>
+          <span className="font-mono text-[18px] font-semibold min-w-[54px] whitespace-nowrap text-right" style={{ color: col }}>
             {formatOpenPercent(prob)}
           </span>
         </div>

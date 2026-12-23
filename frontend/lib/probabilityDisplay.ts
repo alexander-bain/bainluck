@@ -209,6 +209,22 @@ export function formatOpenPercent(percent: number, rendered?: number | null): st
   return joinParts(openPercentParts(percent, rendered));
 }
 
+/**
+ * The one-decimal spelling a few open boards keep (the golf cards, the chart's
+ * ranked list). The two ends are bounds here too, a decimal finer: a chance that
+ * is still open reads `<0.1%`, never `0.0%`, and `>99.9%`, never `100.0%`.
+ */
+export function openOneDecimalParts(percent: number): ProbabilityParts {
+  if (percent < 0.05) return { marker: "<", digits: "0.1" };
+  if (percent >= 99.95) return { marker: ">", digits: "99.9" };
+  return { marker: null, digits: percent.toFixed(1) };
+}
+
+/** `openOneDecimalParts` as one string. */
+export function formatOpenOneDecimal(percent: number): string {
+  return joinParts(openOneDecimalParts(percent));
+}
+
 /** Grouped rows carry a legacy integer and may carry the unfloored allocation. */
 export function formatGroupedProbability(row: {
   probability?: unknown;

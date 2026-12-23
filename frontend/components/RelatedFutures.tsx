@@ -414,7 +414,7 @@ function HeroFutureCard({
               className="text-2xl font-bold tabular-nums tracking-tight"
               style={{ color: teamTextColor(teamColor) || "var(--text-primary)" }}
             >
-              {formatProbability(future.probability, { open: future.is_winner !== true })}
+              {formatProbability(future.probability, { open: true })}
             </span>
             <MovementPill change={future.probability_change_24h} />
           </div>
@@ -580,7 +580,7 @@ function AwardCard({
             className="text-xl font-bold tabular-nums"
             style={{ color: teamTextColor(teamColor) || "var(--text-primary)" }}
           >
-            {formatProbability(future.probability, { open: future.is_winner !== true })}
+            {formatProbability(future.probability, { open: true })}
           </span>
           <MovementPill change={future.probability_change_24h} />
         </div>
@@ -1434,7 +1434,7 @@ function TitleComparison({
               className="text-2xl font-bold tabular-nums"
               style={{ color: teamTextColor(homeTeamColor) || "var(--text-primary)" }}
             >
-              {formatProbability(homeChamp.probability, { open: homeChamp.is_winner !== true })}
+              {formatProbability(homeChamp.probability, { open: true })}
             </span>
           </div>
           {/* L2-48: American moneyline removed — probability only (no-odds thesis). */}
@@ -1453,7 +1453,7 @@ function TitleComparison({
               className="text-2xl font-bold tabular-nums"
               style={{ color: teamTextColor(awayTeamColor) || "var(--text-primary)" }}
             >
-              {formatProbability(awayChamp.probability, { open: awayChamp.is_winner !== true })}
+              {formatProbability(awayChamp.probability, { open: true })}
             </span>
             <MovementPill change={awayChamp.probability_change_24h} />
           </div>
@@ -1697,7 +1697,7 @@ function SeasonStatRow({ future, teamColor }: { future: RelatedFuture; teamColor
         className="text-[11px] font-bold font-mono shrink-0"
         style={{ color: prob >= 0.10 ? (teamTextColor(teamColor) || "var(--text-primary)") : "var(--text-muted)" }}
       >
-        {formatProbability(future.probability, { open: future.is_winner !== true })}
+        {formatProbability(future.probability, { open: true })}
       </span>
       {future.rank && (
         <span className="text-[8px] text-text-muted font-medium shrink-0">#{future.rank}</span>
@@ -2247,7 +2247,7 @@ function AwardCompactRow({
           className="text-[11px] font-extrabold font-mono"
           style={{ color: prob >= 0.10 ? undefined : "var(--text-muted)" }}
         >
-          {formatProbability(future.probability, { open: future.is_winner !== true })}
+          {formatProbability(future.probability, { open: true })}
         </span>
         {/* UX-P048 (#1695) Item 2 — second instance of the stray-zero shape in
             this file; see the note at the sibling site above. */}
@@ -2329,7 +2329,7 @@ function TradeWatchPair({
               className="text-[11px] font-bold font-mono ml-1"
               style={{ color: (f.probability || 0) >= 0.10 ? destColor : "var(--text-muted)" }}
             >
-              {formatProbability(f.probability, { open: f.is_winner !== true })}
+              {formatProbability(f.probability, { open: true })}
             </span>
           </Link>
         );
@@ -3249,7 +3249,7 @@ export default function RelatedFutures({
           search: `${future.market_name} ${future.clean_label ?? ""} ${future.outcome_name}`,
           content: <Link href={`/futures/${future.market_id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 border-b border-surface-border hover:bg-surface-elevated rounded-lg px-2">
             <div className="min-w-0"><div className="text-sm font-medium">{future.clean_label || future.market_name}</div><div className="text-xs text-text-secondary">{future.outcome_name}</div></div>
-            {future.display_category && future.probability != null && <div className="w-16 text-right"><strong className="text-sm font-mono tabular-nums">{formatProbabilityPercent(future.probability, { open: future.is_winner !== true })}</strong><div aria-hidden="true" className="h-1 mt-1 bg-surface-elevated rounded-full overflow-hidden"><div className="h-full bg-accent-futures" style={{ width: `${future.probability * 100}%` }} /></div></div>}
+            {future.display_category && future.probability != null && <div className="w-16 text-right"><strong className="text-sm font-mono tabular-nums">{formatProbabilityPercent(future.probability, { open: true })}</strong><div aria-hidden="true" className="h-1 mt-1 bg-surface-elevated rounded-full overflow-hidden"><div className="h-full bg-accent-futures" style={{ width: `${future.probability * 100}%` }} /></div></div>}
           </Link>,
         }))} />
       </details>}

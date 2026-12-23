@@ -12,7 +12,7 @@
  * printing "0%" after the shared formatter was fixed twice.
  */
 import { readdirSync, readFileSync, statSync } from "fs";
-import { join, relative } from "path";
+import { join } from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -20,6 +20,7 @@ import { formatProbability } from "@/lib/api";
 import { probabilityCellText } from "@/lib/probabilityCellText";
 import {
   formatGroupedProbability,
+  formatOpenOneDecimal,
   formatOpenPercent,
   formatProbabilityPercent,
   openPercentParts,
@@ -55,12 +56,24 @@ describe("#14703: the shared formatters, open and settled", () => {
     for (const p of [0.01, 0.195, 0.5, 0.62, 0.99]) {
       expect(formatProbabilityPercent(p, { open: true })).toBe(formatProbabilityPercent(p));
     }
-    expect(formatProbabilityPercent(null, { open: true })).toBe(formatProbabilityPercent(null));
+    expect(formatProbability(null, { open: true })).toBe(formatProbability(null));
   });
 
   test("the grid's one-decimal cells bound both ends while open", () => {
     expect([probabilityCellText(0, true), probabilityCellText(1, true)]).toEqual(["<0.1%", ">99.9%"]);
     expect([probabilityCellText(0), probabilityCellText(1)]).toEqual(["0%", "100%"]);
+  });
+
+  test("the one-decimal boards bound both ends too", () => {
+    expect([0, 0.04, 0.05, 41.26, 99.94, 99.95, 100].map(formatOpenOneDecimal)).toEqual([
+      "<0.1%",
+      "<0.1%",
+      "0.1%",
+      "41.3%",
+      "99.9%",
+      ">99.9%",
+      ">99.9%",
+    ]);
   });
 
   test("a collection's row is open unless the server marks it out", () => {
@@ -101,68 +114,104 @@ describe("#14703: a ladder, open and over", () => {
   });
 });
 
-describe("#14703: nobody writes a percent by hand on the category pages", () => {
+/** Hand-made chances per file on the day of #14703. See the last test. */
+const LEFT: Record<string, number> = {
+  "app/calibration/SettledGames.tsx": 1,
+  "app/categories/golf/tournaments/[slug]/page.tsx": 11,
+  "app/challenge/[id]/page.tsx": 1,
+  "app/play/CoolOrBoring.tsx": 1,
+  "app/politics/page.tsx": 1,
+  "components/BookmakerTable.tsx": 4,
+  "components/CombinedMarketCard.tsx": 1,
+  "components/FeedCard.tsx": 1,
+  "components/MarchMadness/BracketGrid.tsx": 2,
+  "components/MarchMadness/BracketView.tsx": 2,
+  "components/MarchMadness/ChampionshipOdds.tsx": 1,
+  "components/MarchMadness/LiveCommandCenter.tsx": 2,
+  "components/MarchMadness/TitleMovers.tsx": 1,
+  "components/MarchMadness/UpsetTracker.tsx": 2,
+  "components/MarketMapSection.tsx": 1,
+  "components/RelatedFutures.tsx": 2,
+  "components/SeriesProbability.tsx": 1,
+  "components/SourceAggregationBlock.tsx": 1,
+  "components/ThresholdSparkline.tsx": 2,
+  "components/TotalPointsSpectrum.tsx": 3,
+  "components/economics/atoms.tsx": 1,
+  "components/event/BubbleWatch.tsx": 1,
+};
+
+describe("#14703: nobody writes a chance by hand", () => {
   const ROOT = process.cwd();
-  const DIRS = [
-    "app/economics",
-    "app/entertainment",
-    "app/politics",
-    "app/weather",
-    "components/economics",
-    "components/entertainment",
-    "components/politics",
-    "components/weather",
-  ];
-  const files = (dir: string): string[] => {
-    let names: string[];
-    try {
-      names = readdirSync(join(ROOT, dir));
-    } catch {
-      return [];
-    }
-    return names.flatMap((name) => {
-      const path = join(ROOT, dir, name);
-      if (statSync(path).isDirectory()) return files(join(dir, name));
+  /** The owner's own tools and the design previews, which no reader opens. */
+  const NOT_READER = /(?:^|\/)(?:admin|grade|kernels|[\w-]*preview)(?:\/|$)/;
+  const files = (dir: string): string[] =>
+    readdirSync(join(ROOT, dir)).flatMap((name) => {
+      const path = join(dir, name);
+      if (NOT_READER.test(path)) return [];
+      if (statSync(join(ROOT, path)).isDirectory()) return files(path);
       return /\.tsx?$/.test(name) ? [path] : [];
     });
-  };
 
   /**
-   * A chance rounded on the spot and followed by a `%` the reader sees: JSX text
+   * A number rounded on the spot and followed by a `%` the reader sees: JSX text
    * `{Math.round(x)}%`, or a template that is not a CSS length.
    */
   const HAND_MADE = /(?:\{|\$\{)\s*(?:Math\.round\([^{}]*\)|[^{}]*\.toFixed\(\d\))\s*\}\s*%/;
   /** Lengths, not claims: bar widths and offsets. */
   const GEOMETRY = /\b(?:width|height|left|right|top|bottom|minWidth|maxWidth|flexBasis|transform|background|gridTemplateColumns)\b\s*[:=]/;
-  /**
-   * What is left, each one a number that is not a chance of something open.
-   * A new line here needs the same reason; a line that goes away must go here too.
-   */
-  const ALLOWED: Record<string, number> = {
-    "app/entertainment/page.tsx": 1, // how far a price moved
-    "app/politics/page.tsx": 2, // how far a price moved; the president bars' one-decimal number
-    "components/economics/atoms.tsx": 1, // the Fed grid cell, bounded at both ends just above
-  };
+  const COMMENT = /^\s*(?:\*|\/\/|\{?\/\*)/;
 
-  test("the scan reads real files", () => {
-    expect(DIRS.flatMap(files).length).toBeGreaterThan(10);
+  /** `{ file: [line, ...] }` for every hand-made percent `keep` lets through. */
+  const scan = (paths: string[], keep: (line: string) => boolean = () => true) => {
+    const found: Record<string, string[]> = {};
+    for (const path of paths) {
+      readFileSync(join(ROOT, path), "utf8")
+        .split("\n")
+        .forEach((line, i) => {
+          if (COMMENT.test(line) || !HAND_MADE.test(line) || GEOMETRY.test(line) || !keep(line)) return;
+          (found[path] ??= []).push(`${i + 1}: ${line.trim()}`);
+        });
+    }
+    return found;
+  };
+  /** The files that print more of them than the list below allows. */
+  const over = (found: Record<string, string[]>, allowed: Record<string, number>) =>
+    Object.entries(found).filter(([name, lines]) => lines.length > (allowed[name] ?? 0));
+
+  test("the scan can see the fault", () => {
     expect(HAND_MADE.test("<b>{Math.round(m.prob)}%</b>")).toBe(true);
     expect(HAND_MADE.test("`${(p * 100).toFixed(0)}%`")).toBe(true);
     expect(HAND_MADE.test("{formatOpenPercent(m.prob)}")).toBe(false);
   });
 
-  test("every printed chance goes through the shared formatter", () => {
-    const found: Record<string, string[]> = {};
-    for (const path of DIRS.flatMap(files)) {
-      const name = relative(ROOT, path);
-      readFileSync(path, "utf8")
-        .split("\n")
-        .forEach((line, i) => {
-          if (/^\s*(?:\*|\/\/|\{?\/\*)/.test(line)) return;
-          if (HAND_MADE.test(line) && !GEOMETRY.test(line)) (found[name] ??= []).push(`${i + 1}: ${line.trim()}`);
-        });
-    }
-    const over = Object.entries(found).filter(([name, lines]) => lines.length > (ALLOWED[name] ?? 0));
-    expect(over).toEqual([]);
+  test("the category pages print every percent through the shared formatter", () => {
+    const paths = ["economics", "entertainment", "politics", "weather"].flatMap((name) =>
+      ["app", "components"].flatMap((root) => {
+        try {
+          return files(join(root, name));
+        } catch {
+          return []; // a category with no components folder of its own
+        }
+      }),
+    );
+    expect(paths.length).toBeGreaterThan(10);
+    expect(
+      over(scan(paths), {
+        "app/entertainment/page.tsx": 1, // how far a price moved
+        "app/politics/page.tsx": 2, // how far a price moved; the president bars' one-decimal number
+        "components/economics/atoms.tsx": 1, // the Fed grid cell, bounded at both ends just above
+      }),
+    ).toEqual([]);
+  });
+
+  /**
+   * The rest of the website. What is listed is what was left on the day the rule
+   * landed: finished games and their records, one-decimal source and model
+   * tables, pages no link opens any more, and the spring bracket. The list may
+   * get shorter. A new line that rounds a chance for itself fails here.
+   */
+  test("no other screen starts rounding a chance for itself", () => {
+    const found = scan([...files("app"), ...files("components")], (line) => /prob/i.test(line));
+    expect(over(found, LEFT)).toEqual([]);
   });
 });

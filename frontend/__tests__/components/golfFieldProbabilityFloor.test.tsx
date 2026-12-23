@@ -146,12 +146,12 @@ describe("UX-P161 — the golf field row honours the probability floor", () => {
     expect(html).not.toContain(": 0%");
   });
 
-  it("still prints a plain 0% for a genuinely zero probability", () => {
-    // Zero IS the boundary. The rule is that rounding may not MOVE a value
-    // across a boundary, not that `0%` may never appear.
+  it("prints <1% for a player quoted at exactly zero too (#14703)", () => {
+    // This list is the field of a tournament still being played, so a zero is a
+    // quote at its floor. A player who is out leaves the list or says so.
     const html = row(golfer({ probability: 0 }));
-    expect(html).toContain("0%");
-    expect(html).not.toContain("<1%");
+    expect(html).toContain("<1%");
+    expect(html).not.toContain(">0%<");
   });
 
   it("prints >99% rather than a false certainty", () => {
