@@ -1,7 +1,7 @@
 import type { FuturesFamily, FuturesMarket } from "@/lib/types";
 import { marketResults } from "../marketResults";
 
-const now = Date.UTC(2030, 0, 1);
+const now = Date.UTC(2001, 0, 1);
 function market(id: number, status = "open", resolution_date: string | null = null) {
   return { id, status, resolution_date } as FuturesMarket;
 }
@@ -30,7 +30,7 @@ test("preserves server headline order and never duplicates grouped siblings", ()
 test("closed, withdrawn and unknown dates cannot get the open highlight", () => {
   const rows = marketResults([
     market(1, "resolved"), market(2, "withdrawn"), market(3, "closed"),
-    market(4, "open", "invalid"), market(5, "open", "2031-01-01"),
+    market(4, "open", "invalid"), market(5, "open", "2002-01-01"),
   ], [], now);
   expect(rows.open).toHaveLength(0);
   expect(rows.other.map(r => r.market.id)).toEqual([4, 5]);
