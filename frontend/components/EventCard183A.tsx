@@ -2116,7 +2116,7 @@ export default function EventCard183A({
                   "LIVE"}
             </span>
           ) : isSuspended ? (
-            <span className="font-medium text-text-muted">
+            <span className="font-medium text-text-secondary">
               {venueSettledSentence ??
                 suspendedSummary(
                   card.away_score,
@@ -2126,11 +2126,11 @@ export default function EventCard183A({
                 )}
             </span>
           ) : isDone ? (
-            <span className="font-medium text-text-muted">
+            <span className="font-medium text-text-secondary">
               {formatFinishedGameLabel(card.commence_time).replace(/^([A-Za-z]+),\s+/, "$1 ")}
             </span>
           ) : (
-            <span className="text-text-muted">
+            <span className="text-text-secondary">
               {formatPregameKickoff(card.commence_time, card.start_is_tbd)}
             </span>
           )}
@@ -2164,7 +2164,7 @@ export default function EventCard183A({
       </div>
 
       {/* Column headers: Score · Proj. · Now during a game; Proj. · Chance before; Pregame · Final after */}
-      <div className="mb-1.5 flex items-end justify-between border-b border-surface-border/60 pb-1 text-[11px] font-medium text-text-muted">
+      <div className="mb-1.5 flex items-end justify-between border-b border-surface-border/60 pb-1 text-[11px] font-medium text-text-secondary">
         <span className="sr-only">Teams</span>
         <span aria-hidden="true" />
         <div className="flex items-center tabular-nums">
@@ -2262,12 +2262,12 @@ export default function EventCard183A({
                           ? "rounded bg-surface-elevated font-bold text-text-primary"
                           : wonSet
                             ? "font-semibold text-text-primary"
-                            : "font-normal text-text-muted"
+                            : "font-normal text-text-secondary"
                       }`}
                     >
                       {s.away}
                       {s.tiebreak_away != null && (
-                        <sup className="text-[9px] text-text-muted">{s.tiebreak_away}</sup>
+                        <sup className="text-[9px] text-text-secondary">{s.tiebreak_away}</sup>
                       )}
                     </span>
                   );
@@ -2302,7 +2302,7 @@ export default function EventCard183A({
             )}
             {showPregameCol && (
               <span
-                className={`min-w-[48px] text-right whitespace-nowrap text-[14px] font-normal text-text-muted ${
+                className={`min-w-[48px] text-right whitespace-nowrap text-[14px] font-normal text-text-secondary ${
                   hasScoreOrSets ? "ml-[14px]" : ""
                 }`}
               >
@@ -2316,7 +2316,7 @@ export default function EventCard183A({
                     ? "text-[18px] font-extrabold text-text-primary"
                     : finishedLevelDraw
                       ? "text-[18px] font-bold text-text-primary"
-                      : "text-[18px] font-medium text-text-muted"
+                      : "text-[18px] font-medium text-text-secondary"
                   : isLive
                     ? `${liveNowFontClass} font-extrabold leading-none`
                     : "text-[18px] font-bold"
@@ -2381,7 +2381,7 @@ export default function EventCard183A({
               )}
               {showPregameCol && (
                 <span
-                  className={`min-w-[48px] text-right whitespace-nowrap text-[14px] font-normal text-text-muted ${
+                  className={`min-w-[48px] text-right whitespace-nowrap text-[14px] font-normal text-text-secondary ${
                     hasScoreOrSets ? "ml-[14px]" : ""
                   }`}
                 >
@@ -2391,7 +2391,7 @@ export default function EventCard183A({
               <span
                 className={`ml-[14px] ${primaryColWidthClass} text-right whitespace-nowrap ${
                   isDone
-                    ? "text-[15px] font-normal text-text-muted"
+                    ? "text-[15px] font-normal text-text-secondary"
                     : isLive
                       ? "text-[17px] font-bold text-text-secondary"
                       : "text-[16px] font-bold text-text-secondary"
@@ -2455,12 +2455,12 @@ export default function EventCard183A({
                           ? "rounded bg-surface-elevated font-bold text-text-primary"
                           : wonSet
                             ? "font-semibold text-text-primary"
-                            : "font-normal text-text-muted"
+                            : "font-normal text-text-secondary"
                       }`}
                     >
                       {s.home}
                       {s.tiebreak_home != null && (
-                        <sup className="text-[9px] text-text-muted">{s.tiebreak_home}</sup>
+                        <sup className="text-[9px] text-text-secondary">{s.tiebreak_home}</sup>
                       )}
                     </span>
                   );
@@ -2495,7 +2495,7 @@ export default function EventCard183A({
             )}
             {showPregameCol && (
               <span
-                className={`min-w-[48px] text-right whitespace-nowrap text-[14px] font-normal text-text-muted ${
+                className={`min-w-[48px] text-right whitespace-nowrap text-[14px] font-normal text-text-secondary ${
                   hasScoreOrSets ? "ml-[14px]" : ""
                 }`}
               >
@@ -2509,7 +2509,7 @@ export default function EventCard183A({
                     ? "text-[18px] font-extrabold text-text-primary"
                     : finishedLevelDraw
                       ? "text-[18px] font-bold text-text-primary"
-                      : "text-[18px] font-medium text-text-muted"
+                      : "text-[18px] font-medium text-text-secondary"
                   : isLive
                     ? `${liveNowFontClass} font-extrabold leading-none`
                     : "text-[18px] font-bold"

@@ -251,7 +251,8 @@ describe("#2764 — the league/team/search FINAL card", () => {
     const html = render(makeEvent());
     expect(nameLinkClass(html, "New York Yankees")).toContain("font-semibold");
     expect(nameLinkClass(html, "Boston Red Sox")).not.toContain("font-semibold");
-    expect(nameLinkClass(html, "Boston Red Sox")).toContain("text-text-muted");
+    // Quieter than the winner, but in the grey a reader can read (#14705).
+    expect(nameLinkClass(html, "Boston Red Sox")).toContain("text-text-secondary");
   });
 
   it("emphasises NEITHER side when the result names no winner", () => {
@@ -259,7 +260,7 @@ describe("#2764 — the league/team/search FINAL card", () => {
     // both would say "they both lost".
     const drawn = render(makeEvent({ home_score: 3, away_score: 3 }));
     expect(nameLinkClass(drawn, "Boston Red Sox")).not.toContain("font-semibold");
-    expect(nameLinkClass(drawn, "Boston Red Sox")).not.toContain("text-text-muted");
+    expect(nameLinkClass(drawn, "Boston Red Sox")).not.toContain("text-text-secondary");
     expect(nameLinkClass(drawn, "New York Yankees")).not.toContain("font-semibold");
     // ...and the numbers are still there: no winner is not no reading.
     expect(testid(drawn, "event-card-prematch-home")).toContain("62%");

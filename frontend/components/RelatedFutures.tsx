@@ -2924,7 +2924,7 @@ export default function RelatedFutures({
           {/* #14022: until game markets answer, these rows may be about to be replaced
               by the full props section above, so say so instead of drawing them. */}
           {(visibleHomeStatProps.length > 0 || visibleAwayStatProps.length > 0) && (gameMarketsPending ? (
-            <p role="status" className="text-sm text-text-muted mb-3">Loading game props…</p>
+            <p role="status" className="text-sm text-text-secondary mb-3">Loading game props…</p>
           ) : (
             <div className="space-y-4 mb-3">
               {/* #3417: ONE eyebrow for the pair. It sits on the same gate as the

@@ -77,7 +77,7 @@ export default function FuturesTrendEmptyState({
         ) : (
           <>
             <span>No readings in {futuresRangeSpanWords(emptyRange, createdAt)}</span>
-            <span className="text-xs text-text-muted">Try a longer range.</span>
+            <span className="text-xs text-text-secondary">Try a longer range.</span>
           </>
         )}
         {/* #683 — an empty full read that held prices back is not an empty

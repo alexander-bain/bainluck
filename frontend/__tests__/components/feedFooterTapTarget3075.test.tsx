@@ -159,7 +159,7 @@ describe("#3075 — the footer's context text stays out of the thumb buttons", (
     const html = render(makeData(), SPECIMEN_REASON);
     // `Opened X/Y` is the text that was displaced onto the buttons; it stays non-shrinking
     // on purpose — the reason is what should give way, and now can.
-    expect(html).toMatch(/<span class="text-\[11px\] text-text-muted flex-shrink-0"[^>]*data-testid="feed-card-opened"/);
+    expect(html).toMatch(/<span class="text-\[11px\] text-text-secondary flex-shrink-0"[^>]*data-testid="feed-card-opened"/);
     // The icon must not be the thing that squashes when the badge finally shrinks.
     expect(html).toMatch(/<span class="text-\[10px\] flex-shrink-0">/);
   });
