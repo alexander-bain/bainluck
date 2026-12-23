@@ -163,7 +163,8 @@ async def test_maintain_chart_cache_bounds_jobs_inside_beat_budget(monkeypatch):
     monkeypatch.setattr(fcc, "is_chart_cache_enabled", lambda: True)
     monkeypatch.setattr(fcc, "_should_run_daily_prune", lambda *_a, **_kw: False)
     monkeypatch.setattr(fcc, "flush_recorded_chart_cache_reads", AsyncMock(return_value=0))
-    monkeypatch.setattr(fcc, "_select_out_of_step_cache_scopes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(fcc, "_should_run_daily_fold_check", lambda *_a, **_kw: False)
+    monkeypatch.setattr(fcc, "_scopes_marked_out_of_step", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         fcc,
         "select_futures_chart_cache_candidates",
