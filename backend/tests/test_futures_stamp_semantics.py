@@ -246,8 +246,8 @@ POLL_STAMP_COUNTS = {
     # can only make `routes/playoffs.py`'s stale-row drop more permissive.
     "app/tasks/ws_open_contracts.py": 1,
     # Restamps `last_updated` (plus #8265 `volume_24h` + `volume_24h_at` when
-    # present) on unchanged healthy open legs once aged >12h (`UNCHANGED_RESTAMP_AFTER_S`,
-    # <=2 writes/day/leg), without touching price, delta, snapshots, rerank, or
+    # present) on unchanged healthy open legs once aged >3h (`UNCHANGED_RESTAMP_AFTER_S`,
+    # <=8 writes/day/leg), without touching price, delta, snapshots, rerank, or
     # `moved`. Restores #2024's invariant that `last_updated` records "a poll RAN"
     # so POLLER ALIVE READ_SIDE_CONSUMERS (`playoffs.py`, `guess_daily_writer.py`,
     # `events.py`, `futures_price_refresh.py`) stop dropping flat quoted legs;
