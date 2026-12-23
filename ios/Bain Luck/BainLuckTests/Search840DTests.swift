@@ -178,6 +178,75 @@ final class Search840DTests: XCTestCase {
         XCTAssertEqual(decision.uniqueExactHit?.title, "Tavora Cup Winner")
     }
 
+    // MARK: - #15792: words that name a team put Teams first, as on the website
+
+    func testWordsThatNameATeamPutTeamsFirst15792() throws {
+        func drawnOrder(query: String, namesTeam: Bool?) throws -> [SearchTypeChoices840D.Kind] {
+            let mark = namesTeam.map { ", \"query_names_team\": \($0)" } ?? ""
+            let response = try decodeSearchResponse("""
+            {
+              "query": "\(query)",
+              "collections": [
+                {
+                  "type": "collection", "id": 501, "name": "Tavora Series", "text": "Tavora Series",
+                  "slug": "tavora-series", "state": "published", "revision": 3,
+                  "edition": { "kind": "theme_continuing", "subject": "tavora" },
+                  "status": "open", "window_end": null, "game_count": 2, "question_count": 4,
+                  "matched_event_ids": [],
+                  "destination": {
+                    "kind": "container", "slug": "tavora-series",
+                    "web": "/collections/tavora-series", "api": "/api/containers/tavora-series"
+                  }
+                }
+              ],
+              "teams": [
+                { "id": 1, "name": "Tavora Falcons", "abbreviation": "TF", "sport_key": "basketball_nba",
+                  "slug": "tavora-falcons", "logo": null\(mark) }
+              ],
+              "event_concepts": [],
+              "results": [],
+              "futures": [],
+              "futures_families": []
+            }
+            """)
+            let decision = classify(response)
+            XCTAssertEqual(decision.groups.map(\.kind), [.collection, .team])
+            let linkedTeams = (response.teams ?? []).filter { $0.slug != nil }
+            return SearchTypeChoices840D.sectionOrder(
+                activeFilter: nil,
+                exactHit: decision.mode == .exactHit ? decision.uniqueExactHit?.kind : nil,
+                namesTeam: linkedTeams.contains { $0.queryNamesTeam == true }
+            )
+        }
+
+        XCTAssertEqual(try drawnOrder(query: "Falcons", namesTeam: true), [.team, .collection, .eventConcept, .event, .futures])
+        let usual: [SearchTypeChoices840D.Kind] = [.collection, .eventConcept, .team, .event, .futures]
+        XCTAssertEqual(try drawnOrder(query: "Falcons", namesTeam: nil), usual)
+        XCTAssertEqual(try drawnOrder(query: "Falcons", namesTeam: false), usual)
+        // The exact title of a collection still leads.
+        XCTAssertEqual(try drawnOrder(query: "Tavora Series", namesTeam: true), usual)
+    }
+
+    func testAPickedTypeDrawsAloneAndAnExactTitleLeads15792() {
+        XCTAssertEqual(
+            SearchTypeChoices840D.sectionOrder(activeFilter: .event, exactHit: nil, namesTeam: true), [.event])
+        XCTAssertEqual(
+            SearchTypeChoices840D.sectionOrder(activeFilter: nil, exactHit: .futures, namesTeam: true),
+            [.futures, .collection, .eventConcept, .team, .event])
+    }
+
+    /// The Mac arrow keys and the page ask one function for the order, so they cannot disagree.
+    func testThePageAndTheArrowKeysShareOneOrder15792() throws {
+        let view = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck/Views/SearchView.swift")
+        let source = try String(contentsOf: view, encoding: .utf8)
+        let calls = source.components(separatedBy: "SearchTypeChoices840D.sectionOrder(").count - 1
+        XCTAssertEqual(calls, 2, "one for the drawn sections, one for the arrow keys")
+        let teamRule = "namesTeam: linkedTeams.contains { $0.queryNamesTeam == true }"
+        XCTAssertEqual(source.components(separatedBy: teamRule).count - 1, 2)
+    }
+
     func testTiedExactMatchesAcrossTypesStayLabeledChoices() throws {
         let response = try decodeSearchResponse("""
         {
