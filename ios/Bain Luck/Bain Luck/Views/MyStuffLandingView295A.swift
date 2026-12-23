@@ -10,6 +10,11 @@ import SwiftUI
 //
 // Zero model-written text in 1.0.8.
 
+/// Said wherever the teams' futures could not load. Teams are followed, never "saved" (#14724).
+nonisolated enum MyStuffTeamFuturesCopy14724 {
+    static let teamsStillHere = "Your teams are still here. This part didn't load."
+}
+
 /// #13770 part 2: Keep My Stuff rows readable on iPad without stretching full screen width.
 nonisolated enum MyStuffLandingLayout13770 {
     static let singleColumnMaxWidth: CGFloat = 560
@@ -130,6 +135,12 @@ struct MyStuffLandingView295A: View {
             return subject.name
         }
         return "\(subject.name) · \(tag)"
+    }
+
+    /// #13726: "Live now, 3 items", not a bare number with nothing to count.
+    static func spokenSectionHeader13726(title: String, count: Int?) -> String {
+        guard let count else { return title }
+        return "\(title), \(count) \(count == 1 ? "item" : "items")"
     }
 
     var body: some View {
@@ -596,7 +607,7 @@ private struct MyStuffLandingBody295A: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Your teams are still saved. This part didn't load.")
+                Text(MyStuffTeamFuturesCopy14724.teamsStillHere)
                     .font(.caption)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
@@ -944,6 +955,7 @@ private struct MyStuffLandingBody295A: View {
                 Image(systemName: systemImage)
                     .font(.system(size: sectionIconSize12312, weight: .bold))
                     .foregroundStyle(tint)
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.primary)
@@ -958,6 +970,10 @@ private struct MyStuffLandingBody295A: View {
                 }
                 Spacer(minLength: 0)
             }
+            // #13726: one VoiceOver heading per section, so the Headings rotor can jump between them.
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(MyStuffLandingView295A.spokenSectionHeader13726(title: title, count: count))
+            .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier(identifier)
 
             VStack(alignment: .leading, spacing: 10) {
@@ -1040,6 +1056,7 @@ private struct MyStuffLandingBody295A: View {
         }
         .contentShape(Rectangle())
         .buttonStyle(.plain)
+        .modifier(MyStuffMarketCardActions13727(market: market, pinManager: pinManager))
     }
 
     @ViewBuilder
@@ -1173,9 +1190,71 @@ private struct MyStuffCardRowShell15829<Content: View>: View {
     }
 }
 
+/// #13727: Pin and the source note are drawn inside the card's own button, where VoiceOver cannot
+/// land on them. The card offers each as a named action instead, so one stop does all a tap can.
+private struct MyStuffMarketCardActions13727: ViewModifier {
+    nonisolated struct SourceNote: Identifiable {
+        let id: String
+        let mark: SourceMark
+        let number: Double
+        let renderedPercent: Int?
+        let subject: String
+    }
+
+    let market: MyStuffMarketItem295A
+    @ObservedObject var pinManager: PinManager
+    @State private var openNote: SourceNote?
+    @Environment(\.devSourcesOverlay11920) private var devSources
+
+    /// The marks this card draws: one per row of a two-outcome market, else the one number's own.
+    private var notes: [SourceNote] {
+        if market.twoOutcomeRows.count == 2 {
+            return market.twoOutcomeRows.compactMap { row -> SourceNote? in
+                guard let mark = row.sourceMark, mark.draws else { return nil }
+                return SourceNote(
+                    id: row.id, mark: mark, number: row.probability,
+                    renderedPercent: row.renderedPercent, subject: row.name
+                )
+            }
+        }
+        guard let mark = market.sourceMark, mark.draws else { return [] }
+        return [SourceNote(
+            id: market.id, mark: mark, number: market.probability,
+            renderedPercent: nil, subject: market.outcomeLabel
+        )]
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityActions {
+                Button(pinManager.isPinned(type: "future", id: market.marketId) ? "Unpin" : "Pin") {
+                    pinManager.togglePin(type: "future", id: market.marketId)
+                }
+                ForEach(notes) { note in
+                    Button("\(SourceMarkButton.accessibilityLabelText(for: note.mark)), \(note.subject)") {
+                        openNote = note
+                    }
+                }
+            }
+            .sheet(item: $openNote) { note in
+                SourceMarkSheet(
+                    mark: note.mark,
+                    number: note.number,
+                    renderedPercent: note.renderedPercent,
+                    subject: note.subject,
+                    subtitle: market.marketTitle
+                )
+                .environment(\.devSourcesOverlay11920, devSources)
+                .presentationDetents([.medium, .large])
+            }
+    }
+}
+
 /// #15205: renders both outcomes and fitted percentages whenever a My Stuff
 /// market row comes from an open two-outcome market, preserving existing
 /// single-team/award row layout otherwise.
+/// Its Pin and source marks are hidden from VoiceOver: the card button offers them as
+/// actions (`MyStuffMarketCardActions13727`).
 struct MyStuffMarketRowCardContent15205: View {
     let market: MyStuffMarketItem295A
     var movementBanner: String? = nil
@@ -1206,6 +1285,7 @@ struct MyStuffMarketRowCardContent15205: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     PinButton(type: "future", id: market.marketId, compact: true)
+                        .accessibilityHidden(true)
                 }
 
                 TwoOutcomeRowsView15205(
@@ -1261,11 +1341,13 @@ struct MyStuffMarketRowCardContent15205: View {
                         compactRow: true
                     ) {
                         mark.buttonStyle(.borderless)
+                            .accessibilityHidden(true)
                     }
 
                     Spacer(minLength: 4)
 
                     PinButton(type: "future", id: market.marketId, compact: true)
+                        .accessibilityHidden(true)
                 }
             } else {
                 HStack(alignment: .center, spacing: 10) {
@@ -1312,10 +1394,12 @@ struct MyStuffMarketRowCardContent15205: View {
                             compactRow: true
                         ) {
                             mark.buttonStyle(.borderless)
+                                .accessibilityHidden(true)
                         }
                     }
 
                     PinButton(type: "future", id: market.marketId, compact: true)
+                        .accessibilityHidden(true)
                 }
             }
         }
