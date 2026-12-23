@@ -985,7 +985,7 @@ def same_report_words(a: str | None, b: str | None) -> bool:
     words_a, words_b = _report_words(a), _report_words(b)
     if len(words_a) < 2 or len(words_b) < 2:
         return False
-    if not (words_a <= words_b or words_b <= words_a):
+    if not (words_a.issubset(words_b) or words_b.issubset(words_a)):
         return False
     if (words_a ^ words_b) & _REPORT_NEGATIONS:
         return False
