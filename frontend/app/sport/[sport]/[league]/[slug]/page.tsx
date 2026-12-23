@@ -16,6 +16,7 @@ import type {
 import { EvolutionView } from "@/components/EvolutionView";
 import { FailedReadNotice } from "@/components/FailedReadNotice";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
+import { isTournamentLive } from "@/lib/tournamentLive";
 import LoadingState from "@/components/LoadingState";
 
 // ============================================================================
@@ -199,9 +200,12 @@ type OddsColumnKey = "win" | "top_5" | "top_10" | "top_20" | "make_cut" | "round
 function UnifiedBoard({
   leaderboard,
   golfers,
+  finished,
 }: {
   leaderboard: GolfLeaderboardPlayer[];
   golfers: GolfGolfer[];
+  /** #14704 — the tournament is over: a 24-hour move is not part of a result. */
+  finished: boolean;
 }) {
   const hasLeaderboard = leaderboard.length > 0;
 
@@ -267,7 +271,7 @@ function UnifiedBoard({
     });
   }, [rows]);
 
-  const showMovement = !hasLeaderboard && rows.some((r) => r.movement_24h != null);
+  const showMovement = !finished && !hasLeaderboard && rows.some((r) => r.movement_24h != null);
 
   // Grid template: [Pos/#] Player [Total Today Thru]? ...odds [24h]?
   const posCol = hasLeaderboard ? "3rem " : "2.5rem ";
@@ -527,9 +531,13 @@ export default function SportEventDetailPage() {
   }
 
   const t = tournament.tournament;
-  const isLive = t.start_date && t.end_date &&
-    new Date() >= new Date(t.start_date) &&
-    new Date() <= new Date(new Date(t.end_date).getTime() + 24 * 3600_000);
+  // #14704 — settled means settled. The server names a `champion` once the
+  // tournament is over (#9212), hours before its last calendar day closes, and a
+  // schedule that says completed is over too. This page asked the calendar
+  // alone, so it read LIVE beside a 24h move while the card that links here
+  // already said "Final". Live is now the shared decider's answer (#7065).
+  const isFinished = Boolean(t.champion) || t.schedule_status === "completed";
+  const isLive = !isFinished && isTournamentLive(t);
 
   return (
     <div className="min-h-screen">
@@ -606,6 +614,7 @@ export default function SportEventDetailPage() {
             <UnifiedBoard
               leaderboard={leaderboard}
               golfers={tournament.golfers || []}
+              finished={isFinished}
             />
           </section>
         )}
