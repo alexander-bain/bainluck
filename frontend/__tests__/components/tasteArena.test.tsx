@@ -875,7 +875,8 @@ describe("OwnerArenaCockpit", () => {
     expect(noPairs?.textContent).toContain("No compatible pairs left in Wave 9");
     expect(noPairs?.textContent).toContain("48 of 50 cards answered.");
     expect(noPairs?.textContent).toContain("left without a partner");
-    expect(noPairs?.textContent).toContain("previously opened without a saved answer");
+    expect(noPairs?.textContent).toContain("previously offered without a saved answer (may not have reached your screen)");
+    expect(noPairs?.textContent).not.toContain("previously opened");
     expect(container.querySelector('[data-testid="no-pairs-back-btn"]')).not.toBeNull();
   });
 

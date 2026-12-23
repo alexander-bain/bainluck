@@ -4373,4 +4373,306 @@ def test_clover_quip_receives_true_streak_never_hardcoded_one(monkeypatch):
     assert body2["quip"] == expected_fallback
 
 
+def _build_recovery_test_helpers():
+    from app.routes import admin_utils
+    from app.services import private_card_drafts as drafts_svc
+
+    owner_uid = next(iter(admin_utils.DEFAULT_ADMIN_USER_IDS))
+
+    def _make_set(prefix: str, count: int, kind: str = "multi") -> list[dict]:
+        rows = (
+            [{"label": "North", "percent": 60}, {"label": "South", "percent": 40}]
+            if kind == "multi"
+            else [{"label": "Yes", "percent": 60}, {"label": "No", "percent": 40}]
+        )
+        return [
+            {
+                "item_key": f"{prefix}:{i:02d}",
+                "card": {
+                    "title": f"{prefix} card {i}",
+                    "category": "Sports",
+                    "date_line": "versus" if kind == "multi" else "Open",
+                    "layout": "rows" if kind == "multi" else "binary",
+                    "preview_rows": rows,
+                },
+            }
+            for i in range(count)
+        ]
+
+    class _RecoveryDB:
+        def __init__(self, draft_rows: list[tuple[str, str, str]]):
+            self.draft_rows = list(draft_rows)
+            self.arena_rows: list = []
+
+        def add(self, row):
+            self.arena_rows.append(row)
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+        async def execute(self, stmt):
+            text = str(stmt)
+            res = MagicMock()
+            if "ranking_grades" in text:
+                if "slate_id" in text and "grader" in text and "ranking_grades.id" not in text:
+                    res.all.return_value = list(self.draft_rows)
+                    return res
+                if "ranking_grades.id" not in text and "served_card_json" in text:
+                    res.all.return_value = [
+                        (getattr(r, "item_key", ""), getattr(r, "served_card_json", {}))
+                        for r in self.arena_rows
+                    ]
+                    return res
+                params = stmt.compile().params if hasattr(stmt, "compile") else {}
+                target_slate = next(
+                    (v for k, v in params.items() if "slate_id" in k), None
+                )
+                matched = (
+                    [r for r in self.arena_rows if getattr(r, "slate_id", None) == target_slate]
+                    if target_slate is not None
+                    else list(self.arena_rows)
+                )
+                res.scalars.return_value.all.return_value = matched
+                res.all.return_value = []
+                return res
+            res.scalars.return_value.all.return_value = []
+            res.all.return_value = []
+            return res
+
+    return owner_uid, drafts_svc, _make_set, _RecoveryDB
+
+
+def test_lost_offer_reply_after_registration_recovers_exact_pair_and_never_replays_after_save():
+    owner_uid, drafts_svc, _make_set, _RecoveryDB = _build_recovery_test_helpers()
+    batch_id = "label-drafts-w9-combos-rec1"
+    # 50-card wave with 46 Classic answers -> 2 Arena pairs left
+    db = _RecoveryDB([(batch_id, f"r1:{i:02d}", f"user:{owner_uid}") for i in range(46)])
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={batch_id: _make_set("r1", 50, "multi")},
+        source="labeling",
+    )
+    app, _ = _build_test_app(level="owner", user_id=owner_uid, db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        # Deal & save pair 1 (46 -> 48)
+        d1 = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-pair-1").json()
+        assert d1["deck"]["mode"] == "staged_wave"
+        assert d1["deck"]["answered_cards"] == 46
+        t1 = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": d1["duel_id"],
+                "card_a_id": d1["card_a"]["id"],
+                "card_b_id": d1["card_b"]["id"],
+                "guess_a": 0,
+                "guess_b": 0,
+                "verdict": "a_better",
+                "play_ms": 1100,
+                "enable_llm_quip": False,
+            },
+        )
+        assert t1.status_code == 200
+
+        # Deal final pair (48 -> 50), register durably, then simulate dropped reply (cold worker too!)
+        d2_registered = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-final"
+        ).json()
+        assert d2_registered["deck"]["mode"] == "staged_wave"
+        assert d2_registered["deck"]["answered_cards"] == 48
+        offered_before = list(store[svc.profile_identity(owner_uid)].payload["offered_draft_keys"])
+        svc._PENDING_DUELS.clear()
+
+        # Without client_request_id, existing exclusions still hold -> no_pairs_left (2 offered unanswered)
+        without_key = client.get("/api/admin/taste-arena/next-duel").json()
+        assert without_key["deck"]["mode"] == "no_pairs_left"
+        assert without_key["deck"]["offered_unanswered_cards"] == 2
+
+        # With a DIFFERENT client_request_id, existing exclusions still hold -> no_pairs_left
+        wrong_key = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-different"
+        ).json()
+        assert wrong_key["deck"]["mode"] == "no_pairs_left"
+        assert wrong_key["deck"]["offered_unanswered_cards"] == 2
+
+        # Retry with the SAME client_request_id -> recovers EXACT same offer & option order!
+        d2_recovered = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-final"
+        ).json()
+        assert d2_recovered["duel_id"] == d2_registered["duel_id"]
+        assert d2_recovered["card_a"] == d2_registered["card_a"]
+        assert d2_recovered["card_b"] == d2_registered["card_b"]
+        assert d2_recovered["deck"] == d2_registered["deck"]
+        assert store[svc.profile_identity(owner_uid)].payload["offered_draft_keys"] == offered_before
+
+        # Save the recovered final pair -> 50/50
+        t2 = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": d2_recovered["duel_id"],
+                "card_a_id": d2_recovered["card_a"]["id"],
+                "card_b_id": d2_recovered["card_b"]["id"],
+                "guess_a": 0,
+                "guess_b": 0,
+                "verdict": "b_better",
+                "play_ms": 1200,
+                "enable_llm_quip": False,
+            },
+        )
+        assert t2.status_code == 200
+        assert len(db.arena_rows) == 2
+
+        # Replaying the SAME client_request_id AFTER save MUST NOT replay the saved pair!
+        replay_after_save = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-final"
+        ).json()
+        assert replay_after_save["duel_id"].startswith("stop_")
+        assert replay_after_save["deck"]["mode"] == "wave_complete"
+        assert replay_after_save["deck"]["answered_cards"] == 50
+
+        # Fresh request id also returns wave_complete
+        done = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-done").json()
+        assert done["deck"]["mode"] == "wave_complete"
+
+
+def test_saved_pair_cannot_be_replayed_in_larger_wave_with_same_client_request_id():
+    owner_uid, drafts_svc, _make_set, _RecoveryDB = _build_recovery_test_helpers()
+    batch_id = "label-drafts-w9-combos-rec4"
+    db = _RecoveryDB([])
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={batch_id: _make_set("r4", 4, "binary")},
+        source="labeling",
+    )
+    app, _ = _build_test_app(level="owner", user_id=owner_uid, db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        d1 = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-first").json()
+        assert d1["deck"]["mode"] == "staged_wave"
+        assert client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": d1["duel_id"],
+                "card_a_id": d1["card_a"]["id"],
+                "card_b_id": d1["card_b"]["id"],
+                "guess_a": 50,
+                "guess_b": 50,
+                "verdict": "both_great",
+                "play_ms": 900,
+                "enable_llm_quip": False,
+            },
+        ).status_code == 200
+
+        # Same client_request_id MUST deal the next unseen pair, never d1!
+        d2 = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-first").json()
+        assert d2["deck"]["mode"] == "staged_wave"
+        assert d2["duel_id"] != d1["duel_id"]
+        d1_ids = {d1["card_a"]["id"], d1["card_b"]["id"]}
+        d2_ids = {d2["card_a"]["id"], d2["card_b"]["id"]}
+        assert d1_ids.isdisjoint(d2_ids)
+
+
+def test_loss_before_registration_retries_cleanly_with_same_client_request_id():
+    owner_uid, drafts_svc, _make_set, _RecoveryDB = _build_recovery_test_helpers()
+    batch_id = "label-drafts-w9-combos-recpre"
+    db = _RecoveryDB([(batch_id, f"rp:{i:02d}", f"user:{owner_uid}") for i in range(48)])
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={batch_id: _make_set("rp", 50, "binary")},
+        source="labeling",
+    )
+    app, _ = _build_test_app(level="owner", user_id=owner_uid, db=db)
+
+    cas_calls = {"n": 0}
+
+    async def _fail_once_cas(db_arg, envelope, *, expected_generation):
+        cas_calls["n"] += 1
+        if cas_calls["n"] == 1:
+            return {"status": "error"}
+        return await fake_cas(db_arg, envelope, expected_generation=expected_generation)
+
+    with _patch_store(fake_read, fake_publish, _fail_once_cas):
+        client = TestClient(app)
+        r_fail = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-pre")
+        assert r_fail.status_code == 503
+        assert svc.profile_identity(owner_uid) not in store
+
+        r_ok = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-pre")
+        assert r_ok.status_code == 200
+        d = r_ok.json()
+        assert d["deck"]["mode"] == "staged_wave"
+        assert d["deck"]["answered_cards"] == 48
+
+
+def test_classic_answer_before_retry_invalidates_offer_recovery():
+    owner_uid, drafts_svc, _make_set, _RecoveryDB = _build_recovery_test_helpers()
+    batch_id = "label-drafts-w9-combos-reccls"
+    db = _RecoveryDB([(batch_id, f"rc:{i:02d}", f"user:{owner_uid}") for i in range(48)])
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={batch_id: _make_set("rc", 50, "binary")},
+        source="labeling",
+    )
+    app, _ = _build_test_app(level="owner", user_id=owner_uid, db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        d1 = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-cls").json()
+        assert d1["deck"]["mode"] == "staged_wave"
+
+        # Simulate answering one card from the lost offer in Classic Inbox before retry
+        answered_key = d1["card_a"].get("draft_item_key") or "rc:48"
+        if answered_key not in {r[1] for r in db.draft_rows}:
+            db.draft_rows.append((batch_id, answered_key, f"user:{owner_uid}"))
+        else:
+            db.draft_rows.append((batch_id, "rc:49", f"user:{owner_uid}"))
+
+        retried = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-cls").json()
+        assert retried["duel_id"] != d1["duel_id"]
+        assert retried["deck"]["mode"] == "no_pairs_left"
+
+
+def test_offer_recovery_is_isolated_per_user():
+    owner_uid, drafts_svc, _make_set, _RecoveryDB = _build_recovery_test_helpers()
+    other_uid = owner_uid + 77
+    batch_id = "label-drafts-w9-combos-reciso"
+    db = _RecoveryDB([(batch_id, f"ri:{i:02d}", f"user:{owner_uid}") for i in range(48)])
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={batch_id: _make_set("ri", 50, "binary")},
+        source="labeling",
+    )
+    app_owner, _ = _build_test_app(level="owner", user_id=owner_uid, db=db)
+    app_other, _ = _build_test_app(level="labeler", user_id=other_uid, db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        owner_duel = TestClient(app_owner).get(
+            "/api/admin/taste-arena/next-duel?client_request_id=shared-req-key"
+        ).json()
+        assert owner_duel["deck"]["mode"] == "staged_wave"
+
+        other_duel = TestClient(app_other).get(
+            "/api/admin/taste-arena/next-duel?client_request_id=shared-req-key"
+        ).json()
+        assert other_duel["duel_id"] != owner_duel["duel_id"]
+        assert other_duel["deck"]["mode"] == "practice_exhausted"
+        assert other_duel["card_a"]["id"] != owner_duel["card_a"]["id"]
+
+
+
 

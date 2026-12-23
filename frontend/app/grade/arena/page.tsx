@@ -122,9 +122,15 @@ function TasteArenaShell() {
   const [nextLoadFailed, setNextLoadFailed] = useState(false);
   const [freePlayMode, setFreePlayMode] = useState(false);
   const nextDuelGenRef = useRef(0);
+  const sessionGenRef = useRef(0);
   const submitGenRef = useRef(0);
   const overviewGenRef = useRef(0);
   const freePlayIntentRef = useRef(false);
+  const pendingNextRequestIdRef = useRef<{
+    sessionGen: number;
+    useFreePlay: boolean;
+    requestId: string;
+  } | null>(null);
   const lastUserIdRef = useRef<number | null>(null);
   const pendingPayoutKeysRef = useRef<Map<string, string>>(new Map());
   const activeDuelIdRef = useRef<string | null>(null);
@@ -146,10 +152,18 @@ function TasteArenaShell() {
       setFreePlayMode(false);
     }
     const useFreePlay = opts?.freePlay ?? (freePlayMode || freePlayIntentRef.current);
+    const reqSessionGen = sessionGenRef.current;
     const gen = ++nextDuelGenRef.current;
     submitGenRef.current += 1;
     setNextLoadFailed(false);
     setError(null);
+    if (
+      opts?.freePlay !== undefined &&
+      pendingNextRequestIdRef.current &&
+      pendingNextRequestIdRef.current.useFreePlay !== opts.freePlay
+    ) {
+      pendingNextRequestIdRef.current = null;
+    }
     if (stashedNextDuel && opts?.freePlay === undefined) {
       setDuel(stashedNextDuel.duel);
       activeDuelIdRef.current = stashedNextDuel.duel.duel_id;
@@ -169,16 +183,39 @@ function TasteArenaShell() {
       return;
     }
     setLoadingNext(true);
+    let requestId: string;
+    const existingReq = pendingNextRequestIdRef.current;
+    if (
+      existingReq &&
+      existingReq.sessionGen === reqSessionGen &&
+      existingReq.useFreePlay === useFreePlay
+    ) {
+      requestId = existingReq.requestId;
+    } else {
+      requestId =
+        typeof globalThis.crypto?.randomUUID === "function"
+          ? `next-${globalThis.crypto.randomUUID()}`
+          : `next-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      pendingNextRequestIdRef.current = {
+        sessionGen: reqSessionGen,
+        useFreePlay,
+        requestId,
+      };
+    }
     try {
+      const encodedReqId = encodeURIComponent(requestId);
       const nextUrl = useFreePlay
-        ? "/api/admin/taste-arena/next-duel?free_play=true"
-        : "/api/admin/taste-arena/next-duel";
+        ? `/api/admin/taste-arena/next-duel?free_play=true&client_request_id=${encodedReqId}`
+        : `/api/admin/taste-arena/next-duel?client_request_id=${encodedReqId}`;
       const next = await adminFetchJSON<NextDuelResponse>(
         nextUrl,
         secretRef.current,
         { cache: "no-store" },
       );
       if (gen !== nextDuelGenRef.current) return;
+      if (pendingNextRequestIdRef.current?.requestId === requestId) {
+        pendingNextRequestIdRef.current = null;
+      }
       const isStopResponse =
         !next.duel_id ||
         next.duel_id.startsWith("stop_") ||
@@ -221,9 +258,11 @@ function TasteArenaShell() {
   }, [freePlayMode, stashedNextDuel, submitting, undoing]);
 
   const resetSessionState = useCallback(() => {
+    sessionGenRef.current += 1;
     nextDuelGenRef.current += 1;
     submitGenRef.current += 1;
     overviewGenRef.current += 1;
+    pendingNextRequestIdRef.current = null;
     activeDuelIdRef.current = null;
     elapsedMsSoFarRef.current = 0;
     freePlayIntentRef.current = false;
@@ -914,7 +953,7 @@ function TasteArenaShell() {
                     : null}
                   {unpaired > 0 && offeredUnanswered > 0 ? " " : null}
                   {offeredUnanswered > 0
-                    ? `${offeredUnanswered} ${offeredUnanswered === 1 ? "card" : "cards"} previously opened without a saved answer.`
+                    ? `${offeredUnanswered} ${offeredUnanswered === 1 ? "card" : "cards"} previously offered without a saved answer (may not have reached your screen).`
                     : null}
                 </p>
               )}
