@@ -28,6 +28,9 @@ enum FuturesDetailRowValue: Equatable, Sendable {
     /// (`SettledResultDisplay698`). "Result unknown", plus "Last recorded N%"
     /// for a finite price — never a live bar, a move, or a Won/Lost.
     case resultUnknown(lastRecorded: Double?)
+    /// #12656: the venue called the market off. `SettledResultDisplay698.voidedWords`
+    /// and nothing else: the last price is not a chance and decided nothing.
+    case voided
 
     /// `marketSource` lets the #698 fallback run for a resolved Polymarket
     /// market whose server predates `settlement_display`; a served contract
@@ -40,6 +43,7 @@ enum FuturesDetailRowValue: Equatable, Sendable {
             // An explicit unknown never falls through to the sourced-false Lost.
             let last = outcome.probability.flatMap { $0.isFinite ? $0 : nil }
             return .resultUnknown(lastRecorded: last)
+        case .voided: return .voided
         case nil:
             break
         }
@@ -58,7 +62,7 @@ enum FuturesDetailRowValue: Equatable, Sendable {
     /// web's `outcomeRowPrintsMove`, verdict arm.
     var printsMovement: Bool {
         switch self {
-        case .verdict, .resultUnknown: return false
+        case .verdict, .resultUnknown, .voided: return false
         case .price, .none: return true
         }
     }

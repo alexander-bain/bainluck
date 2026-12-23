@@ -105,9 +105,10 @@ struct BainLuckDesktopWidget: Widget {
 struct BainLuckWidgetBundle: WidgetBundle {
     var body: some Widget {
         BainLuckDesktopWidget()
-        // #10875 — one saved game or market per widget, chosen by the reader.
-        SavedItemWidget10875()
         #if os(iOS)
+        // #10875 — one saved game or market per widget, chosen by the reader. Not on the Mac (#14352):
+        // there the widget has no shared storage to read the saved items from, and it is paused.
+        SavedItemWidget10875()
         liveActivityRegistration
         // #12305 — "My game" in Control Center, on the Lock Screen and the Action button.
         if #available(iOS 18.0, *) {
