@@ -89,7 +89,7 @@ test("a date nobody has announced is still only its month", () => {
   const guess = edition("oscars-2020", "2020-02-09", "approximate");
   const header = headerOf(block({ edition: guess, next_edition: guess, last_edition: null }));
   expect(header).toContain("February 2020");
-  expect(header).not.toContain("February 9");
+  expect(header).not.toContain("9, 2020");
 });
 
 test("control: a standing page is no edition in particular and keeps the next one", () => {
