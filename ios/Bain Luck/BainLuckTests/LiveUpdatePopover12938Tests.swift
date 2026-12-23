@@ -87,7 +87,7 @@ final class LiveUpdatePopover12938Tests: XCTestCase {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let date = f.date(from: "2026-11-18T05:13:50.880Z")!
         let formatted = LiveUpdateStream.timeText(date, timeZone: pst)
-        XCTAssertEqual(formatted, "9:13:50 PM")
+        XCTAssertEqual(formatted, "9:13:50 PM PT")
         XCTAssertFalse(formatted.contains("."), "Must never include fractional seconds / hundredths")
     }
 
@@ -114,7 +114,7 @@ final class LiveUpdatePopover12938Tests: XCTestCase {
         )
         // Keeps the newest timestamp of the collapsed run (05:13:50.880Z, not 05:13:48.110Z).
         let pst = TimeZone(identifier: "America/Los_Angeles")!
-        XCTAssertEqual(LiveUpdateStream.timeText(displayed[0].at, timeZone: pst), "9:13:50 PM")
+        XCTAssertEqual(LiveUpdateStream.timeText(displayed[0].at, timeZone: pst), "9:13:50 PM PT")
     }
 
     private func renderPopoverToPNG<V: View>(_ view: V, width: CGFloat, at typeSize: DynamicTypeSize, to url: URL) throws -> CGSize {
