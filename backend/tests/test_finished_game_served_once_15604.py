@@ -108,6 +108,7 @@ def test_sides_listed_the_other_way_round_turn_their_numbers_with_them():
         {"teams": (HARBOR, None)},
         {"league": "basketball_wncaab"},
         {"score": (96, 51)},
+        {"away": "Riverton Owls"},
         {"espn_id": "402"},
         # The other way round with a score that does not turn into ours.
         {"teams": (NORTHFIELD, HARBOR)},
@@ -119,6 +120,7 @@ def test_sides_listed_the_other_way_round_turn_their_numbers_with_them():
         "an opponent with no team id",
         "another league",
         "another final",
+        "a row bound to the wrong team",
         "another ESPN game",
         "reversed, same digits",
         "reversed, still running",

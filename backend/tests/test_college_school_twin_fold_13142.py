@@ -161,6 +161,16 @@ def test_two_facts_that_disagree_keep_two_cards(book, espn):
     assert _served(_sportsbook(FULL, **book), _espn(SCHOOLS, **espn)) == [1, 2]
 
 
+def test_a_row_with_schools_only_cannot_choose_between_two_teams_of_one_school():
+    """In the men's league a women's nickname is another team (`Cowgirls`)."""
+    men = _sportsbook("Wichita St Shockers @ Oklahoma St Cowboys", sport=MEN)
+    women = _row(5, "Wichita St Shockers @ Oklahoma State Cowgirls", sport=MEN)
+    espn = _espn("Wichita State @ Oklahoma State", sport=MEN)
+    assert sorted(_served(men, women)) == [1, 5]
+    assert sorted(_served(men, women, espn)) == [1, 2, 5]
+    assert _served(men, espn) == [2]
+
+
 def test_two_espn_ids_are_two_games():
     first, second = _espn(SCHOOLS), _row(5, FULL, espn_id="402")
     assert _served(first, second) == [2, 5]

@@ -174,7 +174,11 @@ from app.utils.kalshi_occurrence_start import (
     loaded_sport_key,
     recover_kalshi_occurrence_starts,
 )
-from app.utils.name_normalization import nation_spelling, strip_diacritics
+from app.utils.name_normalization import (
+    names_a_different_club,
+    nation_spelling,
+    strip_diacritics,
+)
 from app.utils.proven_duplicates import (
     apply_scheduled_stale_betting_override,
     flip_probability_sources,
@@ -4268,6 +4272,30 @@ def _one_game_survivor(members: list, turned: frozenset = frozenset()) -> Option
     return survivor
 
 
+def _names_schools_only_beside_one_full_name(members: list) -> bool:
+    """Does one row name just the two schools, and do the others agree on nicknames?
+
+    #13142's shape. Without such a row there is nothing here to join, and two
+    nicknames for one school in one league (`Minutemen`, `Minutewomen`) are two teams.
+    """
+    league = _college_league(members)
+    schools_only = False
+    away_nicknames, home_nicknames = set(), set()
+    for member in members:
+        nicknames = []
+        for name in (member.away_team_name or "", member.home_team_name or ""):
+            nickname = name[len(school_label(name) or "") :]
+            nicknames.append(_college_squash(nickname, league=league))
+        schools_only = schools_only or not any(nicknames)
+        away_nicknames.add(nicknames[0])
+        home_nicknames.add(nicknames[1])
+    return (
+        schools_only
+        and len(away_nicknames - {""}) <= 1
+        and len(home_nicknames - {""}) <= 1
+    )
+
+
 def _merge_college_school_twins(
     clusters: list[list],
     identities: dict,
@@ -4288,6 +4316,11 @@ def _merge_college_school_twins(
     one team in a league, so two games cannot share all four. `Georgia v Florida`
     beside `West Georgia v North Florida` differs on both sides and stays apart, and
     so does every school whose name is only part of another's.
+
+    ONLY A ROW THAT NAMES THE SCHOOLS AND NOTHING ELSE JOINS. Two rows that both
+    print a nickname are the older passes' business: in the men's league `Oklahoma
+    State Cowboys` and `Oklahoma State Cowgirls` are two games, and a row that names
+    only the schools cannot say which of the two it is, so it joins neither.
     """
     fixtures: dict[tuple, int] = {}
     parent = list(range(len(clusters)))
@@ -4323,9 +4356,11 @@ def _merge_college_school_twins(
             out.append(clusters[indexes[0]])
             continue
         members = [member for index in indexes for member in clusters[index]]
-        survivor = _one_game_survivor(
-            [m for m in members if id(m) not in (reversed_ids or ())]
-        )
+        listed = [m for m in members if id(m) not in (reversed_ids or ())]
+        if not _names_schools_only_beside_one_full_name(listed):
+            out.extend(clusters[index] for index in indexes)
+            continue
+        survivor = _one_game_survivor(listed)
         if survivor is None:
             logger.info(
                 "twin fold: college school twins left apart, two ids or two finals: %s",
@@ -4346,6 +4381,16 @@ def _stored_team_ids(member: Any) -> Optional[tuple]:
     return pair if None not in pair and pair[0] != pair[1] else None
 
 
+def _names_two_clubs(row: Any, other: Any, turned: bool) -> bool:
+    """Do two rows' names contradict each other on either side? ``turned`` swaps ``other``."""
+    away, home = other.away_team_name, other.home_team_name
+    if turned:
+        away, home = home, away
+    return names_a_different_club(row.away_team_name, away) or names_a_different_club(
+        row.home_team_name, home
+    )
+
+
 def _merge_same_teams_twins(
     clusters: list[list],
     corner_flips: dict,
@@ -4359,7 +4404,11 @@ def _merge_same_teams_twins(
     Both rows already pointed at the same two `teams` rows. This asks that question,
     the one :mod:`app.utils.duplicate_finished_events_guard` counts by: one league,
     the same two team ids, a start within its window. A team plays one game at a time,
-    so the names are not needed, and no pair the guard counts is served twice.
+    so no pair the guard counts is served twice while its names can be one team's.
+
+    THE NAMES STILL HAVE A VETO. Two team ids can agree because one row is bound to the
+    wrong team, so rows whose names read as two clubs (`Kansas City Royals`, `New York
+    Yankees`) stay two cards (:func:`~app.utils.name_normalization.names_a_different_club`).
 
     Listed the other way round, a pair folds only when both rows are final on the one
     score, and the dropped row's numbers are turned with it. Two final scores that
@@ -4395,7 +4444,10 @@ def _merge_same_teams_twins(
                 if home_away != _stored_team_ids(best)
                 for m in clusters[i]
             ]
-            survivor = _one_game_survivor(rows, frozenset(id(m) for m in turned))
+            turned_ids = frozenset(id(m) for m in turned)
+            if any(_names_two_clubs(best, m, id(m) in turned_ids) for m in rows):
+                continue
+            survivor = _one_game_survivor(rows, turned_ids)
             flips = {
                 id(m): _corner_flip(m) for m in turned if _group_carries_oriented_readings([m])
             }
