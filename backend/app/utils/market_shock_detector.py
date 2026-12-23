@@ -180,6 +180,9 @@ class Shock:
     onset: datetime
     confirmations: int
     score: float
+    #: For a reversal, the longer span whose start the move is turning back
+    #: toward. ``None`` for a plain rise or fall.
+    earlier: WindowShift | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,15 +357,18 @@ def _dated_window(qualifying: Sequence[WindowShift]) -> WindowShift:
     return qualifying[-1]
 
 
-def _tag(window: WindowShift, shifts: Sequence[WindowShift]) -> Tag:
+def _tag(
+    window: WindowShift, shifts: Sequence[WindowShift]
+) -> tuple[Tag, WindowShift | None]:
+    """The tag, and for a reversal the nearest longer span that shows the turn."""
     direction = 1 if window.points > 0 else -1
     for longer in shifts:
         if longer.hours <= window.hours:
             continue
         earlier_leg = window.before_percent - longer.before_percent
         if earlier_leg * direction <= -REVERSAL_POINTS:
-            return Tag.REVERSING
-    return Tag.SURGING if direction > 0 else Tag.PLUNGING
+            return Tag.REVERSING, longer
+    return (Tag.SURGING if direction > 0 else Tag.PLUNGING), None
 
 
 def _peer_agrees(peer: Sequence[Reading], window: WindowShift, now: datetime) -> bool:
@@ -463,14 +469,16 @@ def detect_shock(series: MarketSeries, now: datetime) -> ShockVerdict:
         * _liquidity_weight(series)
         * (1.0 + PEER_BONUS * min(MAX_COUNTED_PEERS, confirmations))
     )
+    tag, earlier = _tag(window, shifts)
     shock = Shock(
         series=series,
         window=window,
         windows=tuple(shifts),
-        tag=_tag(window, shifts),
+        tag=tag,
         onset=onset,
         confirmations=confirmations,
         score=round(score, 6),
+        earlier=earlier,
     )
     return ShockVerdict(shock=shock, refusals=frozenset())
 
@@ -592,7 +600,12 @@ def group_storylines(
 
 
 def move_payload(shock: Shock) -> dict[str, Any]:
-    """One move as the reader sees it: two printed numbers and the span between."""
+    """One move as the reader sees it: two printed numbers and the span between.
+
+    A reversal also carries where the number stood before the rise or fall it
+    is now giving back, so the card can show the turn instead of asserting it.
+    """
+    earlier = shock.earlier
     return {
         "market_id": shock.series.market_id,
         "outcome_id": shock.series.outcome_id,
@@ -603,6 +616,8 @@ def move_payload(shock: Shock) -> dict[str, Any]:
         "points": shock.window.points,
         "window_hours": shock.window.hours,
         "tag": shock.tag.value,
+        "earlier_percent": None if earlier is None else earlier.before_percent,
+        "earlier_hours": None if earlier is None else earlier.hours,
     }
 
 

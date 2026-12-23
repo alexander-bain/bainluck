@@ -25,6 +25,7 @@ from app.utils.market_shock_detector import (
     detect_shock,
     group_storylines,
     log_odds,
+    move_payload,
     storyline_payload,
     whole_percent,
 )
@@ -166,6 +167,66 @@ class TestARealMove:
         assert verdict.shock.window.hours == 1
         assert verdict.shock.window.points == -8
         assert verdict.shock.tag is Tag.REVERSING
+
+    def test_a_reversal_carries_the_number_it_is_turning_back_toward(self) -> None:
+        # 40 this morning, 55 by midday, 47 now. "Reversing" is a claim about
+        # the 40, so the move has to carry it for the card to print.
+        verdict = detect_shock(series([(LONG_AGO, 0.40), (300, 0.55), (30, 0.47)]), NOW)
+        assert verdict.shock is not None
+        earlier = verdict.shock.earlier
+        assert earlier is not None
+        assert (earlier.hours, earlier.before_percent) == (6, 40)
+        assert move_payload(verdict.shock) | {"title": "", "outcome": ""} == {
+            "market_id": 1,
+            "outcome_id": 1,
+            "title": "",
+            "outcome": "",
+            "before_percent": 55,
+            "now_percent": 47,
+            "points": -8,
+            "window_hours": 1,
+            "tag": "Reversing",
+            "earlier_percent": 40,
+            "earlier_hours": 6,
+        }
+
+    def test_the_earlier_number_comes_from_the_nearest_span_that_shows_the_turn(
+        self,
+    ) -> None:
+        # Level at 56 for the last ten hours, so six hours ago shows no rise to
+        # give back. A day ago does.
+        verdict = detect_shock(series([(LONG_AGO, 0.40), (600, 0.56), (30, 0.47)]), NOW)
+        assert verdict.shock is not None
+        assert verdict.shock.tag is Tag.REVERSING
+        earlier = verdict.shock.earlier
+        assert earlier is not None
+        assert (earlier.hours, earlier.before_percent) == (24, 40)
+
+    def test_a_rise_that_undoes_a_fall_is_reversing_with_the_higher_number(
+        self,
+    ) -> None:
+        verdict = detect_shock(series([(LONG_AGO, 0.60), (300, 0.42), (30, 0.51)]), NOW)
+        assert verdict.shock is not None
+        assert verdict.shock.tag is Tag.REVERSING
+        assert verdict.shock.window.points == 9
+        earlier = verdict.shock.earlier
+        assert earlier is not None
+        assert (earlier.hours, earlier.before_percent) == (6, 60)
+
+    def test_a_plain_rise_or_fall_has_no_earlier_number(self) -> None:
+        for shock in (moved(0.35, 0.55), moved(0.60, 0.38)):
+            assert shock.earlier is None
+            payload = move_payload(shock)
+            assert payload["earlier_percent"] is None
+            assert payload["earlier_hours"] is None
+
+    def test_an_earlier_step_too_small_to_call_a_turn_is_not_reported(self) -> None:
+        # Up four, then down eight: the four is under the five-point line, so
+        # this is a fall, and no earlier number is offered.
+        verdict = detect_shock(series([(LONG_AGO, 0.51), (300, 0.55), (30, 0.47)]), NOW)
+        assert verdict.shock is not None
+        assert verdict.shock.tag is Tag.PLUNGING
+        assert verdict.shock.earlier is None
 
     def test_a_jump_from_open_to_near_certain_is_a_move(self) -> None:
         assert moved(0.60, 0.98).window.points == 38
@@ -511,7 +572,53 @@ class TestBadInput:
             assert shock.window.hours in (1, 6, 24)
             assert shock.score > 0 and math.isfinite(shock.score)
             assert shock.onset <= NOW
+            direction = 1 if shock.window.points > 0 else -1
+            if shock.tag is Tag.REVERSING:
+                assert shock.earlier is not None
+                assert shock.earlier.hours > shock.window.hours
+                assert shock.earlier in shock.windows
+                turn = shock.window.before_percent - shock.earlier.before_percent
+                assert turn * direction <= -5
+            else:
+                assert shock.earlier is None
+                assert shock.tag is (Tag.SURGING if direction > 0 else Tag.PLUNGING)
         assert found > 0
+
+    def test_random_turns_are_called_reversals_exactly_when_they_are(self) -> None:
+        # Three levels: where it stood, where it went, where it is now. The
+        # middle step is one to five hours old, so both longer spans start
+        # from the first level.
+        rng = random.Random(9878)
+        reversals = plain = 0
+        for _ in range(3000):
+            first, middle, last = (rng.uniform(0.12, 0.88) for _ in range(3))
+            verdict = detect_shock(
+                series(
+                    [
+                        (LONG_AGO, first),
+                        (rng.uniform(70, 340), middle),
+                        (rng.uniform(15, 55), last),
+                    ]
+                ),
+                NOW,
+            )
+            if verdict.shock is None:
+                continue
+            shock = verdict.shock
+            direction = 1 if shock.window.points > 0 else -1
+            gave_back = (whole_percent(middle) - whole_percent(first)) * direction <= -5
+            if shock.window.hours == 1 and gave_back:
+                reversals += 1
+                assert shock.tag is Tag.REVERSING
+                assert shock.earlier is not None
+                assert shock.earlier.hours == 6
+                assert shock.earlier.before_percent == whole_percent(first)
+                assert shock.window.before_percent == whole_percent(middle)
+            else:
+                plain += 1
+                assert shock.tag is (Tag.SURGING if direction > 0 else Tag.PLUNGING)
+                assert shock.earlier is None
+        assert reversals > 100 and plain > 100
 
 
 class TestPeersAndLiquidity:
@@ -760,6 +867,8 @@ class TestStorylines:
                 "points": 22,
                 "window_hours": 6,
                 "tag": "Surging",
+                "earlier_percent": None,
+                "earlier_hours": None,
             },
             "ripples": [
                 {
@@ -772,6 +881,8 @@ class TestStorylines:
                     "points": 15,
                     "window_hours": 6,
                     "tag": "Surging",
+                    "earlier_percent": None,
+                    "earlier_hours": None,
                 }
             ],
         }

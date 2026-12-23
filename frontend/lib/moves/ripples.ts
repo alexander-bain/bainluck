@@ -21,6 +21,13 @@ export interface RippleMove {
   points: number;
   window_hours: number;
   tag: RippleTag;
+  /**
+   * For a reversal: where the number stood before the rise or fall it is now
+   * giving back, and how many hours ago that was. Read them through
+   * `describeEarlier`, which refuses a pair that does not show the turn.
+   */
+  earlier_percent?: number | null;
+  earlier_hours?: number | null;
 }
 
 export interface RippleStoryline {
@@ -169,20 +176,66 @@ export function moveSubject(
   return outcome;
 }
 
+/** "a day ago", "6 hours ago", "2 days ago". Never asked about a single hour. */
+function agoLabel(hours: number): string {
+  if (hours === 24) return "a day ago";
+  if (hours % 24 === 0) return `${hours / 24} days ago`;
+  return `${hours} hours ago`;
+}
+
+/**
+ * The number a reversal is turning back toward, and how long ago it stood there.
+ *
+ * Null unless the move is a reversal and the pair shows the turn: a whole
+ * percent from a longer span than the move's own, on the far side of where the
+ * move began. A fall that began at 58 is only a turn if the number stood below
+ * 58 before. Anything else prints nothing, so the card never claims a turn that
+ * its own numbers do not show.
+ */
+function earlierLevel(move: RippleMove): { percent: number; ago: string } | null {
+  if (move.tag !== "Reversing") return null;
+  const { earlier_percent: percent, earlier_hours: hours } = move;
+  if (!isWholePercent(percent)) return null;
+  if (typeof hours !== "number" || !Number.isInteger(hours)) return null;
+  if (hours <= move.window_hours) return null;
+  // The leg before the move: up before a fall, down before a rise.
+  const before = move.before_percent - percent;
+  const turned = move.points < 0 ? before > 0 : before < 0;
+  if (!turned) return null;
+  return { percent, ago: agoLabel(hours) };
+}
+
+/** "Was 40% a day ago", or null when there is no turn to show. */
+export function describeEarlier(move: RippleMove): string | null {
+  const earlier = earlierLevel(move);
+  return earlier ? `Was ${earlier.percent}% ${earlier.ago}` : null;
+}
+
 /** The whole move in one spoken line, for a screen reader. */
 export function readMoveAloud(move: RippleMove): string {
   const subject = moveSubject(move);
   const what = subject ? `${move.title}, ${subject}` : move.title;
-  return `${what}: ${move.before_percent}% to ${move.now_percent}%. ${describeMove(move)}.`;
+  const said = `${what}: ${move.before_percent}% to ${move.now_percent}%. ${describeMove(move)}.`;
+  const earlier = earlierLevel(move);
+  return earlier ? `${said} It was ${earlier.percent}% ${earlier.ago}.` : said;
 }
+
+const sameName = (a: string, b: string) =>
+  a.trim().replace(/\s+/g, " ").toLowerCase() ===
+  b.trim().replace(/\s+/g, " ").toLowerCase();
 
 /**
  * Heading for the fold under a lead. It says what the markets share and that
  * they moved, never why. Markets joined only by league and timing are not
  * called related: that they moved at the same time is all that is known.
+ *
+ * Pass the lead and the heading leaves out a name the card already prints
+ * under its title, so "Harbor City" is not said twice in two lines.
  */
 export function describeRipples(
-  storyline: Pick<RippleStoryline, "ripples" | "label" | "link">,
+  storyline: Pick<RippleStoryline, "ripples" | "label" | "link"> & {
+    lead?: Pick<RippleMove, "title" | "outcome">;
+  },
 ): string | null {
   const count = storyline.ripples.length;
   if (count === 0) return null;
@@ -192,5 +245,8 @@ export function describeRipples(
     return `${count} other ${league}${one ? "market" : "markets"} moved at the same time`;
   }
   const moved = `${count} related ${one ? "market" : "markets"} also moved`;
-  return storyline.label ? `${storyline.label}: ${moved}` : moved;
+  if (!storyline.label) return moved;
+  const printed = storyline.lead ? moveSubject(storyline.lead) : null;
+  if (printed && sameName(printed, storyline.label)) return moved;
+  return `${storyline.label}: ${moved}`;
 }

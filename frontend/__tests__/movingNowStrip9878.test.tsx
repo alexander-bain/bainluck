@@ -110,6 +110,53 @@ const TURNING_STORY: RippleStoryline = {
   ripples: [],
 };
 
+// 40 a day ago, 58 this morning, 41 now: the shape the server sends for a turn.
+const GIVEN_BACK_STORY: RippleStoryline = {
+  key: "bridge-1",
+  tag: "Reversing",
+  link: null,
+  label: null,
+  lead: move({
+    market_id: 401,
+    outcome_id: 4001,
+    title: "Will the Tidewater bridge reopen before June?",
+    outcome: "Yes",
+    before_percent: 58,
+    now_percent: 41,
+    points: -17,
+    window_hours: 6,
+    tag: "Reversing",
+    earlier_percent: 40,
+    earlier_hours: 24,
+  }),
+  ripples: [],
+};
+
+// A yes-or-no lead prints no name, so the fold line has to carry it.
+const NAMED_IN_THE_FOLD_STORY: RippleStoryline = {
+  key: "team-2",
+  tag: "Surging",
+  link: "team",
+  label: "Harbor City",
+  lead: move({
+    market_id: 501,
+    outcome_id: 5001,
+    title: "Will Harbor City reach the final?",
+    outcome: "Yes",
+  }),
+  ripples: [
+    move({
+      market_id: 502,
+      outcome_id: 5002,
+      title: "Will Harbor City finish the regular season with the best record in the Coastal League?",
+      outcome: "Yes",
+      before_percent: 45,
+      now_percent: 60,
+      points: 15,
+    }),
+  ],
+};
+
 function answer(storylines: RippleStoryline[]): BreakingRipplesResponse {
   return {
     storylines,
@@ -153,7 +200,10 @@ describe("one storyline", () => {
   it("folds the related markets under one line that counts them", () => {
     expect(html).toContain("<details");
     expect(html).not.toMatch(/<details[^>]*\sopen/);
-    expect(words).toContain("Harbor City: 2 related markets also moved");
+    // The card already prints "Harbor City" under the title, so the fold
+    // line does not say it again.
+    expect(words).toContain("2 related markets also moved");
+    expect(words).not.toContain("Harbor City: 2 related");
     expect(words).toContain("Division winner");
     expect(words).toContain("45% → 60%");
     expect(words).toContain("▲ 15");
@@ -169,6 +219,29 @@ describe("one storyline", () => {
     expect(html).toContain(
       'aria-label="Division winner, Harbor City: 45% to 60%. Up 15 points in the last 6 hours."',
     );
+  });
+
+  it("names what joins the markets when the card itself does not", () => {
+    const named = text(renderToStaticMarkup(<RippleStorylineCard storyline={NAMED_IN_THE_FOLD_STORY} />));
+    expect(named).toContain("Harbor City: 1 related market also moved");
+  });
+
+  it("gives a related market's title the full width, with its numbers underneath", () => {
+    // Beside the numbers, a title has about half the card and loses its last
+    // words on a phone. The title comes first, on its own lines.
+    const row = html.match(/<a href="\/futures\/102"[^>]*>(.*?)<\/a>/)?.[1] ?? "";
+    expect(html).toMatch(/<a href="\/futures\/102"[^>]*class="[^"]*\bflex-col\b/);
+    expect(row).toMatch(/^<span class="[^"]*\bline-clamp-2\b[^"]*">Division winner<\/span>/);
+    const afterTitle = row.slice(row.indexOf("</span>") + "</span>".length);
+    expect(afterTitle).toContain("Harbor City");
+    expect(afterTitle).toContain("45% → 60%");
+    expect(row.indexOf("Division winner")).toBeLessThan(row.indexOf("45% → 60%"));
+    // The title is not inside the row that holds the numbers.
+    expect(afterTitle).not.toContain("Division winner");
+  });
+
+  it("gives the lead's title three lines before it is cut", () => {
+    expect(html).toMatch(/<span class="[^"]*\bline-clamp-3\b[^"]*">League champion<\/span>/);
   });
 
   it("has no fold when nothing moved alongside", () => {
@@ -205,6 +278,31 @@ describe("direction", () => {
     expect(html).toMatch(/text-text-primary[^"]*"[^>]*>Reversing</);
     expect(text(html)).toContain("▲ 8");
     expect(text(html)).toContain("Last day");
+  });
+
+  it("a turn shows where the number stood before the move it is giving back", () => {
+    const html = renderToStaticMarkup(<RippleStorylineCard storyline={GIVEN_BACK_STORY} />);
+    const words = text(html);
+    expect(words).toContain("Reversing");
+    expect(words).toContain("41%");
+    expect(words).toContain("from 58%");
+    expect(words).toContain("▼ 17");
+    expect(words.match(/Was 40% a day ago/g)).toHaveLength(1);
+    expect(html).toContain(
+      'aria-label="Will the Tidewater bridge reopen before June?: 58% to 41%. Down 17 points in the last 6 hours. It was 40% a day ago."',
+    );
+  });
+
+  it("only a turn prints an earlier number", () => {
+    for (const storyline of [TEAM_STORY, FALLING_STORY, TURNING_STORY]) {
+      expect(text(renderToStaticMarkup(<RippleStorylineCard storyline={storyline} />))).not.toMatch(/\bWas \d/);
+    }
+    // A rise or fall that somehow carries the two fields still prints nothing.
+    const stray: RippleStoryline = {
+      ...FALLING_STORY,
+      lead: { ...FALLING_STORY.lead, earlier_percent: 40, earlier_hours: 24 },
+    };
+    expect(text(renderToStaticMarkup(<RippleStorylineCard storyline={stray} />))).not.toMatch(/\bWas \d/);
   });
 
   it("does not print Yes as if it were a name", () => {
@@ -290,7 +388,11 @@ describe("the reader behind the strip", () => {
 
 describe("house rules", () => {
   const everything = [
-    renderToStaticMarkup(<BreakingRipplesView data={answer([TEAM_STORY, FALLING_STORY, TURNING_STORY])} />),
+    renderToStaticMarkup(
+      <BreakingRipplesView
+        data={answer([TEAM_STORY, FALLING_STORY, TURNING_STORY, GIVEN_BACK_STORY, NAMED_IN_THE_FOLD_STORY])}
+      />,
+    ),
     renderToStaticMarkup(<BreakingRipplesView data={answer([])} />),
     renderToStaticMarkup(<BreakingRipplesView error={new Error("x")} onRetry={() => undefined} />),
     renderToStaticMarkup(<BreakingRipplesView isLoading />),

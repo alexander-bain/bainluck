@@ -8,6 +8,7 @@ import Link from "next/link";
 import useSWR from "swr";
 import { FailedReadNotice } from "@/components/FailedReadNotice";
 import {
+  describeEarlier,
   describeRipples,
   fetchBreakingRipples,
   moveSubject,
@@ -35,6 +36,9 @@ function PointsChange({ move }: { move: RippleMove }) {
   );
 }
 
+// The title gets the card's full width and the numbers sit underneath it.
+// Side by side, the title had about half the card and lost its last words on
+// a phone, which are often the ones that say which market it is.
 function RippleRow({ move }: { move: RippleMove }) {
   const subject = moveSubject(move);
   return (
@@ -42,21 +46,19 @@ function RippleRow({ move }: { move: RippleMove }) {
       <Link
         href={`/futures/${move.market_id}`}
         aria-label={readMoveAloud(move)}
-        className="flex items-baseline justify-between gap-3 py-1.5 hover:underline"
+        className="flex flex-col gap-0.5 py-2 hover:underline"
       >
-        <span className="min-w-0 text-sm text-text-primary">
-          <span className="line-clamp-2">{move.title}</span>
-          {subject && (
-            <span className="block text-xs text-text-secondary-strong">
-              {subject}
-            </span>
-          )}
-        </span>
-        <span className="flex flex-shrink-0 items-baseline gap-2">
-          <span className="font-mono text-sm tabular-nums text-text-primary whitespace-nowrap">
-            {move.before_percent}% → {move.now_percent}%
+        <span className="text-sm text-text-primary line-clamp-2">{move.title}</span>
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="min-w-0 truncate text-xs text-text-secondary-strong">
+            {subject}
           </span>
-          <PointsChange move={move} />
+          <span className="flex flex-shrink-0 items-baseline gap-2">
+            <span className="font-mono text-sm tabular-nums text-text-primary whitespace-nowrap">
+              {move.before_percent}% → {move.now_percent}%
+            </span>
+            <PointsChange move={move} />
+          </span>
         </span>
       </Link>
     </li>
@@ -66,6 +68,7 @@ function RippleRow({ move }: { move: RippleMove }) {
 export function RippleStorylineCard({ storyline }: { storyline: RippleStoryline }) {
   const { lead } = storyline;
   const subject = moveSubject(lead);
+  const earlier = describeEarlier(lead);
   const ripplesHeading = describeRipples(storyline);
   return (
     <article className="flex flex-col gap-3 rounded-card border border-surface-border bg-surface-card p-4">
@@ -88,7 +91,7 @@ export function RippleStorylineCard({ storyline }: { storyline: RippleStoryline 
             {spanLabel(lead.window_hours)}
           </span>
         </span>
-        <span className="text-sm font-semibold text-text-primary line-clamp-2 group-hover:underline">
+        <span className="text-sm font-semibold text-text-primary line-clamp-3 group-hover:underline">
           {lead.title}
         </span>
         {subject && (
@@ -103,6 +106,9 @@ export function RippleStorylineCard({ storyline }: { storyline: RippleStoryline 
           </span>
           <PointsChange move={lead} />
         </span>
+        {earlier && (
+          <span className="text-xs text-text-secondary-strong">{earlier}</span>
+        )}
       </Link>
       {ripplesHeading && (
         <details className="border-t border-surface-border pt-2">

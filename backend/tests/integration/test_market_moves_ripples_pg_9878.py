@@ -224,6 +224,13 @@ async def test_real_moves_become_storylines_and_planted_glitches_do_not(pg) -> N
             [(FLAT_SINCE, 0.40), (30, 0.60)],
             source="polymarket",
         )
+        # Up eighteen this morning, eleven of it given back in the last hour.
+        # The 40 it started from is older than the hours the route reads, so
+        # it reaches the card only through the lateral read.
+        await world.market(
+            "Will the bridge reopen by spring?",
+            [(FLAT_SINCE, 0.40), (300, 0.58), (30, 0.47)],
+        )
 
         moved = [(FLAT_SINCE, 0.30), (180, 0.60)]
         await world.market("One unconfirmed tick", [(FLAT_SINCE, 0.30), (2, 0.70)])
@@ -251,8 +258,12 @@ async def test_real_moves_become_storylines_and_planted_glitches_do_not(pg) -> N
     payload = await _build(pg)
 
     assert len(pg.statements) == 2
-    assert _leads(payload) == ["NBA Champion", "Will the bill pass this year?"]
-    story, bill = payload["storylines"]
+    assert _leads(payload) == [
+        "NBA Champion",
+        "Will the bill pass this year?",
+        "Will the bridge reopen by spring?",
+    ]
+    story, bill, bridge = payload["storylines"]
     assert story["link"] == "team"
     assert story["label"] == "Thunder"
     assert story["tag"] == "Surging"
@@ -266,6 +277,8 @@ async def test_real_moves_become_storylines_and_planted_glitches_do_not(pg) -> N
         "points": 22,
         "window_hours": 6,
         "tag": "Surging",
+        "earlier_percent": None,
+        "earlier_hours": None,
     }
     assert [(r["title"], r["points"]) for r in story["ripples"]] == [
         ("Western Conference Winner", 15),
@@ -273,8 +286,22 @@ async def test_real_moves_become_storylines_and_planted_glitches_do_not(pg) -> N
     ]
     assert bill["ripples"] == [] and bill["link"] is None
     assert (bill["lead"]["before_percent"], bill["lead"]["now_percent"]) == (40, 60)
+    assert bridge["tag"] == "Reversing" and bridge["ripples"] == []
+    assert bridge["lead"] | {"market_id": 0, "outcome_id": 0} == {
+        "market_id": 0,
+        "outcome_id": 0,
+        "title": "Will the bridge reopen by spring?",
+        "outcome": "Yes",
+        "before_percent": 58,
+        "now_percent": 47,
+        "points": -11,
+        "window_hours": 1,
+        "tag": "Reversing",
+        "earlier_percent": 40,
+        "earlier_hours": 6,
+    }
     assert bill["lead"]["window_hours"] == 1
-    assert payload["considered"]["moves"] == 4
+    assert payload["considered"]["moves"] == 5
     assert payload["generated_at"] == NOW.isoformat()
 
 

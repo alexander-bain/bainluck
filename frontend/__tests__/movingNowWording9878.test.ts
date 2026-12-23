@@ -4,12 +4,14 @@
 // two numbers, and a body it cannot read is an error, never "nothing moved".
 
 import {
+  describeEarlier,
   describeMove,
   describeRipples,
   fetchBreakingRipples,
   isRippleMove,
   moveSubject,
   readBreakingRipples,
+  readMoveAloud,
   spanLabel,
   type RippleMove,
 } from "@/lib/moves/ripples";
@@ -96,6 +98,37 @@ describe("the words for a move", () => {
     );
   });
 
+  it("does not repeat a name the card already prints above the fold", () => {
+    const lead = move({ outcome: "Harbor City" });
+    expect(describeRipples({ ripples: [move()], label: "Harbor City", link: "team", lead })).toBe(
+      "1 related market also moved",
+    );
+    expect(
+      describeRipples({ ripples: [move(), move()], label: "  harbor   CITY ", link: "subject", lead }),
+    ).toBe("2 related markets also moved");
+  });
+
+  it("keeps the name when the card does not print it", () => {
+    // A yes-or-no lead prints no name, so this line is the only place that
+    // says what joins the markets.
+    const yesOrNo = move({ title: "Will Harbor City reach the final?", outcome: "Yes" });
+    expect(describeRipples({ ripples: [move()], label: "Harbor City", link: "team", lead: yesOrNo })).toBe(
+      "Harbor City: 1 related market also moved",
+    );
+    // A longer name that only starts the same is a different name.
+    const another = move({ outcome: "Harbor City Reserves" });
+    expect(describeRipples({ ripples: [move()], label: "Harbor City", link: "team", lead: another })).toBe(
+      "Harbor City: 1 related market also moved",
+    );
+  });
+
+  it("always names the league, which no card prints", () => {
+    const lead = move({ outcome: "Coastal League" });
+    expect(describeRipples({ ripples: [move()], label: "Coastal League", link: "league", lead })).toBe(
+      "1 other Coastal League market moved at the same time",
+    );
+  });
+
   it("does not call markets related when only the league and the timing join them", () => {
     expect(describeRipples({ ripples: [move()], label: "Coastal League", link: "league" })).toBe(
       "1 other Coastal League market moved at the same time",
@@ -112,6 +145,110 @@ describe("the words for a move", () => {
         expect(heading).not.toMatch(/because|after|due to|thanks to|on news|caused|driven|following/i);
       }
     }
+  });
+});
+
+describe("the number a reversal is turning back toward", () => {
+  // 40 a day ago, 58 this morning, 41 now.
+  const fall = move({
+    before_percent: 58,
+    now_percent: 41,
+    points: -17,
+    window_hours: 6,
+    tag: "Reversing",
+    earlier_percent: 40,
+    earlier_hours: 24,
+  });
+
+  it.each([
+    [24, "Was 40% a day ago"],
+    [12, "Was 40% 12 hours ago"],
+    [48, "Was 40% 2 days ago"],
+    [72, "Was 40% 3 days ago"],
+  ])("dates it %i hours back", (hours, line) => {
+    expect(describeEarlier({ ...fall, earlier_hours: hours })).toBe(line);
+  });
+
+  it("words a rise that undoes a fall the same way", () => {
+    const rise = move({
+      before_percent: 42,
+      now_percent: 51,
+      points: 9,
+      window_hours: 1,
+      tag: "Reversing",
+      earlier_percent: 60,
+      earlier_hours: 6,
+    });
+    expect(describeEarlier(rise)).toBe("Was 60% 6 hours ago");
+  });
+
+  it.each([
+    ["a plain rise", { tag: "Surging" }],
+    ["a plain fall", { tag: "Plunging" }],
+    ["no earlier number", { earlier_percent: null }],
+    ["no earlier span", { earlier_hours: null }],
+    ["neither", { earlier_percent: undefined, earlier_hours: undefined }],
+    ["a span no longer than the move's own", { earlier_hours: 6 }],
+    ["a shorter span", { earlier_hours: 1 }],
+    ["a number that shows it was falling all along", { earlier_percent: 70 }],
+    ["a number equal to where the fall began", { earlier_percent: 58 }],
+    ["a fraction", { earlier_percent: 40.5 }],
+    ["text", { earlier_percent: "40" }],
+    ["a number over 100", { earlier_percent: 140 }],
+    ["a negative number", { earlier_percent: -3 }],
+    ["a fractional span", { earlier_hours: 24.5 }],
+    ["a span of zero", { earlier_hours: 0 }],
+    ["a span sent as text", { earlier_hours: "24" }],
+  ])("prints nothing for %s", (_name, changes) => {
+    expect(describeEarlier({ ...fall, ...(changes as object) } as RippleMove)).toBeNull();
+  });
+
+  it("for a rise, the earlier number has to be above where the rise began", () => {
+    const rise = move({
+      before_percent: 42,
+      now_percent: 51,
+      points: 9,
+      window_hours: 1,
+      tag: "Reversing",
+      earlier_hours: 6,
+    });
+    expect(describeEarlier({ ...rise, earlier_percent: 30 })).toBeNull();
+    expect(describeEarlier({ ...rise, earlier_percent: 42 })).toBeNull();
+    expect(describeEarlier({ ...rise, earlier_percent: 43 })).toBe("Was 43% 6 hours ago");
+  });
+
+  it("is read aloud after the move, and only for a reversal", () => {
+    expect(readMoveAloud(fall)).toBe(
+      "League champion, Harbor City: 58% to 41%. Down 17 points in the last 6 hours. It was 40% a day ago.",
+    );
+    expect(readMoveAloud(move())).toBe(
+      "League champion, Harbor City: 30% to 52%. Up 22 points in the last 6 hours.",
+    );
+    expect(readMoveAloud({ ...fall, earlier_percent: 70 })).toBe(
+      "League champion, Harbor City: 58% to 41%. Down 17 points in the last 6 hours.",
+    );
+  });
+
+  it("prints no sign, currency, decimal or cause", () => {
+    for (const hours of [12, 24, 48]) {
+      const line = describeEarlier({ ...fall, earlier_hours: hours }) ?? "";
+      expect(line).not.toMatch(/[+\-−$.]/);
+      expect(line).not.toMatch(/because|after|due to|caused|driven|following|odds|price|bet/i);
+    }
+  });
+
+  it("a move with a bad earlier number is still printed, without the line", () => {
+    const read = readBreakingRipples({
+      storylines: [story({ tag: "Reversing", lead: { ...fall, earlier_percent: "40" } })],
+    });
+    expect(read.storylines).toHaveLength(1);
+    expect(read.storylines[0].lead.now_percent).toBe(41);
+    expect(describeEarlier(read.storylines[0].lead)).toBeNull();
+  });
+
+  it("a good earlier number survives the read", () => {
+    const read = readBreakingRipples({ storylines: [story({ tag: "Reversing", lead: fall })] });
+    expect(describeEarlier(read.storylines[0].lead)).toBe("Was 40% a day ago");
   });
 });
 
