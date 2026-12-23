@@ -901,6 +901,104 @@ class _CandleBook:
         return VenuePoint(ts, probability, book[1], book[2], book[3], book[4])
 
 
+def _settled_on(market: Any, now: datetime) -> datetime | None:
+    """The earliest past instant this row gives for its settlement, or None.
+
+    `resolution_date` is when trading stopped, `settled_at` when we saw the
+    result. A date still ahead of a settled market is a schedule it beat, so it
+    says nothing about when it settled.
+    """
+    from app.utils.kalshi_archive_history import parse_instant
+
+    stamps = (
+        parse_instant(getattr(market, name, None))
+        for name in ("resolution_date", "settled_at")
+    )
+    return min((stamp for stamp in stamps if stamp and stamp <= now), default=None)
+
+
+async def _archive_series(
+    service: Any, market: Any, tickers: Sequence[str], *, now: datetime, stats: dict
+) -> dict[str, list[VenuePoint]]:
+    """An old settled market's hourly prices out of Kalshi's archive, by ticker.
+
+    #12818. Two to three months after a market settles Kalshi moves it out of the
+    addresses the tiers above read, and those then answer 200 with nothing. The
+    chart opened with one point, the result, while the archive held the whole
+    journey. Asked only for contracts those tiers had nothing for, and only for a
+    market that settled before the venue's own cutoff, so an ordinary fill makes
+    no extra request.
+
+    The reads, the cutoff and the price rule are the ones the hourly settled
+    drain already uses. A contract the archive does not hold (404) is an empty
+    answer; anything else that goes wrong, a 429 included, is a `window_errors`,
+    which is what keeps a refusal from being counted as silence
+    (`attempt_reached_the_venue`). No point at or after settlement is kept.
+    """
+    from app.tasks.event_chart_backfill import _dollars
+    from app.tasks.futures_chart_series_fill import REQUEST_PAUSE_SECONDS
+    from app.tasks.kalshi_cliff import (
+        _fetch_historical_candles,
+        _resolve_historical_cutoff,
+    )
+    from app.utils.kalshi_archive_history import (
+        PERIOD_HOUR,
+        archive_candle_price,
+        parse_instant,
+        request_windows,
+    )
+
+    if not callable(getattr(service, "get_historical_market_candlesticks_raw", None)):
+        return {}
+    settled_on = _settled_on(market, now)
+    cutoff, _source = await _resolve_historical_cutoff(service)
+    if settled_on is not None and settled_on >= cutoff:
+        return {}
+    end = settled_on or now
+    listed = parse_instant(getattr(market, "created_at", None))
+    # A row we first stored after the market settled does not say when it opened.
+    windows, _owed = request_windows(
+        listed if listed is not None and listed < end else None, end, PERIOD_HOUR
+    )
+
+    series: dict[str, list[VenuePoint]] = {}
+    for ticker in tickers:
+        points: dict[datetime, VenuePoint] = {}
+        for window in windows:
+            try:
+                candles = await _fetch_historical_candles(
+                    service, ticker, start_ts=window.start_ts, end_ts=window.end_ts
+                )
+            except Exception as exc:  # noqa: BLE001 — one window, not the market
+                stats["window_errors"] = stats.get("window_errors", 0) + 1
+                logger.warning("generic market history: archive window failed for %s: %s",
+                               ticker, str(exc)[:140])
+                if getattr(getattr(exc, "response", None), "status_code", None) == 429:
+                    # The venue asked us to stop. Keep what it already gave.
+                    series[ticker] = [points[at] for at in sorted(points)]
+                    return series
+                continue
+            finally:
+                await asyncio.sleep(REQUEST_PAUSE_SECONDS)
+            stats["archive_requests"] = stats.get("archive_requests", 0) + 1
+            if candles is None:
+                break
+            for candle in candles:
+                at = parse_instant(candle.get("end_period_ts"))
+                price, _basis = archive_candle_price(candle)
+                if at is None or at >= end or price is None or not 0 < price < 1:
+                    continue
+                points[at] = VenuePoint(
+                    at, price,
+                    _dollars(candle.get("yes_bid"), "close_dollars", "close"),
+                    _dollars(candle.get("yes_ask"), "close_dollars", "close"),
+                    _dollars(candle.get("price"), "close_dollars", "close"),
+                    f"kalshi_candle_{PERIOD_HOUR}m",
+                )
+        series[ticker] = [points[at] for at in sorted(points)]
+    return series
+
+
 def _annotate_pairs(
     outcomes: Sequence[Any], entries: dict[int, dict], *, market: Any = None
 ) -> tuple[int, int] | None:
@@ -1165,6 +1263,14 @@ async def build_generic_history(
             stats["candles_seen"] = book.seen
             if book.unpriced:
                 stats["candles_unpriced"] = book.unpriced
+            archived: dict[str, list[VenuePoint]] = {}
+            unanswered = [
+                c["ticker"] for c in contracts.values() if not by_ticker.get(c["ticker"])
+            ]
+            if unanswered and (market.status or "").lower() in _SETTLED_STATUSES:
+                archived = await _archive_series(
+                    kalshi_service, market, unanswered, now=now, stats=stats
+                )
             for outcome in outcomes:
                 contract = contracts.get(outcome.id)
                 if not contract:
@@ -1172,7 +1278,8 @@ async def build_generic_history(
                 layered = by_ticker.get(contract["ticker"], [])
                 entries[outcome.id] = {
                     "contract": contract,
-                    "points": [book.point(contract["ticker"], ts, p) for ts, p in layered],
+                    "points": [book.point(contract["ticker"], ts, p) for ts, p in layered]
+                    or archived.get(contract["ticker"], []),
                 }
         elif market.source == "polymarket" and outcomes:
             if polymarket_service is None:
