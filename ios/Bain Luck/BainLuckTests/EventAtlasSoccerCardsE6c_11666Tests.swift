@@ -346,7 +346,7 @@ final class EventAtlasSoccerCardsE6c_11666Tests: XCTestCase {
         XCTAssertEqual(blendedCard.sourceCount, 1)
         XCTAssertEqual(blendedCard.legs[0].quotedChance ?? 0, 0.54, accuracy: 1e-6)
         let blendedSheet = EventAtlasSoccerCards11666.detailsModel(for: blendedCard.legs[0], card: blendedCard)
-        XCTAssertEqual(blendedSheet.sourceLabel, "Blended")
+        XCTAssertEqual(blendedSheet.sourceLabel, "Combined probability")
 
         // 2. Multiple unblended sources without a blended row withhold probabilities and grade disagreement as Result not confirmed
         let multiDisagreeJSON = """
@@ -388,7 +388,7 @@ final class EventAtlasSoccerCardsE6c_11666Tests: XCTestCase {
         let pendingSheet = EventAtlasSoccerCards11666.detailsModel(for: multiCard.legs[0], card: multiCard)
         XCTAssertEqual(pendingSheet.primaryReadingLabel, "Result")
         XCTAssertEqual(pendingSheet.primaryReadingValue, "Result not confirmed")
-        XCTAssertEqual(pendingSheet.sourceLabel, "2 sources, not blended")
+        XCTAssertEqual(pendingSheet.sourceLabel, "2 sources, not combined")
     }
 
     @MainActor

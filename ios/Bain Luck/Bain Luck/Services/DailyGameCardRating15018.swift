@@ -97,6 +97,21 @@ final class DailyGameCardRatingStore15018: @unchecked Sendable {
         return DailyGameCardRatingVote15018(rawValue: raw)
     }
 
+    /// #16312: the cards whose latest thumb on this device is down. A vote is kept under the day it
+    /// was given, so a card thumbed up on a later day is not in the set.
+    func votedDownCardIds() -> Set<String> {
+        lock.lock()
+        let saved = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix(Self.voteKeyPrefix) }
+        lock.unlock()
+        var latest: [String: String] = [:]
+        for key in saved.keys.sorted() {
+            guard let votes = saved[key] as? [String: String] else { continue }
+            latest.merge(votes) { _, newer in newer }
+        }
+        let down = DailyGameCardRatingVote15018.down.rawValue
+        return Set(latest.filter { $0.value == down }.keys)
+    }
+
     func saveVote(_ vote: DailyGameCardRatingVote15018, day: String, cardId: String) {
         let cleanCardId = cardId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCardId.isEmpty,

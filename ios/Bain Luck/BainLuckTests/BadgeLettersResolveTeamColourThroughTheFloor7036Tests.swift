@@ -197,7 +197,7 @@ final class BadgeLettersResolveTeamColourThroughTheFloor7036Tests: XCTestCase {
     func testTheTeamPagesHeroTileRoutesThroughTheFloor() throws {
         let body = try String(contentsOf: Self.teamDetailURL, encoding: .utf8)
 
-        XCTAssertTrue(body.contains(".fill(Color(hex: TeamDetailTeamColour.logoTileHex(team.primaryColor)))"),
+        XCTAssertTrue(body.contains(".fill(Color(hex: TeamDetailTeamColour.logoTileHex(team.primaryColor, colorScheme: colorScheme)))"),
                       "the team page's identity tile is not resolving through the #7036 floor")
         XCTAssertFalse(body.contains(".fill(Color(hex: team.primaryColor ?? \"#6B7280\"))"),
                        "the team page tile is being filled from the raw primary_color again")
