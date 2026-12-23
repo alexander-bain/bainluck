@@ -83,8 +83,8 @@ MUTANTS: list[tuple[str, str, str, str, pathlib.Path]] = [
         "an odds_api fixture that merely ACQUIRED a market anchor is drained",
         """            or not _start_came_from_a_market(
                 verdict["provenance"],
-                born_from_market=bool(verdict["born_from_market"]),
-                has_schedule_id=bool(verdict["has_schedule_id"]),
+                born_from_market=bool(verdict.get("born_from_market")),
+                has_schedule_id=bool(verdict.get("has_schedule_id", True)),
             )
 """,
         "",

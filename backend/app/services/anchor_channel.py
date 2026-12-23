@@ -1247,12 +1247,16 @@ async def resolve_market_born_duplicates(
     for row in rows:
         verdict = row._mapping
         candidate = verdict["candidate_id"]
+        # The two birth facts matter only when the start says ESPN (#14432), so
+        # they are read with `.get` and a missing one answers "no". A row whose
+        # start a market wrote is decided without them, and a row that lacks them
+        # cannot raise, which would put every ghost on the page back (#6231).
         if (
             verdict["game_anchors"]
             or not _start_came_from_a_market(
                 verdict["provenance"],
-                born_from_market=bool(verdict["born_from_market"]),
-                has_schedule_id=bool(verdict["has_schedule_id"]),
+                born_from_market=bool(verdict.get("born_from_market")),
+                has_schedule_id=bool(verdict.get("has_schedule_id", True)),
             )
             or not verdict["market_anchors"]
             or verdict["unresolved"]
