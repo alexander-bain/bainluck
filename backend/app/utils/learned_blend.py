@@ -82,7 +82,7 @@ def _truth(y):
         raise ValueError("binary outcome required")
 
 
-def by_horizon(readings, *, price_basis):
+def by_horizon(readings, *, price_basis, pregame_four=False):
     """One line for a response builder: payload.update(by_horizon(...)).
 
     Pass a single, already-admitted price population. Never infer a price
@@ -98,6 +98,11 @@ def by_horizon(readings, *, price_basis):
         if not r.event or r.price_basis != price_basis or dt <= 0:
             raise ValueError("unknown event, mixed basis or lookahead")
         key = _horizon(dt / 3600, r.live)
+        if pregame_four:
+            if r.live:
+                raise ValueError("a live price is not pregame")
+            if dt < 86400:
+                key = "<24h"
         fact = (r.won, _clock(r.settled_at))
         if truth.setdefault(r.event, fact) != fact or r.event in cells[key]:
             raise ValueError("duplicate or conflicting outcome")
@@ -107,7 +112,8 @@ def by_horizon(readings, *, price_basis):
             *_loss(r.probability, r.won),
         )
     out: dict[str, HorizonCell] = {}
-    for key in HORIZONS:
+    keys = (*HORIZONS[:3], "<24h") if pregame_four else HORIZONS
+    for key in keys:
         values = cells[key].values()
         n = len(values)
         stats = (
@@ -142,13 +148,15 @@ class Snapshot:
     cluster: str
     category: str
     as_of: datetime
-    scheduled_result: datetime
+    scheduled_result: datetime | None
     live: bool
     quotes: tuple[Quote, ...]
     price_basis: str
     commence_time: datetime | None = None
     commence_time_source: str | None = None
     event_tags: tuple[str, ...] = ()
+    # Publication revisions freeze phase but do not freeze a scheduled result.
+    phase_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,7 +178,12 @@ def _features(s):
     ):
         raise ValueError("missing context or price basis")
     t = _clock(s.as_of)
-    h = _horizon((_clock(s.scheduled_result) - t) / 3600, s.live)
+    if s.phase_only:
+        if s.live is not False or s.scheduled_result is not None:
+            raise ValueError("phase-only requires a pregame quote without a schedule")
+        h = "pregame"
+    else:
+        h = _horizon((_clock(s.scheduled_result) - t) / 3600, s.live)
     bag = {}
     context = {}
     for q in s.quotes:
