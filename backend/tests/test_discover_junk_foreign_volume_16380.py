@@ -221,6 +221,91 @@ CONTESTS = [
     for contest in ("election", "race", "vote", "runoff")
 ]
 NEXT_LEADERS = ["next president", "next prime minister"]
+# One prediction, many wordings: the next leader goes to an event. None of them
+# asks who the next leader will be.
+WAYS_TO_BE_SOMEWHERE = [
+    "attend",
+    "be at",
+    "be present at",
+    "be in attendance at",
+    "be there for",
+    "be on hand for",
+    "be on stage at",
+    "be on 60 Minutes before",
+    "be at the 2026 edition of",
+    "be courtside at",
+    "be ringside at",
+    "be pitchside at",
+    "be inside the stadium for",
+    "be among the guests at",
+    "be among the dignitaries at",
+    "be amongst the spectators at",
+    "be among Brazil's guests at",
+    "be one of the guests at",
+    "be a guest at",
+    "be an honoured guest at",
+    "be the guest of honour at",
+    "be the US president's guest at",
+    "be Brazil's guest at",
+    "be a spectator at",
+    "be a visitor to",
+    "be a speaker at",
+    "be seen at",
+    "be spotted at",
+    "be photographed at",
+    "be pictured at",
+    "be absent from",
+]
+# These say who the next leader will be, though the first word could open a place.
+DESCRIPTIONS_THAT_START_LIKE_A_PLACE = [
+    "at least 50",
+    "at most 45 years old",
+    "in their 40s",
+    "in her fifties",
+    "in favour of rejoining",
+    "in favor of rejoining",
+    "in office by June",
+    "in power on New Year's Day",
+    "in opposition today",
+    "in a coalition with the Greens",
+    "in the Liberal Party",
+    "on the left",
+    "on the far right",
+    "on the centre-left",
+    "on the ballot in 2032",
+    "under 50",
+    "from the opposition",
+    "seen as a moderate",
+    "among the current candidates",
+    "a former Speaker",
+]
+# A date after "be" still asks who holds the job on that date. The day comes
+# first or is spelled out here, because the wall-clock scan (#12252) reads a
+# month followed by a number in a test file as a calendar date.
+DATES_THAT_START_LIKE_A_PLACE = [
+    "in 2027",
+    "in 5 years",
+    "in March",
+    "in Q1",
+    "in the next 12 months",
+    "in the coming year",
+    "in weeks",
+    "on January the 1st, 2028",
+    "on 31 Dec.",
+    "on 1 January 2028",
+    "on the 1st of January",
+    "on election day",
+    "on election night",
+    "on inauguration day",
+    "on New Year's Day 2028",
+    "at the end of 2027",
+    "at the start of next year",
+    "at the beginning of 2028",
+    "at the close of 2027",
+    "at year-end",
+    "at the time of the next census",
+    "at midnight on New Year's Eve",
+]
 
 
 @pytest.mark.parametrize(
@@ -323,11 +408,143 @@ class TestWordOrderNeverChangesTheAnswer:
         answers = {**person_first, **office_first}
         assert [title for title, junk in answers.items() if not junk] == []
 
-    def test_where_the_next_leader_comes_from_is_refused(self, country: str) -> None:
-        answers = self._answers(
-            "Will {} come from the governing party?", NEXT_LEADERS, country
-        )
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            "{} to be WHO?",
+            "{} will be WHO",
+            "{} will not be WHO",
+            "{} won't be WHO",
+            "{} won\u2019t be WHO",
+            "{} would be WHO?",
+            "{} is WHO",
+            "Chance {} will be WHO",
+            "Chance {} will not be WHO",
+            "Chance {} won't be WHO",
+            "Chance {} won\u2019t be WHO",
+            "Chance {} would be WHO",
+            "Chance {} is WHO",
+        ],
+    )
+    def test_a_helping_verb_before_be_changes_nothing(
+        self, frame: str, country: str
+    ) -> None:
+        answers: dict[str, bool] = {}
+        for who in ("a woman", "a former mayor", "someone under 50"):
+            answers |= self._answers(frame.replace("WHO", who), NEXT_LEADERS, country)
         assert [title for title, junk in answers.items() if not junk] == []
+
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            "Will {} come from the governing party?",
+            "Will {} belong to the governing party?",
+            "{} will come from the governing party",
+            "{} to belong to the governing party?",
+        ],
+    )
+    def test_where_the_next_leader_comes_from_is_refused(
+        self, frame: str, country: str
+    ) -> None:
+        answers = self._answers(frame, NEXT_LEADERS, country)
+        assert [title for title, junk in answers.items() if not junk] == []
+
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            "Will {} {} the World Cup final?",
+            "{} to {} the World Cup final?",
+            "{} will {} the World Cup final",
+            "Chance {} will {} the World Cup final",
+        ],
+    )
+    def test_where_the_next_leader_will_be_passes(
+        self, frame: str, country: str
+    ) -> None:
+        answers: dict[str, bool] = {}
+        for being_there in WAYS_TO_BE_SOMEWHERE:
+            answers |= self._answers(
+                frame.format("{}", being_there), NEXT_LEADERS, country
+            )
+        assert len(answers) == len(WAYS_TO_BE_SOMEWHERE) * len(NEXT_LEADERS) * 4
+        assert [title for title, junk in answers.items() if junk] == []
+
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            "Will {} be in Washington next spring?",
+            "Will {} be in Mar-a-Lago next spring?",
+            "Will {} be at Mar-a-Lago next spring?",
+            "Will {} be at the 2026 World Cup final?",
+            "Will {} be in the stadium for the World Cup final?",
+            "Chance {} is at the World Cup final",
+            "Chance {} is present at the World Cup final",
+            "Chance {} is in attendance at the World Cup final",
+        ],
+    )
+    def test_being_in_a_place_passes_like_visiting_it(
+        self, frame: str, country: str
+    ) -> None:
+        answers = self._answers(frame, NEXT_LEADERS, country)
+        assert [title for title, junk in answers.items() if junk] == []
+
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            "Will {} be WHO?",
+            "Chance {} is WHO",
+            "{} to be WHO?",
+            "{} will be WHO",
+            "{} is WHO",
+        ],
+    )
+    def test_a_description_that_starts_like_a_place_is_refused(
+        self, frame: str, country: str
+    ) -> None:
+        answers: dict[str, bool] = {}
+        for who in DESCRIPTIONS_THAT_START_LIKE_A_PLACE:
+            answers |= self._answers(frame.replace("WHO", who), NEXT_LEADERS, country)
+        assert [title for title, junk in answers.items() if not junk] == []
+
+    @pytest.mark.parametrize(
+        "frame", ["Who will {} be WHEN?", "Who {} is WHEN", "Who {} will be WHEN"]
+    )
+    def test_a_date_after_be_still_asks_who(self, frame: str, country: str) -> None:
+        answers: dict[str, bool] = {}
+        for when in DATES_THAT_START_LIKE_A_PLACE:
+            answers |= self._answers(frame.replace("WHEN", when), NEXT_LEADERS, country)
+        assert [title for title, junk in answers.items() if not junk] == []
+
+    @pytest.mark.parametrize(
+        ("frame", "junk"),
+        [
+            ("{}?", True),
+            ("{}", True),
+            ("{} in 2027?", True),
+            ("{} before 2028?", True),
+            ("{} to be a woman?", True),
+            ("{} to be from the governing party?", True),
+            ("{} to come from the governing party?", True),
+            ("{} will be a woman", True),
+            ("{} is a woman", True),
+            ("{} will come from the governing party", True),
+            ("{} to attend the World Cup final?", False),
+            ("{} to be at the World Cup final?", False),
+            ("{} to open the World Cup final?", False),
+            ("Will {} open the World Cup final?", False),
+            ("{} will open the World Cup final", False),
+            ("{} will be at the World Cup final", False),
+            ("{} will not be at the World Cup final", False),
+            ("{} won't be at the World Cup final", False),
+            ("{} would be at the World Cup final", False),
+            ("{} is at the World Cup final", False),
+        ],
+    )
+    def test_a_headline_that_leads_with_the_office_follows_the_same_rule(
+        self, frame: str, junk: bool, country: str
+    ) -> None:
+        answers = self._answers(frame, NEXT_LEADERS, country)
+        assert [title for title, got in answers.items() if got is not junk] == []
 
 
 def test_no_word_order_changes_any_answer() -> None:
@@ -726,6 +943,26 @@ class TestSalienceBoostReader:
             == 0.0
         )
 
+    @pytest.mark.parametrize(
+        "office", ["{}'s next president", "the next president of {}"]
+    )
+    @pytest.mark.parametrize("country", ["France", "Brazil", "South Korea"])
+    def test_every_way_to_be_at_an_event_earns_the_same_boost(
+        self, office: str, country: str
+    ) -> None:
+        who = office.format(country)
+        boosts = {
+            way: compute_non_fresh_salience_boost(
+                f"Will {who} {way} the World Cup final?",
+                "politics",
+                volume_24h=VOLUME,
+                top_prob=0.5,
+            )
+            for way in WAYS_TO_BE_SOMEWHERE
+        }
+        assert boosts["attend"] > 0.0
+        assert boosts == dict.fromkeys(WAYS_TO_BE_SOMEWHERE, boosts["attend"])
+
     def test_missing_sports_volume_still_boosts_without_volume_points(self) -> None:
         boosted = compute_non_fresh_salience_boost(
             "NFL Super Bowl Winner", "football", volume_24h=None, top_prob=0.5
@@ -793,7 +1030,10 @@ class TestPairBundleReader:
         [
             ("Will a woman be Canada's next prime minister?", 0),
             ("Will Canada's next prime minister be a woman?", 0),
+            ("Will Canada's next prime minister be at least 50?", 0),
+            ("Who will Canada's next prime minister be in 2027?", 0),
             ("Will Canada's next prime minister visit Washington?", 1),
+            ("Will Canada's next prime minister be in Washington next spring?", 1),
         ],
     )
     def test_both_ways_to_ask_who_gets_the_job_are_dropped(
@@ -804,6 +1044,38 @@ class TestPairBundleReader:
             title="Will Canada's inflation rate fall in 2027?", category="politics"
         )
         assert self._count(candidates) == kept
+
+    # The pair reader links two markets by a shared name, and it reads "Canada's"
+    # and "Canada" as different names. Each office form gets a partner it links to.
+    @pytest.mark.parametrize(
+        ("partner", "office"),
+        [
+            ("Will Canada's inflation rate fall in 2027?", "Canada's next president"),
+            (
+                "Will Canada's inflation rate fall in 2027?",
+                "Canada's next prime minister",
+            ),
+            (
+                "Will inflation in Canada fall in 2027?",
+                "the next prime minister of Canada",
+            ),
+            ("Will inflation in Canada fall in 2027?", "the next president of Canada"),
+        ],
+    )
+    @pytest.mark.parametrize("flipped", [False, True], ids=["as given", "flipped"])
+    def test_every_way_to_be_at_an_event_pairs_like_attending(
+        self, partner: str, office: str, flipped: bool
+    ) -> None:
+        counts = {}
+        for way in WAYS_TO_BE_SOMEWHERE:
+            candidates = self._pair(
+                title=f"Will {office} {way} the World Cup final?", category="politics"
+            )
+            candidates[0].update(title=partner, category="politics")
+            if flipped:
+                candidates.reverse()
+            counts[way] = self._count(candidates)
+        assert counts == dict.fromkeys(WAYS_TO_BE_SOMEWHERE, 1)
 
 
 class TestFeedReader:
@@ -975,21 +1247,59 @@ class TestFeedReader:
                         "Will Canada's next prime minister visit Washington?",
                         "politics",
                     ),
+                    (
+                        18,
+                        "Will Canada's next prime minister attend the final?",
+                        "politics",
+                    ),
+                    (
+                        19,
+                        "Will Canada's next prime minister be at the final?",
+                        "politics",
+                    ),
+                    (
+                        20,
+                        "Will Canada's next prime minister be present at the final?",
+                        "politics",
+                    ),
+                    (
+                        21,
+                        "Will the next prime minister of Canada attend the final?",
+                        "politics",
+                    ),
+                    (
+                        22,
+                        "Will the next prime minister of Canada be at the final?",
+                        "politics",
+                    ),
+                    (
+                        23,
+                        "Who will Canada's next prime minister be in 2027?",
+                        "politics",
+                    ),
+                    (
+                        24,
+                        "Will Canada's next prime minister be at least 50?",
+                        "politics",
+                    ),
                 )
             ),
         ]
         off = await self._rank_scores(monkeypatch, markets, switch_on=False)
         on = await self._rank_scores(monkeypatch, markets, switch_on=True)
 
-        assert set(off) == set(on) == set(range(1, 18))
+        assert set(off) == set(on) == set(range(1, 25))
         # Refused: 20 points off, and no boost.
-        for refused in (1, 2, 6, 7, 8, 12, 15, 16):
+        for refused in (1, 2, 6, 7, 8, 12, 15, 16, 23, 24):
             assert on[refused] == pytest.approx(off[refused] - 20.0), refused
         # Traded, sportsbook, US and diplomacy markets are never marked down.
         assert on[3] > off[3]
         assert on[4] > off[4]
-        for spared in (5, 9, 10, 11, 13, 14, 17):
+        for spared in (5, 9, 10, 11, 13, 14, 17, 18, 19, 20, 21, 22):
             assert on[spared] >= off[spared], spared
+        # Going to an event scores the same however the title says it.
+        assert off[18] == off[19] == off[20] == off[21] == off[22]
+        assert on[18] == on[19] == on[20] == on[21] == on[22] > off[18]
 
 
 class TestEveryReaderIsKnown:

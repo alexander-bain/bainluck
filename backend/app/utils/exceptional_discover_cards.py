@@ -1270,6 +1270,32 @@ _SHARED_JOB = r"(?:pm|chancellor|premier(?!\s+(?:league|liha|liga)))"
 _RACE_FOR_JOB = (
     r"(?:race|vote|contest)\s+for\s+(?:next\s+)?(?:president|presidency|prime\s+minister)"
 )
+# After "be": where the next leader is, not who it is. "Be at the final" is the
+# same prediction as "attend the final". The same small words also open a date
+# ("in 2027", "on January 1", "at the end of the year") or a description ("at
+# least 50", "in their 40s", "on the left"), and those still ask who it will be.
+_MONTH_NAME = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?![\w-])"
+)
+_BE_SOMEWHERE = (
+    r"(?:at(?!\s+(?:least|most|end|start|beginning|close|time|year|midnight)\b)|"
+    rf"in(?!\s+(?:\d|q[1-4]\b|{_MONTH_NAME}|"
+    r"(?:(?:next|coming)\s+)?(?:\d+\s+)?(?:years?|months?|weeks?|days?)\b|"
+    r"(?:his|her|their)\s|favou?r\b|office\b|power\b|opposition\b|"
+    rf"(?:a\s+)?coalition\b|(?:@\s+)?{_FOREIGN_PARTY}\W*$))|"
+    rf"on(?!\s+(?:(?:\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?)?{_MONTH_NAME}|"
+    r"(?:election|inauguration)\s+(?:day|night)\b|new\s+year|ballot\b|"
+    r"(?:(?:far|hard|cent(?:re|er))[\s-]+)?(?:left|right)\b))|"
+    r"present|absent|there|inside|courtside|ringside|pitchside|"
+    r"seen(?!\s+as\b)|spotted|photographed|pictured|"
+    # "A guest at", "among the dignitaries at", "the host's guest at".
+    r"(?:[\w.'’@-]+\s+){0,3}?"
+    r"(?:guests?|spectators?|visitors?|dignitaries|speakers?\s+at))\b"
+)
+# Between the office and its verb: "to be", "will be", "won't be".
+_AUXILIARY = r"(?:to|will(?:\s+not)?|would|won['’]t)"
 _COUNTRY_LAST_RE = re.compile(
     rf"(?<!\w)((?:{_RACE_FOR_JOB}|(?:{_ELECTION_WORD}\s+){{0,4}}(?:election\s+)?"
     rf"(?:{_CONTEST}|president|presidency|prime\s+minister|government|{_SHARED_JOB}))"
@@ -1324,12 +1350,19 @@ _FOREIGN_NATIONAL_ELECTION_RE = re.compile(
     rf"most\s+seats\s+in\s+@|seats?\s+will\s+{_FOREIGN_PARTY}|"
     # Who will hold the job. "Next" counts where the title asks who it will be,
     # not where it names a guest: "Will the next president of France visit?"
-    r"(?:^|(?<=:\s)|(?:be|become|becomes|is|elected|named|appointed|party\s+of)\s+)"
+    r"(?:be|become|becomes|is|elected|named|appointed|party\s+of)\s+"
     rf"(?:(?:@\s+)?(?:20\d\d\s+)?next\s+{_FOREIGN_JOB}|"
     rf"@\s+(?:20\d\d\s+)?next\s+(?:president|{_SHARED_JOB}))|"
+    # The office as the whole subject: "Next President of France?" With a verb
+    # after it the next rule decides: "Next President of France to visit?"
+    r"(?:^|(?<=:\s))"
+    rf"(?:(?:@\s+)?(?:20\d\d\s+)?next\s+{_FOREIGN_JOB}|"
+    rf"@\s+(?:20\d\d\s+)?next\s+(?:president|{_SHARED_JOB}))"
+    rf"(?!\s+(?:{_AUXILIARY}|is)\s)|"
     # The same with the office first: "Will France's next president be a woman?"
     rf"(?:(?:@\s+)?next\s+{_FOREIGN_JOB}|@\s+next\s+(?:president|{_SHARED_JOB}))"
-    r"\s+(?:be|is|come\s+from|belong\s+to)|"
+    rf"\s+(?:{_AUXILIARY}\s+)?"
+    rf"(?:(?:be|is)(?!\s+{_BE_SOMEWHERE})|come\s+from|belong\s+to)|"
     r"(?:become|becomes|(?:re-?)?elected(?:\s+as)?|sworn\s+in\s+as|inaugurated(?:\s+as)?)\s+"
     rf"(?:(?:@\s+)?(?:next\s+)?{_FOREIGN_JOB}|@\s+(?:next\s+)?(?:president|{_SHARED_JOB}))|"
     # Keeping or losing the job. This leaves presidents out: "Putin out as
