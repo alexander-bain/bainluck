@@ -826,7 +826,7 @@ struct FuturesDetailView: View {
                         Text("Updated")
                             .font(.system(size: text12Size12312, weight: .medium))
                             .foregroundStyle(DS.textMuted)
-                        Text("\(date, format: .dateTime.month(.abbreviated).day().hour().minute()) \(clockZoneLabel(for: date))")
+                        Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
                             .font(.system(size: text12Size12312, weight: .semibold, design: .monospaced))
                             .foregroundStyle(DS.textMuted)
                             .fixedSize(horizontal: false, vertical: true)

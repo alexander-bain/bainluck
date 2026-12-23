@@ -61,15 +61,15 @@ nonisolated struct LiveUpdateStream: Equatable {
         SourceLabels.label(for: source) ?? "Another venue"
     }
 
-    /// The receipt time to the second, local time: 2:57:03 PM PT (#12938: seconds, no hundredths).
+    /// The receipt time to the second, local time: 2:57:03 PM (#12938: seconds, no hundredths).
     static func timeText(_ date: Date, timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let parts = calendar.dateComponents([.hour, .minute, .second], from: date)
         let hour24 = parts.hour ?? 0
         let hour = hour24 % 12 == 0 ? 12 : hour24 % 12
-        return String(format: "%d:%02d:%02d %@ %@", hour, parts.minute ?? 0, parts.second ?? 0,
-                      hour24 < 12 ? "AM" : "PM", clockZoneLabel(for: date, in: timeZone))
+        return String(format: "%d:%02d:%02d %@", hour, parts.minute ?? 0, parts.second ?? 0,
+                      hour24 < 12 ? "AM" : "PM")
     }
 
     /// Collapses consecutive rows sharing the same printed venue and probability

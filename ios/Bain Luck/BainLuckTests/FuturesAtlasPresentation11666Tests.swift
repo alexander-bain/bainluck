@@ -493,7 +493,7 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
         )
         let agedPage = FuturesAtlasPresentation11666.build(market: agedOneLeg, now: referenceNow, timeZone: ptZone)
         XCTAssertEqual(agedPage.header.primaryDisplay.primaryLabel, "58%")
-        XCTAssertEqual(agedPage.header.primaryDisplay.asOfText, "As of 5:00 PM PT")
+        XCTAssertEqual(agedPage.header.primaryDisplay.asOfText, "As of 5:00 PM")
 
         let unpricedOneLeg = makeMarket(
             id: 109918,
@@ -576,7 +576,7 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
             timeZone: ptZone
         )
         XCTAssertEqual(agedPickedPresentation.header.primaryDisplay.primaryLabel, "16%")
-        XCTAssertEqual(agedPickedPresentation.header.primaryDisplay.asOfText, "As of 5:00 PM PT")
+        XCTAssertEqual(agedPickedPresentation.header.primaryDisplay.asOfText, "As of 5:00 PM")
         let agedExpectation = try XCTUnwrap(
             FuturesAtlasPresentation11666.chartExpectation(
                 market: market,
@@ -660,7 +660,7 @@ final class FuturesAtlasPresentation11666Tests: XCTestCase {
         let presentation = FuturesAtlasPresentation11666.build(market: market, now: referenceNow, timeZone: ptZone)
         XCTAssertEqual(presentation.header.selectedOutcomeId, 1594085)
         XCTAssertEqual(presentation.header.primaryDisplay.primaryLabel, "92%")
-        XCTAssertEqual(presentation.header.primaryDisplay.asOfText, "As of 4:35 PM PT")
+        XCTAssertEqual(presentation.header.primaryDisplay.asOfText, "As of 4:35 PM")
         XCTAssertNil(presentation.header.recordedAtText)
 
         let withheldIds = FuturesAtlasPresentation11666.withheldCurrentOutcomeIds(presentation: presentation)
