@@ -422,7 +422,7 @@ export function ChallengeModal({
             <div>
               <div className="text-sm font-black text-text-primary">Today’s Challenge</div>
               <div className="text-xs text-text-muted">
-                {completed ? "Set complete" : `Card ${Math.min(currentIndex + 1, goal)} of ${goal}`}
+                {completed ? "Set complete" : `Question ${Math.min(currentIndex + 1, goal)} of ${goal}`}
               </div>
             </div>
             <button

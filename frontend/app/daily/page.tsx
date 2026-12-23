@@ -648,7 +648,7 @@ function QuestionCard({
       <div className="border-b border-surface-border bg-surface-elevated px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold uppercase tracking-wide text-text-muted">
-            Card {index + 1} of {total}
+            Question {index + 1} of {total}
           </span>
           <span className="rounded-full bg-surface-card px-2.5 py-1 text-xs font-semibold text-text-secondary">
             {categoryLabel(question)}

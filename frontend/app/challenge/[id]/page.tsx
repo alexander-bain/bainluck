@@ -357,7 +357,7 @@ export default function ChallengePage({ params }: ChallengePageProps) {
 
             <div className="mt-5">
               <div className="mb-2 flex items-center justify-between text-xs font-semibold text-text-muted">
-                <span>Card 1 of 1</span>
+                <span>Question 1 of 1</span>
                 <span>{isAccepted ? "Accepted" : "Awaiting your guess"}</span>
               </div>
               <div className="h-2 overflow-hidden rounded-lg bg-surface-elevated">

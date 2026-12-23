@@ -51,7 +51,7 @@ const RULES: Rule[] = [
   { id: "sharp", pattern: /\bsharp(s|er|est|ly)?\b/i, say: "another word: this one is a betting word" },
   { id: "curated", pattern: /\bcurat(e|es|ed|ing|ion)\b/i, say: '"picked" or "chosen"' },
   { id: "over-under", pattern: /\bo\/u\b|\bover\s*[/-]\s*unders?\b/i, say: '"at least N" (`lib/atLeastLine.ts`)' },
-  { id: "question", pattern: /\bquestions?\b/i, say: '"card" in a game, "market" for a market' },
+  { id: "question", pattern: /\bquestions?\b/i, say: '"card" in a game, "market" for a market ("Question 1 of 5" stays: 148: A)' },
   { id: "venue", pattern: /\b(Kalshi|Polymarket)\b/, say: "the market, not the venue's name; a source label may name it" },
   { id: "clock", pattern: /\d (AM|PM)\b(?! (PT|UTC)\b)|^[AP]M$/, say: "the time and its zone (`withReaderZone` in `lib/readerClock.ts`)" },
 ];
@@ -66,6 +66,7 @@ const ALWAYS_FINE = [
   /\bone clean number, thoughtfully blended from\b/gi,
 ];
 
+const KEPT = "the owner kept this wording (148: A, #12538)";
 const GOODS = "the price of goods in the world, which is what the market is about (ruling 138)";
 const FOUNDER = "the owner's founder story; readers get it only if the older About page is switched back on";
 const BY_SOURCE = "this paragraph is about how the two sources differ (Atlas's Keep rows on #14670)";
@@ -92,6 +93,10 @@ const ALLOWED: { file: string; words: string; why: string; elsewhere?: true }[] 
   { file: "components/economics/EconomicsAtlasView.tsx", words: "Gas, oil, and the price at the pump", why: GOODS },
   { file: "components/economics/EconomicsAtlasView.tsx", words: "Gas price", why: GOODS },
   { file: "components/economics/EconomicsAtlasView.tsx", words: "Metal price", why: GOODS },
+  { file: "app/economics/page.tsx", words: "The big macro question", why: KEPT },
+  { file: "app/daily/page.tsx", words: "Question", why: KEPT }, // "Question {index + 1} of {total}"
+  { file: "app/discover/page.tsx", words: "Question ${…} of ${…}", why: KEPT },
+  { file: "app/challenge/[id]/page.tsx", words: "Question 1 of 1", why: KEPT },
   { file: "app/politics/page.tsx", words: "translates prediction-market prices into probabilities", why: TRADES },
   { file: "lib/archiveHistory.ts", words: "trade and quoted prices", why: TRADES },
   { file: "lib/archiveHistory.ts", words: "quoted prices (no trades)", why: TRADES },
@@ -305,7 +310,7 @@ describe("#14670 — ruled-out words", () => {
     expect(seen('setMessage("Could not lock your pick. Your pick is locked");')).toEqual(["bet"]);
     expect(seen("const label = `${player} O/U ${line}`;")).toEqual(["over-under"]);
     expect(seen('const note = "Read from Kalshi and Polymarket each hour.";')).toEqual(["venue"]);
-    expect(seen('const a = { title: "Bain Luck blend", dek: "Question 1 of 5" };')).toEqual(["blend", "question"]);
+    expect(seen('const a = { title: "Bain Luck blend", dek: "Next question" };')).toEqual(["blend", "question"]);
     // Code, a source credit, and the promise.
     expect(seen('const a = <p className="price edge" data-price-state="dark">Kalshi 62%</p>;')).toEqual([]);
     expect(seen('import x from "@/lib/blend"; type T = "price question"; track("price cohort");')).toEqual([]);
