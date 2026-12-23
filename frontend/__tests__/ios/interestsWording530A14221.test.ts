@@ -10,13 +10,14 @@ const ONBOARDING_MODELS_PATH = path.resolve(
   "../../../ios/Bain Luck/Bain Luck/Models/OnboardingModels.swift"
 );
 
-describe("#14221 Decision 530: A and #14346 Decision 548: A — Your Interests spells out its four choices", () => {
+describe("#14221 Decision 530: A — Your Interests spells out choices and dark explanation", () => {
   const prefsSource = fs.readFileSync(PREFS_VIEW_PATH, "utf8");
   const modelsSource = fs.readFileSync(ONBOARDING_MODELS_PATH, "utf8");
 
-  it("says how much of each the reader sees, and no longer promises that nothing is hidden", () => {
-    expect(prefsSource).toContain('"How much of each you see on Discover."');
-    expect(prefsSource).not.toContain("Nothing is hidden");
+  it("replaces the old grey subtitle with the dark Decision 530: A sentence", () => {
+    expect(prefsSource).toContain(
+      '"More or less of each on Discover. Nothing is hidden."'
+    );
     expect(prefsSource).not.toContain('"More or less of a whole category"');
     expect(prefsSource).toMatch(
       /Text\(Self\.interestsExplanationCopy14221\)\s*\n\s*\.font\(\.subheadline\)\s*\n\s*\.foregroundStyle\(\.primary\)/
@@ -24,10 +25,10 @@ describe("#14221 Decision 530: A and #14346 Decision 548: A — Your Interests s
   });
 
   it("uses the full AffinityLevel.label strings everywhere in Your Interests instead of shortLabel", () => {
-    expect(modelsSource).toContain('case .more: "More"');
-    expect(modelsSource).toContain('case .normal: "Normal"');
-    expect(modelsSource).toContain('case .less: "Less"');
-    expect(modelsSource).toContain('case .hide: "Hide"');
+    expect(modelsSource).toContain('case .loveIt: "Love it"');
+    expect(modelsSource).toContain('case .bigMoments: "Big moments"');
+    expect(modelsSource).toContain('case .ifWild: "If wild"');
+    expect(modelsSource).toContain('case .nah: "Nah"');
 
     expect(prefsSource).toContain("Text(level.label)");
     expect(prefsSource).not.toContain("shortLabel");
@@ -40,21 +41,5 @@ describe("#14221 Decision 530: A and #14346 Decision 548: A — Your Interests s
     );
     expect(sectionMatch).not.toBeNull();
     expect(sectionMatch![0]).not.toContain("Circle()");
-  });
-
-  it("stores the same four numbers as the website, so a choice made on one shows on the other (#14346)", () => {
-    const webPage = fs.readFileSync(
-      path.resolve(__dirname, "../../app/preferences/page.tsx"),
-      "utf8"
-    );
-    for (const [level, stored] of [
-      ["More", "1.0"],
-      ["Normal", "0.3"],
-      ["Less", "0.1"],
-      ["Hide", "-1.0"],
-    ]) {
-      expect(webPage).toContain(`{ label: "${level}", value: ${stored} }`);
-      expect(modelsSource).toContain(`case ${level.toLowerCase()} = ${stored}`);
-    }
   });
 });

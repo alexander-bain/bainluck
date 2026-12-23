@@ -362,6 +362,7 @@ struct FuturesDetailView: View {
                                     }
 
                                     outcomesSection(market)
+                                    relatedBoardLink15292(market)
                                 }
                                 .padding()
                                 .padding(.bottom, Self.bottomClearance(horizontalSizeClass: horizontalSizeClass))
@@ -422,6 +423,36 @@ struct FuturesDetailView: View {
         }
     }
 
+    /// #15292 — opens the second board Search folded under this one. Nothing is drawn
+    /// when the reply names none.
+    @ViewBuilder
+    private func relatedBoardLink15292(_ market: FuturesMarketDetail) -> some View {
+        if let related = market.relatedBoard {
+            NavigationLink(value: Route.futuresDetail(id: related.id)) {
+                Text(Self.relatedBoardLine15292(related))
+                    .font(.subheadline)
+                    .underline()
+                    .foregroundStyle(DS.textPrimary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("related-board-link")
+        }
+    }
+
+    /// #15292 — the website's words (`RelatedBoardLine.tsx`). No second number, because
+    /// the two boards are never blended, and no venue name. Without a closing date the
+    /// line leaves the date out.
+    static func relatedBoardLine15292(_ board: FuturesRelatedBoardRef) -> String {
+        guard let day = CalendarDeadline.format(board.closes, style: .monthDayYear) else {
+            return "Related: a second board for this player."
+        }
+        return "Related: a second board for this player, closing \(day)."
+    }
+
     // MARK: - Hero Section
 
     private func heroSection(_ market: FuturesMarketDetail) -> some View {
@@ -433,7 +464,6 @@ struct FuturesDetailView: View {
         let heroPercent = leader.flatMap { futuresDetailRenderedPercents(market.outcomes)[$0.id] }
         // #698: a settled hero whose result is unknown prints no price as if live.
         let heroResultUnknown = leader.map { SettledResultDisplay698.isUnknown($0, in: market) } ?? false
-        let heroVoided = leader.map { SettledResultDisplay698.isVoided($0, in: market) } ?? false
 
         // #7074, the second instance. The Discover card had this exact shape — a
         // backdrop pinned to a height, a sibling overlay free to exceed it, and a
@@ -525,7 +555,7 @@ struct FuturesDetailView: View {
 
             // Probability + movement
             if heroResultUnknown {
-                Text(heroVoided ? SettledResultDisplay698.voidedWords : "Result unknown")
+                Text("Result unknown")
                     .font(.system(size: heroUnknownSize12312, weight: .bold))
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1352,13 +1382,6 @@ struct FuturesDetailView: View {
             }
             .multilineTextAlignment(.trailing)
             .fixedSize(horizontal: false, vertical: true)
-        case .voided:
-            // #12656: called off. No Won/Lost, no last price, no tint.
-            Text(SettledResultDisplay698.voidedWords)
-                .font(.system(size: body15Size12312, weight: .medium))
-                .foregroundStyle(DS.textSecondary)
-                .multilineTextAlignment(.trailing)
-                .fixedSize(horizontal: false, vertical: true)
         case .none:
             if isOut {
                 Text("Out")
