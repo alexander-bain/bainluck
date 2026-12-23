@@ -2,6 +2,7 @@
 # Run the complete iPhone unit/UI test scheme (`BainLuckTests`) once on a disposable
 # iPhone simulator on a hosted macOS runner without any test-selection subset filters.
 set -euo pipefail
+export SWEEP_T0="$(date +%s)"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${NIGHTLY_IPHONE_OUT:-$ROOT/build/nightly-iphone-tests}"
@@ -87,33 +88,8 @@ xcodebuild -resolvePackageDependencies \
   > "$OUT/resolve.log" 2>&1
 
 set +e
-xcodebuild test \
-  -project "$ROOT/ios/Bain Luck/Bain Luck.xcodeproj" \
-  -scheme BainLuckTests \
-  -configuration Debug \
-  -destination "platform=iOS Simulator,id=$SIM_UDID" \
-  -derivedDataPath "$DERIVED" \
-  -resultBundlePath "$RESULT_BUNDLE" \
-  -parallel-testing-enabled NO \
-  -jobs 2 \
-  -collect-test-diagnostics never \
-  -test-timeouts-enabled YES \
-  -maximum-test-execution-time-allowance 180 \
-  CODE_SIGNING_ALLOWED=NO \
-  'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' \
-  > "$OUT/tests.log" 2>&1
-TEST_EXIT=$?
-set -e
-
-printf '%s\n' "$TEST_EXIT" > "$OUT/test-exit.txt"
-if [[ "$TEST_EXIT" -ne 0 ]]; then
-  tail -100 "$OUT/tests.log" >&2 || true
-fi
-
-python3 "$ROOT/tools/watch_iphone_receipt.py" \
-  --log "$OUT/tests.log" \
-  --exit-code "$TEST_EXIT" \
-  --sha "$SHA" \
-  --output "$OUT/receipt.json" \
-  --suite-name "All tests" \
-  --min-tests 7800
+export SWEEP_ROOT="$ROOT" SWEEP_OUT="$OUT" SWEEP_DERIVED="$DERIVED" SIM_UDID
+python3 "$ROOT/tools/sweep_run.py"
+SWEEP_EXIT=$?
+printf '%s\n' "$SWEEP_EXIT" > "$OUT/test-exit.txt"
+exit "$SWEEP_EXIT"
