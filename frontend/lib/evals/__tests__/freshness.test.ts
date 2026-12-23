@@ -149,7 +149,7 @@ describe("evals freshness registry (Call 572)", () => {
     expect(report.counts.unavailable).toBe(0);
     // Partial refresh (8 fresh, 1 overdue, 3 missing) must stay overdue at group level.
     expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("overdue");
-    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T00:47:31Z");
+    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T05:42:03Z");
     expect(report.watcherSummary).toMatchObject({
       total: 12,
       fresh: 8,
@@ -170,27 +170,21 @@ describe("evals freshness registry (Call 572)", () => {
     const dec24Morning = evaluateEvalsFreshness(atDec24Morning, buildDefaultEvalSources());
     expect(dec24Morning.watcherSummary).toMatchObject({ fresh: 2, overdue: 7, missing: 3, status: "overdue" });
 
-    const atMatching48h = new Date("2026-12-25T00:12:09Z");
-    const matchingExact = evaluateEvalsFreshness(atMatching48h, buildDefaultEvalSources());
-    expect(matchingExact.watcherSummary.fresh).toBe(2); // matching + watchdog
-    expect(matchingExact.watcherSummary.overdue).toBe(7);
-    expect(matchingExact.watcherSummary.missing).toBe(3);
-    expect(matchingExact.watcherSummary.status).toBe("overdue");
-
-    const pastMatching48h = new Date("2026-12-25T00:12:10Z");
-    const matchingPast = evaluateEvalsFreshness(pastMatching48h, buildDefaultEvalSources());
-    expect(matchingPast.watcherSummary.fresh).toBe(1); // watchdog alone remains
-    expect(matchingPast.watcherSummary.overdue).toBe(8);
-    expect(matchingPast.watcherSummary.missing).toBe(3);
-    expect(matchingPast.watcherSummary.status).toBe("overdue");
-
     const atWatchdog48h = new Date("2026-12-25T00:47:31Z");
     const watchdogExact = evaluateEvalsFreshness(atWatchdog48h, buildDefaultEvalSources());
-    expect(watchdogExact.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
+    expect(watchdogExact.watcherSummary).toMatchObject({ fresh: 2, overdue: 7, missing: 3, status: "overdue" });
 
     const pastWatchdog48h = new Date("2026-12-25T00:47:32Z");
     const watchdogPast = evaluateEvalsFreshness(pastWatchdog48h, buildDefaultEvalSources());
-    expect(watchdogPast.watcherSummary).toMatchObject({ fresh: 0, overdue: 9, missing: 3, status: "overdue" });
+    expect(watchdogPast.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" }); // matching alone remains
+
+    const atMatching48h = new Date("2026-12-25T05:42:03Z");
+    const matchingExact = evaluateEvalsFreshness(atMatching48h, buildDefaultEvalSources());
+    expect(matchingExact.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
+
+    const pastMatching48h = new Date("2026-12-25T05:42:04Z");
+    const matchingPast = evaluateEvalsFreshness(pastMatching48h, buildDefaultEvalSources());
+    expect(matchingPast.watcherSummary).toMatchObject({ fresh: 0, overdue: 9, missing: 3, status: "overdue" });
 
     // Checker's 71-hour control when all dated watchers are reset to Nov 17/Nov 6.
     const novCopy = JSON.parse(JSON.stringify(WATCHERS_RAW));
