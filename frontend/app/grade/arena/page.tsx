@@ -12,6 +12,7 @@ import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import {
   formatCents,
   type ArenaStateResponse,
+  type DeckProgress,
   type DuelVerdict,
   type IssueTag,
   type NextDuelResponse,
@@ -60,6 +61,29 @@ interface StashedDuelSnapshot {
   guessB: number | string | null;
   selectedTags: IssueTag[];
   elapsedMsSoFar: number;
+  freePlay?: boolean;
+}
+
+function advanceStagedDeckProgress(
+  deck: DeckProgress | undefined,
+  res: TurnResponse,
+): DeckProgress | undefined {
+  if (res.deck) return res.deck;
+  if (!deck || deck.mode !== "staged_wave" || res.revised) return deck;
+  const prevAnswered = deck.answered_cards ?? deck.completed_cards ?? 0;
+  const total = deck.total_cards ?? prevAnswered + 2;
+  const nextAnswered = Math.min(total, prevAnswered + 2);
+  const nextRemaining =
+    typeof deck.remaining_cards === "number"
+      ? Math.max(0, deck.remaining_cards - 2)
+      : deck.remaining_cards;
+  return {
+    ...deck,
+    completed_cards: nextAnswered,
+    answered_cards: nextAnswered,
+    remaining_cards: nextRemaining,
+    all_answered: total > 0 && nextAnswered >= total,
+  };
 }
 
 export default function TasteArenaPage() {
@@ -114,7 +138,6 @@ function TasteArenaShell() {
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [previousTurn, setPreviousTurn] = useState<CompletedDuelSnapshot | null>(null);
   const [hasPreviousDuel, setHasPreviousDuel] = useState(false);
-  const [stashedNextDuel, setStashedNextDuel] = useState<StashedDuelSnapshot | null>(null);
   const [isRevising, setIsRevising] = useState(false);
   const [priorVerdict, setPriorVerdict] = useState<DuelVerdict | null>(null);
   const [loadingNext, setLoadingNext] = useState(false);
@@ -122,10 +145,21 @@ function TasteArenaShell() {
   const [nextLoadFailed, setNextLoadFailed] = useState(false);
   const [freePlayMode, setFreePlayMode] = useState(false);
   const nextDuelGenRef = useRef(0);
+  const sessionGenRef = useRef(0);
   const submitGenRef = useRef(0);
   const overviewGenRef = useRef(0);
   const freePlayIntentRef = useRef(false);
+  const stashedNextDuelRef = useRef<StashedDuelSnapshot | null>(null);
+  const pendingNextOfferRef = useRef<{
+    sessionGen: number;
+    useFreePlay: boolean;
+    promise: Promise<NextDuelResponse>;
+  } | null>(null);
   const lastUserIdRef = useRef<number | null>(null);
+
+  const updateStashedNextDuel = useCallback((next: StashedDuelSnapshot | null) => {
+    stashedNextDuelRef.current = next;
+  }, []);
   const pendingPayoutKeysRef = useRef<Map<string, string>>(new Map());
   const activeDuelIdRef = useRef<string | null>(null);
   const duelStartRef = useRef<number>(Date.now());
@@ -147,17 +181,19 @@ function TasteArenaShell() {
     }
     const useFreePlay = opts?.freePlay ?? (freePlayMode || freePlayIntentRef.current);
     const gen = ++nextDuelGenRef.current;
+    const reqSessionGen = sessionGenRef.current;
     submitGenRef.current += 1;
     setNextLoadFailed(false);
     setError(null);
-    if (stashedNextDuel && opts?.freePlay === undefined) {
-      setDuel(stashedNextDuel.duel);
-      activeDuelIdRef.current = stashedNextDuel.duel.duel_id;
-      setGuessA(stashedNextDuel.guessA);
-      setGuessB(stashedNextDuel.guessB);
-      setSelectedTags(stashedNextDuel.selectedTags);
-      elapsedMsSoFarRef.current = stashedNextDuel.elapsedMsSoFar;
-      setStashedNextDuel(null);
+    const stashed = stashedNextDuelRef.current;
+    if (stashed && Boolean(stashed.freePlay) === useFreePlay) {
+      updateStashedNextDuel(null);
+      setDuel(stashed.duel);
+      activeDuelIdRef.current = stashed.duel.duel_id;
+      setGuessA(stashed.guessA);
+      setGuessB(stashed.guessB);
+      setSelectedTags(stashed.selectedTags);
+      elapsedMsSoFarRef.current = stashed.elapsedMsSoFar;
       setResult(null);
       setIsRevising(false);
       setPriorVerdict(null);
@@ -168,28 +204,72 @@ function TasteArenaShell() {
       duelStartRef.current = Date.now();
       return;
     }
+    if (stashed && opts?.freePlay !== undefined && Boolean(stashed.freePlay) !== useFreePlay) {
+      updateStashedNextDuel(null);
+    }
     setLoadingNext(true);
-    try {
+    let offerPromise: Promise<NextDuelResponse>;
+    const pending = pendingNextOfferRef.current;
+    if (
+      pending &&
+      pending.sessionGen === reqSessionGen &&
+      pending.useFreePlay === useFreePlay
+    ) {
+      offerPromise = pending.promise;
+    } else {
       const nextUrl = useFreePlay
         ? "/api/admin/taste-arena/next-duel?free_play=true"
         : "/api/admin/taste-arena/next-duel";
-      const next = await adminFetchJSON<NextDuelResponse>(
+      offerPromise = adminFetchJSON<NextDuelResponse>(
         nextUrl,
         secretRef.current,
         { cache: "no-store" },
       );
-      if (gen !== nextDuelGenRef.current) return;
+      pendingNextOfferRef.current = {
+        sessionGen: reqSessionGen,
+        useFreePlay,
+        promise: offerPromise,
+      };
+    }
+    try {
+      const next = await offerPromise;
+      const isCurrentPending = pendingNextOfferRef.current?.promise === offerPromise;
+      if (isCurrentPending) {
+        pendingNextOfferRef.current = null;
+      }
+      if (reqSessionGen !== sessionGenRef.current) return;
       const isStopResponse =
         !next.duel_id ||
         next.duel_id.startsWith("stop_") ||
         next.deck?.mode === "wave_complete" ||
         next.deck?.mode === "no_pairs_left" ||
         next.deck?.mode === "practice_exhausted";
+      if (gen !== nextDuelGenRef.current) {
+        // Back was pressed while /next-duel was in flight (or another Next superseded it).
+        // Never overwrite the visible restored duel, but keep an already-registered
+        // non-stop offer from this active request so the next Next click shows it.
+        if (
+          isCurrentPending &&
+          !isStopResponse &&
+          next.duel_id &&
+          next.duel_id !== activeDuelIdRef.current
+        ) {
+          updateStashedNextDuel({
+            duel: next,
+            guessA: null,
+            guessB: null,
+            selectedTags: [],
+            elapsedMsSoFar: 0,
+            freePlay: useFreePlay,
+          });
+        }
+        return;
+      }
       if (!useFreePlay) {
         freePlayIntentRef.current = false;
         setFreePlayMode(false);
         if (opts?.freePlay === false) {
-          setStashedNextDuel(null);
+          updateStashedNextDuel(null);
         }
       } else if (!isStopResponse || next.deck?.mode === "practice_exhausted") {
         setFreePlayMode(true);
@@ -208,22 +288,27 @@ function TasteArenaShell() {
       elapsedMsSoFarRef.current = 0;
       duelStartRef.current = Date.now();
     } catch (err) {
-      if (gen !== nextDuelGenRef.current) return;
+      if (pendingNextOfferRef.current?.promise === offerPromise) {
+        pendingNextOfferRef.current = null;
+      }
+      if (reqSessionGen !== sessionGenRef.current || gen !== nextDuelGenRef.current) return;
       // Preserve the current duel's submitted state on failure so the user
       // cannot accidentally re-submit empty guesses for an already-graded pair.
       setNextLoadFailed(true);
       setError(err instanceof Error ? err.message : "Could not load the next duel.");
     } finally {
-      if (gen === nextDuelGenRef.current) {
+      if (reqSessionGen === sessionGenRef.current && gen === nextDuelGenRef.current) {
         setLoadingNext(false);
       }
     }
-  }, [freePlayMode, stashedNextDuel, submitting, undoing]);
+  }, [freePlayMode, submitting, undoing, updateStashedNextDuel]);
 
   const resetSessionState = useCallback(() => {
+    sessionGenRef.current += 1;
     nextDuelGenRef.current += 1;
     submitGenRef.current += 1;
     overviewGenRef.current += 1;
+    pendingNextOfferRef.current = null;
     activeDuelIdRef.current = null;
     elapsedMsSoFarRef.current = 0;
     freePlayIntentRef.current = false;
@@ -235,7 +320,7 @@ function TasteArenaShell() {
     setResult(null);
     setPreviousTurn(null);
     setHasPreviousDuel(false);
-    setStashedNextDuel(null);
+    updateStashedNextDuel(null);
     setIsRevising(false);
     setPriorVerdict(null);
     setNextLoadFailed(false);
@@ -347,11 +432,17 @@ function TasteArenaShell() {
         if (sGen !== submitGenRef.current || targetDuelId !== activeDuelIdRef.current) {
           return;
         }
+        const updatedDeck = advanceStagedDeckProgress(targetDuel.deck, res);
+        const updatedDuel =
+          updatedDeck !== targetDuel.deck ? { ...targetDuel, deck: updatedDeck } : targetDuel;
+        if (updatedDuel !== targetDuel) {
+          setDuel(updatedDuel);
+        }
         setResult(res);
         setIsRevising(false);
         setPriorVerdict(verdict);
         setPreviousTurn({
-          duel: targetDuel,
+          duel: updatedDuel,
           guessA,
           guessB,
           selectedTags,
@@ -413,7 +504,7 @@ function TasteArenaShell() {
         !wasLoadingNext &&
         previousTurn.duel.duel_id !== duel.duel_id
       ) {
-        setStashedNextDuel({
+        updateStashedNextDuel({
           duel,
           guessA,
           guessB,
@@ -422,6 +513,7 @@ function TasteArenaShell() {
             600_000,
             elapsedMsSoFarRef.current + Math.max(0, Date.now() - duelStartRef.current),
           ),
+          freePlay: freePlayMode,
         });
       }
       setDuel(previousTurn.duel);
@@ -452,12 +544,13 @@ function TasteArenaShell() {
         );
         if (backGen !== nextDuelGenRef.current) return;
         if (duel && !duel.duel_id.startsWith("stop_") && !result && !wasLoadingNext) {
-          setStashedNextDuel({
+          updateStashedNextDuel({
             duel,
             guessA,
             guessB,
             selectedTags,
             elapsedMsSoFar: elapsedBeforeBack,
+            freePlay: freePlayMode,
           });
         }
         const restoredDuel: NextDuelResponse = {
@@ -503,7 +596,7 @@ function TasteArenaShell() {
         }
       }
     }
-  }, [arena, duel, guessA, guessB, hasPreviousDuel, loadingNext, previousTurn, result, selectedTags, submitting, undoing]);
+  }, [arena, duel, freePlayMode, guessA, guessB, hasPreviousDuel, loadingNext, previousTurn, result, selectedTags, submitting, undoing, updateStashedNextDuel]);
 
   const loadOwnerOverview = useCallback(async () => {
     const ovGen = ++overviewGenRef.current;

@@ -106,6 +106,7 @@ export interface TurnResponse {
   clover_state: CloverState;
   wallet: WalletState;
   quip: string;
+  deck?: DeckProgress;
 }
 
 export interface UndoTurnResponse {
