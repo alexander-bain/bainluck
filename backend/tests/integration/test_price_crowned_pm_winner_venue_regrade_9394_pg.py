@@ -489,3 +489,137 @@ class TestTheSettledPageNamesTheRealWinner:
         gott = next(g for g in golfers if g["name"] == "Chris Gotterup")
         assert gott["probability"] == 0.0
         assert gott["sources"]["polymarket"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# #6564 / #11953 — the same SELECT, and the two statements that record that the
+# venue named no winner. Made-up teams; every row below is a real stored shape.
+# ---------------------------------------------------------------------------
+
+#: market id -> (venue leg, stored legs as (suffix, chance, is_winner, source))
+_VOID = {"closed": True, "umaResolutionStatus": "resolved", "outcomePrices": '["0.5", "0.5"]'}
+_OPEN = {"closed": False, "umaResolutionStatus": None, "outcomePrices": '["0.5", "0.5"]'}
+_LOST = {"closed": True, "umaResolutionStatus": "resolved", "outcomePrices": '["0", "1"]'}
+_WON = {"closed": True, "umaResolutionStatus": "resolved", "outcomePrices": '["1", "0"]'}
+_DISPUTED = {"closed": True, "umaResolutionStatus": "disputed", "outcomePrices": '["0.5", "0.5"]'}
+_LOSS = ("", 0.5, False, "api_settlement")
+_BLANK_PAIR = [("_yes", 0.5, False, None), ("_no", 0.5, None, None)]
+
+_NO_WINNER_CASES = {
+    # the class of #11953: one leg, a loss under the venue's name at one half
+    101: (_VOID, [_LOSS]),
+    102: (_OPEN, [_LOSS]),
+    103: (_LOST, [_LOSS]),
+    104: (_WON, [_LOSS]),
+    105: (_DISPUTED, [_LOSS]),
+    106: (None, [_LOSS]),  # the venue does not answer for this event
+    # never this rail's to take back
+    107: (_VOID, [("_yes", 0.5, False, "api_settlement"), ("_no", 0.5, False, "api_settlement")]),
+    108: (_VOID, [("", 0.0, False, "api_settlement")]),  # a paid-out loser
+    # the class of #6564: a void nobody graded, and one half of a pair graded
+    201: (_VOID, _BLANK_PAIR),
+    202: (_VOID, [("_yes", 0.5, True, "api_settlement"), ("_no", 0.5, None, None)]),
+    203: (_DISPUTED, _BLANK_PAIR),
+    204: (_WON, _BLANK_PAIR),
+}
+
+
+class TestTheVenueNamedNoWinner:
+    @pytest.fixture
+    async def rail(self, engine, monkeypatch):
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        async with engine.begin() as conn:
+            await conn.execute(text("DELETE FROM futures_outcomes"))
+            await conn.execute(text("DELETE FROM futures_markets"))
+            for mid, (_leg, legs) in _NO_WINNER_CASES.items():
+                await conn.execute(text("""
+                    INSERT INTO futures_markets
+                        (id, source, external_id, name, category,
+                         mutually_exclusive, status, resolution_date,
+                         market_metadata)
+                    VALUES (:id, 'polymarket', :cid, 'Otters vs. Herons', 'tennis',
+                            false, 'resolved', now() - interval '5 days',
+                            jsonb_build_object('polymarket_event_id', CAST(:eid AS text)))
+                """), {"id": mid, "cid": f"0x{mid}", "eid": f"9{mid}"})
+                for suffix, chance, won, source in legs:
+                    await conn.execute(text("""
+                        INSERT INTO futures_outcomes
+                            (market_id, external_id, name, current_probability,
+                             is_winner, resolution_source)
+                        VALUES (:mid, :ext, 'Otters', :p, :w, :s)
+                    """), {"mid": mid, "ext": f"0x{mid}{suffix}", "p": chance,
+                           "w": won, "s": source})
+
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr(
+            redis_state, "get_redis_client", lambda *a, _rc=_FakeRedis(), **k: _rc)
+
+        class _CM:
+            async def __aenter__(self):
+                self.s = maker()
+                return await self.s.__aenter__()
+
+            async def __aexit__(self, *a):
+                return await self.s.__aexit__(*a)
+
+        monkeypatch.setattr(bw, "get_task_session", lambda: _CM())
+        asked = []
+
+        class _Service:
+            def __init__(self, *a, **k):
+                pass
+
+            async def get_event_by_id(self, eid):
+                asked.append(int(eid[1:]))
+                leg = _NO_WINNER_CASES[int(eid[1:])][0]
+                return leg and {"id": eid, "markets": [
+                    {**leg, "conditionId": f"0x{eid[1:]}"}]}
+
+            async def close(self):
+                return None
+
+        monkeypatch.setattr(poly_api_mod, "PolymarketAPIService", _Service)
+
+        async def _run():
+            asked.clear()
+            stats = await bw._backfill_polymarket_winners_from_api(limit=500)
+            assert stats["errors"] == []
+            return stats, sorted(asked)
+
+        return _run
+
+    async def _grades(self, engine):
+        out = {}
+        for mid in _NO_WINNER_CASES:
+            out[mid] = [(r["is_winner"], r["resolution_source"])
+                        for r in await _rows(engine, mid)]
+        return out
+
+    async def test_what_is_written_and_what_is_left_alone(self, engine, rail):
+        before = await self._grades(engine)
+        stats, asked = await rail()
+        after = await self._grades(engine)
+
+        assert after[101] == [(None, "ungradeable_result")]
+        assert after[102] == [(None, None)]
+        assert after[103] == [(False, "api_settlement")]
+        assert after[104] == [(True, "api_settlement")]
+        assert after[201] == [(None, "ungradeable_result")] * 2
+        # One half already had a venue grade: it keeps it, the blank half is marked.
+        assert after[202] == [(True, "api_settlement"), (None, "ungradeable_result")]
+        assert after[204] == [(True, "api_settlement"), (False, "api_settlement")]
+        for mid in (105, 106, 107, 108, 203):
+            assert after[mid] == before[mid], mid
+
+        assert stats["grades_retracted"] == 2
+        assert stats["voids_marked"] == 3
+        assert stats["no_result_reasons"] == {"void": 3, "open": 1, "disputed": 2}
+        # Selected by neither arm: two legs that agree, and a loser paid out at 0.
+        assert 107 not in asked and 108 not in asked
+
+    async def test_what_is_asked_again(self, rail):
+        await rail()
+        _stats, asked = await rail()
+        # Unsettled answers are asked again; a void and a real result are not.
+        assert asked == [102, 105, 106, 203]

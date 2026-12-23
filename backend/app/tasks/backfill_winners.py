@@ -55,6 +55,11 @@ from app.utils.soccer_three_way import (  # #1011
     SOCCER_THREE_WAY_PARAMS,
     is_soccer_key,
 )
+from app.utils.polymarket_settlement_scan import (  # #6564 / #11953
+    NO_RESULT_OPEN,
+    NO_RESULT_VOID,
+    venue_no_result_reason,
+)
 from app.utils.settled_price import (
     SETTLED_NO_PRICE,
     SETTLED_YES_PRICE,
@@ -8962,6 +8967,9 @@ def _poly_api_run_receipt(stats: dict, last_max_id) -> dict:
         "deferred": stats.get("deferred", 0),
         "markets_checked": stats.get("markets_checked", 0),
         "winners_set": stats.get("winners_set", 0),
+        "voids_marked": stats.get("voids_marked", 0),
+        "grades_retracted": stats.get("grades_retracted", 0),
+        "no_result_reasons": dict(stats.get("no_result_reasons") or {}),
         "errors": len(stats.get("errors") or []),
         # 0 on a scheduled sweep. Present so a reader never mistakes a targeted
         # repair's deliberately-frozen cursor for a stalled sweep.
@@ -9039,6 +9047,13 @@ def _log_poly_api_run(stats: dict, last_max_id) -> None:
         # The verdict tally rides the same line as the count so a log reader
         # never has to ask why a run minted nothing (#6110).
         stats["champion_mint"],
+    )
+    logger.info(
+        "Polymarket API winner backfill: %d voided legs marked no result, "
+        "%d unbacked losses taken back, legs with no winner by reason %s",
+        stats.get("voids_marked", 0),
+        stats.get("grades_retracted", 0),
+        stats.get("no_result_reasons", {}),
     )
 
 
@@ -9168,6 +9183,89 @@ def _merge_head_into_page(head_rows, cursor_rows):
     return list(head_rows) + rest, {r.id for r in head_only}
 
 
+#: #6564 — how many voided legs one run may mark, and #11953 — how many stored
+#: losses one run may take back. Separate budgets for separate work (gotcha
+#: #34). What a full budget leaves is still selected by the next pass.
+_VOID_MARK_CAP = 2000
+_LOSS_RETRACT_CAP = 200
+
+#: #11953 — a loss under the venue's name that the venue's numbers never backed:
+#: a paid-out loser holds 0, and this leg still holds a price in the middle.
+#: Only ever applied to a market with exactly ONE leg.
+_UNBACKED_LOSS_SQL = """fo.is_winner IS FALSE
+                      AND fo.resolution_source = 'api_settlement'
+                      AND fo.current_probability > 0.05
+                      AND fo.current_probability < 0.95"""
+
+#: A voided leg nobody has graded gets the codebase's existing no-result mark
+#: (`ungradeable_result`): it is outside the accuracy page, every reader already
+#: treats it as "no result", and this rail stops asking about it. A leg holding
+#: any grade is not touched.
+_VOID_MARK_SQL = """
+    UPDATE futures_outcomes fo
+    SET is_winner = NULL,
+        resolution_source = :mark,
+        last_updated = NOW()
+    WHERE fo.market_id = :mid
+      AND fo.external_id = ANY(:cids)
+      AND fo.resolution_source IS NULL
+      AND fo.is_winner IS NOT TRUE
+"""
+
+#: The one-leg loss, taken back. ``:mark`` is the no-result mark for a void and
+#: NULL for a leg the venue still has open: that one has no grade YET, so it
+#: must stay in this rail's selection until the venue settles it.
+_LOSS_RETRACT_SQL = f"""
+    UPDATE futures_outcomes fo
+    SET is_winner = NULL,
+        resolution_source = :mark,
+        last_updated = NOW()
+    WHERE fo.market_id = :mid
+      AND fo.external_id = ANY(:cids)
+      AND {_UNBACKED_LOSS_SQL}
+      AND NOT EXISTS (
+          SELECT 1 FROM futures_outcomes sib
+          WHERE sib.market_id = fo.market_id AND sib.id <> fo.id
+      )
+"""
+
+
+async def _record_no_winner(session, row, market, condition_id, stats) -> None:
+    """The venue named no winner for this leg: say why, and store what follows.
+
+    One rule for #6564 and #11953 (`venue_no_result_reason`). Only two answers
+    write anything: a void marks an ungraded leg and takes back a lone loss, and
+    a leg still open takes back a lone loss. A dispute, an unstated result, a
+    leftover price and an unreadable answer are counted and change nothing.
+    """
+    reason = venue_no_result_reason(market)
+    lone_loss = bool(getattr(row, "lone_loss", False))
+    if reason is None or (reason == NO_RESULT_OPEN and not lone_loss):
+        return
+    reasons = stats["no_result_reasons"]
+    reasons[reason] = reasons.get(reason, 0) + 1
+    if reason not in (NO_RESULT_VOID, NO_RESULT_OPEN):
+        return
+    void = reason == NO_RESULT_VOID
+    leg_ids = [f"{condition_id}{suffix}" for suffix in ("", "_side1", "_yes", "_no")]
+    if void and stats["voids_marked"] < _VOID_MARK_CAP:
+        marked = await session.execute(
+            text(_VOID_MARK_SQL),
+            {"mid": row.id, "cids": leg_ids, "mark": RETRACTION_SOURCE},
+        )
+        stats["voids_marked"] += marked.rowcount
+    if lone_loss and stats["grades_retracted"] < _LOSS_RETRACT_CAP:
+        taken = await session.execute(
+            text(_LOSS_RETRACT_SQL),
+            {
+                "mid": row.id,
+                "cids": leg_ids,
+                "mark": RETRACTION_SOURCE if void else None,
+            },
+        )
+        stats["grades_retracted"] += taken.rowcount
+
+
 def gamma_leg_settle_stmt(won: bool):
     """The negRisk-parent arm's settling UPDATE for one leg (#698).
 
@@ -9260,6 +9358,13 @@ async def _backfill_polymarket_winners_from_api(
         # (UMA not resolved, or a quote rather than exact 1/0). Left exactly as
         # stored: no grade, no price, no mint.
         "legs_closed_without_verified_result": 0,
+        # #6564. The same legs, by the venue's own reason: void, disputed,
+        # not_stated, price_only, unreadable (and open, for #11953's class).
+        "no_result_reasons": {},
+        "voids_marked": 0,
+        # #11953. One-leg losses taken back because the venue voided the market
+        # or has not settled it.
+        "grades_retracted": 0,
         "errors": [],
     }
 
@@ -9311,7 +9416,9 @@ async def _backfill_polymarket_winners_from_api(
         stuck = await session.execute(
             text(rf"""
                 SELECT fm.id, fm.external_id, fm.group_type,
-                       fm.market_metadata->>'polymarket_event_id' AS poly_event_id
+                       fm.market_metadata->>'polymarket_event_id' AS poly_event_id,
+                       (COUNT(fo.id) = 1 AND BOOL_OR({_UNBACKED_LOSS_SQL}))
+                           AS lone_loss
                 FROM futures_markets fm
                 JOIN futures_outcomes fo ON fo.market_id = fm.id
                 WHERE fm.source = 'polymarket'
@@ -9320,7 +9427,10 @@ async def _backfill_polymarket_winners_from_api(
                   {"AND fm.id = ANY(:target_ids)" if _targeted else ""}
                 GROUP BY fm.id, fm.mutually_exclusive, fm.resolution_date, fm.name
                 HAVING BOOL_OR(
-                    COALESCE(fo.resolution_source, '') NOT IN ('api_settlement', 'clean_resolution')
+                    -- #6564: a voided leg carries the no-result mark. The venue has
+                    -- answered for it, so it is not a reason to ask again.
+                    COALESCE(fo.resolution_source, '') NOT IN
+                        ('api_settlement', 'clean_resolution', '{RETRACTION_SOURCE}')
                 )
                 -- Queue #167 Item 2 (#999): also re-settle mutually-exclusive
                 -- markets that clean_resolution crowned with >1 winner — a
@@ -9351,6 +9461,12 @@ async def _backfill_polymarket_winners_from_api(
                 -- winner row becomes `api_settlement`. Same 90d bound as above.
                 OR (BOOL_OR(fo.is_winner AND fo.resolution_source = 'clean_resolution')
                     AND fm.resolution_date > NOW() - INTERVAL '90 days')
+                -- #11953: a one-leg market stored as a loss under the venue's name
+                -- while its price still sits in the middle. The first arm can never
+                -- see it (its only leg is `api_settlement`), so a void or an
+                -- unsettled match stayed a loss for ever. Asked once more: a real
+                -- payout keeps the grade and moves the price, which leaves this arm.
+                OR (COUNT(fo.id) = 1 AND BOOL_OR({_UNBACKED_LOSS_SQL}))
                 ORDER BY fm.id ASC
                 LIMIT :limit
             """),
@@ -9849,6 +9965,9 @@ async def _backfill_polymarket_winners_from_api(
                                 # every leg, so it grades as before.
                                 if not venue_has_closed_the_leg(m.get("closed")):
                                     stats["legs_open_at_venue"] += 1
+                                    await _record_no_winner(
+                                        session, row, m, m_cid, stats
+                                    )
                                     continue
 
                                 # #698 — GRADE ONLY A PAYOUT THE VENUE HAS
@@ -9872,6 +9991,9 @@ async def _backfill_polymarket_winners_from_api(
                                 leg_won = venue_terminal_leg_result(m)
                                 if leg_won is None:
                                     stats["legs_closed_without_verified_result"] += 1
+                                    await _record_no_winner(
+                                        session, row, m, m_cid, stats
+                                    )
                                     continue
 
                                 # Grade, source and terminal price in ONE
@@ -9998,26 +10120,36 @@ async def _backfill_polymarket_winners_from_api(
                         except (ValueError, TypeError):
                             prices = []
 
-                        if len(prices) < 2:
-                            stats["not_settled"] += 1
-                            continue
-
-                        if max(prices) < 0.90 or min(prices) > 0.10:
-                            stats["not_settled"] += 1
-                            continue
-
-                        # #11007: same rule as the negRisk branch above.
-                        if not venue_has_closed_the_leg(market_data.get("closed")):
-                            stats["legs_open_at_venue"] += 1
-                            continue
-
-                        # Determine winner from settlement prices
-                        yes_won = prices[0] >= 0.90
                         cid = (
                             market_data.get("conditionId")
                             or market_data.get("condition_id")
                             or condition_id
                         )
+
+                        if len(prices) < 2:
+                            stats["not_settled"] += 1
+                            await _record_no_winner(
+                                session, row, market_data, cid, stats
+                            )
+                            continue
+
+                        if max(prices) < 0.90 or min(prices) > 0.10:
+                            stats["not_settled"] += 1
+                            await _record_no_winner(
+                                session, row, market_data, cid, stats
+                            )
+                            continue
+
+                        # #11007: same rule as the negRisk branch above.
+                        if not venue_has_closed_the_leg(market_data.get("closed")):
+                            stats["legs_open_at_venue"] += 1
+                            await _record_no_winner(
+                                session, row, market_data, cid, stats
+                            )
+                            continue
+
+                        # Determine winner from settlement prices
+                        yes_won = prices[0] >= 0.90
 
                         # Sync settlement price to current_probability
                         await session.execute(
