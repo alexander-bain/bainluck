@@ -245,22 +245,22 @@ class TestWhichOutcomesAreRead:
     @pytest.mark.parametrize(
         ("title", "outcome", "resolution_date"),
         [
-            ("Shipping targeted in Hormuz on December 19, 2026?", "Yes", None),
-            ("Will the bill pass by Dec 15, 2026?", "Yes", None),
-            ("Shutdown before December 20, 2026?", "Yes", None),
-            ("Ceasefire in November 2026?", "Yes", None),
-            ("Event on 2026-12-19?", "Yes", None),
+            ("Shipping targeted in Hormuz on December 19, 2025?", "Yes", None),
+            ("Will the bill pass by Dec 15, 2025?", "Yes", None),
+            ("Shutdown before December 20, 2025?", "Yes", None),
+            ("Ceasefire in November 2025?", "Yes", None),
+            ("Event on 2025-12-19?", "Yes", None),
             (
                 "Still open title past resolution date?",
                 "Yes",
-                datetime(2026, 12, 23, 12, 0, tzinfo=UTC),
+                datetime(2025, 12, 23, 12, 0, tzinfo=UTC),
             ),
         ],
     )
     def test_past_dated_and_resolved_markets_are_not_read(
         self, title: str, outcome: str, resolution_date: datetime | None
     ) -> None:
-        now = datetime(2026, 12, 23, 13, 0, tzinfo=UTC)
+        now = datetime(2025, 12, 23, 13, 0, tzinfo=UTC)
         rows = [
             _row(
                 market_name=title,
@@ -273,21 +273,21 @@ class TestWhichOutcomesAreRead:
     @pytest.mark.parametrize(
         ("title", "outcome"),
         [
-            ("Shipping targeted in Hormuz on December 23, 2026?", "Yes"),
+            ("Shipping targeted in Hormuz on December 23, 2025?", "Yes"),
             (
-                "Who will be named in newly released Epstein files by March 31, 2027?",
+                "Who will be named in newly released Epstein files by March 31, 2026?",
                 "Noam Chomsky",
             ),
-            ("Who will leave Trump Administration before 2028?", "Dan Scavino"),
-            ("Will 2027 turnout beat November 5, 2024?", "Yes"),
-            ("Higher than since January 15, 2026?", "Yes"),
+            ("Who will leave Trump Administration before 2026?", "Dan Scavino"),
+            ("Will 2026 turnout beat November 5, 2024?", "Yes"),
+            ("Higher than since January 15, 2025?", "Yes"),
             ('Will "something..." happen next year?', "Yes"),
         ],
     )
     def test_active_future_and_comparison_dated_markets_are_kept(
         self, title: str, outcome: str
     ) -> None:
-        now = datetime(2026, 12, 23, 13, 0, tzinfo=UTC)
+        now = datetime(2025, 12, 23, 13, 0, tzinfo=UTC)
         rows = [_row(market_name=title, name=outcome)]
         assert len(market_moves._ripple_candidates(rows, now=now)) == 1
 
@@ -296,17 +296,17 @@ class TestWhichOutcomesAreRead:
         [
             (
                 'KOSPI higher than at President Lee\'s "buy" call on...?',
-                "June 30, 2027",
+                "June 30, 2026",
             ),
             ("Next Claude Haiku (4.6+) released on...?", "Yes"),
             ("Saudi Oil Pipeline restarts by...?", "Yes"),
             ("Ceasefire agreement before…?", "Yes"),
             ("Rate cut in...?", "Yes"),
-            ("Next milestone...?", "Q2 2027"),
+            ("Next milestone...?", "Q2 2026"),
         ],
     )
     def test_ellipsis_date_ladders_are_not_read(self, title: str, outcome: str) -> None:
-        now = datetime(2026, 12, 23, 13, 0, tzinfo=UTC)
+        now = datetime(2025, 12, 23, 13, 0, tzinfo=UTC)
         rows = [_row(market_name=title, name=outcome)]
         assert market_moves._ripple_candidates(rows, now=now) == []
 

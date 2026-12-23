@@ -257,7 +257,7 @@ async def test_real_moves_become_storylines_and_planted_glitches_do_not(pg) -> N
         await world.market(
             'KOSPI higher than at President Lee\'s "buy" call on...?',
             moved,
-            outcome="June 30, 2027",
+            outcome="August 31, 2026",
         )
         await world.market(
             "Past resolution timestamp",
