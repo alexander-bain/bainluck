@@ -2333,7 +2333,7 @@ async def browse_futures(
         mark_futures_card_rows(project_dated_trade_market(market, withheld), top3)
         items.append({
             "id": market.id,
-            "name": rewrite_playoff_round_shorthand(market.name),
+            "name": rewrite_playoff_round_shorthand(futures_reader_name(market)),
             "llm_sport_category": correct_rate_decision_category(
                 market.name, market.llm_sport_category
             ),
@@ -2799,7 +2799,7 @@ async def faceted_futures_search(
         mark_futures_card_rows(project_dated_trade_market(market, withheld), top3)
         formatted.append({
             "id": market.id,
-            "name": market.name,
+            "name": futures_reader_name(market),
             "llm_sport_category": correct_rate_decision_category(
                 market.name, market.llm_sport_category
             ),
@@ -12579,7 +12579,7 @@ def _format_market_summary(
 
     result = {
         "id": market.id,
-        "name": market.name,
+        "name": futures_reader_name(market),  # #13872: the title its page shows
         "sport": resolved_futures_sport_key(market),
         # #6444 — see `_format_market_detail`; the summary serves the same field
         # to the same readers and must not disagree with the detail beside it.
