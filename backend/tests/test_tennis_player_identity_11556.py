@@ -10,7 +10,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 
 from app.models import Event, Sport, Team
-from app.routes import events
+from app.routes import events, teams
 from app.routes.events import _team_for_event
 from app.services.database import Base
 from app.services.espn_tennis import scoreboard_competitions
@@ -378,3 +378,48 @@ def test_a_tied_player_with_no_picture_or_colour_is_still_served():
         events._event_side_team_data(tied, "home", player)["slug"] == "atp-player-101"
     )
     assert events._event_side_team_data(tied, "away", player) is None
+
+
+# Two players can share a name. The page of one never gathers the matches of the other.
+
+
+def _page_row(row_id, slug, sport_key):
+    return SimpleNamespace(
+        id=row_id,
+        name="Marlow Finch",
+        slug=slug,
+        sport=SimpleNamespace(key=sport_key),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_players_page_is_never_widened_by_name():
+    db = AsyncMock()
+    player = _page_row(51, "atp-player-101", "tennis_atp")
+
+    assert await teams._club_row_identity(db, player, [1, 2]) == (
+        {51},
+        {"Marlow Finch"},
+    )
+    db.execute.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "sport_key,leaves_players_out",
+    [("tennis_atp_saltmarsh_open", True), ("soccer_epl", False)],
+)
+@pytest.mark.asyncio
+async def test_an_old_page_of_the_same_name_leaves_tour_players_out(
+    sport_key, leaves_players_out
+):
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(
+        all=MagicMock(return_value=[(60, "Marlow Finch"), (61, "Someone Else")])
+    )
+    old = _page_row(59, "marlow-finch", sport_key)
+
+    ids, _ = await teams._club_row_identity(db, old, [1, 2])
+
+    assert ids == {59, 60}
+    asked = str(db.execute.await_args.args[0].compile(dialect=postgresql.dialect()))
+    assert ("!~" in asked) is leaves_players_out

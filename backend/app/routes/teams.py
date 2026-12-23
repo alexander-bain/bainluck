@@ -220,19 +220,28 @@ async def _club_row_identity(
     which is exactly the behaviour before this repair. The rails are this
     page's core (#1197 / #1239) and must not 500 for a widening.
     """
+    from app.utils.tennis_player_identity import (
+        is_tennis_player_slug,
+        not_a_tennis_player_row,
+    )
+
     club_ids = {team.id}
     club_names = {team.name}
-    if not family_sport_ids:
+    # A tour player is one person, known by ESPN's athlete id. Two players can share
+    # a name, so no page gathers a player's row by name (#11556).
+    if not family_sport_ids or is_tennis_player_slug(getattr(team, "slug", None)):
         return frozenset(club_ids), frozenset(club_names)
     try:
         key = team_name_fold_key(team.name)
         if not key:
             return frozenset(club_ids), frozenset(club_names)
-        rows = (
-            await db.execute(
-                select(Team.id, Team.name).where(Team.sport_id.in_(family_sport_ids))
-            )
-        ).all()
+        family_rows = select(Team.id, Team.name).where(
+            Team.sport_id.in_(family_sport_ids)
+        )
+        sport_key = getattr(getattr(team, "sport", None), "key", None) or ""
+        if str(sport_key).startswith("tennis_"):
+            family_rows = family_rows.where(not_a_tennis_player_row())
+        rows = (await db.execute(family_rows)).all()
         for row_id, row_name in rows:
             if team_name_fold_key(row_name) == key:
                 club_ids.add(row_id)
