@@ -159,6 +159,21 @@ def test_market_page_lists_tied_options_in_one_order_and_keeps_its_hook():
         assert detail["hook_description"] == HOOK
 
 
+def test_a_settled_board_keeps_its_tied_rows_in_the_order_they_came_in():
+    """#698 and #2077 pin this: a settled board prints results, so nothing moves there."""
+    orders = set()
+    for towns in _arrivals():
+        market = _with_hook(_board(key=None))
+        market.status = "resolved"
+        market.outcomes = [_outcome(i, n, p, None, None) for i, n, p in towns]
+        served = [
+            o["name"] for o in _format_market_detail(market, [], set())["outcomes"]
+        ]
+        assert served == [n for _, n, _ in sorted(towns, key=lambda t: -t[2])]
+        orders.add(tuple(served))
+    assert len(orders) > 1
+
+
 def test_entertainment_row_lists_tied_options_in_one_order_and_keeps_its_hook():
     for towns in _arrivals():
         row = _market_row(_discover_market(towns), max_outcomes=5)
