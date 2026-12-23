@@ -38,6 +38,7 @@ import {
   RODEO_WINDOW,
   sanitizeRodeoBank,
   SPREAD_DEAL_NEAR,
+  topicLabel,
   type RodeoCard,
   type RodeoPlay,
   yardstickLine,
@@ -381,7 +382,7 @@ function RodeoGame({
 
         <div className={`${PANEL} space-y-2 sm:space-y-3`} data-testid="rodeo-card">
           <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
-            {card.topic}
+            {topicLabel(card.topic)}
           </span>
           <h2 className="text-[21px] font-black leading-tight text-text-primary sm:text-2xl">{card.prompt}</h2>
           <p className="text-sm leading-snug text-text-secondary" data-testid="rodeo-context">{card.sub}</p>
@@ -521,7 +522,7 @@ function RodeoGame({
                 <tbody>
                   {topics.map((line) => (
                     <tr key={line.topic} className="border-t border-surface-border">
-                      <td className="py-1.5">{line.topic}</td>
+                      <td className="py-1.5">{topicLabel(line.topic)}</td>
                       <td className="py-1.5 text-right">{line.cards}</td>
                       <td className="py-1.5 text-right">{oneDecimal(line.averageMiss)}</td>
                     </tr>

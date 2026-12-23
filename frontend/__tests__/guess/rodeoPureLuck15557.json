@@ -1,0 +1,68 @@
+{
+  "about": "Made-up Rodeo cards. Pure Luck's number is floor(seeded(seedPrefix + cardId)() * 101), the same on the website and the iPhone (#15557).",
+  "seedPrefix": "rodeo-luck:",
+  "cards": [
+    {
+      "cardId": "harbor-cup-blue-heron",
+      "pureLuck": 61
+    },
+    {
+      "cardId": "maple-award-red-kite",
+      "pureLuck": 34
+    },
+    {
+      "cardId": "lantern-prize-silver-finch",
+      "pureLuck": 85
+    },
+    {
+      "cardId": "orbit-launch-paper-moon",
+      "pureLuck": 10
+    },
+    {
+      "cardId": "pebble-index-green-otter",
+      "pureLuck": 41
+    }
+  ],
+  "plays": [
+    {
+      "cardId": "harbor-cup-blue-heron",
+      "topic": "Sports",
+      "answer": 40,
+      "guess": 52
+    },
+    {
+      "cardId": "maple-award-red-kite",
+      "topic": "Screen and music",
+      "answer": 62,
+      "guess": 50
+    },
+    {
+      "cardId": "lantern-prize-silver-finch",
+      "topic": "Screen and music",
+      "answer": 70,
+      "guess": 41
+    },
+    {
+      "cardId": "orbit-launch-paper-moon",
+      "topic": "Space and tech",
+      "answer": 35,
+      "guess": 60
+    },
+    {
+      "cardId": "pebble-index-green-otter",
+      "topic": "World and money",
+      "answer": 55,
+      "guess": 48
+    }
+  ],
+  "expectedHandicap": 17,
+  "expectedLuckHandicap": 20.6,
+  "expectedYardstickLine": "Pure Luck, picking at random, missed the same cards by 20.6 on average. You are ahead by 3.6.",
+  "expectedOneCardYardstickLine": "Pure Luck, picking at random, missed the same card by 21.0. You are ahead by 9.0.",
+  "topicLabels": {
+    "Sports": "Sports",
+    "Screen and music": "Movies, TV and music",
+    "Space and tech": "Space and tech",
+    "World and money": "World and money"
+  }
+}

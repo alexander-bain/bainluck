@@ -20,6 +20,7 @@ import {
   hasRodeoCardWords,
   RODEO_TOPICS,
   sanitizeRodeoBank,
+  topicLabel,
   type RodeoCard,
   type RodeoTopic,
 } from "@/lib/guess/rodeo";
@@ -663,7 +664,7 @@ function ShowdownGame({
           </p>
           <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-card">
             <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
-              {card.topic}
+              {topicLabel(card.topic)}
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
             <p className="text-sm leading-snug text-text-secondary" data-testid="showdown-context">{card.sub}</p>
