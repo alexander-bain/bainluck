@@ -156,6 +156,24 @@ def get_league_class(sport_key: str) -> str:
     return LEAGUE_CLASS.get(sport_key, "other")
 
 
+# Ruling 645 (#14727): leagues the product does not promote. A surface that
+# picks games for a reader leaves these out. A reader who looks for one still
+# finds it: search, the team's page, the game's own page, a followed team, a
+# pin, the Sports lists.
+# Its own set, not a LEAGUE_CLASS value: "pro_minor" is a ranking class that
+# also holds leagues this ruling does not name, and Mestis was never in it.
+NOT_PROMOTED_SPORT_KEYS: frozenset[str] = frozenset(
+    {"icehockey_ahl", "icehockey_liiga", "icehockey_mestis"}
+)
+
+
+def is_not_promoted_league(sport_key: str | None) -> bool:
+    """True when ruling 645 says this league's games are never promoted."""
+    if not isinstance(sport_key, str):
+        return False
+    return sport_key.strip().lower() in NOT_PROMOTED_SPORT_KEYS
+
+
 SPORT_CATEGORY_VALID_LEAGUES: dict[str, set[str]] = {
     "basketball": {"NBA", "WNBA", "NCAAB", "WNCAAB", "EUROLEAGUE"},
     "football": {"NFL", "NCAAF", "CFL", "XFL", "UFL"},

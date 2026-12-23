@@ -35,6 +35,29 @@ describe("EventProps — cycling stage cards, graded / upcoming / live (L2-175 I
     expect(html).not.toContain("94%");
   });
 
+  // #11655: finished, ungraded — no crown, no leftover prices.
+  test("a settled card with no grade says so and names nobody", () => {
+    const children: EventConceptChild[] = [
+      stage({
+        market_id: 4,
+        prop_type: "round",
+        market_name: "Round 2 Leader",
+        settled: true,
+        graded_winner: null,
+        outcomes: [
+          { name: "Charley Hoffman", probability: 0 },
+          { name: "Mackenzie Hughes", probability: 0 },
+        ],
+      }),
+    ];
+    const html = renderToStaticMarkup(<EventProps items={children} domain="golf" />);
+    expect(html).toContain("Round 2 Leader");
+    expect(html).toContain("No confirmed winner");
+    expect(html).not.toContain(">Won<");
+    expect(html).not.toContain("Charley Hoffman");
+    expect(html).not.toContain("0%");
+  });
+
   test("an upcoming stage (no priced outcomes) shows an honest label, not an empty card", () => {
     const children: EventConceptChild[] = [
       stage({ market_id: 2, market_name: "Tour de France: Stage 20 Winner", outcomes: [], commence_time: null }),

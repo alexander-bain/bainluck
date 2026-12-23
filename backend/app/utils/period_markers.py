@@ -245,7 +245,9 @@ def estimated_period_markers(
         }
 
     if sport_key.startswith("soccer"):
-        return [at(0, "1H"), at(47, "2H")]
+        # 45 + stoppage, then the 15-minute break: kickoff + 47 is when half-time
+        # STARTS. Three measured second halves began at +62 to +65 (#11652).
+        return [at(0, "1H"), at(63, "2H")]
 
     if sport_key.startswith("aussierules"):
         # AFL: 4 quarters, ~20 min each + breaks (~6 min quarter, ~20 min half)

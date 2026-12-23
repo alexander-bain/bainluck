@@ -74,6 +74,10 @@ VENUE_CLUB_SPELLINGS: dict[str, str] = {
     "Penn State Lady Lions": "Penn State Nittany Lions",
     # #13142: Polymarket "Connecticut Huskies" (15357396) vs Odds API "UConn Huskies" (15358738).
     "Connecticut Huskies": "UConn Huskies",
+    # #13142: two women's pairs served twice on 2026-12-05 (15357391 / 15358909
+    # and 15357395 / 15359028).
+    "Florida Int'l Golden Panthers": "Florida International Panthers",
+    "Massachusetts-Lowell River Hawks": "UMass Lowell River Hawks",
     # #15983: Men's college basketball spelling — ESPN "UT Martin Skyhawks"
     # vs Odds API "Tenn-Martin Skyhawks" (event 15362825).
     "UT Martin Skyhawks": "Tenn-Martin Skyhawks",

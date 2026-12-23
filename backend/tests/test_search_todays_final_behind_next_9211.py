@@ -38,15 +38,18 @@ class TestTheKey:
 
     def test_today_is_the_eastern_day_not_the_utc_one(self):
         # Sunday 9/27 in the East is [04:00Z Sun, 04:00Z Mon) under EDT. The UTC
-        # day (9/28) would drop every game of the evening slate.
+        # day (9/28) would drop every game of the evening slate. #11654 opens
+        # the window one Eastern day earlier (04:00Z Sat), so yesterday's result
+        # is still lifted; it still closes where today's Eastern day ends.
         sql = _sql(_todays_final_order_key(True, STATUS, (Event.id,), NOW))
-        assert "events.commence_time >= '2026-09-27 04:00:00+00:00'" in sql, sql
+        assert "events.commence_time >= '2026-09-26 04:00:00+00:00'" in sql, sql
         assert "events.commence_time < '2026-09-28 04:00:00+00:00'" in sql, sql
 
     def test_the_eastern_day_follows_standard_time_in_winter(self):
         winter = datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc)  # Sun 12/6 ET
         sql = _sql(_todays_final_order_key(True, STATUS, (Event.id,), winter))
-        assert "events.commence_time >= '2026-12-06 05:00:00+00:00'" in sql, sql
+        # #11654: from midnight EST on Saturday 12/5, the previous Eastern day.
+        assert "events.commence_time >= '2026-12-05 05:00:00+00:00'" in sql, sql
         assert "events.commence_time < '2026-12-07 05:00:00+00:00'" in sql, sql
 
     def test_no_per_row_timezone_cast(self):

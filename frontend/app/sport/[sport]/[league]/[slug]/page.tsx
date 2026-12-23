@@ -571,9 +571,9 @@ export default function SportEventDetailPage() {
           )}
           {t.start_date && t.end_date && (
             <p className="text-text-muted text-sm mt-1">
-              {new Date(t.start_date).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+              {new Date(t.start_date).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}
               {" - "}
-              {new Date(t.end_date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+              {new Date(t.end_date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}
             </p>
           )}
         </div>
