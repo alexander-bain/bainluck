@@ -286,6 +286,56 @@ def _sample(panels, rng):
     return tickets, chosen
 
 
+def _design(selected, expected, seed, size):
+    """Derive the entire draw in compiler order, including matching and weights."""
+    panels, joint = _panels(selected, size)
+    tickets, chosen = _sample(panels, random.Random(seed))
+    mapping = {sha256_json([expected, seed, k])[:24]: k for k in chosen}
+    if len(set(chosen)) != 90 or len(chosen) != 90 or len(mapping) != 90:
+        raise ValueError("incomplete draw")
+    return {
+        "endpoint": "mean_delta_great20",
+        "alpha": 0.05,
+        "alternative_per_panel": 2,
+        "changed_probability": [1, 1],
+        "common_probability": [1, 3] if size == 6 else [4, 21],
+        "panels": panels,
+        "tickets": tickets,
+        "mapping": mapping,
+        "power": joint,
+    }
+
+
+def verify_seven_draw(blind, manifest):
+    """Replay the frozen comparison before handoff, without running the solver.
+
+    Independent pins and clearance are still required. Replay detects inconsistent
+    exports even if the outer digest was computed after an assignment changed.
+    """
+    seed = manifest["seed"]
+    expected = integrity._digest(manifest["input_sha256"])
+    records = integrity._rows(manifest["forecast"], "key")
+    commitment = sha256_json([seed, manifest["stamp"], 7])
+    if (
+        type(seed) is not int
+        or len(records) != 7 * UNION
+        or sha256_json(records) != manifest["audit"]["forecast_sha256"]
+        or len({integrity._digest(r["audience"]) for r in records.values()}) != 1
+        or any(
+            type(r["panel"]) is not int or r["draw_commitment"] != commitment
+            for r in records.values()
+        )
+    ):
+        raise ValueError("inconsistent forecast evidence")
+    design = _design(list(records.values()), expected, seed, 7)
+    # JSON round trips convert tuples to lists and may sort object keys.
+    # The list of blind cards, unlike the serialized mapping, is ordered.
+    if sha256_json({k: manifest[k] for k in design}) != sha256_json(design) or [
+        x["draft_id"] for x in blind
+    ] != list(design["mapping"]):
+        raise ValueError("inconsistent seven-panel draw")
+
+
 def compile_trial(data, expected, *, seed, stamp, panels=PANELS):
     """Freeze once before any offer. Persist the returned pin separately."""
     if integrity.commitment(data) != expected or type(seed) is not int:
@@ -314,32 +364,18 @@ def compile_trial(data, expected, *, seed, stamp, panels=PANELS):
         r["display_hash"] != hashes[r["key"]] for r in selected
     ):
         raise ValueError("changed or repeated card")
-    panels, joint = _panels(selected, size)
-    tickets, chosen = _sample(panels, random.Random(seed))
-    if len(set(chosen)) != 90 or len(chosen) != 90:
-        raise ValueError("incomplete draw")
-    blind = []
-    mapping = {}
-    for k in chosen:
-        token = sha256_json([expected, seed, k])[:24]
-        mapping[token] = k
-        blind.append({"draft_id": token, "card": cards[k]})
+    design = _design(selected, expected, seed, size)
+    blind = [
+        {"draft_id": token, "card": cards[k]} for token, k in design["mapping"].items()
+    ]
     manifest = {
         "proof": proof,
-        "endpoint": "mean_delta_great20",
-        "alpha": 0.05,
-        "alternative_per_panel": 2,
-        "changed_probability": [1, 1],
-        "common_probability": [1, 3] if size == 6 else [4, 21],
+        **design,
         "audit": audit,
-        "panels": panels,
-        "tickets": tickets,
-        "mapping": mapping,
         "forecast": selected,
         "input_sha256": expected,
         "seed": seed,
         "stamp": stamp,
-        "power": joint,
         "certified": True,
         "blind_sha256": sha256_json(blind),
     }

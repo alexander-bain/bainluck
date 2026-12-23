@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.research_loop import blind_trial as trial
 from tools.research_loop import production_handoff as h
 
 BATCH = "label-drafts-synthetic"
@@ -51,55 +52,51 @@ def evidence(batch, forecast, pin):
 
 
 def example():
-    panels = []
+    seed = 7
+    snapshot = h.sha256_json("fixture")
     forecast = []
-    blind = []
-    mapping = {}
     for j in range(7):
-        keys = [f"f{j}-{i}" for i in range(25)]
-        shared = keys[:15]
-        draw = shared[: 3 if j else 2]
-        panels.append(
-            {
-                "shared": shared,
-                "draw": draw,
-                "changes": list(zip(keys[15:20], keys[20:], strict=True)),
-            }
-        )
-        for k in keys:
-            face = {"sample": k}
+        for i in range(25):
+            k = f"f{j}-{i}"
             forecast.append(
                 {
                     "key": k,
                     "bridge_family": "sample",
+                    "topic": "sample",
+                    "control": False,
+                    "chance": 0.25 if i < 20 else 0.65,
+                    "audience": h.sha256_json("test"),
+                    "draw_commitment": h.sha256_json([seed, START, 7]),
                     "members": [k + "a", k + "b"],
                     "panel": j,
                     "verified": True,
-                    "display_hash": h.sha256_json(face),
-                    "max_e1": 0.5,
-                    "residual": 0.4,
+                    "display_hash": h.sha256_json({"sample": k}),
+                    "max_e1": 0.48 if i < 15 else 0.42 if i < 20 else 0.22,
+                    "residual": 0.48 if i < 15 else 0.22 if i < 20 else 0.42,
                     "frozen": START,
                     "expires": END,
                 }
             )
-            if k in draw + keys[15:]:
-                token = "t" + k
-                mapping[token] = k
-                blind.append({"draft_id": token, "card": face})
+    indexed = {row["key"]: row for row in forecast}
+    design = trial._design([indexed[k] for k in sorted(indexed)], snapshot, seed, 7)
+    blind = [
+        {"draft_id": token, "card": {"sample": k}}
+        for token, k in design["mapping"].items()
+    ]
     manifest = {
+        **design,
         "forecast": forecast,
+        "seed": seed,
+        "input_sha256": snapshot,
         "member_facts": {
             k: {"story": k, "probability": p}
             for r in forecast
             for k, p in zip(r["members"], (0.25, 0.45), strict=True)
         },
-        "panels": panels,
-        "mapping": mapping,
         "stamp": START,
         "blind_sha256": h.sha256_json(blind),
-        "audit": {"cards": 175},
+        "audit": {"cards": 175, "forecast_sha256": h.sha256_json(indexed)},
         "certified": True,
-        "common_probability": [4, 21],
     }
     pin = h.sha256_json(manifest)
     return blind, manifest, evidence(BATCH, forecast, pin)
@@ -136,6 +133,86 @@ def test_seal_contract():
     digest = body.pop("manifest_sha256")
     raw = json.dumps({"batch_id": BATCH, **body}, sort_keys=True, separators=(",", ":"))
     assert sha256(raw.encode()).hexdigest() == digest
+
+
+def test_handoff_replays_after_private_json_round_trip():
+    b, m, r = example()
+    expected = compile_example(b, m, r)
+    # Object order and tuple representation change on disk. Card order stays fixed.
+    assert (
+        compile_example(*json.loads(json.dumps([b, m, r], sort_keys=True))) == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "short",
+        "scores",
+        "arm",
+        "match",
+        "common",
+        "order",
+        "weight",
+        "tickets",
+        "seed",
+        "commitment",
+        "digest",
+        "audience",
+        "missing",
+    ],
+)
+def test_handoff_replays_rankings_and_draw_after_repinning(defect):
+    b, m, r = example()
+    records = {row["key"]: row for row in m["forecast"]}
+    panel = m["panels"][0]
+    a, c = panel["changes"][0]
+    if defect == "short":
+        # Declared 35 changes per arm, actual 25. All 90 faces still agree.
+        for cell, n in zip(m["panels"], (4, 4, 4, 4, 3, 3, 3), strict=True):
+            for pair in cell["changes"][n:]:
+                for key in pair:
+                    records[key]["residual"] = records[key]["max_e1"]
+    if defect == "scores":
+        # Preserve the counts, strata and power by exchanging both score vectors.
+        for field in ("residual", "max_e1", "chance"):
+            records[a][field], records[c][field] = records[c][field], records[a][field]
+    if defect == "arm":
+        panel["changes"][0] = (c, a)
+    if defect == "match":
+        u, v = panel["changes"][1]
+        panel["changes"][:2] = [(a, v), (u, c)]
+    if defect == "common":
+        old = panel["draw"][0]
+        new = next(k for k in panel["shared"] if k not in panel["draw"])
+        panel["draw"] = [new, *panel["draw"][1:]]
+        face = next(x for x in b if m["mapping"][x["draft_id"]] == old)
+        del m["mapping"][face["draft_id"]]
+        token = h.sha256_json([m["input_sha256"], m["seed"], new])[:24]
+        m["mapping"][token] = new
+        face.update(draft_id=token, card={"sample": new})
+    if defect == "order":
+        b.reverse()
+    if defect == "weight":
+        panel["conditional_weight"] = [1, 1]
+    if defect == "tickets":
+        m["tickets"]["two"] += 1
+    if defect == "seed":
+        m["seed"] += 1
+    if defect == "commitment":
+        records["f0-14"]["draw_commitment"] = h.sha256_json("different")
+    if defect == "audience":
+        records["f0-14"]["audience"] = h.sha256_json("another")
+    if defect == "missing":
+        del m["input_sha256"]
+    if defect != "digest":
+        m["audit"]["forecast_sha256"] = h.sha256_json(records)
+    else:
+        records["f0-14"]["residual"] -= 0.001
+    m["blind_sha256"] = h.sha256_json(b)
+    r["manifest_sha256"] = h.sha256_json(m)
+    with pytest.raises(ValueError, match="handoff evidence"):
+        compile_example(b, m, r)
 
 
 def test_live_seal_item_key_is_the_blind_draft_id():
