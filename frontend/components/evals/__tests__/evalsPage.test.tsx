@@ -1014,7 +1014,7 @@ describe("S4: the tests for the tests", () => {
 
   it("the bug left out of the study links its issue", async () => {
     const page = await mountPage();
-    const link = page.querySelector('[data-testid="evals-reviewer"] a[data-evals-ref]');
+    const link = page.querySelector('[data-testid="evals-reviewer-dropped"] a[data-evals-ref]');
     expect(link?.getAttribute("href")).toBe(`https://github.com/alexander-bain/bainluck/issues/${study?.dropped?.issue}`);
   });
 

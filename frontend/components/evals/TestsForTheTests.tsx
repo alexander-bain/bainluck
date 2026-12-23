@@ -207,7 +207,7 @@ function ReviewerGrid({ study, results }: { study: ReviewerStudy; results: Revie
       {grid(healthy, COPY.healthyHeading, "control")}
       <CaseDetail c={selected} />
       {study.dropped && (
-        <p className="text-caption text-text-secondary">
+        <p className="text-caption text-text-secondary" data-testid="evals-reviewer-dropped">
           {COPY.droppedBefore} <RepoRefLink repoRef={issueRef(study.dropped.issue)} />.
         </p>
       )}
