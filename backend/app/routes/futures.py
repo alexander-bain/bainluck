@@ -191,7 +191,11 @@ from app.utils.market_display_name import (
     fill_market_display_name_blank,
     futures_reader_name,
 )
-from app.utils.plain_total_title import plain_total_title, total_title_sport
+from app.utils.plain_total_title import (
+    plain_total_lead_id,
+    plain_total_title,
+    total_title_sport,
+)
 from app.utils.event_rails import live_scheduled_settled_order
 from app.utils.event_twin_fold import fold_twin_events
 from app.utils.lifecycle import served_event_status
@@ -14274,6 +14278,9 @@ def _format_market_detail(
         from app.utils.ladder_headline import ladder_headline_outcome_id
 
         lead_outcome_id = ladder_headline_outcome_id(outcomes, market.name)
+        if lead_outcome_id is None:
+            # #14642: "at least 12 rebounds" is Over's claim, so it leads with Over.
+            lead_outcome_id = plain_total_lead_id(outcomes, market.name)
 
     # B7 (L2-91): the up-link mesh. Resolve this market's event-concept key
     # (`event:<domain>:<slug>`, richer per-event page) and its competition hub slug

@@ -315,6 +315,64 @@ def test_the_rows_keep_their_own_words_and_numbers():
     }
 
 
+def _priced(market: FuturesMarket, *rows) -> FuturesMarket:
+    market.outcomes = [
+        FuturesOutcome(
+            id=market.id * 10 + i,
+            name=name,
+            current_probability=price,
+            external_id=f"{market.id}-{i}",
+        )
+        for i, (name, price) in enumerate(rows)
+    ]
+    return market
+
+
+def _leads_with(name: str, *rows, status: str = "open") -> str | None:
+    """The name of the row the market's page is told to lead with, or None."""
+    market = _priced(_line_market(name, "basketball"), *rows)
+    market.status = status
+    detail = futures_routes._format_market_detail(market)
+    named = {row["id"]: row["name"] for row in detail["outcomes"]}
+    return named.get(detail["lead_outcome_id"])
+
+
+REBOUNDS = "Dana Harlow: Rebounds O/U 11.5"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        (("Under", 0.59), ("Over", 0.41)),
+        (("Over", 0.41), ("Under", 0.59)),
+        (("Under", 0.5), ("Over", 0.5)),
+        (("Under 11.5", 0.59), ("Over 11.5", 0.41)),
+    ],
+)
+def test_the_number_beside_the_title_is_the_chance_of_what_it_says(rows):
+    """59% for Under, printed big under "at least 12", reads as the chance of 12."""
+    assert (_leads_with(REBOUNDS, *rows) or "").startswith("Over")
+
+
+@pytest.mark.parametrize(
+    ("name", "rows", "status"),
+    [
+        # Over leads on price already, so the page is right without being told.
+        (REBOUNDS, (("Over", 0.56), ("Under", 0.44)), "open"),
+        # A title that states no line, whatever its rows are called.
+        ("Dana Harlow: rebounds", (("Under", 0.59), ("Over", 0.41)), "open"),
+        # Not one Over and one Under.
+        ("Elms vs. Oaks: O/U 7.5", (("Oaks", 0.59), ("Elms", 0.41)), "open"),
+        (REBOUNDS, (("Under", 0.59), ("Over", 0.31), ("Exactly 11", 0.1)), "open"),
+        # Over has no number, and a settled page leads with its result.
+        (REBOUNDS, (("Under", 0.59), ("Over", None)), "open"),
+        (REBOUNDS, (("Under", 0.59), ("Over", 0.41)), "resolved"),
+    ],
+)
+def test_every_other_page_leads_as_it_did(name, rows, status):
+    assert _leads_with(name, *rows, status=status) is None
+
+
 def test_the_sport_is_read_without_a_database_load():
     assert (
         total_title_sport(_line_market("Elms vs. Oaks: O/U 1.5", "soccer")) == "soccer"

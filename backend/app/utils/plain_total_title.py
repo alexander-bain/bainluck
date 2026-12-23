@@ -13,7 +13,8 @@ its words as the stored name. A reader is shown these instead (Call 137):
 The rules:
 
 * A line ending in .5 on something counted in whole things reads "at least N", N
-  being the next whole number: the chance shown is the chance of the higher side.
+  being the next whole number: the chance shown is the chance of the higher side
+  (``plain_total_lead_id``).
 * Any other line reads "more than X": exactly 7 is not a yes on a line of 7.
 * What is counted comes from the venue's own words or, for a game's own score,
   from the sport (goals, runs, points). When neither says, nothing is named but
@@ -27,6 +28,7 @@ ranking, so these functions are called where a title is served, never inside
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 
 from app.utils.final_score_margin import _SPORT_SCORING_UNIT
 
@@ -324,6 +326,38 @@ def plain_total_title(name: str | None, sport: str | None = None) -> str | None:
     title = f"{title}{'' if after.startswith(':') else ' '}{after}".strip()
     title = title[0].upper() + title[1:]
     return _without_token(title) if _ANY_TOKEN.search(title) else title
+
+
+_CLAIM = re.compile(r"\b(?:at least|more than) \d", re.IGNORECASE)
+
+
+def plain_total_lead_id(
+    outcomes: Sequence[Mapping[str, object]], name: str | None
+) -> int | None:
+    """The row a plain title is about, when another row leads the page on price.
+
+    "At least 12 rebounds" is what the higher side says, so the one big number a
+    market's page, its shared picture or a widget prints under it is Over's. With
+    Under at 59% the page used to put 59% there, which reads as the chance of 12.
+
+    ``name`` is the stored name. None keeps the ordinary leader: the title states
+    no line, the board is not one Over and one Under, Over has no number, or Over
+    leads already.
+    """
+    if not name or not _ANY_TOKEN.search(name) or len(outcomes) != 2:
+        return None
+    if not _CLAIM.search(plain_total_title(name) or ""):
+        return None
+    sides = {
+        word: row
+        for row in outcomes
+        for word in str(row.get("name") or "").lower().split()[:1]
+    }
+    over = sides.get("over")
+    if over is None or "under" not in sides or over.get("probability") is None:
+        return None
+    leader = max(outcomes, key=lambda row: row.get("probability") or 0.0)
+    return None if leader is over else over.get("id")
 
 
 def total_title_sport(market) -> str | None:
