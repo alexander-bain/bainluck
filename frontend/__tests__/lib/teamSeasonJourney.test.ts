@@ -75,7 +75,8 @@ describe("player-destination markets never stand in for a team's season (#9113)"
   });
 
   test("a real season market still wins when a destination market sits beside it", () => {
-    const cup = item({ market_id: 7, outcome_id: 70, market_name: "MLS Cup Winner", market_tier: 5, probability: 0.004 });
+    // Tier 1, as the server files "MLS Cup Winner" (`compute_market_tier`).
+    const cup = item({ market_id: 7, outcome_id: 70, market_name: "MLS Cup Winner", market_tier: 1, probability: 0.004 });
     const pick = pickJourneyFuture([{ ...neymar, probability: 0.3 }, cup]);
     expect(pick?.marketId).toBe(7);
     expect(teamHeadline([], [{ ...neymar, probability: 0.3 }, cup])?.probability).toBe(0.004);
