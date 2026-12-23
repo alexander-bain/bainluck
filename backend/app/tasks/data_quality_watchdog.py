@@ -347,6 +347,13 @@ CHECKS: list[dict[str, Any]] = [
     # real mid-game stop. This gate also strictly tightens the other sports.
     # status='live' self-gates against off-season false alarms (no live games =>
     # count 0 => pass).
+    #
+    # #1132 (Dec 2026): ESPN's number going quiet is not our reads stopping. On Dec 19
+    # it published no chance for 50 minutes of event 15363915 while we read the game
+    # about once a minute, and the check paged for it. The same pass writes our own
+    # `stat_model` reading, so a game counts only when NEITHER source has been read for
+    # 15 minutes. And "read" is `valid_until`: a value that holds still (halftime, a
+    # rout) keeps its first `captured_at` and only its `valid_until` moves (#7617).
     {
         "name": "espn_capture_gap",
         "query": (
@@ -359,15 +366,16 @@ CHECKS: list[dict[str, Any]] = [
             # ESPN was actively covering this game (>=1 espn snapshot ever) ...
             "AND EXISTS (SELECT 1 FROM win_prob_snapshots wp "
             "     WHERE wp.event_id = e.id AND wp.source = 'espn') "
-            # ... and has now gone silent for 15 min (a real mid-game stop).
-            "AND (SELECT COUNT(*) FROM win_prob_snapshots wp "
-            "     WHERE wp.event_id = e.id AND wp.source = 'espn' "
-            "     AND wp.captured_at > NOW() - INTERVAL '15 minutes') = 0"
+            # ... and our ESPN pass has read nothing for 15 min (a real mid-game stop).
+            "AND NOT EXISTS (SELECT 1 FROM win_prob_snapshots wp "
+            "     WHERE wp.event_id = e.id AND wp.source IN ('espn', 'stat_model') "
+            "     AND GREATEST(wp.captured_at, COALESCE(wp.valid_until, wp.captured_at)) "
+            "         > NOW() - INTERVAL '15 minutes')"
         ),
         "threshold": 0,
         "comparison": "lte",
         "severity": "P1",
-        "message": "A live NBA/NFL/NHL/MLB game ESPN was covering has no ESPN win-probability snapshot in 15 min — live capture gap; its chart will lose the curve (recoverable via backfill_espn_win_prob)",
+        "message": "A live NBA/NFL/NHL/MLB game ESPN was covering has had no reading from our ESPN pass in 15 min (neither ESPN's chance nor our model's) — live capture gap; its chart will lose the curve (recoverable via backfill_espn_win_prob)",
     },
     # --- Output freshness (P1) ---
     #
