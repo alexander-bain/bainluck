@@ -280,50 +280,69 @@ async def _load_sealed_manifest(
 
 async def _load_first_shown(
     db: AsyncSession, uid: int, batch_id: str
-) -> tuple[dict[str, str], bool, int | None]:
+) -> tuple[dict[str, Any], int | None]:
+    """The set's first-shown record, or an empty untracked one, and its generation.
+
+    ``arena_timed`` lists the cards whose first Taste Arena deal this record
+    covers. ``arena_tracked_from_import`` says that every deal was covered.
+    """
     identity = _first_shown_identity(uid, batch_id)
     result = await inbox.read_snapshot(
         db, identity, expected_version=FIRST_SHOWN_VERSION, max_age_s=float("inf")
     )
-    if result.missing:
-        return {}, False, None
-    env = result.envelope
-    if (
-        not result.ok
-        or env is None
-        or env.identity != identity
-        or not isinstance(env.payload, dict)
-        or not isinstance(env.payload.get("items"), dict)
-    ):
-        raise HTTPException(503, "First-shown state unavailable.", headers=PRIVATE)
-    tracked = env.payload.get("tracked_from_import") is True
-    return dict(env.payload["items"]), tracked, result.generation
+    payload: Any = {"items": {}}
+    if not result.missing:
+        env = result.envelope
+        if (
+            not result.ok
+            or env is None
+            or env.identity != identity
+            or not isinstance(env.payload, dict)
+            or not isinstance(env.payload.get("items"), dict)
+        ):
+            raise HTTPException(503, "First-shown state unavailable.", headers=PRIVATE)
+        payload = env.payload
+    record = {
+        "items": dict(payload["items"]),
+        "tracked_from_import": payload.get("tracked_from_import") is True,
+        "arena_tracked_from_import": payload.get("arena_tracked_from_import") is True,
+        "arena_timed": [str(k) for k in payload.get("arena_timed") or []],
+    }
+    return record, None if result.missing else result.generation
 
 
 async def _record_first_shown(
-    db: AsyncSession, uid: int, batch_id: str, item_keys: list[str]
+    db: AsyncSession,
+    uid: int,
+    batch_id: str,
+    item_keys: list[str],
+    *,
+    in_arena: bool = False,
 ) -> None:
     """Write-once server UTC stamp for each item the first time it is served to the grader.
 
     Skips pre-upgrade batches that lack ``tracked_from_import: True`` so prior
     untracked views can never be mislabeled as post-upgrade first views. For
     tracked batches, fails closed with HTTP 503 if first-shown state cannot be
-    read or persisted.
+    read or persisted. ``in_arena`` also notes that a Taste Arena deal of these
+    items is covered by the record (#16355).
     """
     ordered_keys = [k for k in dict.fromkeys(item_keys) if k]
     if not ordered_keys:
         return
     identity = _first_shown_identity(uid, batch_id)
     for _ in range(_FIRST_SHOWN_MAX_CAS_RETRIES):
-        shown_map, tracked_from_import, gen = await _load_first_shown(db, uid, batch_id)
-        if not tracked_from_import:
+        record, gen = await _load_first_shown(db, uid, batch_id)
+        if not record["tracked_from_import"]:
             return
-        missing = [k for k in ordered_keys if k not in shown_map]
-        if not missing:
+        missing = [k for k in ordered_keys if k not in record["items"]]
+        newly_timed = [
+            k for k in ordered_keys if in_arena and k not in record["arena_timed"]
+        ]
+        if not missing and not newly_timed:
             return
         now = inbox.utc_now()
         stamp = to_utc_iso(now)
-        updated = {**shown_map, **{k: stamp for k in missing}}
         env = DurableEnvelope.build(
             identity=identity,
             schema_version=FIRST_SHOWN_VERSION,
@@ -332,8 +351,9 @@ async def _record_first_shown(
             generated_at=now,
             payload={
                 "batch_id": batch_id,
-                "tracked_from_import": True,
-                "items": updated,
+                **record,
+                "items": {**record["items"], **{k: stamp for k in missing}},
+                "arena_timed": [*record["arena_timed"], *newly_timed],
             },
         )
         saved = await inbox.publish_cas_snapshot_in_txn(
@@ -347,6 +367,27 @@ async def _record_first_shown(
             raise HTTPException(503, "First-shown state unavailable.", headers=PRIVATE)
     logger.warning("First-shown CAS retries exhausted.")
     raise HTTPException(503, "First-shown state unavailable.", headers=PRIVATE)
+
+
+async def _arena_history(
+    db: AsyncSession, uid: int, batch: str
+) -> tuple[set[str], bool]:
+    """This set's cards the grader's Arena ever dealt, and whether that list is whole."""
+    from app.services import taste_arena_service as arena
+
+    identity = arena.profile_identity(uid)
+    result = await inbox.read_snapshot(
+        db,
+        identity,
+        expected_version=arena.PROFILE_SCHEMA_VERSION,
+        max_age_s=float("inf"),
+    )
+    if result.missing:
+        return set(), True
+    env = result.envelope
+    if not result.ok or env is None or not isinstance(env.payload, dict):
+        raise HTTPException(503, "First-shown state unavailable.", headers=PRIVATE)
+    return arena.dealt_draft_keys(env.payload, batch)
 
 
 async def seal_manifest(
@@ -690,6 +731,7 @@ async def import_batch(db: AsyncSession, request: Request) -> dict:
         payload={
             "batch_id": batch,
             "tracked_from_import": True,
+            "arena_tracked_from_import": True,
             "items": {},
         },
     )
@@ -1067,7 +1109,9 @@ async def export(
             raise HTTPException(403, "Private export.", headers=PRIVATE)
         uid = _owner()
     spec, grades = await _batch(db, uid, batch)
-    shown_map, tracked_from_import, _ = await _load_first_shown(db, uid, batch)
+    shown, _ = await _load_first_shown(db, uid, batch)
+    tracked_from_import = shown["tracked_from_import"]
+    dealt_in_arena, history_whole = await _arena_history(db, uid, batch)
     manifest: dict[str, Any] | None = None
     if include_sealed_manifest:
         manifest = await _load_sealed_manifest(db, uid, batch)
@@ -1077,7 +1121,16 @@ async def export(
     batch_item_keys = {str(it["item_key"]) for it in spec["real_items"]}
 
     def _first_shown(key: str) -> str | None:
-        return to_utc_iso(shown_map.get(key)) if tracked_from_import else None
+        """The first look, or None when an earlier one may have gone unrecorded."""
+        if not tracked_from_import:
+            return None
+        if key not in shown["arena_timed"] and (
+            # The Arena dealt it before it kept this time (#16355), or may have.
+            key in dealt_in_arena
+            or not (history_whole or shown["arena_tracked_from_import"])
+        ):
+            return None
+        return to_utc_iso(shown["items"].get(key))
 
     def _verified(key: str, first_answered_iso: str | None) -> bool:
         if manifest is None or not tracked_from_import:

@@ -2432,15 +2432,36 @@ describe("TasteArenaPage lost-offer recovery client_request_id and copy", () => 
   });
 });
 
-describe("TasteArenaPage keeps the first pair when its reply is lost (#16313)", () => {
+describe("TasteArenaPage never loses a pair it was dealt (#16313)", () => {
   let container: HTMLDivElement;
   let root: Root;
-  /** The server's side: one offer per grader and key, dealt once and repeated on request. */
+  /** The server's side: a key brings back its pair until that pair is answered. */
   let offers: Map<string, typeof pairOne>;
+  let answered: Set<string>;
+  let dealt: number;
   let keysSent: string[];
+  /** A wave of 50 with two pairs left, or live pairs without end. */
+  let staged: boolean;
   /** What happens to the next replies, after the server has already saved the offer. */
   let dropNextDuelReply: boolean;
+  let held: Promise<void> | null;
   let failState: boolean;
+
+  const waveDeck = {
+    mode: "staged_wave" as const,
+    wave_label: "Wave Test",
+    batch_id: "wave_test_50",
+    batch_label: "Wave Test · 50 cards",
+    answered_cards: 46,
+    completed_cards: 46,
+    offered_unanswered_cards: 0,
+    unpaired_cards: 0,
+    total_cards: 50,
+    remaining_cards: 4,
+    all_answered: false,
+    no_pairs_available: false,
+    wave_complete: false,
+  };
 
   const open = async () => {
     container = document.createElement("div");
@@ -2459,10 +2480,25 @@ describe("TasteArenaPage keeps the first pair when its reply is lost (#16313)", 
   };
   const click = async (testId: string) => {
     await act(async () => {
-      (container.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click();
+      (container.querySelector(`[data-testid="${testId}"]`) as HTMLElement).click();
     });
     await flushEffects();
   };
+  /** Holds back the replies from now on. The returned call lets them through. */
+  const holdReplies = () => {
+    let release!: () => void;
+    held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return async () => {
+      held = null;
+      await act(async () => {
+        release();
+      });
+      await flushEffects();
+    };
+  };
+  const stayInTest = (event: Event) => event.preventDefault();
 
   beforeEach(() => {
     mockSecret = "tok-labeler";
@@ -2470,11 +2506,16 @@ describe("TasteArenaPage keeps the first pair when its reply is lost (#16313)", 
     mockUserId = 101;
     mockAccessLevel = "labeler";
     window.sessionStorage.clear();
+    document.body.addEventListener("click", stayInTest);
     offers = new Map();
+    answered = new Set();
+    dealt = 0;
     keysSent = [];
+    staged = false;
     dropNextDuelReply = false;
+    held = null;
     failState = false;
-    global.fetch = jest.fn((input: RequestInfo | URL) => {
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/taste-arena/state")) {
         if (failState) return Promise.reject(new Error("Connection dropped"));
@@ -2486,14 +2527,22 @@ describe("TasteArenaPage keeps the first pair when its reply is lost (#16313)", 
         const key = new URL(url, "http://localhost").searchParams.get("client_request_id") ?? "";
         keysSent.push(key);
         const offerId = `${mockUserId}:${key}`;
-        if (!key || !offers.has(offerId)) {
-          const pair = offers.size === 0 ? pairOne : pairTwo;
-          offers.set(offerId, { ...pair, duel_id: `${pair.duel_id}_${offers.size}` });
+        const kept = key ? offers.get(offerId) : undefined;
+        if (!kept || answered.has(kept.duel_id)) {
+          const pair = dealt === 0 ? pairOne : pairTwo;
+          offers.set(offerId, {
+            ...pair,
+            duel_id: `${pair.duel_id}_${dealt}`,
+            ...(staged ? { deck: waveDeck } : {}),
+          });
+          dealt += 1;
         }
         if (dropNextDuelReply) return Promise.reject(new Error("Connection dropped"));
-        return Promise.resolve(jsonRes(offers.get(offerId)));
+        const reply = jsonRes(offers.get(offerId));
+        return held ? held.then(() => reply) : Promise.resolve(reply);
       }
       if (url.includes("/api/admin/taste-arena/turn")) {
+        answered.add(JSON.parse(String(init?.body)).duel_id);
         return Promise.resolve(
           jsonRes({
             actual_a: 60, actual_b: 40,
@@ -2511,6 +2560,7 @@ describe("TasteArenaPage keeps the first pair when its reply is lost (#16313)", 
 
   afterEach(async () => {
     await close();
+    document.body.removeEventListener("click", stayInTest);
     jest.restoreAllMocks();
   });
 
@@ -2525,7 +2575,7 @@ describe("TasteArenaPage keeps the first pair when its reply is lost (#16313)", 
     expect(container.textContent).toContain("Pair One Card A");
     expect(keysSent[0]).toBeTruthy();
     expect(keysSent).toEqual([keysSent[0], keysSent[0]]);
-    expect(offers.size).toBe(1);
+    expect(dealt).toBe(1);
   });
 
   it("brings the same pair back when the pair arrives and the read beside it fails", async () => {
@@ -2536,7 +2586,7 @@ describe("TasteArenaPage keeps the first pair when its reply is lost (#16313)", 
     failState = false;
     await open();
     expect(container.textContent).toContain("Pair One Card A");
-    expect(offers.size).toBe(1);
+    expect(dealt).toBe(1);
   });
 
   it("brings the same pair back when the reply to Next is lost and the page is opened again", async () => {
@@ -2549,10 +2599,80 @@ describe("TasteArenaPage keeps the first pair when its reply is lost (#16313)", 
     dropNextDuelReply = false;
     await open();
     expect(container.textContent).toContain("Pair Two Card A");
-    expect(offers.size).toBe(2);
+    expect(dealt).toBe(2);
   });
 
-  it("asks with a new key once the pair has been on screen", async () => {
+  it.each([
+    ["after the page is gone", false],
+    ["while the next page is still opening", true],
+  ])("brings a wave's last pair back when Classic is tapped during Next and the reply lands %s", async (_when, landsFirst) => {
+    staged = true;
+    await open();
+    await click("verdict-a_better");
+    const release = holdReplies();
+    await click("next-duel-btn");
+    expect(dealt).toBe(2);
+    await click("classic-inbox-link");
+    if (landsFirst) await release();
+    await close();
+    if (!landsFirst) await release();
+
+    await open();
+    expect(container.textContent).toContain("Pair Two Card A");
+    expect(keysSent[2]).toBe(keysSent[1]);
+    expect(dealt).toBe(2);
+    await click("verdict-a_better");
+    expect([...answered]).toEqual(["duel_pair_1_0", "duel_pair_2_1"]);
+    // The answered pair has let go of its key.
+    await click("next-duel-btn");
+    expect(keysSent[3]).not.toBe(keysSent[2]);
+  });
+
+  it("brings a wave's open pair back until it is answered", async () => {
+    staged = true;
+    await open();
+    await close();
+    await open();
+    expect(container.textContent).toContain("Pair One Card A");
+    expect(keysSent[1]).toBe(keysSent[0]);
+    await click("verdict-a_better");
+    await close();
+
+    await open();
+    expect(container.textContent).toContain("Pair Two Card A");
+    expect(keysSent[2]).not.toBe(keysSent[0]);
+  });
+
+  it("keeps a wave's last pair when Back is pressed on it and the page is left", async () => {
+    staged = true;
+    await open();
+    await click("verdict-a_better");
+    await click("next-duel-btn");
+    expect(container.textContent).toContain("Pair Two Card A");
+    await click("back-duel-btn");
+    await click("verdict-b_better");
+    expect([...answered]).toEqual(["duel_pair_1_0"]);
+    await close();
+
+    await open();
+    expect(container.textContent).toContain("Pair Two Card A");
+    expect(dealt).toBe(2);
+  });
+
+  it("brings a live pair back when its reply lands after the page is gone", async () => {
+    await open();
+    await click("verdict-a_better");
+    const release = holdReplies();
+    await click("next-duel-btn");
+    await close();
+    await release();
+
+    await open();
+    expect(container.textContent).toContain("Pair Two Card A");
+    expect(dealt).toBe(2);
+  });
+
+  it("asks with a new key once a live pair has been on screen", async () => {
     await open();
     expect(container.textContent).toContain("Pair One Card A");
     await close();

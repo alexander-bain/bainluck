@@ -48,17 +48,33 @@ final class TasteArenaViewModel: ObservableObject {
     @Published private(set) var freePlayMode = false
 
     private var freePlayIntent = false
-    private let fetchNextDuelOverride: ((Bool) async throws -> TasteArenaNextDuelResponse)?
+    private let readState: () async throws -> TasteArenaStateResponse
+    private let fetchNextDuel: (_ freePlay: Bool, _ dealKey: String) async throws -> TasteArenaNextDuelResponse
+    private let submitTurn: (TasteArenaTurnRequest) async throws -> TasteArenaTurnResponse
     private var previousTurn: TasteArenaCompletedSnapshot?
 
-    init(fetchNextDuelOverride: ((Bool) async throws -> TasteArenaNextDuelResponse)? = nil) {
-        self.fetchNextDuelOverride = fetchNextDuelOverride
+    init(
+        readState: @escaping () async throws -> TasteArenaStateResponse = {
+            try await APIClient.shared.fetchTasteArenaState()
+        },
+        fetchNextDuel: @escaping (_ freePlay: Bool, _ dealKey: String) async throws -> TasteArenaNextDuelResponse = {
+            try await APIClient.shared.fetchTasteArenaNextDuel(freePlay: $0, clientRequestId: $1)
+        },
+        submitTurn: @escaping (TasteArenaTurnRequest) async throws -> TasteArenaTurnResponse = {
+            try await APIClient.shared.submitTasteArenaTurn($0)
+        }
+    ) {
+        self.readState = readState
+        self.fetchNextDuel = fetchNextDuel
+        self.submitTurn = submitTurn
     }
     private var stashedNextDuel: TasteArenaStashedDuel?
     private var duelStartedAt: Date = Date()
     private var elapsedMsSoFar = 0
     private static let pendingPayoutDefaultsKey = "taste_arena_pending_payout_keys"
     private static let pendingDealDefaultsKey = "taste_arena_pending_deal_keys"
+    /// The wave pair that keeps its deal key until it is answered.
+    private var keyedWaveDuelId: String?
     private var currentUserId: Int?
     private var pendingPayoutKeys: [String: String] = [:]
     private var nextDuelGeneration = 0
@@ -73,13 +89,15 @@ final class TasteArenaViewModel: ObservableObject {
     func loadInitial() async {
         loading = true
         errorMessage = nil
+        nextDuelGeneration &+= 1
+        let targetNextGen = nextDuelGeneration
         defer { loading = false }
         do {
-            async let stateTask = APIClient.shared.fetchTasteArenaState()
-            let dealKey = keepDealKey(freePlay: false)
-            async let duelTask = APIClient.shared.fetchTasteArenaNextDuel(clientRequestId: dealKey)
+            async let stateTask = arenaState()
+            async let duelTask = deal(freePlay: false)
             let (state, duel) = try await (stateTask, duelTask)
-            dropDealKey(freePlay: false)
+            guard nextDuelGeneration == targetNextGen else { return }
+            settleDealKey(for: duel, freePlay: false)
             currentUserId = state.userId
             clover = state.clover
             wallet = state.wallet
@@ -87,8 +105,18 @@ final class TasteArenaViewModel: ObservableObject {
             hasPreviousDuel = state.hasPreviousDuel ?? false
             resetDuelState(with: duel)
         } catch {
+            guard nextDuelGeneration == targetNextGen else { return }
             errorMessage = "Could not load Taste Arena right now. Try again in a moment."
         }
+    }
+
+    /// Done, a swipe down, or anything else that takes the screen away. A reply that
+    /// lands later was never seen, so it is ignored and its key stays (#16313).
+    @MainActor
+    func screenClosed() {
+        nextDuelGeneration &+= 1
+        loadingNext = false
+        undoing = false
     }
 
     @MainActor
@@ -132,18 +160,11 @@ final class TasteArenaViewModel: ObservableObject {
         loadingNext = true
         defer { if nextDuelGeneration == targetNextGen { loadingNext = false } }
         do {
-            let next: TasteArenaNextDuelResponse
-            if let fetchNextDuelOverride {
-                next = try await fetchNextDuelOverride(useFreePlay)
-            } else {
-                next = try await APIClient.shared.fetchTasteArenaNextDuel(
-                    freePlay: useFreePlay,
-                    clientRequestId: keepDealKey(freePlay: useFreePlay)
-                )
-            }
-            // A reply that arrives after Back keeps its key, so Next brings the same pair.
+            let next = try await deal(freePlay: useFreePlay)
+            // A reply that arrives after Back, or after the screen was closed, keeps its
+            // key, so the next request brings the same pair.
             guard nextDuelGeneration == targetNextGen else { return }
-            dropDealKey(freePlay: useFreePlay)
+            settleDealKey(for: next, freePlay: useFreePlay)
             let isStopResponse =
                 next.duelId.hasPrefix("stop_")
                 || next.deck?.mode == "wave_complete"
@@ -330,8 +351,12 @@ final class TasteArenaViewModel: ObservableObject {
             playMs: elapsedMs
         )
         do {
-            let response = try await APIClient.shared.submitTasteArenaTurn(payload)
+            let response = try await submitTurn(payload)
             guard submitGeneration == targetGen, activeDuelId == targetDuelId else { return }
+            if keyedWaveDuelId == targetDuelId {
+                keyedWaveDuelId = nil
+                dropDealKey(freePlay: false)
+            }
             turnResult = response
             clover = response.cloverState
             wallet = response.wallet
@@ -392,7 +417,27 @@ final class TasteArenaViewModel: ObservableObject {
         UserDefaults.standard.dictionary(forKey: Self.pendingDealDefaultsKey) as? [String: String] ?? [:]
     }
 
-    /// The key a pair is asked for with, kept until that pair is on screen. A lost
+    @MainActor
+    private func arenaState() async throws -> TasteArenaStateResponse {
+        try await readState()
+    }
+
+    @MainActor
+    private func deal(freePlay: Bool) async throws -> TasteArenaNextDuelResponse {
+        try await fetchNextDuel(freePlay, keepDealKey(freePlay: freePlay))
+    }
+
+    /// Called when the open screen gets a pair. A wave has only so many pairs, so its
+    /// pair keeps the key until it is answered. A live pair lets go of it here.
+    private func settleDealKey(for duel: TasteArenaNextDuelResponse, freePlay: Bool) {
+        if duel.deck?.mode == "staged_wave" {
+            keyedWaveDuelId = duel.duelId
+        } else {
+            dropDealKey(freePlay: freePlay)
+        }
+    }
+
+    /// The key a pair is asked for with, kept while the pair could still be lost. A lost
     /// reply, a retry and a fresh launch then all bring back the same pair (#16313).
     private func keepDealKey(freePlay: Bool) -> String {
         let slot = dealKeySlot(freePlay: freePlay)

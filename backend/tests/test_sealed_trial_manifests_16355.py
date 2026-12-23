@@ -1077,3 +1077,260 @@ async def test_a_pair_is_not_sent_until_its_first_shown_time_is_saved(arena, mon
         assert pair.json()["deck"]["mode"] == "staged_wave"
     stamped = state[drafts._first_shown_identity(owner.id, WAVE)].payload["items"]
     assert set(stamped.values()) == {(T0 + timedelta(seconds=60)).isoformat()}
+
+    clock["now"] = T0 + timedelta(seconds=90)
+    async with _client("o") as c:
+        assert (await _answer(c, pair.json(), "a_better")).status_code == 200
+    # The refused reply never left, so the second one really was the first look.
+    async with _client(READ) as c:
+        out = (await c.get(WAVE_EXPORT)).json()
+    assert [row["provenance_verified"] for row in out["arena_rows"]] == [True, True]
+
+
+# ---------------------------------------------------------------------------
+# Sets the Arena may have shown before it kept first looks
+# ---------------------------------------------------------------------------
+
+
+def _wave_of(n: int) -> tuple[dict, dict]:
+    """A set of ``n`` cards the Arena can deal, and a live seal for it."""
+    batch = _invented_batch(n, batch_id=WAVE)
+    for draft in batch["drafts"]:
+        draft["card"].update(
+            layout="binary",
+            preview_rows=[{"label": "Yes", "percent": 60}, {"label": "No", "percent": 40}],
+        )
+    entry = _invented_manifest()["items"]["vault-0"]
+    keys = [draft["draft_id"] for draft in batch["drafts"]]
+    seal = _invented_manifest() | {"items": {k: entry | {"item_key": k} for k in keys}}
+    return batch, seal
+
+
+def _change(state: dict, identity: str, change) -> None:
+    """Rewrite one stored record in place."""
+    from app.utils.durable_state import DurableEnvelope
+
+    old = state[identity]
+    payload = deepcopy(old.payload)
+    change(payload)
+    state[identity] = DurableEnvelope.build(
+        identity=identity,
+        schema_version=old.schema_version,
+        source=old.source,
+        generation=old.generation,
+        generated_at=old.generated_at,
+        payload=payload,
+    )
+
+
+async def _import_before_the_upgrade(state: dict, owner, batch: dict) -> None:
+    """The set as it was stored while the Arena kept no first looks."""
+    async with _client(ADMIN) as c:
+        assert (await c.post(IMPORT, json=batch)).status_code == 200
+    identity = drafts._first_shown_identity(owner.id, WAVE)
+    _change(state, identity, lambda p: p.pop("arena_tracked_from_import"))
+    assert set(state[identity].payload) == {"batch_id", "tracked_from_import", "items"}
+
+
+async def _deal_before_the_upgrade(monkeypatch, state: dict, owner, key: str) -> dict:
+    """An Arena pair as the earlier code dealt it: listed as offered, with no time kept."""
+    from app.services import taste_arena_service as svc
+
+    with monkeypatch.context() as m:
+        m.setattr(svc, "_record_offer_first_shown", AsyncMock())
+        async with _client("o") as c:
+            pair = (await _deal(c, key)).json()
+    assert pair["deck"]["mode"] == "staged_wave"
+
+    def _unmark(profile: dict) -> None:
+        for offer in profile["served_duels"].values():
+            offer.pop("first_shown_kept")
+
+    _change(state, svc.profile_identity(owner.id), _unmark)
+    return pair
+
+
+def _keys_in(state: dict, owner, pair: dict) -> set[str]:
+    from app.services import taste_arena_service as svc
+
+    offer = state[svc.profile_identity(owner.id)].payload["served_duels"][pair["duel_id"]]
+    return {offer["card_a"]["draft_item_key"], offer["card_b"]["draft_item_key"]}
+
+
+async def _seal_by(path: str, batch: dict, seal: dict) -> None:
+    async with _client(ADMIN) as c:
+        if path == "import":
+            body = batch | {"research": True, "sealed_manifest": seal}
+            res = await c.post(IMPORT, json=body)
+        else:
+            res = await c.post(WAVE_SEAL, json=seal)
+    assert res.status_code == 200, res.text
+
+
+async def _answer_in_inbox(db, clock, keys: list[str], at: datetime) -> None:
+    clock["now"] = at
+    async with _client("o") as c:
+        for key in keys:
+            body = {
+                "batch_id": WAVE,
+                "item_key": key,
+                "position": int(key.removeprefix("vault-")) + 1,
+                "answer": "keep",
+            }
+            assert (await c.post(WRITE, json=body)).status_code == 200
+    for row in db.query(RankingGrade).filter(RankingGrade.surface == drafts.SURFACE):
+        row.graded_at = at
+    db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["import", "route"])
+@pytest.mark.parametrize("sealed_first", [False, True])
+async def test_a_card_the_arena_showed_untimed_is_never_a_proven_first_look(
+    arena, monkeypatch, path, sealed_first
+):
+    """Two of four cards were on an Arena screen before first looks were kept there."""
+    db, state, clock, owner = arena
+    batch, seal = _wave_of(4)
+    await _import_before_the_upgrade(state, owner, batch)
+    if sealed_first:
+        clock["now"] = T0 + timedelta(seconds=5)
+        await _seal_by(path, batch, seal)
+    clock["now"] = T0 + timedelta(seconds=10)
+    pair = await _deal_before_the_upgrade(monkeypatch, state, owner, "before")
+    seen = _keys_in(state, owner, pair)
+    assert len(seen) == 2
+    if not sealed_first:
+        clock["now"] = T0 + timedelta(seconds=20)
+        await _seal_by(path, batch, seal)
+
+    # The inbox opens all four cards and all four are answered there.
+    opened = T0 + timedelta(seconds=30)
+    clock["now"] = opened
+    async with _client("o") as c:
+        assert (await c.get(ROOT + "/batch/" + WAVE)).status_code == 200
+    every = [draft["draft_id"] for draft in batch["drafts"]]
+    await _answer_in_inbox(db, clock, every, T0 + timedelta(seconds=40))
+
+    async with _client(READ) as c:
+        out = (await c.get(WAVE_EXPORT)).json()
+        plain = (await c.get(WAVE_EXPORT.replace("&include_sealed_manifest=true", ""))).json()
+    assert out["count"] == 4
+    for row in out["rows"]:
+        never_shown_before = row["item_key"] not in seen
+        assert row["provenance_verified"] is never_shown_before
+        assert row["first_shown_at"] == (opened.isoformat() if never_shown_before else None)
+    assert out["sealed_manifests"][WAVE]["provenance_verified"] is False
+    assert [r["first_shown_at"] for r in plain["rows"]] == [
+        r["first_shown_at"] for r in out["rows"]
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["import", "route"])
+@pytest.mark.parametrize("place", ["inbox", "arena"])
+async def test_an_older_set_nobody_saw_still_proves_its_first_look(arena, path, place):
+    db, state, clock, owner = arena
+    batch, seal = _wave_of(2)
+    await _import_before_the_upgrade(state, owner, batch)
+    clock["now"] = T0 + timedelta(seconds=20)
+    await _seal_by(path, batch, seal)
+
+    opened = T0 + timedelta(seconds=30)
+    clock["now"] = opened
+    async with _client("o") as c:
+        if place == "inbox":
+            assert (await c.get(ROOT + "/batch/" + WAVE)).status_code == 200
+            await _answer_in_inbox(db, clock, ["vault-0", "vault-1"], T0 + timedelta(seconds=40))
+        else:
+            pair = (await _deal(c, "after")).json()
+            clock["now"] = T0 + timedelta(seconds=40)
+            assert (await _answer(c, pair, "a_better")).status_code == 200
+
+    async with _client(READ) as c:
+        out = (await c.get(WAVE_EXPORT)).json()
+    rows = [*out["rows"], *out["arena_rows"]]
+    assert [(r["first_shown_at"], r["provenance_verified"]) for r in rows] == [
+        (opened.isoformat(), True)
+    ] * 2
+    assert out["sealed_manifests"][WAVE]["provenance_verified"] is True
+
+
+@pytest.mark.asyncio
+async def test_an_untimed_pair_brought_back_is_not_its_first_look(arena, monkeypatch):
+    """Next was asked again with the same key after the upgrade."""
+    _db, state, clock, owner = arena
+    batch, seal = _wave_of(2)
+    await _import_before_the_upgrade(state, owner, batch)
+    clock["now"] = T0 + timedelta(seconds=10)
+    before = await _deal_before_the_upgrade(monkeypatch, state, owner, "same-key")
+    clock["now"] = T0 + timedelta(seconds=20)
+    await _seal_by("import", batch, seal)
+
+    clock["now"] = T0 + timedelta(seconds=30)
+    async with _client("o") as c:
+        back = (await _deal(c, "same-key")).json()
+        assert back["duel_id"] == before["duel_id"]
+        clock["now"] = T0 + timedelta(seconds=40)
+        assert (await _answer(c, back, "a_better")).status_code == 200
+    assert state[drafts._first_shown_identity(owner.id, WAVE)].payload["items"] == {}
+
+    async with _client(READ) as c:
+        out = (await c.get(WAVE_EXPORT)).json()
+    assert [(r["first_shown_at"], r["provenance_verified"]) for r in out["arena_rows"]] == [
+        (None, False)
+    ] * 2
+    assert out["sealed_manifests"][WAVE]["provenance_verified"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("older_set", [True, False])
+async def test_a_full_offer_list_proves_nothing_about_an_older_set(arena, older_set):
+    """The list keeps the latest cards only, so an old deal may have dropped off it."""
+    from app.services import taste_arena_service as svc
+    from app.utils.durable_state import DurableEnvelope
+
+    db, state, clock, owner = arena
+    batch, seal = _wave_of(2)
+    if older_set:
+        await _import_before_the_upgrade(state, owner, batch)
+    else:
+        async with _client(ADMIN) as c:
+            assert (await c.post(IMPORT, json=batch)).status_code == 200
+    others = [f"label-drafts-w8-combos-other:o-{i}" for i in range(svc._MAX_OFFERED_DRAFT_KEYS)]
+    state[svc.profile_identity(owner.id)] = DurableEnvelope.build(
+        identity=svc.profile_identity(owner.id),
+        schema_version=svc.PROFILE_SCHEMA_VERSION,
+        source="taste_arena",
+        payload=svc._default_profile() | {"offered_draft_keys": others},
+    )
+    clock["now"] = T0 + timedelta(seconds=20)
+    await _seal_by("route", batch, seal)
+    clock["now"] = T0 + timedelta(seconds=30)
+    async with _client("o") as c:
+        assert (await c.get(ROOT + "/batch/" + WAVE)).status_code == 200
+    await _answer_in_inbox(db, clock, ["vault-0", "vault-1"], T0 + timedelta(seconds=40))
+
+    async with _client(READ) as c:
+        out = (await c.get(WAVE_EXPORT)).json()
+    assert [r["provenance_verified"] for r in out["rows"]] == [not older_set] * 2
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_arena_history_stops_the_export(arena, monkeypatch):
+    from app.services import taste_arena_service as svc
+
+    _db, _state, _clock, owner = arena
+    batch, _seal = _wave_of(2)
+    async with _client(ADMIN) as c:
+        assert (await c.post(IMPORT, json=batch)).status_code == 200
+    good_read = drafts.inbox.read_snapshot
+
+    async def _broken(session, identity, **kw):
+        if identity == svc.profile_identity(owner.id):
+            return EnvelopeRead("unavailable", "durable")
+        return await good_read(session, identity, **kw)
+
+    monkeypatch.setattr(drafts.inbox, "read_snapshot", _broken)
+    async with _client(READ) as c:
+        assert (await c.get(WAVE_EXPORT)).status_code == 503

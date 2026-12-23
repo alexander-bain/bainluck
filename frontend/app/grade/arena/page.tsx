@@ -47,11 +47,12 @@ function writeStoredKeys(storageName: string, map: Record<string, string>): void
 }
 
 /**
- * The key a pair is asked for with, kept until that pair is on screen (#16313).
+ * The key a pair is asked for with, kept while the pair could still be lost (#16313).
  *
- * The server answers a repeated key with the pair it already dealt. A reply can
- * be lost while the page is loading or after Next, and the page can then be
- * opened again, so the key has to outlive the page. One slot per grader and mode.
+ * The server answers a repeated key with the pair it already dealt. A reply can be
+ * lost, or can land after the page was left, so the key has to outlive the page. A
+ * wave has only so many pairs, so its pair keeps the key until it is answered. A
+ * live pair keeps it until an open page has drawn it. One slot per grader and mode.
  */
 function dealKeySlot(userId: number | null | undefined, freePlay: boolean): string {
   return `${userId ?? "unknown"}:${freePlay ? "practice" : "wave"}`;
@@ -194,6 +195,8 @@ function TasteArenaShell() {
     promise: Promise<NextDuelResponse>;
   } | null>(null);
   const lastUserIdRef = useRef<number | null>(null);
+  // The pair that belongs to the stored key, until that key is let go.
+  const keyedPairRef = useRef<{ slot: string; duelId: string } | null>(null);
 
   const updateStashedNextDuel = useCallback((next: StashedDuelSnapshot | null) => {
     stashedNextDuelRef.current = next;
@@ -206,6 +209,16 @@ function TasteArenaShell() {
   useEffect(() => {
     activeDuelIdRef.current = duel?.duel_id ?? null;
   }, [duel]);
+
+  // An effect runs only on a page that is still open and has drawn the pair, so a
+  // reply that lands after the page was left never lets go of the key.
+  useEffect(() => {
+    const keyed = keyedPairRef.current;
+    if (!duel || keyed?.duelId !== duel.duel_id) return;
+    if (duel.deck?.mode === "staged_wave" && !result) return;
+    keyedPairRef.current = null;
+    dropDealKey(keyed.slot);
+  }, [duel, result]);
 
   const isOwner = Boolean(arena?.is_owner || accessLevel === "owner");
 
@@ -234,7 +247,7 @@ function TasteArenaShell() {
     const dealSlot = dealKeySlot(userId, useFreePlay);
     if (stashed && Boolean(stashed.freePlay) === useFreePlay) {
       updateStashedNextDuel(null);
-      dropDealKey(dealSlot);
+      keyedPairRef.current = { slot: dealSlot, duelId: stashed.duel.duel_id };
       setDuel(stashed.duel);
       activeDuelIdRef.current = stashed.duel.duel_id;
       setGuessA(stashed.guessA);
@@ -360,7 +373,7 @@ function TasteArenaShell() {
       if (stashedNextDuelRef.current?.duel.duel_id === next.duel_id) {
         updateStashedNextDuel(null);
       }
-      dropDealKey(dealSlot);
+      keyedPairRef.current = { slot: dealSlot, duelId: next.duel_id };
       setDuel(next);
       activeDuelIdRef.current = next.duel_id;
       setGuessA(null);
@@ -398,6 +411,7 @@ function TasteArenaShell() {
     overviewGenRef.current += 1;
     pendingNextRequestIdRef.current = null;
     pendingNextOfferRef.current = null;
+    keyedPairRef.current = null;
     activeDuelIdRef.current = null;
     elapsedMsSoFarRef.current = 0;
     freePlayIntentRef.current = false;
@@ -435,8 +449,8 @@ function TasteArenaShell() {
     resetSessionState();
     lastUserIdRef.current = userId !== undefined && userId !== null ? userId : null;
     setLoading(true);
-    // Kept until the pair is on screen: if this reply is lost, or the state read
-    // beside it fails, the next opening asks for the same pair (#16313).
+    // If this reply is lost, or the state read beside it fails, the next opening
+    // asks for the same pair (#16313).
     const dealSlot = dealKeySlot(userId, false);
     const firstRequestId = keepDealKey(dealSlot);
     Promise.all([
@@ -463,7 +477,7 @@ function TasteArenaShell() {
         }
         setArena(stateRes);
         setHasPreviousDuel(Boolean(stateRes.has_previous_duel));
-        dropDealKey(dealSlot);
+        keyedPairRef.current = { slot: dealSlot, duelId: duelRes.duel_id };
         setDuel(duelRes);
         activeDuelIdRef.current = duelRes.duel_id;
         elapsedMsSoFarRef.current = 0;

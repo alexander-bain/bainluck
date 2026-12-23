@@ -266,7 +266,10 @@ struct TasteArenaView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") {
+                        model.screenClosed()
+                        dismiss()
+                    }
                 }
                 if model.canGoBack {
                     ToolbarItem(placement: .navigation) {
@@ -290,6 +293,7 @@ struct TasteArenaView: View {
             .onAppear {
                 AnalyticsService.trackScreen(name: "taste_arena", type: "labeling")
             }
+            .onDisappear { model.screenClosed() }
             .task {
                 if model.currentDuel == nil {
                     await model.loadInitial()

@@ -5110,3 +5110,42 @@ def test_another_grader_with_the_same_first_key_gets_their_own_pair():
         for uid in (71, 72):
             served = store[svc.profile_identity(uid)].payload["served_duels"]
             assert list(served) == [pairs[uid]]
+
+
+def test_a_pair_that_comes_back_shows_todays_progress():
+    """#16313: two single cards were answered in the inbox while the pair waited."""
+    owner_uid, drafts_svc, _make_set, _RecoveryDB = _build_recovery_test_helpers()
+    batch_id = "label-drafts-w9-combos-back01"
+    db = _RecoveryDB([(batch_id, f"b1:{i:02d}", f"user:{owner_uid}") for i in range(44)])
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+        identity=drafts_svc._identity(owner_uid),
+        schema_version=drafts_svc.VERSION,
+        payload={batch_id: _make_set("b1", 50, "multi")},
+        source="labeling",
+    )
+    app, _ = _build_test_app(level="owner", user_id=owner_uid, db=db)
+    url = "/api/admin/taste-arena/next-duel?client_request_id=waiting"
+
+    def _counts(deck: dict) -> tuple[int, int, int]:
+        return tuple(
+            deck[f"{name}_cards"]
+            for name in ("answered", "remaining", "offered_unanswered")
+        )
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        dealt = TestClient(app).get(url).json()
+        assert _counts(dealt["deck"]) == (44, 6, 0)
+        assert TestClient(app).get(url).json() == dealt
+
+        profile = store[svc.profile_identity(owner_uid)].payload
+        served = profile["served_duels"][dealt["duel_id"]]
+        pair = {served[side]["draft_item_key"] for side in ("card_a", "card_b")}
+        elsewhere = [f"b1:{i:02d}" for i in range(44, 50) if f"b1:{i:02d}" not in pair][:2]
+        db.draft_rows += [(batch_id, key, f"user:{owner_uid}") for key in elsewhere]
+
+        back = TestClient(app).get(url).json()
+        assert back["duel_id"] == dealt["duel_id"]
+        assert _counts(back["deck"]) == (46, 4, 0)
+        as_dealt = {"answered_cards": 44, "completed_cards": 44, "remaining_cards": 6}
+        assert back["deck"] | as_dealt == dealt["deck"]

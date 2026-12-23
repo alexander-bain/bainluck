@@ -1589,6 +1589,31 @@ def _normalize_offer_request_key(value: Optional[str]) -> Optional[str]:
     return text[:80]
 
 
+def dealt_draft_keys(profile: dict[str, Any], batch_id: str) -> tuple[set[str], bool]:
+    """Item keys of one draft set that this profile was ever dealt (#16355).
+
+    The flag is False when the list has reached its limit, so an older deal may
+    have dropped off the end.
+    """
+    offered = profile.get("offered_draft_keys")
+    offered = offered if isinstance(offered, list) else []
+    found = {str(k) for k in offered}
+    served = profile.get("served_duels")
+    for offer in served.values() if isinstance(served, dict) else ():
+        if isinstance(offer, dict):
+            _collect_draft_key_from_card(offer.get("card_a"), found)
+            _collect_draft_key_from_card(offer.get("card_b"), found)
+    last_turn = profile.get("last_turn")
+    if isinstance(last_turn, dict):
+        _collect_draft_key_from_card(last_turn.get("card_a_full"), found)
+        _collect_draft_key_from_card(last_turn.get("card_b_full"), found)
+    prefix = f"{batch_id}:"
+    return (
+        {k.removeprefix(prefix) for k in found if k.startswith(prefix)},
+        len(offered) < _MAX_OFFERED_DRAFT_KEYS,
+    )
+
+
 async def _record_offer_first_shown(
     db: AsyncSession, *, user_id: int, card_a: dict[str, Any], card_b: dict[str, Any]
 ) -> None:
@@ -1612,10 +1637,57 @@ async def _record_offer_first_shown(
 
     try:
         for bid, keys in keys_by_batch.items():
-            await drafts_svc._record_first_shown(db, int(user_id), bid, keys)
+            await drafts_svc._record_first_shown(
+                db, int(user_id), bid, keys, in_arena=True
+            )
     except Exception as exc:  # noqa: BLE001 — private detail stays out of the reply
         logger.warning("taste_arena first-shown write failed: %s", type(exc).__name__)
         raise DurableWriteError("Could not save Taste Arena duel offer") from exc
+
+
+_WAVE_COUNT_KEYS = (
+    "completed_cards",
+    "answered_cards",
+    "offered_unanswered_cards",
+    "unpaired_cards",
+    "total_cards",
+    "remaining_cards",
+)
+
+
+async def _wave_counts_now(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    level: str,
+    profile: dict[str, Any],
+    deck: dict[str, Any],
+    pair_ids: set[int],
+    pair_draft_keys: set[str],
+) -> dict[str, Any]:
+    """The wave's progress today, for a pair dealt earlier that comes back (#16313).
+
+    Cards answered elsewhere since then are counted. The pair itself counts as
+    open, as it did when it was dealt. Empty when the wave cannot be read or has
+    moved on, and the pair then keeps the counts it was dealt with.
+    """
+    seen_ids = {
+        int(raw)
+        for name in ("seen_card_ids", "offered_card_ids")
+        for raw in profile.get(name) or []
+        if str(raw).isdigit()
+    }
+    offered = {str(key) for key in profile.get("offered_draft_keys") or []}
+    _cards, now = await _load_staged_draft_cards(
+        db,
+        user_id=user_id,
+        level=level,
+        seen_ids=seen_ids - pair_ids,
+        prior_offered_draft_keys=offered - pair_draft_keys,
+    )
+    if now is None or now.get("wave_label") != deck.get("wave_label"):
+        return {}
+    return {key: now[key] for key in _WAVE_COUNT_KEYS}
 
 
 async def _find_recoverable_offer(
@@ -1856,7 +1928,12 @@ async def _find_recoverable_offer(
     except Exception:  # noqa: BLE001 — fail closed so saved/unverifiable offers never replay
         return None
 
-    await _record_offer_first_shown(db, user_id=user_id, card_a=card_a, card_b=card_b)
+    # An offer saved before first looks were kept may already have been on screen,
+    # so bringing it back must not pass for its first look (#16355).
+    if matched_offer.get("first_shown_kept") is True:
+        await _record_offer_first_shown(
+            db, user_id=user_id, card_a=card_a, card_b=card_b
+        )
     is_practice = bool(matched_offer.get("is_practice", False))
     _store_pending_duel(
         matched_id,
@@ -1875,8 +1952,21 @@ async def _find_recoverable_offer(
         "card_a": _strip_odds_for_client(card_a),
         "card_b": _strip_odds_for_client(card_b),
     }
-    if isinstance(matched_offer.get("deck"), dict):
-        response["deck"] = deepcopy(matched_offer["deck"])
+    deck = matched_offer.get("deck")
+    if isinstance(deck, dict):
+        response["deck"] = deepcopy(deck)
+        if deck_mode == "staged_wave":
+            response["deck"].update(
+                await _wave_counts_now(
+                    db,
+                    user_id=uid,
+                    level=level,
+                    profile=profile,
+                    deck=deck,
+                    pair_ids=target_cids,
+                    pair_draft_keys=target_draft_keys,
+                )
+            )
     return response
 
 
@@ -2088,6 +2178,7 @@ async def build_next_duel(
         "is_practice": is_practice,
         "requested_free_play": bool(free_play),
         "deck": deepcopy(deck_meta),
+        "first_shown_kept": True,
     }
     if req_key:
         compact_offer["client_request_id"] = req_key
