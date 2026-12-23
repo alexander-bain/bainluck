@@ -170,6 +170,7 @@ const SILENT_LEFT: Record<string, number> = {
   "components/atlas/AtlasDetailsSheet.tsx": 2, // where it opened; a reading tapped on the chart
   "components/atlas/CategoryAtlasComponents.tsx": 2, // a reading tapped on the chart; the winner's opening
   "components/collections/CollectionMemberCard.tsx": 2, // the source sheet in #16488, until it says "open"
+  "components/event/EventCardReader.tsx": 1, // a dated last quote, on a game that may be over
   "components/event/NFLEventCards.tsx": 3, // chart ticks
   "components/futures/FuturesShapeBody.tsx": 1, // the length of a bar
   "components/futures/OutcomeRow.tsx": 1, // where it opened

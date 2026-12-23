@@ -143,7 +143,7 @@ export default function CompactMarketMap({
                       />
                     </div>
                     <strong className="font-mono tabular-nums w-10 text-right">
-                      {formatOpenPercent(row.probability, row.probability)}
+                      {formatOpenPercent(row.probability, row.probability, status !== "done")}
                     </strong>
                   </>
                 )}

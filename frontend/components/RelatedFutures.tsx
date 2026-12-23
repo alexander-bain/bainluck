@@ -18,6 +18,7 @@ import { teamCardRecord } from "@/lib/teamCardRecord";
 import EntityImage from "./EntityImage";
 import { SettledMark, isSettledOutcome } from "@/components/SettledOutcomeMark";
 import AdvancementPath from "@/components/event/AdvancementPath";
+import { OpenRowsContext, useOpenRows } from "@/components/event/openRows";
 import MarketBrowser from "./event/MarketBrowser";
 import SeasonComparison from "./event/SeasonComparison";
 import PlayerAwardsList from "@/components/event/PlayerAwardsList";
@@ -374,6 +375,7 @@ function HeroFutureCard({
   future: RelatedFuture;
   teamColor: string;
 }) {
+  const rowsOpen = useOpenRows();
   const tierNum = effectiveTier(future);
   const tier = TIER_CONFIG[tierNum] || TIER_CONFIG[4];
 
@@ -414,7 +416,7 @@ function HeroFutureCard({
               className="text-2xl font-bold tabular-nums tracking-tight"
               style={{ color: teamTextColor(teamColor) || "var(--text-primary)" }}
             >
-              {formatProbability(future.probability, { open: true })}
+              {formatProbability(future.probability, { open: rowsOpen })}
             </span>
             <MovementPill change={future.probability_change_24h} />
           </div>
@@ -535,6 +537,7 @@ function AwardCard({
   sportKey?: string;
   sourceCount?: number;
 }) {
+  const rowsOpen = useOpenRows();
   const awardLabel = shortAwardLabel(future.market_name, future.clean_label);
 
   return (
@@ -580,7 +583,7 @@ function AwardCard({
             className="text-xl font-bold tabular-nums"
             style={{ color: teamTextColor(teamColor) || "var(--text-primary)" }}
           >
-            {formatProbability(future.probability, { open: true })}
+            {formatProbability(future.probability, { open: rowsOpen })}
           </span>
           <MovementPill change={future.probability_change_24h} />
         </div>
@@ -725,6 +728,7 @@ function GameMarketsGrid({
   teamColor: string;
   teamName: string;
 }) {
+  const rowsOpen = useOpenRows();
   const [expanded, setExpanded] = useState(false);
   if (futures.length === 0) return null;
 
@@ -795,7 +799,7 @@ function GameMarketsGrid({
                         color: favored ? (teamTextColor(teamColor) || "var(--text-primary)") : "var(--text-muted)",
                       }}
                     >
-                      {formatProbabilityPercent(prob, { open: true })}
+                      {formatProbabilityPercent(prob, { open: rowsOpen })}
                     </span>
                     {/* UX-P048 (#1695) Item 2 — this was a JSX truthiness chain
                         over a NUMBER. When the field is exactly 0, `0 && …`
@@ -980,6 +984,7 @@ function StatGauge({
   teamColor: string;
   size?: number;
 }) {
+  const rowsOpen = useOpenRows();
   const pct = Math.round(probability * 100);
   const radius = (size - 6) / 2;
   const circumference = Math.PI * radius; // half circle
@@ -1018,7 +1023,7 @@ function StatGauge({
         className="text-[13px] font-bold tabular-nums -mt-1.5"
         style={{ color: pct >= 50 ? (teamTextColor(teamColor) || "var(--text-primary)") : "var(--text-muted)" }}
       >
-        {formatOpenPercent(pct, pct)}
+        {formatOpenPercent(pct, pct, rowsOpen)}
       </span>
     </div>
   );
@@ -1411,6 +1416,7 @@ function TitleComparison({
   homeTeamColor: string;
   awayTeamColor: string;
 }) {
+  const rowsOpen = useOpenRows();
   // UX-1065 (#2936): "Ipswich Town" is not "Town". Decide the pair together.
   const { home: homeShort, away: awayShort } = teamShortNames(
     { name: homeTeam },
@@ -1434,7 +1440,7 @@ function TitleComparison({
               className="text-2xl font-bold tabular-nums"
               style={{ color: teamTextColor(homeTeamColor) || "var(--text-primary)" }}
             >
-              {formatProbability(homeChamp.probability, { open: true })}
+              {formatProbability(homeChamp.probability, { open: rowsOpen })}
             </span>
           </div>
           {/* L2-48: American moneyline removed — probability only (no-odds thesis). */}
@@ -1453,7 +1459,7 @@ function TitleComparison({
               className="text-2xl font-bold tabular-nums"
               style={{ color: teamTextColor(awayTeamColor) || "var(--text-primary)" }}
             >
-              {formatProbability(awayChamp.probability, { open: true })}
+              {formatProbability(awayChamp.probability, { open: rowsOpen })}
             </span>
             <MovementPill change={awayChamp.probability_change_24h} />
           </div>
@@ -1592,6 +1598,7 @@ function PlayoffPathPair({
   homeLogo?: string;
   awayLogo?: string;
 }) {
+  const rowsOpen = useOpenRows();
   const homeStages = buildPlayoffStages(homeFutures);
   const awayStages = buildPlayoffStages(awayFutures);
 
@@ -1637,7 +1644,7 @@ function PlayoffPathPair({
                   }`}
                   style={stage.isDone ? undefined : { color: pct >= 30 ? undefined : "var(--text-muted)" }}
                 >
-                  {stage.isDone ? "done" : formatOpenPercent(pct, pct)}
+                  {stage.isDone ? "done" : formatOpenPercent(pct, pct, rowsOpen)}
                 </span>
               </Link>
             );
@@ -1685,6 +1692,7 @@ function PlayoffPathPair({
 
 // ─── V5 SEASON STATS (compact side-by-side list) ───
 function SeasonStatRow({ future, teamColor }: { future: RelatedFuture; teamColor: string }) {
+  const rowsOpen = useOpenRows();
   const prob = future.probability || 0;
   const label = future.clean_label || cleanMarketName(future.market_name);
   return (
@@ -1697,7 +1705,7 @@ function SeasonStatRow({ future, teamColor }: { future: RelatedFuture; teamColor
         className="text-[11px] font-bold font-mono shrink-0"
         style={{ color: prob >= 0.10 ? (teamTextColor(teamColor) || "var(--text-primary)") : "var(--text-muted)" }}
       >
-        {formatProbability(future.probability, { open: true })}
+        {formatProbability(future.probability, { open: rowsOpen })}
       </span>
       {future.rank && (
         <span className="text-[8px] text-text-muted font-medium shrink-0">#{future.rank}</span>
@@ -1756,6 +1764,7 @@ function WinTotalsGauge({
   sportKey?: string;
   logo?: string;
 }) {
+  const rowsOpen = useOpenRows();
   if (thresholds.length === 0) return null;
 
   const wins = standings?.wins;
@@ -1846,7 +1855,7 @@ function WinTotalsGauge({
 
       {/* Interesting line callout */}
       <div className="text-[11px] font-extrabold mb-0.5" style={{ color: teamTextColor(teamColor) || "var(--text-primary)" }}>
-        {interestingLine.value}+ wins: {formatOpenPercent(interestingProb, interestingProb)}
+        {interestingLine.value}+ wins: {formatOpenPercent(interestingProb, interestingProb, rowsOpen)}
       </div>
       <div className="text-[9px] text-text-secondary">The interesting line</div>
 
@@ -1871,7 +1880,7 @@ function WinTotalsGauge({
                   : "bg-surface-elevated text-text-muted"
               }`}
             >
-              {t.value}: {formatProbabilityPercent(t.probability, { open: true })}
+              {t.value}: {formatProbabilityPercent(t.probability, { open: rowsOpen })}
             </span>
           );
         })}
@@ -2077,6 +2086,7 @@ function MatchupGrid({
   teamColor: string;
   logo?: string;
 }) {
+  const rowsOpen = useOpenRows();
   if (futures.length === 0) return null;
 
   // Group by merge_group to separate finals vs conference matchups
@@ -2191,7 +2201,7 @@ function MatchupGrid({
                         isTop ? "text-amber-600 dark:text-amber-400" : isFaded ? "text-text-muted" : ""
                       }`}
                     >
-                      {f.probability == null ? NO_READING : formatProbabilityPercent(prob, { open: true })}
+                      {f.probability == null ? NO_READING : formatProbabilityPercent(prob, { open: rowsOpen })}
                     </span>
                   </Link>
                 );
@@ -2216,6 +2226,7 @@ function AwardCompactRow({
   teamLabel: string;
   sportKey?: string;
 }) {
+  const rowsOpen = useOpenRows();
   const awardLabel = shortAwardLabel(future.market_name, future.clean_label);
   const prob = future.probability || 0;
   return (
@@ -2247,7 +2258,7 @@ function AwardCompactRow({
           className="text-[11px] font-extrabold font-mono"
           style={{ color: prob >= 0.10 ? undefined : "var(--text-muted)" }}
         >
-          {formatProbability(future.probability, { open: true })}
+          {formatProbability(future.probability, { open: rowsOpen })}
         </span>
         {/* UX-P048 (#1695) Item 2 — second instance of the stray-zero shape in
             this file; see the note at the sibling site above. */}
@@ -2279,6 +2290,7 @@ function TradeWatchPair({
   homeLogo?: string;
   awayLogo?: string;
 }) {
+  const rowsOpen = useOpenRows();
   const allTrades = [...homeTrades, ...awayTrades];
   if (allTrades.length === 0) return null;
 
@@ -2329,7 +2341,7 @@ function TradeWatchPair({
               className="text-[11px] font-bold font-mono ml-1"
               style={{ color: (f.probability || 0) >= 0.10 ? destColor : "var(--text-muted)" }}
             >
-              {formatProbability(f.probability, { open: true })}
+              {formatProbability(f.probability, { open: rowsOpen })}
             </span>
           </Link>
         );
@@ -2352,6 +2364,7 @@ const NOVELTY_GRADIENTS = [
 ];
 
 function NoveltyScroll({ futures }: { futures: RelatedFuture[] }) {
+  const rowsOpen = useOpenRows();
   if (futures.length === 0) return null;
   return (
     <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1 scrollbar-hide">
@@ -2375,7 +2388,7 @@ function NoveltyScroll({ futures }: { futures: RelatedFuture[] }) {
               </div>
               <div className="flex items-end justify-between mt-auto">
                 <div className="text-[15px] font-black font-mono text-white">
-                  {f.probability == null ? NO_READING : formatOpenPercent(pct, pct)}
+                  {f.probability == null ? NO_READING : formatOpenPercent(pct, pct, rowsOpen)}
                 </div>
                 {/* L2-52: source-name badge removed (blend-only). */}
               </div>
@@ -2588,6 +2601,8 @@ export default function RelatedFutures({
   const event_status_from_futures = safeData.event_status;
   const isFinished = (event_status_from_futures ?? eventStatus) === "completed" || (event_status_from_futures ?? eventStatus) === "closed";
   const isLive = (event_status_from_futures ?? eventStatus) === "live";
+  // #14703: once the game is over the server sends resolved markets here too.
+  const rowsOpen = !isFinished;
   const boxScore = safeData.box_score ?? null;
 
   const hColor = homeTeamColor || DEFAULT_COLOR;
@@ -2904,6 +2919,7 @@ export default function RelatedFutures({
   // it counted every raw row (1350 under two team cards on a Chiefs–Dolphins
   // page), and a coverage count is not reader prose (notice 34).
   return (
+    <OpenRowsContext.Provider value={rowsOpen}>
     <div data-related-futures-total={safeData.total_count}>
       <div className="flex items-end justify-between mb-4">
         <div>
@@ -3106,7 +3122,7 @@ export default function RelatedFutures({
                     {/* #10005: same rule as the served block above. */}
                     {prob != null && (
                       <span className="font-mono tabular-nums text-sm font-bold">
-                        {formatProbabilityPercent(prob, { open: true })}
+                        {formatProbabilityPercent(prob, { open: rowsOpen })}
                       </span>
                     )}
                   </div>
@@ -3249,10 +3265,11 @@ export default function RelatedFutures({
           search: `${future.market_name} ${future.clean_label ?? ""} ${future.outcome_name}`,
           content: <Link href={`/futures/${future.market_id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 border-b border-surface-border hover:bg-surface-elevated rounded-lg px-2">
             <div className="min-w-0"><div className="text-sm font-medium">{future.clean_label || future.market_name}</div><div className="text-xs text-text-secondary">{future.outcome_name}</div></div>
-            {future.display_category && future.probability != null && <div className="w-16 text-right"><strong className="text-sm font-mono tabular-nums">{formatProbabilityPercent(future.probability, { open: true })}</strong><div aria-hidden="true" className="h-1 mt-1 bg-surface-elevated rounded-full overflow-hidden"><div className="h-full bg-accent-futures" style={{ width: `${future.probability * 100}%` }} /></div></div>}
+            {future.display_category && future.probability != null && <div className="w-16 text-right"><strong className="text-sm font-mono tabular-nums">{formatProbabilityPercent(future.probability, { open: rowsOpen })}</strong><div aria-hidden="true" className="h-1 mt-1 bg-surface-elevated rounded-full overflow-hidden"><div className="h-full bg-accent-futures" style={{ width: `${future.probability * 100}%` }} /></div></div>}
           </Link>,
         }))} />
       </details>}
     </div>
+    </OpenRowsContext.Provider>
   );
 }

@@ -62,6 +62,7 @@
 import { motion } from "@/components/motion";
 import { fadeIn } from "@/lib/animations";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { useOpenRows } from "./openRows";
 import { ADVERSE_COLUMN_KEYS, risingIsGood } from "@/lib/gridColumnPolarity";
 
 /** One stage on the path. */
@@ -181,6 +182,7 @@ export default function AdvancementPath({
   heading?: string;
   testId?: string;
 }) {
+  const rowsOpen = useOpenRows();
   if (stages.length === 0) return null;
 
   // #7206. The rungs get the last word on what the block may call itself.
@@ -293,7 +295,7 @@ export default function AdvancementPath({
                   ? "✓ clinched"
                   : p.prob == null
                     ? null
-                    : formatProbabilityPercent(p.prob, { open: true })}
+                    : formatProbabilityPercent(p.prob, { open: rowsOpen })}
               </span>
             </div>
           </div>

@@ -26,6 +26,8 @@ interface TwoSidedTimelineProps {
   evolutionMarketId?: number | null;
   /** #11877: default range in hours (168 = 7d; 8760 = All when embedded in a collection). */
   defaultHours?: number;
+  /** The contest is over, so an exact 0 or 1 is its result and prints plainly (#14703). */
+  settled?: boolean;
 }
 
 const RANGES: { label: string; hours: number }[] = [
@@ -118,6 +120,7 @@ export default function TwoSidedTimeline({
   label,
   evolutionMarketId,
   defaultHours = 168,
+  settled = false,
 }: TwoSidedTimelineProps) {
   const pair = fieldOrder(competitors).slice(0, 2);
 
@@ -235,10 +238,10 @@ export default function TwoSidedTimeline({
       </div>
       <div className="flex items-center justify-between font-mono text-lg font-semibold tabular-nums mb-1.5">
         <span className="text-accent-brand">
-          {formatProbability(a.probability, { rendered: aServed ?? aRendered, open: true })}
+          {formatProbability(a.probability, { rendered: aServed ?? aRendered, open: !settled })}
         </span>
         <span className="text-text-secondary">
-          {formatProbability(b.probability, { rendered: bServed ?? bRendered, open: true })}
+          {formatProbability(b.probability, { rendered: bServed ?? bRendered, open: !settled })}
         </span>
       </div>
       {aPct != null && (

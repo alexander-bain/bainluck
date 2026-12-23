@@ -1,13 +1,15 @@
 import type { AdvancementStage } from "./AdvancementPath";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { useOpenRows } from "./openRows";
 import { risingIsGood } from "@/lib/gridColumnPolarity";
 
 function StageValue({ stage }: { stage?: AdvancementStage }) {
+  const rowsOpen = useOpenRows();
   if (!stage || (stage.prob == null && !stage.resolved)) return <span />;
   return (
     <div className="min-w-0 text-right">
       <strong className="text-sm font-mono tabular-nums">
-        {stage.resolved ? "✓ clinched" : formatProbabilityPercent(stage.prob!, { open: true })}
+        {stage.resolved ? "✓ clinched" : formatProbabilityPercent(stage.prob!, { open: rowsOpen })}
       </strong>
       {stage.prob != null && !stage.resolved && (
         <div

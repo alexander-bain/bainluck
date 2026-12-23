@@ -506,6 +506,7 @@ export default function EventConceptPage() {
           competitors={competitors}
           label={primary.label}
           evolutionMarketId={evolutionId}
+          settled={isSettled}
         />
       ) : soccerHero ? (
         <SoccerContainerHero matchups={fightChildren} sport={event.domain} />

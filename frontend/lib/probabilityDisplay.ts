@@ -200,13 +200,17 @@ export function formatProbabilityPercent(
 export function openPercentParts(
   percent: number,
   rendered?: number | null,
+  open = true,
 ): ProbabilityParts {
-  return probabilityParts(percent / 100, { rendered, open: true });
+  return probabilityParts(percent / 100, { rendered, open });
 }
 
-/** `openPercentParts` as one string. */
-export function formatOpenPercent(percent: number, rendered?: number | null): string {
-  return joinParts(openPercentParts(percent, rendered));
+/**
+ * `openPercentParts` as one string. `open: false` is for a caller whose card can
+ * outlive the thing it is about: the two ends are then results and print plainly.
+ */
+export function formatOpenPercent(percent: number, rendered?: number | null, open = true): string {
+  return joinParts(openPercentParts(percent, rendered, open));
 }
 
 /**

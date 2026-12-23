@@ -530,14 +530,13 @@ describe("#6119 — the picture stops inventing 50/50 for an unquoted game", () 
     expect(allText(card)).toContain("Bayer Leverkusen");
   });
 
-  it("LEAVES AN EXACT ZERO ALONE — #4963's ruling is not reversed here", async () => {
+  it("STILL PRINTS AN EXACT ZERO — #4963's ruling is not reversed here", async () => {
     // The guard on this ship's own over-reach. `hasNoPriceForShare` is narrower
-    // than the words' rule ON PURPOSE (see its docstring): a real 0% loser is a
-    // fact #4963 fought to print, and withholding it would re-introduce the
-    // blank that ship removed. Unmeasured in the wild either way, so today's
-    // behaviour stands and this test is what keeps it standing.
+    // than the words' rule ON PURPOSE (see its docstring): withholding a quote at
+    // zero would re-introduce the blank #4963 removed. This game has not started,
+    // so its two quotes print as bounds and not as a result (#14703).
     const zero = await renderCard(ZERO_PRICED);
-    expect(heroSlot(zero)).toEqual(["0%", "100%"]);
+    expect(heroSlot(zero)).toEqual(["<1%", ">99%"]);
     expect(barAwayWidth(zero)).toBe(3); // clamped to [3, 97] so a sliver shows
   });
 
