@@ -224,6 +224,14 @@ export function toPercent(probability: number): number {
 }
 
 /**
+ * The whole percent to print for a suggested outcome (#14707): the server's
+ * own when it sent one, so the dropdown agrees with the page it opens.
+ */
+export function outcomePercent(o: FuturesAnswer["leader"]): number {
+  return o.rendered_percent ?? toPercent(o.probability);
+}
+
+/**
  * What the second line of a row should say. `null` means the row has no
  * subtitle and must render no empty line.
  */
