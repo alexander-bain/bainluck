@@ -2,11 +2,18 @@
 
 import {
   FUTURES_STALE_AFTER_MS,
+  SCHEDULED_STALE_AFTER_MS,
   SOURCE_STALE_AFTER_MS,
   formatSourceAge,
   formatSourceStamp,
   sourceIsStale,
 } from "@/lib/sourceAge";
+
+const STALE_AFTER_MS = {
+  live: SOURCE_STALE_AFTER_MS,
+  futures: FUTURES_STALE_AFTER_MS,
+  scheduled: SCHEDULED_STALE_AFTER_MS,
+} as const;
 
 /**
  * WHEN A PRICE ON A MARKET CARD STOPPED BEING CURRENT (#4970, card half).
@@ -38,6 +45,9 @@ import {
  *   `poll_live_prediction_markets` restamps every 2 minutes.
  * - `"futures"` (`FUTURES_STALE_AFTER_MS`, 6h) — the hourly-polled ladders, on
  *   the backend's own `LIVE_PRICE_STALE` number rather than one tuned here.
+ *
+ * - `"scheduled"` (`SCHEDULED_STALE_AFTER_MS`, 24h) — the chance at the top of a
+ *   game that has not started (#9470).
  *
  * The default is the pre-#5843 value, so a caller that says nothing is
  * unchanged; only the two futures surfaces pass the second one.
@@ -159,7 +169,7 @@ export function PriceAgeMark({
    * definition of stale. Emitted as `data-cadence` so a guard can assert which
    * bound a surface actually chose rather than inferring it from a rendered age.
    */
-  cadence?: "live" | "futures";
+  cadence?: keyof typeof STALE_AFTER_MS;
   /**
    * Is this mark speaking for ONE row or for the whole CARD?
    *
@@ -173,12 +183,10 @@ export function PriceAgeMark({
   scope?: "row" | "card";
 }) {
   const now = nowMs ?? Date.now();
-  const staleAfterMs =
-    cadence === "futures" ? FUTURES_STALE_AFTER_MS : SOURCE_STALE_AFTER_MS;
   // `sourceIsStale` is FALSE for an undatable stamp, which is the conservative
   // answer and the reason there is no separate absent branch below: a price we
   // cannot date is not a price we can call stale.
-  if (!sourceIsStale(observedAt, now, staleAfterMs)) return null;
+  if (!sourceIsStale(observedAt, now, STALE_AFTER_MS[cadence])) return null;
   const age = formatSourceAge(observedAt, now);
   // Unreachable while `sourceIsStale` is true — both read the same parse — but
   // the render must not be the thing that discovers they disagreed.
