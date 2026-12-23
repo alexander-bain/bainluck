@@ -717,6 +717,12 @@ struct EvolutionChartView: View {
                     }
                     .background(Color.cardBackground)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    // #14449: the plot card's own border. Without it this white card had no edge
+                    // on the white market page in light mode.
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.primary.opacity(0.08), lineWidth: isFirstScreenInline192A ? 1 : 0)
+                    )
                 case .plot:
                     VStack(spacing: 0) {
                         if isFirstScreenInline192A {
@@ -1965,7 +1971,10 @@ struct EvolutionChartView: View {
                 note: inWindow == 1
                     ? "Only one reading seen so far"
                     : "\(inWindow) readings seen so far",
-                hint: nil)
+                // #14449: "78 readings" over an empty space left the reader asking where the
+                // line was. Several readings and still no plot means the choices on this card
+                // hold fewer than two of them.
+                hint: inWindow == 1 ? nil : "Too few for the choices shown to draw a line")
         }
 
         let earlierPhrase = earlier == 1 ? "one earlier reading" : "\(earlier) earlier readings"
