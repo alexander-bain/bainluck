@@ -72,7 +72,7 @@ final class OutgoingShareURLAndAnalytics14758Tests: XCTestCase {
         XCTAssertEqual(queryDict(myStuffFutures)["item_id"], "99")
 
         let menuCollection = try XCTUnwrap(URLComponents(string: collectionShareURL("oscars-2027", surface: .menu)))
-        XCTAssertEqual(menuCollection.path, "/collections/oscars-2027")
+        XCTAssertEqual(menuCollection.path, "/containers/oscars-2027")
         XCTAssertEqual(queryDict(menuCollection)["utm_campaign"], "menu")
         XCTAssertEqual(queryDict(menuCollection)["content_type"], "collection")
         XCTAssertEqual(queryDict(menuCollection)["item_id"], "oscars-2027")
