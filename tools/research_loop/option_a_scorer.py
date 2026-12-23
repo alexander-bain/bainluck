@@ -3,7 +3,9 @@
 Run python tools/research_loop/option_a_scorer.py PACKAGE.zip ANSWERS.json
 with the final, unchanged archive and a complete Classic export including its
 sealed manifest. No network, extraction, submission, row output, or training.
-This checks the supplied export, not the completeness of prior exposure logs.
+The report describes current saved responses that may include edits. A revision
+can retain both answer timestamps. The export cannot verify first responses
+or blind eligibility. Earlier offers need independent evidence.
 
 The primary comparison is the paired Great-rate difference on the selected
 blocks. A control comparison uses only the blocks with a matched control.
@@ -295,7 +297,14 @@ def score(package: bytes, answers: bytes) -> dict:
         all_blocks, positive = _pools(items)
         grades = _verified_answers(export, items)
         return {
-            "scope": "Selected whole cards, one grader. Export chronology only. Prior exposure requires independent review.",
+            "scope": (
+                "Current saved responses may include edits. First responses and blind "
+                "eligibility are unverified. Selected whole cards, one grader."
+            ),
+            "response_basis": "current_saved_responses",
+            "may_include_edits": True,
+            "first_responses_verified": False,
+            "blind_eligibility_verified": False,
             "intervals": "95% Clopper-Pearson for rates. Paired differences use simultaneous exact bounds on wins and losses.",
             "primary_all": _view(all_blocks, items, grades),
             "sensitivity_positive_volume": _view(positive, items, grades),
@@ -342,14 +351,16 @@ def table(result: dict) -> str:
 
     primary = column(result["primary_all"])
     sensitivity = column(result["sensitivity_positive_volume"])
-    rows = [f"{'Whole cards':<52}{'All blocks':<34}Positive-volume blocks"]
+    rows = [
+        result["scope"],
+        f"{'Whole cards':<52}{'All blocks':<34}Positive-volume blocks",
+    ]
     rows.extend(
         f"{label:<52}{value:<34}{sensitivity[label]}"
         for label, value in primary.items()
     )
     rows.extend(
         [
-            result["scope"],
             result["intervals"],
             "Primary = challenger minus baseline. Matched controls are descriptive. W/L/T uses Great vs all other grades.",
         ]
@@ -364,7 +375,7 @@ def main() -> int:
     parser.add_argument(
         "--json",
         action="store_true",
-        help="Print aggregate JSON instead of the comparison table",
+        help="Print descriptive aggregate JSON for current saved responses",
     )
     args = parser.parse_args()
     try:

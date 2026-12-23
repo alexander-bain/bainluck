@@ -286,6 +286,11 @@ def test_command_returns_only_aggregates(sample, tmp_path, capsys, monkeypatch):
     assert scorer.main() == 0
     payload = capsys.readouterr().out
     assert json.loads(payload)["primary_all"]["blocks"] == 20
+    assert json.loads(payload)["scope"] in table
+    assert "current saved responses" in table.lower()
+    assert "may include edits" in table
+    assert json.loads(payload)["first_responses_verified"] is False
+    assert json.loads(payload)["blind_eligibility_verified"] is False
     export["rows"][0]["answer"] = "private-invalid"
     answers.write_bytes(encode(export))
     assert scorer.main() == 2
@@ -293,3 +298,45 @@ def test_command_returns_only_aggregates(sample, tmp_path, capsys, monkeypatch):
     assert failure.out == "" and failure.err
     for text in ("private-invalid", "confidential", BATCH, "grader:aa", "sample-"):
         assert text not in table + payload + failure.err
+
+
+@pytest.mark.parametrize("retained", [True, False])
+@pytest.mark.parametrize("advance_edit_time", [True, False])
+def test_saved_revision_does_not_prove_first_responses(
+    sample, retained, advance_edit_time
+):
+    package, export = sample
+    # Classic can replace a grade without advancing either answer timestamp.
+    # Start with tied arms, then revise a single challenger in a known block.
+    for row in export["rows"]:
+        row.update(answer="keep", answered_at=row["first_answered_at"])
+    initial = scorer.score(package, encode(export))
+    items = export["sealed_manifests"][BATCH]["items"]
+    block = 0 if retained else 6
+    (target,) = [
+        row
+        for row in export["rows"]
+        if items[row["item_key"]]["arm"] == "challenger"
+        and items[row["item_key"]]["frozen_scores"]["match_block"] == block
+    ]
+    target["answer"] = "great"
+    if advance_edit_time:
+        target["answered_at"] = at(301)
+    export["rows"].reverse()
+    revised = scorer.score(package, encode(export))
+
+    for view, delta in (
+        ("primary_all", 1 / 20),
+        ("sensitivity_positive_volume", 1 / 19 if retained else 0),
+    ):
+        comparison = "challenger_minus_baseline"
+        assert initial[view]["paired"][comparison]["great_rate_delta"] == 0
+        assert revised[view]["paired"][comparison]["great_rate_delta"] == delta
+    for result in (initial, revised):
+        assert result["response_basis"] == "current_saved_responses"
+        assert result["may_include_edits"] is True
+        assert result["first_responses_verified"] is False
+        assert result["blind_eligibility_verified"] is False
+        assert "current saved responses" in result["scope"].lower()
+        assert "may include edits" in result["scope"]
+        assert scorer.table(result).startswith(result["scope"])
