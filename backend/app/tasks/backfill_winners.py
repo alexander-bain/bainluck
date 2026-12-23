@@ -10565,7 +10565,10 @@ async def _resolve_winners_only(limit: int = 2000):
         espn_id_stats = await _backfill_espn_ids(limit=500)
         stats["espn_ids_matched"] = espn_id_stats.get("events_matched", 0)
 
-        box_stats = await _backfill_box_scores(limit=200, priority_calibration=True)
+        # #980: bounded, now that every place goes to a game ESPN is asked about.
+        box_stats = await _backfill_box_scores(
+            limit=200, priority_calibration=True, max_seconds=60
+        )
         stats["box_scores_fetched"] = box_stats.get("fetched", 0)
     except Exception as e:
         stats["espn_backfill_error"] = str(e)[:200]
