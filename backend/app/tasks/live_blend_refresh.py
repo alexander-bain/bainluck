@@ -2955,6 +2955,7 @@ PREPARED_EVENT_FIELDS = (
 # not participate in the live reading and must not hydrate/copy on every quote.
 PREPARED_MARKET_FIELDS = (
     "id", "source", "external_id", "event_id", "name", "status", "market_metadata",
+    "llm_sport_category",  # #8814: `market_prices_a_draw`
 )
 PREPARED_OUTCOME_FIELDS = (
     "id", "market_id", "name", "rank", "current_probability", "last_updated", "is_winner",

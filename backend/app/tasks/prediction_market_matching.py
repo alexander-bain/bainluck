@@ -550,6 +550,9 @@ class _LinkedMarketRef:
     # it survives the per-group rollbacks this class exists for. Excluded from
     # hash/eq: a dict is unhashable, and identity is the scalars above.
     market_metadata: dict | None = field(default=None, hash=False, compare=False)
+    # #8814. `live_blend.market_prices_a_draw` reads it: in a sport with draws, a
+    # market holding only the away team says nothing about the home team.
+    llm_sport_category: str | None = None
 
     @property
     def id(self) -> int:
@@ -590,6 +593,7 @@ def _phase2_linked_select(now: datetime):
             FuturesMarket.name,
             FuturesMarket.status,
             FuturesMarket.market_metadata,
+            FuturesMarket.llm_sport_category,
             Event.id.label("event_id"),
             Event.commence_time.label("event_commence_time"),
             Event.home_team_name,
@@ -624,6 +628,7 @@ def _linked_ref_from_row(row) -> _LinkedMarketRef:
         away_team_name=row.away_team_name,
         status=row.status,
         market_metadata=row.market_metadata,  # #9348
+        llm_sport_category=row.llm_sport_category,  # #8814
         # #5820. Measured from the row that is already joined here, so the
         # clause costs no query. False is the armed state and it is the honest
         # reading of this join: a scheduled or live event with no
@@ -7790,6 +7795,7 @@ async def _lock_current_retirement_group(session, event_id, source, *, settled_o
             away_team_name=current.away_team_name, status=market.status,
             event_has_result=current.completed_at is not None,
             market_metadata=getattr(market, "market_metadata", None),  # #9348
+            llm_sport_category=getattr(market, "llm_sport_category", None),  # #8814
         ) for market in markets
     ]
     return current, _blend_group_for_refs(refs, outcomes_by_market)
@@ -8400,6 +8406,7 @@ async def _phase2b_completed_catchup(session, now, stats, time_remaining_fn) -> 
                     away_team_name=away_name,
                     status=market_row.status,
                     market_metadata=getattr(market_row, "market_metadata", None),  # #9348
+                    llm_sport_category=getattr(market_row, "llm_sport_category", None),  # #8814
                     # #5820 ABSTAINS HERE, ON PURPOSE. This scan's candidate
                     # predicate is `e.status IN ('completed','closed')` — every
                     # event it touches is a finished game whose blend key is
@@ -8685,6 +8692,7 @@ async def _phase2c_decide_page(
                 away_team_name=away_name,
                 status=market_row.status,
                 market_metadata=getattr(market_row, "market_metadata", None),  # #9348
+                llm_sport_category=getattr(market_row, "llm_sport_category", None),  # #8814
                 # The screen's own predicate, restated as evidence: every row
                 # on this page came back because `completed_at IS NULL`.
                 event_has_result=False,
