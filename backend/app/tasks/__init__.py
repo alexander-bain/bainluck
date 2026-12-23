@@ -8332,7 +8332,7 @@ def _run_sports_day_boot_prewarm() -> None:
         from app.tasks.precompute_category_pages import _prewarm_sports_day_upcoming
         from app.utils.task_verdict import FAILED, verdict_for
 
-        summary = asyncio.run(_prewarm_sports_day_upcoming(deadline_s=25.0))
+        summary = run_async(_prewarm_sports_day_upcoming(deadline_s=25.0))
         if isinstance(summary, dict):
             verdict = verdict_for(
                 "precompute_discover_candidate_base",
@@ -10958,13 +10958,15 @@ celery_app.conf.beat_schedule = {
     # #1586 (queue 355): the cliff drain. HOURLY, deliberately — unlike every
     # other backfill here, the work this one does not do today cannot be done
     # at all: ~7,800 Kalshi markets cross the 86-day retention horizon every
-    # week and their price history is deleted upstream. 400/run x 24 = ~9,600
-    # outcomes/day, comfortably ahead of the ~1,100/day expiry rate, so the
-    # at-risk band is reached before it dies rather than after.
+    # week and their price history is deleted upstream.
+    # #14296: 400 -> 1,600 a run. For 510 runs in a row it stopped at exactly 400,
+    # about 190 of its 780 seconds in, while the 25,000 or more still waiting stayed
+    # flat. Now the deadline is what ends a run that has more to do: it saves its
+    # place and the next hour goes on from there.
     "kalshi-cliff-drain": {
         "task": "app.tasks.kalshi_cliff_drain",
         "schedule": crontab(minute=20),  # hourly, off the :00/:15/:30/:45 crowd
-        "kwargs": {"limit": 400},
+        "kwargs": {"limit": 1600},
         "options": {"queue": "background"},
     },
     # live/035: the nightly chart-completeness sweep. 08:40 UTC = 01:40 PDT —

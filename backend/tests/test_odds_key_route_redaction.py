@@ -69,6 +69,7 @@ def _build_app() -> FastAPI:
         ("GET", "/api/events/discover"),
         ("POST", "/api/events/discover"),
         ("GET", "/api/events/debug/api-bookmakers/basketball_nba"),
+        ("GET", "/api/events/live-odds/basketball_nba"),
         ("GET", "/api/futures/available"),
         ("GET", "/api/futures/live/basketball_nba"),
     ],

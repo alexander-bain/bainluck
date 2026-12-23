@@ -22171,15 +22171,16 @@ async def list_live_events(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/live-odds/{sport_key}")
-async def get_live_odds(sport_key: str):
+async def get_live_odds(sport_key: str, request: Request):
     """
-    Fetch live odds directly from API (not from database).
+    Fetch live odds directly from API (not from database). Requires admin auth.
 
-    Useful for real-time updates without waiting for the
-    polling job. Use sparingly to conserve API quota.
+    Every call spends provider quota, and no page or app reads this route
+    (#13984): the pages read stored odds. Use sparingly.
 
     Returns both individual bookmaker odds and aggregated consensus.
     """
+    _check_admin_secret(request=request)
     try:
         snapshots = await fetch_current_odds(sport_key)
 
@@ -29993,6 +29994,13 @@ async def _build_game_markets(
                 if is_other_doubleheader_game(m.external_id, own_game_numbers):
                     continue
                 markets.append(m)
+
+    # #2231: a season-long market is not this game's market, whichever arm above
+    # found it. The matcher unlinks these, but only while they are open, so a
+    # resolved one stays linked to a finished game. Same rule as that unlink.
+    from app.utils.prediction_market_matching import filter_shadowed_futures_markets
+
+    markets = filter_shadowed_futures_markets(markets)
 
     if not markets:
         return (
