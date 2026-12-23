@@ -1699,51 +1699,61 @@ def _select_chronological_tiles_with_peak(
 def _grouped_field(
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, str | None]:
     """Recognize one field accompanied only by its own binary contracts."""
     data = (bundle or {}).get("data") or {}
     if (data.get("roundup") or {}).get("machinery_card"):
-        return None  # authored rows are authoritative
+        return None, None  # authored rows are authoritative
     items = data.get("items") or []
     cards = [it.get("data") or {} for it in items if it.get("type") == "market"]
     if len(cards) < 2 or len(cards) != len(items):
-        return None
+        return None, None
     fields = [m for m in cards if m.get("market_type") == "field"]
-    if len(fields) != 1:
-        return None
+    if len(fields) != 1 or not any(m.get("market_type") == "container_member" for m in cards):
+        return None, None
+    # A contradictory snapshot is a hard refusal, not a request to try
+    # the generic dated layout against whichever copy happened to come first.
+    conflict = "Grouped field and member evidence disagree"
     parent = fields[0]
     if (
         not parent.get("source")
         or not parent.get("group_id")
         or parent.get("mutually_exclusive") is not False
     ):
-        return None
+        return None, conflict
     if any(
         m.get("group_id") != parent["group_id"]
         or m.get("source") != parent["source"]
-        or not m.get("id")
+        or type(m.get("id")) not in (int, str)
+        or not m["id"]
         or (m is not parent and m.get("market_type") != "container_member")
         for m in cards
     ):
-        return None
+        return None, conflict
     ids = {m["id"] for m in cards}
     if len(ids) != len(cards):
-        return None
-    if container:
+        return None, conflict
+    if container is not None:
         members = [m for s in container.get("sections") or [] for m in s.get("members") or []]
         if len(members) != len(ids) or any(m.get("type") != "market" for m in members):
-            return None
+            return None, conflict
         by_id = {c["id"]: c for c in cards}
-        if {(m.get("card") or {}).get("id") for m in members} != ids:
-            return None
         for member in members:
-            card = member["card"]
+            card = member.get("card") or {}
+            if type(card.get("id")) not in (int, str):
+                return None, conflict
+            original = by_id.pop(card["id"], None)
+            if not original or not _is_open_grid_market(member) or not _is_open_grid_market({"card": member}):
+                return None, conflict
             if any(
-                card.get(k) != by_id[card["id"]].get(k)
-                for k in ("name", "source", "group_id", "market_type", "status", "top_outcomes")
+                card.get(k) != original.get(k)
+                for k in (
+                    "name", "source", "group_id", "market_type", "status", "top_outcomes",
+                    "resolution_date", "outcome_count", "mutually_exclusive",
+                )
             ):
-                return None
-    return parent
+                return None, conflict
+    return parent, None
 
 
 def _open_field_member(card: dict[str, Any], parent: dict[str, Any], now: datetime) -> bool:
@@ -1753,10 +1763,11 @@ def _open_field_member(card: dict[str, Any], parent: dict[str, Any], now: dateti
     if card is parent:
         return True
     rows = card.get("top_outcomes") or []
-    return len(rows) == 2 and {str(o.get("name")).casefold() for o in rows if isinstance(o, dict)} == {
-        "yes",
-        "no",
-    }
+    if card.get("outcome_count", len(rows)) != 2 or len(rows) != 2:
+        return False
+    if any(not isinstance(row, dict) or row.get("is_winner") or row.get("settled_at") for row in rows):
+        return False
+    return {str(row.get("name")).casefold() for row in rows} == {"yes", "no"}
 
 
 def _field_rows(
@@ -3588,16 +3599,18 @@ def build_kit_card_for_real_set(
     source_count = _source_count_from_bundle(bundle, container)
 
     dated_lanes_audit: list[dict[str, Any]] = []
-    parent = _grouped_field(bundle, container)
+    parent, field_error = _grouped_field(bundle, container)
     field_title = None
-    field_error = None
     if parent is not None and bundle is not None:
         title, leaders, field_error = _field_rows(parent, resolved_now, active_resolver)
         if not all(_open_field_member(it["data"], parent, resolved_now) for it in bundle["data"]["items"]):
             field_error = "Missing, closed or nonbinary field member"
         if not field_error:
             # Do not mix the parent with binary repeats or their No prices.
-            data = dict(bundle["data"], items=[{"type": "market", "data": parent}])
+            # Only the verified parent outcomes may supply deadlines and prices.
+            # Precomputed Discover thresholds can include other dates.
+            normalized = dict(parent, discover_card=None)
+            data = dict(bundle["data"], items=[{"type": "market", "data": normalized}])
             container = None
             stat = ""
             if leaders:
@@ -3693,7 +3706,7 @@ def build_kit_card_for_real_set(
             break
 
     # Non-picture shared-deadline sets only fall back to countdown after pictured/specific shapes decline.
-    if parent is None and (refusal is None or "has no verified picture" in refusal):
+    if parent is None and not field_error and (refusal is None or "has no verified picture" in refusal):
         fallback_cd, cd_msg = _try_build_countdown(
             slug=slug,
             kicker=kicker,

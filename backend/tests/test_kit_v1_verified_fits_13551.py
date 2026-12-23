@@ -284,3 +284,57 @@ def test_invented_phone_reference_matches_the_four_preview_specs():
         hashlib.sha256(image).hexdigest()
         == "3adb607af3a60c2060e27ab2907831ee28f3bbf5a1fa607af9fea30eb931ca9c"
     )
+
+
+@pytest.mark.parametrize("dated", [False, True])
+@pytest.mark.parametrize(
+    "index, conflict",
+    [
+        (0, {"is_resolved": True}),
+        (0, {"resolution_date": "2000-01-01T00:00:00Z"}),
+        (0, {"outcome_count": 4}),
+        (0, {"mutually_exclusive": True}),
+        (0, {"name": "A different event"}),
+        (0, {"top_outcomes": []}),
+        (1, {"winner": "yes"}),
+        (1, {"status": "closed"}),
+        (1, {"settled_at": "2000-01-01T00:00:00Z"}),
+        (1, {"group_id": "elsewhere"}),
+        (1, {"id": 1}),
+        (1, {"outcome_count": 3}),
+    ],
+)
+def test_container_conflicts_cannot_fall_through_to_another_look(
+    dated, index, conflict
+):
+    bundle = grouped(dated)
+    members = [
+        {"type": "market", "card": dict(it["data"])} for it in bundle["data"]["items"]
+    ]
+    container = {"sections": [{"members": members}]}
+    assert render(bundle, container)["fits"]
+    members[index]["card"].update(conflict)
+    assert not render(bundle, container)["fits"]
+
+
+def test_extra_derived_threshold_cannot_extend_a_grouped_ladder():
+    b = grouped(True)
+    reference = render(b)["kit_card"]
+    b["data"]["items"][0]["data"]["discover_card"] = {
+        "threshold_points": [
+            {"unit": "date", "label": "May 9, 2001", "probability": 0.98},
+        ]
+    }
+    assert render(b)["kit_card"] == reference
+
+
+def test_resolved_member_metadata_blocks_even_if_the_parent_is_open():
+    b = grouped(True)
+    members = [{"type": "market", "card": it["data"]} for it in b["data"]["items"]]
+    c = {"sections": [{"members": members}]}
+    members[1]["status"] = "settled"
+    assert not render(b, c)["fits"]
+    members[1]["status"] = "open"
+    assert render(b, c)["fits"]
+    members[1]["card"]["top_outcomes"][0]["is_winner"] = True
+    assert not render(b)["fits"]
