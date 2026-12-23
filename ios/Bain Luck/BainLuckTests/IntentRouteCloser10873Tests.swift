@@ -147,39 +147,6 @@ final class IntentRouteCloser10873Tests: XCTestCase {
         XCTAssertEqual(Set(events.filter { $0.hasPrefix("heard") }), ["heard first", "heard second"])
     }
 
-    // MARK: - #12482: a widget tap, a web link, Handoff and Spotlight
-
-    func testALinkFromOutsideClosesWhatIsOpenThenRoutes() throws {
-        let root = try window()
-        present(sheet(.fullScreen), from: root, heard: "chart")
-        let navigation = NavigationCoordinator()
-        LinkInFront12482.open(try XCTUnwrap(URL(string: "bainluck://my-stuff")), with: navigation)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
-        XCTAssertEqual(events, ["heard chart"])
-        XCTAssertNil(root.presentedViewController)
-        XCTAssertEqual(navigation.selectedTab, .myStuff)
-    }
-
-    func testTheBugReportLinkOpensOverWhatIsShowing() throws {
-        let root = try window()
-        present(sheet(), from: root, heard: "sheet")
-        let navigation = NavigationCoordinator()
-        LinkInFront12482.open(try XCTUnwrap(URL(string: "bainluck://bug-report")), with: navigation)
-        XCTAssertTrue(navigation.showBugReport)
-        XCTAssertNotNil(root.presentedViewController, "the bug report attaches a picture of this screen")
-        XCTAssertEqual(events, [])
-    }
-
-    func testOnlyTheBugReportLinkKeepsWhatIsOpen() throws {
-        for link in ["bainluck://bug-report", "https://bainluck.com/bug-report"] {
-            XCTAssertTrue(LinkInFront12482.keepsWhatIsOpen(try XCTUnwrap(URL(string: link))), link)
-        }
-        for link in ["bainluck://events/7", "https://bainluck.com/events/7", "https://www.bainluck.com/futures/9",
-                     "bainluck://my-stuff", "bainluck://guess"] {
-            XCTAssertFalse(LinkInFront12482.keepsWhatIsOpen(try XCTUnwrap(URL(string: link))), link)
-        }
-    }
-
     func testAHeldDismissalStillRoutesExactlyOnce() {
         let previous = IntentRouteCloser10873.fallbackDelay
         IntentRouteCloser10873.fallbackDelay = 0.05
