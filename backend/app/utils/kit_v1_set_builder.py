@@ -2687,6 +2687,21 @@ def _projected_source_refusal(
         return None  # Unkeyed layouts are checked directly on the displayed rows.
     unverified = "Cannot confirm that every displayed outcome is open"
     markets = {mid for mid, _ in wanted}
+    # A result on either side of Yes/No settles both. A second copy can
+    # carry the result without repeating the labels from the first.
+    binaries = set()
+    for member, card in _market_copies(bundle, container):
+        mid = str(card.get("id", member.get("id")))
+        if mid not in markets:
+            continue
+        labels = {
+            str(outcome.get("name") or "").strip().casefold()
+            for bank in ("top_outcomes", "outcomes")
+            for outcome in card.get(bank) or []
+            if isinstance(outcome, dict) and outcome.get("name")
+        }
+        if labels == {"yes", "no"}:
+            binaries.add(mid)
     found = set()
     for member, card in _market_copies(bundle, container):
         mid = str(card.get("id", member.get("id")))
@@ -2707,9 +2722,10 @@ def _projected_source_refusal(
                     if reciprocal and _raw_odds_chance(outcome.get("probability")) is None:
                         return "One-in-N needs a source price of at least 1% and below 100%"
                     found.add(key)
+                elif mid in binaries and not _open_kit_record(outcome, now):
+                    return unverified
                 elif card.get("mutually_exclusive") and outcome.get("is_winner"):
-                    # A winning complement settles a binary market. Independent
-                    # outcomes in a nonexclusive field can resolve separately.
+                    # A losing contender alone does not decide a larger field.
                     return unverified
     return None if found == wanted else unverified
 

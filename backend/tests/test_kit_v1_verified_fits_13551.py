@@ -522,7 +522,7 @@ def produced_odds(monkeypatch, *, field, position, price, winner=None, fourth=Fa
 
 
 def history_roundup(
-    monkeypatch, position, price, reverse, winner=False, kind="market_history"
+    monkeypatch, position, price, reverse, winner=False, kind="market_history", *, lost=None
 ):
     from datetime import timedelta
 
@@ -550,6 +550,8 @@ def history_roundup(
                     "is_winner": winner and i == position and j == 0,
                 }
             )
+        if i == position and lost is not None:
+            outcomes[lost].update(probability=0.0, resolution_source="api_settlement")
         markets.append(
             {
                 "id": i + 1,
@@ -1401,3 +1403,48 @@ def test_open_percentage_stack_survives_the_odds_floor(settled):
         assert not result["fits"]
     else:
         assert result["variant"] == "casting_sheet"
+
+
+@pytest.mark.parametrize("kind", ["markets", "market_history"])
+@pytest.mark.parametrize("copy", ["feed", "page"])
+@pytest.mark.parametrize("bank", ["top_outcomes", "outcomes"])
+@pytest.mark.parametrize("position", range(3))
+def test_projected_binary_loss_closes_both_sides(monkeypatch, kind, copy, bank, position):
+    bundle, container = history_roundup(monkeypatch, position, 0.08, True, kind=kind)
+    assert first_report_card(bundle, container)["variant"] == "one_in_n"
+    cards = (
+        [it["data"] for it in bundle["data"]["items"]]
+        if copy == "feed"
+        else [m["card"] for m in container["sections"][0]["members"]]
+    )
+    card = next(c for c in cards if c["id"] == position + 1)
+    card[bank] = deepcopy(card["top_outcomes"])
+    other = next(o for o in card[bank] if o["name"] == "No")
+    if bank == "outcomes":
+        # This copy only knows the ID and result. The other copy has the labels.
+        del card["top_outcomes"]
+        card[bank] = [other]
+        del other["name"]
+    other.update(is_winner=False, resolution_source="api_settlement")
+    # The quote can lag the result, then refresh to zero.
+    assert not first_report_card(bundle, container)["fits"]
+    other.update(probability=0.0, rendered_percent=0, unfloored_percent=0)
+    assert not first_report_card(bundle, container)["fits"]
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_one_field_loss_does_not_decide_the_remaining_contenders(monkeypatch, exclusive):
+    bundle, container = produced_odds(monkeypatch, field=True, position=0, price=0.08)
+    card = bundle["data"]["items"][0]["data"]
+    card["mutually_exclusive"] = exclusive
+    card["top_outcomes"][1].update(is_winner=False, resolution_source="api_settlement")
+    assert first_report_card(bundle, container)["variant"] == "one_in_n"
+
+
+@pytest.mark.parametrize("lost", [0, 1])
+@pytest.mark.parametrize("kind", ["markets", "market_history"])
+def test_producer_cannot_switch_to_other_side_after_binary_loss(monkeypatch, kind, lost):
+    bundle, container = history_roundup(monkeypatch, 0, 0.08, False, kind=kind, lost=lost)
+    for extra in (None, container):
+        result = first_report_card(bundle, extra)
+        assert not result["fits"] and result["kit_card"]["fallback_today"]
