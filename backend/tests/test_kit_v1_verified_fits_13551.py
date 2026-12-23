@@ -429,6 +429,82 @@ def serialized_roundup(members):
     return bundle
 
 
+def odds_roundup(chance, *, decided=False, authored=False):
+    """Keep three independent copies, as after the page payload crosses JSON."""
+    parent, child = [item["data"] for item in grouped()["data"]["items"]]
+    for row, price in zip(parent["top_outcomes"], (0.18, 0.12, chance), strict=True):
+        row.update(
+            art=Pictures().resolve(row["name"]),
+            probability=price,
+            rendered_percent=round(price * 100),
+        )
+    if decided:
+        parent["top_outcomes"][-1]["settled_out"] = True
+    members = [
+        {"id": m["id"], "type": "market", "card": m, "destination": {}}
+        for m in (parent, child)
+    ]
+    bundle = serialized_roundup(deepcopy(members))
+    assert [it["type"] for it in bundle["data"]["items"]] == ["futures", "futures"]
+    if authored:
+        bundle["data"]["roundup"]["machinery_card"] = {
+            "look": "one_in_n",
+            "rows": deepcopy(parent["top_outcomes"]),
+        }
+    return bundle, {"sections": [{"members": members}]}
+
+
+def test_serialized_odds_phone_reference():
+    cases = [
+        render(*odds_roundup(0.0099)),
+        render(*odds_roundup(0.01)),
+        render(*odds_roundup(0.01, decided=True)),
+    ]
+    assert [r["variant"] for r in cases] == ["casting_sheet", "one_in_n", None]
+    assert "1 in 100" not in str(cases[0]["kit_card"])
+    assert "1 in 100" in str(cases[1]["kit_card"])
+    assert cases[2]["kit_card"]["fallback_today"]
+    assert_phone_reference(
+        cases,
+        "kit_v1_odds_13551.png",
+        "52931a1fdf546a614e63b32ed8357882df3f73c31fd3310d3c84e006a0679f90",
+        "eeba03f59409dc1b8502c8e865fdcbdc51c646bd92a027fb19ef5d3b3795a9bf",
+    )
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+@pytest.mark.parametrize("copy", ["bundle", "container", "authored"])
+def test_authored_group_cannot_hide_a_decided_outcome(copy, index):
+    bundle, container = odds_roundup(0.01, authored=True)
+    assert render(bundle, container)["variant"] == "one_in_n"
+    data = bundle["data"]
+    rows = {
+        "bundle": data["items"][0]["data"]["top_outcomes"],
+        "container": container["sections"][0]["members"][0]["card"]["top_outcomes"],
+        "authored": data["roundup"]["machinery_card"]["rows"],
+    }
+    rows[copy][index]["settled_out"] = True
+    assert not render(bundle, container)["fits"]
+
+
+@pytest.mark.parametrize("target", ["parent", "member"])
+@pytest.mark.parametrize("fault", ["resolved", "expired", "decided"])
+def test_agreeing_authored_copies_do_not_override_a_result_or_deadline(target, fault):
+    bundle, container = odds_roundup(0.01, authored=True)
+    idx = 0 if target == "parent" else 1
+    for card in (
+        bundle["data"]["items"][idx]["data"],
+        container["sections"][0]["members"][idx]["card"],
+    ):
+        if fault == "expired":
+            card["resolution_date"] = NOW.isoformat()
+        elif fault == "resolved":
+            card["is_resolved"] = True
+        else:
+            card["top_outcomes"][0]["settled_out"] = True
+    assert not render(bundle, container)["fits"]
+
+
 @pytest.mark.parametrize("weather", [False, True])
 @pytest.mark.parametrize("fault", ["open", "closed", "expired", "due", 0, 1, 2])
 def test_shared_scale_checks_serialized_roundup_against_open_container(weather, fault):

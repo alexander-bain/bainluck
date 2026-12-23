@@ -1713,11 +1713,10 @@ def _open_kit_record(record: dict[str, Any]) -> bool:
 def _grouped_field(
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
+    now: datetime,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Recognize one field accompanied only by its own binary contracts."""
     data = (bundle or {}).get("data") or {}
-    if (data.get("roundup") or {}).get("machinery_card"):
-        return None, None  # authored rows are authoritative
     items = data.get("items") or []
     cards = [it.get("data") or {} for it in items if it.get("type") in _BUNDLE_MARKET_TYPES]
     if len(cards) < 2 or len(cards) != len(items):
@@ -1767,6 +1766,17 @@ def _grouped_field(
                 )
             ):
                 return None, conflict
+    if any(not _open_kit_record(it) or not _open_field_member(it["data"], parent, now) for it in items):
+        return None, "Missing, closed or nonbinary field member"
+    for row in parent.get("top_outcomes") or []:
+        if not isinstance(row, dict):
+            return None, "Missing field outcome name"
+        if not _open_kit_record(row):
+            return None, "A field outcome already has a result"
+    # Authored rows choose the presentation only after all underlying copies
+    # have passed the same group, result and deadline checks.
+    if (data.get("roundup") or {}).get("machinery_card"):
+        return None, None
     return parent, None
 
 
@@ -1803,7 +1813,7 @@ def _field_rows(
         return "", [], "Incomplete or expired field"
     names = {"yes", "no"}
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+        if not isinstance(row.get("name"), str):
             return "", [], "Missing field outcome name"
         name = str(row.get("name") or "").strip()
         p = row.get("probability")
@@ -1813,7 +1823,6 @@ def _field_rows(
             or type(p) not in (int, float)
             or not 0 <= p <= 1
             or row.get("rendered_percent", round(p * 100)) != round(p * 100)
-            or not _open_kit_record(row)
         ):
             return "", [], "Invalid or duplicate field outcome"
         names.add(name.casefold())
@@ -3707,12 +3716,10 @@ def build_kit_card_for_real_set(
     source_count = _source_count_from_bundle(bundle, container)
 
     dated_lanes_audit: list[dict[str, Any]] = []
-    parent, field_error = _grouped_field(bundle, container)
+    parent, field_error = _grouped_field(bundle, container, resolved_now)
     field_title = None
     if parent is not None and bundle is not None:
         title, leaders, field_error = _field_rows(parent, resolved_now, active_resolver)
-        if not all(_open_field_member(it["data"], parent, resolved_now) for it in bundle["data"]["items"]):
-            field_error = "Missing, closed or nonbinary field member"
         if not field_error:
             # Do not mix the parent with binary repeats or their No prices.
             # Only the verified parent outcomes may supply deadlines and prices.
