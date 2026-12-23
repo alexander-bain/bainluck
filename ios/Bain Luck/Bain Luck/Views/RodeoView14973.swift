@@ -211,7 +211,7 @@ struct RodeoView14973: View {
 
     private func cardPanel(_ card: RodeoCard14919) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(card.topic.rawValue)
+            Text(card.topic.label)
                 .font(.caption.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .padding(.horizontal, 10)
@@ -466,7 +466,7 @@ struct RodeoView14973: View {
                 if dynamicTypeSize.isAccessibilitySize {
                     let cardWord = line.cards == 1 ? "card" : RodeoCopy14973.cardsHeader.lowercased()
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(line.topic.rawValue)
+                        Text(line.topic.label)
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(DS.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -478,7 +478,7 @@ struct RodeoView14973: View {
                     }
                 } else {
                     HStack {
-                        Text(line.topic.rawValue)
+                        Text(line.topic.label)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text("\(line.cards)")
                             .monospacedDigit()
