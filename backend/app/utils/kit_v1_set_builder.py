@@ -2367,6 +2367,42 @@ def _scale_peak(
     return span[0], span[1], pct, name
 
 
+def _scale_markets_open(
+    markets: list[dict[str, Any]],
+    bundle: dict[str, Any] | None,
+    container: dict[str, Any] | None,
+    now: datetime,
+) -> bool:
+    """A deduplicated card must not hide settlement evidence on another copy."""
+    names = {str(m["name"]).strip().casefold() for m in markets}
+    ids = {str(m["id"]) for m in markets if m.get("id") is not None}
+
+    def open_record(record: dict[str, Any]) -> bool:
+        if record.get("is_winner") or not _is_open_grid_market({"card": record}):
+            return False
+        if "resolution_date" in record:
+            end = _parse_iso_dt(record["resolution_date"])
+            return end is not None and end > now
+        return True
+
+    def eligible(member: dict[str, Any], key: str) -> bool:
+        card = member.get(key) or {}
+        if member.get("type") != "market":
+            return True
+        if str(card.get("id")) not in ids and str(card.get("name") or "").strip().casefold() not in names:
+            return True
+        return open_record(member) and open_record(card) and all(
+            isinstance(outcome, dict) and open_record(outcome)
+            for outcome in card.get("top_outcomes") or []
+        )
+
+    return all(
+        eligible(member, "card")
+        for section in (container or {}).get("sections") or []
+        for member in section.get("members") or []
+    ) and all(eligible(item, "data") for item in ((bundle or {}).get("data") or {}).get("items") or [])
+
+
 def _try_build_shared_scale(
     *,
     slug: str,
@@ -2375,6 +2411,8 @@ def _try_build_shared_scale(
     stat: str,
     route: dict[str, Any],
     source_count: int,
+    bundle: dict[str, Any] | None,
+    now: datetime,
     container: dict[str, Any] | None,
     resolver: Any,
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -2397,18 +2435,17 @@ def _try_build_shared_scale(
 
     if len(fields) < 2:
         return None, None
+    selected = fields[:4]
+    if not _scale_markets_open([m for m, _ in selected], bundle, container, now):
+        return None, "Shared scale requires open markets and unsettled outcomes"
     detected_unit = fields[0][1]
     series_candidates = []
     days = set()
     posters = set()
-    for m, unit in fields[:4]:
+    for m, unit in selected:
         outs = m["top_outcomes"]
-        if (
-            unit != detected_unit
-            or not _is_open_grid_market({"card": m})
-            or not all(isinstance(o, dict) for o in outs)
-        ):
-            return None, "Shared scale requires open markets in one unit"
+        if unit != detected_unit:
+            return None, "Shared scale requires one unit"
         peak = _scale_peak(outs, unit)
         if peak is None:
             return None, "Cannot verify the leading range on this scale"
@@ -3684,6 +3721,7 @@ def build_kit_card_for_real_set(
         ),
         _detect_dated_tiles,
         lambda: _try_build_shared_scale(
+            bundle=bundle, now=resolved_now,
             slug=slug, kicker=kicker, common=common, stat=stat, route=route,
             source_count=source_count, container=container, resolver=active_resolver,
         ),

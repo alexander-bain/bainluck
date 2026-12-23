@@ -298,6 +298,53 @@ def test_raw_price_breaks_display_tie_without_widening_the_range():
     assert bar["hi"] == round(30 / body["scale"]["max"], 4)
 
 
+@pytest.mark.parametrize("weather", [False, True])
+def test_shared_scale_expires_at_the_first_displayed_deadline(weather):
+    bands = ("3°C", "4°C", "5°C") if weather else ("100M+", "80M-100M", "<80M")
+    members = scale_members(bands, weather=weather)
+    first, second = [m["card"] for m in members]
+    second["resolution_date"] = "2001-01-02T00:00:00Z"
+    first["resolution_date"] = "2000-12-31T16:00:00.000001-08:00"
+    assert scale_view(members)["variant"] == "shared_scale"
+    for end in ("2000-12-31T16:00:00-08:00", "2000-12-31T23:59:59Z", "not a date"):
+        first["resolution_date"] = end
+        for ordered in (members, members[::-1]):
+            result = scale_view(ordered)
+            assert not result["fits"] and result["kit_card"]["fallback_today"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "closed"},
+        {"is_resolved": True},
+        {"settled_at": "2000-12-31T23:59:59Z"},
+        {"resolution_date": "2000-12-31T23:59:59Z"},
+    ],
+)
+def test_shared_scale_checks_the_member_and_all_copies(change):
+    members = scale_members(("100M+", "80M-100M", "<80M"))
+    members[0]["card"]["id"] = 1
+    duplicate = {"type": "market", "card": {**members[0]["card"], **change}}
+    assert not scale_view([{**members[0], **change}, members[1]])["fits"]
+    assert not scale_view([*members, duplicate])["fits"]
+    assert not scale_view([duplicate, *members])["fits"]
+    container = {"sections": [{"members": members}]}
+    bundle = {"data": {"items": [{"type": "market", "data": members[0]["card"]}]}}
+    assert render(bundle, container, Posters())["variant"] == "shared_scale"
+    bundle["data"]["items"][0]["data"] = {**duplicate["card"], "name": "Alternate label"}
+    assert not render(bundle, container, Posters())["fits"]
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+@pytest.mark.parametrize("terminal", [{"is_winner": True}, {"settled_at": "2000-12-31T23:59:59Z"}])
+def test_shared_scale_checks_even_nonleading_outcomes(position, terminal):
+    members = scale_members(("3°C", "4°C", "5°C"), weather=True)
+    members[1]["card"]["top_outcomes"][position].update(terminal)
+    result = scale_view(members)
+    assert not result["fits"] and result["kit_card"]["fallback_today"]
+
+
 def test_shared_scale_refuses_settled_field_and_missing_film_posters():
     members = scale_members(("100M+", "80M-100M", "<80M"))
     assert not scale_view(members, Pictures())["fits"]
