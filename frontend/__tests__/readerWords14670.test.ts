@@ -77,8 +77,9 @@ const PHONE = "one list with the iPhone's, word for word; both change in #14669'
 /**
  * `words` as they read, in one line. `elsewhere`: another open pull request held the line
  * when this landed (Dec 23), so it may not be here. Delete the word, or the entry, after.
+ * `whole`: these words and no more, so a longer sentence that holds them still fails.
  */
-const ALLOWED: { file: string; words: string; why: string; elsewhere?: true }[] = [
+const ALLOWED: { file: string; words: string; why: string; elsewhere?: true; whole?: true }[] = [
   { file: "app/guess/ChanceGame.tsx", words: "bet", why: "\"can you bet on anything here?\", which the game answers with no" },
   { file: "components/event/SharedEventLanding1D.tsx", words: "One clean number, blended from algorithms, prediction markets and sportsbooks.", why: "the owner's sentence, cut to one line (Call 394)" },
   { file: "lib/story-content.ts", words: "The same knowledge as a betting app.", why: FOUNDER },
@@ -93,10 +94,10 @@ const ALLOWED: { file: string; words: string; why: string; elsewhere?: true }[] 
   { file: "components/economics/EconomicsAtlasView.tsx", words: "Gas, oil, and the price at the pump", why: GOODS },
   { file: "components/economics/EconomicsAtlasView.tsx", words: "Gas price", why: GOODS },
   { file: "components/economics/EconomicsAtlasView.tsx", words: "Metal price", why: GOODS },
-  { file: "app/economics/page.tsx", words: "The big macro question", why: KEPT },
-  { file: "app/daily/page.tsx", words: "Question", why: KEPT }, // "Question {index + 1} of {total}"
-  { file: "app/discover/page.tsx", words: "Question ${…} of ${…}", why: KEPT },
-  { file: "app/challenge/[id]/page.tsx", words: "Question 1 of 1", why: KEPT },
+  { file: "app/economics/page.tsx", words: "The big macro question", why: KEPT, whole: true },
+  { file: "app/daily/page.tsx", words: "Question", why: KEPT, whole: true }, // "Question {index + 1} of {total}"
+  { file: "app/discover/page.tsx", words: "Question ${…} of ${…}", why: KEPT, whole: true },
+  { file: "app/challenge/[id]/page.tsx", words: "Question 1 of 1", why: KEPT, whole: true },
   { file: "app/politics/page.tsx", words: "translates prediction-market prices into probabilities", why: TRADES },
   { file: "lib/archiveHistory.ts", words: "trade and quoted prices", why: TRADES },
   { file: "lib/archiveHistory.ts", words: "quoted prices (no trades)", why: TRADES },
@@ -288,7 +289,9 @@ describe("#14670 — ruled-out words", () => {
     .flatMap(({ file, source }) => readerCopy(file, source))
     .flatMap((copy) => broken(copy.text).map((rule) => ({ ...copy, rule })));
   const allowed = (hit: { file: string; text: string }) =>
-    ALLOWED.find((entry) => entry.file === hit.file && hit.text.includes(entry.words));
+    ALLOWED.find(
+      (entry) => entry.file === hit.file && (entry.whole ? hit.text === entry.words : hit.text.includes(entry.words)),
+    );
 
   it("no page, card or label prints one", () => {
     const report = hits
@@ -301,6 +304,19 @@ describe("#14670 — ruled-out words", () => {
     const used = new Set(hits.map(allowed));
     const gone = ALLOWED.filter((entry) => !entry.elsewhere && !used.has(entry));
     expect(gone.map((entry) => `${entry.file}: ${entry.words}`)).toEqual([]);
+  });
+
+  it("keeps the owner's two wordings (148: A) as they stand, and no other question on those pages", () => {
+    const kept = (file: string, source: string) =>
+      readerCopy(file, source).filter((copy) => broken(copy.text).length > 0).map((copy) => allowed(copy)?.why);
+    expect(kept("app/economics/page.tsx", 'const a = <Section title="The big macro question" />;')).toEqual([KEPT]);
+    expect(kept("app/daily/page.tsx", "const a = <p>Question {index + 1} of {total}</p>;")).toEqual([KEPT]);
+    expect(kept("app/discover/page.tsx", "const a = `Question ${at} of ${goal}`;")).toEqual([KEPT]);
+    expect(kept("app/challenge/[id]/page.tsx", "const a = <span>Question 1 of 1</span>;")).toEqual([KEPT]);
+    expect(kept("app/daily/page.tsx", "const a = <p>Questions are on their way</p>;")).toEqual([undefined]);
+    expect(kept("app/discover/page.tsx", 'const a = "Next question";')).toEqual([undefined]);
+    expect(kept("app/economics/page.tsx", "const a = <p>The big macro question, answered</p>;")).toEqual([undefined]);
+    expect(kept("app/play/page.tsx", "const a = <span>Question 1 of 1</span>;")).toEqual([undefined]);
   });
 
   it("catches each word where a reader would meet it, and not where only code does", () => {
