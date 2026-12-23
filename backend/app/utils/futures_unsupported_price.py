@@ -1778,6 +1778,39 @@ def snapshot_price_is_unsupported(
 LIVE_PLAY_WIDE_BOOK_SPREAD = 0.50
 
 
+def wide_book_price_since(source: Optional[str], outcome) -> Optional[datetime]:
+    """The day a number on an untrusted book dates from, else ``None``. (#13873)
+
+    One coach's exit read 91% in one market and 27% in another, both stamped minutes
+    ago. The book ran from 24 to 91 and nobody had traded it in a day, so the writer
+    had fallen back to the last trade. ``last_updated`` says when we last LOOKED. The
+    number itself is as old as the day it was set, and it keeps its place on its own
+    page under that date (198: B, "As of" and the time).
+
+    Every absence answers ``None``, which leaves the row's own date: a side the venue
+    does not quote, an unread or older volume figure, a verdict, no recorded change.
+    """
+    if (source or "").strip().lower() != KALSHI_BOOKMAKER:
+        return None
+    if row_carries_a_verdict(getattr(outcome, "resolution_source", None)):
+        return None
+    bid = getattr(outcome, "current_yes_bid", None)
+    ask = getattr(outcome, "current_yes_ask", None)
+    since = getattr(outcome, "price_changed_at", None)
+    seen = getattr(outcome, "last_updated", None)
+    if None in (bid, ask, since, seen) or since >= seen:
+        return None
+    if round(float(ask) - float(bid), 4) < LIVE_PLAY_WIDE_BOOK_SPREAD:
+        return None
+    if not venue_reports_no_recent_trading(
+        getattr(outcome, "volume_24h", None),
+        getattr(outcome, "volume_24h_at", None),
+        seen,
+    ):
+        return None
+    return since
+
+
 def print_is_unanchored_during_live_play(
     source: Optional[str],
     resolution_source: Optional[str],

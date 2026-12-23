@@ -14355,6 +14355,23 @@ def _format_market_detail(
         # Related-page links are optional. Keep the market detail available.
         pass
 
+    # #13873: an old trade on a book nobody trusts is dated by its own day, not by our
+    # last look at it. Done last, so no rule above judges a row by the older date, and
+    # only where none of them has already dated the number itself.
+    if _board_status == "open":
+        from app.utils.futures_unsupported_price import wide_book_price_since
+
+        stored = {o.id: o for o in sorted_outcomes}
+        for row in outcomes:
+            leg = stored.get(row["id"])
+            since = wide_book_price_since(market.source, leg)
+            if (
+                since is not None
+                and row["probability"] is not None
+                and row["last_updated"] == leg.last_updated.isoformat()
+            ):
+                row["last_updated"] = since.isoformat()
+
     # Installed clients still read probability for a graded No on an open
     # field. Supply the terminal value only after ranking and price checks.
     for row in eliminated:
