@@ -22171,15 +22171,16 @@ async def list_live_events(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/live-odds/{sport_key}")
-async def get_live_odds(sport_key: str):
+async def get_live_odds(sport_key: str, request: Request):
     """
-    Fetch live odds directly from API (not from database).
+    Fetch live odds directly from API (not from database). Requires admin auth.
 
-    Useful for real-time updates without waiting for the
-    polling job. Use sparingly to conserve API quota.
+    Every call spends provider quota, and no page or app reads this route
+    (#13984): the pages read stored odds. Use sparingly.
 
     Returns both individual bookmaker odds and aggregated consensus.
     """
+    _check_admin_secret(request=request)
     try:
         snapshots = await fetch_current_odds(sport_key)
 
