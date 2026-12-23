@@ -11,7 +11,7 @@ Public API:
     clean_slug(name)          — URL-safe slug from a name
     token_overlap_score(a, b) — Jaccard-like fuzzy score (0.0-1.0)
     names_match(a, b)         — Boolean: do these names refer to the same entity?
-    names_match_one_school(a, b) — names_match, minus two schools that share part of a name
+    names_match_one_team(a, b) — names_match, minus names proven to be two teams (for rails that write)
     expand_city_abbreviations(s) — Expand standalone city abbreviations ("la" → "los angeles")
 """
 
@@ -20,6 +20,7 @@ import unicodedata
 from functools import lru_cache
 
 from app.config.diacritic_search_folds import DIACRITIC_SEARCH_FOLDS
+from app.config.major_team_search import MAJOR_TEAM_SEARCH_CASES
 from app.utils.team_short_name import school_label
 
 # Reserve/youth team suffixes to strip during normalization
@@ -49,6 +50,11 @@ _COLLEGE_ABBREVIATIONS: dict[str, str] = {
     "e.": "east",
     "w.": "west",
 }
+
+#: #2318: "St." is State only after a school's name. At the front ("St. Louis") and
+#: after these words ("Mount St. Mary's") it is Saint, so `St. Louis` no longer
+#: shares the word `state` with `Louisiana State`.
+_BEFORE_SAINT = frozenset({"mount", "mt", "mt.", "port", "fort"})
 
 # Common city abbreviations used by ESPN and other sources.
 # Applied during token overlap scoring so "LA Clippers" matches "Los Angeles Clippers".
@@ -134,6 +140,7 @@ _NATION_NAME_ALIASES: dict[str, str] = {
     "czechia": "czech republic",
     "bosnia-herzegovina": "bosnia & herzegovina",
     "bosnia and herzegovina": "bosnia & herzegovina",
+    "korea republic": "south korea",  # FIFA's name for it (#2046)
 }
 
 #: One club, two names, and no stage of :func:`names_match` can see it (#3391).
@@ -638,6 +645,8 @@ def _expand_abbreviations(name: str) -> str:
     for w in words:
         if w in _CITY_ABBREVIATIONS:
             expanded.append(_CITY_ABBREVIATIONS[w])
+        elif w in ("st", "st.") and (not expanded or expanded[-1] in _BEFORE_SAINT):
+            expanded.append("saint")
         elif w in _COLLEGE_ABBREVIATIONS:
             expanded.append(_COLLEGE_ABBREVIATIONS[w])
         else:
@@ -718,6 +727,11 @@ def names_match(name_a: str, name_b: str, *, allow_token_overlap: bool = True) -
     The suffix-only containment strategy is deliberately conservative: prefix
     matching ("South Carolina" in "South Carolina State") is NOT used because
     city/state names are qualifiable and can represent different teams.
+
+    A CANDIDATE FINDER, NOT AN IDENTITY: it says yes to "New York Mets" and "New
+    York Yankees", and to "Arizona State" and "Ohio State" (#2046). A rail that
+    writes one game's facts onto a row found by name asks
+    :func:`names_match_one_team`.
     """
     norm_a = normalize_name(name_a)
     norm_b = normalize_name(name_b)
@@ -878,6 +892,165 @@ _STATE_IS_OPTIONAL = frozenset(
 _SCHOOL_WORD_RE = re.compile(r"[a-z0-9&']+")
 
 
+# #2046 — stage 3 of :func:`names_match` accepts any two names that share half their
+# words, and the shared half is usually the word that says least: the city in
+# "New York Mets" / "New York Yankees", "State" in "Arizona State" / "Ohio State",
+# the nickname in "Auburn Tigers" / "Clemson Tigers". So a row for Auburn at Kentucky
+# could take Clemson at Arizona's game, one start time and two nicknames alike. The
+# rule below reads the words that are LEFT, and refuses only when they prove two teams.
+
+#: Words that are part of many teams' names, so sharing one says nothing and
+#: differing in one ("Manchester United" / "Manchester City") says two teams.
+_MANY_TEAMS_WORDS = frozenset(
+    {
+        "state", "city", "town", "united", "rovers", "wanderers", "county",
+        "albion", "republic", "real", "atletico",
+        "north", "south", "east", "west", "central", "new", "san", "saint",
+    }
+)
+_DIRECTION_WORDS = frozenset({"north", "south", "east", "west", "central"})
+
+#: Schools written by their initials, spelled out. Initials that are not here are
+#: read as unknown, and an unknown word never proves anything.
+_SCHOOL_INITIALS = {
+    "byu": "brigham young", "etsu": "east tennessee state",
+    "fau": "florida atlantic", "fgcu": "florida gulf coast",
+    "fiu": "florida international", "liu": "long island", "lsu": "louisiana state",
+    "mtsu": "middle tennessee state", "nc": "north carolina",
+    "niu": "northern illinois", "njit": "new jersey", "siu": "southern illinois",
+    "siue": "southern illinois edwardsville",
+    "smu": "southern methodist", "tcu": "texas christian",
+    "uab": "alabama birmingham", "ucf": "central florida",
+    "ucla": "california los angeles", "uconn": "connecticut",
+    "uic": "illinois chicago", "umass": "massachusetts",
+    "umbc": "maryland baltimore", "unc": "north carolina",
+    "unlv": "nevada las vegas", "usc": "southern california",
+    "utep": "texas el paso", "utsa": "texas san antonio",
+    "vcu": "virginia commonwealth", "vmi": "virginia military",
+    "wku": "western kentucky",
+}
+_INITIALS_RE = re.compile(r"[A-Z]{2}|[A-Z]\.[A-Z]")
+_DOTTED_INITIALS_RE = re.compile(r"\b([a-z])\. ?(?=[a-z]\.)")
+_STATE_TAG_RE = re.compile(r"\(([a-z]{2})\)\s*$")
+
+
+def _plain_words(text: str) -> list[str]:
+    """Expanded words of a normalized name, punctuation gone, one form per direction.
+
+    Dotted initials close up first, so "D.C. United" and "DC United" are one name.
+    """
+    text = _DOTTED_INITIALS_RE.sub(r"\1", text).replace(".", "").replace("-", " ")
+    expanded = _expand_abbreviations(text).split()
+    words = (re.sub(r"[^a-z0-9&]", "", w) for w in expanded)
+    return [_SCHOOL_WORD_FORMS.get(w, w) for w in words if w]
+
+
+#: "newyorkmets" -> "mets": every NFL, NBA, MLB and NHL team by its full name.
+_MAJOR_TEAM_NICKNAMES = {
+    "".join(_plain_words(normalize_name(team))): nickname
+    for _sport, team, nickname, _typo in MAJOR_TEAM_SEARCH_CASES
+}
+
+
+@lru_cache(maxsize=16384)
+def _own_words(name: str) -> tuple[frozenset[str], str, bool, bool]:
+    """``(words, nickname, every word is known, a big-league team)``. Pure.
+
+    ``"Arizona State Sun Devils"`` -> ``({"arizona", "state"}, "sun devils", True,
+    False)``. A college nickname is cut only when ESPN lists it. A big-league team
+    keeps its words and gets its own nickname. A name that is only initials we
+    cannot spell out is not known.
+    """
+    whole = " ".join(normalize_name(name).split())
+    major = _MAJOR_TEAM_NICKNAMES.get("".join(_plain_words(whole)))
+    school = school_label(whole) or whole
+    words: set[str] = set()
+    for word in _plain_words(school):
+        words.update(_plain_words(_SCHOOL_INITIALS.get(word, word)))
+    own = frozenset(
+        w
+        for w in words
+        if len(w) > 1
+        and not w.isdigit()
+        and w not in _MATCH_STOPWORDS
+        and w not in _INSTITUTION_TYPE_WORDS
+    )
+    unknown = {
+        re.sub(r"[().,]", "", word).lower()
+        for word in name.split()
+        if _INITIALS_RE.search(word)
+    }
+    if name == name.lower():  # Case is gone, so a very short word may be initials.
+        unknown |= {w for w in own if len(w) <= 3}
+    unknown -= _SCHOOL_INITIALS.keys() | _CITY_ABBREVIATIONS.keys()
+    unknown -= _MATCH_STOPWORDS | _MANY_TEAMS_WORDS
+    return (
+        own,
+        major or whole[len(school):].strip(),
+        # "UC Davis" is known by its campus. "OK State" is not known by "State".
+        not unknown or bool(own - unknown - _MANY_TEAMS_WORDS),
+        major is not None,
+    )
+
+
+def two_teams_by_their_own_words(name_a: str, name_b: str) -> bool:
+    """Do the words these two names do NOT share prove two different teams? (#2046)
+
+    Yes, when each name has words of its own, none of them a short form of the
+    other's, and one of these holds:
+
+    * one is the full name of a team in the four big US leagues and the other ends
+      in another such team's nickname or a college's (``New York Mets`` / ``New York
+      Yankees``, ``Texas Rangers`` / ``Texas Longhorns``);
+    * all they share is a word many teams use, or a nickname (``Arizona State`` /
+      ``Ohio State``, ``Auburn Tigers`` / ``Clemson Tigers``);
+    * their own words are both words many teams use (``Manchester United`` /
+      ``Manchester City``, ``Eastern Michigan`` / ``Western Michigan``);
+    * both end in a US state's letters, and two different ones (``Miami (OH)`` /
+      ``Miami (FL)``).
+
+    REFUSES ONLY, and only on words it knows. Two spellings it has never seen
+    (``Hertha BSC`` / ``Hertha Berlin``, ``Sporting CP`` / ``Sporting Lisbon``), a
+    cut-off name (``Los Angeles L``) or one school under two nicknames
+    (``Oklahoma State Cowboys`` / ``Cowgirls``) answer False.
+    """
+    norm_a, norm_b = normalize_name(name_a or ""), normalize_name(name_b or "")
+    for spellings in (_NATION_NAME_ALIASES, _CLUB_NAME_ALIASES):
+        if spellings.get(norm_a, norm_a) == spellings.get(norm_b, norm_b):
+            return False
+    tag_a, tag_b = _STATE_TAG_RE.search(norm_a), _STATE_TAG_RE.search(norm_b)
+    if tag_a and tag_b and tag_a.group(1) != tag_b.group(1):
+        return True
+
+    words_a, nickname_a, known_a, major_a = _own_words(name_a or "")
+    words_b, nickname_b, known_b, major_b = _own_words(name_b or "")
+    if (
+        (major_a or major_b)
+        and nickname_a
+        and nickname_b
+        # "Portland Blazers" is still the Trail Blazers.
+        and nickname_a not in nickname_b
+        and nickname_b not in nickname_a
+    ):
+        return True
+
+    shared = words_a & words_b
+    own_a, own_b = words_a - shared, words_b - shared
+    if not own_a or not own_b or not known_a or not known_b:
+        return False
+    if any(_token_stems_agree(x, y) for x in own_a for y in own_b):
+        return False
+    if not shared:
+        return bool(nickname_a) and nickname_a == nickname_b
+    if shared <= _DIRECTION_WORDS:
+        # Eastern Kentucky / Eastern Michigan. Elsewhere one side may be a brand
+        # name: "Central Stags" are Central Districts.
+        return bool(own_a & _SCHOOL_PLACES) and bool(own_b & _SCHOOL_PLACES)
+    if shared <= _MANY_TEAMS_WORDS:
+        return True
+    return own_a <= _MANY_TEAMS_WORDS and own_b <= _MANY_TEAMS_WORDS
+
+
 @lru_cache(maxsize=16384)
 def _school_and_nickname(name: str) -> tuple[tuple[str, ...], str]:
     """``"South Dakota St Jackrabbits"`` -> ``(("south", "dakota", "state"), "jackrabbits")``.
@@ -935,15 +1108,20 @@ def partial_school_name(name_a: str, name_b: str) -> bool:
     return bool(base & _SCHOOL_PLACES) and bool(extra & _OTHER_SCHOOL_WORDS)
 
 
-def names_match_one_school(name_a: str, name_b: str) -> bool:
-    """:func:`names_match`, except that a partial school name is another school (#15647).
+def names_match_one_team(name_a: str, name_b: str) -> bool:
+    """:func:`names_match`, except that two names proven to be two teams do not match.
 
     For the rails that write one game's id, start or score onto a row found by
-    name. `names_match` finds candidates and accepts ``South Dakota`` for ``South
-    Dakota State``; a rail that then writes needs the two to be one school. Same
-    answer as `names_match` for every pair that is not two schools.
+    name. `names_match` finds candidates, so it accepts ``South Dakota`` for ``South
+    Dakota State`` (#15647) and ``Auburn Tigers`` for ``Clemson Tigers`` (#2046); a
+    rail that then writes needs the two to be one team. Same answer as `names_match`
+    for every pair neither rule can prove apart.
     """
-    return names_match(name_a, name_b) and not partial_school_name(name_a, name_b)
+    return (
+        names_match(name_a, name_b)
+        and not partial_school_name(name_a, name_b)
+        and not two_teams_by_their_own_words(name_a, name_b)
+    )
 
 
 def shared_token_rivals(name_a: str, name_b: str) -> bool:

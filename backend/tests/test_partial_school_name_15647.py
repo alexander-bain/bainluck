@@ -8,8 +8,8 @@ ESPN id, the start and the score.
 
 Four rails write one game's facts onto a row found by name, and each is held here:
 the live and scheduled ESPN passes (`espn_team_matches`), the registry join, the
-sportsbook feed's ESPN lookup, and the score backfill. `names_match` itself is
-unchanged: it finds candidates, and `tests/test_name_normalization.py` pins that.
+sportsbook feed's ESPN lookup, and the score backfill. `names_match` still accepts
+the pair: it finds candidates, and `tests/test_name_normalization.py` pins that.
 """
 
 import gzip
@@ -36,7 +36,7 @@ from app.utils.espn_candidate_selection import select_espn_candidate
 from app.utils.espn_helpers import match_event_to_espn
 from app.utils.name_normalization import (
     names_match,
-    names_match_one_school,
+    names_match_one_team,
     partial_school_name,
 )
 from tests import test_the_two_ungated_espn_team_doors_are_gated_4883 as doors
@@ -330,14 +330,14 @@ ONE_TEAM = [
 @pytest.mark.parametrize("a, b", TWO_SCHOOLS)
 def test_part_of_a_name_is_another_school(a, b):
     assert names_match(a, b)
-    assert not names_match_one_school(a, b)
-    assert not names_match_one_school(b, a)
+    assert not names_match_one_team(a, b)
+    assert not names_match_one_team(b, a)
 
 
 @pytest.mark.parametrize("a, b", ONE_TEAM)
 def test_one_team_written_two_ways_still_matches(a, b):
-    assert names_match_one_school(a, b)
-    assert names_match_one_school(b, a)
+    assert names_match_one_team(a, b)
+    assert names_match_one_team(b, a)
 
 
 def test_no_professional_or_soccer_or_tennis_name_is_touched():

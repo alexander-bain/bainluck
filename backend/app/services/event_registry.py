@@ -64,7 +64,7 @@ from app.utils.event_completion import (
 )
 from app.utils.game_pairing import Pairing, pair_verdict
 from app.utils.kalshi_occurrence_start import KALSHI_OCCURRENCE_TIMED_SOURCES
-from app.utils.name_normalization import names_match_one_school
+from app.utils.name_normalization import names_match_one_team
 from app.utils.provider_anchor_keys import SCALAR_DERIVED_ID_COLUMNS
 
 logger = logging.getLogger(__name__)
@@ -1017,7 +1017,7 @@ async def _structured_matches(
 
     Queries events with the same sport_id and commence_time within
     ±_MATCH_WINDOW (28h), then scores each candidate using
-    names_match_one_school(): ESPN's South Dakota game is not our South Dakota
+    names_match_one_team(): ESPN's South Dakota game is not our South Dakota
     State row (#15647).
     Requires BOTH teams to match (either in normal or swapped home/away
     orientation).
@@ -1070,12 +1070,12 @@ async def _structured_matches(
     for candidate in candidates:
         matched = False
         # Normal orientation
-        if (names_match_one_school(home_team, candidate.home_team_name) and
-                names_match_one_school(away_team, candidate.away_team_name)):
+        if (names_match_one_team(home_team, candidate.home_team_name) and
+                names_match_one_team(away_team, candidate.away_team_name)):
             matched = True
         # Swapped orientation
-        elif (names_match_one_school(home_team, candidate.away_team_name) and
-                names_match_one_school(away_team, candidate.home_team_name)):
+        elif (names_match_one_team(home_team, candidate.away_team_name) and
+                names_match_one_team(away_team, candidate.home_team_name)):
             matched = True
 
         if matched and same_game_only and not _could_be_this_game(
