@@ -1881,6 +1881,61 @@ def _field_rows(
     return (headline, pictured, None) if headline else ("", [], "Incomplete field headline")
 
 
+def _dated_sources_open(
+    market: dict[str, Any],
+    shown: set[tuple[int, int, int]],
+    bundle: dict[str, Any] | None,
+    container: dict[str, Any] | None,
+    now: datetime,
+) -> bool:
+    """Check the displayed dates before a deduplicated lane can hide a result."""
+    today = now.astimezone(PT_TZ).date()
+    end = _parse_iso_dt(market.get("resolution_date"))
+    last = end.astimezone(PT_TZ).date() if end else None
+    year = (last or today).year
+    selected_ids = set()
+    closed_ids = set()
+    for member, card in itertools.chain([({}, market)], _market_copies(bundle, container)):
+        mid = card.get("id", member.get("id"))
+        if market.get("id") is not None and mid is not None:
+            if str(mid) != str(market["id"]):
+                continue
+        elif card.get("name") != market.get("name"):
+            continue
+        if not _open_kit_record(member, now) or not _open_kit_record(card, now):
+            return False
+        points = (card.get("discover_card") or {}).get("threshold_points") or []
+        for is_point, rows in (
+            (False, card.get("top_outcomes") or []),
+            (False, card.get("outcomes") or []),
+            (True, points),
+        ):
+            for row in rows:
+                if not isinstance(row, dict):
+                    return False
+                if is_point:
+                    if str(row.get("unit") or "").lower() not in ("", "date"):
+                        continue
+                    parsed = _parse_threshold_point_deadline(
+                        row, today_pt=today, reference_year=year, market_end_date=last
+                    )
+                    oid = row.get("outcome_id")
+                else:
+                    parsed = _parse_outcome_deadline(
+                        str(row.get("name") or "").strip(), reference_year=year, market_end_date=last
+                    )
+                    oid = row.get("id", row.get("outcome_id"))
+                displayed = parsed is not None and parsed[0] in shown
+                if not _open_kit_record(row, now):
+                    if displayed or (card.get("mutually_exclusive") and row.get("is_winner")):
+                        return False
+                    if oid is not None:
+                        closed_ids.add(str(oid))
+                elif displayed and oid is not None:
+                    selected_ids.add(str(oid))
+    return selected_ids.isdisjoint(closed_ids)
+
+
 def _try_build_dated_tiles(
     *,
     slug: str,
@@ -1898,7 +1953,7 @@ def _try_build_dated_tiles(
     """Compare dated markets, or three checkpoints on one verified parent ladder."""
     markets = _collect_market_entries(bundle, container)
     today_pt = now.astimezone(PT_TZ).date()
-    dated_rows: list[tuple[str, dict[str, tuple[tuple[int, int, int], str, int]], list[dict[str, Any]]]] = []
+    dated_rows: list[tuple[str, dict[str, Any], list[dict[str, Any]], dict[str, Any]]] = []
     dropped_lanes_audit: list[dict[str, Any]] = []
 
     for m in markets:
@@ -1997,7 +2052,7 @@ def _try_build_dated_tiles(
                     break
 
         if mono_refusal is None and len(by_col) >= 2:
-            dated_rows.append((field_title or short_title, by_col, expired_items))
+            dated_rows.append((field_title or short_title, by_col, expired_items, m))
         elif mono_refusal is None and raw_dated_count >= 2:
             dropped_left_off = list(expired_items) + [
                 {"outcome": _tile_deadline_label(cl), "date": ck, "pct": pct, "reason": "fewer_than_2_open_deadlines"}
@@ -2014,7 +2069,10 @@ def _try_build_dated_tiles(
         return None, None, []
 
     rows_meta: list[tuple[str, dict[str, Any], list[dict[str, Any]], str | None, str, bool]] = []
-    for row_title, cmap, expired_items in dated_rows[:3]:
+    for row_title, cmap, expired_items, market in dated_rows[:3]:
+        shown = {cell[0] for _, cell in _select_chronological_tiles_with_peak(cmap)}
+        if not _dated_sources_open(market, shown, bundle, container, now):
+            return None, "Cannot confirm that every displayed deadline is open", []
         art_req, req_kind, _ = _row_requires_picture(row_title, None, resolver)
         pic_url, pic_kind, _acc, _herr = _resolve_row_picture(row_title, None, resolver)
         if not pic_url and not field_title:
@@ -2103,7 +2161,7 @@ def _try_build_dated_tiles(
         best_shown = max(shown_entries, key=lambda tup: (tup[2], tup[0]))
         summaries.append(f"{row_title}: {best_shown[2]}% {_tile_deadline_label(best_shown[1])}")
 
-    for row_title, cmap, expired_items in dated_rows[3:]:
+    for row_title, cmap, expired_items, _ in dated_rows[3:]:
         lane_left = list(expired_items) + [
             {"outcome": _tile_deadline_label(cl), "date": ck, "pct": val, "reason": "beyond_3_lanes"}
             for ck, (_sk, cl, val) in sorted(cmap.items(), key=lambda kv: kv[1][0])
@@ -2580,9 +2638,8 @@ def _try_build_shared_scale(
     return card, None
 
 
-def _long_chance_percent(row: dict[str, Any]) -> int | None:
-    """Match Discover (#16474). Qualify before rounding, derive N from the printed percent."""
-    chance = row.get("probability")
+def _raw_odds_chance(chance: Any) -> float | None:
+    """Require at least 1% before any display rounding (#16474)."""
     if isinstance(chance, str):
         # Cached rows can carry a decimal string. Match the web probability parser.
         if not re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", chance.strip()):
@@ -2590,18 +2647,26 @@ def _long_chance_percent(row: dict[str, Any]) -> int | None:
         chance = float(chance)
     if type(chance) not in (int, float) or not 0.01 <= chance < 1:
         return None
+    return chance
+
+
+def _long_chance_percent(row: dict[str, Any]) -> int | None:
+    """Qualify before rounding, derive N from the printed percent."""
+    chance = _raw_odds_chance(row.get("probability"))
+    if chance is None:
+        return None
     for key in ("unfloored_percent", "rendered_percent"):
         if row.get(key) is not None:
             return row[key] if type(row[key]) is int else None
     return rendered_percent(chance)
 
 
-def _odds_sources_open(
+def _odds_source_refusal(
     rows: list[dict[str, Any]],
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
     now: datetime,
-) -> bool:
+) -> str | None:
     """A projected row can lose its result flag. Join on both source IDs."""
     wanted = {
         (str(row["market_id"]), str(row["outcome_id"]))
@@ -2609,7 +2674,8 @@ def _odds_sources_open(
         if row.get("market_id") is not None and row.get("outcome_id") is not None
     }
     if not wanted:
-        return True  # Unkeyed layouts are checked directly on the displayed rows.
+        return None  # Unkeyed layouts are checked directly on the displayed rows.
+    unverified = "Cannot confirm that every displayed outcome is open"
     markets = {mid for mid, _ in wanted}
     found = set()
     for member, card in _market_copies(bundle, container):
@@ -2617,21 +2683,25 @@ def _odds_sources_open(
         if mid not in markets:
             continue
         if not _open_kit_record(member, now) or not _open_kit_record(card, now):
-            return False
+            return unverified
         for bank in ("top_outcomes", "outcomes"):
             for outcome in card.get(bank) or []:
                 if not isinstance(outcome, dict):
-                    return False
+                    return unverified
                 key = mid, str(outcome.get("id", outcome.get("outcome_id")))
                 if key in wanted:
                     if not _open_kit_record(outcome, now):
-                        return False
+                        return unverified
+                    # History rows reconstruct probability as current_pct / 100.
+                    # A rounded row can never establish the raw floor on its own.
+                    if _raw_odds_chance(outcome.get("probability")) is None:
+                        return "One-in-N needs a source price of at least 1% and below 100%"
                     found.add(key)
                 elif card.get("mutually_exclusive") and outcome.get("is_winner"):
                     # A winning complement settles a binary market. Independent
                     # outcomes in a nonexclusive field can resolve separately.
-                    return False
-    return found == wanted
+                    return unverified
+    return None if found == wanted else unverified
 
 
 def _try_build_one_in_n(
@@ -2660,8 +2730,12 @@ def _try_build_one_in_n(
     top3 = mc_rows[:3]
     if not all(isinstance(row, dict) and _open_kit_record(row, now) for row in top3):
         return None, "A displayed contender already has a result"
-    if not _odds_sources_open(top3, bundle, container, now):
-        return None, "Cannot confirm that every displayed outcome is open"
+    if mc_form == "probability_history_chart" and any(
+        row.get("market_id") is None or row.get("outcome_id") is None for row in top3
+    ):
+        return None, "Missing history outcome identity"
+    if refusal := _odds_source_refusal(top3, bundle, container, now):
+        return None, refusal
     pcts = [_long_chance_percent(row) for row in top3]
     if any(p is None or p < 1 or p > 25 for p in pcts):
         return None, None

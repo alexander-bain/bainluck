@@ -429,7 +429,7 @@ def serialized_roundup(members):
     return bundle
 
 
-def produced_odds(monkeypatch, *, field, position, price, winner=None, fourth=False):
+def project_markets(monkeypatch, markets, query, histories=None):
     """Use the producer's actual projection. Only the snapshot and art are invented."""
     import asyncio
     import json
@@ -440,6 +440,39 @@ def produced_odds(monkeypatch, *, field, position, price, winner=None, fourth=Fa
         def resolve(self, label, **kwargs):
             return {}
 
+    async def snapshot(*args):
+        return {
+            "markets": markets,
+            "events": [],
+            "paired_sets": [],
+            "market_histories": histories or {},
+        }
+
+    monkeypatch.setattr(machinery, "_load_snapshot_from_db", snapshot)
+    monkeypatch.setattr(machinery, "_default_art_resolver", NoArtwork)
+    rule = {"sections": [{"key": "cup", "title": "Local votes", "atom_query": query}]}
+    definition = {
+        "slug": "cup",
+        "name": "Three ballots",
+        "title": "Three ballots",
+        "rule": rule,
+    }
+    members = asyncio.run(
+        machinery.produce_container_machinery(None, definition, now=NOW)
+    )
+    producer = RoundupProducer(
+        slug="cup",
+        name="Three ballots",
+        kicker="Votes",
+        footer="",
+        produce=lambda _: None,
+    )
+    feed = compose_roundup_feed_item(producer, members)
+    container = {"sections": [{"members": members.members}]}
+    return json.loads(json.dumps([feed, container]))
+
+
+def produced_odds(monkeypatch, *, field, position, price, winner=None, fourth=False):
     markets = []
     titles = ["Sunset ballot", "Canopy ballot", "Peak ballot"]
     if fourth:
@@ -477,37 +510,196 @@ def produced_odds(monkeypatch, *, field, position, price, winner=None, fourth=Fa
             }
         )
 
-    async def snapshot(*args):
-        return {
-            "markets": markets,
-            "events": [],
-            "paired_sets": [],
-            "market_histories": {},
-        }
-
-    monkeypatch.setattr(machinery, "_load_snapshot_from_db", snapshot)
-    monkeypatch.setattr(machinery, "_default_art_resolver", NoArtwork)
     query = {"kind": "markets", "max_outcomes": 3 if field else 1}
-    rule = {"sections": [{"key": "cup", "title": "Local votes", "atom_query": query}]}
-    definition = {
-        "slug": "cup",
-        "name": "Three ballots",
-        "title": "Three ballots",
-        "rule": rule,
+    return project_markets(monkeypatch, markets, query)
+
+
+def history_roundup(
+    monkeypatch, position, price, reverse, winner=False, kind="market_history"
+):
+    from datetime import timedelta
+
+    histories = {}
+    markets = []
+    for i, title in enumerate(("Sunset ballot", "Canopy ballot", "Peak ballot")):
+        p = price if i == position else (0.06, 0.08, 0.18)[i]
+        outcomes = []
+        for j, (name, prob, start) in enumerate(
+            (("Yes", p, p + 0.2), ("No", 1 - p, 0.8 - p))
+        ):
+            oid = 100 * i + j + 11
+            histories[oid] = [
+                {
+                    "timestamp": (NOW - timedelta(days=1)).isoformat(),
+                    "probability": start,
+                },
+                {"timestamp": NOW.isoformat(), "probability": prob},
+            ]
+            outcomes.append(
+                {
+                    "id": oid,
+                    "name": name,
+                    "probability": prob,
+                    "is_winner": winner and i == position and j == 0,
+                }
+            )
+        markets.append(
+            {
+                "id": i + 1,
+                "name": title,
+                "status": "open",
+                "mutually_exclusive": True,
+                "top_outcomes": outcomes[::-1] if reverse else outcomes,
+                "outcome_count": 2,
+                "resolution_date": "2001-06-01T12:00:00Z",
+            }
+        )
+    query = {
+        "kind": kind,
+        "shape": "any",
+        "hours": 168,
+        "order_by": "movement_desc",
+        "min_items": 3,
+        "max_items": 5,
+        "max_outcomes": 3,
     }
-    members = asyncio.run(
-        machinery.produce_container_machinery(None, definition, now=NOW)
+    return project_markets(monkeypatch, markets, query, histories)
+
+
+def dated_roundup(monkeypatch, prices, winner=None):
+    markets = []
+    for i, title in enumerate(("Sunset ballot", "Canopy ballot", "Peak ballot")):
+        rows = [
+            {
+                "id": i * 100 + j + 11,
+                "name": name,
+                "probability": p,
+                "is_winner": (i, j) == winner,
+            }
+            for j, (name, p) in enumerate(zip(DATES, prices, strict=True))
+        ]
+        markets.append(
+            {
+                "id": i + 1,
+                "name": title,
+                "status": "open",
+                "mutually_exclusive": False,
+                "top_outcomes": rows[::-1],
+                "outcome_count": 3,
+                "resolution_date": "2001-06-01T12:00:00Z",
+            }
+        )
+    return project_markets(monkeypatch, markets, {"kind": "markets", "max_outcomes": 3})
+
+
+def first_report_card(bundle, container):
+    slug = bundle["data"]["collection_ref"]["slug"]
+    snapshot = {
+        "bundles": [bundle],
+        "containers": {slug: container} if container else {},
+    }
+    return build_real_sets_audit_report(snapshot, now=NOW, resolver=Pictures())[
+        "top_10"
+    ][0]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("position", range(3))
+@pytest.mark.parametrize("price", [0.0051, 0.006, 0.0099, 0.01, 0.0101])
+def test_history_odds_require_source_price(monkeypatch, reverse, position, price):
+    bundle, container = history_roundup(monkeypatch, position, price, reverse)
+    display = bundle["data"]["roundup"]["machinery_card"]
+    assert display["form_id"] == "probability_history_chart"
+    row = next(row for row in display["rows"] if row["market_id"] == position + 1)
+    assert row["rendered_percent"] == 1
+    for extra in (None, container):
+        result = first_report_card(bundle, extra)
+        if price < 0.01:
+            assert result["variant"] != "one_in_n"
+            assert "1 in 100" not in str(result["kit_card"])
+            assert "source price" in str(result["kit_card"])
+        else:
+            assert result["variant"] == "one_in_n"
+            assert "1 in 100" in str(result["kit_card"])
+
+
+@pytest.mark.parametrize(
+    "prices", [(0.06, 0.08, 0.18), (0.78, 0.88, 0.94), (0.975, 0.986, 0.995)]
+)
+@pytest.mark.parametrize("field", range(3))
+@pytest.mark.parametrize("outcome", range(3))
+def test_dated_card_refuses_decided_tile(monkeypatch, prices, field, outcome):
+    for winner in (None, (field, outcome)):
+        bundle, container = dated_roundup(monkeypatch, prices, winner)
+        for extra in (None, container):
+            result = first_report_card(bundle, extra)
+            if winner is None:
+                assert result["variant"] == "dated_tiles"
+            else:
+                assert not result["fits"] and result["kit_card"]["fallback_today"]
+
+
+@pytest.mark.parametrize("position", range(3))
+@pytest.mark.parametrize("price", [0.01, 0.0101])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_history_winner_still_refuses_odds(monkeypatch, position, price, reverse):
+    bundle, container = history_roundup(
+        monkeypatch, position, price, reverse, winner=True
     )
-    producer = RoundupProducer(
-        slug="cup",
-        name="Three ballots",
-        kicker="Votes",
-        footer="",
-        produce=lambda _: None,
-    )
-    feed = compose_roundup_feed_item(producer, members)
-    container = {"sections": [{"members": members.members}]}
-    return json.loads(json.dumps([feed, container]))
+    for extra in (None, container):
+        assert not first_report_card(bundle, extra)["fits"]
+
+
+@pytest.mark.parametrize("fault", ["missing", "rounded", "price", "identity"])
+def test_history_cannot_borrow_eligibility(monkeypatch, fault):
+    bundle, container = history_roundup(monkeypatch, 0, 0.01, True)
+    rows = bundle["data"]["roundup"]["machinery_card"]["rows"]
+    row = next(r for r in rows if r["market_id"] == 1)
+    if fault == "identity":
+        del row["outcome_id"]
+    else:
+        # The feed still carries a good quote. The second copy cannot be ignored.
+        members = container["sections"][0]["members"]
+        card = next(m["card"] for m in members if m["id"] == 1)
+        source = next(o for o in card["top_outcomes"] if o["id"] == row["outcome_id"])
+        source["probability"] = {"missing": None, "rounded": 0.006, "price": "nan"}[
+            fault
+        ]
+        assert first_report_card(bundle, None)["variant"] == "one_in_n"
+    assert first_report_card(bundle, container)["variant"] != "one_in_n"
+
+
+@pytest.mark.parametrize(
+    "bank", ["top_outcomes", "outcomes", "threshold_points", "wrapper", "deadline"]
+)
+def test_dated_tiles_reconcile_decisions_across_copies(monkeypatch, bank):
+    bundle, container = dated_roundup(monkeypatch, (0.06, 0.08, 0.18))
+    member = container["sections"][0]["members"][0]
+    card = member["card"]
+    if bank == "wrapper":
+        member["is_settled"] = True
+    elif bank == "deadline":
+        card["resolution_date"] = NOW.isoformat()
+    elif bank == "threshold_points":
+        card["discover_card"] = {
+            "threshold_points": [
+                {"unit": "date", "value": 20010307, "settled_out": True}
+            ]
+        }
+    elif bank == "outcomes":
+        row = card["top_outcomes"][1]
+        card["outcomes"] = [{"outcome_id": row["id"], "is_winner": True}]
+    else:
+        card["top_outcomes"][1]["is_winner"] = True
+    assert first_report_card(bundle, None)["variant"] == "dated_tiles"
+    assert not first_report_card(bundle, container)["fits"]
+
+
+def test_unrelated_field_result_keeps_the_open_dates(monkeypatch):
+    bundle, container = dated_roundup(monkeypatch, (0.06, 0.08, 0.18))
+    card = container["sections"][0]["members"][0]["card"]
+    card["outcomes"] = [{"id": 999, "name": "May 12, 2001", "is_winner": True}]
+    assert first_report_card(bundle, container)["variant"] == "dated_tiles"
 
 
 @pytest.mark.parametrize("field", [False, True])
