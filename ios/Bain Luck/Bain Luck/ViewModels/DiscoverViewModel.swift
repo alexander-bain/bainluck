@@ -470,6 +470,9 @@ final class DiscoverViewModel: ObservableObject {
     /// the newest load owns the feed and schedules its own recovery if it needs one.
     private var recoveryTask: Task<Void, Never>?
 
+    /// #14346: listens for a changed interest that reached the account.
+    private var savedInterestsObserver14346: AnyCancellable?
+
     /// True while the background recovery ladder is running, so the view can say the
     /// app is still trying instead of implying it has given up (#3180). The error card
     /// stays put while this is true — a recovery attempt must not flicker the screen
@@ -1123,6 +1126,12 @@ final class DiscoverViewModel: ObservableObject {
         self.marketStreamDebounce = marketStreamDebounce
         self.absentPriceTimeout = absentPriceTimeout
         self.monitorNetworkPath = monitorNetworkPath
+        savedInterestsObserver14346 = NotificationCenter.default
+            .publisher(for: .savedInterestsDidChange14346)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                Task { await self.reloadForSavedInterests14346() }
+            }
     }
 
     /// #1883: one set, shared with the view (they were byte-identical copies).
@@ -1896,6 +1905,15 @@ final class DiscoverViewModel: ObservableObject {
         guard awaySeconds > CachedDiscoverFeed.maxLaunchFreshnessSeconds else { return false }
         _ = await resetDeckAndLoad(clearVisiblePriceCards: false, allowCacheSeed: false)
         return true
+    }
+
+    /// #14346: the reader changed how much of a sport they want, and the account has it.
+    /// Only a load that may reorder drops painted cards, so this asks for one: a sport just
+    /// hidden is gone when the reader comes back. An unopened deck loads fresh anyway.
+    @MainActor
+    func reloadForSavedInterests14346() async {
+        guard !items.isEmpty else { return }
+        await load()
     }
 
     @MainActor

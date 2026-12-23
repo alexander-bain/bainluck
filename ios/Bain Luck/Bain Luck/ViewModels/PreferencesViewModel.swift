@@ -12,6 +12,17 @@ typealias MorningDigestUpdater = @Sendable (_ enabled: Bool) async throws -> Boo
 /// Injectable so tests can verify removal requests without hitting the network.
 typealias FavoriteRemover = @Sendable (_ teamId: Int, _ relationType: String) async throws -> Void
 
+/// Saves the whole interests map to the account (`PUT /api/me/preferences/sport-affinities`).
+/// Injectable so tests can drive a refused save without the network.
+typealias InterestsSaver = @Sendable (_ affinities: [String: Double]) async throws -> Void
+
+nonisolated extension Notification.Name {
+    /// Posted when a changed interest has reached the account, so Discover asks for a new
+    /// deck (#14346). Coming back to Discover keeps the painted cards, so without this a
+    /// sport the reader just hid would stay on the screen.
+    static let savedInterestsDidChange14346 = Notification.Name("BainLuck.SavedInterestsDidChange14346")
+}
+
 @MainActor
 final class PreferencesViewModel: ObservableObject {
     @Published private(set) var prefs: PreferencesResponse?
@@ -24,6 +35,11 @@ final class PreferencesViewModel: ObservableObject {
     /// through categories this build has no tile for instead of erasing them.
     private var servedAffinities: [String: Double] = [:]
 
+    /// True when the last choice did not reach the account (#15268, Call 259). The choice
+    /// stays on the screen; the notice beside it says so and offers to try again.
+    @Published private(set) var interestsNotSaved = false
+    @Published private(set) var savingInterests = false
+
     // MARK: - Morning Digest (push preference)
     @Published private(set) var morningDigestEnabled = false
     @Published private(set) var morningDigestSaving = false
@@ -31,9 +47,11 @@ final class PreferencesViewModel: ObservableObject {
 
     private let morningDigestUpdater: MorningDigestUpdater
     private let favoriteRemover: FavoriteRemover
+    private let interestsSaver: InterestsSaver
     private var morningDigestSaveTask: Task<Void, Never>?
 
     private var affinitySaveTask: Task<Void, Never>?
+    private var affinitySaveGeneration = 0
     private var skipNetworkLoad = false
 
     init(
@@ -43,10 +61,14 @@ final class PreferencesViewModel: ObservableObject {
         },
         favoriteRemover: @escaping FavoriteRemover = { teamId, relationType in
             _ = try await APIClient.shared.removeFavorite(teamId: teamId, relationType: relationType)
+        },
+        interestsSaver: @escaping InterestsSaver = { affinities in
+            _ = try await APIClient.shared.updateSportAffinities(affinities)
         }
     ) {
         self.morningDigestUpdater = morningDigestUpdater
         self.favoriteRemover = favoriteRemover
+        self.interestsSaver = interestsSaver
     }
 
     #if DEBUG
@@ -55,10 +77,14 @@ final class PreferencesViewModel: ObservableObject {
         sportAffinities: [String: Double] = ["nba": 1.0, "nfl": 0.75, "ncaab": 0.5, "soccer": 0.25],
         favoriteRemover: @escaping FavoriteRemover = { teamId, relationType in
             _ = try await APIClient.shared.removeFavorite(teamId: teamId, relationType: relationType)
+        },
+        interestsSaver: @escaping InterestsSaver = { affinities in
+            _ = try await APIClient.shared.updateSportAffinities(affinities)
         }
     ) {
         self.morningDigestUpdater = { enabled in enabled }
         self.favoriteRemover = favoriteRemover
+        self.interestsSaver = interestsSaver
         self.prefs = loadedPrefs
         self.sportAffinities = sportAffinities
         self.loading = false
@@ -138,6 +164,8 @@ final class PreferencesViewModel: ObservableObject {
         servedAffinities = response.sportAffinities
         sportAffinities = OnboardingSportsData.tileAffinities(fromServed: response.sportAffinities)
         SportsInterestsCache14338.shared.saveTileAffinities(sportAffinities)
+        // The screen now shows what the account holds, so nothing on it is unsaved.
+        interestsNotSaved = false
         // Reflect the server's stored value; opt-in default is false.
         morningDigestEnabled = response.pushPreferences?.morningDigest ?? false
         morningDigestError = nil
@@ -226,14 +254,31 @@ final class PreferencesViewModel: ObservableObject {
     // MARK: - Affinity
 
     func affinityLevel(for key: String) -> AffinityLevel {
-        guard let value = sportAffinities[key] else { return .nah }
-        return AffinityLevel.allCases.first { $0.rawValue == value } ?? .nah
+        AffinityLevel.level(forStored: sportAffinities[key])
+    }
+
+    /// The sports and topics set to More, then those set to Hide: the short list the page
+    /// opens with. The other levels are one tap away behind "Fine-tune each sport".
+    var chosenInterests14346: [SportItem] {
+        interests(at: .more) + interests(at: .hide)
+    }
+
+    func interests(at level: AffinityLevel) -> [SportItem] {
+        OnboardingSportsData.allItems.filter { affinityLevel(for: $0.key) == level }
     }
 
     func setAffinity(_ key: String, level: AffinityLevel) {
         sportAffinities[key] = level.rawValue
         SportsInterestsCache14338.shared.saveTileAffinities(sportAffinities)
-        debounceSaveAffinities()
+        if level == .hide {
+            // As on the website: a Hide is saved at once and a later tap cannot cancel it,
+            // so opening Discover right after the tap already finds the sport gone.
+            affinitySaveTask?.cancel()
+            affinitySaveTask = nil
+            Task { await saveInterests() }
+        } else {
+            debounceSaveAffinities()
+        }
     }
 
     private func debounceSaveAffinities() {
@@ -244,7 +289,7 @@ final class PreferencesViewModel: ObservableObject {
             } catch {
                 return // cancelled
             }
-            await saveAffinities()
+            await saveInterests()
         }
     }
 
@@ -254,13 +299,39 @@ final class PreferencesViewModel: ObservableObject {
         OnboardingSportsData.savePayload(tiles: sportAffinities, preserving: servedAffinities)
     }
 
-    private func saveAffinities() async {
+    /// Sends the choices on screen to the account. "Try again" calls this too, so it sends
+    /// what the reader sees now. Exposed so tests can await the whole round trip.
+    func saveInterests() async {
+        affinitySaveGeneration += 1
+        let generation = affinitySaveGeneration
+        savingInterests = true
+        var failed = false
         do {
-            _ = try await APIClient.shared.updateSportAffinities(affinitySavePayload)
+            try await interestsSaver(affinitySavePayload)
             logger.info("Sport affinities saved")
         } catch {
+            failed = true
             logger.error("Save affinities failed: \(error)")
         }
+        // A newer save speaks for the screen, and so does the tap that cancelled this one:
+        // either sends the whole map itself.
+        guard generation == affinitySaveGeneration else { return }
+        savingInterests = false
+        guard !Task.isCancelled else { return }
+        interestsNotSaved = failed
+        if !failed {
+            NotificationCenter.default.post(name: .savedInterestsDidChange14346, object: nil)
+        }
+    }
+
+    /// The account on this phone changed. A save still waiting belongs to the account that
+    /// left, so it is dropped, and so is its notice.
+    func forgetUnsavedInterests() {
+        affinitySaveTask?.cancel()
+        affinitySaveTask = nil
+        affinitySaveGeneration += 1
+        savingInterests = false
+        interestsNotSaved = false
     }
 
     // MARK: - Morning Digest

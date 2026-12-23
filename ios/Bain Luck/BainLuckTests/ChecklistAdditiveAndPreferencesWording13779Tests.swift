@@ -217,17 +217,18 @@ final class ChecklistAdditiveAndPreferencesWording13779Tests: XCTestCase {
             .appendingPathComponent("ios/Bain Luck/Bain Luck/Views/PreferencesView.swift")
         let source = try String(contentsOf: prefsViewURL, encoding: .utf8)
 
-        // Decision 530: A (#14221) replaced "More or less of a whole category"
-        // with "More or less of each on Discover. Nothing is hidden."
+        // Decision 548: A (#14346) made Hide real, so the sentence that promised
+        // "Nothing is hidden." is retired.
         let requiredCopy = [
             "Open the checklist",
             "Follow teams and topics, pick sets, turn on alerts",
             "Edit what you follow",
             "Follow your teams",
-            "More or less of each on Discover. Nothing is hidden.",
+            "How much of each you see on Discover.",
+            "Fine-tune each sport",
         ]
         for line in requiredCopy {
-            XCTAssertTrue(source.contains(line), "PreferencesView must contain 427: A / 530: A copy: \(line)")
+            XCTAssertTrue(source.contains(line), "PreferencesView must contain 427: A / 548: A copy: \(line)")
         }
 
         let retiredCopy = [
@@ -236,6 +237,7 @@ final class ChecklistAdditiveAndPreferencesWording13779Tests: XCTestCase {
             "Edit Teams",
             "Set up your teams",
             "More or less of a whole category",
+            "Nothing is hidden",
         ]
         for oldLine in retiredCopy {
             XCTAssertFalse(source.contains(oldLine), "PreferencesView must not contain retired copy: \(oldLine)")

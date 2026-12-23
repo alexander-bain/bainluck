@@ -57,29 +57,37 @@ nonisolated struct OnboardingResponse: Decodable, Sendable {
 
 // MARK: - Affinity Levels
 
-/// Discrete preference levels used to convert onboarding choices into affinity weights.
+/// How much of one sport or topic a reader sees on Discover (Decision 548: A, #14346).
+///
+/// The names and the stored values are the website's (`LEVEL_OPTIONS`,
+/// `frontend/app/preferences/page.tsx`). Hide is real: the server takes a hidden
+/// sport off Discover (`is_hide_affinity_value`, `backend/app/utils/personalization.py`),
+/// except a team the reader follows and anything they pinned.
 enum AffinityLevel: Double, CaseIterable, Sendable {
-    case loveIt = 1.0
-    case bigMoments = 0.3
-    case ifWild = 0.1
-    case nah = 0.0
+    case more = 1.0
+    case normal = 0.3
+    case less = 0.1
+    case hide = -1.0
 
     var label: String {
         switch self {
-        case .loveIt: "Love it"
-        case .bigMoments: "Big moments"
-        case .ifWild: "If wild"
-        case .nah: "Nah"
+        case .more: "More"
+        case .normal: "Normal"
+        case .less: "Less"
+        case .hide: "Hide"
         }
     }
 
-    var shortLabel: String {
-        switch self {
-        case .loveIt: "Love"
-        case .bigMoments: "Big"
-        case .ifWild: "Wild"
-        case .nah: "Nah"
-        }
+    /// The one reading of a stored value, with the server's own limits
+    /// (`normalize_sport_affinity_tier`). Nothing stored is Normal: a sport nobody
+    /// touched is ranked as it comes. 0 is the old "Nah", which ranks a sport down
+    /// and was never a Hide.
+    nonisolated static func level(forStored value: Double?) -> AffinityLevel {
+        guard let value else { return .normal }
+        if value < 0 { return .hide }
+        if value < 0.2 { return .less }
+        if value < 0.5 { return .normal }
+        return .more
     }
 }
 
@@ -163,8 +171,8 @@ enum OnboardingSportsData {
     /// Translates a served preferences payload into tile-keyed values.
     ///
     /// A tile whose served keys are all absent stays absent, which the grid
-    /// renders as "Nah" — that is what an unset preference means. Golf takes
-    /// the max across its four tours.
+    /// renders as Normal — that is what an unset preference means. Golf takes
+    /// the max across its four tours, so it reads Hide only when all four are hidden.
     static func tileAffinities(fromServed served: [String: Double]) -> [String: Double] {
         var affinities: [String: Double] = [:]
         for item in allItems {

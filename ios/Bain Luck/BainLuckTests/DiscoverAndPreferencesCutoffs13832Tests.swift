@@ -397,7 +397,7 @@ final class DiscoverAndPreferencesCutoffs13832Tests: XCTestCase {
         let uiStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         let viewportHeight: CGFloat = dynamicTypeSize.isAccessibilitySize ? (width <= 320 ? 1300 : 980) : 620
         let wrapped = NavigationStack {
-            PreferencesView(loadedPrefsForTest: prefs)
+            PreferencesView(loadedPrefsForTest: prefs, showEveryInterestForTest: true)
                 .frame(maxWidth: width, maxHeight: .infinity)
         }
         .environmentObject(auth)
