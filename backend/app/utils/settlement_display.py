@@ -44,15 +44,20 @@ targeted payload carries the object, so a client can tell "this server says
 unknown" from "this server predates the field". Other sources' graded-priceless
 contracts (#10066 / #10964) are untouched because they are not targeted.
 
+One more market is covered, by its own function: a Kalshi market the venue
+itself VOIDED (`voided_market_display`, #12656). There the venue's word is
+stored, so the row does not say unknown. It says void.
+
 Pure module: imports only `resolution_authority`, no DB or network.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
-from app.utils.resolution_authority import KNOWN_SOURCES
+from app.utils.resolution_authority import KNOWN_SOURCES, is_authoritative
 
 # Mirror of `RETRACTION_SOURCE` in `app/utils/kalshi_fabricated_loss.py` and of
 # `RETRACTED_RESOLUTION_SOURCE` in `frontend/components/futures/OutcomeRow.tsx`.
@@ -61,6 +66,7 @@ RETRACTED_SOURCE = "ungradeable_result"
 VERDICT_WON = "won"
 VERDICT_LOST = "lost"
 VERDICT_UNKNOWN = "unknown"
+VERDICT_VOID = "void"
 
 BASIS_TERMINAL_AGREEMENT = "stored_terminal_agreement"
 BASIS_NONTERMINAL_PRICE = "nonterminal_stored_price"
@@ -71,6 +77,8 @@ BASIS_UNRECOGNIZED_SOURCE = "unrecognized_grade_source"
 BASIS_MISSING_GRADE = "missing_grade"
 BASIS_MISSING_PRICE = "missing_stored_price"
 BASIS_INVALID_PRICE = "invalid_stored_price"
+BASIS_VENUE_VOIDED = "venue_voided"
+BASIS_STEPPED_PAYOUT = "stepped_payout_series"
 
 TARGETED_SOURCES: frozenset[str] = frozenset({"polymarket"})
 
@@ -81,6 +89,42 @@ def applies_to_market(market: Any) -> bool:
         getattr(market, "source", None) in TARGETED_SOURCES
         and getattr(market, "status", None) == "resolved"
     )
+
+
+#: Kalshi's Ladder and Escalator series pay in steps, so a result that names no
+#: side may be their normal payout and not a void. Nobody has checked (#12656),
+#: so these stay "unknown".
+STEPPED_PAYOUT_WORDS = ("ESCALATOR", "LADDER")
+
+
+def voided_market_display(
+    market: Any, outcomes: Iterable[Any]
+) -> dict[str, str] | None:
+    """The one verdict EVERY row of a voided market carries, or None (#12656, 175: A).
+
+    What a reader saw: a match the venue called off was served as settled with
+    47% on one side and no word about the void. `market_metadata.venue_voided` is
+    the venue's own answer, written by `kalshi_resolution_sweep` once every leg
+    was final and none named a winner.
+
+    A leg the venue has graded since then is newer than that note, so the note is
+    dropped and the rows keep their grades. A grade of our own (a score, a price)
+    does not count: it says who won the game, not what the market paid.
+    """
+    if (
+        getattr(market, "source", None) != "kalshi"
+        or getattr(market, "status", None) != "resolved"
+    ):
+        return None
+    metadata = getattr(market, "market_metadata", None)
+    if not isinstance(metadata, Mapping) or metadata.get("venue_voided") is not True:
+        return None
+    if any(is_authoritative(getattr(o, "resolution_source", None)) for o in outcomes):
+        return None
+    series = str(getattr(market, "external_id", None) or "").upper().split("-")[0]
+    if any(word in series for word in STEPPED_PAYOUT_WORDS):
+        return {"verdict": VERDICT_UNKNOWN, "basis": BASIS_STEPPED_PAYOUT}
+    return {"verdict": VERDICT_VOID, "basis": BASIS_VENUE_VOIDED}
 
 
 def _stored_price(value: Any) -> tuple[Optional[Decimal], Optional[str]]:

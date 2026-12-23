@@ -1,0 +1,169 @@
+/**
+ * #12656 (175: A) — a market the venue voided says "Voided · neither side won",
+ * and shows no chance.
+ *
+ * The real market page is drawn on made-up markets, and the header, the rows and
+ * the chart's caption are read together, because the fault was a page that called
+ * a voided match settled and printed 47% beside one side.
+ */
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+jest.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(""),
+  useRouter: () => ({ replace: () => {}, push: () => {} }),
+}));
+
+let mockMarket: unknown = null;
+let mockHistory: unknown = undefined;
+jest.mock("swr", () => ({
+  __esModule: true,
+  default: (key: unknown) => {
+    const tag = Array.isArray(key) ? key[0] : key;
+    const data =
+      tag === "futures-market" ? mockMarket : tag === "futures-history" ? mockHistory : undefined;
+    return { data, error: null, isLoading: false, mutate: () => {} };
+  },
+}));
+jest.mock("@/hooks", () => ({
+  usePageTracking: () => {},
+  useScrollDepth: () => {},
+  useEngagementTime: () => {},
+  usePinnedFutures: () => ({ isPinned: () => false, togglePin: () => {}, isMaxReached: false }),
+}));
+jest.mock("@/components/Analytics", () => ({
+  useAnalyticsContext: () => ({ track: () => {} }),
+}));
+
+import FuturesDetailPage from "../app/futures/[id]/page";
+import { outcomeRowVerdict } from "@/components/futures/OutcomeRow";
+import { VOIDED_LABEL } from "@/lib/settledResultDisplay";
+import type { SettlementDisplay } from "@/lib/types";
+
+const VOID: SettlementDisplay = { verdict: "void", basis: "venue_voided" };
+const UNKNOWN: SettlementDisplay = { verdict: "unknown", basis: "stepped_payout_series" };
+
+type Leg = { chance: number | null; won?: boolean | null; source?: string | null; says?: SettlementDisplay };
+
+function draw(home: Leg, away: Leg): string {
+  const leg = (id: number, name: string, l: Leg) => ({
+    id,
+    name,
+    probability: l.chance,
+    american_odds: null,
+    rank: id,
+    rank_change_24h: null,
+    probability_change_24h: null,
+    opening_probability: 0.5,
+    opening_american_odds: null,
+    is_winner: l.won ?? null,
+    resolution_source: l.source ?? null,
+    last_updated: "2020-02-14T18:00:00+00:00",
+    ...(l.says ? { settlement_display: l.says } : {}),
+  });
+  const outcomes = [leg(1, "Harbor Gulls", home), leg(2, "Pine Owls", away)];
+  mockMarket = {
+    id: 12656,
+    name: "Harbor Gulls vs Pine Owls",
+    description: null,
+    sport: "soccer_other",
+    sport_name: "Other Soccer",
+    category: "game",
+    llm_sport_category: "soccer",
+    status: "resolved",
+    source: "kalshi",
+    external_id: "KXMADEUPMATCH-20FEB14",
+    market_type: "winner",
+    mutually_exclusive: true,
+    commence_time: "2020-02-14T18:00:00+00:00",
+    resolution_date: "2020-02-15T18:00:00+00:00",
+    outcomes,
+    outcome_count: 2,
+    bookmakers: ["kalshi"],
+    category_tags: [],
+    created_at: "2020-02-10T18:00:00+00:00",
+    updated_at: "2020-02-15T18:00:00+00:00",
+  };
+  mockHistory = {
+    market_id: 12656,
+    market_name: "Harbor Gulls vs Pine Owls",
+    hours: 720,
+    sparse: false,
+    outcomes: outcomes.map((o) => ({
+      outcome_id: o.id,
+      name: o.name,
+      history: [
+        { timestamp: "2020-02-13T18:00:00Z", probability: 0.5, american_odds: null, bookmaker: "kalshi" },
+        { timestamp: "2020-02-14T12:00:00Z", probability: 0.47, american_odds: null, bookmaker: "kalshi" },
+      ],
+    })),
+  };
+  return renderToStaticMarkup(<FuturesDetailPage params={{ id: "12656" }} />);
+}
+
+/** The words in the first element with this test id, or null when it is not drawn. */
+function words(html: string, id: string): string | null {
+  const m = new RegExp(`data-testid="${id}"[^>]*>([^<]*)<`).exec(html);
+  return m ? m[1].trim() : null;
+}
+const rows = (html: string) =>
+  html.split('data-testid="outcome-row"').slice(1).map((r) => r.split("</section>")[0]);
+
+describe("a voided market", () => {
+  const html = () => draw({ chance: null, says: VOID }, { chance: null, says: VOID });
+
+  it("says the ruled words in the header, on both rows and under the chart", () => {
+    const h = html();
+    expect(VOIDED_LABEL).toBe("Voided · neither side won");
+    expect(words(h, "hero-resolved-chip")).toBe("Resolved");
+    expect(words(h, "hero-result-unknown")).toBe(VOIDED_LABEL);
+    expect(rows(h)).toHaveLength(2);
+    for (const row of rows(h)) expect(words(row, "outcome-result-unknown")).toBe(VOIDED_LABEL);
+    expect(words(h, "futures-settled-caption")).toBe(
+      "Voided · neither side won; chart shows recorded probabilities.",
+    );
+    expect(h).not.toContain("Result unknown");
+  });
+
+  it("shows no chance on a row, crowns nobody, and folds nobody away", () => {
+    const h = html();
+    for (const row of rows(h)) {
+      expect(row).not.toMatch(/\d%/);
+      expect(row).not.toContain('data-testid="outcome-price"');
+      expect(row).not.toContain('data-testid="outcome-verdict"');
+    }
+    expect(h).not.toContain('data-testid="hero-percent"');
+    expect(h).not.toContain('data-testid="hero-resolved-name"');
+    expect(h).not.toContain('data-testid="futures-more-outcomes"');
+  });
+
+  it("crowns nobody even when our own grader had picked a side", () => {
+    const guess = { won: true, source: "binary_higher_wins", says: VOID };
+    const h = draw({ chance: null, ...guess }, { chance: null, ...guess, won: false });
+    expect(h).not.toContain('data-testid="hero-resolved-name"');
+    expect(words(h, "hero-result-unknown")).toBe(VOIDED_LABEL);
+    expect(outcomeRowVerdict({ is_winner: true, resolution_source: "game_score", settlement_display: VOID }, true)).toBeNull();
+  });
+});
+
+describe("its neighbours are untouched", () => {
+  it("a graded market still names its winner", () => {
+    const h = draw(
+      { chance: 1, won: true, source: "api_settlement" },
+      { chance: 0, won: false, source: "api_settlement" },
+    );
+    expect(words(h, "hero-resolved-name")).toBe("Harbor Gulls");
+    expect(rows(h).map((r) => words(r, "outcome-verdict"))).toEqual(["Won", "Lost"]);
+    expect(h).not.toContain("Voided");
+  });
+
+  it("a result nobody knows still says so, with its last recorded chance", () => {
+    const h = draw({ chance: 0.47, says: UNKNOWN }, { chance: 0.53, says: UNKNOWN });
+    expect(words(h, "hero-result-unknown")).toBe("Result unknown");
+    for (const row of rows(h)) {
+      expect(words(row, "outcome-result-unknown")).toBe("Result unknown");
+      expect(row).toContain("Last recorded");
+    }
+    expect(h).not.toContain("Voided");
+  });
+});

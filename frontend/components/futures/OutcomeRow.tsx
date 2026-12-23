@@ -17,7 +17,7 @@ import {
 } from "@/lib/futuresDetailDisplay";
 import { SHAPE_QUANTITY, type MarketShape } from "@/lib/marketShape";
 import { isAuthoritativeResolution } from "@/lib/resolutionAuthority";
-import { isResultUnknown } from "@/lib/settledResultDisplay";
+import { isResultUnknown, isVoided, noResultLabel } from "@/lib/settledResultDisplay";
 
 /**
  * The verdict this row is allowed to state: `"won"`, `"lost"`, or `null` for
@@ -148,13 +148,14 @@ export function outcomeRowVerdict(
   // `/futures/62134744` served both legs `0.5 / false / clob_authoritative` and
   // the last line of this function made each a `lost` — printed `Lost · 0%` —
   // because nothing below reads the price. The server now states, from the
-  // STORED row, whether a result exists; `unknown` returns no verdict and never
-  // falls through to `is_winner`, or a `false` would restore the two losses.
+  // STORED row, whether a result exists; `unknown` (and `void`, #12656) returns no
+  // verdict and never falls through to `is_winner`, or a `false` would restore the
+  // two losses.
   // The contract is only ever attached on a RESOLVED market, so an open board
   // (#6082's settled leg) never reaches this branch and keeps its rule below.
   const contract = outcome.settlement_display;
   if (contract && isResolved) {
-    return contract.verdict === "unknown" ? null : contract.verdict;
+    return contract.verdict === "won" || contract.verdict === "lost" ? contract.verdict : null;
   }
   // A SERVED null means the payload looked and found no grader ⇒ say nothing.
   //
@@ -447,7 +448,8 @@ export default function OutcomeRow({
   const change = outcome.probability_change_24h;
   const rankChange = outcome.rank_change_24h;
   const printsMove = outcomeRowPrintsMove(outcome, isResolved);
-  const openingShown = readableOpeningProbability(outcome);
+  // #12656 (175: A) — a voided market shows no chance, the opening one included.
+  const openingShown = isVoided(outcome) ? null : readableOpeningProbability(outcome);
   // #4788: the ONE settled-state decision for this row. Every branch below reads
   // it — never `isResolved && outcome.is_winner === X`, which counts a defaulted
   // `false` as a grader's verdict.
@@ -651,7 +653,7 @@ export default function OutcomeRow({
               data-testid="outcome-result-unknown"
               className="text-xs text-text-secondary font-medium"
             >
-              Result unknown
+              {noResultLabel(isVoided(outcome))}
             </span>
           )}
         </div>
