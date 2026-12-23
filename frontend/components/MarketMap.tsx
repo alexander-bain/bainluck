@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { posOnRail, rgbaFromIntensity } from "@/lib/marketMapUtils";
 import { propVerdictLabel, propVerdictMark } from "@/lib/propGrade";
+import { formatOpenPercent } from "@/lib/probabilityDisplay";
 
 export interface MarketMapMarker {
   key: string;
@@ -663,7 +664,7 @@ function LadderRows({
                 />
               </div>
               <div style={{ textAlign: "right", fontSize: 10, fontWeight: 950 }}>
-                {row.probability}%
+                {formatOpenPercent(row.probability, row.probability)}
               </div>
             </>
           )}

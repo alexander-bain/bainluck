@@ -79,6 +79,7 @@ function AnswerRow({
       ? twoOutcomePair(pairedOutcomes, leaderIdx >= 0 ? pairedOutcomes[leaderIdx] : null, {
           outcomeCount: market.outcome_count ?? market.outcomes?.length ?? null,
           mutuallyExclusive: market.mutually_exclusive,
+          open: market.status === "open",
         })
       : null;
   const nameClass = prominent
@@ -221,7 +222,7 @@ function AnswerRow({
             <span className="flex-shrink-0 text-text-muted" data-open-field-out>Out</span>
           ) : (
             <span className="flex-shrink-0 text-text-primary font-medium">
-              {formatProbabilityPercent(ld.probability)}
+              {formatProbabilityPercent(ld.probability, { open: market.status === "open" })}
             </span>
           )}
           {arrow && (

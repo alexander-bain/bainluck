@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { fetchSearchCompletions, fetchTypeahead } from "@/lib/api";
 import type { SearchCompletion, TypeaheadSuggestion } from "@/lib/api";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { buildTeamPageUrl } from "@/lib/teamUrls";
 import { eventPath } from "@/lib/eventKey";
 import { matchCuratedConcepts } from "@/lib/curatedConcepts";
@@ -344,7 +345,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
                           <span className="whitespace-nowrap">
                             {a.label}{" "}
                             <span className="text-text-primary font-medium">
-                              {toPercent(a.probability)}%
+                              {formatProbabilityPercent(a.probability, { rendered: toPercent(a.probability), open: true })}
                             </span>
                           </span>
                         </span>

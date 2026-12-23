@@ -214,10 +214,10 @@ describe("#9704 — rounding never prints a certainty the value is not on", () =
     expect(sides(html)).toEqual(["<1%", ">99%"]);
   });
 
-  // CONTROL — exact boundaries ARE the boundaries and print plainly.
-  it("still prints 100% / 0% for an exact 1 / 0", () => {
+  // #14703 — a quote sitting exactly on 1 or 0 mid-game is still a quote.
+  it("prints >99% / <1% for an exact 1 / 0 while the game is on", () => {
     const html = render(makePoint({ homeProb: 1, awayProb: 0 }));
-    expect(sides(html)).toEqual(["100%", "0%"]);
+    expect(sides(html)).toEqual([">99%", "<1%"]);
   });
 
   // CONTROL — nowhere near a boundary, nothing changes.

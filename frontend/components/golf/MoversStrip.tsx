@@ -77,7 +77,7 @@ export function MoversStrip({ movers }: { movers: GolfMover[] }) {
                   {mover.tournament_name}
                 </span>
                 <span className="text-xs font-mono text-text-secondary">
-                  {formatProbability(mover.probability)}
+                  {formatProbability(mover.probability, { open: true })}
                 </span>
               </div>
             </div>

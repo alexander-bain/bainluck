@@ -199,7 +199,7 @@ describe("#11384 a decided column marks only confirmed results", () => {
 
   test("a live low chance is not an elimination, and a live 1 is not a clinch", () => {
     const cells = decidedCellsFor(html, "Live Low Club");
-    expect(cells.map((c) => c.text)).toEqual(["1.0%", "50%", "100%"]);
+    expect(cells.map((c) => c.text)).toEqual(["1.0%", "50%", "&gt;99.9%"]);
     for (const cell of cells) {
       expect(cell.state).toBe("live");
       expect(cell.title).toBe(`Result unconfirmed · Live probability ${cell.text}`);
@@ -223,9 +223,9 @@ describe("#11384 a decided column marks only confirmed results", () => {
 
   // #11385: the deciding check. `visible` has no attributes in it, so a title or
   // aria-label saying "unconfirmed" cannot satisfy this; only printed text can.
-  test("every live decided cell PRINTS Unconfirmed under its number — 100% included", () => {
+  test("every live decided cell PRINTS Unconfirmed under its number — a quoted 1 included", () => {
     const cells = decidedCellsFor(html, "Live Low Club");
-    expect(cells.map((c) => c.visible)).toEqual(["1.0%Unconfirmed", "50%Unconfirmed", "100%Unconfirmed"]);
+    expect(cells.map((c) => c.visible)).toEqual(["1.0%Unconfirmed", "50%Unconfirmed", "&gt;99.9%Unconfirmed"]);
     for (const cell of cells) expect(cell.visible).not.toContain("Result unconfirmed");
   });
 
@@ -273,9 +273,9 @@ describe("decidedCellDisplay", () => {
       [0.49, "49%"],
       [0.995, "99.5%"],
       [0.9995, ">99.9%"],
-      [1, "100%"],
+      [1, ">99.9%"], // still live, so not a result (#14703)
       [0.01, "1.0%"],
-      [0, "0%"],
+      [0, "<0.1%"],
     ] as const) {
       expect(decidedCellDisplay(p, null)).toEqual({
         text,

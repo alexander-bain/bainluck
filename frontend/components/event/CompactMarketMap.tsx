@@ -8,6 +8,7 @@ import {
   MarketMapVerdictChip,
 } from "../MarketMap";
 import { posOnRail } from "@/lib/marketMapUtils";
+import { formatOpenPercent } from "@/lib/probabilityDisplay";
 
 export default function CompactMarketMap({
   title,
@@ -142,7 +143,7 @@ export default function CompactMarketMap({
                       />
                     </div>
                     <strong className="font-mono tabular-nums w-10 text-right">
-                      {row.probability}%
+                      {formatOpenPercent(row.probability, row.probability)}
                     </strong>
                   </>
                 )}

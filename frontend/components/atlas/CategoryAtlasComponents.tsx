@@ -100,7 +100,8 @@ function normalizeProb01(
   return null;
 }
 
-function formatOutcomePercent(o: AtlasCategoryOutcome): string | null {
+/** `settled`: the card has a winner, so its other rows are results too (#14703). */
+function formatOutcomePercent(o: AtlasCategoryOutcome, settled = false): string | null {
   const p01 = normalizeProb01(o.probability, o.renderedPercent);
   if (p01 === null) return null;
   return formatProbabilityPercent(p01, {
@@ -108,6 +109,7 @@ function formatOutcomePercent(o: AtlasCategoryOutcome): string | null {
       typeof o.renderedPercent === 'number' && Number.isFinite(o.renderedPercent)
         ? Math.round(o.renderedPercent)
         : undefined,
+    open: !settled && !o.isSettled && o.isWinner == null && !o.settledResult,
   });
 }
 
@@ -432,7 +434,7 @@ export function FieldBoard({
         )}
         {shownOutcomes.map((o, idx) => {
           const p01 = normalizeProb01(o.probability, o.renderedPercent);
-          const pctLabel = formatOutcomePercent(o);
+          const pctLabel = formatOutcomePercent(o, isSettled);
           const open01 = normalizeProb01(o.openingProbability, o.renderedOpening);
           const pLetter = showPartyPills ? partyLetter(o.party) : null;
           const pClass = showPartyPills ? partyBadgeClass(o.party) : null;
@@ -1166,7 +1168,7 @@ export function BucketDistribution({
       <div className="mt-4 space-y-2">
         {(mainBuckets.length > 0 ? mainBuckets : validBuckets).map((b, idx) => {
           const p01 = normalizeProb01(b.probability, b.renderedPercent);
-          const pctLabel = formatOutcomePercent(b);
+          const pctLabel = formatOutcomePercent(b, isSettled);
           const won = b.isWinner === true || b.settledResult === 'won';
           const unavailable = b.settledResult === 'unavailable';
 
@@ -1224,7 +1226,7 @@ export function BucketDistribution({
             <span>{tailBuckets.map((b) => b.label).join(' · ')}</span>
             <span>
               {tailBuckets
-                .map((b) => formatOutcomePercent(b) ?? '—')
+                .map((b) => formatOutcomePercent(b, isSettled) ?? '—')
                 .join(' · ')}
             </span>
           </div>

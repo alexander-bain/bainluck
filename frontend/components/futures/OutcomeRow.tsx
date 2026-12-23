@@ -786,7 +786,7 @@ export default function OutcomeRow({
                   leads ? "font-bold text-text-primary" : "font-semibold text-text-primary"
                 }`}
               >
-                {bound ?? formatProbability(outcome.probability, { rendered })}
+                {bound ?? formatProbability(outcome.probability, { rendered, open: !isResolved && !resultUnknown })}
               </div>
               {/* #883/L2-48: American moneyline (+9900) removed — probability only.
                   The standing no-odds thesis: "60% vs 40%", never "-150/+130". */}

@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { getWikipediaImage } from "@/lib/images";
 import { useEntityImage } from "@/lib/entityImage";
 import { probabilityTextClass } from "@/lib/probabilityColors";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 /**
  * TeamLogo — resolves a team logo with fallback:
@@ -151,7 +152,7 @@ export default function ProgressionLadder({
                   {stage.stage_name.replace(/^(Make |Win )/, "")}
                 </div>
                 <div className={cn("font-mono font-medium", achieved ? "text-accent-brand" : probabilityTextClass(prob))}>
-                  {achieved ? "done" : `${(prob * 100).toFixed(0)}%`}
+                  {achieved ? "done" : formatProbabilityPercent(prob, { open: stage.status !== "eliminated" })}
                 </div>
               </button>
             );
@@ -220,7 +221,7 @@ export default function ProgressionLadder({
                 />
               </div>
               <span className={cn("font-mono font-medium min-w-[32px] text-right", achieved ? "text-accent-brand" : probabilityTextClass(prob))}>
-                {achieved ? "done" : `${(prob * 100).toFixed(0)}%`}
+                {achieved ? "done" : formatProbabilityPercent(prob, { open: stage.status !== "eliminated" })}
               </span>
             </button>
           );

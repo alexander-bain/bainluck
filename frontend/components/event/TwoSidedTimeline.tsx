@@ -235,10 +235,10 @@ export default function TwoSidedTimeline({
       </div>
       <div className="flex items-center justify-between font-mono text-lg font-semibold tabular-nums mb-1.5">
         <span className="text-accent-brand">
-          {formatProbability(a.probability, { rendered: aServed ?? aRendered })}
+          {formatProbability(a.probability, { rendered: aServed ?? aRendered, open: true })}
         </span>
         <span className="text-text-secondary">
-          {formatProbability(b.probability, { rendered: bServed ?? bRendered })}
+          {formatProbability(b.probability, { rendered: bServed ?? bRendered, open: true })}
         </span>
       </div>
       {aPct != null && (

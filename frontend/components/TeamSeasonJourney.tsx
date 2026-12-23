@@ -132,7 +132,7 @@ export function TeamSeasonJourney({
   const currentPct = pick.state
     ? decidedHeadlineText(pick.state)
     : pick.probability !== null
-      ? formatProbabilityPercent(pick.probability)
+      ? formatProbabilityPercent(pick.probability, { open: true })
       : null;
 
   return (

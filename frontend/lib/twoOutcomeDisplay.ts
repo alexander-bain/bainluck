@@ -16,6 +16,8 @@ export interface TwoOutcomeOptions {
   outcomePricesAreIndependent?: boolean | null;
   mutuallyExclusive?: boolean | null;
   isThresholdLadder?: boolean | null;
+  /** The market is still open: neither side may print 0% or 100% (#14703). */
+  open?: boolean;
 }
 
 export interface RenderedOutcomePercent {
@@ -89,14 +91,14 @@ export function twoOutcomePair<T extends TwoOutcomeInput>(
       name: nameA,
       probability: probA,
       renderedPercent: pctA,
-      percentText: formatProbabilityPercent(probA, { rendered: pctA }),
+      percentText: formatProbabilityPercent(probA, { rendered: pctA, open: options?.open }),
     },
     {
       id: secondRaw.id,
       name: nameB,
       probability: probB,
       renderedPercent: pctB,
-      percentText: formatProbabilityPercent(probB, { rendered: pctB }),
+      percentText: formatProbabilityPercent(probB, { rendered: pctB, open: options?.open }),
     },
   ];
 }

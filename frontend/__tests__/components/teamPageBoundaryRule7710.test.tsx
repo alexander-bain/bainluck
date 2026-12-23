@@ -181,9 +181,10 @@ describe("#7710 a season-futures row never rounds a live price into an absolute"
   });
 
   test("CONTROL: a served 0 and a null are two different prints", () => {
-    // A payload zero is a boundary the payload states, so it prints as one; a
-    // null is "we have no number" and keeps the dash it always had.
-    expect(rowText({ probability: 0 })).toContain("0%");
+    // A quoted zero on an open market is its floor, so it prints `<1%`
+    // (#14703); a null is "we have no number" and keeps the dash it always had.
+    expect(rowText({ probability: 0 })).toContain("<1%");
+    expect(rowText({ probability: 0 })).not.toMatch(/(^|\s)0%/);
     const nulled = rowText({ probability: null });
     expect(nulled).toContain("—");
     expect(nulled).not.toContain("0%");
@@ -467,7 +468,7 @@ describe("#7710 the two renderers an effect-free render cannot reach", () => {
 
   test("the page headline routes its probability through the boundary rule", () => {
     const text = src(TEAM_PAGE);
-    expect(text).toContain("formatProbabilityPercent(headline.probability)");
+    expect(text).toMatch(/formatProbabilityPercent\(headline\.probability, \{[^}]*open/);
     expect(text).not.toContain("Math.round(headline.probability * 100)");
   });
 

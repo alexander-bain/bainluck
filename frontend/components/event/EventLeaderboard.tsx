@@ -228,7 +228,7 @@ function GolfRow({
           </span>
         )}
         <span className="font-mono font-semibold text-text-primary tabular-nums">
-          {cut ? "—" : formatProbability(c.probability, { rendered: c.rendered_percent })}
+          {cut ? "—" : formatProbability(c.probability, { rendered: c.rendered_percent, open: true })}
         </span>
       </span>
       {finishColumns.length > 0 && (
@@ -370,7 +370,7 @@ function WinnerFieldRow({
 
       {/* Big probability — OUT rows never show a stale live % (reads 0%). */}
       <span className="font-mono text-base font-semibold text-text-primary tabular-nums shrink-0 w-14 text-right">
-        {formatProbability(out ? 0 : c.probability, { rendered: out ? undefined : c.rendered_percent })}
+        {formatProbability(out ? 0 : c.probability, { rendered: out ? undefined : c.rendered_percent, open: !out })}
       </span>
       {hasFinish && <FinishCells c={c} columns={finishColumns} muted={out} />}
     </div>

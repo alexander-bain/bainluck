@@ -173,7 +173,8 @@ describe("UX-P164 — 'Other 100%' leaves the market page and search", () => {
   it("BEFORE: the shipped search card prints an Other row at 100%", () => {
     const text = visibleText(renderSearchCard(fx.before));
     expect(text).toContain("Other");
-    expect(text).toMatch(/100\s*%/);
+    // #14703: an open market's exact 1.0 now reads ">99%". The row is still there.
+    expect(text).toMatch(/>\s*99\s*%/);
   });
 
   it("AFTER: the Other row is gone and the two real answers are untouched", () => {

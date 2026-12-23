@@ -5,6 +5,8 @@ import { useState } from "react";
 import {
   ABOVE_NINETY_NINE_PERCENT,
   BELOW_ONE_PERCENT,
+  formatOpenPercent,
+  openPercentParts,
 } from "@/lib/probabilityDisplay";
 import { parseNumericalScaleKey } from "@/lib/numericalScaleOrder";
 
@@ -314,7 +316,7 @@ export function Histogram({ buckets, color }: {
                   }} />
                 </div>
                 <span className="font-mono text-[10px] font-semibold w-[32px] text-right shrink-0" style={{ color: isPeak ? "var(--text-primary)" : "var(--text-muted)" }}>
-                  {b[0]}%
+                  {formatOpenPercent(b[0])}
                 </span>
               </div>
             </div>
@@ -346,7 +348,7 @@ export function Histogram({ buckets, color }: {
               }} />
             </div>
             <span className="font-mono text-[10px] font-semibold w-[32px] text-right shrink-0" style={{ color: isPeak ? "var(--text-primary)" : "var(--text-muted)" }}>
-              {b[0]}%
+              {formatOpenPercent(b[0])}
             </span>
           </div>
         );
@@ -374,7 +376,7 @@ export function MarketRow({ q, prob, src, delta, leader, marketId }: {
             <div className="h-full rounded-full" style={{ width: `${Math.max(prob, 3)}%`, background: col }} />
           </div>
           <span className="font-mono text-[18px] font-semibold w-[48px] text-right" style={{ color: col }}>
-            {Math.round(prob)}%
+            {formatOpenPercent(prob)}
           </span>
         </div>
       </div>
@@ -422,9 +424,11 @@ export function ProbNum({ value, size = 36, color, suffix = "%" }: {
   value: number | string; size?: number; color?: string; suffix?: string;
 }) {
   const c = color || (typeof value === "number" ? probColor(value) : "#10B981");
+  // `suffix=""` prints a price in this slot ("3.10"), which is no percent.
+  const parts = typeof value === "number" && suffix === "%" ? openPercentParts(value) : null;
   return (
     <span className="font-mono font-semibold tracking-tight leading-none" style={{ fontSize: size, color: c }}>
-      {typeof value === "number" ? Math.round(value) : value}
+      {parts ? `${parts.marker ?? ""}${parts.digits}` : typeof value === "number" ? Math.round(value) : value}
       {suffix && <span style={{ fontSize: size * 0.42, opacity: 0.7 }}>{suffix}</span>}
     </span>
   );

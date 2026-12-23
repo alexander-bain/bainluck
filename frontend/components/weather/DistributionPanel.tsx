@@ -22,6 +22,7 @@ interface DistributionPanelProps {
 function bucketPercent(bucket: TempBucket): string {
   return formatProbabilityPercent(weatherProbability(bucket), {
     rendered: bucket.prob,
+    open: true,
   });
 }
 

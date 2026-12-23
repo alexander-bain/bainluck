@@ -113,6 +113,21 @@ export const ABOVE_NINETY_NINE_PERCENT = joinParts(ABOVE_NINETY_NINE_PARTS);
 export interface ProbabilityFormatOptions {
   /** The card-level integer this surface has already decided to print. */
   rendered?: number | null;
+  /**
+   * #14703 — the thing this number is about is still OPEN.
+   *
+   * Nothing open is certain. A venue quote sitting exactly on 0 or 1 has hit
+   * its floor or its ceiling; the answer has not arrived. So with `open: true`
+   * the two ends print `BELOW_ONE_PERCENT` / `ABOVE_NINETY_NINE_PERCENT` too,
+   * a rung already reached on a market that is still open among them.
+   *
+   * Pass `false` (or leave it out) for anything settled, and where the caller
+   * cannot tell: an exact 0 or 1 is then a result, and the row says the result
+   * in words. A market's `status` alone does not answer it. A graded leg can sit
+   * at exactly 0 or 1 while its market still says "open" (gotcha #33), and
+   * calling that leg `<1%` would tell a reader it is still alive.
+   */
+  open?: boolean;
 }
 
 /** A plain decimal numeral: digits, one optional point, an optional exponent. */
@@ -157,9 +172,11 @@ export function probabilityParts(
       ? override
       : (renderedPercent(prob) as number);
 
-  // Strictly inside the interval, but rounding would claim a boundary.
-  if (rounded <= 0 && prob > 0) return BELOW_ONE_PARTS;
-  if (rounded >= 100 && prob < 1) return ABOVE_NINETY_NINE_PARTS;
+  // Strictly inside the interval, but rounding would claim a boundary. On the
+  // boundary itself, the claim is only true once the thing has settled (#14703).
+  const open = options?.open === true;
+  if (rounded <= 0 && (prob > 0 || open)) return BELOW_ONE_PARTS;
+  if (rounded >= 100 && (prob < 1 || open)) return ABOVE_NINETY_NINE_PARTS;
 
   return { marker: null, digits: `${rounded}` };
 }
@@ -171,23 +188,51 @@ export function formatProbabilityPercent(
   return joinParts(probabilityParts(prob, options));
 }
 
+/**
+ * A percent on the 0–100 scale, for something still OPEN (#14703).
+ *
+ * The category pages (/economics, /entertainment, /politics) are served
+ * percents, already rounded to one decimal, and only for markets that are still
+ * open. Each of them wrote its own `Math.round(prob)` and a `%`, so an open
+ * market printed a flat `0%` or `100%`. `rendered` is the integer the card has
+ * already decided, when it has one.
+ */
+export function openPercentParts(
+  percent: number,
+  rendered?: number | null,
+): ProbabilityParts {
+  return probabilityParts(percent / 100, { rendered, open: true });
+}
+
+/** `openPercentParts` as one string. */
+export function formatOpenPercent(percent: number, rendered?: number | null): string {
+  return joinParts(openPercentParts(percent, rendered));
+}
+
 /** Grouped rows carry a legacy integer and may carry the unfloored allocation. */
 export function formatGroupedProbability(row: {
   probability?: unknown;
   rendered_percent?: unknown;
   unfloored_percent?: unknown;
+  settled_out?: unknown;
 }): string {
+  // A collection's rows come from markets that are still open (#14703). A row
+  // the server has marked out says so in words before it gets here.
+  const open = row.settled_out !== true;
   const probability = typeof row.probability === "number" || typeof row.probability === "string"
     ? probabilityValue(row.probability)
     : NaN;
   const legacy = typeof row.rendered_percent === "number" && Number.isFinite(row.rendered_percent)
     ? row.rendered_percent
     : null;
-  if (!Number.isFinite(probability)) return legacy === null ? NO_READING : `${legacy}%`;
+  if (!Number.isFinite(probability)) {
+    if (legacy === null) return NO_READING;
+    return formatProbabilityPercent(legacy / 100, { rendered: legacy, open });
+  }
   const allocated = typeof row.unfloored_percent === "number" && Number.isFinite(row.unfloored_percent)
     ? row.unfloored_percent
     : legacy;
-  return formatProbabilityPercent(probability, { rendered: allocated });
+  return formatProbabilityPercent(probability, { rendered: allocated, open });
 }
 
 /**

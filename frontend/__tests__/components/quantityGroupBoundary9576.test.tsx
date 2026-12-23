@@ -47,10 +47,11 @@ describe("#9576 · QuantityGroup prints a rung with the rows' boundary rule", ()
     expect(text).not.toMatch(/(^|[^<\d])0%/);
   });
 
-  it("a certain 1.0, an ordinary 0.62 and a missing price print as before", () => {
+  it("a certain 1.0 on a finished ladder, an ordinary 0.62 and a missing price print as before", () => {
     const text = visible(
       renderToStaticMarkup(
         <QuantityGroup
+          settled
           rungs={[
             { key: 1, label: "≥ 1", probability: 1 },
             { key: 2, label: "≥ 2", probability: 0.62 },

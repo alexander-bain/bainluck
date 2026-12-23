@@ -158,6 +158,7 @@ export default function HurricaneTracker({ items }: { items: EventMarket[] }) {
                 ? ATLAS_STATE_COPY.wonWithCheck
                 : formatProbabilityPercent(weatherProbability(item), {
                     rendered: item.prob,
+                    open: true,
                   })}
             </span>
           </MarketLink>

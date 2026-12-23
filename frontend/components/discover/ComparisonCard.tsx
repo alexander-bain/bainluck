@@ -13,7 +13,7 @@ import {
   formatOpenShareProbability,
   pickMarketShareOutcome,
 } from "@/lib/share";
-import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { NO_READING, formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 interface ComparisonCardProps extends CardActionCallbacks {
   item: FeedItem;
@@ -117,7 +117,7 @@ export function ComparisonCard({
           {outcomes.slice(0, 4).map((o, i) => {
             const prob = o.probability ?? 0;
             // UX-P046: a nonzero probability must never print as "0%".
-            const pct = formatProbabilityPercent(prob);
+            const pct = o.probability == null ? NO_READING : formatProbabilityPercent(prob, { open: true });
             const barWidth = Math.max(5, Math.round((prob / maxProb) * 100));
             const isLeader = i === 0;
 

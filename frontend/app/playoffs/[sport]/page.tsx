@@ -11,7 +11,7 @@ import { FailedReadNotice } from "@/components/FailedReadNotice";
 import { gridCellsToProgression } from "@/lib/gridCellState";
 import { gridSlugToSportKey } from "@/lib/gridSlug";
 import { conferenceSectionHeadings } from "@/lib/playoffConferenceSections";
-import { formatMovementPointsLikeSentence } from "@/lib/probabilityDisplay";
+import { formatMovementPointsLikeSentence, formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { PROBABILITY_SOURCE_LIST } from "@/lib/probabilitySourceCopy";
 import {
   usePageTracking,
@@ -329,7 +329,7 @@ function TrendMiniChart({ chart }: { chart: ChampionshipGridResponse["trend_char
               <span className="truncate max-w-[120px]">{name}</span>
               {meta?.current_probability != null && (
                 <span className="font-mono text-text-secondary/60">
-                  {Math.round(meta.current_probability * 100)}%
+                  {formatProbabilityPercent(meta.current_probability, { open: true })}
                 </span>
               )}
             </div>

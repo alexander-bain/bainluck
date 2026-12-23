@@ -946,6 +946,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           outcome.id,
           formatProbabilityPercent(outcome.probability, {
             rendered: rendered ?? undefined,
+            open: true,
           }),
         );
       }
@@ -2041,13 +2042,20 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
       )}
 
       {thresholdEntries.map(([stem, outcomes], i) => {
-        const rungs = buildThresholdRungs(outcomes).filter(hasCurrentPrice);
+        const rungs = buildThresholdRungs(outcomes)
+          .filter(hasCurrentPrice)
+          // #14703: a finished ladder says each rung's result, as the table does.
+          .map((rung) => {
+            const graded = isResolved ? market.outcomes.find((o) => o.id === rung.key) : undefined;
+            return graded ? { ...rung, verdict: outcomeRowVerdict(graded, isResolved) } : rung;
+          });
         if (rungs.length === 0) return null;
         return (
           <QuantityGroup
             key={stem}
             title={thresholdLadderHeadings[i]}
             rungs={rungs}
+            settled={isResolved}
             atlas={atlasEnabled}
             onRungSelect={
               atlasEnabled
@@ -2096,6 +2104,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
             <QuantityGroup
               title={isResolved ? "Final Results" : "All Outcomes"}
               rungs={pricedRungs}
+              settled={isResolved}
               // #2437 — the freshness line is a claim about PRICES, and a settled
               // ladder prints results. The ranked table suppresses it on resolved
               // markets (`!isResolved`, below); the ladder does the same, now that

@@ -157,13 +157,14 @@ describe("UX-P165 — the category browser stops describing markets by an unrank
     const text = visibleText(renderCard(FEDEX, "before"));
     expect(text).toContain("FedEx Cup Playoffs: Winner");
     expect(text).toContain("Other");
-    expect(text).toMatch(/100\s*%/);
+    // #14703: an open market's exact 1.0 now reads ">99%", the wrong row still leads.
+    expect(text).toMatch(/>\s*99\s*%/);
   });
 
   it("BEFORE: the shipped card describes a governor's primary by 'Candidate Z 100%'", () => {
     const text = visibleText(renderCard(MASS_GOV, "before"));
     expect(text).toContain("Candidate Z");
-    expect(text).toMatch(/100\s*%/);
+    expect(text).toMatch(/>\s*99\s*%/);
   });
 
   it("AFTER: the golf card leads with the real favourite at his book price", () => {
@@ -204,7 +205,7 @@ describe("UX-P165 — the category browser stops describing markets by an unrank
     expect(text).not.toContain("Collin Morikawa");
   });
 
-  it("skips an outcome with no current reading and preserves a supported 0%", () => {
+  it("skips an outcome with no current reading and keeps a supported zero as <1%", () => {
     const market = asBrowseItem(FEDEX, "after");
     market.top_outcomes = [
       { id: 1, name: "Unavailable golfer", probability: null, movement: null },
@@ -212,7 +213,8 @@ describe("UX-P165 — the category browser stops describing markets by an unrank
     ];
     const text = visibleText(renderToStaticMarkup(<CompactMarketCard market={market} />));
     expect(text).not.toContain("Unavailable golfer");
-    expect(text).toContain("Supported golfer 0%");
+    // A quoted zero on an open market is a floor, not an answer (#14703).
+    expect(text).toMatch(/Supported golfer <\s*1%/);
   });
 
   it("writes the capture artifact when asked", () => {

@@ -13,7 +13,7 @@ import ErrorState from "@/components/ErrorState";
 import EconomicsSkeleton from "@/components/skeletons/EconomicsSkeleton";
 import { fetchEconomics } from "@/lib/api";
 import { heatmapMinWidth, ratePathHeading } from "@/lib/fedRatePath";
-import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { formatOpenPercent } from "@/lib/probabilityDisplay";
 import type { EconData, EconDistribution } from "@/lib/api";
 import EconomicsAtlasView from "@/components/economics/EconomicsAtlasView";
 import { useAtlasPageOptIn } from "@/components/atlas/CategoryAtlasComponents";
@@ -108,7 +108,7 @@ function FedHeatmap({ meetings }: { meetings: any[] }) {
                     key={mi}
                     href={href}
                     data-testid="fed-heatmap-cell-link"
-                    aria-label={`${m.mo || m.date} FOMC ${r}: ${cellText || `${prob}%`}`}
+                    aria-label={`${m.mo || m.date} FOMC ${r}: ${cellText || formatOpenPercent(prob)}`}
                     className="flex items-center justify-center rounded font-mono text-[11px] font-semibold hover:opacity-85 transition-opacity"
                     style={cellStyle}
                   >
@@ -153,7 +153,7 @@ function RateCutsChart({ cuts }: { cuts: [number, string][] }) {
               <div className="h-full rounded-full" style={{ width: `${w}%`, background: col }} />
             </div>
             <span className="font-mono text-xs font-semibold text-right" style={{ color: col }}>
-              {prob}%
+              {formatOpenPercent(prob)}
             </span>
           </div>
         );
@@ -186,7 +186,7 @@ function ThresholdLadder({
         const col = isReached ? "#10B981" : probColor(prob);
         const displayPct = isReached
           ? "✓ Reached"
-          : formatProbabilityPercent(prob / 100, { rendered: Math.round(prob) });
+          : formatOpenPercent(prob);
         return (
           <div
             key={i}
@@ -530,7 +530,7 @@ export default function EconomicsPage() {
                     <div key={i} className="flex items-center justify-between py-2 border-t border-surface-secondary">
                       <span className="text-[13px] text-text-secondary">{idx.sym}</span>
                       <span className="font-mono text-[13px] font-semibold" style={{ color: probColor(idx.prob) }}>
-                        {idx.prob}% {idx.dir}
+                        {formatOpenPercent(idx.prob)} {idx.dir}
                       </span>
                     </div>
                   ))}
@@ -546,7 +546,7 @@ export default function EconomicsPage() {
                       <div key={i} className="flex items-center justify-between py-1.5 border-b border-surface-secondary">
                         <span className="font-mono text-[11px] text-text-secondary font-medium">{s.sym}</span>
                         <span className="font-mono text-sm font-semibold" style={{ color: probColor(s.prob) }}>
-                          {s.prob}%
+                          {formatOpenPercent(s.prob)}
                         </span>
                       </div>
                     ))}
@@ -582,7 +582,7 @@ export default function EconomicsPage() {
                     {g.label?.slice(0, 40) || "Gas price"}
                   </div>
                   <ProbNum value={g.val || "?"} size={32} color="#10B981" suffix="" />
-                  <div className="text-xs text-text-secondary mt-1 mb-3">Modal bracket · {g.prob}%</div>
+                  <div className="text-xs text-text-secondary mt-1 mb-3">Modal bracket · {formatOpenPercent(g.prob)}</div>
                   <Histogram buckets={g.brackets || []} color="#10B981" height={70} />
                   <FooterNote left={`${g.brackets?.length || 0} brackets`} right={g.src} />
                 </Card>
@@ -620,7 +620,7 @@ export default function EconomicsPage() {
                     {c.label?.slice(0, 40) || "Metal price"}
                   </div>
                   <ProbNum value={c.val || "?"} size={32} color="#10B981" suffix="" />
-                  <div className="text-xs text-text-secondary mt-1 mb-3">Modal bracket · {c.prob}%</div>
+                  <div className="text-xs text-text-secondary mt-1 mb-3">Modal bracket · {formatOpenPercent(c.prob)}</div>
                   <Histogram buckets={c.brackets || []} color="#10B981" height={70} />
                   <FooterNote left={`${c.brackets?.length || 0} brackets`} right={c.src} />
                 </Card>

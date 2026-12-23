@@ -160,7 +160,7 @@ describe("#5165 the readout never paints a number in a colour you cannot read", 
     // BOTH: the score `3` and the winner's `100%` were each invisible. Fixing
     // only the score would leave half the strip lying.
     const html = render(WHITECAPS_WHITE, GALAXY_NAVY);
-    expect(html).toContain("100%");
+    expect(html).toContain("&gt;99%"); // the point is mid-game, so not "100%" (#14703)
     expect(html).not.toContain(`color:${WHITECAPS_WHITE}`);
     // The away side keeps its readable colour on the same render, so this is not
     // passing merely because nothing is coloured.

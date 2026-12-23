@@ -484,7 +484,7 @@ export function CompactMarketCard({ market }: { market: FuturesBrowseItem }) {
               {leader.name}
               {leader.probability !== null && (
                 <span className="ml-1 font-mono font-bold text-text-secondary">
-                  {formatProbability(leader.probability)}
+                  {formatProbability(leader.probability, { open: true })}
                 </span>
               )}
             </div>

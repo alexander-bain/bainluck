@@ -17,6 +17,7 @@ import {
 import { shippableCrestBadge } from "@/lib/teamShortName";
 import CompactPlayerProps from "./event/CompactPlayerProps";
 import SectionErrorBoundary from "./SectionErrorBoundary";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 interface PlayerPropsDashboardProps {
   compact?: boolean;
@@ -59,7 +60,9 @@ function StatBox({
   teamColor: string;
 }) {
   const accent = teamColor;
-  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  // #14703: while the game is on, a line quoted at 0 or 1 is still only a quote.
+  const pct = (v: number) =>
+    formatProbabilityPercent(v, { open: gameState === "pre" || gameState === "live" });
 
   // Settled game. Queue #190 Item 3: prefer the authoritative server-side grade
   // (actual stat + hit/miss) from the game-markets payload. Only fall back to

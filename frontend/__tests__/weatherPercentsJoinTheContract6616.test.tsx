@@ -193,9 +193,11 @@ describe("#6616 · the 64px hero number obeys the boundary rule", () => {
     );
   });
 
-  test("an ACTUAL certainty still prints 100% — the boundaries are real", () => {
-    expect(probabilityNumber(100, 1)).toBe("100%");
-    expect(probabilityNumber(0, 0)).toBe("0%");
+  test("an open market sitting exactly on 0 or 1 is still open (#14703)", () => {
+    // Every number this component draws belongs to an open market: a settled one
+    // prints its result word instead. A quote on the floor is not an answer.
+    expect(probabilityNumber(100, 1)).toBe(ABOVE_NINETY_NINE_PERCENT);
+    expect(probabilityNumber(0, 0)).toBe(BELOW_ONE_PERCENT);
   });
 
   test("ordinary values are byte-identical to what they printed before", () => {
@@ -210,8 +212,8 @@ describe("#6616 · the 64px hero number obeys the boundary rule", () => {
     expect(probabilityNumber(57, 0.565)).toBe("57%");
   });
 
-  test("a stale cached payload prints exactly what it printed yesterday", () => {
-    expect(probabilityNumber(100)).toBe("100%");
+  test("a cached payload with only the whole number obeys it too", () => {
+    expect(probabilityNumber(100)).toBe(ABOVE_NINETY_NINE_PERCENT);
     expect(probabilityNumber(95)).toBe("95%");
   });
 });
@@ -295,8 +297,10 @@ describe("#6616 · the natural-event rows", () => {
     expect(listText).not.toContain("100%");
   });
 
-  test("a pre-#6616 cached row still prints its integer", () => {
-    expect(eventList([event(TORNADOES, 100)])).toContain("100%");
+  test("a cached row with only the whole number is still an open row (#14703)", () => {
+    const text = eventList([event(TORNADOES, 100)]);
+    expect(text).toContain(ABOVE_NINETY_NINE_PERCENT);
+    expect(text).not.toContain("100%");
   });
 });
 
@@ -340,17 +344,18 @@ describe("#6616 · the Monthly rainfall card", () => {
     expect(text).not.toContain("100%");
 
     // Absent `settled` (or `settled: false`) renders the percent, never a
-    // result word the market has not reached.
+    // result word the market has not reached — and never a certainty (#14703).
     const unsettledText = rain([monthly("Miami", 100, 1)]);
-    expect(unsettledText).toContain("100%");
+    expect(unsettledText).toContain(ABOVE_NINETY_NINE_PERCENT);
+    expect(unsettledText).not.toContain("100%");
     expect(unsettledText).not.toContain("✓ Won");
   });
 
-  test("a pre-#6616 cached payload renders exactly as it did before", () => {
+  test("a cached payload with only whole numbers obeys the open rule too (#14703)", () => {
     const text = rain([monthly("Miami", 100), monthly("Chicago", 95)]);
-    expect(text).toContain("100%");
+    expect(text).toContain(ABOVE_NINETY_NINE_PERCENT);
     expect(text).toContain("95%");
-    expect(text).not.toContain(ABOVE_NINETY_NINE_PERCENT);
+    expect(text).not.toContain("100%");
   });
 });
 

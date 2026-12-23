@@ -198,7 +198,8 @@ describe("#5961 — a two-row related card rounds its pair once", () => {
       probability, rendered_percent: [50, 50, 0][i],
     }));
     const card = cardNamed(render(payload, "More Tennis"), "US Open Men's Singles Winner");
-    expect(card.rows.map(row => row.printed)).toEqual(["50%", "50%", "0%"]);
+    // The zero leg keeps its allocation; on an open market it prints as `<1%` (#14703).
+    expect(card.rows.map(row => row.printed)).toEqual(["50%", "50%", "&lt;1%"]);
   });
 
   /**

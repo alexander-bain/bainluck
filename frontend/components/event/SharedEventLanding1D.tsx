@@ -81,10 +81,10 @@ function SharedFuturesTeaserCard({ item }: { item: FeedItem }) {
   const leader = outcomes[0] ?? null;
   if (!leader || leader.probability == null) return null;
 
-  const pctLabel =
-    typeof leader.rendered_percent === "number"
-      ? `${leader.rendered_percent}%`
-      : formatProbabilityPercent(leader.probability);
+  const pctLabel = formatProbabilityPercent(leader.probability, {
+    rendered: leader.rendered_percent,
+    open: !data.resolved,
+  });
   if (!pctLabel) return null;
 
   const isBinaryYesNo =

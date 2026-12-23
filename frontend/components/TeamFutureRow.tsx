@@ -101,7 +101,7 @@ export function TeamFutureRow({ item }: { item: TeamFutureItem }) {
           {decided
             ? decidedHeadlineText(decided)
             : item.probability !== null
-              ? formatProbabilityPercent(item.probability)
+              ? formatProbabilityPercent(item.probability, { open: !settledWon })
               : NO_READING}
         </div>
         {!settledWon && !decided && item.rank && item.total_outcomes && (

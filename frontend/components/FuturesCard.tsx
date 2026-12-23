@@ -555,7 +555,7 @@ function OutcomeRow({
               "font-mono text-sm tabular-nums",
               isLeader ? "font-bold text-text-primary" : "text-text-muted",
             )}>
-              {formatProbability(outcome.probability, { rendered })}
+              {formatProbability(outcome.probability, { rendered, open: !isResolved })}
             </span>
           </>
         )}

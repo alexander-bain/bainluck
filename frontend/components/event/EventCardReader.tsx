@@ -384,7 +384,7 @@ export function LineDetails({
             {lead && (
               <div data-testid="line-details-pregame">
                 <div className="text-xs font-semibold uppercase tracking-wide text-text-secondary">{lineLeadLabel(lead.basis)}</div>
-                <div className="text-3xl font-bold text-text-primary tabular-nums">{formatProbability(lead.chance)}</div>
+                <div className="text-3xl font-bold text-text-primary tabular-nums">{formatProbability(lead.chance, { open: true })}</div>
               </div>
             )}
             {(typeof row.actual === "number" || typeof row.hit === "boolean") && (
@@ -416,7 +416,7 @@ export function LineDetails({
                 {typeof row.over_probability === "number" && (
                   <>
                     <dt>Last quote</dt>
-                    <dd className="tabular-nums">{formatProbability(row.over_probability)}</dd>
+                    <dd className="tabular-nums">{formatProbability(row.over_probability, { open: typeof row.hit !== "boolean" })}</dd>
                     <dt>Quoted</dt>
                     <dd>{formatSourceStamp(row.observed_at) ?? "Time unknown"}</dd>
                   </>
@@ -456,7 +456,7 @@ function OptionDetails({ row, onDone, doneRef }: { row: OptionDetail; onDone: ()
           <dd className="text-text-primary">{row.marketName}</dd>
           <dt className="text-text-secondary">Pregame baseline</dt>
           <dd className="text-text-primary tabular-nums">
-            {row.baseline !== null ? formatProbability(row.baseline) : "Unavailable"}
+            {row.baseline !== null ? formatProbability(row.baseline, { open: true }) : "Unavailable"}
             {row.baselineObservedAt ? ` · ${formatSourceStamp(row.baselineObservedAt)}` : ""}
           </dd>
           {row.quoted !== null && (

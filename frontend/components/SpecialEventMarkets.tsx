@@ -232,7 +232,10 @@ function OutcomeBar({
   // survives the merge, so this line formats a price only when there is one —
   // and the branch below is what a reader sees when there is not.
   const percentText =
-    outcome.prob === null ? null : formatProbabilityPercent(outcome.prob, { rendered });
+    outcome.prob === null ? null : formatProbabilityPercent(outcome.prob, {
+      rendered,
+      open: !settled && outcome.decided !== true,
+    });
   // A finished GAME settles every row; a finished SET settles only the rows
   // that asked about it. Both end in the same render, because both are the same
   // statement to a reader: this number stopped being a chance.

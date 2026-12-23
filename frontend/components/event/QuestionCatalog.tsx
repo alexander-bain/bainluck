@@ -56,7 +56,7 @@ function QuestionGroupCard({
             <span className="min-w-0">{outcome.label}</span>
             {outcome.probability != null ? (
               <strong className="font-mono tabular-nums whitespace-nowrap">
-                {formatProbabilityPercent(outcome.probability)}
+                {formatProbabilityPercent(outcome.probability, { open: !settled })}
               </strong>
             ) : atlasMode && !settled && outcome.stale ? (
               <span

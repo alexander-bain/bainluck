@@ -409,7 +409,7 @@ export function EventCard({ item, data, liked, setLiked, onDismiss, trending, on
                 data-rendered-percent={awayPct ?? undefined}
                 data-authority-tier={data.confidence_tier ?? undefined}
               >
-                {formatProbability(awayProb, { rendered: awayPct })}
+                {formatProbability(awayProb, { rendered: awayPct, open: true })}
               </span>
               )}
               <span className="flex items-center gap-1.5 text-text-muted text-[10px]">
@@ -444,7 +444,7 @@ export function EventCard({ item, data, liked, setLiked, onDismiss, trending, on
                   data-rendered-percent={homePct ?? undefined}
                   data-authority-tier={data.confidence_tier ?? undefined}
                 >
-                  {formatProbability(homeProb, { rendered: homePct })}
+                  {formatProbability(homeProb, { rendered: homePct, open: true })}
                 </span>
               </span>
             </div>

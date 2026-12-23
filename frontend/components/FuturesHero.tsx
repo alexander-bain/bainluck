@@ -114,7 +114,9 @@ export function FuturesHero({
   // integer is still the one printed; the boundary rule runs on the PROBABILITY
   // (`probabilityParts`, the rule the rows and the event hero use), and the
   // marker is its own span so the 64px numeral keeps its digits-only testid.
-  const parts = probability == null ? null : probabilityParts(probability, { rendered: pct });
+  const parts = probability == null
+    ? null
+    : probabilityParts(probability, { rendered: pct, open: !resolved && !resolvedWon && !resolvedLost });
   const movementUp = movement != null && movement > 0;
   // Resolved markets show the final result, not a live movement pill.
   const movementStr =

@@ -116,6 +116,13 @@ interface QuantityGroupProps {
   wideLabels?: boolean;
   /** Copy for a null, ungraded rung; omitted callers keep the dash. */
   missingPriceLabel?: string;
+  /**
+   * #14703: the whole ladder is over. A rung at exactly 0 or 1 is then an
+   * answer and prints plainly; on an open ladder it is only a quote at its floor
+   * or ceiling and prints `<1%` / `>99%`. A rung with its own verdict is settled
+   * either way.
+   */
+  settled?: boolean;
   /** #883 Step F2 — ?atlas=1 opt-in for true-position threshold profile. */
   atlas?: boolean;
 }
@@ -124,8 +131,8 @@ interface QuantityGroupProps {
 // reads as above 99, never 100. /futures/59699693 (Hurricane Polo) printed
 // 100 on every rung of this map, directly above All Outcomes rows that said
 // otherwise. The boundary's spelling lives only in probabilityDisplay.ts.
-function pct(p: number | null): string {
-  return p == null ? "—" : formatProbabilityPercent(p);
+function pct(p: number | null, open: boolean): string {
+  return p == null ? "—" : formatProbabilityPercent(p, { open });
 }
 
 export default function QuantityGroup({
@@ -143,6 +150,7 @@ export default function QuantityGroup({
   maxRungs,
   wideLabels = false,
   missingPriceLabel,
+  settled = false,
   atlas = false,
 }: QuantityGroupProps) {
   if (!rungs || rungs.length === 0) return null;
@@ -425,7 +433,7 @@ export default function QuantityGroup({
           const rungVerdict = rung.verdict ?? null;
           const missingPriceText = rung.probability == null && rungVerdict == null
             ? missingPriceLabel : undefined;
-          const probabilityText = missingPriceText ?? pct(rung.probability);
+          const probabilityText = missingPriceText ?? pct(rung.probability, !settled && rungVerdict === null);
           // #8562 — a tinted rung (the leader, or a graded one) is inset with
           // `px-2 -mx-2`. At `w-full` that padding came out of its CONTENT box,
           // so the leader's label and track were 16px shorter than its

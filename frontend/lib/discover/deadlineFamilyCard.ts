@@ -644,6 +644,7 @@ function verifySingleMember(
     yesProbability != null
       ? formatProbabilityPercent(yesProbability, {
           rendered: yesRenderedPercent,
+          open: !isSettled,
         })
       : "—";
   const barWidthPercent =

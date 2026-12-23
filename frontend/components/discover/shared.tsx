@@ -18,7 +18,7 @@ import {
   normalizeTier,
   type ConfidenceTier,
 } from "@/lib/confidence";
-import { formatMovementPointsLikeSentence, movementPoints } from "@/lib/probabilityDisplay";
+import { formatMovementPointsLikeSentence, movementPoints, probabilityParts } from "@/lib/probabilityDisplay";
 import { animatedProbabilityReading } from "@/lib/animatedProbabilityReading";
 
 // ── Animated Counter ──
@@ -64,7 +64,9 @@ export function AnimatedProbability({ value, className, resolved }: { value: num
     return <span ref={ref} className={className}>&mdash;</span>;
   }
 
-  return <span ref={ref} className={className}>{reading.percent}<span className="text-3xl">%</span></span>;
+  // #14703: nothing open is certain, so the two ends print `<1` and `>99`.
+  const parts = probabilityParts(reading.percent / 100, { rendered: reading.percent, open: !resolved });
+  return <span ref={ref} className={className}>{parts.marker}{parts.digits}<span className="text-3xl">%</span></span>;
 }
 
 // ── Movement Badge ──

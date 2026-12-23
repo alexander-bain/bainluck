@@ -104,13 +104,17 @@ const DECIMALS_ABOVE = 99;
  * finite number in [0, 1]. Callers handle null/absent themselves, because what
  * a MISSING number prints is a per-surface decision (a dash, a word, nothing)
  * and is not this function's business.
+ *
+ * `open`: the cell is still being played for (#14703). Then an exact 0 or 1 is a
+ * quote at its floor or ceiling and prints the same bound as its neighbour; a
+ * club that is really in or out has its own cell state, with its own mark.
  */
-export function probabilityCellText(p: number): string {
+export function probabilityCellText(p: number, open = false): string {
   const pct = p * 100;
 
   // The absolutes, printed only when the payload states them.
-  if (pct <= 0) return "0%";
-  if (pct >= 100) return "100%";
+  if (pct <= 0) return open ? "<0.1%" : "0%";
+  if (pct >= 100) return open ? ">99.9%" : "100%";
 
   // Nearer an absolute than a decimal can express: say that, do not round to it.
   if (pct < UNRENDERABLY_CLOSE) return "<0.1%";

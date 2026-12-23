@@ -82,6 +82,16 @@ describe("#7670 — an absolute is printed only when the payload states one", ()
     expect(probabilityCellText(0)).toBe("0%");
   });
 
+  it("prints a bound for exactly 1 and exactly 0 while the cell is still open (#14703)", () => {
+    // A club that is really in or out has its own cell state and its own mark, so
+    // a number in the grid is always a live one.
+    expect(probabilityCellText(1, true)).toBe(">99.9%");
+    expect(probabilityCellText(0, true)).toBe("<0.1%");
+    expect(formatGridCell(cell(1))).toBe(">99.9%");
+    expect(formatGridCell(cell(0))).toBe("<0.1%");
+    expect(probabilityCellText(0.65, true)).toBe("65%");
+  });
+
   it("prints a bound when it is too close to an absolute to render", () => {
     expect(probabilityCellText(0.99995)).toBe(">99.9%");
     expect(probabilityCellText(0.00005)).toBe("<0.1%");
@@ -137,7 +147,7 @@ describe("#7670 — what must not have moved", () => {
   it("both renderers ask the one helper — no second copy of the rule", () => {
     // Strawman guard first: the names have to exist, or the greps below pass by
     // looking for something that was renamed away.
-    expect(PROGRESSION_SOURCE).toContain("probabilityCellText(p)");
+    expect(PROGRESSION_SOURCE).toContain("probabilityCellText(p, open)");
     expect(PROGRESSION_SOURCE).toContain("function formatProb");
     // And the arithmetic that WAS the bug has not survived beside the call.
     const formatProbBody = PROGRESSION_SOURCE.slice(

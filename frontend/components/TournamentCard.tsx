@@ -90,7 +90,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
   const leader = _buildLeader(tournament, leaderboard);
   const chasers = _buildChasers(tournament, leaderboard);
   const leaderDisplay = leader?.winProb != null && leader.renderedPercent != null
-    ? probabilityParts(leader.winProb / 100, { rendered: leader.renderedPercent })
+    ? probabilityParts(leader.winProb / 100, { rendered: leader.renderedPercent, open: !decided })
     : null;
   // #9750 — surnames, unless two chasers share one ("A. Kim" / "H. Kim"), or a
   // chaser shares the hero's ("Matt Fitzpatrick" above "A. Fitzpatrick").
@@ -218,7 +218,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
                   </div>
                   <div className="text-[15px] font-bold tabular-nums">
                     {c.renderedPercent != null
-                      ? formatProbability(c.winProb / 100, { rendered: c.renderedPercent })
+                      ? formatProbability(c.winProb / 100, { rendered: c.renderedPercent, open: !decided })
                       : `${c.winProb.toFixed(1)}%`}
                   </div>
                   {(c.score || c.hole) && (
@@ -244,7 +244,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
                       <span key={o.name} className="text-[11px] text-text-primary">
                         {o.name}{" "}
                         <span className="font-semibold tabular-nums">
-                          {formatProbability(o.probability)}
+                          {formatProbability(o.probability, { open: !decided })}
                         </span>
                       </span>
                     ))}
@@ -276,8 +276,8 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
   const wonB = !!champion && normalizeCupSideName(teamB.name) === champion;
   const probA = teamA.probability * 100;
   const probB = teamB.probability * 100;
-  const partsA = teamA.rendered_percent != null ? probabilityParts(teamA.probability, { rendered: teamA.rendered_percent }) : null;
-  const partsB = teamB.rendered_percent != null ? probabilityParts(teamB.probability, { rendered: teamB.rendered_percent }) : null;
+  const partsA = teamA.rendered_percent != null ? probabilityParts(teamA.probability, { rendered: teamA.rendered_percent, open: !decided }) : null;
+  const partsB = teamB.rendered_percent != null ? probabilityParts(teamB.probability, { rendered: teamB.rendered_percent, open: !decided }) : null;
 
   // #8028 — the two sides' colours, resolved TOGETHER so the bar's two segments
   // can never paint the same value. The map used to be keyed on the raw
@@ -378,7 +378,7 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
               <span className="font-semibold tabular-nums">
                 {decided
                   ? (normalizeCupSideName(outcome.name) === champion ? "Won" : "Lost")
-                  : formatProbability(outcome.probability, { rendered: outcome.rendered_percent })}
+                  : formatProbability(outcome.probability, { rendered: outcome.rendered_percent, open: true })}
               </span>
             </div>
           ))}
@@ -396,7 +396,7 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
                       <span key={o.name} className="text-[11px] text-text-primary">
                         {o.name}{" "}
                         <span className="font-semibold tabular-nums">
-                          {formatProbability(o.probability)}
+                          {formatProbability(o.probability, { open: !decided })}
                         </span>
                       </span>
                     ))}

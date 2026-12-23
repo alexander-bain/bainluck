@@ -40,6 +40,7 @@ export default function SeriesCard({ market }: SeriesCardProps) {
   const teams = parseSeriesTeams(market);
   if (!teams) return null;
 
+  const open = !market.top_outcomes.some((o) => o.settled);
   const resDate = market.resolution_date ? new Date(market.resolution_date) : null;
   const now = new Date();
   const daysUntil = resDate ? Math.ceil((resDate.getTime() - now.getTime()) / 86400000) : null;
@@ -55,7 +56,7 @@ export default function SeriesCard({ market }: SeriesCardProps) {
         <div className="flex items-center justify-between mb-1.5">
           <span className="text-sm font-semibold text-text-primary truncate flex-1">{teams.teamA}</span>
           <span className="text-sm font-mono font-bold text-text-primary ml-2">
-            {teams.probA !== null ? formatProbability(teams.probA) : "—"}
+            {teams.probA !== null ? formatProbability(teams.probA, { open }) : "—"}
           </span>
         </div>
         {teams.probA !== null && <ProbBar value={teams.probA} className="mb-3" />}
@@ -64,7 +65,7 @@ export default function SeriesCard({ market }: SeriesCardProps) {
         <div className="flex items-center justify-between mb-1.5">
           <span className="text-sm font-semibold text-text-primary truncate flex-1">{teams.teamB}</span>
           <span className="text-sm font-mono font-bold text-text-primary ml-2">
-            {teams.probB !== null ? formatProbability(teams.probB) : "—"}
+            {teams.probB !== null ? formatProbability(teams.probB, { open }) : "—"}
           </span>
         </div>
         {teams.probB !== null && <ProbBar value={teams.probB} className="mb-2" />}

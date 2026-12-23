@@ -461,7 +461,8 @@ describe("#11980 — missing prices on the real numeric detail branch", () => {
 
   it("keeps a genuine zero in the priced list", () => {
     const { beforeFold, insideFold } = splitAtLadderFold(render(alaskaRounds(0), "34277584"));
-    expect(beforeFold).toContain('aria-label="3: 0%"');
+    // Open market: a quoted zero is its floor, `<1%` (#14703). It is still priced.
+    expect(beforeFold).toContain('aria-label="3: &lt;1%"');
     expect(insideFold).toContain("2 others: no recent probability");
   });
 

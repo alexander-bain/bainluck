@@ -26,7 +26,7 @@ export function GolfOverflowRows({ outcomes }: { outcomes?: GolfOverflowOutcome[
       {outcomes.map((outcome) => (
         <div key={outcome.name} className="flex items-center justify-between gap-3 text-sm text-text-secondary">
           <dt>{outcome.name}</dt>
-          <dd className="font-mono tabular-nums">{formatProbability(outcome.probability, { rendered: outcome.rendered_percent })}</dd>
+          <dd className="font-mono tabular-nums">{formatProbability(outcome.probability, { rendered: outcome.rendered_percent, open: true })}</dd>
         </div>
       ))}
     </dl>
@@ -131,7 +131,7 @@ export function GolferRow({
         )}
         <MovementBadge movement={golfer.movement_24h} />
         <span className="text-sm font-mono text-text-primary w-10 text-right">
-          {formatProbability(golfer.probability, { rendered: golfer.rendered_percent })}
+          {formatProbability(golfer.probability, { rendered: golfer.rendered_percent, open: true })}
         </span>
         {sourceCount > 1 && (
           <SourceDots sources={golfer.sources} />
@@ -173,7 +173,7 @@ export function GolferRow({
                       golfer at all must not be quoted as having priced them at
                       zero — the per-source line is the reader's evidence that
                       the number is real. */}
-                  : {formatProbability(prob)}
+                  : {formatProbability(prob, { open: true })}
                 </span>
               );
             })}

@@ -40,7 +40,7 @@ export default function MidtermsMarketCard({ market, presentation }: { market: F
               <span style={{ color: colour(house) }} aria-label={`${partyName(house)} House`}>House {house}</span>
               <span style={{ color: colour(senate) }} aria-label={`${partyName(senate)} Senate`}>Senate {senate}</span>
             </div>
-            <p className="font-mono text-[28px] font-semibold leading-none tabular-nums" style={{ color: house === senate ? colour(house) : "var(--text-primary)" }}>{formatProbabilityPercent(outcome.probability!, { rendered: outcome.rendered_percent })}</p>
+            <p className="font-mono text-[28px] font-semibold leading-none tabular-nums" style={{ color: house === senate ? colour(house) : "var(--text-primary)" }}>{formatProbabilityPercent(outcome.probability!, { rendered: outcome.rendered_percent, open: true })}</p>
             <p className="mt-2 text-xs leading-snug text-text-secondary">{outcome.name}</p>
           </div>;
         })}
@@ -55,7 +55,7 @@ export default function MidtermsMarketCard({ market, presentation }: { market: F
   const legs = [pair.first, pair.second].map((leg, index) => {
     const source = market.top_outcomes.find(outcome => outcome.name === leg.name);
     return { ...leg, imageTitle: source?.image_title, party: midtermsOutcomeParty(market.id, source ?? { name: leg.name }),
-      label: formatProbabilityPercent(leg.prob / 100, { rendered: source?.rendered_percent ?? percentages[index] }) };
+      label: formatProbabilityPercent(leg.prob / 100, { rendered: source?.rendered_percent ?? percentages[index], open: true }) };
   });
   if (legs[0].party === "R" && legs[1].party === "D") legs.reverse();
   const compact = presentation === "duel";

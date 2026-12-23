@@ -293,7 +293,7 @@ export default function AdvancementPath({
                   ? "✓ clinched"
                   : p.prob == null
                     ? null
-                    : formatProbabilityPercent(p.prob)}
+                    : formatProbabilityPercent(p.prob, { open: true })}
               </span>
             </div>
           </div>

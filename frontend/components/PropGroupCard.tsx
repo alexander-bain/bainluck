@@ -58,7 +58,7 @@ export default function PropGroupCard({ market }: PropGroupCardProps) {
                   {isSettled(o) ? (
                     <SettledMark won={o.is_winner === true} />
                   ) : o.probability !== null ? (
-                    formatProbability(o.probability)
+                    formatProbability(o.probability, { open: true })
                   ) : (
                     "—"
                   )}
@@ -92,7 +92,7 @@ export default function PropGroupCard({ market }: PropGroupCardProps) {
                     <SettledMark won={o.is_winner === true} />
                   ) : (
                     <span className={`text-xs font-mono font-semibold ${i === 0 ? "text-text-primary" : "text-text-muted"}`}>
-                      {o.probability !== null ? formatProbability(o.probability) : "—"}
+                      {o.probability !== null ? formatProbability(o.probability, { open: true }) : "—"}
                     </span>
                   )}
                 </div>

@@ -10,6 +10,7 @@ import { staggerItem } from "@/lib/animations";
 import { cn } from "@/lib/utils";
 import { espnHeadshotUrl, sportKeyToEspnHeadshotSport, getWikipediaImage } from "@/lib/images";
 import { useEntityImage } from "@/lib/entityImage";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 interface StatLine {
   id: number;
@@ -212,7 +213,7 @@ export default function PlayerStatCard({
                 />
               </div>
               <span className={cn("font-mono font-medium min-w-[32px] text-right", probColor(prob))}>
-                {(prob * 100).toFixed(0)}%
+                {formatProbabilityPercent(prob, { open: true })}
               </span>
             </button>
           );

@@ -4,11 +4,15 @@ import Link from "next/link";
 import type { PoliticsMarketRow } from "@/lib/api";
 import { twoLegCardPair } from "@/lib/twoLegCardPair";
 import { renderedOutcomeRowPercents } from "@/lib/renderedPercent";
+import { formatOpenPercent } from "@/lib/probabilityDisplay";
 import EntityImage from "@/components/EntityImage";
 import { cleanPersonOutcomeName, isPersonOutcomeName } from "@/lib/eventConceptDisplay";
 import { BORDER_COLOR, SourceBadge } from "./atoms";
 import s from "@/app/politics/politics.module.css";
 
+// #14703 — every number on this card belongs to a market that is still open: the
+// server drops a settled one from /politics, and the midterms collection sends
+// only its ungraded markets here. So an exact 0 or 100 is a quote, not a result.
 export default function MarketCard({
   market,
   theme,
@@ -102,7 +106,7 @@ function BinaryCard({
               className={s.probNum}
               style={{ fontSize: 24, color: yesLeads ? "#16A34A" : "#111827" }}
             >
-              {yesPct ?? Math.round(yesProb)}%
+              {formatOpenPercent(yesProb, yesPct)}
             </span>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-secondary)" }}>
               {showLeaderHeadshot && isPersonOutcomeName(first.name) && (
@@ -124,7 +128,7 @@ function BinaryCard({
               }}
             >
               vs{" "}
-              <span className={s.probNum}>{noPct ?? Math.round(noProb)}%</span>{" "}
+              <span className={s.probNum}>{formatOpenPercent(noProb, noPct)}</span>{" "}
               {second?.name || "No"}
             </span>
           </div>
@@ -257,7 +261,7 @@ function MultiCard({
               className={s.probNum}
               style={{ fontSize: 28, color: "var(--text-primary)", flexShrink: 0 }}
             >
-              {leader.rendered_percent ?? Math.round(leader.prob)}%
+              {formatOpenPercent(leader.prob, leader.rendered_percent)}
             </span>
           </div>
 
@@ -294,7 +298,7 @@ function MultiCard({
                 >
                   <span style={{ color: "var(--text-secondary)" }}>{o.name}</span>
                   <span className={s.probNum} style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                    {o.rendered_percent ?? Math.round(o.prob)}%
+                    {formatOpenPercent(o.prob, o.rendered_percent)}
                   </span>
                 </div>
               ))}

@@ -6,6 +6,7 @@ import useSWR from "swr";
 import { fetchFuturesHistory, type ChamberControl } from "@/lib/api";
 import { servedPartialHistory } from "@/lib/historyRange";
 import { renderedDuelPercents } from "@/lib/renderedPercent";
+import { formatOpenPercent } from "@/lib/probabilityDisplay";
 import { isSettlementPoint } from "@/lib/chartSettlementPoints";
 import type { FuturesOutcomeHistory } from "@/lib/types";
 import { TwoSidedHistoryTimeline } from "@/components/event/TwoSidedTimeline";
@@ -111,8 +112,8 @@ function ChamberControlCard({
           <h3 className="text-xs font-semibold uppercase tracking-wide text-text-secondary">{chamber}</h3>
           {probs.winner ? <p className="text-sm font-semibold text-text-primary">Settled - {probs.winner}</p> : <>
             <div className="grid grid-cols-2 gap-2">
-              <div style={{ color: "var(--party-democratic)" }}><p className="font-mono text-2xl font-semibold tabular-nums">{demPct ?? Math.round(probs.dem)}%</p><p className="text-[10px] font-medium">Democratic</p></div>
-              <div className="text-right" style={{ color: "var(--party-republican)" }}><p className="font-mono text-2xl font-semibold tabular-nums">{gopPct ?? Math.round(probs.gop)}%</p><p className="text-[10px] font-medium">Republican</p></div>
+              <div style={{ color: "var(--party-democratic)" }}><p className="font-mono text-2xl font-semibold tabular-nums">{formatOpenPercent(probs.dem, demPct)}</p><p className="text-[10px] font-medium">Democratic</p></div>
+              <div className="text-right" style={{ color: "var(--party-republican)" }}><p className="font-mono text-2xl font-semibold tabular-nums">{formatOpenPercent(probs.gop, gopPct)}</p><p className="text-[10px] font-medium">Republican</p></div>
             </div>
             <div aria-hidden className="flex h-1.5 overflow-hidden rounded-full bg-surface-elevated"><span style={{ width: `${probs.dem}%`, backgroundColor: "var(--party-democratic)" }} /><span style={{ width: `${probs.gop}%`, backgroundColor: "var(--party-republican)" }} /></div>
           </>}
@@ -155,7 +156,7 @@ function ChamberControlCard({
               color: gopLeads ? "#DC2626" : "#9CA3AF",
             }}
           >
-            {gopPct ?? Math.round(probs.gop)}%
+            {formatOpenPercent(probs.gop, gopPct)}
           </span>
           <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>R</span>
         </div>
@@ -168,7 +169,7 @@ function ChamberControlCard({
               color: !gopLeads ? "#2563EB" : "#9CA3AF",
             }}
           >
-            {demPct ?? Math.round(probs.dem)}%
+            {formatOpenPercent(probs.dem, demPct)}
           </span>
           <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>D</span>
         </div>

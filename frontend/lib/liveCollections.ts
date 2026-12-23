@@ -65,7 +65,7 @@ function resolveOutcomeProb(entry: Record<string, unknown>): string {
     typeof entry.rendered_percent === "number" && Number.isFinite(entry.rendered_percent)
       ? entry.rendered_percent
       : null;
-  return formatProbabilityPercent(prob, { rendered });
+  return formatProbabilityPercent(prob, { rendered, open: true });
 }
 
 export function formatLiveMemberPrice(raw: {
@@ -81,7 +81,7 @@ export function formatLiveMemberPrice(raw: {
       typeof raw.rendered_percent === "number" && Number.isFinite(raw.rendered_percent)
         ? raw.rendered_percent
         : null;
-    return formatProbabilityPercent(raw.probability, { rendered });
+    return formatProbabilityPercent(raw.probability, { rendered, open: true });
   }
   if (Array.isArray(raw.outcomes)) {
     const entries = raw.outcomes.filter(isObject);

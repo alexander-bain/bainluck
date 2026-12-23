@@ -28,7 +28,7 @@ export default function PlayerAwardsList({ rows, color }: { rows: PlayerAwardRow
             <div className="flex items-center gap-3 flex-wrap min-w-0">
               {p.awards.map((a, i) => (
                 <span key={i} className="text-[10px] text-text-secondary">
-                  {a.label} <span className="font-bold font-mono" style={{ color: teamTextColor(color) || "var(--text-primary)" }}>{formatProbabilityPercent(a.prob)}</span>
+                  {a.label} <span className="font-bold font-mono" style={{ color: teamTextColor(color) || "var(--text-primary)" }}>{formatProbabilityPercent(a.prob, { open: true })}</span>
                 </span>
               ))}
             </div>

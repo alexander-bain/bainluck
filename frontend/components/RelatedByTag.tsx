@@ -572,7 +572,7 @@ export default function RelatedByTag({
                     <li className={FIELD_ROW}>
                       <span className={FIELD_NAME}>{leader.name}</span>
                       <span className={FIELD_VALUE}>
-                        {formatProbability(leader.probability)}
+                        {formatProbability(leader.probability, { open: true })}
                       </span>
                     </li>
                   </ol>
@@ -665,6 +665,7 @@ export default function RelatedByTag({
                       <span className={FIELD_VALUE}>
                         {formatProbability(outcome.probability, {
                           rendered: fieldPercents[index],
+                          open: !d.resolved,
                         })}
                       </span>
                     </li>

@@ -52,7 +52,7 @@ function BinaryRow({ market, answer }: LeagueBinary) {
   const heat = probabilityHeat(p);
   const moved = answer.movement != null && Math.abs(answer.movement) >= MOVER_MIN;
   const yesSide = market.top_outcomes.find((o) => o.name.trim().toLowerCase() === "yes") ?? null;
-  const pair = p == null ? null : twoOutcomePair(market.top_outcomes, yesSide);
+  const pair = p == null ? null : twoOutcomePair(market.top_outcomes, yesSide, { open: !yesSide?.settled });
 
   return (
     <Link
@@ -84,7 +84,7 @@ function BinaryRow({ market, answer }: LeagueBinary) {
           </span>
         ) : (
           <span className="w-11 shrink-0 text-right font-mono text-sm font-bold tabular-nums text-text-primary">
-            {p == null ? "—" : formatProbability(p)}
+            {p == null ? "—" : formatProbability(p, { open: !yesSide?.settled })}
           </span>
         )}
       </div>

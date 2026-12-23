@@ -1,4 +1,5 @@
 "use client";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 /**
  * PlacementGrid — one tournament, players down, placement questions across.
@@ -43,10 +44,10 @@ interface PlacementGridProps {
   compact?: boolean;
 }
 
-/** Whole-percent, "—" when absent. */
+/** Whole-percent, "—" when absent. A finish still being played for is never certain (#14703). */
 export function formatPlacementCell(v: number | null | undefined): string {
   if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  return `${Math.round(v * 100)}%`;
+  return formatProbabilityPercent(v, { open: true });
 }
 
 /** A light heat gradient without raw palette — same steps as the concept

@@ -343,7 +343,7 @@ function cellDisplay(
       return { text: "—", label: "Unavailable" };
     default:
       return {
-        text: formatProb(probability, rendered),
+        text: formatProb(probability, rendered, true),
         label: probability === null ? "No data" : "Live probability",
       };
   }
@@ -392,7 +392,7 @@ export function decidedCellDisplay(
   }
   if (status === "eliminated") return { text: "—", label: "Eliminated", state: "eliminated" };
   if (status === null && probability != null && Number.isFinite(probability)) {
-    const text = formatProb(probability);
+    const text = formatProb(probability, null, true);
     return {
       text,
       label: `Result unconfirmed · Live probability ${text}`,
@@ -407,17 +407,17 @@ export function decidedCellDisplay(
  * Format probability for display in cells.
  * Shows percentage with appropriate precision.
  */
-function formatProb(p: number | null, rendered?: number | null): string {
+function formatProb(p: number | null, rendered?: number | null, open = false): string {
   if (p === null || p === undefined || !Number.isFinite(p)) return "—";
   if (rendered != null && Number.isInteger(rendered) && rendered >= 0 && rendered <= 100) {
-    return formatProbabilityPercent(p, { rendered });
+    return formatProbabilityPercent(p, { rendered, open });
   }
   // #7670: this function guarded its FLOOR (`<0.1%` rather than a `0%` that
   // claims impossibility) and rounded its CEILING, which claimed certainty for
   // the mirror reason — Boston printed `100%` at a served 0.9972, two rows
   // under clubs showing ✓ for actually having clinched. Both ends now live in
   // one place, shared with the grid's own renderer.
-  return probabilityCellText(p);
+  return probabilityCellText(p, open);
 }
 
 /**

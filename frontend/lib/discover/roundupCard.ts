@@ -188,6 +188,7 @@ export function buildRoundupCardModel(
   const rows: RoundupRowModel[] = readable.map(({ row, rowId, kind, cadence, label }, i) => {
     const parts = probabilityParts(row.probability, {
       rendered: row.unfloored_percent ?? row.rendered_percent,
+      open: true,
     });
     let secondary: RoundupSecondaryBarModel | null = null;
     if (typeof row.secondary_probability === "number") {

@@ -35,7 +35,7 @@ import { probabilityCellText } from "@/lib/probabilityCellText";
 // first — so a number arriving at this function is a live one, and `100%` stays
 // reserved for the cells whose payload states an absolute.
 function pct(v: number | null): string {
-  return v === null ? "—" : probabilityCellText(v);
+  return v === null ? "—" : probabilityCellText(v, true);
 }
 
 /**

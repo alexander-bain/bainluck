@@ -110,7 +110,7 @@ export default function CurrentEventBanner({
               {topGolfers[0].name}
             </p>
             <p className="text-[#006747] font-mono text-sm">
-              {formatProbability(topGolfers[0].probability, { rendered: topGolfers[0].rendered_percent })}
+              {formatProbability(topGolfers[0].probability, { rendered: topGolfers[0].rendered_percent, open: true })}
             </p>
           </div>
         )}

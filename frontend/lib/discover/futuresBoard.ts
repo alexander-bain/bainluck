@@ -293,7 +293,7 @@ export function futuresOutcomeTotal(data: FeedFuturesData): number | null {
 export function boardRowRanks(board: FuturesBoard): number[] {
   const printed = board.rows.map((row, index) =>
     printsAPercent(row.probability)
-      ? formatProbabilityPercent(row.probability ?? 0, { rendered: board.rowPercents[index] })
+      ? formatProbabilityPercent(row.probability ?? 0, { rendered: board.rowPercents[index], open: true })
       : null,
   );
   // #10374 — ranked in PROBABILITY order and handed back by position, so a

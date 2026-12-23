@@ -5,7 +5,7 @@ import Link from "next/link";
 import useSWR from "swr";
 import type { RelatedFuture, RelatedFuturesResponse, TeamProgressionResponse } from "@/lib/types";
 import { fetchRelatedFutures, formatProbability } from "@/lib/api";
-import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { NO_READING, formatOpenPercent, formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { disambiguateLabels } from "@/lib/labelDisambiguation";
 import { teamScopedColumnLabel } from "@/lib/teamScopedColumnLabel";
 import { teamShortName, teamShortNames } from "@/lib/teamShortName";
@@ -414,7 +414,7 @@ function HeroFutureCard({
               className="text-2xl font-bold tabular-nums tracking-tight"
               style={{ color: teamTextColor(teamColor) || "var(--text-primary)" }}
             >
-              {formatProbability(future.probability)}
+              {formatProbability(future.probability, { open: future.is_winner !== true })}
             </span>
             <MovementPill change={future.probability_change_24h} />
           </div>
@@ -580,7 +580,7 @@ function AwardCard({
             className="text-xl font-bold tabular-nums"
             style={{ color: teamTextColor(teamColor) || "var(--text-primary)" }}
           >
-            {formatProbability(future.probability)}
+            {formatProbability(future.probability, { open: future.is_winner !== true })}
           </span>
           <MovementPill change={future.probability_change_24h} />
         </div>
@@ -795,7 +795,7 @@ function GameMarketsGrid({
                         color: favored ? (teamTextColor(teamColor) || "var(--text-primary)") : "var(--text-muted)",
                       }}
                     >
-                      {formatProbabilityPercent(prob)}
+                      {formatProbabilityPercent(prob, { open: true })}
                     </span>
                     {/* UX-P048 (#1695) Item 2 — this was a JSX truthiness chain
                         over a NUMBER. When the field is exactly 0, `0 && …`
@@ -1018,7 +1018,7 @@ function StatGauge({
         className="text-[13px] font-bold tabular-nums -mt-1.5"
         style={{ color: pct >= 50 ? (teamTextColor(teamColor) || "var(--text-primary)") : "var(--text-muted)" }}
       >
-        {pct}%
+        {formatOpenPercent(pct, pct)}
       </span>
     </div>
   );
@@ -1434,7 +1434,7 @@ function TitleComparison({
               className="text-2xl font-bold tabular-nums"
               style={{ color: teamTextColor(homeTeamColor) || "var(--text-primary)" }}
             >
-              {formatProbability(homeChamp.probability)}
+              {formatProbability(homeChamp.probability, { open: homeChamp.is_winner !== true })}
             </span>
           </div>
           {/* L2-48: American moneyline removed — probability only (no-odds thesis). */}
@@ -1453,7 +1453,7 @@ function TitleComparison({
               className="text-2xl font-bold tabular-nums"
               style={{ color: teamTextColor(awayTeamColor) || "var(--text-primary)" }}
             >
-              {formatProbability(awayChamp.probability)}
+              {formatProbability(awayChamp.probability, { open: awayChamp.is_winner !== true })}
             </span>
             <MovementPill change={awayChamp.probability_change_24h} />
           </div>
@@ -1637,7 +1637,7 @@ function PlayoffPathPair({
                   }`}
                   style={stage.isDone ? undefined : { color: pct >= 30 ? undefined : "var(--text-muted)" }}
                 >
-                  {stage.isDone ? "done" : `${pct}%`}
+                  {stage.isDone ? "done" : formatOpenPercent(pct, pct)}
                 </span>
               </Link>
             );
@@ -1697,7 +1697,7 @@ function SeasonStatRow({ future, teamColor }: { future: RelatedFuture; teamColor
         className="text-[11px] font-bold font-mono shrink-0"
         style={{ color: prob >= 0.10 ? (teamTextColor(teamColor) || "var(--text-primary)") : "var(--text-muted)" }}
       >
-        {formatProbability(future.probability)}
+        {formatProbability(future.probability, { open: future.is_winner !== true })}
       </span>
       {future.rank && (
         <span className="text-[8px] text-text-muted font-medium shrink-0">#{future.rank}</span>
@@ -1862,7 +1862,6 @@ function WinTotalsGauge({
       <div className="flex flex-wrap gap-1 mt-2 justify-center">
         {sorted.map((t) => {
           const isHot = t === interestingLine;
-          const prob = Math.round(t.probability * 100);
           return (
             <span
               key={t.value}
@@ -1872,7 +1871,7 @@ function WinTotalsGauge({
                   : "bg-surface-elevated text-text-muted"
               }`}
             >
-              {t.value}: {prob}%
+              {t.value}: {formatProbabilityPercent(t.probability, { open: true })}
             </span>
           );
         })}
@@ -2145,7 +2144,6 @@ function MatchupGrid({
               {/* Ranked rows */}
               {sorted.slice(0, 8).map((f, i) => {
                 const prob = f.probability || 0;
-                const pct = Math.round(prob * 100);
                 const barWidth = maxProb > 0 ? (prob / maxProb) * 100 : 0;
                 const isTop = i === 0;
                 const isFaded = prob < 0.05;
@@ -2193,7 +2191,7 @@ function MatchupGrid({
                         isTop ? "text-amber-600 dark:text-amber-400" : isFaded ? "text-text-muted" : ""
                       }`}
                     >
-                      {pct < 1 && prob > 0 ? "<1" : pct}%
+                      {f.probability == null ? NO_READING : formatProbabilityPercent(prob, { open: true })}
                     </span>
                   </Link>
                 );
@@ -2249,7 +2247,7 @@ function AwardCompactRow({
           className="text-[11px] font-extrabold font-mono"
           style={{ color: prob >= 0.10 ? undefined : "var(--text-muted)" }}
         >
-          {formatProbability(future.probability)}
+          {formatProbability(future.probability, { open: future.is_winner !== true })}
         </span>
         {/* UX-P048 (#1695) Item 2 — second instance of the stray-zero shape in
             this file; see the note at the sibling site above. */}
@@ -2331,7 +2329,7 @@ function TradeWatchPair({
               className="text-[11px] font-bold font-mono ml-1"
               style={{ color: (f.probability || 0) >= 0.10 ? destColor : "var(--text-muted)" }}
             >
-              {formatProbability(f.probability)}
+              {formatProbability(f.probability, { open: f.is_winner !== true })}
             </span>
           </Link>
         );
@@ -2377,7 +2375,7 @@ function NoveltyScroll({ futures }: { futures: RelatedFuture[] }) {
               </div>
               <div className="flex items-end justify-between mt-auto">
                 <div className="text-[15px] font-black font-mono text-white">
-                  {pct}%
+                  {f.probability == null ? NO_READING : formatOpenPercent(pct, pct)}
                 </div>
                 {/* L2-52: source-name badge removed (blend-only). */}
               </div>
@@ -3062,7 +3060,7 @@ export default function RelatedFutures({
                                   open series reads `>99%`, never `100%`. */}
                               {o.probability != null && (
                                 <span className="font-mono tabular-nums text-sm font-bold">
-                                  {formatProbabilityPercent(o.probability)}
+                                  {formatProbabilityPercent(o.probability, { open: !o.settled })}
                                 </span>
                               )}
                             </>
@@ -3108,7 +3106,7 @@ export default function RelatedFutures({
                     {/* #10005: same rule as the served block above. */}
                     {prob != null && (
                       <span className="font-mono tabular-nums text-sm font-bold">
-                        {formatProbabilityPercent(prob)}
+                        {formatProbabilityPercent(prob, { open: true })}
                       </span>
                     )}
                   </div>
@@ -3251,7 +3249,7 @@ export default function RelatedFutures({
           search: `${future.market_name} ${future.clean_label ?? ""} ${future.outcome_name}`,
           content: <Link href={`/futures/${future.market_id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 border-b border-surface-border hover:bg-surface-elevated rounded-lg px-2">
             <div className="min-w-0"><div className="text-sm font-medium">{future.clean_label || future.market_name}</div><div className="text-xs text-text-secondary">{future.outcome_name}</div></div>
-            {future.display_category && future.probability != null && <div className="w-16 text-right"><strong className="text-sm font-mono tabular-nums">{formatProbabilityPercent(future.probability)}</strong><div aria-hidden="true" className="h-1 mt-1 bg-surface-elevated rounded-full overflow-hidden"><div className="h-full bg-accent-futures" style={{ width: `${future.probability * 100}%` }} /></div></div>}
+            {future.display_category && future.probability != null && <div className="w-16 text-right"><strong className="text-sm font-mono tabular-nums">{formatProbabilityPercent(future.probability, { open: future.is_winner !== true })}</strong><div aria-hidden="true" className="h-1 mt-1 bg-surface-elevated rounded-full overflow-hidden"><div className="h-full bg-accent-futures" style={{ width: `${future.probability * 100}%` }} /></div></div>}
           </Link>,
         }))} />
       </details>}

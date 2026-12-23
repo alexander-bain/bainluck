@@ -142,6 +142,7 @@ export default function EventList({ title, sub, icon, items, accent }: EventList
                     ? ATLAS_STATE_COPY.wonWithCheck
                     : formatProbabilityPercent(weatherProbability(item), {
                         rendered: item.prob,
+                        open: true,
                       })}
                 </span>
               </div>

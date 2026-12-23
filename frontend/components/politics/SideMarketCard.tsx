@@ -11,6 +11,7 @@
 import Link from "next/link";
 import type { PoliticsMarketRow } from "@/lib/api";
 import { twoOutcomePair } from "@/lib/twoOutcomeDisplay";
+import { formatOpenPercent } from "@/lib/probabilityDisplay";
 import s from "@/app/politics/politics.module.css";
 
 export function SideMarketCard({ market }: { market: PoliticsMarketRow }) {
@@ -33,6 +34,7 @@ export function SideMarketCard({ market }: { market: PoliticsMarketRow }) {
           {
             outcomeCount: market.outcome_count,
             mutuallyExclusive: market.mutually_exclusive,
+            open: true,
           },
         )
       : null;
@@ -62,7 +64,7 @@ export function SideMarketCard({ market }: { market: PoliticsMarketRow }) {
               {label}
             </span>
             <span className={s.probNum} style={{ fontSize: 16, color: "var(--text-primary)" }}>
-              {Math.round(market.prob)}%
+              {formatOpenPercent(market.prob)}
             </span>
           </div>
         )}

@@ -11,7 +11,7 @@ import { ATLAS_STATE_COPY } from "@/components/atlas/atlasStateCopy";
 import { isHeldFieldCoverageNotice } from "@/lib/discover/priceRefresh";
 import { awayIsTheComplement, sportPricesADraw } from "@/lib/drawPricedWinner";
 import { extractThreeWaySample, SOCCER_DRAW_LINE_HEX } from "@/lib/chartScaleRule201";
-import { ABOVE_NINETY_NINE_PERCENT, BELOW_ONE_PERCENT } from "@/lib/probabilityDisplay";
+import { ABOVE_NINETY_NINE_PERCENT, BELOW_ONE_PERCENT, formatOpenPercent } from "@/lib/probabilityDisplay";
 import { probabilityBarPair } from "@/lib/probabilityBarPair";
 import { HEADLINE_STYLE_199, type HeadlineRowRole199 } from "@/lib/headlineModel199";
 import {
@@ -798,23 +798,13 @@ function FeedPulseIcon({ active }: { active: boolean }) {
 }
 
 /**
- * Formats a whole-percent chance without rounding an interior probability onto
- * 0% ("impossible") or 100% ("certain"). When `rawProb` is omitted (e.g. a
- * pregame percent whose producer already rejected <= 0 and >= 1), 0 and 100
- * clamp to `<1%` and `>99%`.
+ * Formats a whole-percent chance for a game that is not over yet. It never
+ * reads 0% ("impossible") or 100% ("certain"), whatever the quote (#14703): a
+ * finished game's row prints the score or the winner and never reaches here.
  */
-export function formatBoundedWholePct(
-  pct: number | null | undefined,
-  rawProb?: number | null,
-): string {
+export function formatBoundedWholePct(pct: number | null | undefined): string {
   if (pct == null || !Number.isFinite(pct)) return "—";
-  if (pct <= 0 && (rawProb === undefined || (rawProb != null && rawProb > 0))) {
-    return BELOW_ONE_PERCENT;
-  }
-  if (pct >= 100 && (rawProb === undefined || (rawProb != null && rawProb < 1))) {
-    return ABOVE_NINETY_NINE_PERCENT;
-  }
-  return `${pct}%`;
+  return formatOpenPercent(pct, pct);
 }
 
 /**
@@ -2072,10 +2062,10 @@ export default function EventCard183A({
           ? "—"
           : liveTenths.away
       : homeOnlyWithheld
-        ? formatBoundedWholePct(singleAwayPct, card.away_prob)
+        ? formatBoundedWholePct(singleAwayPct)
         : awayWithheld || awayWholePct == null
           ? "—"
-          : formatBoundedWholePct(awayWholePct, card.away_prob);
+          : formatBoundedWholePct(awayWholePct);
 
   const homePrimaryDisplay = isDone
     ? homeScoreCompare != null
@@ -2085,13 +2075,13 @@ export default function EventCard183A({
         : "—"
     : isLive
       ? liveTenths.home ?? "—"
-      : formatBoundedWholePct(homeWholePct, card.home_prob);
+      : formatBoundedWholePct(homeWholePct);
 
   const drawPrimaryDisplay = isDone
     ? "—"
     : isLive
-      ? liveDrawTenths ?? formatBoundedWholePct(drawWholePct, inferredDraw)
-      : formatBoundedWholePct(drawWholePct, inferredDraw);
+      ? liveDrawTenths ?? formatBoundedWholePct(drawWholePct)
+      : formatBoundedWholePct(drawWholePct);
 
   const hasScoreOrSets = hasScore || hasTennisSetBoxes;
   const denseTennisSets = hasTennisSetBoxes && card.tennis_sets!.length >= 3;

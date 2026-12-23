@@ -144,8 +144,8 @@ export function partyControlRowProps(
   const probB = outB.probability as number;
   const rendA = outA.rendered_percent as number;
   const rendB = outB.rendered_percent as number;
-  const textA = formatProbabilityPercent(probA, { rendered: rendA });
-  const textB = formatProbabilityPercent(probB, { rendered: rendB });
+  const textA = formatProbabilityPercent(probA, { rendered: rendA, open: true });
+  const textB = formatProbabilityPercent(probB, { rendered: rendB, open: true });
   // Type size IS the lead, so it follows what the reader can see: equal printed
   // percents get equal emphasis, whatever edge the raw probabilities carry.
   const leaderIdx: 0 | 1 | null =

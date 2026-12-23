@@ -73,7 +73,7 @@ function Step({
   const printed = state
     ? decidedHeadlineText(state)
     : entry.probability !== null
-      ? formatProbabilityPercent(entry.probability)
+      ? formatProbabilityPercent(entry.probability, { open: true })
       : null;
   return (
     <Link

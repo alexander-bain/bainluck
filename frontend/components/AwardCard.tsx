@@ -22,7 +22,7 @@ export default function AwardCard({ market }: AwardCardProps) {
   if (candidates.length === 0) return null;
 
   const leader = candidates[0];
-  const leaderProb = leader.probability ?? 0;
+  const leaderText = leader.probability !== null ? formatProbability(leader.probability, { open: !leader.settled }) : "—";
 
   return (
     <Link href={`/futures/${market.id}`}>
@@ -37,7 +37,7 @@ export default function AwardCard({ market }: AwardCardProps) {
           <div className="min-w-0 flex-1">
             <div className="text-sm font-bold text-text-primary truncate">{leader.name}</div>
             <div className="text-xs text-text-muted">
-              {leader.probability !== null ? formatProbability(leader.probability) : "—"}
+              {leaderText}
               {leader.movement_24h !== null && leader.movement_24h !== 0 && (
                 <span className={`ml-1.5 font-semibold ${leader.movement_24h > 0 ? "text-accent-live" : "text-accent-danger"}`}>
                   {leader.movement_24h > 0 ? "+" : ""}{(leader.movement_24h * 100).toFixed(1)}
@@ -46,7 +46,7 @@ export default function AwardCard({ market }: AwardCardProps) {
             </div>
           </div>
           <span className="text-xl font-black font-mono text-text-primary tabular-nums">
-            {Math.round(leaderProb * 100)}%
+            {leaderText}
           </span>
         </div>
 
@@ -65,7 +65,7 @@ export default function AwardCard({ market }: AwardCardProps) {
                   />
                 </div>
                 <span className="text-[10px] font-mono font-semibold text-text-muted w-8 text-right">
-                  {o.probability !== null ? formatProbability(o.probability) : "—"}
+                  {o.probability !== null ? formatProbability(o.probability, { open: !o.settled }) : "—"}
                 </span>
               </div>
             </div>
