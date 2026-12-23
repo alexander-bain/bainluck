@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 
-def contract_keys(source, external):
+def contract_keys(source, external) -> list[tuple[str, str]]:
     """Keep the warehouse spelling and index the Kalshi leg by ticker too.
 
     The left side is the event, not the market. Two outcomes in an event
     must not match via their prefix. Colons at other venues remain opaque.
     """
     if not source or not external:
-        return ()
+        return []
     venue = str(source)
     key = str(external)
-    exact = (venue, key)
+    # Predecessor verification needs the original spelling first.
+    keys = [(venue, key)]
     if venue.casefold() == "kalshi":
+        if venue != "kalshi":
+            keys.append(("kalshi", key))
         event, _, ticker = key.partition(":")
         if event.strip() and ticker.strip() and ":" not in ticker:
-            return tuple(dict.fromkeys((exact, ("kalshi", key), ("kalshi", ticker))))
-    return (exact,)
+            keys.append(("kalshi", ticker))
+    return keys
 
 
 def comparison_keys(source, external):
