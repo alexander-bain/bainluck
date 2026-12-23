@@ -1696,6 +1696,11 @@ def _select_chronological_tiles_with_peak(
     return sorted(chosen, key=lambda kv: kv[1][0])
 
 
+# compose_roundup_feed_item serializes container markets as "futures".
+# Reconstructed snapshots can retain the container's "market" spelling.
+_BUNDLE_MARKET_TYPES = ("futures", "market")
+
+
 def _grouped_field(
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
@@ -1705,7 +1710,7 @@ def _grouped_field(
     if (data.get("roundup") or {}).get("machinery_card"):
         return None, None  # authored rows are authoritative
     items = data.get("items") or []
-    cards = [it.get("data") or {} for it in items if it.get("type") == "market"]
+    cards = [it.get("data") or {} for it in items if it.get("type") in _BUNDLE_MARKET_TYPES]
     if len(cards) < 2 or len(cards) != len(items):
         return None, None
     fields = [m for m in cards if m.get("market_type") == "field"]
@@ -2387,8 +2392,6 @@ def _scale_markets_open(
 
     def eligible(member: dict[str, Any], key: str) -> bool:
         card = member.get(key) or {}
-        if member.get("type") != "market":
-            return True
         if str(card.get("id")) not in ids and str(card.get("name") or "").strip().casefold() not in names:
             return True
         return open_record(member) and open_record(card) and all(
@@ -2400,7 +2403,12 @@ def _scale_markets_open(
         eligible(member, "card")
         for section in (container or {}).get("sections") or []
         for member in section.get("members") or []
-    ) and all(eligible(item, "data") for item in ((bundle or {}).get("data") or {}).get("items") or [])
+        if member.get("type") == "market"
+    ) and all(
+        eligible(item, "data")
+        for item in ((bundle or {}).get("data") or {}).get("items") or []
+        if item.get("type") in _BUNDLE_MARKET_TYPES
+    )
 
 
 def _try_build_shared_scale(

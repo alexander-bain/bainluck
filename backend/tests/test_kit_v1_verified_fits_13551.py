@@ -1,11 +1,20 @@
 """Invented grouped fields, venue-level duplicates and out-of-range scales."""
 
+from copy import deepcopy
 from datetime import UTC, datetime
 from itertools import permutations
 
 import pytest
-from app.utils.kit_v1_set_builder import build_kit_card_for_real_set
+from app.utils.kit_v1_set_builder import (
+    build_kit_card_for_real_set,
+    build_real_sets_audit_report,
+)
 from app.utils.kit_v1_spec import validate_kit_v1_card
+from app.utils.roundup_containers import (
+    RoundupMembers,
+    RoundupProducer,
+    compose_roundup_feed_item,
+)
 
 NOW = datetime(2001, 1, 1, tzinfo=UTC)
 NAMES = ("Acorn Bay", "Moon Harbor", "Star Dunes")
@@ -334,6 +343,76 @@ def test_shared_scale_checks_the_member_and_all_copies(change):
     assert render(bundle, container, Posters())["variant"] == "shared_scale"
     bundle["data"]["items"][0]["data"] = {**duplicate["card"], "name": "Alternate label"}
     assert not render(bundle, container, Posters())["fits"]
+
+
+def serialized_roundup(members):
+    producer = RoundupProducer(
+        slug="cup",
+        name="Shared group",
+        kind="roundup",
+        category="other",
+        section_title="Markets",
+        footer="",
+        produce=lambda _: None,
+    )
+    bundle = compose_roundup_feed_item(producer, RoundupMembers(members=tuple(members)))
+    assert bundle is not None
+    return bundle
+
+
+@pytest.mark.parametrize("weather", [False, True])
+@pytest.mark.parametrize("fault", ["open", "closed", "expired", "due", 0, 1, 2])
+def test_shared_scale_checks_serialized_roundup_against_open_container(weather, fault):
+    bands = ("3°C", "4°C", "5°C") if weather else ("100M+", "80M-100M", "<80M")
+    members = scale_members(bands, weather=weather)
+    for mid, member in enumerate(members, 1):
+        member.update(id=mid, destination={})
+        member["card"]["id"] = mid
+
+    for index in range(2):
+        feed = deepcopy(members)
+        card = feed[index]["card"]
+        if isinstance(fault, int):
+            card["top_outcomes"][fault]["is_winner"] = True
+        elif fault == "closed":
+            card["status"] = "closed"
+        elif fault in ("expired", "due"):
+            card["resolution_date"] = (
+                "2000-12-31T23:59:59Z" if fault == "expired" else NOW.isoformat()
+            )
+
+        for order in permutations(feed):
+            bundle = serialized_roundup(order)
+            assert all(item["type"] == "futures" for item in bundle["data"]["items"])
+            for layout in permutations(members):
+                container = {"sections": [{"members": list(layout)}]}
+                report = build_real_sets_audit_report(
+                    {"bundles": [bundle], "containers": {"cup": container}},
+                    now=NOW,
+                    resolver=Posters(),
+                )
+                assert report["total_sets"] == 1
+                entry = report["top_10"][0]
+                if fault == "open":
+                    assert report["fitting_count"] == 1
+                    assert entry["fits"] and entry["variant"] == "shared_scale"
+                else:
+                    assert report["kept_today_count"] == 1
+                    assert not entry["fits"] and entry["kit_card"]["fallback_today"]
+
+
+@pytest.mark.parametrize("dated", [False, True])
+def test_serialized_roundup_checks_parent_and_binary_evidence(dated):
+    members = [
+        {"type": "market", "id": item["data"]["id"], "card": item["data"], "destination": {}}
+        for item in grouped(dated)["data"]["items"]
+    ]
+    container = {"sections": [{"members": members}]}
+    bundle = serialized_roundup(deepcopy(members))
+    expected = "dated_tiles" if dated else "casting_sheet"
+    assert render(bundle, container)["variant"] == expected
+    bundle["data"]["items"][1]["data"]["status"] = "closed"
+    assert not render(bundle, container)["fits"]
 
 
 @pytest.mark.parametrize("position", [0, 1, 2])
