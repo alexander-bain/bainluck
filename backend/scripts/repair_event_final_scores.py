@@ -1180,6 +1180,46 @@ def classify_espn_link(
     return (LINK_PROVEN, held, "")
 
 
+async def _boards_for_slate(espn, sport_key: str, game_date, bucket) -> list | None:
+    """The slate for one Eastern date, plus this bucket's games filed a day early.
+
+    #1132. ESPN keeps a game that starts just after Eastern midnight (7 PM in Honolulu)
+    on the board of the evening before, so asked by our own date the game is "off the
+    slate" and its frozen score can never be corrected. Only games this bucket already
+    holds the ID of are added, so nothing from the other day can be proposed by name.
+
+    College boards are asked for in full (`ESPN_FULL_SLATE_GROUPS`): the default college
+    board is ESPN's short featured list, which leaves most games off.
+
+    ``None`` when a board this bucket needs did not answer: an absence from it would be
+    read as evidence.
+    """
+    from app.services.espn_api import ESPN_FULL_SLATE_GROUPS
+    from app.utils.event_completion import espn_board_days
+
+    groups = ESPN_FULL_SLATE_GROUPS.get(sport_key)
+    extra = {"groups": groups} if groups else {}
+    own_day = game_date.strftime("%Y%m%d")
+    board = await espn.get_scoreboard(sport_key, own_day, **extra)
+    if board is None:
+        return None
+    board = list(board)
+    on_board = {str(game.espn_id) for game in board}
+    wanted: dict[str, set[str]] = {}
+    for row in bucket:
+        if row.commence_time is None or str(row.espn_id) in on_board:
+            continue
+        for day in espn_board_days(row.commence_time):
+            if day != own_day:
+                wanted.setdefault(day, set()).add(str(row.espn_id))
+    for day, espn_ids in sorted(wanted.items()):
+        evening = await espn.get_scoreboard(sport_key, day, **extra)
+        if evening is None:
+            return None
+        board += [game for game in evening if str(game.espn_id) in espn_ids]
+    return board
+
+
 async def repair(
     session,
     apply: bool,
@@ -1334,7 +1374,7 @@ async def repair(
         groups_scanned += 1
         bucket = groups.get((sport_key, game_date)) or []
         try:
-            board = await espn.get_scoreboard(sport_key, game_date.strftime("%Y%m%d"))
+            board = await _boards_for_slate(espn, sport_key, game_date, bucket)
         except Exception as exc:  # a dead slate must not kill the whole batch
             ledger.append({
                 "sport_key": sport_key, "date": game_date.isoformat(),
