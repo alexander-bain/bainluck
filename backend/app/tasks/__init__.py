@@ -866,6 +866,8 @@ celery_app.conf.task_routes = {
     # #14002 Order #3 (517: A): stored raw-snapshot prefix cache for futures charts.
     "app.tasks.maintain_futures_chart_cache": {"queue": "background"},
     "app.tasks.fill_futures_chart_cache_scope": {"queue": "background"},
+    # #13609: one league's championship grid, rebuilt behind a reader.
+    "app.tasks.refresh_playoff_grid": {"queue": "background"},
     # --- Everything else routes to background (default queue) ---
     # --- 600s-class grinders route to `heavy` (applied below) ---
 }
@@ -947,6 +949,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
+    # #13609: 5 to 25 seconds, at most once in five minutes per league somebody is reading.
+    "app.tasks.refresh_playoff_grid",
     # #12031: daily 90-day search_query_logs dry-run audit (no deletion until PR #2).
     "app.tasks.enforce_search_log_retention",
 }
@@ -8108,6 +8112,26 @@ def precompute_category_section(self, section: str):
     return _tracked_run(
         f"category_section_{section}", _precompute_all_category_pages(only=section)
     )
+
+
+@celery_app.task(
+    bind=True,
+    soft_time_limit=120,
+    time_limit=150,
+    max_retries=CATEGORY_SECTION_BASE_WAIT_TRIES,
+    name="app.tasks.refresh_playoff_grid",
+)
+def refresh_playoff_grid(self, league_slug: str):
+    """#13609: rebuild one championship grid behind the read that found its copy aging.
+
+    Dispatched by `routes/playoffs.py`, at most once in five minutes per league. It waits its
+    turn beside the Discover base build, as the hourly grids section does (#12042).
+    """
+    from app.tasks.precompute_category_pages import _refresh_playoff_grid, discover_base_running
+
+    if discover_base_running() and self.request.retries < CATEGORY_SECTION_BASE_WAIT_TRIES:
+        raise self.retry(countdown=CATEGORY_SECTION_BASE_WAIT_S)
+    return _tracked_run("refresh_playoff_grid", _refresh_playoff_grid(league_slug))
 
 
 @celery_app.task(bind=True, soft_time_limit=240, time_limit=280, name="app.tasks.warm_event_concepts")

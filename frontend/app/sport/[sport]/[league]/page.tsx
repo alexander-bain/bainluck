@@ -51,6 +51,7 @@ import {
   resolveLeagueTerminalState,
 } from "@/lib/leaguePageChrome";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
+import { useGridReread } from "@/hooks/useGridReread";
 import { useLeaguePriceStream } from "@/hooks/useLeaguePriceStream";
 
 // Lazy-load the heavy interactive EvolutionView so it is not in this page's
@@ -198,9 +199,14 @@ export default function LeagueShowcasePage() {
   const [failure, setFailure] = useState<SportResolutionFailure | null>(null);
 
   // #10090: project live committed + provisional SSE prices onto rails, sections,
-  // and binary board (championship grid stays on its hourly server precompute
-  // until `/api/playoffs/{league}` invalidates on live market moves).
+  // and binary board. The championship grid is a server copy, so it is asked for
+  // again instead: the server keeps a copy somebody is reading young (#13609).
   const livePrices = useLeaguePriceStream(leagueMarkets);
+  const gridSportKey = league?.sport_keys[0];
+  useGridReread(
+    grid && league && gridSportKey ? resolveGridSlug(league.grid_slug, gridSportKey) : null,
+    setGrid
+  );
 
   // Analytics
   usePageTracking({
