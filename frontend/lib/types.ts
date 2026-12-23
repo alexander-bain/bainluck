@@ -1982,6 +1982,8 @@ export interface FeedFuturesOutcome {
    * probability order. Optional only for a payload from a pre-#2088 backend.
    */
   rendered_percent?: number | null;
+  /** #11920 / #12581: the sources the server says this number came from. */
+  source_mark?: SourceMark;
 }
 
 export interface FeedFuturesData {
