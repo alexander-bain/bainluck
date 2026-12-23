@@ -197,8 +197,8 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
   {
     id: "data-quality-watchdog-newest-run",
     label: "Data-quality watchdog, newest run on GitHub",
-    date: "2026-11-16",
-    href: `${REPO}/issues/12833`,
+    date: "2026-12-22",
+    href: `${REPO}/issues/12833#issuecomment-7973913880`,
     usedBy: ["watchers"],
   },
   {
@@ -211,8 +211,8 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
   {
     id: "anchor-schedule-sentinel-daily-newest-run",
     label: "Kickoff-time check, newest run on GitHub",
-    date: "2026-11-16",
-    href: `${REPO}/issues/2978#issuecomment-6940896254`,
+    date: "2026-12-21",
+    href: `${REPO}/issues/2978#issuecomment-7940130301`,
     usedBy: ["watchers"],
   },
   {
@@ -232,15 +232,15 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
   {
     id: "tournament-register-sentinel-daily-newest-run",
     label: "Tournament list check, newest run on GitHub",
-    date: "2026-11-16",
-    href: `${REPO}/issues/12429#issuecomment-6942013906`,
+    date: "2026-12-21",
+    href: `${REPO}/issues/12429#issuecomment-7941621662`,
     usedBy: ["watchers"],
   },
   {
     id: "horizon-sentinel-daily-newest-run",
     label: "Big-event check, newest run on GitHub",
-    date: "2026-11-16",
-    href: `${REPO}/issues/12430#issuecomment-6942016608`,
+    date: "2026-12-21",
+    href: `${REPO}/issues/12430#issuecomment-7941749721`,
     usedBy: ["watchers"],
   },
   {

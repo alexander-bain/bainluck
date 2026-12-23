@@ -53,9 +53,9 @@
   "verdicts": {
     "data-quality-watchdog": {
       "run": {
-        "quote": "## Data Quality Alert",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12833",
-        "posted_at": "2026-11-17T01:10:36Z",
+        "quote": "Watchdog re-observed **odds_api_sparsity** at 2026-12-23T00:47:31+00:00 — value `2`, threshold `0` (lte), severity P1 (fingerprint `e919aaa1061e`).",
+        "from": "https://github.com/alexander-bain/bainluck/issues/12833#issuecomment-7973913880",
+        "posted_at": "2026-12-23T00:47:31Z",
         "kind": "reported"
       }
     },
@@ -73,9 +73,9 @@
     },
     "anchor-schedule-sentinel-daily": {
       "run": {
-        "quote": "Still drifting as of 2026-11-17T06:41:01.626063+00:00 — `plan_only: examined=402/402 pages=5 drift=3 placeholders_applied=0 · agrees=386 authority_moves_us=3 teams_disagree=5 no_answer=8 refused_completed=0 refused_settled=0 refused_outranked=0`",
-        "from": "https://github.com/alexander-bain/bainluck/issues/2978#issuecomment-6940896254",
-        "posted_at": "2026-11-17T06:44:35Z",
+        "quote": "Still drifting as of 2026-12-22T06:40:00.101964+00:00 — `plan_only: examined=330/330 pages=4 drift=3 placeholders_applied=0 · agrees=311 authority_moves_us=3 teams_disagree=16 no_answer=0 refused_completed=0 refused_settled=0 refused_outranked=0`",
+        "from": "https://github.com/alexander-bain/bainluck/issues/2978#issuecomment-7940130301",
+        "posted_at": "2026-12-22T06:43:07Z",
         "kind": "reported"
       }
     },
@@ -118,22 +118,22 @@
     "tournament-register-sentinel-daily": {
       "run": {
         "quote": "Sentinel re-observed this failure (fingerprint `b8db9f7579cb4896`). Still open.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12429#issuecomment-6942013906",
-        "posted_at": "2026-11-17T07:46:59Z",
+        "from": "https://github.com/alexander-bain/bainluck/issues/12429#issuecomment-7941621662",
+        "posted_at": "2026-12-22T07:36:02Z",
         "kind": "reported"
       }
     },
     "horizon-sentinel-daily": {
       "run": {
-        "quote": "Horizon Sentinel re-observed: **grammy-awards** still has no edition after 2027-02-07 (82 day(s) left) — fingerprint `ee014ceefc3a`.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12430#issuecomment-6942016608",
-        "posted_at": "2026-11-17T07:47:08Z",
+        "quote": "Horizon Sentinel re-observed: **grammy-awards** still has no edition after 2027-02-07 (47 day(s) left) — fingerprint `ee014ceefc3a`.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/12430#issuecomment-7941749721",
+        "posted_at": "2026-12-22T07:40:01Z",
         "kind": "reported"
       },
       "post2": {
-        "quote": "Horizon Sentinel re-observed: **super-bowl** still has no edition after 2027-02-07 (82 day(s) left) — fingerprint `97fc510dbdce`.",
-        "from": "https://github.com/alexander-bain/bainluck/issues/12431#issuecomment-6942016930",
-        "posted_at": "2026-11-17T07:47:09Z",
+        "quote": "Horizon Sentinel re-observed: **super-bowl** still has no edition after 2027-02-07 (47 day(s) left) — fingerprint `97fc510dbdce`.",
+        "from": "https://github.com/alexander-bain/bainluck/issues/12431#issuecomment-7941749964",
+        "posted_at": "2026-12-22T07:40:02Z",
         "kind": "reported"
       }
     },
