@@ -63,22 +63,34 @@ GAME_TICKER_PREFIXES: dict[str, list[str]] = {
 
 # A self-check makes up to 19 public reads, so space them out.
 MIN_SECONDS_BETWEEN_READS = 6.0
-_last_read_at: float | None = None
+
+
+@dataclass
+class ReadSpacer:
+    """Starts a public read no sooner than ``seconds`` after the last one ended."""
+
+    seconds: float = MIN_SECONDS_BETWEEN_READS
+    last_ended: float | None = None
+
+    def __enter__(self) -> "ReadSpacer":
+        if self.last_ended is not None:
+            wait = self.seconds - (time.monotonic() - self.last_ended)
+            if wait > 0:
+                time.sleep(wait)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.last_ended = time.monotonic()
+
+
+PUBLIC_READS = ReadSpacer()
 
 
 def api_get(path: str) -> dict:
-    global _last_read_at
-    if _last_read_at is not None:
-        wait = MIN_SECONDS_BETWEEN_READS - (time.monotonic() - _last_read_at)
-        if wait > 0:
-            time.sleep(wait)
     url = f"{API_BASE}{path}"
     req = Request(url, headers=tagged(url))
-    try:
-        with urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read())
-    finally:
-        _last_read_at = time.monotonic()
+    with PUBLIC_READS, urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
 
 
 # The signed-out Discover feed stopped listing single games on Nov 20, 2026, so

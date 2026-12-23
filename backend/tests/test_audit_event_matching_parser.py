@@ -119,7 +119,9 @@ def test_a_sport_with_no_game_today_is_an_empty_list_not_an_error(monkeypatch):
     assert aem.get_feed_events(sport="icehockey_nhl") == []
 
 
-def test_public_reads_are_spaced_out(monkeypatch):
+def _reads_on_a_fake_clock(monkeypatch, *, read_takes: float = 0.0, fails_on: int = 0):
+    """`api_get` with no network and no real clock. Returns the clock, the naps and each read's start."""
+
     class _Resp:
         def __enter__(self):
             return self
@@ -128,19 +130,60 @@ def test_public_reads_are_spaced_out(monkeypatch):
             return False
 
         def read(self):
+            clock[0] += read_takes
             return b"{}"
 
     clock = [100.0]
     slept: list[float] = []
+    started: list[float] = []
 
     def _sleep(seconds: float) -> None:
         slept.append(seconds)
         clock[0] += seconds
 
-    monkeypatch.setattr(aem, "urlopen", lambda req, timeout=0: _Resp())
-    monkeypatch.setattr(aem, "_last_read_at", None)
+    def _open(req, timeout=0):
+        started.append(clock[0])
+        if len(started) == fails_on:
+            raise OSError("no answer")
+        return _Resp()
+
+    monkeypatch.setattr(aem, "urlopen", _open)
+    monkeypatch.setattr(aem, "PUBLIC_READS", aem.ReadSpacer())
     monkeypatch.setattr(aem.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(aem.time, "sleep", _sleep)
+    return clock, slept, started
+
+
+def test_public_reads_are_spaced_out(monkeypatch):
+    _, slept, started = _reads_on_a_fake_clock(monkeypatch)
     for _ in range(3):
         aem.api_get("/x")
     assert slept == [aem.MIN_SECONDS_BETWEEN_READS] * 2
+    assert started == [100.0, 106.0, 112.0]
+
+
+def test_a_slow_read_and_the_work_between_two_reads_count(monkeypatch):
+    clock, slept, started = _reads_on_a_fake_clock(monkeypatch, read_takes=4.0)
+    aem.api_get("/x")
+    aem.api_get("/x")
+    # The gap runs from the end of a read, so a slow answer is never followed at once.
+    assert started == [100.0, 110.0]
+    clock[0] += 2.5
+    aem.api_get("/x")
+    assert slept == [6.0, 3.5]
+    clock[0] += 60.0
+    aem.api_get("/x")
+    assert slept == [6.0, 3.5]
+
+
+def test_a_read_that_fails_still_holds_the_next_one_back(monkeypatch):
+    _, slept, started = _reads_on_a_fake_clock(monkeypatch, fails_on=1)
+    with pytest.raises(OSError):
+        aem.api_get("/x")
+    aem.api_get("/x")
+    assert slept == [6.0]
+    assert started == [100.0, 106.0]
+
+
+def test_the_shared_spacer_uses_the_named_gap():
+    assert aem.PUBLIC_READS.seconds == aem.MIN_SECONDS_BETWEEN_READS == 6.0
