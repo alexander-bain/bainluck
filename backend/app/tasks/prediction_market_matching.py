@@ -1398,6 +1398,35 @@ async def placeable_league_for_matchup(
     return league
 
 
+async def college_league_of_both_schools(
+    session, team_a, team_b, *, womens: bool,
+) -> str | None:
+    """The college basketball league both SCHOOLS play in, or None. #14046.
+
+    The two placers above compare whole names, so a venue's own spelling of a school
+    ("Massachusetts-Lowell River Hawks" for our "UMass Lowell River Hawks") reads as
+    nobody and the game was filed under Other Basketball. This asks the display
+    fold's question instead (:func:`~app.utils.event_twin_fold.college_school_key`):
+    the nickname cut, the school table applied, then exact equality, never
+    containment, so Miami (OH) is not Miami. BOTH sides must be schools of the one
+    league; a school against an unknown opponent stays with the catch-all.
+    """
+    from app.models.models import Sport, Team
+    from app.utils.event_twin_fold import college_school_key
+
+    sides = {college_school_key(s) for s in (team_a, team_b)}
+    if session is None or len(sides) != 2 or "" in sides:
+        return None
+    league = "basketball_wncaab" if womens else "basketball_ncaab"
+    names = await session.execute(
+        select(Team.name)
+        .join(Sport, Sport.id == Team.sport_id)
+        .where(Sport.key == league)
+    )
+    schools = {college_school_key(name) for (name,) in names}
+    return league if sides <= schools else None
+
+
 async def venue_placed_league(
     session, team_a, team_b, sport_key: str | None, market,
 ) -> str | None:
@@ -11550,6 +11579,22 @@ async def _create_event_from_prediction_market(session, matchup, market, now):
         if isinstance(market_meta, dict)
         else None
     )
+    # #14046: two schools the placers could not read by whole name. A women's game
+    # takes its league; a men's game waits for the schedule's row, the refusal every
+    # covered league gets above (the market links to that row when it arrives).
+    if sport_key == "basketball_other":
+        college_league = await college_league_of_both_schools(
+            session, team_a, team_b, womens=has_womens_suffix or slug_code == "cwbb",
+        )
+        if _sport_key_is_odds_api_covered(college_league):
+            logger.info(
+                "Skipping auto-create for '%s' (#14046) — %s and %s are both %s "
+                "schools, and the schedule carries that league",
+                market.name, team_a, team_b, college_league,
+            )
+            return None
+        sport_key = college_league or sport_key
+
     existing_orientation: Optional[tuple[str, str]] = None
     if session is not None and (
         sport_key == "basketball_wncaab" or has_womens_suffix or slug_code == "cwbb"
