@@ -23,6 +23,7 @@ const HOUR = 60 * 60 * 1000;
 const readAgo = (hours: number) => new Date(NOW - hours * HOUR).toISOString();
 
 let eventPayload: unknown;
+let marketsPayload: unknown;
 
 jest.mock("swr", () => ({
   __esModule: true,
@@ -56,6 +57,10 @@ jest.mock("@/hooks/useLiveEventStream", () => ({
     activityAt: null,
     updates: [],
   }),
+}));
+jest.mock("@/hooks/useGameMarketsStream", () => ({
+  __esModule: true,
+  useGameMarketsStream: () => ({ data: marketsPayload }),
 }));
 jest.mock("next/dynamic", () => ({ __esModule: true, default: () => () => null }));
 jest.mock("next/navigation", () => ({
@@ -117,6 +122,7 @@ function headline(patch: Record<string, unknown>) {
 
 beforeEach(() => {
   jest.useFakeTimers({ now: NOW });
+  marketsPayload = undefined;
 });
 afterEach(() => {
   jest.useRealTimers();
@@ -169,5 +175,52 @@ describe("#9470 — the age of a chance on a game that has not started", () => {
         hero_settled_result: "home",
       }).age,
     ).toBeNull();
+  });
+
+  describe("soccer, where the headline prints three chances", () => {
+    const soccer = (current_odds: Record<string, number>) => ({
+      sport: "soccer_epl",
+      hero_probability: 0.47,
+      hero_probability_away: null,
+      hero_probability_observed_at: readAgo(80 * 24),
+      current_odds,
+    });
+    const winMarketReadMinutesAgo = (minutes: number) => ({
+      event_id: 14966179,
+      home_team: "Harbor Lanterns",
+      away_team: "Ridge Foxes",
+      home_score: null,
+      away_score: null,
+      status: "scheduled",
+      totals: [],
+      player_props: [],
+      other: [
+        ["Harbor Lanterns", 0.47],
+        ["Draw", 0.28],
+        ["Ridge Foxes", 0.25],
+      ].map(([outcome_name, probability]) => ({
+        market_name: "Harbor Lanterns vs Ridge Foxes",
+        outcome_name,
+        probability,
+        observed_at: readAgo(minutes / 60),
+        source: "kalshi",
+        _market_id: 7,
+      })),
+    });
+
+    test("the game's own three numbers are dated like any other", () => {
+      const h = headline(
+        soccer({ home_probability: 0.47, draw_probability: 0.28, away_probability: 0.25 }),
+      );
+      expect(h.text).toContain("28%");
+      expect(h.age).toBe("80d ago");
+    });
+
+    test("numbers from the win market, read minutes ago, do not get the blended number's age", () => {
+      marketsPayload = winMarketReadMinutesAgo(5);
+      const h = headline(soccer({ home_probability: 0.47, away_probability: 0.53 }));
+      expect(h.text).toContain("28%");
+      expect(h.age).toBeNull();
+    });
   });
 });
