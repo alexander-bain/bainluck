@@ -83,7 +83,10 @@ from app.utils.sport_keys import (
     is_season_variant,
     sport_family_key,
 )
-from app.utils.team_search_dedupe import dedupe_generic_womens_team_rows
+from app.utils.team_search_dedupe import (
+    dedupe_generic_womens_team_rows,
+    fold_club_cup_rows,
+)
 from app.utils.futures_dated_trades import TRADE_OUTCOMES, marked_trade_outcome_ids
 from app.utils.futures_price_screen import (
     dated_trade_points,
@@ -1195,6 +1198,15 @@ async def search_teams(
         get_name=lambda item: item[0].name,
         get_sport_key=lambda item: item[1],
         get_logo=lambda item: item[0].logo_url_small or item[0].logo_url,
+    )
+    # A cup row with no ESPN id cannot join its club below, so the league row
+    # stands for it. Following the league row keeps the cup games in My Stuff,
+    # which also matches a followed club by name inside one sport and gender.
+    clubs = fold_club_cup_rows(
+        clubs,
+        get_name=lambda item: item[0].name,
+        get_sport_key=lambda item: item[1],
+        get_espn_id=lambda item: item[0].espn_id,
     )
 
     # ESPN uses a shared soccer club key across competitions. Require the
