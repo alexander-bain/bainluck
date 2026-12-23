@@ -171,6 +171,11 @@ class TestCheckDefinitions:
         assert sparsity["query"] == f"SELECT COUNT(*) {_SPARSE_LISTED_GAMES}"
         assert _SPARSE_LISTED_GAMES in sparsity["context_query"]
         assert "e.external_id ~ '^[0-9a-f]{32}$'" in _SPARSE_LISTED_GAMES
+        # Only college games may be listed by nobody: sportsbooks list every game of the
+        # big leagues, so there one without the feed's id is the fault itself.
+        assert "AND (s.key <> 'basketball_ncaab' OR e.external_id ~" in " ".join(
+            _SPARSE_LISTED_GAMES.split()
+        )
         for named in ("event_id", "game", "starts", "readings_in_48h"):
             assert f"AS {named}" in sparsity["context_query"]
         # A listed game short of prices still fires: one is already too many.

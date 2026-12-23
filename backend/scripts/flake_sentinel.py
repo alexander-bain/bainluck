@@ -31,8 +31,9 @@ the non-required ``flaky-canary`` job runs them for real.
 ONE BAD ANSWER COSTS ONE RUN (#15549). From Dec 15 the job failed on all eight of its
 runs, two on an expired log and six on one CI run whose job list GitHub answered with 502,
 and each time threw away the whole week, so nothing was filed about Dec 16 either. A run,
-a log or an artifact that cannot be read is now named as unread, the rest is filed, and
-the job ends red only when nothing could be read.
+a log or an artifact that cannot be read is now named as unread and the rest is filed.
+The job still ends red when it could read fewer than half of the runs it had to: a week
+mostly unread is not a quiet week.
 
   python3 scripts/flake_sentinel.py --dry-run   # report only (no issue writes)
   python3 scripts/flake_sentinel.py             # report + file/reopen/comment
@@ -137,10 +138,10 @@ class Api:
         self.token = token
         self.calls = 0
         self.remaining: int | None = None
-        #: What GitHub would not give us, in words, for the report, and how many CI
-        #: runs did give their job list: none at all is the one reason to end red.
+        #: What GitHub would not give us, in words, for the report; and of how many CI
+        #: runs the job list was asked for and how many gave it, whole or in part.
         self.unread: list[str] = []
-        self.runs_read = 0
+        self.runs_asked = self.runs_read = 0
 
     def _fetch(self, url: str, method: str = "GET", data: dict | None = None) -> bytes:
         if self.remaining is not None and self.remaining < RATE_FLOOR:
@@ -396,17 +397,19 @@ def run_jobs(api: Api, run: dict) -> list[dict]:
     """Every job of every attempt of one run. When GitHub cannot build the whole list (a
     run with eight attempts answered 502 for six days), it is read attempt by attempt."""
     base = f"/repos/{REPO}/actions/runs/{run['id']}"
+    api.runs_asked += 1
     try:
-        jobs = _job_pages(api, f"{base}/jobs?filter=all&")
+        jobs, read = _job_pages(api, f"{base}/jobs?filter=all&"), True
     except READ_ERRORS as exc:
-        whole, jobs = _why(exc), []
+        whole, jobs, read = _why(exc), [], False
         for attempt in range(1, (run.get("run_attempt") or 1) + 1):
             try:
                 jobs += _job_pages(api, f"{base}/attempts/{attempt}/jobs?")
+                read = True
             except READ_ERRORS as again:
                 api.unread.append(f"run {run['id']}, attempt {attempt}: "
                                   f"job list ({whole}, then {_why(again)})")
-    api.runs_read += bool(jobs)
+    api.runs_read += read
     return jobs
 
 
@@ -641,8 +644,8 @@ def main(argv: list[str] | None = None) -> int:
         partial = str(exc)
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError) as exc:
         partial = f"{_why(exc)} on {_where(getattr(exc, 'url', None) or 'a read this job cannot do without')}"
-    if not partial and api.unread and not api.runs_read:
-        partial = "not one CI run could be read"
+    if not partial and api.runs_read * 2 < api.runs_asked:
+        partial = f"only {api.runs_read} of {api.runs_asked} CI runs could be read"
     text = report(events, job_level, filed, api, partial, rig_bursts=rig_bursts, rig_filed=rig_filed)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

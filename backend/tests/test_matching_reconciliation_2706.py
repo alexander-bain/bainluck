@@ -1599,11 +1599,19 @@ def test_the_write_time_downgrades_are_reported_too_not_just_the_lies():
     publication. It must still be reported: nonzero means the matcher IS losing
     links, even though the receipt no longer misstates it."""
     out = asyncio.run(mrec.check_receipt_contradicts_link(
-        _Session([[]], scalar=7)
+        _Session([[], [(9, 42, None, "pass2_general", None)]], scalar=7)
     ))
     assert out["red"] is True
     assert out["count"] == 7
     assert "link_not_durable" in out["detail"]
+    # #12145: and named, with the game the matcher had put it on.
+    ((market, claimed, said),) = [
+        (r["market_id"], r["matcher_claimed_event_id"], r["database_said_event_id"])
+        for r in out["rows"]
+    ]
+    assert (market, claimed, said) == (9, 42, None)
+    body = mrec.build_body(out, mrec.receipts_hint_for(out))
+    assert "`GET /api/admin/match-receipts?market_id=9`" in body
 
 
 def test_old_disagreements_are_one_plain_line_and_never_ring():

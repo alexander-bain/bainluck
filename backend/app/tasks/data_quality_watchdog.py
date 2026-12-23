@@ -62,12 +62,15 @@ WATCHDOG_COVERAGE_TIMEOUT_MS = 50_000
 #: #12833: the games `odds_api_sparsity` counts, read once by its count and once by
 #: the evidence it files, so the two can never mean different games.
 #:
-#: LISTED is the condition that was missing. A game counts only when the sportsbook
-#: feed lists it: the event carries the feed's own id (32 hex characters, the shape
-#: `matching_reconciliation.anchor_provenance` accepts), or it has had a sportsbook
-#: reading at some time. A college game against a school outside Division I comes
-#: from ESPN's schedule alone and no sportsbook lists it, so nothing is missing; on
-#: 2026-12-23 one such game was the only one of 30 with no prices, and it rang.
+#: LISTED is the condition that was missing, for college games. One counts only when
+#: the sportsbook feed lists it: the event carries the feed's own id (32 hex
+#: characters, the shape `matching_reconciliation.anchor_provenance` accepts), or it
+#: has had a sportsbook reading at some time. A college game against a school outside
+#: Division I comes from ESPN's schedule alone and no sportsbook lists it, so nothing
+#: is missing; on 2026-12-23 one such game was the only one of 30 with no prices, and
+#: it rang. In the four big leagues sportsbooks list every game, so one without the
+#: feed's id is the fault itself (a second copy of the game, or one never joined to
+#: the feed) and counts as it always has.
 _SPARSE_LISTED_GAMES = (
     "FROM events e "
     "JOIN sports s ON s.id = e.sport_id "
@@ -76,7 +79,8 @@ _SPARSE_LISTED_GAMES = (
     "              'americanfootball_nfl', 'icehockey_nhl', 'basketball_ncaab') "
     "AND e.commence_time < NOW() + INTERVAL '1 hour' "
     "AND e.commence_time > NOW() - INTERVAL '12 hours' "
-    "AND (e.external_id ~ '^[0-9a-f]{32}$' "
+    "AND (s.key <> 'basketball_ncaab' "
+    "     OR e.external_id ~ '^[0-9a-f]{32}$' "
     "     OR EXISTS (SELECT 1 FROM odds_snapshots seen WHERE seen.event_id = e.id)) "
     "AND (SELECT COUNT(*) FROM odds_snapshots os "
     "     WHERE os.event_id = e.id "
@@ -311,7 +315,7 @@ CHECKS: list[dict[str, Any]] = [
         # the actual Tier-1 leagues (CLAUDE.md SPORT_POLLING_TIERS) and to a
         # recently-active window (started within 12h or starting within 1h) so a
         # genuinely under-covered Tier-1 game is the only thing that fires.
-        # #12833: and to games the sportsbook feed lists (`_SPARSE_LISTED_GAMES`).
+        # #12833: and to college games the sportsbook feed lists (`_SPARSE_LISTED_GAMES`).
         "query": f"SELECT COUNT(*) {_SPARSE_LISTED_GAMES}",
         # Which games: a count alone could not be traced a day later (#12833).
         "context_query": (

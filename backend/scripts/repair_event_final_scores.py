@@ -956,19 +956,13 @@ def _names_match_strict(a: str, b: str) -> bool:
 
 
 def _names_could_describe_same_team(ours: str, espn: str) -> bool:
-    """Containment can explain a refusal in the report, but cannot prove a team.
-
-    #16420: ``&`` reads as ``and``, so ``Brighton and Hove Albion`` and
-    ``Brighton & Hove Albion`` hold the same words.
-    """
+    """Containment can explain a refusal in the report, but cannot prove a team."""
     from app.utils.name_normalization import normalize_team_name_for_matching
 
     if _names_match_strict(ours, espn):
         return True
-    ours_words, espn_words = (
-        set(normalize_team_name_for_matching(name.replace(" & ", " and ")).split())
-        for name in (ours, espn)
-    )
+    ours_words = set(normalize_team_name_for_matching(ours).split())
+    espn_words = set(normalize_team_name_for_matching(espn).split())
     return bool(ours_words and espn_words) and (
         ours_words.issubset(espn_words) or espn_words.issubset(ours_words)
     )

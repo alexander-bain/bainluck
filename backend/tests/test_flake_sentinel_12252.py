@@ -182,7 +182,7 @@ class _Ci:
 
     def __init__(self, runs, refused):
         self.runs, self.refused = runs, refused
-        self.calls, self.unread, self.runs_read = 0, [], 0
+        self.calls, self.unread, self.runs_asked, self.runs_read = 0, [], 0, 0
         self.at = fs._iso(fs.dt.datetime.now(fs.dt.timezone.utc) - fs.dt.timedelta(days=1))
 
     def _answer(self, path):
@@ -248,7 +248,7 @@ def test_an_expired_log_is_named_and_the_rest_is_filed(filed, monkeypatch, capsy
 @pytest.mark.parametrize(
     ("refused", "said"),
     [
-        ({"/runs/": 502}, "not one CI run could be read"),
+        ({"/runs/": 502}, "only 0 of 3 CI runs could be read"),
         ({"/workflows/": 502}, "GitHub answered 502"),
         ({"/issues?": 502}, "GitHub answered 502"),  # no open list, no filing blind
     ],
@@ -257,6 +257,15 @@ def test_the_job_still_ends_red_when_nothing_could_be_read(filed, monkeypatch, c
     code, text = _run_main(monkeypatch, capsys, refused)
     assert code == 1 and "PARTIAL" in text and said in text
     assert filed == []
+
+
+def test_a_week_mostly_unread_files_what_it_read_and_still_ends_red(filed, monkeypatch, capsys):
+    """Two readable runs of five: their flaky test is filed, and the job does not end
+    green on a week it did not see."""
+    refused = {f"/runs/{n}/": 502 for n in (1, 2, 3)}
+    code, text = _run_main(monkeypatch, capsys, refused, runs=(1, 2, 3, 4, 5))
+    assert code == 1 and "only 2 of 5 CI runs could be read" in text
+    assert [kw["title"] for kw in filed] == [f"Flaky: {T1}"]
 
 
 # --- the quarantine (conftest) ----------------------------------------------

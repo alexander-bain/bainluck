@@ -594,8 +594,9 @@ async def _receipt(
         text(
             "INSERT INTO market_match_receipts "
             "(market_id, source, phase, outcome, reject_reason, linked_event_id, "
-            " first_attempted_at, last_attempted_at, attempt_count, container_id) "
-            "VALUES (:mid, 'kalshi', :phase, :outcome, :reason, :says, :at, :at, 1, :cid)"
+            " first_attempted_at, last_attempted_at, attempt_count, container_id, detail) "
+            "VALUES (:mid, 'kalshi', :phase, :outcome, :reason, :says, :at, :at, 1, :cid, "
+            "        CAST(:detail AS jsonb))"
         ),
         {
             "mid": market_id,
@@ -605,6 +606,11 @@ async def _receipt(
             "says": says,
             "at": seed.now - timedelta(hours=hours_ago),
             "cid": container_id,
+            # What `verify_links_are_durable` keeps of a claim it takes back.
+            "detail": json.dumps(
+                {"claimed_outcome": "linked", "claimed_event_id": 4242, "observed_event_id": None}
+                if lost else {}
+            ),
         },
     )
 
@@ -650,8 +656,12 @@ async def test_the_write_time_catches_have_the_same_time_limit(pg_session):
 
     await _receipt(seed, fresh, says=None, hours_ago=1, lost=True)
     await pg_session.commit()
-    out, _ = await _lost_links(pg_session)
+    out, mine = await _lost_links(pg_session, old, fresh)
     assert out["red"] is True and out["count"] == before["count"] + 1
+    # The guard's catch is named with the game the matcher had claimed, not only counted.
+    assert mine == {fresh}
+    (row,) = [r for r in out["rows"] if r["market_id"] == fresh]
+    assert row["matcher_claimed_event_id"] == 4242 and row["database_said_event_id"] is None
 
 
 async def test_a_collection_record_never_counts_even_after_its_collection_is_gone(pg_session):
@@ -693,20 +703,22 @@ async def test_only_a_game_the_sportsbooks_list_can_be_short_of_prices(pg_sessio
 
     check = next(c for c in CHECKS if c["name"] == "odds_api_sparsity")
     now = (await pg_session.execute(text("SELECT NOW()"))).scalar()
-    sport_id = (
-        await pg_session.execute(text("SELECT id FROM sports WHERE key = 'basketball_ncaab'"))
-    ).scalar()
-    if sport_id is None:
-        sport_id = (
+    sport_ids = {}
+    for league, label in (("basketball_ncaab", "College Basketball"), ("basketball_nba", "NBA")):
+        sport_ids[league] = (
+            await pg_session.execute(text("SELECT id FROM sports WHERE key = :k"), {"k": league})
+        ).scalar() or (
             await pg_session.execute(
                 text(
-                    "INSERT INTO sports (key, name, active) "
-                    "VALUES ('basketball_ncaab', 'College Basketball', TRUE) RETURNING id"
-                )
+                    "INSERT INTO sports (key, name, active) VALUES (:k, :n, TRUE) RETURNING id"
+                ),
+                {"k": league, "n": label},
             )
         ).scalar()
 
-    async def game(tag, *, feed_id, readings, hours_old=1) -> int:
+    async def game(
+        tag, *, feed_id, readings, hours_old=1, league="basketball_ncaab",
+    ) -> int:
         event_id = (
             await pg_session.execute(
                 text(
@@ -715,7 +727,7 @@ async def test_only_a_game_the_sportsbooks_list_can_be_short_of_prices(pg_sessio
                     "VALUES (:sid, :ext, :home, 'Harbor', :ct, 'scheduled') RETURNING id"
                 ),
                 {
-                    "sid": sport_id, "ext": feed_id, "home": f"{LISTED_HOME} {tag}",
+                    "sid": sport_ids[league], "ext": feed_id, "home": f"{LISTED_HOME} {tag}",
                     "ct": now + timedelta(minutes=30),
                 },
             )
@@ -754,3 +766,9 @@ async def test_only_a_game_the_sportsbooks_list_can_be_short_of_prices(pg_sessio
     assert {short, silent, stopped} <= set(named) and unlisted not in named
     assert named[short]["readings_in_48h"] == 3
     assert named[short]["game"] == f"Harbor at {LISTED_HOME} short"
+
+    # Sportsbooks list every NBA game: one the feed was never joined to is the fault itself.
+    unjoined = await game("unjoined", feed_id=None, readings=0, league="basketball_nba")
+    await pg_session.commit()
+    value, named = await read()
+    assert value == before + 4 and named[unjoined]["readings_in_48h"] == 0

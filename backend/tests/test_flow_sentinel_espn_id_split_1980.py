@@ -766,7 +766,11 @@ class TestOneMeasurementTwoFlows:
             # The same proof with ESPN's two sides the other way round.
             (("Stanford Cardinal", "N Colorado Bears"), (92, 80),
              ("Northern Colorado Bears", "Stanford Cardinal"), (80, 92), NAME_NOT_PROVEN_SAME),
-            # And it still rings. One side matches and the score is another game's:
+            # And it still rings. The same spelling with another final score is a real
+            # disagreement, whatever the names say:
+            (("Brighton and Hove Albion", "Ipswich Town"), (4, 0),
+             ("Brighton & Hove Albion", "Ipswich Town"), (2, 1), ESPN_ID_DRIFTED),
+            # one side matches and the score is another game's:
             (("Stanford Cardinal", "N Colorado Bears"), (92, 80),
              ("Stanford Cardinal", "Northern Colorado Bears"), (61, 60), ESPN_ID_DRIFTED),
             # the finals agree only if the sides are swapped by hand:

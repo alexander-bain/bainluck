@@ -1109,6 +1109,23 @@ async def check_receipt_contradicts_link(session) -> dict:
           AND container_id IS NULL
         """
     ).bindparams(hrs=RECEIPT_FRESH_HOURS)) or 0)
+    # The guard took these claims back before they were published and kept both game ids
+    # in ``detail``. Without them a ticket about caught losses alone would give a number
+    # and no market to look at.
+    caught = (await session.execute(text(
+        """
+        SELECT market_id,
+               CAST(detail ->> 'claimed_event_id' AS integer) AS claimed,
+               CAST(detail ->> 'observed_event_id' AS integer) AS observed,
+               phase, last_attempted_at
+        FROM market_match_receipts
+        WHERE reject_reason = 'link_not_durable'
+          AND last_attempted_at > NOW() - (:hrs * INTERVAL '1 hour')
+          AND container_id IS NULL
+        ORDER BY last_attempted_at DESC
+        LIMIT 200
+        """
+    ), {"hrs": RECEIPT_FRESH_HOURS})).all() if lost else []
 
     old_contradictions = int(await session.scalar(text(
         """
@@ -1143,7 +1160,14 @@ async def check_receipt_contradicts_link(session) -> dict:
         "were caught by the write-time guard as link_not_durable — either way "
         "the matcher is losing links a sibling market's failure rolled back. "
         f"Older and not counted: {at_least}{old_contradictions} and {old_lost}",
-        contradictions,
+        contradictions + [
+            {"market_id": int(r[0]),
+             "matcher_claimed_event_id": int(r[1]) if r[1] is not None else None,
+             "database_said_event_id": int(r[2]) if r[2] is not None else None,
+             "phase": r[3], "reject_reason": "link_not_durable",
+             "last_attempted_at": r[4].isoformat() if r[4] else None}
+            for r in caught
+        ],
     )
 
 
@@ -1296,6 +1320,14 @@ def receipts_hint_for(finding: dict) -> str | None:
             "is indistinguishable from no run, so the absent case is null — "
             "check `coverage.backlog_pass.status` before concluding the backlog "
             "pass never ran."
+        )
+    if finding["key"] == "receipt_contradicts_link" and finding["rows"]:
+        mid = finding["rows"][0]["market_id"]
+        return (
+            f"What the matcher last did with market {mid}: "
+            f"`GET /api/admin/match-receipts?market_id={mid}`. An open market on no game "
+            "is tried again by the next passes; look at the ones that are still off "
+            "their game after that."
         )
     if finding["key"] == "linked_unsourced" and finding["rows"]:
         eid = finding["rows"][0]["event_id"]
