@@ -108,7 +108,9 @@ describe("#10980 rows the verdict rule withholds keep today's last quote", () =>
     const html = render(m, false);
     expect(html).not.toContain(">Lost<");
     expect(html).not.toContain("Last quotes");
-    expect(html).toContain("100%");
+    // Still being played, so a quote at 1 is a bound and not a result (#14703).
+    expect(html).toContain("&gt;99%");
+    expect(html).not.toContain("100%");
   });
 
   it("one graded leg and one ungraded leg keep the Last quotes label for the priced row", () => {

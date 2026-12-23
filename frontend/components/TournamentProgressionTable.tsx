@@ -504,7 +504,7 @@ function SourceBreakdown({ sources }: { sources: { source: string; probability: 
         const label = SOURCE_LABELS[s.source] || s.source;
         // A non-finite probability is a hole, not a number: the chip shows the
         // dash the rest of the grid uses rather than printing `NaN`.
-        const probStr = Number.isFinite(s.probability) ? probabilityChipText(s.probability) : "—";
+        const probStr = Number.isFinite(s.probability) ? probabilityChipText(s.probability, true) : "—";
         return (
           <span
             key={s.source}

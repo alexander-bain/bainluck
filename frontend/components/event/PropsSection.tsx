@@ -60,6 +60,7 @@ import {
   renderedDuelMovePoints,
   isComplementPair,
 } from "@/lib/renderedPercent";
+import { formatOpenPercent, formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 export type PropsState = "script" | "divergence" | "graded";
 
@@ -217,8 +218,9 @@ export function deriveState(eventStatus?: string | null): PropsState {
 // The em dash for absent data is unchanged — "no number" and "0%" are different
 // statements and only one of them is a probability.
 function pct(p: number | null | undefined): string {
+  // #14703: this prints a prop that is still open (a graded row says Hit or Miss).
   const whole = renderedPercent(p);
-  return whole == null ? "—" : `${whole}%`;
+  return whole == null || p == null ? "—" : formatProbabilityPercent(p, { rendered: whole, open: true });
 }
 
 /**
@@ -1627,7 +1629,7 @@ function ScriptValue({
     <span className="font-mono text-sm font-semibold text-text-primary tabular-nums shrink-0">
       {/* #5240: the family's decision when this row is half of a pair, this
           row's own rounding when it is not. */}
-      {pairedPercent != null ? `${pairedPercent}%` : pct(value)}
+      {pairedPercent != null ? formatOpenPercent(pairedPercent, pairedPercent) : pct(value)}
     </span>
   );
 }
@@ -1658,7 +1660,7 @@ function DivergenceValue({
           {/* #5408: keyed on the paired MARK rather than on `paired`, so a
               markless pair (whose `mark` is null by construction) can never
               reach the template and print `null%`. */}
-          {paired?.mark != null ? `${paired.mark}%` : pct(item.pregame_mark)} →
+          {paired?.mark != null ? formatOpenPercent(paired.mark, paired.mark) : pct(item.pregame_mark)} →
         </span>
       ) : (
         // #5216: NOTHING, not `script pending`.
@@ -1688,7 +1690,7 @@ function DivergenceValue({
         null
       )}
       <span className="font-mono text-sm font-semibold text-text-primary tabular-nums">
-        {paired ? `${paired.current}%` : pct(item.current)}
+        {paired ? formatOpenPercent(paired.current, paired.current) : pct(item.current)}
       </span>
       {delta && (
         <span

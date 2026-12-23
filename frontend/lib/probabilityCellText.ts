@@ -165,11 +165,11 @@ export function probabilityCellText(p: number, open = false): string {
  * impossibility claim that #7670 removed from the cell, and `<.1` is the
  * conservative side of that; changing it is not this fix's business.
  */
-export function probabilityChipText(p: number): string {
+export function probabilityChipText(p: number, open = false): string {
   const pct = p * 100;
 
   // The one absolute the chip prints, and only when the payload states it.
-  if (pct >= 100) return "100";
+  if (pct >= 100) return open ? ">99.9" : "100";
 
   // Too close to render, at either end. The floor keeps its elided spelling.
   if (pct < UNRENDERABLY_CLOSE) return "<.1";

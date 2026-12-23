@@ -17,7 +17,8 @@ const data: DuringPlayerProps = {
 };
 test("semantic matrix names player/stat/threshold/zero chance and accurate loaded coverage", () => {
   const html = renderToStaticMarkup(<DuringPlayerPropsMatrix data={data} />);
-  expect(html).toContain('aria-label="Aaron Judge, Hits, 2+, 0% chance"');
+  // Still being played, so a quote at 0 is a bound (#14703).
+  expect(html).toContain('aria-label="Aaron Judge, Hits, 2+, &lt;1% chance"');
   expect(html).toContain("1 player · 1 prop line loaded"); expect(html).not.toContain("90 players");
   expect(html).toContain('scope="row"'); expect(html).toContain("sticky left-0");
   expect(html).toContain("text-[22px]"); expect(html).toContain("min-h-[72px]");

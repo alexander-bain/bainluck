@@ -79,7 +79,7 @@ function AnswerRow({
         }`}
         data-testid="match-prop-probability"
       >
-        {formatAnswerPercent(percent)}
+        {formatAnswerPercent(percent, live)}
       </span>
     </li>
   );

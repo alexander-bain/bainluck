@@ -42,6 +42,7 @@ import { MATCH_ROUND_LABELS, slateRoundKey } from "./matchList";
 import { renderedDuelPercents, renderedPercent } from "./renderedPercent";
 import type { Broadcast, PriceState, SlateMatch } from "./slate";
 import type { TournamentResult } from "./tournamentResults";
+import { formatOpenPercent } from "@/lib/probabilityDisplay";
 
 export interface MatchPropAnswer {
   /** The sentence a reader sees — never `Yes`, `No`, `Over` or `Under`. */
@@ -145,9 +146,11 @@ export function answerPercents(
   return values.map((value) => renderedPercent(value));
 }
 
-/** `48%`, or the em-dash the page uses for "no number to show". */
-export function formatAnswerPercent(percent: number | null): string {
-  return percent === null ? "—" : `${percent}%`;
+/** `48%`, or the em-dash the page uses for "no number to show". `open`: the answer
+ *  is not in yet, so neither end is a certainty (#14703). */
+export function formatAnswerPercent(percent: number | null, open = false): string {
+  if (percent === null) return "—";
+  return open ? formatOpenPercent(percent, percent) : `${percent}%`;
 }
 
 /**

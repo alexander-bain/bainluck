@@ -550,7 +550,8 @@ export default function SearchBar({
                     return (
                       <div className="text-xs text-text-secondary truncate" data-testid="search-answer">
                         <span className="text-text-primary font-medium">
-                          {leader.name} {outcomePercent(leader)}%
+                          {leader.name}{" "}
+                          {formatProbabilityPercent(leader.probability, { rendered: outcomePercent(leader), open: true })}
                         </span>
                         {isMovementWorthShowing(movement) && (
                           <span className={movement > 0 ? "text-accent-live" : "text-accent-danger"}>
@@ -559,7 +560,8 @@ export default function SearchBar({
                         )}
                         {second && (
                           <span className="text-text-muted">
-                            {" · "}{second.name} {outcomePercent(second)}%
+                            {" · "}{second.name}{" "}
+                            {formatProbabilityPercent(second.probability, { rendered: outcomePercent(second), open: true })}
                           </span>
                         )}
                       </div>

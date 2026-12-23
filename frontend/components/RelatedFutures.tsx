@@ -1846,7 +1846,7 @@ function WinTotalsGauge({
 
       {/* Interesting line callout */}
       <div className="text-[11px] font-extrabold mb-0.5" style={{ color: teamTextColor(teamColor) || "var(--text-primary)" }}>
-        {interestingLine.value}+ wins: {interestingProb}%
+        {interestingLine.value}+ wins: {formatOpenPercent(interestingProb, interestingProb)}
       </div>
       <div className="text-[9px] text-text-secondary">The interesting line</div>
 

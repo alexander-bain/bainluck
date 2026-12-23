@@ -69,6 +69,7 @@ import {
   type ResolvedBroadcast,
   type SlateMatch,
 } from "./slate";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 /**
  * Round keys, in the order a tournament plays them.
@@ -1059,7 +1060,7 @@ export function matchRoundReconciliation(
  */
 export function titleChipLabel(titleChance: number | null): string | null {
   if (titleChance === null || !Number.isFinite(titleChance)) return null;
-  return `${Math.round(titleChance * 100)}% title`;
+  return `${formatProbabilityPercent(titleChance, { open: true })} title`;
 }
 
 /** Full sentence for screen readers and `title=` — the chip is terse by design. */

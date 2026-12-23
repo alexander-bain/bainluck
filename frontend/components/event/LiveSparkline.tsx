@@ -19,6 +19,7 @@
  */
 
 import { renderedPercent } from "@/lib/renderedPercent";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 export interface SparkPoint {
   timestamp: string;
@@ -274,7 +275,7 @@ export default function LiveSparkline({
       viewBox={`0 0 ${width} ${height}`}
       className={className}
       role="img"
-      aria-label={`Last ${windowMinutes} minutes: ${renderedPercent(firstValue)}% to ${renderedPercent(lastValue)}%`}
+      aria-label={`Last ${windowMinutes} minutes: ${formatProbabilityPercent(firstValue, { open: true })} to ${formatProbabilityPercent(lastValue, { open: true })}`}
       data-testid="live-sparkline"
       data-point-count={windowed.length}
       data-direction={direction}

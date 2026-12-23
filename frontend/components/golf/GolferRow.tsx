@@ -17,6 +17,7 @@
 import { formatProbability } from "@/lib/api";
 import { sourceHex } from "@/lib/sourceColors";
 import type { GolfGolfer, GolfOverflowOutcome } from "@/lib/types";
+import { formatOpenOneDecimal } from "@/lib/probabilityDisplay";
 
 /** Priced contracts that belong to the field but do not identify a golfer. */
 export function GolfOverflowRows({ outcomes }: { outcomes?: GolfOverflowOutcome[] }) {
@@ -208,11 +209,10 @@ function SourceDots({ sources }: { sources: Record<string, number> }) {
       {Object.keys(sources).map((s) => {
         const meta = SOURCE_META[s];
         const label = SOURCE_LABELS[s] || s;
-        const pct = (sources[s] * 100).toFixed(1);
         return (
           <span
             key={s}
-            title={`${label}: ${pct}%`}
+            title={`${label}: ${formatOpenOneDecimal(sources[s] * 100)}`}
             className={`w-1.5 h-1.5 rounded-full inline-block cursor-help ${
               meta?.type === "model" ? "ring-1 ring-amber-400/50" : ""
             }`}

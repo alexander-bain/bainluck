@@ -33,6 +33,7 @@ import {
   type SlateEmptyState,
   type SlateNotice,
 } from "@/lib/slate";
+import { formatOpenPercent } from "@/lib/probabilityDisplay";
 
 /**
  * THE MATCH LIST — the Tournament tab's spine (UX-P138, Alex's ruling 4).
@@ -296,7 +297,7 @@ function SideLine({
                `[data-price-source]` must count the books rows only. */
             data-price-source={entry.priceMarker ? BOOKS_SOURCE : undefined}
           >
-            {percent === null ? "—" : `${percent}%`}
+            {percent === null ? "—" : entry.decided ? `${percent}%` : formatOpenPercent(percent, percent)}
           </span>
         )}
         {/* WHERE THIS NUMBER CAME FROM (#3729), NOW SAID THE WAY THE REST OF

@@ -17,7 +17,7 @@ function data(rows: DuringPropsRow[]): DuringPlayerProps {
 describe("During Matrix typed truth", () => {
   test("quoted zero and stale clock survive; actual-only/non-finite/out-of-range do not gain a price", () => {
     const r = row(); r.current.probability = 0; r.current.observed_at = "2020-01-01T00:00:00Z";
-    expect(quotedChance(r)).toBe(0); expect(chanceLabel(0)).toBe("0%");
+    expect(quotedChance(r)).toBe(0); expect(chanceLabel(0)).toBe("<1%"); // still being played (#14703)
     for (const probability of [null, NaN, Infinity, -0.1, 1.1]) { r.current.probability = probability; expect(quotedChance(r)).toBeNull(); }
     r.current.probability = .8; r.current.state = "actual_only"; expect(quotedChance(r)).toBeNull();
     expect(chanceLabel(.0001)).toBe("<1%"); expect(chanceLabel(.9999)).toBe(">99%");

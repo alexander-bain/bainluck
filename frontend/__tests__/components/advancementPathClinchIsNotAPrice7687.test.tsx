@@ -143,10 +143,11 @@ describe("#7687 a rung's certainty comes from the payload, never from its price"
     expect(html).toContain("&lt;1%");
   });
 
-  test("the absolutes still print plainly when the payload states them", () => {
-    // The boundary rule guards ROUNDING, it does not forbid a real 0 or 1.
-    expect(draw([stage({ prob: 1 })])).toContain("100%");
-    expect(draw([stage({ label: "World Series", prob: 0 })])).toContain("0%");
+  test("a rung quoted at exactly 1 or 0 is still open, so it prints a bound (#14703)", () => {
+    // Read the printed words only: the bar's own width is "100%" or "0%".
+    const words = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(words(draw([stage({ prob: 1 })]))).toContain("&gt;99%");
+    expect(words(draw([stage({ label: "World Series", prob: 0 })]))).toContain("&lt;1%");
   });
 
   test("CONTROL: an ordinary rung is untouched — plain integer, no marker", () => {

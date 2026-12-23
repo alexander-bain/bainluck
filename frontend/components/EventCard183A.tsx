@@ -1979,7 +1979,7 @@ export default function EventCard183A({
       : finishedLevelDraw
         ? "Draw"
         : "0%"
-    : (liveTenths.home ?? `${homeWholePct ?? 50}%`);
+    : (liveTenths.home ?? formatBoundedWholePct(homeWholePct ?? 50));
 
   const chartPoints: ChartPoint183A[] = canRenderChartPanel ? card.chart_points! : [];
 

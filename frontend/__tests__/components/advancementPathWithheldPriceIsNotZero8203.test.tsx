@@ -213,11 +213,12 @@ describe("#8203 the component refuses to draw a price nobody quoted", () => {
     expect(readout).not.toContain(`${STALE_OPENING}`);
   });
 
-  test("CONTROL: a rung genuinely quoted at zero still prints 0%", () => {
+  test("CONTROL: a rung genuinely quoted at zero still prints a number", () => {
     // The distinction this whole fix rests on. A market that has actually
-    // priced an outcome at nought is making a claim, and we report it.
+    // priced an outcome at nought is making a claim, and we report it: as a
+    // bound, because the rung is still open (#14703).
     const html = draw([stage({ prob: GENUINE_ZERO })]);
-    expect(html).toContain("0%");
+    expect(html).toContain("&lt;1%");
     expect(html).toContain('data-probability="0"');
   });
 
@@ -362,7 +363,7 @@ describe("#8203 the served null survives the caller", () => {
     expect(html).not.toContain("0%");
   });
 
-  test("CONTROL: a served zero still reaches the page as 0%", () => {
-    expect(drawPage([future({ probability: GENUINE_ZERO })])).toContain("0%");
+  test("CONTROL: a served zero still reaches the page, as <1%", () => {
+    expect(drawPage([future({ probability: GENUINE_ZERO })])).toContain("&lt;1%");
   });
 });

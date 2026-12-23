@@ -17,6 +17,7 @@ import {
   type BreakingRipplesResponse,
   type RippleMove,
   type RippleStoryline,
+  movePercent,
 } from "@/lib/moves/ripples";
 
 const HEADING = "Moving now";
@@ -55,7 +56,7 @@ function RippleRow({ move }: { move: RippleMove }) {
           </span>
           <span className="flex flex-shrink-0 items-baseline gap-2">
             <span className="font-mono text-sm tabular-nums text-text-primary whitespace-nowrap">
-              {move.before_percent}% → {move.now_percent}%
+              {movePercent(move.before_percent)} → {movePercent(move.now_percent)}
             </span>
             <PointsChange move={move} />
           </span>
@@ -99,10 +100,10 @@ export function RippleStorylineCard({ storyline }: { storyline: RippleStoryline 
         )}
         <span className="flex items-baseline gap-3">
           <span className="font-mono text-3xl font-bold tabular-nums text-text-primary">
-            {lead.now_percent}%
+            {movePercent(lead.now_percent)}
           </span>
           <span className="text-sm text-text-secondary-strong whitespace-nowrap">
-            from {lead.before_percent}%
+            from {movePercent(lead.before_percent)}
           </span>
           <PointsChange move={lead} />
         </span>

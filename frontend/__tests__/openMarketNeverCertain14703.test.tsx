@@ -130,14 +130,35 @@ const LEFT: Record<string, number> = {
   "components/MarchMadness/LiveCommandCenter.tsx": 2,
   "components/MarchMadness/TitleMovers.tsx": 1,
   "components/MarchMadness/UpsetTracker.tsx": 2,
-  "components/MarketMapSection.tsx": 1,
   "components/RelatedFutures.tsx": 2,
   "components/SeriesProbability.tsx": 1,
   "components/SourceAggregationBlock.tsx": 1,
   "components/ThresholdSparkline.tsx": 2,
   "components/TotalPointsSpectrum.tsx": 3,
   "components/economics/atoms.tsx": 1,
-  "components/event/BubbleWatch.tsx": 1,
+};
+
+/**
+ * The same, for a number that was rounded earlier and has a name: `{pct}%`. This
+ * is the form the search suggestions used, and the first scan cannot see it.
+ */
+const NAMED_LEFT: Record<string, number> = {
+  "app/categories/golf/tournaments/[slug]/page.tsx": 2, // a page no link opens
+  "app/events/[id]/opengraph-image.tsx": 4, // the chance before the game, on a finished game
+  "app/politics/page.tsx": 1, // the president bars' one-decimal number
+  "app/search/page.tsx": 2, // the "Around 50%" buttons
+  "app/sport/[sport]/[league]/[slug]/page.tsx": 4, // a page no link opens
+  "components/EventCard.tsx": 3, // the chance before the game, and where it opened
+  "components/EventCard183A.tsx": 1, // the chance before the game
+  "components/FeedCard.tsx": 5, // the chance before the game, and where it opened
+  "components/OddsChart.tsx": 1, // the ends of the chart's axis
+  "components/PlayerPropsGrid.tsx": 1, // drawn on no page
+  "components/RelatedByTag.tsx": 1, // the chance before the game
+  "components/SourceAggregationBlock.tsx": 1, // drawn on no page
+  "components/discover/EventCard.tsx": 2, // the chance before the game
+  "components/discover/kit/KitCardRenderer.tsx": 1, // the ring, when the server sent no words
+  "components/event/GameNuggetsStrip13511.tsx": 1, // the chance before the game
+  "components/tournament/TournamentMatches.tsx": 1, // a match that is decided
 };
 
 describe("#14703: nobody writes a chance by hand", () => {
@@ -157,18 +178,27 @@ describe("#14703: nobody writes a chance by hand", () => {
    * `{Math.round(x)}%`, or a template that is not a CSS length.
    */
   const HAND_MADE = /(?:\{|\$\{)\s*(?:Math\.round\([^{}]*\)|[^{}]*\.toFixed\(\d\))\s*\}\s*%/;
+  /** A named chance and a `%`: `{pct}%`, `{row.percent}%`, `{outcomePercent(leader)}%`. */
+  const NAMED = /\{\s*(?!Math\.)[\w.?!]*(?:pct|percent|prob)[\w.?!]*(?:\([^(){}]*\))?\s*\}\s*%/i;
+  /** The games, the accuracy records and the design sheets: frozen answers and scores. */
+  const NOT_A_CHANCE =
+    /(?:^|\/)(?:guess|daily|play|challenge|calibration|evals|stats|scorecard|story|MarchMadness)(?:\/|$)|LookSheet|Guess|Resolution|Calibration/;
   /** Lengths, not claims: bar widths and offsets. */
   const GEOMETRY = /\b(?:width|height|left|right|top|bottom|minWidth|maxWidth|flexBasis|transform|background|gridTemplateColumns)\b\s*[:=]/;
   const COMMENT = /^\s*(?:\*|\/\/|\{?\/\*)/;
 
+  /** A block comment, blanked with its line breaks kept so the line numbers hold. */
+  const BLOCK_COMMENT = /(^|\{)\s*\/\*[\s\S]*?\*\//gm;
+
   /** `{ file: [line, ...] }` for every hand-made percent `keep` lets through. */
-  const scan = (paths: string[], keep: (line: string) => boolean = () => true) => {
+  const scan = (paths: string[], keep: (line: string) => boolean = () => true, form = HAND_MADE) => {
     const found: Record<string, string[]> = {};
     for (const path of paths) {
       readFileSync(join(ROOT, path), "utf8")
+        .replace(BLOCK_COMMENT, (comment) => comment.replace(/[^\n]/g, ""))
         .split("\n")
         .forEach((line, i) => {
-          if (COMMENT.test(line) || !HAND_MADE.test(line) || GEOMETRY.test(line) || !keep(line)) return;
+          if (COMMENT.test(line) || !form.test(line) || GEOMETRY.test(line) || !keep(line)) return;
           (found[path] ??= []).push(`${i + 1}: ${line.trim()}`);
         });
     }
@@ -182,6 +212,9 @@ describe("#14703: nobody writes a chance by hand", () => {
     expect(HAND_MADE.test("<b>{Math.round(m.prob)}%</b>")).toBe(true);
     expect(HAND_MADE.test("`${(p * 100).toFixed(0)}%`")).toBe(true);
     expect(HAND_MADE.test("{formatOpenPercent(m.prob)}")).toBe(false);
+    expect(NAMED.test("{leader.name} {outcomePercent(leader)}%")).toBe(true);
+    expect(NAMED.test("<span>{row.percent}%</span>")).toBe(true);
+    expect(NAMED.test("{formatOpenPercent(row.percent, row.percent)}")).toBe(false);
   });
 
   test("the category pages print every percent through the shared formatter", () => {
@@ -213,5 +246,10 @@ describe("#14703: nobody writes a chance by hand", () => {
   test("no other screen starts rounding a chance for itself", () => {
     const found = scan([...files("app"), ...files("components")], (line) => /prob/i.test(line));
     expect(over(found, LEFT)).toEqual([]);
+  });
+
+  test("no other screen puts its own percent sign after a named chance", () => {
+    const paths = [...files("app"), ...files("components")].filter((path) => !NOT_A_CHANCE.test(path));
+    expect(over(scan(paths, undefined, NAMED), NAMED_LEFT)).toEqual([]);
   });
 });
