@@ -343,11 +343,12 @@ function CoverageStatus() {
 
 function SpeedStatus() {
   const sample = SPEED_LOG_SAMPLE;
+  const seven = sample.sevenDay;
   const measuredDay = pacificDayLabel(sample.truth.asOf) ?? sample.truth.asOf;
   const groups = [
-    { label: COPY.speedDiscoverLabel, group: sample.discover },
-    { label: COPY.speedSearchLabel, group: sample.search },
-    { label: COPY.speedRelatedMarketsLabel, group: sample.relatedMarkets },
+    { label: COPY.speedDiscoverLabel, group: sample.discover, misses: false },
+    { label: COPY.speedSearchLabel, group: sample.search, misses: false },
+    { label: COPY.speedRelatedMarketsLabel, group: sample.relatedMarkets, misses: seven.relatedMarketsMissesBar },
   ] as const;
 
   return (
@@ -357,7 +358,40 @@ function SpeedStatus() {
     >
       <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
       <span>
-        {COPY.speedLeadBefore}{" "}
+        {COPY.speedSevenDayBefore}{" "}
+        <Figure
+          truth={sample.truth}
+          value={`${seven.sharePct.toFixed(1)}%`}
+          className="font-semibold text-text-primary"
+        >
+          {`${seven.sharePct.toFixed(1)}%`}
+        </Figure>{" "}
+        (
+        <Figure
+          truth={sample.truth}
+          value={String(seven.overTwoSec)}
+          className="font-semibold text-text-primary"
+        >
+          {seven.overTwoSec.toLocaleString("en-US")}
+        </Figure>{" "}
+        {COPY.speedOf}{" "}
+        <Figure
+          truth={sample.truth}
+          value={String(seven.reads)}
+          className="font-semibold text-text-primary"
+        >
+          {seven.reads.toLocaleString("en-US")}
+        </Figure>
+        , {COPY.speedHighestDayLabel}{" "}
+        <Figure
+          truth={sample.truth}
+          value={`${seven.maxDaySharePct.toFixed(1)}%`}
+          className="font-semibold text-text-primary"
+        >
+          {`${seven.maxDaySharePct.toFixed(1)}%`}
+        </Figure>
+        ) · {COPY.speedClearedFirstStep} (<time dateTime={seven.windowStart}>Dec 16</time> to{" "}
+        <time dateTime={seven.windowEnd}>Dec 23</time>). {COPY.speedLeadBefore}{" "}
         {groups.map((item, idx) => (
           <span key={item.group.key}>
             {idx > 0 ? "; " : ""}
@@ -408,9 +442,10 @@ function SpeedStatus() {
                 </Figure>
               </>
             )}
+            {item.misses ? ` (${COPY.speedRelatedMissesNote})` : ""}
           </span>
         ))}
-        . {COPY.coverageSourceBefore} {sample.truth.source.label}.
+        . {COPY.speedCoverageNote} {COPY.coverageSourceBefore} {sample.truth.source.label}.
       </span>
       <time dateTime={sample.truth.asOf} className="text-micro text-text-secondary">
         {measuredDay}
