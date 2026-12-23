@@ -73,8 +73,8 @@ final class TasteArenaViewModel: ObservableObject {
     private var elapsedMsSoFar = 0
     private static let pendingPayoutDefaultsKey = "taste_arena_pending_payout_keys"
     private static let pendingDealDefaultsKey = "taste_arena_pending_deal_keys"
-    /// The wave pair that keeps its deal key until it is answered.
-    private var keyedWaveDuelId: String?
+    /// A pair the server dealt, with the key it was asked for with and where that key is kept.
+    private typealias DealtPair = (duel: TasteArenaNextDuelResponse, slot: String, key: String)
     private var currentUserId: Int?
     private var pendingPayoutKeys: [String: String] = [:]
     private var nextDuelGeneration = 0
@@ -95,15 +95,15 @@ final class TasteArenaViewModel: ObservableObject {
         do {
             async let stateTask = arenaState()
             async let duelTask = deal(freePlay: false)
-            let (state, duel) = try await (stateTask, duelTask)
+            let (state, dealt) = try await (stateTask, duelTask)
             guard nextDuelGeneration == targetNextGen else { return }
-            settleDealKey(for: duel, freePlay: false)
+            settleDealKey(of: dealt)
             currentUserId = state.userId
             clover = state.clover
             wallet = state.wallet
             isOwner = state.isOwner
             hasPreviousDuel = state.hasPreviousDuel ?? false
-            resetDuelState(with: duel)
+            resetDuelState(with: dealt.duel)
         } catch {
             guard nextDuelGeneration == targetNextGen else { return }
             errorMessage = "Could not load Taste Arena right now. Try again in a moment."
@@ -160,11 +160,12 @@ final class TasteArenaViewModel: ObservableObject {
         loadingNext = true
         defer { if nextDuelGeneration == targetNextGen { loadingNext = false } }
         do {
-            let next = try await deal(freePlay: useFreePlay)
+            let dealt = try await deal(freePlay: useFreePlay)
             // A reply that arrives after Back, or after the screen was closed, keeps its
             // key, so the next request brings the same pair.
             guard nextDuelGeneration == targetNextGen else { return }
-            settleDealKey(for: next, freePlay: useFreePlay)
+            settleDealKey(of: dealt)
+            let next = dealt.duel
             let isStopResponse =
                 next.duelId.hasPrefix("stop_")
                 || next.deck?.mode == "wave_complete"
@@ -353,10 +354,6 @@ final class TasteArenaViewModel: ObservableObject {
         do {
             let response = try await submitTurn(payload)
             guard submitGeneration == targetGen, activeDuelId == targetDuelId else { return }
-            if keyedWaveDuelId == targetDuelId {
-                keyedWaveDuelId = nil
-                dropDealKey(freePlay: false)
-            }
             turnResult = response
             clover = response.cloverState
             wallet = response.wallet
@@ -423,24 +420,17 @@ final class TasteArenaViewModel: ObservableObject {
     }
 
     @MainActor
-    private func deal(freePlay: Bool) async throws -> TasteArenaNextDuelResponse {
-        try await fetchNextDuel(freePlay, keepDealKey(freePlay: freePlay))
-    }
-
-    /// Called when the open screen gets a pair. A wave has only so many pairs, so its
-    /// pair keeps the key until it is answered. A live pair lets go of it here.
-    private func settleDealKey(for duel: TasteArenaNextDuelResponse, freePlay: Bool) {
-        if duel.deck?.mode == "staged_wave" {
-            keyedWaveDuelId = duel.duelId
-        } else {
-            dropDealKey(freePlay: freePlay)
-        }
-    }
-
-    /// The key a pair is asked for with, kept while the pair could still be lost. A lost
-    /// reply, a retry and a fresh launch then all bring back the same pair (#16313).
-    private func keepDealKey(freePlay: Bool) -> String {
+    private func deal(freePlay: Bool) async throws -> DealtPair {
         let slot = dealKeySlot(freePlay: freePlay)
+        let key = keepDealKey(in: slot)
+        let duel = try await fetchNextDuel(freePlay, key)
+        return (duel: duel, slot: slot, key: key)
+    }
+
+    /// The key a pair is asked for with. For one key the server gives the same pair until
+    /// that pair is answered, and then a new one. So a lost reply, a retry and a fresh
+    /// launch bring the pair back, and a saved answer has nothing to clear (#16313).
+    private func keepDealKey(in slot: String) -> String {
         var stored = readStoredDealKeys()
         if let kept = stored[slot] { return kept }
         let fresh = "next-\(UUID().uuidString)"
@@ -449,9 +439,13 @@ final class TasteArenaViewModel: ObservableObject {
         return fresh
     }
 
-    private func dropDealKey(freePlay: Bool) {
+    /// The only place that clears a key, and only for a live pair on the open screen, so
+    /// that the next visit starts with new cards. A wave has only so many pairs. Its key
+    /// stays, because a newer screen may be using it when an old reply arrives.
+    private func settleDealKey(of dealt: DealtPair) {
         var stored = readStoredDealKeys()
-        stored.removeValue(forKey: dealKeySlot(freePlay: freePlay))
+        guard dealt.duel.deck?.mode == "live_pool", stored[dealt.slot] == dealt.key else { return }
+        stored.removeValue(forKey: dealt.slot)
         UserDefaults.standard.set(stored, forKey: Self.pendingDealDefaultsKey)
     }
 

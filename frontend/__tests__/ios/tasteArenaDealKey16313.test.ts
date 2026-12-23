@@ -1,7 +1,7 @@
 /**
- * #16313: the iPhone asks for every Arena pair with a key, and lets go of the key only
- * when the pair can no longer be lost. There is no Swift runtime here, so this reads the
- * source. TasteArenaDealKey16313Tests.swift runs the same rules on a Mac.
+ * #16313: the iPhone asks for every Arena pair with a stored key, and only a live pair on
+ * the open screen lets go of it. There is no Swift runtime here, so this reads the source.
+ * TasteArenaDealKey16313Tests.swift runs the same rules on a Mac.
  */
 import fs from "fs";
 import path from "path";
@@ -25,8 +25,9 @@ describe("the app's Arena pairs are never lost", () => {
     const request = between(client, "func fetchTasteArenaNextDuel(", "func submitTasteArenaTurn(");
     expect(request).toContain("clientRequestId: String)");
     expect(request).toContain('"client_request_id": clientRequestId');
-    const deal = between(model, "private func deal(", "private func settleDealKey(");
-    expect(deal).toContain("fetchNextDuel(freePlay, keepDealKey(freePlay: freePlay))");
+    const deal = between(model, "private func deal(", "private func keepDealKey(");
+    expect(deal).toContain("let key = keepDealKey(in: slot)");
+    expect(deal).toContain("fetchNextDuel(freePlay, key)");
     // One place asks, and the first load and Next both go through it.
     expect(model.match(/\bfetchNextDuel\(/g)).toHaveLength(1);
     expect(model.match(/await deal\(|= deal\(/g)).toHaveLength(2);
@@ -38,17 +39,20 @@ describe("the app's Arena pairs are never lost", () => {
   ])("lets go of a key after %s only while the screen is open", (_what, start, end) => {
     const load = between(model, start, end);
     const open = load.indexOf("guard nextDuelGeneration == targetNextGen else { return }");
-    const settled = load.indexOf("settleDealKey(for:");
+    const settled = load.indexOf("settleDealKey(of: dealt)");
     expect(open).toBeGreaterThan(load.indexOf("deal(freePlay:"));
     expect(settled).toBeGreaterThan(open);
-    expect(load).not.toContain("dropDealKey");
   });
 
-  it("keeps a wave pair's key until its answer is saved", () => {
-    const settle = between(model, "private func settleDealKey(", "private func keepDealKey(");
-    expect(settle).toMatch(/== "staged_wave" \{\s+keyedWaveDuelId = duel\.duelId\s+\} else \{\s+dropDealKey/);
-    const answer = between(model, "try await submitTurn(payload)", "} catch {");
-    expect(answer).toMatch(/if keyedWaveDuelId == targetDuelId \{\s+keyedWaveDuelId = nil\s+dropDealKey/);
+  it("clears a key in one place, and only the open screen's own live pair", () => {
+    const settle = between(model, "private func settleDealKey(", "private func readStoredPayoutKeys(");
+    expect(settle).toContain(
+      'guard dealt.duel.deck?.mode == "live_pool", stored[dealt.slot] == dealt.key else { return }',
+    );
+    // One write makes a key, and the other one clears it.
+    expect(model.match(/set\(stored, forKey: Self\.pendingDealDefaultsKey\)/g)).toHaveLength(2);
+    // A saved answer is not among them: a newer screen may be using the key by then.
+    expect(between(model, "func submitVerdict(", "func loadOwnerOverview()")).not.toMatch(/DealKey/);
   });
 
   it("tells the model when Done or a swipe closes the screen", () => {
