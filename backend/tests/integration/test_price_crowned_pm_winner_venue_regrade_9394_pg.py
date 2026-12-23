@@ -618,8 +618,49 @@ class TestTheVenueNamedNoWinner:
         # Selected by neither arm: two legs that agree, and a loser paid out at 0.
         assert 107 not in asked and 108 not in asked
 
-    async def test_what_is_asked_again(self, rail):
+    async def test_what_is_asked_again(self, engine, rail):
         await rail()
         _stats, asked = await rail()
-        # Unsettled answers are asked again; a void and a real result are not.
+        # Unsettled answers are asked again, and so are the three voids stored a
+        # moment ago (101, 201, 202). A real result is not.
+        assert asked == [101, 102, 105, 106, 201, 202, 203]
+
+        # Three days later a void is final and leaves the page.
+        await self._days_pass(engine, 4)
+        _stats, asked = await rail()
         assert asked == [102, 105, 106, 203]
+
+    async def test_a_result_the_venue_states_after_a_void_still_lands(
+        self, engine, rail, monkeypatch
+    ):
+        """Called off first, then a winner: the winner replaces the mark, on the
+        one-option market and on both halves of a pair. A void that has stood for
+        four days is not reopened."""
+        await rail()
+        assert (await self._grades(engine))[201] == [(None, "ungradeable_result")] * 2
+        for mid in (101, 201):
+            monkeypatch.setitem(_NO_WINNER_CASES, mid, (_WON, _NO_WINNER_CASES[mid][1]))
+        stats, _asked = await rail()
+        after = await self._grades(engine)
+        assert after[101] == [(True, "api_settlement")]
+        assert after[201] == [(True, "api_settlement"), (False, "api_settlement")]
+        assert (stats["winners_set"], stats["losers_set"]) == (2, 1)
+        # A winner stored under the venue's name is never touched by a void.
+        assert after[202] == [(True, "api_settlement"), (None, "ungradeable_result")]
+
+        await self._days_pass(engine, 4)
+        monkeypatch.setitem(_NO_WINNER_CASES, 202, (_LOST, _NO_WINNER_CASES[202][1]))
+        _stats, asked = await rail()
+        assert 202 not in asked
+        assert (await self._grades(engine))[202] == after[202]
+
+    @staticmethod
+    async def _days_pass(engine, days):
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE futures_outcomes SET last_updated ="
+                    " last_updated - make_interval(days => :d)"
+                ),
+                {"d": days},
+            )

@@ -9286,6 +9286,13 @@ def _merge_head_into_page(head_rows, cursor_rows):
 _VOID_MARK_CAP = 2000
 _LOSS_RETRACT_CAP = 200
 
+#: #6564 — days a new no-result mark is still asked about. A result the venue
+#: states after it called the match off then replaces the mark (the grade writes
+#: below do not look at the old source). After that the void is final, and the
+#: rail stops reading it. Counted from the mark, not from the market's own date:
+#: a market settled on its date alone can be called off weeks later.
+_VOID_RECHECK_DAYS = 3
+
 #: #11953 — a loss under the venue's name that the venue's numbers never backed:
 #: a paid-out loser holds 0, and this leg still holds a price in the middle.
 #: Only ever applied to a market with exactly ONE leg.
@@ -9296,8 +9303,8 @@ _UNBACKED_LOSS_SQL = """fo.is_winner IS FALSE
 
 #: A voided leg nobody has graded gets the codebase's existing no-result mark
 #: (`ungradeable_result`): it is outside the accuracy page, every reader already
-#: treats it as "no result", and this rail stops asking about it. A leg holding
-#: any grade is not touched.
+#: treats it as "no result", and after `_VOID_RECHECK_DAYS` this rail stops asking
+#: about it. A leg holding any grade is not touched.
 _VOID_MARK_SQL = """
     UPDATE futures_outcomes fo
     SET is_winner = NULL,
@@ -9525,9 +9532,10 @@ async def _backfill_polymarket_winners_from_api(
                 GROUP BY fm.id, fm.mutually_exclusive, fm.resolution_date, fm.name
                 HAVING BOOL_OR(
                     -- #6564: a voided leg carries the no-result mark. The venue has
-                    -- answered for it, so it is not a reason to ask again.
-                    COALESCE(fo.resolution_source, '') NOT IN
-                        ('api_settlement', 'clean_resolution', '{RETRACTION_SOURCE}')
+                    -- answered for it, so the mark alone is no reason to ask again
+                    -- (a new one is, for a few days, by the arm further down).
+                    COALESCE(fo.resolution_source, '') NOT IN ('api_settlement', 'clean_resolution')
+                    AND COALESCE(fo.resolution_source, '') <> '{RETRACTION_SOURCE}'
                 )
                 -- Queue #167 Item 2 (#999): also re-settle mutually-exclusive
                 -- markets that clean_resolution crowned with >1 winner — a
@@ -9558,6 +9566,11 @@ async def _backfill_polymarket_winners_from_api(
                 -- winner row becomes `api_settlement`. Same 90d bound as above.
                 OR (BOOL_OR(fo.is_winner AND fo.resolution_source = 'clean_resolution')
                     AND fm.resolution_date > NOW() - INTERVAL '90 days')
+                -- #6564: a void stored lately is asked about again, so a result the
+                -- venue corrects in those days still lands. An older one is final.
+                OR BOOL_OR(fo.resolution_source = '{RETRACTION_SOURCE}'
+                           AND fo.last_updated
+                               > NOW() - INTERVAL '{_VOID_RECHECK_DAYS} days')
                 -- #11953: a one-leg market stored as a loss under the venue's name
                 -- while its price still sits in the middle. The first arm can never
                 -- see it (its only leg is `api_settlement`), so a void or an
