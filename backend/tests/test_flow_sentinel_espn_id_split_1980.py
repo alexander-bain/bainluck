@@ -445,7 +445,7 @@ class _Session:
 def _fake_espn():
     svc = SimpleNamespace()
     svc.get_scoreboard = AsyncMock(
-        side_effect=lambda sport_key, d: list(_BOARDS.get((sport_key, d), []))
+        side_effect=lambda sport_key, d, **_full_slate: list(_BOARDS.get((sport_key, d), []))
     )
     return svc
 
