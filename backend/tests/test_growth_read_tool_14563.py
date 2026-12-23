@@ -228,8 +228,8 @@ def _one_day(arrived: int, answered: int, by_another_door: int = 5003) -> dict:
         "steps": [*_STEPS, "first_card_answered"],
         "doors": [
             door("G", {"arrived": arrived, "first_card_answered": answered}),
-            # This door never sends the step, so its arrivals are not the step's base.
-            door("S", {"arrived": by_another_door}),
+            # A shared game page cannot send the step, so its arrivals are not the step's base.
+            door("E", {"arrived": by_another_door}),
         ],
         "campaigns": [],
     }
@@ -308,3 +308,100 @@ def test_a_threshold_under_one_is_refused_before_anything_is_read(tmp_path, monk
     assert refused.value.code == 2
     assert "--at-least needs a whole number of 1 or more" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+# --- Who is counted: everybody who came in by a door that can send the step --------
+
+
+def _two_doors(website: dict, app: dict, shared_page: dict | None = None) -> dict:
+    """One day by the website, the app and perhaps a shared page: the window is that day."""
+
+    def door(name: str, counts: dict) -> dict:
+        return {"door": name, "totals": counts, "per_day": [{"day": "2020-05-02", "counts": counts}]}
+
+    doors = [door("G", website), door("S", app)]
+    if shared_page is not None:
+        doors.append(door("E", shared_page))
+    return {
+        "available": True, "start_day": "2020-05-02", "end_day": "2020-05-02",
+        "steps": [*_STEPS, "first_card_answered"], "doors": doors, "campaigns": [],
+    }
+
+
+def _shares(report: str, step: str) -> tuple[str, str]:
+    """The step's share in the window and on the day, from the set of tables that holds it."""
+    (part,) = [p for p in report.split("Window: ")[1:] if f"| `{step}` |" in p]
+    day = dict(zip(_row(part, "Day"), _row(part, "2020-05-02")))
+    return _row(part, f"`{step}`")[1], day.get(f"`{step}`", "")
+
+
+@pytest.mark.parametrize("app_answers, share", [(0, "25.0%"), (1, "25.2%"), (100, "50.0%")])
+def test_a_doors_arrivals_count_whether_or_not_anybody_there_took_the_step(app_answers, share):
+    """200 arrivals each and 100 answers on the website: one app answer moves the share by
+    one answer. It used to go from 50% to 25%, because the first one brought in 200 people."""
+    funnel = _two_doors(
+        {"arrived": 200, "first_card_answered": 100},
+        {"arrived": 200, "first_card_answered": app_answers},
+    )
+    report = _render(_load_growth_read(), funnel, ["first_card_answered"])
+    assert _shares(report, "first_card_answered") == (share, share)
+
+
+@pytest.mark.parametrize("asked", [
+    ["tell_app"],
+    ["tell_app", "first_card_answered"],
+    ["first_card_answered", "tell_app"],
+    ["arrived", "first_card_answered", "tell_app", "tell_email"],
+])
+def test_a_step_asked_beside_another_keeps_its_own_base(asked):
+    """20 `tell_app` taps by 200 website arrivals are 10%, whatever else is asked for."""
+    funnel = _two_doors(
+        {"arrived": 200, "tell_app": 20, "tell_email": 0, "first_card_answered": 100},
+        {"arrived": 200, "first_card_answered": 100},
+    )
+    report = _render(_load_growth_read(), funnel, asked)
+    assert _shares(report, "tell_app") == ("10.0%", "10.0%")
+    if "first_card_answered" in asked:
+        assert _shares(report, "first_card_answered") == ("50.0%", "50.0%")
+        assert "each set below has its own base" in report
+    # Two sets of people are never added up: only steps of one set have a total.
+    assert report.count("All of these together") == (1 if "tell_email" in asked else 0)
+
+
+def test_a_small_base_stays_small_beside_many_arrivals_by_other_doors():
+    funnel = _two_doors({"arrived": 40, "tell_app": 20}, {"arrived": 5003}, {"arrived": 797})
+    report = _render(_load_growth_read(), funnel, ["tell_app"])
+    assert _shares(report, "tell_app") == ("too few to say", "too few to say")
+    assert "doors G, base size: **under 50**" in report
+    # And a step that no reader could send by the only busy door has nobody behind it.
+    only_app = {**funnel, "doors": funnel["doors"][1:]}
+    assert "base size: **none**" in _render(_load_growth_read(), only_app, ["tell_app"])
+
+
+def test_the_doors_of_each_step_are_the_senders_own():
+    """The app's list is its own enum; the website's five gaps and the shared page's steps
+    are what its code sends. A new sender turns this red until the tool knows it."""
+    mod = _load_growth_read()
+    root = _SCRIPT_PATH.parents[2]
+    swift = (
+        root / "ios/Bain Luck/Bain Luck/Services/AnonymousFunnelCounts608A.swift"
+    ).read_text(encoding="utf-8")
+    enum = swift[swift.index("enum AnonymousFunnelStep608A"):]
+    app = set(re.findall(r'case \w+ = "(\w+)"', enum[: enum.index("\n}")]))
+    assert app == mod.APP_STEPS
+
+    website = [
+        path.read_text(encoding="utf-8")
+        for folder in ("app/guess", "app/events", "lib")
+        for path in (root / "frontend" / folder).rglob("*.ts*")
+    ]
+    game = {s for text in website for s in re.findall(r'recordFunnelStep\(\s*"G",\s*[^)]*?"(\w+)"', text)}
+    assert len(game) >= 5 and not game & mod.APP_ONLY_STEPS
+    page = {s for text in website for s in re.findall(r'recordFunnelStep\(\s*(?:"E"|door|activeDoor),\s*"(\w+)"', text)}
+    assert page == mod.SHARED_PAGE_STEPS
+
+    from app.routes.funnel import FUNNEL_STEPS
+
+    assert all(mod.doors_that_send(step) for step in FUNNEL_STEPS)
+    assert mod.APP_STEPS | mod.APP_ONLY_STEPS | mod.SHARED_PAGE_STEPS <= set(FUNNEL_STEPS)
+    assert (mod.doors_that_send("arrived"), mod.doors_that_send("tell_app")) == ("GSE", "G")

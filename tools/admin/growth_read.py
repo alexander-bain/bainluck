@@ -273,10 +273,67 @@ def render_full_growth_read(
     return "\n".join(lines)
 
 
+#: Who can send a step: "G" is the game on the website, "S" the app, "E" a shared game
+#: page. A share is of everybody who came in by a door that CAN send the step, tapped or
+#: not, so one tap more never changes who is counted. These three lists are the senders'
+#: own (#15588); a test reads the website's and the app's code and holds them equal.
+APP_STEPS = frozenset({
+    "arrived", "first_card_answered", "easy_finished", "all_fifteen_finished",
+    "market_tap_through", "first_follow", "reminder_yes", "reminder_no", "account_yes",
+    "account_no", "invite_sent", "opened_next_day", "opened_within_week",
+    "d1_back_yes", "d1_back_maybe", "d1_back_no",
+})
+SHARED_PAGE_STEPS = frozenset({"arrived", "opened_next_day", "opened_within_week", "first_follow"})
+#: The website's game sends every step the funnel knows except these five.
+APP_ONLY_STEPS = frozenset({
+    "market_tap_through", "reminder_yes", "reminder_no", "account_yes", "account_no",
+})
+
+
+def doors_that_send(step: str) -> str:
+    """The doors that can send ``step``, as letters: ``"GS"`` is the website and the app."""
+    senders = (
+        ("G", step not in APP_ONLY_STEPS),
+        ("S", step in APP_STEPS),
+        ("E", step in SHARED_PAGE_STEPS),
+    )
+    return "".join(door for door, sends in senders if sends)
+
+
 def render_step_shares(
     *, funnel: dict[str, Any], steps: list[str], at_least: int, report_day: str
 ) -> str:
     """Answer one question about named steps: shares, by day, and "at least N: yes or no"."""
+    # `arrived` is what every share is a share of. Asking for it as well adds its
+    # own row and column, and changes no other number.
+    steps = list(dict.fromkeys(steps))
+    taps = [step for step in steps if step != "arrived"]
+    # Steps that come in by different doors have different people behind them. Each set
+    # gets its own tables, and nothing is added up or compared across two sets.
+    sets: dict[str, list[str]] = {}
+    for step in taps or steps:
+        sets.setdefault(doors_that_send(step), []).append(step)
+
+    lines = [
+        "Shares-only step read (safe to post on GitHub; base sizes are shown in bands, with no raw counts).",
+        "",
+        f"# Steps: {', '.join(steps)} ({report_day})",
+        "",
+    ]
+    if len(sets) > 1:
+        lines += [
+            "These steps come in by different doors, so each set below has its own base. "
+            "Shares from two sets are not added up or compared.",
+            "",
+        ]
+    for letters, members in sets.items():
+        shown = [s for s in steps if s in members or s == "arrived"]
+        lines += _step_set(funnel, letters, shown, at_least)
+    return "\n".join(lines)
+
+
+def _step_set(funnel: dict[str, Any], letters: str, steps: list[str], at_least: int) -> list[str]:
+    """The two tables for steps that all come in by the same doors."""
 
     def share(num: int, den: int) -> str:
         return _pct(num, den) if den >= 50 else "too few to say"
@@ -284,17 +341,8 @@ def render_step_shares(
     def enough(count: int) -> str:
         return "yes" if count >= at_least else "no"
 
-    # `arrived` is what every share is a share of. Asking for it as well adds its
-    # own row and column, and changes no other number.
-    steps = list(dict.fromkeys(steps))
     taps = [step for step in steps if step != "arrived"]
-
-    # A step's share is of the people who arrived by a door that sends it: the
-    # app's arrivals say nothing about a button only the website has.
-    every_door = list(funnel.get("doors") or [])
-    doors = [
-        d for d in every_door if any((d.get("totals") or {}).get(s) for s in taps)
-    ] or every_door
+    doors = [d for d in funnel.get("doors") or [] if str(d.get("door")) in letters]
     counts = {step: _sum_doors(doors, step) for step in ("arrived", *taps)}
     arrived = counts["arrived"]
     together = sum(counts[step] for step in taps)
@@ -308,13 +356,9 @@ def render_step_shares(
                 day[step] += int((row.get("counts") or {}).get(step) or 0)
 
     lines = [
-        "Shares-only step read (safe to post on GitHub; base sizes are shown in bands, with no raw counts).",
-        "",
-        f"# Steps: {', '.join(steps)} ({report_day})",
-        "",
         (
             f"Window: **{funnel.get('start_day')} to {funnel.get('end_day')}**, "
-            f"doors {', '.join(str(d.get('door')) for d in doors)}, base size: **{_base_band(arrived)}**. "
+            f"doors {', '.join(letters)}, base size: **{_base_band(arrived)}**. "
             "A person is counted once for each step, on the day of the tap."
         ),
         "",
@@ -349,7 +393,7 @@ def render_step_shares(
             shares = " | ".join(share(by_day[day][s], base) for s in steps)
             lines.append(f"| {day} | {_base_band(base)} | {shares} |")
     lines.append("")
-    return "\n".join(lines)
+    return lines
 
 
 def _run_readonly(lane: str, issue: str, path: str, out_path: Path) -> None:
