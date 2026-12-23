@@ -762,7 +762,7 @@ nonisolated struct MachineryCardContract: Decodable, Equatable, Identifiable, Se
         self.sectionCount = sectionCount
         self.itemCount = itemCount
         self.itemNoun = itemNoun
-        self.destinationHref = destinationHref.isEmpty ? LiveCollectionSlugMatcher16165.publicContainerPath(slug) : destinationHref
+        self.destinationHref = destinationHref.isEmpty ? "/collections/\(slug)" : destinationHref
         self.eventRows = Array(eventRows.prefix(3))
         let normalized = MachineryMarketVisualItem.normalizedOutcomes(outcomeRows, scaleOrdered: scaleOrdered)
         let decodedUnpriced = unpricedOutcomes.map { $0.asUnpriced441A() }
@@ -802,8 +802,7 @@ nonisolated struct MachineryCardContract: Decodable, Equatable, Identifiable, Se
         self.sectionCount = c.decodeFirst(Int.self, keys: ["sectionCount", "section_count"]) ?? 1
         self.itemCount = c.decodeFirst(Int.self, keys: ["itemCount", "item_count", "memberCount", "member_count", "totalCount", "total_count"])
         self.itemNoun = c.decodeFirst(String.self, keys: ["itemNoun", "item_noun", "unitNoun", "unit_noun"])
-        self.destinationHref = c.decodeFirst(String.self, keys: ["destinationHref", "destination_href"])
-            ?? LiveCollectionSlugMatcher16165.publicContainerPath(decodedSlug)
+        self.destinationHref = c.decodeFirst(String.self, keys: ["destinationHref", "destination_href"]) ?? "/collections/\(decodedSlug)"
 
         if resolvedForm == .coinFlipMatchups || resolvedForm == .matchupSlate {
             let evs = c.decodeFirst([MachineryEventVisualItem].self, keys: ["rows"]) ?? []

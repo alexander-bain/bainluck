@@ -486,13 +486,8 @@ struct SearchView: View {
             ? linkedConcepts.compactMap { $0.marketId }.map { Route.futuresDetail(id: $0) } : []
 
         var buckets: [[Route]] = [hubRoutes]
-        let drawnKinds = SearchTypeChoices840D.sectionOrder(
-            activeFilter: activeFilter,
-            exactHit: exactHitKind,
-            namesTeam: linkedTeams.contains { $0.queryNamesTeam == true }
-        )
-        for kind in drawnKinds {
-            switch kind {
+        if let exactHitKind {
+            switch exactHitKind {
             case .collection: buckets.append(collectionRoutes)
             case .eventConcept: buckets.append(conceptRoutes)
             case .team: buckets.append(teamRoutes)
@@ -500,6 +495,11 @@ struct SearchView: View {
             case .futures: buckets.append(futuresRoutes)
             }
         }
+        if exactHitKind != .collection { buckets.append(collectionRoutes) }
+        if exactHitKind != .eventConcept { buckets.append(conceptRoutes) }
+        if exactHitKind != .team { buckets.append(teamRoutes) }
+        if exactHitKind != .event { buckets.append(eventRoutes) }
+        if exactHitKind != .futures { buckets.append(futuresRoutes) }
 
         return MacKeyboardSelection10878<Route>.order(buckets)
     }
@@ -1518,11 +1518,18 @@ struct SearchView: View {
         }()
         let exactHitKind: SearchTypeChoices840D.Kind? =
             typeChoices.mode == .exactHit ? typeChoices.uniqueExactHit?.kind : nil
-        let visibleKinds = SearchTypeChoices840D.sectionOrder(
-            activeFilter: activeTypeFilter,
-            exactHit: exactHitKind,
-            namesTeam: linkedTeams.contains { $0.queryNamesTeam == true }
-        )
+        let visibleKinds: [SearchTypeChoices840D.Kind] = {
+            let base = SearchTypeChoices840D.kindOrder.filter { kind in
+                activeTypeFilter == nil || activeTypeFilter == kind
+            }
+            guard let exactHitKind, let idx = base.firstIndex(of: exactHitKind) else {
+                return base
+            }
+            var reordered = base
+            reordered.remove(at: idx)
+            reordered.insert(exactHitKind, at: 0)
+            return reordered
+        }()
 
         return List {
             if let nsMeta = results.numberSearch {

@@ -102,7 +102,8 @@ struct SavedGameHeadlineWidgetModel12616: Equatable, Sendable {
         let quietHomeHex = TeamTextContrast.quietLineHex(surfaceHexes.home, surfaceLuminance: surfaceLuminance)
         let badgeHexes = art.fillHexes()
 
-        let (awayRow, homeRow) = reading.firstTwoRows
+        let awayRow = reading.rows[0]
+        let homeRow = reading.rows[1]
         let awayShortName = art.awayShortName ?? awayRow.shortLabel
         let homeShortName = art.homeShortName ?? homeRow.shortLabel
 

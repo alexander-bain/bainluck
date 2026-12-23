@@ -314,7 +314,7 @@ extension ProbabilityAnswer10873 {
             return RelativeTimeText.tbdText(for: commenceTime, relativeDays: false)
         }
         guard let date = commenceTime?.asDate else { return nil }
-        return "\(date.formatted(.dateTime.month(.abbreviated).day().hour().minute())) \(clockZoneLabel(for: date))"
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 
     // MARK: - Markets

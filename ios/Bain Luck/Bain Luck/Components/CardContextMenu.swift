@@ -195,7 +195,7 @@ struct CardContextMenu: View {
 }
 
 /// #13103 — Copy Link + Share menu items for any set / collection card, sharing
-/// `https://bainluck.com/containers/<name>`. Uses `Button` + `SetShareSheetPresenter13103`
+/// `https://bainluck.com/collections/<slug>`. Uses `Button` + `SetShareSheetPresenter13103`
 /// rather than a menu `ShareLink` so the share tap executes its instrumentation
 /// callback and `MENU_SITES` (#5525) stays unchanged.
 struct CollectionContextMenuItems: View {
