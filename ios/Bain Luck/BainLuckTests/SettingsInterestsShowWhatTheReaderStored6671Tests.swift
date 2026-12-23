@@ -5,8 +5,8 @@ import XCTest
 /// (`football`, `cfb`, `basketball`, `cbb`, `golf`, `aussierules`) while
 /// `GET /api/me/preferences` serves the compressed vocabulary (`nfl`,
 /// `college_football`, `nba`, `college_basketball`, `golf_pga`/`golf_dp_world`/
-/// `golf_lpga`/`golf_liv`). Six tiles read "Nah" (then the word for nothing stored; it is
-/// Normal since #14346) for every reader no matter what they had stored, and `cfb`/`cbb` were inert on the WRITE side too — the
+/// `golf_lpga`/`golf_liv`). Six tiles read "Nah" for every reader no matter what
+/// they had stored, and `cfb`/`cbb` were inert on the WRITE side too — the
 /// backend stores an unmapped key verbatim and nothing ever reads it.
 ///
 /// Two vocabularies, both pinned here against
@@ -112,7 +112,7 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
                 XCTAssertTrue(
                     serverCanServeTheseCategories.contains(served),
                     "tile '\(item.name)' reads '\(served)', which "
-                    + "_compress_sport_affinities can never emit — the tile would always read Normal"
+                    + "_compress_sport_affinities can never emit — the tile would always read Nah"
                 )
             }
         }
@@ -139,23 +139,25 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
 
     func testASavedPayloadLightsEveryTileTheReaderSet() {
         let model = loadedModel()
-        XCTAssertEqual(model.affinityLevel(for: "nfl"), .more)
-        XCTAssertEqual(model.affinityLevel(for: "college_football"), .normal)
-        XCTAssertEqual(model.affinityLevel(for: "nba"), .more)
-        XCTAssertEqual(model.affinityLevel(for: "college_basketball"), .less)
-        XCTAssertEqual(model.affinityLevel(for: "baseball"), .more)
-        XCTAssertEqual(model.affinityLevel(for: "golf"), .normal)
-        XCTAssertEqual(model.affinityLevel(for: "politics"), .less)
+        XCTAssertEqual(model.affinityLevel(for: "nfl"), .loveIt)
+        XCTAssertEqual(model.affinityLevel(for: "college_football"), .bigMoments)
+        XCTAssertEqual(model.affinityLevel(for: "nba"), .loveIt)
+        XCTAssertEqual(model.affinityLevel(for: "college_basketball"), .ifWild)
+        XCTAssertEqual(model.affinityLevel(for: "baseball"), .loveIt)
+        XCTAssertEqual(model.affinityLevel(for: "golf"), .bigMoments)
+        XCTAssertEqual(model.affinityLevel(for: "politics"), .ifWild)
     }
 
-    /// The page's Interests count and its short list read the same tiles the grid draws.
-    func testTheInterestsCountAgreesWithTheTilesBelowIt() {
+    /// The section header counts selected tiles off the same dictionary the grid
+    /// reads, so the pre-fix build counted stories the tiles all called "Nah".
+    func testTheHeaderCountAgreesWithTheTilesBelowIt() {
         let model = loadedModel()
+        let headerCount = model.sportAffinities.filter { $0.value > 0 }.count
         let litTiles = OnboardingSportsData.allItems
-            .filter { model.affinityLevel(for: $0.key) == .more }
-            .map(\.key)
-        XCTAssertEqual(model.interests(at: .more).map(\.key), litTiles)
-        XCTAssertEqual(litTiles, ["nfl", "nba", "baseball"])
+            .filter { model.affinityLevel(for: $0.key) != .nah }
+            .count
+        XCTAssertEqual(headerCount, litTiles)
+        XCTAssertEqual(headerCount, 7, "6 sports + politics were stored above zero")
     }
 
     func testGolfReadsTheStrongestOfItsFourServedTours() {
@@ -165,25 +167,25 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
             sportAffinities: ["golf_pga": 0.1, "golf_lpga": 1.0, "golf_liv": 0.3],
             onboardingCompleted: true, favorites: [], pushPreferences: nil
         ))
-        XCTAssertEqual(model.affinityLevel(for: "golf"), .more)
+        XCTAssertEqual(model.affinityLevel(for: "golf"), .loveIt)
     }
 
-    func testGolfIsNormalWhenNoTourIsServed() {
+    func testGolfIsNahWhenNoTourIsServed() {
         let model = PreferencesViewModel(morningDigestUpdater: { $0 })
         model.apply(loaded: PreferencesResponse(
             homeLocation: nil, sportAffinities: ["nfl": 1.0],
             onboardingCompleted: true, favorites: [], pushPreferences: nil
         ))
-        XCTAssertEqual(model.affinityLevel(for: "golf"), .normal)
+        XCTAssertEqual(model.affinityLevel(for: "golf"), .nah)
     }
 
-    /// An unset preference must stay ABSENT, not become a stored number: it reads
-    /// Normal, but a stored level is a claim the reader never made and it would be
-    /// PUT back on the next save.
-    func testAnUnsetTileStaysAbsentRatherThanBecomingAStoredLevel() {
+    /// An unset preference must stay ABSENT, not become an explicit 0.0 — both
+    /// render "Nah", but a stored zero is a claim the reader never made and it
+    /// would be PUT back on the next save.
+    func testAnUnsetTileStaysAbsentRatherThanBecomingAStoredZero() {
         let model = loadedModel()
         XCTAssertNil(model.sportAffinities["hockey"])
-        XCTAssertEqual(model.affinityLevel(for: "hockey"), .normal)
+        XCTAssertEqual(model.affinityLevel(for: "hockey"), .nah)
         XCTAssertNil(model.affinitySavePayload["hockey"])
     }
 
@@ -194,10 +196,10 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
     /// College Football as well, moving a tile the reader never touched.
     func testTappingOneTileSendsItOnceAndNeverItsLegacySpelling() {
         let model = loadedModel()
-        model.setAffinity("nfl", level: .less)
+        model.setAffinity("nfl", level: .ifWild)
         let payload = model.affinitySavePayload
 
-        XCTAssertEqual(payload["nfl"], AffinityLevel.less.rawValue)
+        XCTAssertEqual(payload["nfl"], AffinityLevel.ifWild.rawValue)
         XCTAssertNil(payload["football"], "the legacy spelling would re-expand onto College Football")
         XCTAssertNil(payload["basketball"])
         XCTAssertEqual(payload["college_football"], 0.3, "an untouched tile must not move")
@@ -205,7 +207,7 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
 
     func testASaveKeepsCategoriesThisBuildHasNoTileFor() {
         let model = loadedModel()
-        model.setAffinity("nba", level: .less)
+        model.setAffinity("nba", level: .nah)
         XCTAssertEqual(
             model.affinitySavePayload["motorsport"], 1.0,
             "PUT replaces rather than merges, so dropping motorsport here erases it"
@@ -217,7 +219,7 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
     /// expansion order decides the answer.
     func testSavingGolfSendsTheLegacyKeyAloneWithoutTheServedTours() {
         let model = loadedModel()
-        model.setAffinity("golf", level: .more)
+        model.setAffinity("golf", level: .loveIt)
         let payload = model.affinitySavePayload
 
         XCTAssertEqual(payload["golf"], 1.0)
@@ -228,7 +230,7 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
 
     func testTheSavePayloadNeverCarriesAKeyTheGridCannotShow() {
         let model = loadedModel()
-        model.setAffinity("tennis", level: .more)
+        model.setAffinity("tennis", level: .loveIt)
         let tileKeys = Set(OnboardingSportsData.allItems.map(\.key))
         let unowned = Set(model.affinitySavePayload.keys)
             .subtracting(tileKeys)
@@ -268,7 +270,7 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
         )
         XCTAssertTrue(
             serverCanServeTheseCategories.contains("aussierules"),
-            "compression can no longer emit aussierules, so the tile would read Normal forever"
+            "compression can no longer emit aussierules, so the tile would read Nah forever"
         )
         XCTAssertEqual(
             OnboardingSportsData.allItems.first { $0.name == "AFL" }?.servedKeys,
@@ -277,17 +279,17 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
 
         // The reader taps AFL, and the app sends exactly that key...
         let model = loadedModel()
-        model.setAffinity("aussierules", level: .more)
+        model.setAffinity("aussierules", level: .loveIt)
         XCTAssertEqual(model.affinitySavePayload["aussierules"], 1.0)
 
-        // ...and the next load reads it back, instead of the empty reading of #6671.
+        // ...and the next load reads it back, instead of the "Nah" of #6671.
         let reloaded = PreferencesViewModel(morningDigestUpdater: { $0 })
         reloaded.apply(loaded: PreferencesResponse(
             homeLocation: nil,
             sportAffinities: servedPayload.merging(["aussierules": 1.0]) { _, new in new },
             onboardingCompleted: true, favorites: [], pushPreferences: nil
         ))
-        XCTAssertEqual(reloaded.affinityLevel(for: "aussierules"), .more)
+        XCTAssertEqual(reloaded.affinityLevel(for: "aussierules"), .loveIt)
     }
 
     /// The #6671 payload as the SERVER actually builds it, not as a fixture
@@ -298,27 +300,26 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
     ///
     /// An all-one-value probe cannot see one tile's value landing on another —
     /// which was the second half of #6671, where a single NFL tap moved College
-    /// Football. Distinct levels are what make that observable. No tile is set to
-    /// Normal here, because Normal is also what a tile with nothing stored reads.
+    /// Football. Distinct levels are what make that observable.
     func testTheRealServedPayloadLightsAllTwentyTwoTilesAtTheLevelTheReaderSet() {
         let served: [String: Double] = [
-            "nfl": 1.0, "college_football": -1.0, "nba": 0.1, "college_basketball": 1.0,
-            "baseball": -1.0, "hockey": 0.1, "mma": 1.0, "boxing": -1.0,
+            "nfl": 1.0, "college_football": 0.3, "nba": 0.1, "college_basketball": 1.0,
+            "baseball": 0.3, "hockey": 0.1, "mma": 1.0, "boxing": 0.3,
             "golf_pga": 0.1, "golf_dp_world": 0.1, "golf_lpga": 0.1, "golf_liv": 0.1,
-            "tennis": 1.0, "soccer": -1.0, "cricket": 0.1, "rugby": 1.0,
-            "aussierules": -1.0,
-            "politics": 0.1, "entertainment": 1.0, "crypto": -1.0, "economics": 0.1,
-            "tech": 1.0, "weather": -1.0, "geopolitics": 0.1, "culture": 1.0,
+            "tennis": 1.0, "soccer": 0.3, "cricket": 0.1, "rugby": 1.0,
+            "aussierules": 0.3,
+            "politics": 0.1, "entertainment": 1.0, "crypto": 0.3, "economics": 0.1,
+            "tech": 1.0, "weather": 0.3, "geopolitics": 0.1, "culture": 1.0,
         ]
         let expected: [String: AffinityLevel] = [
-            "nfl": .more, "college_football": .hide, "nba": .less,
-            "college_basketball": .more, "baseball": .hide, "hockey": .less,
-            "mma": .more, "boxing": .hide, "golf": .less, "tennis": .more,
-            "soccer": .hide, "cricket": .less, "rugby": .more,
-            "aussierules": .hide,
-            "politics": .less, "entertainment": .more, "crypto": .hide,
-            "economics": .less, "tech": .more, "weather": .hide,
-            "geopolitics": .less, "culture": .more,
+            "nfl": .loveIt, "college_football": .bigMoments, "nba": .ifWild,
+            "college_basketball": .loveIt, "baseball": .bigMoments, "hockey": .ifWild,
+            "mma": .loveIt, "boxing": .bigMoments, "golf": .ifWild, "tennis": .loveIt,
+            "soccer": .bigMoments, "cricket": .ifWild, "rugby": .loveIt,
+            "aussierules": .bigMoments,
+            "politics": .ifWild, "entertainment": .loveIt, "crypto": .bigMoments,
+            "economics": .ifWild, "tech": .loveIt, "weather": .bigMoments,
+            "geopolitics": .ifWild, "culture": .loveIt,
         ]
 
         let model = PreferencesViewModel(morningDigestUpdater: { $0 })
@@ -339,8 +340,8 @@ final class SettingsInterestsShowWhatTheReaderStored6671Tests: XCTestCase {
             )
         }
         XCTAssertFalse(
-            OnboardingSportsData.allItems.contains { model.affinityLevel(for: $0.key) == .normal },
-            "#6671 is exactly a tile that reads as if nothing were stored for a reader who set it"
+            OnboardingSportsData.allItems.contains { model.affinityLevel(for: $0.key) == .nah },
+            "#6671 is exactly a tile reading Nah for a reader who set it"
         )
     }
 }

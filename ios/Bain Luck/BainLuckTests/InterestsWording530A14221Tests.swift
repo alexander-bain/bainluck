@@ -5,10 +5,10 @@ import Vision
 import XCTest
 @testable import Bain_Luck
 
-/// Decision 530: A (#14221) spells out all four choices in Settings → Your Interests
-/// under one dark sentence. Decision 548: A (#14346) names them for what they do
-/// ("More", "Normal", "Less", "Hide"), and the sentence is now
-/// "How much of each you see on Discover."
+/// Decision 530: A (#14221) — Settings → Your Interests spells out all four
+/// choices ("Love it", "Big moments", "If wild", "Nah") and replaces the grey
+/// subtitle with one dark sentence:
+/// "More or less of each on Discover. Nothing is hidden."
 ///
 /// Done-when #3: pins the exact words and captures 390pt Simulator sheets in
 /// Light and Dark at default (.large) and largest accessibility (.accessibility5)
@@ -16,14 +16,14 @@ import XCTest
 @MainActor
 final class InterestsWording530A14221Tests: XCTestCase {
 
-    func testCopyAndSpelledOutChoicesMatchDecision548A() {
+    func testCopyAndSpelledOutChoicesMatchDecision530A() {
         XCTAssertEqual(
             PreferencesView.interestsExplanationCopy14221,
-            "How much of each you see on Discover."
+            "More or less of each on Discover. Nothing is hidden."
         )
         XCTAssertEqual(
             AffinityLevel.allCases.map(\.label),
-            ["More", "Normal", "Less", "Hide"]
+            ["Love it", "Big moments", "If wild", "Nah"]
         )
     }
 
@@ -78,7 +78,7 @@ final class InterestsWording530A14221Tests: XCTestCase {
         let uiStyle: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
 
         let view = NavigationStack {
-            PreferencesView(loadedPrefsForTest: prefs, showEveryInterestForTest: true)
+            PreferencesView(loadedPrefsForTest: prefs)
                 .environmentObject(auth)
         }
         .environment(\.colorScheme, scheme)
@@ -237,12 +237,12 @@ final class InterestsWording530A14221Tests: XCTestCase {
             }
 
             for needle in [
-                "How much of each you see on Discover",
-                "Fine-tune",
-                "More",
-                "Normal",
-                "Less",
-                "Hide",
+                "More or less of each on Discover",
+                "Nothing is hidden",
+                "Love it",
+                "Big moments",
+                "If wild",
+                "Nah",
                 "College",
                 "Football",
             ] {
@@ -260,10 +260,6 @@ final class InterestsWording530A14221Tests: XCTestCase {
 
             for forbidden in [
                 "More or less of a whole category",
-                "Nothing is hidden",
-                "Love it",
-                "Big moments",
-                "If wild",
                 "Col-",
                 "Basket-",
                 "Foot-",
