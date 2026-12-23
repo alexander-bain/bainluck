@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, Heart, Share2, X } from "lucide-react";
 import { trackEvent } from "@/lib/analytics";
-import { sentencePreview } from "./utils";
+import { CONTEXT_PREVIEW_CHARS, sentencePreview } from "./utils";
 import { PinButton } from "@/components/PinButton";
 import { PriceAgeMark } from "@/components/event/PriceAgeMark";
 import type { ActionBarProps } from "./types";
@@ -163,6 +163,33 @@ export function MovementBadge({
 
 // ── Expandable Context Text ──
 
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+/** How short a held sentence may be cut, and how near the cut comes to the longest that fits. */
+const HELD_SENTENCE_MIN_CHARS = 25;
+const HELD_SENTENCE_SLACK_CHARS = 4;
+
+/** An element's laid-out height, fractions of a pixel included and a swiped card's tilt not. */
+const heightOf = (element: HTMLElement): number =>
+  parseFloat(window.getComputedStyle?.(element).height) || element.offsetHeight;
+
+let readerRefreshes = 0;
+
+/** The reader asked for new cards, so every sentence may take its own height again (#14341). */
+export function releaseHeldSentences(): void {
+  readerRefreshes += 1;
+}
+
+/**
+ * A card's sentence, cut to a preview that opens to the whole.
+ *
+ * #14341: a live price rewrites the sentence while the card is on screen, and
+ * one line more or less moved every card below it. So the paragraph keeps the
+ * height it was first drawn at. A shorter sentence leaves its space; a longer
+ * one is cut until it fits, and "See more" still opens every word. The height
+ * starts over when the reader opens or closes the text or asks for new cards,
+ * and when the column has a new width.
+ */
 export function ExpandableContextText({ text, expandedText, className, onExpand, onCollapse }: {
   text: string;
   expandedText?: string;
@@ -171,20 +198,54 @@ export function ExpandableContextText({ text, expandedText, className, onExpand,
   onCollapse?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  /** The length this sentence is cut to, and the lengths known to fit and not to. */
+  const [cut, setCut] = useState<{ text: string; maxChars: number; fits: number; fails: number } | null>(null);
+  const paragraphRef = useRef<HTMLParagraphElement>(null);
+  const heldRef = useRef<{ height: number; width: number; refreshes: number } | null>(null);
+  const refreshes = readerRefreshes;
+
   const normalizedText = text.trim().replace(/\s+/g, " ");
   const fullText = (expandedText || text).trim().replace(/\s+/g, " ");
-  const compact = sentencePreview(normalizedText);
+  const { maxChars, fits, fails } =
+    cut?.text === normalizedText
+      ? cut
+      : { maxChars: CONTEXT_PREVIEW_CHARS, fits: HELD_SENTENCE_MIN_CHARS, fails: CONTEXT_PREVIEW_CHARS + 1 };
+  const compact = sentencePreview(normalizedText, maxChars);
   const canExpand = fullText !== normalizedText || compact !== normalizedText;
+
+  useIsomorphicLayoutEffect(() => {
+    const paragraph = paragraphRef.current;
+    if (!paragraph) return;
+    const held = heldRef.current;
+    if (!held || held.width !== paragraph.offsetWidth || held.refreshes !== refreshes) {
+      paragraph.style.minHeight = "";
+      heldRef.current = null;
+      // Measure the sentence at its normal length, not at an old cut.
+      if (maxChars < CONTEXT_PREVIEW_CHARS) setCut(null);
+      else heldRef.current = { height: heightOf(paragraph), width: paragraph.offsetWidth, refreshes };
+      return;
+    }
+    paragraph.style.minHeight = `${held.height}px`;
+    if (expanded) return;
+    // Try halfway between a length that fits and one that does not, all before
+    // the browser paints, until the two are close.
+    const tooTall = heightOf(paragraph) > held.height + 1;
+    const known = tooTall ? { fits, fails: maxChars } : { fits: maxChars, fails };
+    const next =
+      known.fails - known.fits > HELD_SENTENCE_SLACK_CHARS ? Math.floor((known.fits + known.fails) / 2) : known.fits;
+    if (next !== maxChars) setCut({ text: normalizedText, maxChars: next, ...known });
+  }, [normalizedText, fullText, expanded, maxChars, fits, fails, refreshes]);
 
   const toggle = () => {
     const next = !expanded;
+    heldRef.current = null;
     setExpanded(next);
     if (next) onExpand?.();
     else onCollapse?.();
   };
 
   return (
-    <p className={className}>
+    <p ref={paragraphRef} className={className}>
       {expanded || !canExpand ? fullText : compact}
       {canExpand && (
         <button
