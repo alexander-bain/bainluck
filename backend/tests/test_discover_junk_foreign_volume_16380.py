@@ -1,0 +1,600 @@
+"""#16380: foreign national elections and unknown volume in ``is_discover_junk_v9``.
+
+One class per reader of the check, so a change that breaks one of them says which.
+"""
+
+from __future__ import annotations
+
+import ast
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.utils.capture_census import NO_VOLUME_SOURCES
+from app.utils.cu_fact_labeling import ISO_COUNTRY_NAMES
+from app.utils.exceptional_discover_cards import (
+    compute_non_fresh_salience_boost,
+    discover_relational_pair_bundles,
+    is_discover_junk_v9,
+)
+from app.utils.feed_market_quality import _DEMONYM_TO_COUNTRY
+from app.utils.futures_highlights import _MAJOR_ELECTION_RE
+
+VOLUME = 250_000
+
+FOREIGN_NATIONAL = (
+    # Presidential
+    "French Presidential Election Winner",
+    "Next French presidential election winner?",
+    "2027 French presidential election: first round winner",
+    "Brazil Presidential Election",
+    "Brazil Presidential Election First Round: 1st Place in Acre",
+    "South Korean Presidential Election Winner",
+    "Will any candidate win outright in the first round of the Brazil election?",
+    "Who will win the presidential election in Colombia?",
+    "Next President of France?",
+    "Will Marine Le Pen win the French presidency?",
+    "Will Jordan Bardella become President of France?",
+    "Mexico's next president",
+    # General and parliamentary
+    "UK General Election Winner",
+    "Next UK general election: most seats",
+    "Spain General Election Winner",
+    "Next German federal election winner?",
+    "Canadian Federal Election Winner",
+    "Australian parliamentary election winner",
+    "Israel Election: which party wins the most seats?",
+    "Will Macron call a French parliamentary election this year?",
+    "Will Keir Starmer call a snap election?",
+    "How many seats will the AfD win in the Bundestag?",
+    "Which party will win the most seats in the next Knesset?",
+    "Most seats in the House of Commons after the next election",
+    "European Parliament election winner",
+    "Scottish Parliament election winner",
+    "Georgian parliamentary election winner",
+    "Georgia parliamentary election winner",
+    # Prime minister and other heads of government
+    "Next Prime Minister of the United Kingdom?",
+    "Who will be the next Prime Minister of Canada?",
+    "New Zealand Prime Minister after the election?",
+    "Prime Minister of Israel after the next election?",
+    "Next UK Prime Minister",
+    "Will Pierre Poilievre become Prime Minister in 2027?",
+    "Starmer out as Prime Minister in 2027?",
+    "Friedrich Merz out as Chancellor of Germany by...?",
+    "Next Chancellor of Germany",
+    # Party leadership
+    "Next leader of the Conservative Party",
+    "Labour leadership election winner",
+    "Who will be the next Labour Party leader?",
+    "Canadian Liberal Party leadership winner",
+    "Danish People's Party leadership winner",
+    "Next Swedish Moderate Party leader?",
+    "Will Kemi Badenoch be out as Conservative Party leader?",
+)
+
+US_NATIONAL = (
+    "Presidential Election Winner 2028",
+    "2028 U.S. Presidential Election Winner",
+    "US Presidential Election: Popular Vote Winner",
+    "Democratic Presidential Nominee 2028",
+    "Republican Presidential Nominee 2028",
+    "Which party will win the 2028 presidential election?",
+    "Who will be the next President of the United States?",
+    "Who will be inaugurated U.S. president in 2029?",
+    "Which party will win the House in the midterms?",
+    "Which party will control the Senate?",
+    "How many seats will Republicans win in the Senate?",
+    "Who will be the next Speaker of the House?",
+    "Next leader of the Senate Republicans?",
+    "Republican Party leadership: next Majority Leader?",
+    # Places that share a name with a country
+    "New Mexico presidential election winner 2028",
+    "Georgia presidential election winner 2028",
+    "2028 presidential election in Georgia: winner",
+    "Will Jim Jordan run for president in 2028?",
+)
+
+GLOBAL_HEADLINES = (
+    "Russia and Ukraine ceasefire in 2027?",
+    "Putin out as President of Russia?",
+    "Iran leadership change this year?",
+    "Venezuela leader end of 2026?",
+    "Will Trump meet the Prime Minister of India this year?",
+    "Will the French president visit the White House?",
+    "Will the US recognize the Venezuelan election results?",
+    "Will Russia interfere in the German election?",
+    "China GDP growth in 2027?",
+    "Will the Bank of Canada cut rates?",
+    "Will the Bank of Japan raise interest rates?",
+    "Next Secretary-General of the United Nations?",
+    "Who will be the next Pope?",
+    "NATO members in 2028?",
+    "Will the UK rejoin the European Union?",
+    "Will Ukraine hold a presidential vote before a peace deal?",
+)
+
+CULTURE_AND_SPORT = (
+    ("Oscars Best Picture Winner", "entertainment"),
+    ("Eurovision Winner 2027", "entertainment"),
+    ("French Open Men's Winner", "tennis"),
+    ("Miss France 2027 winner", "culture"),
+    ("Australian Survivor winner", "entertainment"),
+    ("NFL Super Bowl Winner", "football"),
+    ("FIFA World Cup Winner", "soccer"),
+    ("FIFA presidential election winner", "soccer"),
+    ("Canadian Grand Prix Winner", "motorsports"),
+    ("OpenAI launches GPT-6 in 2027?", "tech"),
+)
+
+SPORTS_CATEGORIES = (
+    "football",
+    "basketball",
+    "baseball",
+    "hockey",
+    "golf",
+    "tennis",
+    "soccer",
+    "mma",
+    "motorsports",
+    "boxing",
+    "cricket",
+    "rugby",
+    "aussierules",
+    "horse_racing",
+    "olympics",
+    "esports",
+    "lacrosse",
+    "chess",
+    "poker",
+    "darts",
+    "sports",
+)
+TOPIC_CATEGORIES = (
+    "politics",
+    "geopolitics",
+    "economics",
+    "entertainment",
+    "culture",
+    "tech",
+    "crypto",
+    "weather",
+    "health",
+    "legal",
+)
+
+
+class TestForeignNationalElections:
+    @pytest.mark.parametrize("title", FOREIGN_NATIONAL)
+    @pytest.mark.parametrize("category", ["politics", "geopolitics", "culture", ""])
+    def test_refused_in_any_category(self, title: str, category: str) -> None:
+        assert is_discover_junk_v9(title, category, volume_24h=VOLUME) is True
+
+    @pytest.mark.parametrize("title", FOREIGN_NATIONAL)
+    def test_refused_in_any_letter_case(self, title: str) -> None:
+        for variant in (title.lower(), title.upper(), f"  {title}  "):
+            assert is_discover_junk_v9(variant, "politics", volume_24h=VOLUME), variant
+
+    @pytest.mark.parametrize("title", US_NATIONAL)
+    def test_us_national_elections_pass(self, title: str) -> None:
+        assert is_discover_junk_v9(title, "politics", volume_24h=VOLUME) is False
+
+    @pytest.mark.parametrize("title", GLOBAL_HEADLINES)
+    def test_world_headlines_pass(self, title: str) -> None:
+        assert is_discover_junk_v9(title, "geopolitics", volume_24h=VOLUME) is False
+
+    @pytest.mark.parametrize(("title", "category"), CULTURE_AND_SPORT)
+    def test_culture_sport_and_tech_pass(self, title: str, category: str) -> None:
+        assert is_discover_junk_v9(title, category, volume_24h=VOLUME) is False
+
+    def test_every_country_the_app_knows_is_covered(self) -> None:
+        # "parliamentary" and "prime minister" are foreign by themselves, so the
+        # title uses neither. Georgia is excluded because it is also a US state.
+        home = {"US", "PR", "GE"}
+        missed = [
+            name
+            for code, name in ISO_COUNTRY_NAMES.items()
+            if code not in home
+            and not is_discover_junk_v9(
+                f"{name} general election winner", "politics", volume_24h=VOLUME
+            )
+        ]
+        assert missed == []
+
+    def test_every_nationality_the_app_knows_is_covered(self) -> None:
+        missed = [
+            word
+            for word in _DEMONYM_TO_COUNTRY
+            if not is_discover_junk_v9(
+                f"Next {word} general election winner", "politics", volume_24h=VOLUME
+            )
+        ]
+        assert missed == []
+
+    def test_country_name_alone_is_never_enough(self) -> None:
+        flagged = [
+            name
+            for name in ISO_COUNTRY_NAMES.values()
+            if is_discover_junk_v9(
+                f"Will {name} host the World Expo?", "culture", volume_24h=VOLUME
+            )
+        ]
+        assert flagged == []
+
+    def test_long_hostile_title_stays_fast(self) -> None:
+        title = "French " + "next federal general national " * 400 + "prime"
+        start = time.perf_counter()
+        is_discover_junk_v9(title, "politics", volume_24h=VOLUME)
+        assert time.perf_counter() - start < 1.0
+
+    def test_highlight_allowlist_is_unchanged(self) -> None:
+        # futures_highlights still spares large foreign national races its own
+        # -30. This check is a separate signal and must not rewrite that one.
+        for title in (
+            "French Presidential Election Winner",
+            "UK General Election Winner",
+        ):
+            assert _MAJOR_ELECTION_RE.search(title)
+
+
+class TestUnknownVolume:
+    @pytest.mark.parametrize("category", TOPIC_CATEGORIES)
+    def test_known_missing_volume_is_refused(self, category: str) -> None:
+        assert is_discover_junk_v9("Some headline market", category, volume_24h=None)
+
+    @pytest.mark.parametrize("category", TOPIC_CATEGORIES + SPORTS_CATEGORIES)
+    def test_leaving_volume_out_is_not_a_claim_about_volume(
+        self, category: str
+    ) -> None:
+        assert is_discover_junk_v9("Some headline market", category) is False
+
+    @pytest.mark.parametrize("category", SPORTS_CATEGORIES)
+    def test_sports_market_of_unknown_source_is_spared(self, category: str) -> None:
+        assert is_discover_junk_v9("Champion 2027", category, volume_24h=None) is False
+
+    @pytest.mark.parametrize("category", ["", "other", None])
+    def test_uncategorised_market_of_unknown_source_is_spared(
+        self, category: Any
+    ) -> None:
+        assert is_discover_junk_v9("Champion 2027", category, volume_24h=None) is False
+
+    @pytest.mark.parametrize("source", ["kalshi", "polymarket", " Kalshi "])
+    @pytest.mark.parametrize("category", ["football", "golf", "politics", "", "other"])
+    def test_a_source_that_reports_volume_is_held_to_it(
+        self, source: str, category: str
+    ) -> None:
+        assert is_discover_junk_v9(
+            "Champion 2027", category, volume_24h=None, source=source
+        )
+        assert not is_discover_junk_v9(
+            "Champion 2027", category, volume_24h=1, source=source
+        )
+
+    @pytest.mark.parametrize("source", [*sorted(NO_VOLUME_SOURCES), " Odds_API "])
+    @pytest.mark.parametrize("category", ["football", "golf", "politics", ""])
+    def test_a_source_without_volume_is_never_refused_for_it(
+        self, source: str, category: str
+    ) -> None:
+        assert not is_discover_junk_v9(
+            "Champion 2027", category, volume_24h=None, source=source
+        )
+
+    @pytest.mark.parametrize(
+        "title",
+        ["US Presidential Election Winner", "Presidential Election Winner 2028"],
+    )
+    def test_sportsbook_us_presidential_market_is_spared(self, title: str) -> None:
+        assert is_discover_junk_v9(title, "politics", volume_24h=None) is False
+        assert is_discover_junk_v9(title, "politics", volume_24h=None, source="kalshi")
+
+    @pytest.mark.parametrize("bad", [0, 0.0, -5, float("nan"), float("inf"), "n/a"])
+    def test_a_bad_or_zero_reading_is_refused_everywhere(self, bad: Any) -> None:
+        for category in ("politics", "football", ""):
+            assert is_discover_junk_v9("Champion 2027", category, volume_24h=bad)
+
+    @pytest.mark.parametrize("flag", [True, False])
+    def test_a_boolean_is_not_a_volume(self, flag: Any) -> None:
+        assert is_discover_junk_v9("Some headline market", "culture", volume_24h=flag)
+
+    def test_volume_never_excuses_a_foreign_election(self) -> None:
+        for kwargs in ({}, {"volume_24h": None}, {"volume_24h": 10**9}):
+            for source in ("", "kalshi", "odds_api"):
+                assert is_discover_junk_v9(
+                    "UK General Election Winner", "politics", source=source, **kwargs
+                )
+
+
+class TestSalienceBoostReader:
+    TITLE = "Oscars Best Picture Winner"
+
+    def test_missing_volume_earns_no_boost(self) -> None:
+        def boost(**kwargs: Any) -> float:
+            return compute_non_fresh_salience_boost(
+                self.TITLE, "entertainment", top_prob=0.5, **kwargs
+            )
+
+        assert boost(volume_24h=VOLUME) > boost() > 0.0
+        assert boost(volume_24h=None) == 0.0
+        assert boost(volume_24h=None, source="kalshi") == 0.0
+        assert boost(volume_24h=None, source="odds_api") == boost()
+
+    def test_foreign_election_earns_no_boost(self) -> None:
+        assert (
+            compute_non_fresh_salience_boost(
+                "French Presidential Election Winner",
+                "politics",
+                volume_24h=VOLUME,
+                top_prob=0.5,
+                is_fun_flagged=True,
+            )
+            == 0.0
+        )
+
+    def test_missing_sports_volume_still_boosts_without_volume_points(self) -> None:
+        boosted = compute_non_fresh_salience_boost(
+            "NFL Super Bowl Winner", "football", volume_24h=None, top_prob=0.5
+        )
+        assert boosted > 0.0
+
+
+class TestPairBundleReader:
+    @staticmethod
+    def _pair(**changes: Any) -> list[dict[str, Any]]:
+        base = {
+            "category": "tech",
+            "volume_24h": 5000,
+            "status": "open",
+        }
+        first = {
+            **base,
+            "market_id": 1,
+            "group_id": "a",
+            "title": "Will Acme release a new flagship in 2027?",
+            "probability": 0.40,
+        }
+        second = {
+            **base,
+            "market_id": 2,
+            "group_id": "b",
+            "title": "Will Acme lead industry benchmark in 2027?",
+            "probability": 0.60,
+            **changes,
+        }
+        return [first, second]
+
+    @staticmethod
+    def _count(candidates: list[dict[str, Any]]) -> int:
+        return len(
+            discover_relational_pair_bundles(
+                candidates, verified_pairs={("1", "2"): True}
+            )
+        )
+
+    def test_control_pairs(self) -> None:
+        assert self._count(self._pair()) == 1
+
+    @pytest.mark.parametrize(
+        "bad", [None, 0, -1, float("nan"), float("inf"), True, "x"]
+    )
+    def test_unknown_or_dead_volume_is_dropped(self, bad: Any) -> None:
+        assert self._count(self._pair(volume_24h=bad)) == 0
+
+    def test_absent_volume_field_is_dropped(self) -> None:
+        candidates = self._pair()
+        del candidates[1]["volume_24h"]
+        assert self._count(candidates) == 0
+
+    def test_source_without_volume_still_pairs(self) -> None:
+        assert self._count(self._pair(volume_24h=None, source="odds_api")) == 1
+        assert self._count(self._pair(volume_24h=None, source="polymarket")) == 0
+
+    def test_foreign_election_is_dropped(self) -> None:
+        title = "Will Acme sponsor the French presidential election winner?"
+        assert self._count(self._pair(title=title)) == 0
+
+
+class TestFeedReader:
+    """Runs the real ``feed.py`` scoring loop, which this change does not edit."""
+
+    NOW = datetime(2026, 7, 15, 18, 0, tzinfo=UTC)
+
+    def _market(
+        self, mid: int, title: str, category: str, volume_24h: int | None, source: str
+    ) -> SimpleNamespace:
+        seen = self.NOW - timedelta(minutes=10)
+        outcomes = [
+            SimpleNamespace(
+                id=mid * 10 + i,
+                name=name,
+                display_name=name,
+                current_probability=prob,
+                opening_probability=prob,
+                probability_change_24h=0.0,
+                probability_change_7d=0.0,
+                is_winner=None,
+                resolution_source=None,
+                rank=i + 1,
+                team_id=None,
+                updated_at=seen,
+                last_updated=seen,
+                outcome_metadata=None,
+                external_outcome_id=None,
+                current_yes_bid=None,
+                current_yes_ask=None,
+            )
+            for i, (name, prob) in enumerate(
+                [("Option One", 0.5), ("Option Two", 0.3), ("Option Three", 0.2)]
+            )
+        ]
+        return SimpleNamespace(
+            id=mid,
+            name=title,
+            source=source,
+            sport=None,
+            sport_id=None,
+            sport_name=None,
+            llm_sport_category=category,
+            description="",
+            llm_league=None,
+            llm_gender=None,
+            llm_level=None,
+            category=category,
+            market_tier=1,
+            market_type="outright",
+            status="open",
+            resolution_date=self.NOW + timedelta(days=120),
+            volume=500000,
+            volume_24h=volume_24h,
+            canonical_market_key=None,
+            group_id=None,
+            group_type=None,
+            external_id=f"SYN-{mid}",
+            event_id=None,
+            image_url=None,
+            image_width=None,
+            image_height=None,
+            hook_description=None,
+            hook_generated_at=None,
+            hook_leader_at_generation=None,
+            market_metadata={},
+            curation_score_adj=25,
+            mutually_exclusive=False,
+            updated_at=seen,
+            created_at=self.NOW - timedelta(days=30),
+            commence_time=self.NOW + timedelta(days=120),
+            outcomes=outcomes,
+        )
+
+    async def _rank_scores(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        markets: list[SimpleNamespace],
+        *,
+        switch_on: bool,
+    ) -> dict[int, float]:
+        from app.routes import feed as feed_mod
+        from app.utils import principal_independent_cache as pic
+
+        pic.clear_shared_builds("market_load")
+        if switch_on:
+            monkeypatch.setenv("DISCOVER_BRIDGE2_SCORING", "1")
+        else:
+            monkeypatch.delenv("DISCOVER_BRIDGE2_SCORING", raising=False)
+
+        def _execute(*_args: Any, **_kwargs: Any) -> MagicMock:
+            result = MagicMock()
+            scalars = MagicMock()
+            scalars.all.return_value = [m.id for m in markets]
+            scalars.unique.return_value.all.return_value = markets
+            result.scalars.return_value = scalars
+            result.all.return_value = []
+            return result
+
+        db = AsyncMock()
+        db.execute = AsyncMock(side_effect=_execute)
+        with (
+            patch(
+                "app.routes.feed._external_curator_recall_market_ids",
+                new=AsyncMock(return_value=[]),
+            ),
+            patch(
+                "app.routes.feed._get_canonical_source_counts",
+                new=AsyncMock(return_value={}),
+            ),
+            patch(
+                "app.tasks.redis_state.get_async_redis_client",
+                side_effect=Exception("no redis in test"),
+            ),
+        ):
+            items = await feed_mod._score_futures(
+                db, self.NOW, None, feed_mod.PersonalizationContext()
+            )
+        return {
+            item["data"]["id"]: item["_rank_score"]
+            for item in items
+            if item.get("type") == "futures"
+        }
+
+    @pytest.mark.asyncio
+    async def test_scores_with_the_switch_on_and_off(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        markets = [
+            self._market(
+                1, "French Presidential Election Winner", "politics", VOLUME, "kalshi"
+            ),
+            self._market(2, "OpenAI launches GPT-6 in 2027?", "tech", None, "kalshi"),
+            self._market(
+                3, "Apple releases smart glasses in 2027?", "tech", VOLUME, "kalshi"
+            ),
+            self._market(4, "NFL Super Bowl Winner", "football", None, "odds_api"),
+            self._market(
+                5, "Presidential Election Winner 2028", "politics", VOLUME, "kalshi"
+            ),
+        ]
+        off = await self._rank_scores(monkeypatch, markets, switch_on=False)
+        on = await self._rank_scores(monkeypatch, markets, switch_on=True)
+
+        assert set(off) == set(on) == {1, 2, 3, 4, 5}
+        # Refused: 20 points off, and no boost.
+        assert on[1] == pytest.approx(off[1] - 20.0)
+        assert on[2] == pytest.approx(off[2] - 20.0)
+        # Traded, sportsbook and US national markets are never marked down.
+        assert on[3] > off[3]
+        assert on[4] > off[4]
+        assert on[5] >= off[5]
+
+
+class TestEveryReaderIsKnown:
+    """A new reader has to decide what it does about volume, then be added here."""
+
+    NAMES = frozenset(
+        {
+            "is_discover_junk_v9",
+            "compute_non_fresh_salience_boost",
+            "discover_relational_pair_bundles",
+        }
+    )
+
+    def test_readers_and_what_they_pass(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        found: set[tuple[str, str, bool]] = set()
+        for folder in ("backend/app", "backend/scripts", "tools"):
+            for path in (root / folder).rglob("*.py"):
+                text = path.read_text(encoding="utf-8")
+                if not any(name in text for name in self.NAMES):
+                    continue
+                for node in ast.walk(ast.parse(text)):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id in self.NAMES
+                    ):
+                        passes = any(k.arg == "volume_24h" for k in node.keywords)
+                        found.add((str(path.relative_to(root)), node.func.id, passes))
+        cards = "backend/app/utils/exceptional_discover_cards.py"
+        feed = "backend/app/routes/feed.py"
+        policy = "backend/app/utils/card_explore_policy.py"
+        # #16376 leaves volume out here on purpose, and checks it separately.
+        assert found - {(policy, "is_discover_junk_v9", False)} == {
+            (feed, "is_discover_junk_v9", True),
+            (feed, "compute_non_fresh_salience_boost", True),
+            (cards, "is_discover_junk_v9", True),
+        }
+
+    def test_taste_arena_keeps_its_own_filter(self) -> None:
+        from app.services.taste_arena_service import _is_disallowed_arena_market_title
+
+        for title in (
+            "French Presidential Election Winner",
+            "UK General Election Winner",
+            "Next German federal election winner?",
+            "Canadian Federal Election Winner",
+            "Australian parliamentary election winner",
+        ):
+            assert _is_disallowed_arena_market_title(title, "Politics")

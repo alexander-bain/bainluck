@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Mapping, Sequence
+from enum import Enum
+from functools import lru_cache
+from typing import Any, Final, Mapping, Sequence
 
+from app.utils.capture_census import NO_VOLUME_SOURCES
 from app.utils.daily_label_set import is_placeholder_card_text
 from app.utils.graded_card import (
     is_complement_pair,
@@ -1178,6 +1181,179 @@ _LOCAL_MAYOR_RE = re.compile(
 )
 _DISTRICT_CODE_RE = re.compile(r"\b[A-Z]{2}-\d{1,2}\b")
 
+# Foreign national elections (#16380). A country name is never enough: it has to
+# sit beside the office or the election, so "Will France win the World Cup?" and
+# "Will Jim Jordan run for president?" are not touched. "Georgia" is left out of
+# the country list because US presidential markets name the state. Its
+# parliamentary elections are still caught, since no US state has a parliament.
+_FOREIGN_COUNTRY = (
+    r"(?:afghan(?:istan)?|albanian?|algerian?|andorran?|angolan?|"
+    r"antigua(?:\s+and\s+barbuda)?|argentin(?:a|e|ian)|armenian?|australian?|"
+    r"austrian?|azerbaijani?|bahamas|bahamian|bahraini?|bangladeshi?|"
+    r"barbad(?:os|ian)|belarus(?:ian)?|belgi(?:um|an)|belize(?:an)?|benin(?:ese)?|"
+    r"bhutan(?:ese)?|bolivian?|bosnian?(?:\s+and\s+herzegovina)?|botswana|"
+    r"brazil(?:ian)?|brit(?:ain|ish)|brunei|bulgarian?|burkina\s+faso|burundi(?:an)?|"
+    r"cabo\s+verde|cape\s+verde(?:an)?|cambodian?|cameroon(?:ian)?|canad(?:a|ian)|"
+    r"central\s+african(?:\s+republic)?|chad(?:ian)?|chile(?:an)?|chin(?:a|ese)|"
+    r"colombian?|comor(?:os|ian)|congo(?:lese)?|costa\s+rican?|c[oô]te\s+d['’]ivoire|"
+    r"ivory\s+coast|ivorian|croat(?:ia|ian)|cuban?|cypr(?:us|iot)|czech(?:ia)?|"
+    r"czech\s+republic|danish|denmark|djibouti(?:an)?|dominican?(?:\s+republic)?|"
+    r"dutch|ecuador(?:ian|ean)?|egypt(?:ian)?|el\s+salvador|salvadoran|"
+    r"england|english|equatorial\s+guinea|eritrean?|estonian?|eswatini|"
+    r"ethiopian?|european\s+union|fiji(?:an)?|finland|finnish|france|french|"
+    r"gabon(?:ese)?|gambian?|georgian|germany?|german|ghana(?:ian)?|greece|greek|"
+    r"grenad(?:a|ian)|guatemalan?|guinea(?:[-\s]bissau|n)?|guyan(?:a|ese)|haiti(?:an)?|"
+    r"hondura(?:s|n)|hong\s+kong|hungar(?:y|ian)|iceland(?:ic)?|indian?|"
+    r"indonesian?|iran(?:ian)?|iraqi?|ireland|irish|israeli?|ital(?:y|ian)|"
+    r"jamaican?|japan(?:ese)?|jordan(?:ian)?|kazakh(?:stan)?|kenyan?|kiribati|"
+    r"korean?|kosov(?:o|ar|an)|kuwaiti?|kyrgyz(?:stan)?|lao(?:s|tian)|latvian?|"
+    r"leban(?:on|ese)|lesotho|liberian?|libyan?|liechtenstein|lithuanian?|"
+    r"luxembourg|maca[ou]|madagascar|malawi(?:an)?|malaysian?|maldiv(?:es|ian)|"
+    r"mali(?:an)?|malt(?:a|ese)|marshall\s+islands|mauritanian?|mauriti(?:us|an)|"
+    r"(?<!new\s)mexic(?:o|an)|micronesian?|moldovan?|monaco|mongolian?|"
+    r"montenegr(?:o|in)|morocc(?:o|an)|mozambi(?:que|can)|myanmar|burmese|"
+    r"namibian?|nauru|nepal(?:ese|i)?|netherlands|new\s+zealand|nicaraguan?|"
+    r"niger(?:ien)?|nigerian?|macedonian?|norw(?:ay|egian)|omani?|pakistani?|palau|"
+    r"palestin(?:e|ian)|panama(?:nian)?|papua\s+new\s+guinea|paraguay(?:an)?|"
+    r"peru(?:vian)?|philippines?|filipino|pol(?:and|ish)|portug(?:al|uese)|qatari?|"
+    r"romanian?|russian?|rwandan?|saint\s+(?:kitts\s+and\s+nevis|lucia|"
+    r"vincent\s+and\s+the\s+grenadines)|(?<!american\s)samoan?|san\s+marino|"
+    r"sao\s+tome\s+and\s+principe|saudi(?:\s+arabian?)?|scot(?:land|tish)|"
+    r"senegal(?:ese)?|serbian?|seychelles|sierra\s+leone|singapore(?:an)?|"
+    r"slovak(?:ia|ian)?|sloven(?:ia|e|ian)|solomon\s+islands|somali(?:a|land)?|"
+    r"south\s+african?|spain|spanish|sri\s+lankan?|sudan(?:ese)?|surinam(?:e|ese)|"
+    r"swed(?:en|ish)|swiss|switzerland|syrian?|taiwan(?:ese)?|tajik(?:istan)?|"
+    r"tanzanian?|thai(?:land)?|timor[-\s]leste|togo(?:lese)?|tongan?|"
+    r"trinidad\s+and\s+tobago|tunisian?|turk(?:ey|ish|menistan)|t[uü]rkiye|tuvalu|"
+    r"ugandan?|ukrain(?:e|ian)|united\s+arab\s+emirates|uae|u\.?k\.?|"
+    r"united\s+kingdom|uruguay(?:an)?|uzbek(?:istan)?|vanuatu|vatican(?:\s+city)?|"
+    r"venezuelan?|vietnam(?:ese)?|wales|welsh|yemeni?|zambian?|zimbabwe(?:an)?)"
+    r"(?:['’]s?)?"
+)
+_FOREIGN_LEGISLATURE = (
+    r"(?:parliament(?:ary)?|bundestag|bundesrat|knesset|lok\s+sabha|rajya\s+sabha|"
+    r"riksdag|folketing|storting|sejm|d[aá]il|duma|senedd|holyrood|"
+    r"house\s+of\s+commons|national\s+assembly)"
+)
+_FOREIGN_PARTY = (
+    r"(?:labour|tory|tories|conservative\s+party|liberal\s+party|"
+    r"liberal\s+democrats?|lib\s+dems?|reform\s+uk|snp|plaid\s+cymru|ndp|"
+    r"bloc\s+qu[eé]b[eé]cois|likud|ldp|cdu|csu|spd|afd|national\s+rally|fidesz|"
+    r"fianna\s+f[aá]il|fine\s+gael|sinn\s+f[eé]in|bjp|kuomintang)(?:\s+party)?"
+)
+# Words that may sit between a country and "election". Bounded on use.
+_ELECTION_WORD = (
+    r"(?:next|upcoming|20\d\d|federal|general|national|parliamentary|presidential|"
+    r"legislative|snap|early|senate|assembly|lower\s+house|upper\s+house|leadership)"
+)
+_HEAD_OF_GOVERNMENT = (
+    rf"(?:(?:{_FOREIGN_COUNTRY}\s+)?prime\s+minister"
+    rf"(?:\s+of\s+(?:the\s+)?{_FOREIGN_COUNTRY})?|taoiseach|"
+    rf"{_FOREIGN_COUNTRY}\s+(?:pm|chancellor|premier)|"
+    rf"(?:pm|chancellor|premier)\s+of\s+(?:the\s+)?{_FOREIGN_COUNTRY}|"
+    rf"{_FOREIGN_PARTY}\s+leader|"
+    rf"leader\s+of\s+(?:the\s+)?(?:{_FOREIGN_COUNTRY}\s+)?{_FOREIGN_PARTY})"
+)
+_FOREIGN_PRESIDENT = (
+    rf"(?:{_FOREIGN_COUNTRY}\s+president|"
+    rf"president\s+of\s+(?:the\s+)?{_FOREIGN_COUNTRY})"
+)
+_FOREIGN_NATIONAL_ELECTION_RE = re.compile(
+    r"\b(?:"
+    # A named country's election, presidency or parliament.
+    rf"{_FOREIGN_COUNTRY}\s+(?:{_ELECTION_WORD}\s+){{0,4}}elections?|"
+    rf"{_FOREIGN_COUNTRY}\s+(?:{_ELECTION_WORD}\s+){{0,2}}presidency|"
+    rf"{_FOREIGN_COUNTRY}\s+(?:{_ELECTION_WORD}\s+){{0,2}}presidential\s+"
+    r"(?:race|run-?off|winner|nominee|candidate|primary|contest|first|second)|"
+    rf"{_FOREIGN_COUNTRY}\s+next\s+(?:president|prime\s+minister|chancellor)|"
+    r"elections?\s+(?:winner\s+)?(?:in|of)\s+(?:the\s+)?"
+    rf"{_FOREIGN_COUNTRY}|"
+    # Institutions the United States does not have.
+    r"snap\s+(?:general\s+|federal\s+|parliamentary\s+)?elections?|"
+    rf"{_FOREIGN_LEGISLATURE}\s+(?:general\s+)?(?:elections?|seats?|majority|winner)|"
+    r"(?:seats?|majority|control)\s+(?:\w+\s+){0,4}(?:in|of)\s+(?:the\s+)?"
+    rf"(?:next\s+|new\s+)?(?:{_FOREIGN_COUNTRY}\s+)?{_FOREIGN_LEGISLATURE}|"
+    # Who gets, or loses, the top job. Losing it counts for prime ministers and
+    # party leaders only: "Putin out as President?" is a world headline.
+    rf"next\s+(?:{_HEAD_OF_GOVERNMENT}|{_FOREIGN_PRESIDENT})|"
+    r"(?:become|becomes|elected(?:\s+as)?|sworn\s+in\s+as|inaugurated(?:\s+as)?)\s+"
+    rf"(?:the\s+)?(?:next\s+)?(?:{_HEAD_OF_GOVERNMENT}|{_FOREIGN_PRESIDENT})|"
+    r"(?:be|remain|out\s+as|resign\s+as|removed\s+as|ousted\s+as|replaced\s+as|"
+    rf"step\s+down\s+as|cease\s+to\s+be)\s+(?:the\s+)?{_HEAD_OF_GOVERNMENT}|"
+    rf"{_HEAD_OF_GOVERNMENT}\s+(?:after|following|winner|race|elections?)|"
+    # Party leadership.
+    rf"{_FOREIGN_PARTY}(?:['’]s)?\s+leadership|"
+    rf"leadership\s+of\s+(?:the\s+)?(?:{_FOREIGN_COUNTRY}\s+)?{_FOREIGN_PARTY}|"
+    rf"{_FOREIGN_COUNTRY}\s+(?:[\w'’]+\s+){{0,2}}party\s+(?:leadership|leader)"
+    r")\b",
+    re.IGNORECASE,
+)
+# Foreign policy that mentions a foreign vote, such as "Will the US recognize the
+# Venezuelan election results?", is a world headline and not an election market.
+_FOREIGN_VOTE_DIPLOMACY_RE = re.compile(
+    r"\b(?:recogni[sz]\w*|interfer\w*|meddl\w*)\b", re.IGNORECASE
+)
+# Cheap first test, so most titles never reach the long pattern.
+_ELECTION_HINT_RE = re.compile(
+    r"elect|presiden|minister|taoiseach|chancellor|premier|\bpm\b|leader|seat|"
+    r"majority|control",
+    re.IGNORECASE,
+)
+
+
+@lru_cache(maxsize=8192)
+def _is_foreign_national_election(title: str) -> bool:
+    """A non-US national election, head-of-government or party-leadership market."""
+    if not _ELECTION_HINT_RE.search(title):
+        return False
+    if _FOREIGN_VOTE_DIPLOMACY_RE.search(title):
+        return False
+    return bool(_FOREIGN_NATIONAL_ELECTION_RE.search(title))
+
+
+class _VolumeNotGiven(Enum):
+    """Marks a call that says nothing about volume, unlike one that passes None."""
+
+    NOT_GIVEN = "not_given"
+
+
+_VOLUME_NOT_GIVEN: Final = _VolumeNotGiven.NOT_GIVEN
+
+# Sportsbook and golf-model markets never carry a volume. A caller that does not
+# say where a market came from cannot be refused for a missing volume when the
+# market could be one of theirs: any sport, no usable category, or the US
+# presidential race, which the sportsbook feed also lists.
+_SPORTSBOOK_CATEGORIES: frozenset[str] = _SPORTS_CAT_TOKENS | {
+    "",
+    "other",
+    "football",
+    "basketball",
+    "baseball",
+    "hockey",
+    "motorsports",
+    "aussierules",
+    "horse_racing",
+    "olympics",
+    "lacrosse",
+    "chess",
+    "poker",
+    "darts",
+}
+_US_PRESIDENTIAL_WINNER_RE = re.compile(
+    r"^\s*(?:20\d\d\s+)?(?:(?:u\.?s\.?|united\s+states)\s+)?"
+    r"presidential\s+elections?\s+winner(?:\s+20\d\d)?\s*\??\s*$",
+    re.IGNORECASE,
+)
+
+
+def _may_lack_volume(title: str, category: str, source: str) -> bool:
+    if source:
+        return source in NO_VOLUME_SOURCES
+    return category in _SPORTSBOOK_CATEGORIES or bool(
+        _US_PRESIDENTIAL_WINNER_RE.match(title)
+    )
+
+
 _SALIENT_CATEGORIES: frozenset[str] = frozenset(
     {
         "culture",
@@ -1338,15 +1514,26 @@ def is_discover_junk_v9(
     title: str,
     category: str = "",
     *,
-    volume_24h: float | None = None,
+    volume_24h: float | None | _VolumeNotGiven = _VOLUME_NOT_GIVEN,
     outcome_labels: Sequence[str] = (),
+    source: str = "",
 ) -> bool:
-    """Return True for low-value Discover market shapes (pure, zero-LLM)."""
+    """Return True for low-value Discover market shapes (pure, zero-LLM).
+
+    Leaving ``volume_24h`` out says nothing about volume, for callers that only
+    have a title. Passing ``None`` says the market has no recorded volume, which
+    is refused: both prediction-market importers store a true zero as NULL. Pass
+    ``source`` when it is known, so markets that never carry a volume are spared.
+    """
     title_s = _collapse_ws(title)
     if not title_s or is_placeholder_card_text(title_s):
         return True
 
-    if volume_24h is not None and not isinstance(volume_24h, bool):
+    cat_low = _collapse_ws(category).lower()
+    if volume_24h is None or isinstance(volume_24h, bool):
+        if not _may_lack_volume(title_s, cat_low, _collapse_ws(source).lower()):
+            return True
+    elif not isinstance(volume_24h, _VolumeNotGiven):
         try:
             vol_f = float(volume_24h)
         except (TypeError, ValueError):
@@ -1354,7 +1541,6 @@ def is_discover_junk_v9(
         if not math.isfinite(vol_f) or vol_f <= 0.0:
             return True
 
-    cat_low = _collapse_ws(category).lower()
     is_sports_cat = any(tok in _SPORTS_CAT_TOKENS for tok in re.split(r"[\s_/:-]+", cat_low))
 
     # 1. Unlinked vs. game matchups.
@@ -1416,17 +1602,19 @@ def is_discover_junk_v9(
     if _DISTRICT_CODE_RE.search(title_s):
         return True
 
-    return False
+    # 6. Foreign national elections.
+    return _is_foreign_national_election(title_s)
 
 
 def compute_non_fresh_salience_boost(
     title: str,
     category: str = "",
     *,
-    volume_24h: float | None = None,
+    volume_24h: float | None | _VolumeNotGiven = _VOLUME_NOT_GIVEN,
     top_prob: float | None = None,
     is_fun_flagged: bool = False,
     outcome_labels: Sequence[str] = (),
+    source: str = "",
 ) -> float:
     """Deterministic Discover salience lift bounded to ``[0.0, 18.0]``.
 
@@ -1438,6 +1626,7 @@ def compute_non_fresh_salience_boost(
         category,
         volume_24h=volume_24h,
         outcome_labels=outcome_labels,
+        source=source,
     ):
         return 0.0
 
@@ -1461,7 +1650,7 @@ def compute_non_fresh_salience_boost(
         score += 2.5
 
     # Positive volume boost (0..3.0).
-    if volume_24h is not None and not isinstance(volume_24h, bool):
+    if volume_24h is not None and not isinstance(volume_24h, (bool, _VolumeNotGiven)):
         try:
             vol_f = float(volume_24h)
         except (TypeError, ValueError):
@@ -1606,9 +1795,7 @@ def discover_relational_pair_bundles(
         vol_f: float | None = None
         if raw_vol is not None and not isinstance(raw_vol, bool):
             try:
-                parsed_vol = float(raw_vol)
-                if math.isfinite(parsed_vol):
-                    vol_f = parsed_vol
+                vol_f = float(raw_vol)
             except (TypeError, ValueError):
                 continue
         raw_outcomes = entry.get("outcome_labels") or ()
@@ -1617,6 +1804,7 @@ def discover_relational_pair_bundles(
             raw_category,
             volume_24h=vol_f,
             outcome_labels=raw_outcomes if isinstance(raw_outcomes, Sequence) and not isinstance(raw_outcomes, (str, bytes)) else (),
+            source=_collapse_ws(entry.get("source")),
         ):
             continue
         try:
