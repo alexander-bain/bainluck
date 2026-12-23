@@ -73,6 +73,8 @@ function advanceStagedDeckProgress(
   if (!deck || deck.mode !== "staged_wave" || alreadyCountedInUi) return deck;
   const prevAnswered = deck.answered_cards ?? deck.completed_cards ?? 0;
   const total = deck.total_cards ?? prevAnswered + 2;
+  // Each Taste Arena turn grades a pair of 2 cards; clear unconfirmed remaining,
+  // unpaired, and offered-unanswered counts until the server returns an updated deck.
   const nextAnswered = Math.min(total, prevAnswered + 2);
   return {
     ...deck,
