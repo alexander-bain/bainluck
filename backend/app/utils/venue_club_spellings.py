@@ -81,8 +81,9 @@ VENUE_CLUB_SPELLINGS: dict[str, str] = {
     # #15983: Men's college basketball spelling — ESPN "UT Martin Skyhawks"
     # vs Odds API "Tenn-Martin Skyhawks" (event 15362825).
     "UT Martin Skyhawks": "Tenn-Martin Skyhawks",
-    # #15983: the same schools `name_normalization._CLUB_NAME_ALIASES` names, so a
-    # venue's markets reach the row and two rows show as one card.
+    # #15983: the other college spellings the nightly schedule check already read as one
+    # school (`schedule_sentinel._COLLEGE_NAME_FOLDS`), plus two seen since. ESPN prints
+    # one side, the sportsbook feed the other.
     "UAlbany Great Danes": "Albany Great Danes",
     "Cal State Bakersfield Roadrunners": "Bakersfield Roadrunners",
     "CSU Fullerton Titans": "Cal State Fullerton Titans",
@@ -108,6 +109,33 @@ VENUE_CLUB_SPELLINGS: dict[str, str] = {
     "HNK Hajduk Split": "Hajduk Split",
     "Omonia Nicosia": "Omonoia FC",
 }
+
+#: The colleges above whose two names share too few words for the event registry's name
+#: check, so ESPN's game was stored beside the row with the prices (#15983). The registry
+#: asks for these, and nothing that repairs a row does: a repair needs ESPN's own
+#: evidence, not our list (#10599). The other listed colleges already pass that check.
+_REGISTRY_COLLEGES = ("GW Revolutionaries", "IUPUI Jaguars", "Long Island University Sharks")
+_OTHER_COLLEGE_NAME: dict[str, str] = {
+    name.lower(): other
+    for listed in _REGISTRY_COLLEGES
+    for name, other in (
+        (listed, VENUE_CLUB_SPELLINGS[listed]),
+        (VENUE_CLUB_SPELLINGS[listed], listed),
+    )
+}
+
+
+def other_college_names(home: str, away: str) -> list[tuple[str, str]]:
+    """The same two teams with a listed college written its other way (#15983).
+
+    Whole names, nickname included. Empty for every other pair of teams.
+    """
+    ways = []
+    for name in (home, away):
+        other = _OTHER_COLLEGE_NAME.get(" ".join((name or "").lower().split()))
+        ways.append((name, other) if other else (name,))
+    return [(h, a) for h in ways[0] for a in ways[1]][1:]
+
 
 #: Sport-scoped whole-name spellings where one side is a single city or club
 #: word (e.g. EuroLeague "Barcelona" vs "FC Barcelona Bàsquet"). Scoped by

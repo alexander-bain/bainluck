@@ -175,23 +175,6 @@ _CLUB_NAME_ALIASES: dict[str, str] = {
     # #15983: Men's college basketball spelling — ESPN "UT Martin Skyhawks"
     # vs Odds API "Tenn-Martin Skyhawks" (event 15362825).
     "ut martin skyhawks": "tenn-martin skyhawks",
-    # #15983: the other college spellings the nightly schedule check already read as
-    # one school (`schedule_sentinel._COLLEGE_NAME_FOLDS`), plus three seen since.
-    # ESPN prints one side, the sportsbook feed the other. LIU, GW and IUPUI matched
-    # nothing, so ESPN's game could not join the row with the prices; the rest matched
-    # only because two words of three agree. Whole names, nickname included.
-    "ualbany great danes": "albany great danes",
-    "cal state bakersfield roadrunners": "bakersfield roadrunners",
-    "csu bakersfield roadrunners": "bakersfield roadrunners",
-    "csu fullerton titans": "cal state fullerton titans",
-    "csu northridge matadors": "cal state northridge matadors",
-    "long island university sharks": "liu sharks",
-    "gw revolutionaries": "george washington revolutionaries",
-    "iupui jaguars": "iu indianapolis jaguars",
-    "grand canyon antelopes": "grand canyon lopes",
-    "massachusetts-lowell river hawks": "umass lowell river hawks",
-    "cal baptist lancers": "california baptist lancers",
-    "n colorado bears": "northern colorado bears",
     # #13594: UEFA Europa League / Conference League club spellings where Odds API,
     # Polymarket, and Kalshi rows split (measured Nov 26, 2026). Note: Inter Milan
     # / Internazionale stays OUT of _CLUB_NAME_ALIASES per #6215 / #7441 tests.
@@ -590,16 +573,6 @@ _TOKEN_TRAILING_PERIOD_RE = re.compile(r"\.(?=\s|$)")
 # 2026-09-25 were two rows each, the Kalshi one timed hours after the match.
 _PAIR_SLASH_RE = re.compile(r"\s*/\s*")
 
-# #13834: one school, two spellings of its state. Our rows print "Hawai'i Rainbow
-# Warriors" (ESPN and the sportsbook feed), Kalshi and Polymarket print "Hawaii",
-# and the two words share no token. So the two-team check refused both venues'
-# markets for every Hawai'i home game and its page said it had none.
-#
-# ONE WORD, not a rule about apostrophes: with every apostrophe dropped, "Queen's
-# Park" reads as the start of "Queens Park Rangers". Hawai'i Hilo and Hawai'i
-# Pacific are other schools and keep the mark, so "Hawaii" still does not reach them.
-_HAWAII_RE = re.compile(r"\bhawai'i\b(?![\s-]+(?:hilo|pacific)\b)")
-
 
 def expand_trailing_state_abbrev(name: str) -> str:
     """Expand a trailing "St."/"St" abbreviation to "State".
@@ -638,9 +611,8 @@ def normalize_team_name_for_matching(name: str) -> str:
         "Youngstown St Penguins" -> "youngstown state penguins"
         "St. Louis Cardinals"    -> "st louis cardinals"
         "Alcaraz / Mensik"       -> "alcaraz/mensik"
-        "Hawai'i Rainbow Warriors" -> "hawaii rainbow warriors"
     """
-    normalized = _HAWAII_RE.sub("hawaii", normalize_name(name))
+    normalized = normalize_name(name)
     if not normalized:
         return ""
     normalized = _TOKEN_TRAILING_PERIOD_RE.sub("", normalized)

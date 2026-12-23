@@ -18,7 +18,7 @@ from app.utils.name_normalization import (
     expand_city_abbreviations,
     expand_trailing_state_abbrev as _expand_trailing_state_abbrev,
     normalize_name as _normalize_name,
-    normalize_team_name_for_matching as _normalize_for_matching,
+    normalize_team_name_for_matching,
 )
 from app.utils.sport_keys import (
     KALSHI_GAME_TICKER_PREFIXES as _KALSHI_GAME_TICKER_PREFIXES,
@@ -29,6 +29,26 @@ from app.utils.sport_keys import (
 )
 
 logger = logging.getLogger(__name__)
+
+# #13834: one school, two spellings of its state. Our rows print "Hawai'i Rainbow
+# Warriors" (ESPN and the sportsbook feed), Kalshi and Polymarket print "Hawaii",
+# and the two words share no token. So the two-team check refused both venues'
+# markets for every Hawai'i home game and its page said it had none.
+#
+# ONE WORD, not a rule about apostrophes: with every apostrophe dropped, "Queen's
+# Park" reads as the start of "Queens Park Rangers". Hawai'i Hilo and Hawai'i
+# Pacific are other schools and keep the mark, so "Hawaii" still does not reach them.
+_HAWAII_RE = re.compile(r"\bhawai'i\b(?![\s-]+(?:hilo|pacific)\b)")
+
+
+def _normalize_for_matching(name: str) -> str:
+    """The shared name form, with "Hawai'i" read as "Hawaii" (#13834).
+
+    HERE and not in ``name_normalization``, because this module only asks whether a
+    venue's market is about one of our games. The repair that writes a final score
+    reads the shared form, and a spelling list is not the proof it needs (#10599).
+    """
+    return _HAWAII_RE.sub("hawaii", normalize_team_name_for_matching(name))
 
 
 # ── Win-prob blend eligibility ───────────────────────────────────────────────

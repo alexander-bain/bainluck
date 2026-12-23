@@ -983,9 +983,9 @@
    "cause": "ONE-SCHOOL-TWO-SPELLINGS-HID-THE-EVENT",
    "why": "The artifact recorded `correct_event_id: null` for this `a-no-event` pair on 2026-09-02, but the game was on the board: event 14793426 is UNLV Rebels @ Hawaii Rainbow Warriors, in this pair's own frozen candidate list. Kalshi titled the market \"Hawai'i\" and our football row prints \"Hawaii\". The two words share no token, so the matcher's two-team check and the artifact's '2+-token check' both read them as two schools. Null recorded our own spelling gap as an absence. #13834 reads the two spellings as one school, and the matcher now chooses this event.",
    "evidence": [
-    "Re-runnable offline: in tests/fixtures/matching_golden_inputs.json, market 59172948 is Kalshi KXNCAAFGAME-26SEP05UNLVHAW (\"UNLV vs Hawai'i\"), whose ticker states the date and both schools. Its candidate event 14793426 is UNLV Rebels @ Hawaii Rainbow Warriors, americanfootball_ncaaf, starting 2026-09-06 02:00Z (the evening of Sep 5 in Honolulu), with a sportsbook schedule id. It is the only candidate that carries both schools.",
+    "Re-runnable offline: in tests/fixtures/matching_golden_inputs.json, market 59172948 is Kalshi KXNCAAFGAME-26SEP05UNLVHAW (\"UNLV vs Hawai'i\"), whose ticker states the date and both schools. Its candidate event 14793426 is UNLV Rebels @ Hawaii Rainbow Warriors, americanfootball_ncaaf, starting 2026-09-06 02:00Z (4 PM on Sep 5 in Honolulu), with a sportsbook schedule id. It is the only candidate that carries both schools.",
     "The market's two sides are 'UNLV' and 'Hawai'i' and the event's are 'UNLV Rebels' and 'Hawaii Rainbow Warriors', one on each side of the event, so this is a name identity and not a token overlap.",
-    "The replay in tests/test_matching_golden_set_2706.py chooses event 14793426 at the pair's own decision clock, and chooses nothing when `_HAWAII_RE` in app/utils/name_normalization.py is taken out."
+    "The replay in tests/test_matching_golden_set_2706.py chooses event 14793426 at the pair's own decision clock, and chooses nothing when `_HAWAII_RE` in app/utils/prediction_market_matching.py is taken out."
    ]
   }
  ]

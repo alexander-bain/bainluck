@@ -5,9 +5,10 @@ share, so ESPN's "Long Island University Sharks" and the sportsbook feed's "LIU
 Sharks" became two rows. And its ticket went on naming the first game it ever
 found while each night's comment held only a count.
 
-Here every spelling the check folds is one school to the three places that decide:
-the strict team check (ingest), the display fold (lists) and the venue link
-(markets). Invented ids, dates in 2020.
+Here every spelling the check folds is one school to the three places that need it:
+the event registry (ESPN's game joins the row with the prices), the display fold
+(lists) and the venue link (markets). The repair that writes a final score is not one
+of them, and its answers are pinned below. Invented ids, dates in 2020.
 """
 
 import importlib
@@ -20,8 +21,9 @@ import pytest
 from app.services import event_registry
 from app.services.event_registry import EventClaim
 from app.utils.event_twin_fold import fold_twin_events
-from app.utils.name_normalization import names_match
 from app.utils.prediction_market_matching import _fuzzy_team_match
+from app.utils.venue_club_spellings import other_college_names
+from scripts.repair_event_final_scores import _names_match_strict
 
 # The package exports the scheduled task under this name; the module is what we test.
 ss = importlib.import_module("app.tasks.schedule_sentinel")
@@ -57,6 +59,8 @@ SPELLINGS = [
     ("Northern Colorado Bears", "N Colorado Bears", "Colorado Buffaloes"),
 ]
 two_spellings = pytest.mark.parametrize("espn, ours, other_school", SPELLINGS)
+#: The three the event registry asks for by their other name.
+LISTED = [s for s in SPELLINGS if s[1].split()[0] in ("LIU", "GW", "IUPUI")]
 
 
 def _row(event_id, away, home="Penn State Nittany Lions", start=TIP_OFF, **ids):
@@ -91,8 +95,6 @@ def _one_card(away_a, away_b, start_b=TIP_OFF):
 
 @two_spellings
 def test_two_spellings_are_one_school(espn, ours, other_school):
-    assert names_match(espn, ours, allow_token_overlap=False)
-    assert names_match(ours, espn, allow_token_overlap=False)
     assert _fuzzy_team_match(espn, ours) and _fuzzy_team_match(ours, espn)
     assert _one_card(espn, ours)
 
@@ -100,7 +102,6 @@ def test_two_spellings_are_one_school(espn, ours, other_school):
 @two_spellings
 def test_a_different_school_stays_apart(espn, ours, other_school):
     for name in (espn, ours):
-        assert not names_match(name, other_school, allow_token_overlap=False)
         assert not _fuzzy_team_match(name, other_school)
         assert not _one_card(name, other_school)
 
@@ -118,34 +119,77 @@ def test_the_nightly_check_holds_no_spelling_the_product_lacks():
 
 
 class _Session:
-    """The registry's lock statement, then its candidate rows."""
+    """The registry's lock statement, then its candidate rows, each time it asks."""
 
-    def __init__(self, rows):
-        self.answers = [[], rows]
+    def __init__(self, *rows):
+        self.rows, self.asked = list(rows), 0
 
-    async def execute(self, _statement):
-        rows = self.answers.pop(0)
+    async def execute(self, statement):
+        rows = [] if "advisory" in str(statement) else self.rows
+        self.asked += bool(rows)
         return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "espn, ours",
-    [(e, o) for e, o, _ in SPELLINGS if o.split()[0] in ("LIU", "GW", "IUPUI")],
-)
-async def test_espns_game_joins_the_sportsbook_row(espn, ours):
-    """The three that matched nothing: each of these games was stored twice."""
-    row = _row(2, ours, external_id="book-2")
+async def _joined(espn_away, *rows, home="Penn State Nittany Lions", start=TIP_OFF):
+    """The rows ESPN's scheduled game is put on, and how often the rows were read."""
+    session = _Session(*rows)
     found = await event_registry._structured_matches(
-        _Session([row]),
+        session,
         1,
-        row.home_team_name,
-        espn,
-        TIP_OFF,
+        home,
+        espn_away,
+        start,
         claim=EventClaim("espn", "made-up-1", schedule_derived=True),
         same_game_only=True,
     )
-    assert [event.id for event in found] == [2]
+    return [event.id for event in found], session.asked
+
+
+@pytest.mark.asyncio
+@two_spellings
+async def test_espns_game_joins_the_sportsbook_row(espn, ours, other_school):
+    """LIU, GW and IUPUI matched nothing: each of their games was stored twice."""
+    assert (await _joined(espn, _row(2, ours, external_id="book-2")))[0] == [2]
+    assert (await _joined(ours, _row(2, espn, external_id="book-2")))[0] == [2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("espn, ours, other_school", LISTED)
+async def test_the_other_name_never_reaches_another_school(espn, ours, other_school):
+    for name in (espn, ours):
+        row = _row(2, other_school, external_id="book-2")
+        assert (await _joined(name, row))[0] == []
+
+
+@pytest.mark.asyncio
+async def test_the_other_name_is_asked_under_every_rule_of_the_first():
+    liu, ours = "Long Island University Sharks", "LIU Sharks"
+    # The day before: a different game.
+    early = _row(2, ours, start=TIP_OFF - timedelta(days=1), external_id="book-2")
+    assert (await _joined(liu, early))[0] == []
+    # The row already holds another ESPN game.
+    assert (await _joined(liu, _row(2, ours, espn_id="made-up-9")))[0] == []
+    # The other team must agree too.
+    row = _row(2, ours, home="Ohio State Buckeyes", external_id="book-2")
+    assert (await _joined(liu, row))[0] == []
+    # Both teams listed, both written the other way.
+    row = _row(2, ours, home="IUPUI Jaguars", external_id="book-2")
+    assert (await _joined(liu, row, home="IU Indianapolis Jaguars"))[0] == [2]
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_matches_as_given_is_never_asked_again():
+    row = _row(2, "LIU Sharks", external_id="book-2")
+    assert await _joined("LIU Sharks", row) == ([2], 1)
+    # Not a listed college: one read, whatever the answer.
+    assert await _joined("Harbor Gulls", row) == ([], 1)
+    assert other_college_names("Harbor Gulls", "Ridge Otters") == []
+
+
+@pytest.mark.parametrize("espn, ours, other_school", LISTED)
+def test_the_score_repair_gets_no_new_proof(espn, ours, other_school):
+    """#10599: before a final score is written, ESPN's own evidence names the team."""
+    assert not _names_match_strict(ours, espn)
 
 
 # ── the nightly check says which games ───────────────────────────────────────

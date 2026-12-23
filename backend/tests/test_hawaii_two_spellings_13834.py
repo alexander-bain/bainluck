@@ -23,6 +23,7 @@ from app.utils.prediction_market_matching import (
     _names_both_sides,
     extract_matchup_with_ticker_fallback,
 )
+from scripts.repair_event_final_scores import _names_could_describe_same_team
 
 HAWAII = "Hawai'i Rainbow Warriors"
 NOW = datetime(2020, 11, 26, 4, 0, tzinfo=timezone.utc)
@@ -75,6 +76,11 @@ def test_the_womens_team_reads_the_same_way():
 )
 def test_a_different_team_stays_apart(venue, ours):
     assert not _fuzzy_team_match(venue, ours)
+
+
+def test_the_score_repair_reads_names_as_before():
+    """The word is folded where markets look for games, not where a score is proven."""
+    assert not _names_could_describe_same_team("Hawaii Rainbow Warriors", HAWAII)
 
 
 def test_the_lookup_asks_for_both_spellings():
