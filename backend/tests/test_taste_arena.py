@@ -1237,7 +1237,10 @@ def test_served_duels_evicts_by_explicit_insertion_order_under_sorted_keys_json(
     dealt_ids: list[str] = []
     with (
         _patch_store(_sorting_read, fake_publish, fake_cas),
-        patch.object(svc.secrets, "token_hex", side_effect=tokens),
+        # The service's own name for the library, never the library's function: that one
+        # is shared by the whole test process, and on Dec 23 something else in it took one
+        # of these 21, so the last deal had none left and master went red (#992).
+        patch.object(svc, "secrets", SimpleNamespace(token_hex=MagicMock(side_effect=tokens))),
     ):
         client = TestClient(app)
         for _ in range(21):
