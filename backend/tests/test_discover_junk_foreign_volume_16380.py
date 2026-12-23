@@ -311,6 +311,24 @@ class TestWordOrderNeverChangesTheAnswer:
         )
         assert [title for title, junk in answers.items() if junk] == []
 
+    @pytest.mark.parametrize(
+        "who",
+        ["a woman", "a former mayor", "someone under 50", "an opposition candidate"],
+    )
+    def test_who_gets_the_job_is_refused_with_either_half_first(
+        self, who: str, country: str
+    ) -> None:
+        person_first = self._answers(f"Will {who} be {{}}?", NEXT_LEADERS, country)
+        office_first = self._answers(f"Will {{}} be {who}?", NEXT_LEADERS, country)
+        answers = {**person_first, **office_first}
+        assert [title for title, junk in answers.items() if not junk] == []
+
+    def test_where_the_next_leader_comes_from_is_refused(self, country: str) -> None:
+        answers = self._answers(
+            "Will {} come from the governing party?", NEXT_LEADERS, country
+        )
+        assert [title for title, junk in answers.items() if not junk] == []
+
 
 def test_no_word_order_changes_any_answer() -> None:
     """Says nothing about which answer is right. The tests above and below do."""
@@ -770,6 +788,23 @@ class TestPairBundleReader:
         title = "Will Acme sponsor the French presidential election winner?"
         assert self._count(self._pair(title=title)) == 0
 
+    @pytest.mark.parametrize(
+        ("title", "kept"),
+        [
+            ("Will a woman be Canada's next prime minister?", 0),
+            ("Will Canada's next prime minister be a woman?", 0),
+            ("Will Canada's next prime minister visit Washington?", 1),
+        ],
+    )
+    def test_both_ways_to_ask_who_gets_the_job_are_dropped(
+        self, title: str, kept: int
+    ) -> None:
+        candidates = self._pair(title=title, category="politics")
+        candidates[0].update(
+            title="Will Canada's inflation rate fall in 2027?", category="politics"
+        )
+        assert self._count(candidates) == kept
+
 
 class TestFeedReader:
     """Runs the real ``feed.py`` scoring loop, which this change does not edit."""
@@ -933,20 +968,27 @@ class TestFeedReader:
                         "Will the US sign a trade deal with Indonesia's next president?",
                         "politics",
                     ),
+                    (15, "Will a woman be Canada's next prime minister?", "politics"),
+                    (16, "Will Canada's next prime minister be a woman?", "politics"),
+                    (
+                        17,
+                        "Will Canada's next prime minister visit Washington?",
+                        "politics",
+                    ),
                 )
             ),
         ]
         off = await self._rank_scores(monkeypatch, markets, switch_on=False)
         on = await self._rank_scores(monkeypatch, markets, switch_on=True)
 
-        assert set(off) == set(on) == set(range(1, 15))
+        assert set(off) == set(on) == set(range(1, 18))
         # Refused: 20 points off, and no boost.
-        for refused in (1, 2, 6, 7, 8, 12):
+        for refused in (1, 2, 6, 7, 8, 12, 15, 16):
             assert on[refused] == pytest.approx(off[refused] - 20.0), refused
         # Traded, sportsbook, US and diplomacy markets are never marked down.
         assert on[3] > off[3]
         assert on[4] > off[4]
-        for spared in (5, 9, 10, 11, 13, 14):
+        for spared in (5, 9, 10, 11, 13, 14, 17):
             assert on[spared] >= off[spared], spared
 
 

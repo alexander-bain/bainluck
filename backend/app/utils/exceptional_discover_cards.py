@@ -1327,6 +1327,9 @@ _FOREIGN_NATIONAL_ELECTION_RE = re.compile(
     r"(?:^|(?<=:\s)|(?:be|become|becomes|is|elected|named|appointed|party\s+of)\s+)"
     rf"(?:(?:@\s+)?(?:20\d\d\s+)?next\s+{_FOREIGN_JOB}|"
     rf"@\s+(?:20\d\d\s+)?next\s+(?:president|{_SHARED_JOB}))|"
+    # The same with the office first: "Will France's next president be a woman?"
+    rf"(?:(?:@\s+)?next\s+{_FOREIGN_JOB}|@\s+next\s+(?:president|{_SHARED_JOB}))"
+    r"\s+(?:be|is|come\s+from|belong\s+to)|"
     r"(?:become|becomes|(?:re-?)?elected(?:\s+as)?|sworn\s+in\s+as|inaugurated(?:\s+as)?)\s+"
     rf"(?:(?:@\s+)?(?:next\s+)?{_FOREIGN_JOB}|@\s+(?:next\s+)?(?:president|{_SHARED_JOB}))|"
     # Keeping or losing the job. This leaves presidents out: "Putin out as
