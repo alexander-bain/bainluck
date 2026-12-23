@@ -4508,6 +4508,7 @@ async def _load_snapshot_from_db(
                 img_by_oid = {o.id: getattr(o, "image_url", None) for o in (fm.outcomes or ())}
                 win_by_oid = {o.id: getattr(o, "is_winner", None) for o in (fm.outcomes or ())}
                 upd_by_oid = {o.id: getattr(o, "last_updated", None) for o in (fm.outcomes or ())}
+                rsrc_by_oid = {o.id: getattr(o, "resolution_source", None) for o in (fm.outcomes or ())}
                 newest_live_upd: Optional[datetime] = None
                 for idx, row in enumerate(d_outs):
                     prob = row.get("probability")
@@ -4538,6 +4539,7 @@ async def _load_snapshot_from_db(
                     o_upd_dt = _parse_iso_dt_utc(upd_by_oid.get(oid))
                     if o_upd_dt is not None and (newest_live_upd is None or o_upd_dt > newest_live_upd):
                         newest_live_upd = o_upd_dt
+                    verdict_source = row.get("resolution_source", rsrc_by_oid.get(oid))
                     formatted_outs.append(
                         {
                             "id": oid,
@@ -4549,6 +4551,9 @@ async def _load_snapshot_from_db(
                             "image_url": img_by_oid.get(oid),
                             "is_winner": row.get("is_winner", win_by_oid.get(oid)),
                             "last_updated": o_upd_dt.isoformat() if o_upd_dt is not None else None,
+                            # A venue can settle one answer No while the row keeps its last price.
+                            # Only this says that the price is no chance any more (Call 581).
+                            **({"resolution_source": verdict_source} if verdict_source else {}),
                             **(
                                 {"kalshi_no_bid": row["kalshi_no_bid"]}
                                 if "kalshi_no_bid" in row else {}
@@ -4559,7 +4564,6 @@ async def _load_snapshot_from_db(
                 if fm.id in division_race_mids:
                     fmt_by_oid = {int(fo["id"]): fo for fo in formatted_outs}
                     win_by_oid = {o.id: getattr(o, "is_winner", None) for o in (fm.outcomes or ())}
-                    rsrc_by_oid = {o.id: getattr(o, "resolution_source", None) for o in (fm.outcomes or ())}
                     seen_div_oids: set[int] = set()
                     division_all_outs = []
                     for row in d_outs:
