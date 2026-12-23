@@ -319,3 +319,41 @@ def test_archive_resolves_whole_records_across_catalogs(
     assert a.reserved == (a.roots(["sibling"]) if matched else set())
     assert a.development(pair) == (not matched)
     assert a.roots(["control"]).isdisjoint(a.seen | a.reserved)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "sem__primary_entity",
+        "sem__secondary_entity",
+        "primary_entity",
+        "secondary_entity",
+        "entity_key",
+        "normalized_subject_key",
+        "alias_subject_id",
+        "entity_key_struct",
+    ],
+)
+def test_cross_catalog_subject_quarantine(subject):
+    # Only a superseded record links an excluded comparison to the other story.
+    graph = wave.Closure()
+    graph.add({"atom_id": "shown", subject: "Example Subject"})
+    graph.add({"atom_id": "shown", "story_cluster_id": "old"})
+    graph.add({"atom_id": "related", "entity_key": "ent_will_example_subject"})
+    graph.add({"atom_id": "distinct", "entity_key": "Example Other"})
+    graph.entry(
+        {"atom_ids": ["part", "peer"], "entity_keys": ["EXAMPLE-SUBJECT", "Other"]}
+    )
+    blocked = graph.find(("atom", "shown"))
+    assert graph.find(("atom", "related")) == graph.find(("atom", "part")) == blocked
+    for key in ("distinct", "peer"):
+        assert graph.find(("atom", key)) != blocked
+
+
+def test_subject_quarantine_ignores_missing_and_unknown():
+    g = wave.Closure()
+    for key in ("a", "b"):
+        g.add(
+            {"atom_id": key, "secondary_entity": "unknown", "sem__primary_entity": None}
+        )
+    assert g.find(("atom", "a")) != g.find(("atom", "b"))

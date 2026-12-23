@@ -19,6 +19,7 @@ from tools.ranking.arena import read_turn
 from .exposure import choice_identity
 from .grade_checks import _unique_keys, _utc
 from .reconcile import _FUN_CHOICE_RAW_TO_CANON
+from .split_guard import subject_keys
 
 GRADES = ("great", "keep", "dull", "fix", "drop")
 WAVES = ("w3", "w4", "w5", "w6", "w7", "w7b", "w8", "w9")
@@ -317,7 +318,18 @@ class Closure:
         return k
 
     def join(self, keys):
-        roots = {self.find(k) for k in keys if k[1]}
+        roots = set()
+        for key in keys:
+            if not key[1]:
+                continue
+            if key[0] == "entity":
+                # Match split_guard across all vintages, including per-member
+                # card keys. Alias overlap quarantines, never validates a match.
+                aliases = subject_keys(key[1]) - {"unknown"}
+                if not aliases:
+                    continue
+                roots.update(self.find(("deny_alias", a)) for a in aliases)
+            roots.add(self.find(key))
         if roots:
             root = min(roots)
             for k in roots:
@@ -331,6 +343,10 @@ class Closure:
             ("entity_key", "entity"),
             ("normalized_subject_key", "entity"),
             ("primary_entity", "entity"),
+            ("secondary_entity", "entity"),
+            ("sem__primary_entity", "entity"),
+            ("sem__secondary_entity", "entity"),
+            ("entity_key_struct", "entity"),
             ("twin_equivalence_id", "twin"),
             ("parent_group_id", "parent"),
             ("entailment_group_id", "entailment"),
