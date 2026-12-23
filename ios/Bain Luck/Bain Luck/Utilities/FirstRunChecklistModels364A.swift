@@ -422,27 +422,6 @@ nonisolated struct FirstRunSetChoice364A: Identifiable, Sendable {
 
     var id: String { slug }
 
-    /// #13724: the whole set as one VoiceOver line. Its name comes first, then the rows the card draws.
-    var spokenSummary13724: String {
-        var parts = [machineryCard.title, machineryCard.subtitle]
-        if machineryCard.formId == .pairedStageBars, let paired = pairedMetricSet, !paired.entries.isEmpty {
-            parts = [paired.title, PairedMetricPresentation.formatCardFaceSubtitle(paired.subtitle)]
-            for entry in PairedMetricPresentation.sortPairedEntries(paired.entries).prefix(3) {
-                let chance = PairedMetricPresentation.formatStage2Display(entry: entry, set: paired)
-                parts.append("\(entry.subject), \(paired.stage2Label): \(spokenProbabilityText(chance.label))")
-            }
-        } else if machineryCard.isEventCard {
-            for row in machineryCard.eventRows {
-                parts.append("\(row.awayShort) at \(row.homeShort), \(row.awayPct) percent to \(row.homePct) percent")
-            }
-        } else {
-            for row in machineryCard.displayOutcomeRows {
-                parts.append("\(row.name) \(spokenProbabilityText(row.probabilityLabel))")
-            }
-        }
-        return parts.filter { !$0.isEmpty }.joined(separator: ". ")
-    }
-
     /// Converts a first-run selected set into a My Stuff `FollowedSubject295A` so chosen sets
     /// appear on My Stuff's first screen beside followed teams (`#14488`).
     var followedSubject295A: FollowedSubject295A {
