@@ -1,7 +1,7 @@
 """#5511 — a reconstructed capture stamp never post-dates real time.
 
 `_backfill_from_settled_events` Phase 2 stamps snapshots from a VENUE-SUPPLIED
-time (`close_time`, falling back to `expiration_time`, and `open_time` on the
+time (`close_time`, falling back to `expiration_time`; `close_time` or `settlement_ts` on the
 two prev-price paths). Those fields are schedule, not observation: Kalshi's
 `expiration_time` is the *latest possible* expiry, so three production rows on
 2026-09-12 were stamped 14.4h into the future, exactly equal to their market's
