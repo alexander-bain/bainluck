@@ -186,6 +186,7 @@ async def test_batch3_four_public_sets_build_with_parity_non_race_headlines_and_
     s4_ids = {m["id"] for m in s4_res.members}
     assert len(s4_ids) == 6
     assert s4_res.machinery_card["stage"] == "public"
+    assert s4_res.machinery_card["look"] == "one_in_n"  # #13551: the look reaches the served card
     assert 52755535 not in s4_ids
     assert s4_res.title == "Elon Musk Ventures & Milestones"
     assert "%" not in s4_res.title
