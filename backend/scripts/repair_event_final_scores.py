@@ -956,23 +956,56 @@ def _names_match_strict(a: str, b: str) -> bool:
 
 
 def _names_could_describe_same_team(ours: str, espn: str) -> bool:
-    """Containment can explain a refusal in the report, but cannot prove a team."""
+    """Containment can explain a refusal in the report, but cannot prove a team.
+
+    #16420: ``&`` reads as ``and``, so ``Brighton and Hove Albion`` and
+    ``Brighton & Hove Albion`` hold the same words.
+    """
     from app.utils.name_normalization import normalize_team_name_for_matching
 
     if _names_match_strict(ours, espn):
         return True
-    ours_words = set(normalize_team_name_for_matching(ours).split())
-    espn_words = set(normalize_team_name_for_matching(espn).split())
+    ours_words, espn_words = (
+        set(normalize_team_name_for_matching(name.replace(" & ", " and ")).split())
+        for name in (ours, espn)
+    )
     return bool(ours_words and espn_words) and (
         ours_words.issubset(espn_words) or espn_words.issubset(ours_words)
     )
 
 
+def _names_two_different_teams(ours: str, team) -> bool:
+    """``New York Yankees`` and ``New York Mets``: a shared place, two nicknames.
+
+    The rival test alone reads ``N Colorado Bears`` and ``Northern Colorado
+    Bears`` as two clubs, because it cannot join ``n`` to ``northern``; the
+    shared last word says they are one.
+    """
+    from app.utils.name_normalization import normalize_name, shared_token_rivals
+
+    espn = _espn_team_name(team)
+    ours_words, espn_words = normalize_name(ours).split(), normalize_name(espn).split()
+    return (
+        bool(ours_words and espn_words)
+        and ours_words[-1] != espn_words[-1]
+        and shared_token_rivals(ours, espn)
+    )
+
+
 def _name_refusal_report_class(row, game, sport_key: str) -> str:
-    """Classify only same-date name refusals, independently of the repair verdict."""
-    for home_team, away_team in (
-        (game.home_team, game.away_team),
-        (game.away_team, game.home_team),
+    """Classify only same-date name refusals, independently of the repair verdict.
+
+    #16420: the caller has already shown that the stored id names a game on this
+    row's own date. If one side of it is this row's team beyond doubt, in the
+    same position, and the finals are equal that way round, it is the same game:
+    a team does not play twice in one day to one score. The four games this
+    alarm named from Dec 15 to 22 were all that (``Cal``/``California``,
+    ``N``/``Northern``, ``Mt.``/``Mount``, ``and``/``&``). The refusal to write a
+    score on such a row is decided elsewhere and does not change.
+    """
+    for home_team, away_team, espn_home, espn_away in (
+        (game.home_team, game.away_team, game.home_score, game.away_score),
+        (game.away_team, game.home_team, game.away_score, game.home_score),
     ):
         if _side_matches_team(
             row.home_team_name, home_team, _names_could_describe_same_team, sport_key
@@ -980,6 +1013,20 @@ def _name_refusal_report_class(row, game, sport_key: str) -> str:
             row.away_team_name, away_team, _names_could_describe_same_team, sport_key
         ):
             return NAME_NOT_PROVEN_SAME
+        if (
+            game.status != "post"
+            or espn_home is None
+            or (row.home_score, row.away_score) != (espn_home, espn_away)
+        ):
+            continue
+        for ours, team, other_ours, other_team in (
+            (row.home_team_name, home_team, row.away_team_name, away_team),
+            (row.away_team_name, away_team, row.home_team_name, home_team),
+        ):
+            if _side_matches_team(
+                ours, team, _names_match_strict, sport_key
+            ) and not _names_two_different_teams(other_ours, other_team):
+                return NAME_NOT_PROVEN_SAME
     return ESPN_ID_DRIFTED
 
 
