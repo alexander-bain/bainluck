@@ -28,6 +28,13 @@ QUARANTINE is read by CI, not written here: ``ci.yml``'s change-scope lists the 
 ``flaky-quarantine`` issues, the required jobs stop failing on those tests (conftest), and
 the non-required ``flaky-canary`` job runs them for real.
 
+ONE BAD ANSWER COSTS ONE RUN (#15549). From Dec 15 the job failed on all eight of its
+runs, two on an expired log and six on one CI run whose job list GitHub answered with 502,
+and each time threw away the whole week, so nothing was filed about Dec 16 either. A run,
+a log or an artifact that cannot be read is now named as unread and the rest is filed.
+The job still ends red when it could read fewer than half of the runs it had to: a week
+mostly unread is not a quiet week.
+
   python3 scripts/flake_sentinel.py --dry-run   # report only (no issue writes)
   python3 scripts/flake_sentinel.py             # report + file/reopen/comment
 """
@@ -131,6 +138,10 @@ class Api:
         self.token = token
         self.calls = 0
         self.remaining: int | None = None
+        #: What GitHub would not give us, in words, for the report; and of how many CI
+        #: runs the job list was asked for and how many gave it, whole or in part.
+        self.unread: list[str] = []
+        self.runs_asked = self.runs_read = 0
 
     def _fetch(self, url: str, method: str = "GET", data: dict | None = None) -> bytes:
         if self.remaining is not None and self.remaining < RATE_FLOOR:
@@ -363,21 +374,59 @@ def list_runs(api: Api, now: dt.datetime) -> list[dict]:
     return runs
 
 
+def _why(exc: Exception) -> str:
+    return f"GitHub answered {exc.code}" if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+
+
+#: A read that failed for good (`Api._fetch` has already tried three times). `RateLimited`
+#: is not here: a spent budget ends the reading, and the report says so.
+READ_ERRORS = (OSError, http.client.HTTPException, ValueError)
+
+
+def _job_pages(api: Api, path: str) -> list[dict]:
+    jobs, page = [], 1
+    while True:
+        b = api.get(f"{path}per_page=100&page={page}")
+        jobs += b.get("jobs", [])
+        if len(b.get("jobs", [])) < 100:
+            return jobs
+        page += 1
+
+
+def run_jobs(api: Api, run: dict) -> list[dict]:
+    """Every job of every attempt of one run. When GitHub cannot build the whole list (a
+    run with eight attempts answered 502 for six days), it is read attempt by attempt."""
+    base = f"/repos/{REPO}/actions/runs/{run['id']}"
+    api.runs_asked += 1
+    try:
+        jobs, read = _job_pages(api, f"{base}/jobs?filter=all&"), True
+    except READ_ERRORS as exc:
+        whole, jobs, read = _why(exc), [], False
+        for attempt in range(1, (run.get("run_attempt") or 1) + 1):
+            try:
+                jobs += _job_pages(api, f"{base}/attempts/{attempt}/jobs?")
+                read = True
+            except READ_ERRORS as again:
+                api.unread.append(f"run {run['id']}, attempt {attempt}: "
+                                  f"job list ({whole}, then {_why(again)})")
+    api.runs_read += read
+    return jobs
+
+
 def rerun_events(api: Api, runs: list[dict]) -> tuple[list[Event], list[dict]]:
-    sha_of = {r["id"]: r["head_sha"] for r in runs}
+    run_of = {r["id"]: r for r in runs}
     jobs_by_sha: dict[str, list[dict]] = defaultdict(list)
     for rid in sorted(candidate_run_ids(runs)):
-        page = 1
-        while True:
-            b = api.get(f"/repos/{REPO}/actions/runs/{rid}/jobs?filter=all&per_page=100&page={page}")
-            jobs_by_sha[sha_of[rid]] += b.get("jobs", [])
-            if len(b.get("jobs", [])) < 100:
-                break
-            page += 1
+        jobs_by_sha[run_of[rid]["head_sha"]] += run_jobs(api, run_of[rid])
     events, job_level = [], []
     for sha, jobs in jobs_by_sha.items():
         for j in failed_then_passed(jobs):
-            log = api.raw(f"/repos/{REPO}/actions/jobs/{j['id']}/logs").decode("utf-8", "replace")
+            try:
+                log = api.raw(f"/repos/{REPO}/actions/jobs/{j['id']}/logs").decode("utf-8", "replace")
+            except READ_ERRORS as exc:
+                api.unread.append(f"run {j['run_id']}, attempt {j.get('run_attempt') or 1}: "
+                                  f"log of {j['name']} ({_why(exc)})")
+                continue
             tests = failed_test_ids(log)
             if not tests:
                 job_level.append(j)
@@ -387,26 +436,36 @@ def rerun_events(api: Api, runs: list[dict]) -> tuple[list[Event], list[dict]]:
     return events, job_level
 
 
+def _retried_tests(api: Api, artifact: dict) -> list[str]:
+    blob = api.raw(artifact["archive_download_url"])
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        lines = [line.strip() for name in z.namelist()
+                 for line in z.read(name).decode("utf-8", "replace").splitlines()]
+    return [line for line in lines if re.fullmatch(r"tests/[\w/.-]+\.py::\S+", line)]
+
+
 def retry_events(api: Api, since: str) -> list[Event]:
     events = []
     for (artifact, job_name), attempt in ((a, n) for a in RETRY_ARTIFACTS for n in RETRY_ATTEMPTS):
-        page = 1
+        name, page = artifact.format(attempt=attempt), 1
         while True:
-            b = api.get(f"/repos/{REPO}/actions/artifacts?name={artifact.format(attempt=attempt)}"
-                        f"&per_page=100&page={page}")
+            try:
+                b = api.get(f"/repos/{REPO}/actions/artifacts?name={name}&per_page=100&page={page}")
+            except READ_ERRORS as exc:
+                api.unread.append(f"list of {name} ({_why(exc)})")
+                break
             arts = b.get("artifacts", [])
             for a in arts:
                 if a.get("expired") or (a.get("created_at") or "") < since:
                     continue
                 run = a.get("workflow_run") or {}
-                blob = api.raw(a["archive_download_url"])
-                with zipfile.ZipFile(io.BytesIO(blob)) as z:
-                    for name in z.namelist():
-                        for line in z.read(name).decode("utf-8", "replace").splitlines():
-                            if re.fullmatch(r"tests/[\w/.-]+\.py::\S+", line.strip()):
-                                events.append(Event(line.strip(), run.get("head_sha") or "", run.get("id") or 0,
-                                                    attempt, job_name,
-                                                    a.get("created_at") or "", "retry"))
+                try:
+                    retried = _retried_tests(api, a)
+                except (*READ_ERRORS, zipfile.BadZipFile) as exc:
+                    api.unread.append(f"run {run.get('id')}: {name} ({_why(exc)})")
+                    continue
+                events += [Event(t, run.get("head_sha") or "", run.get("id") or 0, attempt, job_name,
+                                 a.get("created_at") or "", "retry") for t in retried]
             if len(arts) < 100:
                 break
             page += 1
@@ -533,6 +592,13 @@ def report(
     out = [f"## Flake sentinel — last {WINDOW_DAYS} days ({api.calls} GitHub calls)"]
     if partial:
         out.append(f"\n**PARTIAL — {partial}. Tests below are a lower bound; nothing is reported as clean.**")
+    unread = getattr(api, "unread", [])
+    if unread:
+        out.append(f"\n**Not read ({len(unread)}): GitHub would not give these, so the tests below are "
+                   f"a lower bound.**")
+        out += [f"- {what}" for what in unread[:30]]
+        if len(unread) > 30:
+            out.append(f"- ... and {len(unread) - 30} more")
     out.append(f"\n**{THRESHOLD}+ fail-then-pass events (filed or kept):**")
     out += filed or ["- none"]
     once = [(t, es) for t, es in seen if len(es) < THRESHOLD]
@@ -576,8 +642,10 @@ def main(argv: list[str] | None = None) -> int:
         rig_filed = file_rig_bursts(rig_bursts, now, args.dry_run)
     except RateLimited as exc:
         partial = str(exc)
-    except urllib.error.HTTPError as exc:
-        partial = f"GitHub returned {exc.code} on {_where(exc.url or '')}"
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError) as exc:
+        partial = f"{_why(exc)} on {_where(getattr(exc, 'url', None) or 'a read this job cannot do without')}"
+    if not partial and api.runs_read * 2 < api.runs_asked:
+        partial = f"only {api.runs_read} of {api.runs_asked} CI runs could be read"
     text = report(events, job_level, filed, api, partial, rig_bursts=rig_bursts, rig_filed=rig_filed)
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

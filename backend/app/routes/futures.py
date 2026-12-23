@@ -5888,6 +5888,7 @@ def _verified_title_facts(row) -> MarketFacts:
         mutually_exclusive=row.mutually_exclusive,
         resolution_date=row.resolution_date,
         metadata=meta if isinstance(meta, dict) else {},
+        expiration_time=getattr(row, "expiration_time", None),
     )
 
 
@@ -5969,6 +5970,7 @@ def _verified_title_candidates_stmt(spec, edition: str, exclude_id: int):
         FuturesMarket.status,
         FuturesMarket.mutually_exclusive,
         FuturesMarket.resolution_date,
+        FuturesMarket.expiration_time,
         FuturesMarket.market_metadata,
     ).where(
         FuturesMarket.id != exclude_id,
@@ -6211,6 +6213,10 @@ _VERIFIED_TITLE_CACHE: dict[int, tuple[float, object]] = {}
 #: a handful of venue rows), so this is a backstop, never a working limit.
 _VERIFIED_TITLE_CACHE_MAX = 256
 
+#: Refusals that are the right answer: not a title at all, or a title that is over.
+#: Any other one leaves an open title on a single source, so it is logged (#12540).
+_EXPECTED_TITLE_REFUSALS = frozenset({"not_a_title_question", "not_open"})
+
 
 def _verified_title_cache_seconds() -> float:
     """``VERIFIED_TITLE_CACHE_SECONDS`` (default 60): how long one verdict serves.
@@ -6265,6 +6271,12 @@ async def _resolve_verified_title(db: AsyncSession, market: FuturesMarket):
             exc_info=True,
         )
         return Refusal("resolver_error")
+    if isinstance(verdict, Refusal) and verdict.reason not in _EXPECTED_TITLE_REFUSALS:
+        # Once per cache period: a held verdict returned above.
+        logger.warning(
+            "verified_title refused market_id=%s source=%s reason=%s",
+            key, getattr(market, "source", None), verdict.reason,
+        )
     if ttl > 0 and key is not None:
         now = _time.monotonic()
         entries = {key: verdict}
@@ -14287,21 +14299,23 @@ def _format_market_detail(
     # 2027 edition (provider commence 2027-06-17). The provider's own retained
     # event names the edition; read only through the verified-title reader, so
     # a missing, malformed or stale anchor serves no year and makes no claim.
+    # #12540: the same reader the blend uses, so the title names the edition
+    # whose number the page prints.
     edition_instant = None
+    edition_year = None
     if (market.source or "").lower() == "odds_api":
         try:
-            from app.utils.futures_verified_title import read_odds_api_anchor
+            from app.utils.futures_verified_title import read_odds_api_edition
 
-            anchor_read = read_odds_api_anchor(
+            edition_read = read_odds_api_edition(
                 getattr(market, "market_metadata", None),
                 market.external_id,
                 datetime.now(timezone.utc),
             )
-            if isinstance(anchor_read, tuple):
-                edition_instant = anchor_read[0]
+            if isinstance(edition_read, tuple):
+                edition_year, edition_instant, _polled = edition_read
         except Exception:
-            edition_instant = None
-    edition_year = str(edition_instant.year) if edition_instant else None
+            edition_year = edition_instant = None
     resolved_sport_key = resolved_futures_sport_key(market)
     try:
         from app.utils.concept_links import (

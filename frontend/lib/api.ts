@@ -28,6 +28,7 @@ import type {
   RelatedFuturesResponse,
   RelatedEventsResponse,
   FeedResponse,
+  SportsDayResponse,
   TeamSearchResult,
   UserPreferencesResponse,
   OnboardingSubmission,
@@ -1835,6 +1836,22 @@ export async function fetchFeed(
   }));
   noteDiscoverSlate(isDiscoverDeck ? page : null);
   return page;
+}
+
+/**
+ * #14515 — every game of one calendar day, for the Sports page's row of days.
+ * `day` is a date in the reader's own time zone, so the zone goes with it: the
+ * browser's name for it, or its offset when the browser gives no name.
+ */
+export async function fetchSportsDay(day: string): Promise<SportsDayResponse> {
+  const params = new URLSearchParams({ day });
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (zone) params.set("tz", zone);
+  else params.set("tz_offset_minutes", String(-new Date().getTimezoneOffset()));
+  const page = await apiFetch<SportsDayResponse>(`/api/feed/sports-day?${params}`);
+  // An unreadable answer is a failed read, never a day without games.
+  if (!Array.isArray(page?.items)) throw new Error("The list of games came back unreadable");
+  return normalizeFeedNumbers(page);
 }
 
 // ============================================================================

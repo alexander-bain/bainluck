@@ -163,7 +163,7 @@ describe("evals freshness registry (Call 572)", () => {
     expect(report.counts.unavailable).toBe(1); // watchers: 9 fresh, 0 overdue, 3 missing
     // Partial coverage (9 fresh, 0 overdue, 3 missing) must stay unavailable at group level.
     expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("unavailable");
-    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T12:42:04Z");
+    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T15:12:06Z");
     expect(report.watcherSummary).toMatchObject({
       total: 12,
       fresh: 9,
@@ -187,11 +187,11 @@ describe("evals freshness registry (Call 572)", () => {
     const anchorPast = evaluateEvalsFreshness(pastAnchor48h, buildDefaultEvalSources());
     expect(anchorPast.watcherSummary).toMatchObject({ fresh: 8, overdue: 1, missing: 3, status: "overdue" });
 
-    const atMatching48h = new Date("2026-12-25T12:42:04Z");
+    const atMatching48h = new Date("2026-12-25T15:12:06Z");
     const matchingExact = evaluateEvalsFreshness(atMatching48h, buildDefaultEvalSources());
     expect(matchingExact.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
 
-    const pastMatching48h = new Date("2026-12-25T12:42:05Z");
+    const pastMatching48h = new Date("2026-12-25T15:12:07Z");
     const matchingPast = evaluateEvalsFreshness(pastMatching48h, buildDefaultEvalSources());
     expect(matchingPast.watcherSummary).toMatchObject({ fresh: 0, overdue: 9, missing: 3, status: "overdue" });
 
@@ -265,9 +265,24 @@ describe("evals freshness registry (Call 572)", () => {
       watchers,
       now: PINNED_NOW,
     });
-    expect(withBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    // pages-open-fast was measured on Dec 23 PT (PINNED_NOW's date); the other two are older recorded.
+    expect(withBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday).map((r) => r.id)).toEqual([
+      "pages-open-fast",
+    ]);
     expect(withBoth.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(2);
     expect(withBoth.find((r) => r.id === "code-checks")?.status).toBe("missed");
+
+    // Next day (Dec 24 PT): none of the committed readings count as measured today.
+    const nextDay = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      latency: null,
+      guessSummary: null,
+      scoreboard,
+      watchers,
+      now: new Date("2026-12-24T13:00:00Z"),
+    });
+    expect(nextDay.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(nextDay.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(3);
 
     // Losing the watcher source while keeping 40/40 scoreboard must stay Missed.
     const withoutWatchers = buildAdminEvalRows({
@@ -284,9 +299,11 @@ describe("evals freshness registry (Call 572)", () => {
     expect(codeMissingWatchers.breakdown!.items.find((i) => i.label === "Live site watchers")?.value).toBe(
       "Unavailable"
     );
-    expect(withoutWatchers.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(withoutWatchers.filter((r) => r.status !== "unmeasured" && r.measuredToday).map((r) => r.id)).toEqual([
+      "pages-open-fast",
+    ]);
 
-    // Losing both scoreboard and watchers leaves only source coverage (older recorded).
+    // Losing both scoreboard and watchers leaves source coverage (older recorded) and speed (Dec 23 PT).
     const withoutBoth = buildAdminEvalRows({
       forward: { status: "unavailable" },
       latency: null,
@@ -296,7 +313,9 @@ describe("evals freshness registry (Call 572)", () => {
       now: PINNED_NOW,
     });
     expect(withoutBoth.find((r) => r.id === "code-checks")?.status).toBe("unmeasured");
-    expect(withoutBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(withoutBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday).map((r) => r.id)).toEqual([
+      "pages-open-fast",
+    ]);
     expect(withoutBoth.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(1);
   });
 

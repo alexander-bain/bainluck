@@ -2998,6 +2998,35 @@ _COMMON_NON_NAME_STARTERS: frozenset[str] = frozenset(
 _HYPHEN_RANKING_RE = re.compile(r"\b(all-time|back-to-back)\b", re.IGNORECASE)
 _ORDINAL_DIGIT_RE = re.compile(r"\b(\d+)(st|nd|rd|th)\b", re.IGNORECASE)
 _WEEKDAY_NAMES: frozenset[str] = frozenset(d.lower() for d in calendar.day_name if d)
+# Calendar claims beyond a month name or a year (#15962): a weekday, a season, or a date
+# placed relative to the day the card is played. "Spring" and "fall" count only in a
+# calendar position, never as verbs ("would fall short", "could spring a surprise").
+_WEEKDAY_CLAIM_RE = re.compile(rf"\b({'|'.join(sorted(_WEEKDAY_NAMES))})s?\b", re.IGNORECASE)
+_SEASON_CLAIM_RE = re.compile(
+    r"\b(summer|autumn|winter)s?\b"
+    r"|\b(?:this|next|last|each|every|early|late|in|into|by|for|from|of|come|before|after"
+    r"|during|until|through|throughout|over|since)\s+(?:the\s+)?(spring|fall)\b"
+    r"(?!\s+(?:short|behind|apart|back|off|out|flat|below|under|into|to|of|training)\b)"
+    r"|\b(spring|fall)\s+(?:of\s+)?(?:19|20)\d{2}\b",
+    re.IGNORECASE,
+)
+# "This week" is left to the unit check below, which knows weekly markets.
+_RELATIVE_DATE_CLAIM_RE = re.compile(
+    r"\b(today|tonight|tomorrow|(?:this|next)\s+(?:weekend|month|year)|next\s+week)\b",
+    re.IGNORECASE,
+)
+_FULL_DATE_RE = re.compile(
+    rf"\b({_MONTH_TOKEN_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(20\d{{2}})\b",
+    re.IGNORECASE,
+)
+# The months that lie at least partly in each northern season, by either convention.
+_SEASON_MONTHS: dict[str, frozenset[int]] = {
+    "spring": frozenset({3, 4, 5, 6}),
+    "summer": frozenset({6, 7, 8, 9}),
+    "autumn": frozenset({9, 10, 11, 12}),
+    "fall": frozenset({9, 10, 11, 12}),
+    "winter": frozenset({12, 1, 2, 3}),
+}
 _BIOGRAPHICAL_CLAIM_RE = re.compile(
     r"\b(?:was|were)\s+(built|founded|created|invented|born|drafted|traded|inducted)\b"
     r"|\b(built|founded|created|invented|directed|written|designed|constructed)\s+by\b"
@@ -3137,6 +3166,7 @@ def _card_supplied_fact_corpus(
     supported_months: set[int] = set()
     supported_numbers: set[str] = set()
     supported_month_days: set[tuple[int, int]] = set()
+    end_dates: set[date] = set()
 
     for mid in _referenced_market_ids(template):
         detail = market_details.get(mid)
@@ -3171,10 +3201,12 @@ def _card_supplied_fact_corpus(
                 supported_years.update(y)
                 supported_month_days.update(md)
 
-        m, y, md, _ = _market_supported_dates(detail, outcome_name="")
+        m, y, md, end_d = _market_supported_dates(detail, outcome_name="")
         supported_months.update(m)
         supported_years.update(y)
         supported_month_days.update(md)
+        if end_d is not None:
+            end_dates.update({end_d, end_d - timedelta(days=1)})
 
     combined = " ".join(text_blobs)
     months_from_text, years_from_text = _extract_mentioned_months_and_years(combined)
@@ -3199,6 +3231,12 @@ def _card_supplied_fact_corpus(
     for m in supported_months:
         if 1 <= m <= 12:
             corpus_tokens.add(calendar.month_name[m].lower())
+    corpus_tokens.update(
+        f"_calendar:{claim}"
+        for claim in _supported_calendar_claims(
+            combined, months=supported_months, end_dates=end_dates
+        )
+    )
     entity_tokens = _card_entity_tokens(template, market_details)
     return (
         corpus_tokens,
@@ -3217,6 +3255,37 @@ def _strip_roast_placeholders(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _calendar_claims(text: str) -> list[str]:
+    """Return each weekday, season and relative date that `text` names, in lower case."""
+    src = str(text or "")
+    claims = [
+        next(group for group in m.groups() if group)
+        for pattern in (_WEEKDAY_CLAIM_RE, _SEASON_CLAIM_RE, _RELATIVE_DATE_CLAIM_RE)
+        for m in pattern.finditer(src)
+    ]
+    return [" ".join(claim.casefold().split()) for claim in claims]
+
+
+def _supported_calendar_claims(
+    market_text: str, *, months: set[int], end_dates: set[date]
+) -> set[str]:
+    """Return the weekdays, seasons and relative dates the market's own words or dates support."""
+    supported = set(_calendar_claims(market_text))
+    supported.update(w.casefold() for w in re.findall(r"\b(?:Spring|Fall)\b", market_text))
+    supported.update(name for name, span in _SEASON_MONTHS.items() if span & months)
+    if supported & {"autumn", "fall"}:
+        supported.update({"autumn", "fall"})
+    dates = set(end_dates)
+    for month_tok, day_tok, year_tok in _FULL_DATE_RE.findall(market_text):
+        month = 5 if month_tok.casefold() == "may" else _MONTH_TOKEN_TO_NUM[month_tok.casefold()]
+        try:
+            dates.add(date(int(year_tok), month, int(day_tok)))
+        except ValueError:
+            continue
+    supported.update(calendar.day_name[d.weekday()].lower() for d in dates)
+    return supported
+
+
 def _clause_states_external_fact(
     clause: str,
     *,
@@ -3229,6 +3298,8 @@ def _clause_states_external_fact(
     if _HISTORICAL_YEAR_RE.search(src):
         return True
     if _STANDALONE_NUMBER_RE.search(src):
+        return True
+    if _extract_mentioned_months_and_years(src)[0] or (not is_roast and _calendar_claims(src)):
         return True
     if _FACTUAL_CLAIM_PREDICATE_RE.search(src):
         return True
@@ -3299,6 +3370,10 @@ def _clause_grounding_gaps(
             for day in sorted(days):
                 if (mo, day) not in supported_month_days:
                     _add_gap(f"{calendar.month_name[mo]} {day}")
+    if not is_roast:
+        for claim in _calendar_claims(src):
+            if f"_calendar:{claim}" not in corpus_tokens:
+                _add_gap(claim.capitalize() if claim in _WEEKDAY_NAMES else claim)
 
     # 2. Numbers (digits, ordinal suffixes, number words, multipliers).
     for num_str in _STANDALONE_NUMBER_RE.findall(src):

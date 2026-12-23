@@ -279,13 +279,15 @@ describe("AdminEvalsStrip (#14082)", () => {
       { label: "Unshown with a chance inside the display band", value: "19" },
     ]));
 
-    // Point 1: 60m sample (even with fast key endpoints and slow /api/futures/181/history) MUST NOT read Met
+    // Seven-day production log reading (#14074#7996165510) clears the 5% bar while flagging related markets separately
     const speed = rows.find((r) => r.id === "pages-open-fast");
-    expect(speed?.status).toBe("unmeasured");
-    expect(speed?.statusLabel).toBe("Not measured yet");
-    expect(speed?.todayText).toBe("not measured yet");
+    expect(speed?.status).toBe("met");
+    expect(speed?.statusLabel).toBe("Met");
+    expect(speed?.todayText).toContain("3.6% (7,233 of 202,521) over 7 nights");
+    expect(speed?.todayText).toContain("related markets 22.6% (182/807)");
     expect(speed?.adminSectionHref).toBe("#latency-sample");
-    expect(speed?.breakdown).toBeUndefined();
+    expect(speed?.breakdown?.items.some((i) => i.label.includes("related markets") && i.tone === "danger")).toBe(true);
+    expect(speed?.breakdown?.summary).toContain("leaves out streams");
 
     // Point 1: /guess shows its numbers with NO Met and NO Missed verdict
     const guess = rows.find((r) => r.id === "guessing-game");
@@ -300,7 +302,6 @@ describe("AdminEvalsStrip (#14082)", () => {
 
     // Unmeasured rows MUST NOT have breakdowns (Done when #4)
     for (const unmeasuredId of [
-      "pages-open-fast",
       "search-finds-it",
       "only-once",
       "biggest-first",
@@ -313,6 +314,8 @@ describe("AdminEvalsStrip (#14082)", () => {
       expect(row?.status).toBe("unmeasured");
       expect(row?.breakdown).toBeUndefined();
     }
+    expect(rows.find((r) => r.id === "discover-mix")?.todayText).toContain("not measured yet (blind sample)");
+    expect(rows.find((r) => r.id === "numbers-fresh")?.todayText).toContain("not measured yet (source lag)");
   });
 
   it("distinguishes loading and read failures ('loading' / 'could not be read') from 'not measured yet'", () => {
@@ -326,13 +329,15 @@ describe("AdminEvalsStrip (#14082)", () => {
       reviewerStudy: null,
       watchers: null,
     });
-    for (const liveId of ["comes-true", "pages-open-fast", "guessing-game"]) {
+    for (const liveId of ["comes-true", "guessing-game"]) {
       const row = failedRows.find((r) => r.id === liveId);
       expect(row?.status).toBe("unmeasured");
       expect(row?.statusLabel).toBe("Could not be read");
       expect(row?.todayText).toBe("could not be read");
       expect(row?.breakdown).toBeUndefined();
     }
+    expect(failedRows.find((r) => r.id === "pages-open-fast")?.todayText)
+      .toContain("3.6% (7,233 of 202,521) over 7 nights");
     expect(failedRows.find((r) => r.id === "at-least-once")?.todayText)
       .toBe("1,309 of 1,411 shown before tip-off");
     expect(failedRows.find((r) => r.id === "search-finds-it")?.todayText).toBe("not measured yet");
@@ -348,7 +353,7 @@ describe("AdminEvalsStrip (#14082)", () => {
     );
     const speedErrIdx = errorHtml.indexOf('data-eval-row="pages-open-fast"');
     const speedErrEnd = errorHtml.indexOf("</tr>", speedErrIdx);
-    expect(errorHtml.slice(speedErrIdx, speedErrEnd)).toContain("could not be read");
+    expect(errorHtml.slice(speedErrIdx, speedErrEnd)).toContain("3.6% (7,233 of 202,521) over 7 nights");
     expect(errorHtml.slice(speedErrIdx, speedErrEnd)).not.toContain("not measured yet");
 
     const guessErrIdx = errorHtml.indexOf('data-eval-row="guessing-game"');
@@ -387,6 +392,8 @@ describe("AdminEvalsStrip (#14082)", () => {
   });
 
   it("reports older committed readings separately instead of counting them as measured today", () => {
+    // The day after the newest committed reading (speed, Dec 23), whatever day the suite runs on.
+    jest.useFakeTimers({ now: new Date("2026-12-24T20:00:00Z") });
     useForwardRecordMock.mockReturnValue({ status: "unavailable" });
     useSWRMock.mockImplementation(() => ({
       data: undefined,
@@ -396,7 +403,7 @@ describe("AdminEvalsStrip (#14082)", () => {
     const html = renderToStaticMarkup(
       <AdminEvalsStrip dashboardData={null} dashboardError={true} secret="test-secret" />
     );
-    expect(html).toContain("0 of 20 rows measured today, 2 older recorded");
-    expect(html).not.toContain("2 of 20 rows measured today");
+    expect(html).toContain("0 of 20 rows measured today, 3 older recorded");
+    expect(html).not.toContain("3 of 20 rows measured today");
   });
 });
