@@ -6,11 +6,13 @@
  * `512: A` speed bars, and honest row evaluation rules.
  */
 
+import type { EvalsGroupingsSummary, EvalsSearchSummary } from "@/lib/api";
 import type { ForwardRecordView } from "@/lib/evals/forwardRecord";
-import { GAP_TARGETS } from "@/lib/evals/gaps";
+import { GAP_TARGETS, LATER_LIST_ISSUE } from "@/lib/evals/gaps";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { recordedDate, type Scoreboard } from "@/lib/evals/scoreboard";
+import type { SiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { DISCOVER_MIX_OBSERVATION, STORED_AGE_OBSERVATION } from "@/lib/evals/observations572";
 import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
@@ -46,7 +48,10 @@ export interface ProgramRowSpec {
   promise: string;
   /** Target bar against which today's number is judged. */
   bar: string;
-  /** Primary GitHub issue number tracking this eval row. */
+  /**
+   * The issue that holds this row's reading, or, while there is none, the open
+   * issue that owns getting one (the Later list when nobody is working on it).
+   */
   issue: number;
   /** Rough expected date (`YYYY-MM-DD`) when known, or `null` when not scheduled yet. */
   expectedDate: string | null;
@@ -61,6 +66,14 @@ export interface ProgramRowSpec {
 }
 
 const TARGETS = GAP_TARGETS.gaps;
+
+/** The owner and date a row without a reading takes from `gap-targets.json`. */
+function owner(key: string): Pick<ProgramRowSpec, "issue" | "expectedDate"> {
+  return { issue: TARGETS[key]?.issue ?? LATER_LIST_ISSUE, expectedDate: TARGETS[key]?.target ?? null };
+}
+
+/** A row nobody is working on: the Later list owns it, with no date. */
+const ON_LATER_LIST = { issue: LATER_LIST_ISSUE, expectedDate: null } as const;
 
 function issueHref(issue: number): string {
   return `https://github.com/alexander-bain/bainluck/issues/${issue}`;
@@ -115,14 +128,13 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     promise: "When we say 70%, it happens about 70% of the time",
     bar: "Average error at or below 2.0 points across finished groups",
     issue: 12108,
-    expectedDate: "2026-12-07",
+    expectedDate: null,
   },
   {
     id: "at-least-once",
     promise: "Everything our sources list appears on Bain Luck",
     bar: "Every non-crypto game and market a source lists is listed, held, and shown",
-    issue: 14070,
-    expectedDate: "2026-12-07",
+    ...owner("at-least-once"),
     adminSectionHref: "#source-coverage",
     adminSectionLabel: "Source table below",
   },
@@ -130,8 +142,8 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "code-checks",
     promise: "Code is checked before it reaches you",
     bar: "Tests catch every planted breakage and every watcher reports",
-    issue: TARGETS["code-reviewer"]?.issue ?? 12515,
-    expectedDate: TARGETS["code-reviewer"]?.target ?? "2026-12-04",
+    issue: 12515,
+    expectedDate: null,
   },
   {
     id: "pages-open-fast",
@@ -145,7 +157,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   {
     id: "search-finds-it",
     promise: "Search finds what you typed, and finds it first",
-    bar: "Fixed query set returns the expected entity in slot 1",
+    bar: "The right result comes first in at least 80 of 100 graded searches",
     issue: 14073,
     expectedDate: null,
   },
@@ -154,14 +166,13 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     promise: "People finish the daily guessing game at /guess and come back",
     bar: "No bar set yet",
     issue: 12619,
-    expectedDate: "2026-12-07",
+    expectedDate: null,
   },
   {
     id: "only-once",
     promise: "Each thing appears only once",
     bar: "Zero duplicate fixtures and zero cross-game mixes",
-    issue: TARGETS["matching-audit"]?.issue ?? 12516,
-    expectedDate: TARGETS["matching-audit"]?.target ?? "2026-12-23",
+    ...owner("matching-audit"),
     plannedSummary: "Two counts: one thing shown twice, and two different things shown as one",
     plannedOnEvals: true,
   },
@@ -169,8 +180,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "biggest-first",
     promise: "The biggest thing comes first",
     bar: "90%+ agreement with a person's blind pick on 100 frozen pairs",
-    issue: 11937,
-    expectedDate: "2026-12-04",
+    ...owner("biggest-first"),
     plannedSummary: "How often our order agrees with a person's blind pick, on 100 frozen pairs",
     plannedOnEvals: true,
   },
@@ -178,8 +188,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "discover-mix",
     promise: "Discover is not all one thing",
     bar: "Balanced mix by topic, form and source in the top 10 with zero outdated items",
-    issue: 14075,
-    expectedDate: "2026-12-11",
+    ...owner("discover-mix"),
     plannedSummary: "Kinds of card in the first ten, and a blind sample graded keep, fix or drop",
     plannedOnEvals: true,
   },
@@ -187,8 +196,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "numbers-fresh",
     promise: "The numbers are fresh",
     bar: "Displayed probabilities match each source's latest update",
-    issue: 14076,
-    expectedDate: "2026-12-11",
+    ...owner("numbers-fresh"),
     plannedSummary: "How old the number on a page is, against its source's own latest",
     plannedOnEvals: true,
   },
@@ -196,8 +204,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "combined-probability",
     promise: "The combined number on each card beats any single source",
     bar: "Lower average error than any individual source alone",
-    issue: TARGETS["combined-probability"]?.issue ?? 11850,
-    expectedDate: TARGETS["combined-probability"]?.target ?? "2026-12-21",
+    ...owner("combined-probability"),
     plannedSummary: "Is it closer to what happened than any one source alone?",
     plannedOnEvals: true,
   },
@@ -205,20 +212,18 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "one-number-everywhere",
     promise: "One number everywhere across cards, headers, charts and search",
     bar: "0% mismatch across surfaces for sampled games and markets",
-    issue: 14071,
-    expectedDate: null,
+    ...ON_LATER_LIST,
   },
   {
     id: "settled-means-settled",
     promise: "Settled means settled when a game or market ends",
     bar: "Accurate result across every part of the page soon after finish",
-    issue: 14072,
-    expectedDate: null,
+    ...ON_LATER_LIST,
   },
   {
     id: "sets-hold-together",
     promise: "Sets and groups hold together without strays",
-    bar: "Every outcome on a board belongs to the same market",
+    bar: "People keep at least 80 of 100 groups we show them",
     issue: 14077,
     expectedDate: null,
   },
@@ -226,43 +231,37 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "props-as-story",
     promise: "Props tell the story and grade accurately",
     bar: "Graded props match official box scores and highlight the key story",
-    issue: 14078,
-    expectedDate: null,
+    ...ON_LATER_LIST,
   },
   {
     id: "words-on-page",
     promise: "The words on the page read like plain English",
     bar: "Zero jargon or misleading phrasing in sampled cards and titles",
-    issue: 14079,
-    expectedDate: null,
+    ...ON_LATER_LIST,
   },
   {
     id: "right-picture",
     promise: "Every card carries the right team, league or topic image",
     bar: "Zero wrong or mismatched team/subject images",
-    issue: 14080,
-    expectedDate: null,
+    ...ON_LATER_LIST,
   },
   {
     id: "chart-covers-life",
     promise: "Charts cover the full life of the market",
     bar: "Charts align cleanly with displayed openings, moves, and endpoints",
-    issue: 14081,
-    expectedDate: null,
+    ...ON_LATER_LIST,
   },
   {
     id: "judge-earns-job",
     promise: "The checkers themselves: a judge earns its job",
-    bar: "As good as a second person and catches planted faults (#12515, #13906)",
-    issue: 13906,
-    expectedDate: TARGETS["code-reviewer"]?.target ?? "2026-12-04",
+    bar: "As good as a second person and catches planted faults",
+    ...ON_LATER_LIST,
   },
   {
     id: "cu-facts",
     promise: "Content understanding: we know what every card is about",
     bar: "Two-rater fact agreement and scorecard on the sealed set",
-    issue: TARGETS["cu-fact-labels"]?.issue ?? 13900,
-    expectedDate: TARGETS["cu-fact-labels"]?.target ?? "2026-12-11",
+    ...owner("cu-fact-labels"),
   },
 ] as const;
 
@@ -463,6 +462,16 @@ export interface FunnelSummaryInput {
   campaigns?: FunnelCampaignSummary[];
 }
 
+/**
+ * A reading the page fetches when it opens (`useEvalsSearch`, `useEvalsGroupings`).
+ * `incomplete` means the read worked and holds no grades yet, which is not a
+ * failure to read.
+ */
+export type LiveReading<T> =
+  | { status: "loading" }
+  | { status: "unavailable"; reason?: "error" | "incomplete" }
+  | { status: "ready"; data: T };
+
 export interface BuildAdminEvalsInput {
   forward: { status: "loading" | "ready" | "unavailable"; view?: ForwardRecordView };
   dashboard?: AdminDashboardCoverageInput | null;
@@ -475,10 +484,17 @@ export interface BuildAdminEvalsInput {
   reviewerResults?: ReviewerResults | null;
   reviewerStudy?: ReviewerStudy | null;
   watchers?: WatcherList | null;
+  searchGrades?: LiveReading<EvalsSearchSummary>;
+  groupingGrades?: LiveReading<EvalsGroupingsSummary>;
+  siblingExam?: SiblingFamilyExam | null;
   now?: Date;
 }
 
 const CALIBRATION_BAR_PP = 2.0;
+/** The right result first in at least this many of 100 graded searches. */
+export const SEARCH_RIGHT_FIRST_BAR_PCT = 80;
+/** People keep at least this many of 100 groups, as a new kind of group already must. */
+export const GROUPS_KEPT_BAR_PCT = 80;
 
 function unmeasuredRow(
   spec: ProgramRowSpec,
@@ -807,6 +823,120 @@ function buildSpeedRow(
   };
 }
 
+/** A row with a number, a day, and met or missed. */
+function measuredRow(
+  spec: ProgramRowSpec,
+  todayPt: string | null,
+  reading: { asOf: string; todayText: string; met: boolean; breakdown: EvalRowBreakdown }
+): AdminEvalRowView {
+  const measuredDate = pacificIsoDay(reading.asOf);
+  return {
+    ...unmeasuredRow(spec),
+    todayText: reading.todayText,
+    status: reading.met ? "met" : "missed",
+    statusLabel: reading.met ? "Met" : "Missed",
+    lastMeasured: formatMeasuredStamp(reading.asOf),
+    measuredDate,
+    measuredToday: Boolean(measuredDate && todayPt && measuredDate === todayPt),
+    sincePriorDay: "Not saved yet",
+    sinceLastWeek: "Not saved yet",
+    breakdown: reading.breakdown,
+  };
+}
+
+/** One decimal, and the number the verdict is worked out from, so the two cannot disagree. */
+function percentOf(part: number, whole: number): number {
+  return Math.round((part / whole) * 1000) / 10;
+}
+
+const count = (value: number) => value.toLocaleString("en-US");
+
+function liveRowState<T>(
+  reading: LiveReading<T> | undefined
+): "loading" | "unavailable" | "unmeasured" | "ready" {
+  if (!reading) return "unmeasured";
+  if (reading.status === "unavailable" && reading.reason === "incomplete") return "unmeasured";
+  return reading.status;
+}
+
+function buildSearchRow(
+  spec: ProgramRowSpec,
+  reading: LiveReading<EvalsSearchSummary> | undefined,
+  todayPt: string | null
+): AdminEvalRowView {
+  const state = liveRowState(reading);
+  if (state !== "ready" || reading?.status !== "ready") {
+    return unmeasuredRow(spec, state === "ready" ? "unmeasured" : state);
+  }
+  const { practice, held_back, as_of } = reading.data;
+  const rightPct = percentOf(practice.right_first, practice.total_weight);
+  const met = rightPct >= SEARCH_RIGHT_FIRST_BAR_PCT;
+  const item = (label: string, value: number, tone: BreakdownItem["tone"]): BreakdownItem => ({
+    label,
+    value: `${percentOf(value, practice.total_weight)}% (${count(value)} of ${count(practice.total_weight)} searches typed)`,
+    tone,
+  });
+  return measuredRow(spec, todayPt, {
+    asOf: as_of,
+    todayText: `Right result first ${rightPct}% of the time (${count(practice.graded)} searches graded)`,
+    met,
+    breakdown: {
+      summary: "A person's grade of the first result, each search counted as often as it is typed",
+      items: [
+        item("Right result first", practice.right_first, met ? "good" : "danger"),
+        item("Wrong result first", practice.wrong_first, "neutral"),
+        item("Could not tell what they wanted", practice.unclear, "neutral"),
+        item("Nothing shown", practice.nothing_shown, "neutral"),
+        {
+          label: "Kept apart for a later test",
+          value: `${count(held_back.graded)} of ${count(held_back.searches)} graded`,
+          tone: "neutral",
+        },
+      ],
+      footnote: "The same live reading is on /evals.",
+    },
+  });
+}
+
+function buildGroupsRow(
+  spec: ProgramRowSpec,
+  reading: LiveReading<EvalsGroupingsSummary> | undefined,
+  exam: SiblingFamilyExam | null | undefined,
+  todayPt: string | null
+): AdminEvalRowView {
+  const state = liveRowState(reading);
+  if (state !== "ready" || reading?.status !== "ready") {
+    return unmeasuredRow(spec, state === "ready" ? "unmeasured" : state);
+  }
+  const { keep, kill, total, as_of } = reading.data;
+  const keptPct = percentOf(keep, total);
+  const met = keptPct >= GROUPS_KEPT_BAR_PCT;
+  const gate = exam?.gates.find((g) => g.id === "card_vs_single_member")?.observed;
+  return measuredRow(spec, todayPt, {
+    asOf: as_of,
+    todayText: `${count(keep)} of ${count(total)} groups kept (${keptPct}%)`,
+    met,
+    breakdown: {
+      summary: "Keep or Kill, one answer for each group shown",
+      items: [
+        { label: "Kept", value: count(keep), tone: met ? "good" : "danger" },
+        { label: "Killed", value: count(kill), tone: "neutral" },
+        ...(exam && gate
+          ? [
+              {
+                label: "Exam on set-aside groups",
+                value: `${gate.k} of ${gate.n} rated better than a single market`,
+                note: formatMeasuredStamp(exam.asOf),
+                tone: gate.k === gate.n ? ("good" as const) : ("warning" as const),
+              },
+            ]
+          : []),
+      ],
+      footnote: "The same live totals are on /evals.",
+    },
+  });
+}
+
 function formatDayDelta(todayVal: number, yesterdayVal: number | undefined): string {
   if (yesterdayVal === undefined) return "Not saved yet";
   const delta = todayVal - yesterdayVal;
@@ -921,6 +1051,10 @@ export function buildAdminEvalRows(input: BuildAdminEvalsInput): AdminEvalRowVie
         );
       case "pages-open-fast":
         return buildSpeedRow(spec, input.latency, input.latencyStatus, todayPt);
+      case "search-finds-it":
+        return buildSearchRow(spec, input.searchGrades, todayPt);
+      case "sets-hold-together":
+        return buildGroupsRow(spec, input.groupingGrades, input.siblingExam, todayPt);
       case "discover-mix":
         return {
           ...unmeasuredRow(spec),
