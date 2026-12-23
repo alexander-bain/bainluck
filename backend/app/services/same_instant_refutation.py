@@ -21,12 +21,33 @@ unreported fold (#7345's first half, lane1/632) and the market-born drain
 (#6231, Kalshi/Polymarket provenance only) all correctly decline. The league
 rail ages it off after two weeks; search has no age-off, so it prints forever.
 
-THE PROOF, AND WHY IT NEEDS NO WINDOW AND NO NAMES. A team cannot play two games
-that start at the same instant. If BOTH teams of a listing each hold an
-id-anchored final at exactly its kick-off against someone else, the listing is
-refuted — by two rows ESPN itself identified, keyed on team ids, not names.
-A reversed-orientation copy of the real game can never refute it: the refuter
-must be against a team OTHER than the listing's opponent, on each side.
+THE PROOF, AND WHY IT NEEDS NO NAMES. A team cannot play two games that start
+within an hour of each other. If BOTH teams of a listing hold an id-anchored
+final against someone else, one at exactly its kick-off and the other inside an
+hour of it, the listing is refuted — by two rows ESPN itself identified, keyed on
+team ids, not names. A reversed-orientation copy of the real game can never refute
+it: the refuter must be against a team OTHER than the listing's opponent, on each
+side.
+
+WHY THE SECOND FINAL MAY BE AN HOUR AWAY (#14596). Production, on both schools' team
+pages on 2026-12-23, and in search when it was reported on 2026-12-04:
+
+    15357678  Lafayette Leopards @ Morehead St Eagles     22:15Z  suspended, no score
+    15350781  Louisiana-Lafayette @ Morehead State        22:15Z  completed 66-59  espn 401918672
+    15350773  Fairleigh Dickinson @ Lafayette Leopards    23:00Z  completed 54-50  espn 401919900
+
+One sportsbook listed Louisiana's game under the Leopards' name. A listing with one
+wrong name still has the real game's start, so one side is refuted at the very
+kick-off. The other side is a team that was somewhere else, and its own game that
+night began 45 minutes later: asking for the same instant twice could not see it.
+The bound is a fact about the sports. From the start of one game to the start of a
+team's next takes longer than an hour, and the closest real pair, the two games of a
+doubleheader, start hours apart and against ONE opponent.
+
+A REFUTER'S OPPONENT MAY HAVE NO TEAM ROW, as Louisiana had none above. Unknown
+counts as "someone else". If it is really the listing's own opponent under another
+spelling, the listing is a scoreless copy of a final we already print, so hiding it
+is still the right answer.
 
 WHAT A ROW MUST BE TO BE ASKED ABOUT, all of which the SQL re-asserts:
 
@@ -46,33 +67,53 @@ live state. Never raises into a page: the caller's `except` is the belt
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# The refuter clause, once per side. `:side` is spliced from a fixed pair below,
-# never from input. `r.<other> <> c.<opponent>` is NULL-false on a missing team
-# id, so an unreadable refuter refuses rather than refutes.
-_REFUTER = """
+#: No team starts two games this close together. See the module docstring.
+ONE_GAME_AT_A_TIME = timedelta(minutes=60)
+
+_AT_THE_KICKOFF = "r.commence_time = c.commence_time"
+_INSIDE_THE_HOUR = """r.commence_time BETWEEN c.commence_time - CAST(:one_game AS interval)
+                               AND c.commence_time + CAST(:one_game AS interval)"""
+
+
+def _refuter(side: str, opp: str, when: str) -> str:
+    """One side's final. All three are spliced from fixed text here, never from input.
+
+    The team's OWN id must be on the final; only its opponent may be unknown
+    (`IS DISTINCT FROM`, #14596).
+    """
+    return f"""
     SELECT r.id FROM events r
-     WHERE r.commence_time = c.commence_time
+     WHERE {when}
        AND r.id <> c.id
        AND NULLIF(r.espn_id, '') IS NOT NULL
        AND r.status IN ('completed', 'closed')
        AND r.home_score IS NOT NULL AND r.away_score IS NOT NULL
-       AND ((r.home_team_id = c.{side}_team_id AND r.away_team_id <> c.{opp}_team_id)
-         OR (r.away_team_id = c.{side}_team_id AND r.home_team_id <> c.{opp}_team_id))
+       AND ((r.home_team_id = c.{side}_team_id
+             AND r.away_team_id IS DISTINCT FROM c.{opp}_team_id)
+         OR (r.away_team_id = c.{side}_team_id
+             AND r.home_team_id IS DISTINCT FROM c.{opp}_team_id))
      ORDER BY r.id
      LIMIT 1
 """
 
-_SAME_INSTANT_REFUTATION_SQL = f"""
-SELECT c.id AS event_id, h.id AS home_refuter, a.id AS away_refuter
+
+def _refuted_from(exact: str, other: str) -> str:
+    """Listings with ``exact``'s final at the kick-off and ``other``'s inside the hour.
+
+    The exact side is joined first: it reads the few rows at one minute, and the
+    hour is read only for a listing that already failed there.
+    """
+    return f"""
+SELECT c.id AS event_id, {exact}.id AS {exact}_refuter, {other}.id AS {other}_refuter
   FROM events c
-  JOIN LATERAL ({_REFUTER.format(side="home", opp="away")}) h ON true
-  JOIN LATERAL ({_REFUTER.format(side="away", opp="home")}) a ON true
+  JOIN LATERAL ({_refuter(exact, other, _AT_THE_KICKOFF)}) {exact} ON true
+  JOIN LATERAL ({_refuter(other, exact, _INSIDE_THE_HOUR)}) {other} ON true
  WHERE c.id IN :event_ids
    AND c.home_score IS NULL AND c.away_score IS NULL
    AND c.completed_at IS NULL
@@ -81,6 +122,13 @@ SELECT c.id AS event_id, h.id AS home_refuter, a.id AS away_refuter
    AND c.home_team_id IS NOT NULL AND c.away_team_id IS NOT NULL
    AND c.commence_time < :now
    AND NOT EXISTS (SELECT 1 FROM futures_markets f WHERE f.event_id = c.id)
+"""
+
+
+_SAME_INSTANT_REFUTATION_SQL = f"""
+SELECT event_id, home_refuter, away_refuter FROM ({_refuted_from("home", "away")}) h
+UNION ALL
+SELECT event_id, home_refuter, away_refuter FROM ({_refuted_from("away", "home")}) a
 """
 _SAME_INSTANT_REFUTATION = text(_SAME_INSTANT_REFUTATION_SQL).bindparams(
     bindparam("event_ids", expanding=True)
@@ -132,7 +180,8 @@ async def same_instant_refuted_on_page(
     if not candidates:
         return {}
     result = await session.execute(
-        _SAME_INSTANT_REFUTATION, {"event_ids": candidates, "now": now}
+        _SAME_INSTANT_REFUTATION,
+        {"event_ids": candidates, "now": now, "one_game": ONE_GAME_AT_A_TIME},
     )
     return {
         int(row._mapping["event_id"]): (
