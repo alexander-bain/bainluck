@@ -7,8 +7,7 @@ import XCTest
 /// Golf, futures, and props pages have NO contender picker on the first screen:
 /// - The chart shows the exact contenders the headline names (top 4).
 /// - `"All N … ›"` opens the full field sheet.
-/// - Golf's time range moves into the full-screen chart (`"Full chart ↗"`). A market's page has its
-///   three time choices on the card itself (#14887), above the names of the drawn lines.
+/// - Time range moves into the full-screen chart (`"Full chart ↗"`).
 /// - The `Sum / Top N` control is retired.
 /// - First-screen charts are taller (`228 pt` on Golf up from `180 pt`; `296 pt` on Evolution up from `280 pt`).
 @MainActor
@@ -403,8 +402,6 @@ final class NoFirstScreenPicker192ATests: XCTestCase {
         XCTAssertEqual(EvolutionChartView.defaultFirstScreenHeight192A, 296)
         XCTAssertGreaterThan(EvolutionChartView.defaultFirstScreenHeight192A, 280)
         XCTAssertEqual(EvolutionChartView.fullscreenChartHeight192A, 340)
-        XCTAssertEqual(
-            [EvolutionTimeRange.season, .week, .day].map(\.cardLabel14887), ["All", "7 days", "24 hours"])
 
         let (champMarket, _) = try makeChampionshipFutureFixture(teamCount: 28)
         let champPage = FuturesAtlasPresentation11666.build(market: champMarket, now: fixedNow)

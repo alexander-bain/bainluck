@@ -343,7 +343,7 @@ final class EventAtlasMlbCardsE6a_11666Tests: XCTestCase {
             )
         )
         XCTAssertEqual(yesSheet.outcomeTitle, "Yes")
-        XCTAssertEqual(yesSheet.sourceLabel, "2 sources, not combined")
+        XCTAssertEqual(yesSheet.sourceLabel, "2 sources, not blended")
 
         let noOutcome = try XCTUnwrap(extraCard.outcomes.first(where: { $0.label == "No" }))
         let noSheet = try XCTUnwrap(
@@ -359,7 +359,7 @@ final class EventAtlasMlbCardsE6a_11666Tests: XCTestCase {
         XCTAssertEqual(noSheet.primaryReadingLabel, "Result")
         XCTAssertEqual(noSheet.primaryReadingValue, EventAtlasStates11666.wonWithCheck)
         XCTAssertEqual(noSheet.pregameBaseline, "88%")
-        XCTAssertEqual(noSheet.sourceLabel, "Combined probability (2 sources)")
+        XCTAssertEqual(noSheet.sourceLabel, "Blended (2 sources)")
 
         // Single-source ("kalshi" -> "Kalshi") and unknown-source ("unknown_provider" -> nil)
         let singleAndUnknownJSON = """

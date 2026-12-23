@@ -1143,7 +1143,7 @@ enum EventAtlasRugbyAflCards11666 {
         fallback: String
     ) -> String {
         let clockText = observedAt.map { date in
-            "\(date.formatted(.dateTime.month(.abbreviated).day().hour().minute())) \(clockZoneLabel(for: date))"
+            date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
         }
         let sourceText = SourceLabels.label(for: source)
         let parts = [clockText, sourceText].compactMap { $0 }.filter { !$0.isEmpty }

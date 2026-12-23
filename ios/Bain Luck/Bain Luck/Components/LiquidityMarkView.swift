@@ -127,7 +127,7 @@ enum Liquidity {
         cannot mark, so a number with no mark is one we have not been able to question.
         """
 
-    /// "27 Aug, 2:14 PM PT", in the READER's own timezone.
+    /// "27 Aug, 2:14 PM" in the READER's own timezone.
     ///
     /// Alex's constraint is "precisely when", and a relative age is the thing
     /// he already called ambiguous — "32 hours ago" leaves the reader doing
@@ -137,7 +137,7 @@ enum Liquidity {
         guard let observedAt else { return nil }
         let formatter = DateFormatter()
         formatter.dateFormat = "d MMM, h:mm a"
-        return "\(formatter.string(from: observedAt)) \(clockZoneLabel(for: observedAt))"
+        return formatter.string(from: observedAt)
     }
 
     /// The whole reveal, in ONE string — what is wrong, what to do about it,

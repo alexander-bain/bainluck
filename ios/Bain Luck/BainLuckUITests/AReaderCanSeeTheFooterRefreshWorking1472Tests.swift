@@ -241,7 +241,7 @@ final class AReaderCanSeeTheFooterRefreshWorking1472Tests: XCTestCase {
         let diagnostics = "notice \(noticeFrame), bar \(bar.exists ? bar.frame : .zero), titles \(titles)"
         print("FOOTER-NOTICE-GEOMETRY \(diagnostics)")
         XCTAssertEqual(
-            notice.label, "Feed refreshed. Up to date.",
+            notice.label, "Feed refreshed. Checked just now.",
             "The notice after a successful footer refresh does not say it succeeded."
         )
         let titleBottom = try XCTUnwrap(

@@ -63,16 +63,6 @@ enum SearchTypeChoices840D {
 
     static let kindOrder: [Kind] = [.collection, .eventConcept, .team, .event, .futures]
 
-    /// The sections in the order a reader sees them, for the page and for the Mac arrow keys. The
-    /// kind of a unique exact title leads; with none, Teams lead when the words name a team (#15792);
-    /// the rest keep `kindOrder`. A picked type draws alone. Same order as `frontend/app/search/page.tsx`.
-    nonisolated static func sectionOrder(activeFilter: Kind?, exactHit: Kind?, namesTeam: Bool) -> [Kind] {
-        if let activeFilter { return [activeFilter] }
-        let lead: Kind? = exactHit ?? (namesTeam ? .team : nil)
-        guard let lead else { return kindOrder }
-        return [lead] + kindOrder.filter { $0 != lead }
-    }
-
     /// Normalize a result title or query for exact-title matching.
     ///
     /// Keeps any Unicode letter or digit distinct (avoiding collapsing two

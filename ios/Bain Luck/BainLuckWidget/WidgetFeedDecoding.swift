@@ -68,23 +68,6 @@ nonisolated struct WidgetFeedItem<T: Decodable>: Decodable {
     }
 }
 
-/// #14352 — which served numbers a widget may draw. A percent outside 0 to 100 becomes a negative
-/// width, and `Int(_:)` stops the process on a number that is not finite or is too large: in a widget
-/// either one is a quit with no message of its own.
-nonisolated enum WidgetSafeNumbers14352 {
-    /// A served whole percent, or nil when no chance can be that number.
-    static func percent(_ served: Int?) -> Int? {
-        guard let served, (0...100).contains(served) else { return nil }
-        return served
-    }
-
-    /// A move in whole points, or nil when it is not a number that can be printed.
-    static func wholePoints(_ value: Double?) -> Int? {
-        guard let value else { return nil }
-        return Int(exactly: (value * 100.0).rounded())
-    }
-}
-
 nonisolated struct WidgetEventData: Decodable {
     let id: Int
     let sport: String?
