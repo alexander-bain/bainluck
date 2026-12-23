@@ -24,9 +24,12 @@ jest.mock("@/hooks", () => ({
 jest.mock("@/hooks/useSearchPriceStream", () => ({
   useSearchPriceStream: () => ({ patchMarket: (m: unknown) => m, patchEvent: (e: unknown) => e }),
 }));
-jest.mock("@/components/EventCard", () => () => <p>Game result</p>);
-jest.mock("@/components/FuturesCard", () =>
-  ({ market }: { market: { name: string } }) => <p data-card="">{market.name}</p>);
+jest.mock("@/components/EventCard", () => function EventCard() {
+  return <p>Game result</p>;
+});
+jest.mock("@/components/FuturesCard", () => function FuturesCard({ market }: { market: { name: string } }) {
+  return <p data-card="">{market.name}</p>;
+});
 
 const open = { id: 1, name: "First", status: "open" };
 const second = { ...open, id: 2, name: "Second" };
