@@ -23025,6 +23025,10 @@ async def resolve_served_event(
         home_score=event.home_score,
         away_score=event.away_score,
         completed_at=event.completed_at,
+        event_tags=getattr(event, "event_tags", None),
+        espn_id=getattr(event, "espn_id", None),
+        external_id=getattr(event, "external_id", None),
+        statpal_fixture_id=getattr(event, "statpal_fixture_id", None),
     ):
         canonical_id = await resolve_market_born_duplicate(db, event_id)
         if canonical_id is not None and canonical_id != event_id:
