@@ -17,6 +17,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function published(value: unknown, key: string) {
   const group = record(value);
+  if (group?.status === "unavailable") return "unavailable" as const;
   if (group?.price_basis !== "published_pregame_home_win") return;
   const rows = record(group[key]);
   if (!rows) return;
@@ -69,9 +70,19 @@ function GameTable({ data, paired }: {
   data: NonNullable<ReturnType<typeof published>>;
   paired: boolean;
 }) {
+  const title = paired ? "Our Combined Forecast vs. Individual Sources" : "Accuracy by Time Remaining";
+  if (data === "unavailable") {
+    return (
+      <section className="rounded-xl border border-surface-border bg-surface-card p-4 sm:p-5">
+        <h2 className="text-title-3 text-text-primary">{title}</h2>
+        <p role="status" className="mt-1 text-sm text-text-secondary-strong">
+          Settled game results are temporarily unavailable. Try again later.
+        </p>
+      </section>
+    );
+  }
   const rows = paired ? Object.entries(sources) : horizons.map(key => [key, key]);
   if (!rows.some(([key]) => record(data.rows[key]))) return null;
-  const title = paired ? "Our Combined Forecast vs. Individual Sources" : "Accuracy by Time Remaining";
   const headers = paired ? ["Source", "Games", "Ours", "Theirs"] : ["Time", "Games", "Forecast", "Won"];
   return (
     <section className="rounded-xl border border-surface-border bg-surface-card p-4 sm:p-5">
@@ -79,7 +90,7 @@ function GameTable({ data, paired }: {
       <h2 className="text-title-3 text-text-primary">{title}</h2>
       <p className="mb-4 mt-1 text-sm leading-relaxed text-text-secondary-strong">
         {paired
-          ? "Each row compares our combined home win forecast with one source on the same games at the same time. Lower Brier scores are better."
+          ? "Each row compares our home win probability with one source in the same final pregame forecast. Lower Brier scores are better."
           : "How often did the home team win? Compare its average forecast with the win rate. Time is measured to settlement."}
       </p>
       <table className="w-full text-left text-sm tabular-nums text-text-primary" aria-label={title}>
@@ -99,7 +110,7 @@ function GameTable({ data, paired }: {
         {paired
           ? "Each source covers a different set of games. Compare across a row only."
           : "Each game counts once per time window, using its last published pregame forecast in that window."}
-        {" "}Scores for fewer than {data.minimum} games are withheld. Market filters do not apply.
+        {" "}Results cover up to 500 decisive games in each of three 30-day windows. We withhold scores below {data.minimum} games. Market filters do not apply.
       </p>
     </section>
   );

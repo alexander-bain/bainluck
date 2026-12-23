@@ -38,3 +38,21 @@ test("use only paired scores, honor both floors and never color a rounded tie", 
   expect(html).toContain("Withheld");
   expect(html).not.toMatch(/0\.1234|text-kit-accent">0\.5555/);
 });
+
+test("a failed publication replaces scores with a notice until readings return", () => {
+  const valid = {
+    by_horizon: { ...base, cells: { "1–7d": sample } },
+    blended_vs_sources: { ...base, sources: { betting: { ...sample, brier: { blend: 0.162, source: 0.197 } } } },
+  };
+  const unavailable = { status: "unavailable" };
+  const first = render(valid);
+  expect(first.match(/<table/g)).toHaveLength(2);
+  const failed = render({ by_horizon: unavailable, blended_vs_sources: unavailable });
+  expect(failed.match(/temporarily unavailable/g)).toHaveLength(2);
+  expect(failed).not.toMatch(/<table|63\.0%|0\.1620/);
+  const partial = render({ ...valid, by_horizon: { ...valid.by_horizon, ...unavailable } });
+  expect(partial).toContain("temporarily unavailable");
+  expect(partial).not.toContain("63.0%");
+  expect(partial).toContain("0.1620");
+  expect(render(valid)).toBe(first);
+});
