@@ -93,6 +93,7 @@ from app.utils.espn_helpers import (
     stamp_authority_not_started,
 )
 from app.utils.player_names import name_tokens, names_agree, shares_substantial_token
+from app.utils.proven_duplicates import read_orientation_agrees
 from app.utils.start_time_authority import provider_may_set_start
 
 #: The pass that produced a link, in the order they are tried. Carried on the
@@ -1951,6 +1952,26 @@ def pick_contest_canonical(
     if any(g.get("has_result") for g in ghosts):
         return None, [], CONTEST_SETTLED_GHOST
     return canonical["event_id"], [g["event_id"] for g in ghosts], None
+
+
+def kept_page_shows(canonical: Any, other: Any) -> bool:
+    """Would ``canonical``'s page still show ``other``'s chance once it is labelled? #12450.
+
+    A chance is stored for the side its own row lists first. When the two rows
+    list the sides in opposite order, or spell them too differently to tell, the
+    kept page leaves the labelled row's chance out and that venue is on no page at
+    all. Asked with the page's own rule, so the label and the page cannot disagree.
+    """
+    return read_orientation_agrees(
+        canonical.home_team_name,
+        canonical.away_team_name,
+        other.home_team_name,
+        other.away_team_name,
+        canonical_home_id=getattr(canonical, "home_team_id", None),
+        canonical_away_id=getattr(canonical, "away_team_id", None),
+        other_home_id=getattr(other, "home_team_id", None),
+        other_away_id=getattr(other, "away_team_id", None),
+    )
 
 
 def carried_start(

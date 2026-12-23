@@ -16,6 +16,8 @@ import copy
 
 import pytest
 
+from app.models import Sport
+from app.services.anchor_channel import duplicate_tag
 from app.services.espn_tennis import (
     DOUBLES_SLUGS,
     SINGLES_SLUGS,
@@ -32,6 +34,7 @@ from app.utils.espn_tennis_anchor import (
     same_kind_competitions,
     side_agrees,
 )
+from app.utils.proven_duplicates import canonical_id_from_tags, folded_series_event_ids
 from tests.test_espn_tennis_anchor import (
     _at,
     _competition,
@@ -39,6 +42,13 @@ from tests.test_espn_tennis_anchor import (
     _lost,
     _payload,
     _won,
+)
+from tests.test_list_page_parity_13479 import (
+    NOW,
+    _call_list,
+    _call_page,
+    _event,
+    _make_route_db,
 )
 from tests.test_tennis_tour_week_anchor_2774 import _install_generic, _TagRecorder
 
@@ -48,6 +58,9 @@ TOUR_WEEK = "Harbour City International"
 BAKER_DUNN = "Alan Baker / Carl Dunn"
 ELLIS_FROST = "Evan Ellis / Finn Frost"
 KALSHI_ID, POLY_ID = 501, 502
+
+ATP = Sport(id=61, key="tennis_atp", name="ATP")
+OTHER_TENNIS = Sport(id=62, key="tennis_other", name="Tennis")
 
 
 def _doubles(comp_id, teams, **kwargs):
@@ -96,6 +109,21 @@ def _poly_row(home="Baker/Dunn", away="Ellis/Frost", **kwargs):
         commence_time_source="polymarket_venue",
         **kwargs,
     )
+
+
+def _served(event_id, sport, home, away, venue, chance, tags):
+    """One stored row as the list and the page read it."""
+    row = _event(
+        event_id,
+        sport=sport,
+        home=home,
+        away=away,
+        sources={venue: {"value": chance, "updated_at": NOW.isoformat()}},
+        tags=tags,
+    )
+    # Doubles teams have no team record.
+    row.home_team_id = row.away_team_id = None
+    return row
 
 
 async def _run(monkeypatch, board, rows, *, tournament_events=None, tags=None):
@@ -282,6 +310,117 @@ class TestWhatStaysApart:
 
         assert kalshi.espn_id is None
         assert stats["refused"] == {"ambiguous": 1}
+
+
+# ═════════════════ what a reader is served after the pass ═════════════════
+
+
+#: The pages a reader should find, and the chance each gives Baker/Dunn. Kalshi
+#: says 58% and Polymarket 62%, whichever way round Polymarket lists the match.
+TOGETHER = {KALSHI_ID: 0.60}
+APART = {KALSHI_ID: 0.58, POLY_ID: 0.62}
+
+
+class TestNoVenueDropsOffTheSite:
+    @pytest.mark.parametrize(
+        ("home", "away", "for_home", "pages"),
+        [
+            pytest.param("Baker/Dunn", "Ellis/Frost", 0.62, TOGETHER, id="same order"),
+            pytest.param("Dunn/Baker", "Frost/Ellis", 0.62, TOGETHER, id="partners"),
+            pytest.param("Ellis/Frost", "Baker/Dunn", 0.38, APART, id="teams"),
+            pytest.param("Frost/Ellis", "Dunn/Baker", 0.38, APART, id="both"),
+            # ESPN can read this spelling and the page cannot.
+            pytest.param(
+                "Baker A/Dunn C", "Ellis E/Frost F", 0.62, APART, id="initials"
+            ),
+        ],
+    )
+    async def test_list_and_page_after_the_pass(
+        self, monkeypatch, home, away, for_home, pages
+    ):
+        """A row whose chance the kept page could not show, because it lists the two
+        teams the other way round, keeps a page of its own."""
+        kalshi, poly = _kalshi_row(), _poly_row(home=home, away=away)
+        stats, tags = await _run(
+            monkeypatch,
+            _board(_unplayed("9001", [ELLIS_FROST, BAKER_DUNN])),
+            _both(kalshi, poly),
+        )
+        assert kalshi.espn_id == "9001"
+        assert tags.written == ([] if POLY_ID in pages else [(POLY_ID, KALSHI_ID)])
+        assert stats["doubles_rows_kept_apart"] == len(pages) - 1
+
+        labels = [duplicate_tag(canonical) for _, canonical in tags.written]
+        rows = [
+            _served(KALSHI_ID, ATP, BAKER_DUNN, ELLIS_FROST, "kalshi", 0.58, []),
+            _served(POLY_ID, OTHER_TENNIS, home, away, "polymarket", for_home, labels),
+        ]
+        shown = [r for r in rows if canonical_id_from_tags(r.event_tags) is None]
+        db = _make_route_db(
+            sports=[ATP, OTHER_TENNIS],
+            page_events=shown,
+            other_events=[],
+            tagged_twins=[r for r in rows if r not in shown],
+        )
+        cards = (await _call_list(db, sport_key="tennis_atp"))["events"]
+        served = [await _call_page(db, card["id"]) for card in cards]
+
+        # Each venue is in one place, on the list and on the page behind it.
+        for reading in (cards, served):
+            venues = [v for r in reading for v in r["win_probability_sources"]]
+            assert sorted(venues) == ["kalshi", "polymarket"]
+        for_baker = {
+            page["id"]: (
+                page["hero_probability"]
+                if "Baker" in page["home_team"]
+                else 1 - page["hero_probability"]
+            )
+            for page in served
+        }
+        assert for_baker == pytest.approx(pages)
+        assert await folded_series_event_ids(db, KALSHI_ID) == (
+            [KALSHI_ID] if POLY_ID in pages else [KALSHI_ID, POLY_ID]
+        )
+
+    async def test_the_rows_stay_apart_on_every_later_pass(self, monkeypatch):
+        kalshi = _kalshi_row()
+        poly = _poly_row(home="Frost/Ellis", away="Dunn/Baker")
+        board = _board(_unplayed("9001", [BAKER_DUNN, ELLIS_FROST]))
+        await _run(monkeypatch, board, _both(kalshi, poly))
+
+        stats, tags = await _run(monkeypatch, board, _both(kalshi, poly))
+
+        assert (stats["already_anchored"], stats["doubles_rows_kept_apart"]) == (1, 1)
+        assert tags.written == [] and poly.espn_id is None
+        assert poly.commence_time == _at("2020-01-07T01:00Z")
+
+    async def test_a_row_in_the_same_order_still_folds_beside_a_reversed_one(
+        self, monkeypatch
+    ):
+        kalshi, poly = _kalshi_row(), _poly_row()
+        reversed_row = _poly_row(home="Ellis/Frost", away="Baker/Dunn")
+        reversed_row.id = 503
+
+        stats, tags = await _run(
+            monkeypatch,
+            _board(_unplayed("9001", [BAKER_DUNN, ELLIS_FROST])),
+            [*_both(kalshi, poly), (reversed_row, "tennis_other")],
+        )
+
+        assert tags.written == [(POLY_ID, KALSHI_ID)]
+        assert stats["doubles_rows_kept_apart"] == 1
+
+    async def test_a_reversed_singles_row_is_labelled_as_before(self, monkeypatch):
+        kalshi = _kalshi_row(home="Alan Baker", away="Evan Ellis")
+        poly = _poly_row(home="Ellis", away="Baker")
+        singles = _unplayed("8001", ["Alan Baker", "Evan Ellis"], build=_competition)
+
+        stats, tags = await _run(
+            monkeypatch, _board(singles=[singles]), _both(kalshi, poly)
+        )
+
+        assert tags.written == [(POLY_ID, KALSHI_ID)]
+        assert stats["doubles_rows_kept_apart"] == 0
 
 
 # ═══════════════════════════ the rules, one by one ═══════════════════════════

@@ -7672,6 +7672,7 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         bucketless_competitions,
         carried_start,
         generic_sport_keys,
+        kept_page_shows,
         pick_contest_canonical,
         ESPN_ID_RELEASED_TAG_PREFIX,
         released_espn_id,
@@ -7684,6 +7685,7 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         sets_to_win,
         state_contradiction,
     )
+    from app.utils.authority_tennis_names import is_doubles_name
     from app.utils.espn_id_stamp import STAMPED, stamp_espn_id_if_unheld
     from app.utils.event_completion import EVENT_SUSPENDED
     from app.utils.live_state_write import write_row_if_unmoved
@@ -7993,6 +7995,9 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         # once the canonical holds the id — see `carried_start`.
         carried: dict[int, tuple] = {}
         stats["start_carried_from_ghost"] = 0
+        # Doubles rows left as a page of their own because the kept page could
+        # not show their chance (#12450).
+        stats["doubles_rows_kept_apart"] = 0
 
         def _start_view(row):
             return {
@@ -8032,6 +8037,20 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                     comp, ids, refusal,
                 )
                 continue
+            apart = [
+                g
+                for g in ghost_ids
+                if is_doubles_name(by_event[g].home_team_name)
+                and not kept_page_shows(by_event[canonical_id], by_event[g])
+            ]
+            if apart:
+                ghost_ids = [g for g in ghost_ids if g not in apart]
+                stats["doubles_rows_kept_apart"] += len(apart)
+                logger.info(
+                    "Tennis anchor KEPT APART: ESPN %s events %s — event %s "
+                    "could not show their chance",
+                    comp, apart, canonical_id,
+                )
             resolved[comp] = (canonical_id, ghost_ids)
             start = carried_start(
                 _start_view(by_event[canonical_id]),
