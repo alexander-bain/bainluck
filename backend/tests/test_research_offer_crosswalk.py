@@ -348,3 +348,43 @@ def test_original_comparison_binding_keeps_venue_case_and_exact_external_id(samp
     assert not audit(m, data)["flagged_pairs"]
     member(m, data, True)["external_id"] = "Ref"
     assert audit(m, data)["flagged_drawn"] == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_retired_alias_chain_catches_unseen_spelling_without_merging_costars(
+    sample, reverse
+):
+    m, data = sample
+    data["catalog"].extend(
+        [
+            row(
+                "retired",
+                primary_entity="Test Subject",
+                alias_subject_id="identity1",
+                secondary_entities=["different person"],
+            ),
+            row("retired", primary_entity="new name", alias_subject_id="identity1"),
+            row(
+                "later",
+                primary_entity="NEW NAME",
+                normalized_subject_key="another spelling",
+            ),
+        ]
+    )
+    if reverse:
+        data["catalog"].reverse()
+    member(m, data, True)["primary_entity"] = "different person"
+    member(m, data, False)["secondary_entities"] = ["another spelling"]
+    result = audit(m, data)
+    assert result["offered_subject_members"] == result["flagged_pairs"] == 1
+    assert result["offered_identity_members"] == result["flagged_drawn"] == 0
+
+
+def test_alias_chain_between_unoffered_members_invalidates_both_only(sample):
+    m, data = sample
+    for visible, label in [(True, "alias a"), (False, "alias b")]:
+        member(m, data, visible)["secondary_entities"] = [label]
+        data["catalog"].append(row(label, alias_subject_id="linked"))
+    result = audit(m, data)
+    assert result["duplicate_members"] == result["flagged_pairs"] == 2
+    assert result["offered_subject_members"] == result["holdout_members"] == 0

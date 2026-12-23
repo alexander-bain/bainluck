@@ -77,14 +77,13 @@ def _aliases(value: Any) -> set[str]:
     return aliases
 
 
-def _subjects(row: Row) -> set[str]:
+def _subjects(row: Row, aliases: Closure) -> set[str]:
+    """Join equivalent primary names across revisions, never co-mentioned people."""
     secondary = row.get("secondary_entities")
     _check(isinstance(secondary, list))
-    fields = [row.get("primary_entity"), *secondary]
+    primary = [row.get("primary_entity")]
     for field in (
-        "secondary_entity",
         "sem__primary_entity",
-        "sem__secondary_entity",
         "subject",
         "entity_key",
         "entity_key_struct",
@@ -92,8 +91,19 @@ def _subjects(row: Row) -> set[str]:
         "normalized_subject_key",
     ):
         if row.get(field) is not None:
-            fields.append(row[field])
-    return {tag for value in fields for tag in _aliases(value)}
+            primary.append(row[field])
+    tags: set[str] = set()
+    # Every value for one primary subject is an exclusion alias. Each
+    # secondary subject may have its own aliases, but is a distinct person.
+    others = [*secondary]
+    for field in ("secondary_entity", "sem__secondary_entity"):
+        if row.get(field) is not None:
+            others.append(row[field])
+    for person in [primary, *([v] for v in others)]:
+        names = {tag for value in person for tag in _aliases(value)}
+        aliases.join([("subject", name) for name in names])
+        tags.update(names)
+    return tags
 
 
 def _contract(row: Row) -> tuple[str, str]:
@@ -112,7 +122,7 @@ def _link(graph: Closure, row: Row) -> None:
 
 
 def _history(
-    data: Row, catalog: list[Row], graph: Closure
+    data: Row, catalog: list[Row], graph: Closure, aliases: Closure
 ) -> tuple[set[str], set[str]]:
     shown: set[str] = set()
     receipt_names: set[str] = set()
@@ -129,7 +139,9 @@ def _history(
             keys = r["entity_keys"]
             _check(isinstance(keys, list) and len(keys) == len(ids))
             for key in keys:
-                receipt_names.update(_aliases(key))
+                tags = _aliases(key)
+                aliases.join([("subject", name) for name in tags])
+                receipt_names.update(tags)
         # Keep receipt-time clusters even if the catalog was relabeled.
         if "story_cluster_ids" in r:
             stories = r["story_cluster_ids"]
@@ -205,7 +217,15 @@ def audit_union(
     for k, fact in facts.items():
         _check(isinstance(fact, dict))
         exact.join([("atom_id", k), ("story_cluster_id", _key(fact.get("story")))])
-    offered, exposed_names = _history(data, catalog, exact)
+    aliases = Closure()
+    offered, receipt_names = _history(data, catalog, exact, aliases)
+    # Close aliases before looking up any subject. An unavailable revision
+    # may be the only link between an old name and its current spelling.
+    history = [(r["atom_id"], _subjects(r, aliases)) for r in catalog]
+    proposed = {r["atom_id"]: _subjects(r, aliases) for r in current}
+
+    def canonical(tags: set[str]) -> set[str]:
+        return {aliases.find(("subject", tag))[1] for tag in tags}
 
     def root(k: str) -> tuple[str, str]:
         return exact.find(("atom_id", k))
@@ -215,8 +235,9 @@ def audit_union(
     # Collect names across revisions *after* all exact links are closed.
     # Never use unrelated unoffered market names as human history.
     names: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for row in catalog:
-        names[root(row["atom_id"])].update(_subjects(row))
+    for k, tags in history:
+        names[root(k)].update(canonical(tags))
+    exposed_names = canonical(receipt_names)
     for group in seen:
         exposed_names.update(names[group])
     held = {k for k in members if root(k) in reserved}
@@ -224,9 +245,8 @@ def audit_union(
     # A proposed name cannot itself establish a historical exposure. Count
     # direct subject hits separately from repeats reached via exact keys.
     subject = set()
-    for row in current:
-        k = row["atom_id"]
-        tags = _subjects(row)
+    for k, original in proposed.items():
+        tags = canonical(original)
         if not tags.isdisjoint(exposed_names):
             subject.add(k)
         names[root(k)].update(tags)
