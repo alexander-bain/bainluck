@@ -26,6 +26,7 @@ from app.utils.sport_keys import (
     LLM_CATEGORY_TO_SPORT_PREFIX as _SPORT_CATEGORY_TO_KEY_PREFIX,
     get_sport_key_from_ticker as get_sport_prefix_from_ticker,
     is_kalshi_game_level_ticker,
+    is_kalshi_shadowed_futures_ticker,
 )
 
 logger = logging.getLogger(__name__)
@@ -1537,6 +1538,13 @@ _CLUB_SYNONYM_PAIRS: frozenset[tuple[str, str]] = _build_club_synonym_pairs()
 #: that table is ESPN's naming and feeds the rail; this is a venue's.
 _STATE_QUALIFIED_SCHOOL_NAMES: dict[str, str] = {
     "Miami (FL)": "Miami Hurricanes",
+    # #2318: three more schools a venue names one way and our row another, each on
+    # a real refused pair ("The Citadel vs Charlotte", "Houston Christian vs Rice",
+    # "Louisiana-Monroe vs Mississippi St."). Houston Christian is Houston Baptist
+    # renamed.
+    "The Citadel": "Citadel Bulldogs",
+    "Houston Christian": "Houston Baptist Huskies",
+    "Louisiana-Monroe": "UL Monroe Warhawks",
 }
 
 
@@ -3623,6 +3631,39 @@ def filter_foreign_game_markets(markets, event_date):
     if not true_codes:
         return markets  # fail-open — can't establish the true game
     return [m for m, tc, _ in info if tc is None or tc in true_codes]
+
+
+def filter_shadowed_futures_markets(markets):
+    """Keep a season-long Kalshi market off one game's page (#2231).
+
+    Drops exactly the rows the matcher's Phase 1.5 pass would unlink, by the
+    same two tests: a Kalshi ticker whose game prefix is shadowed by a longer
+    futures prefix (the Home Run Derby under ``kxmlbhr``, a division winner
+    under ``kxnbapa``), and a name that is not one game's. That pass reads
+    ``status='open'`` rows only, so a resolved one keeps its ``event_id`` and
+    was still served on the finished game's page (#2362).
+
+    Nothing wider. "Not game-level" alone would take every market linked by
+    name under a ticker with no game prefix at all (``kxboxing`` bouts), and the
+    ticker test alone would take a per-game prop mis-filed in the futures map,
+    as ``kxnbaptsleader`` once was. Nothing is unlinked or written here: this
+    only decides what one page serves.
+    """
+    kept = []
+    for market in markets:
+        ticker = getattr(market, "external_id", None)
+        name = getattr(market, "name", None)
+        if (
+            getattr(market, "source", None) == "kalshi"
+            and isinstance(ticker, str)
+            and is_kalshi_shadowed_futures_ticker(ticker)
+            and not is_game_level_market(
+                name if isinstance(name, str) else "", external_id=ticker
+            )
+        ):
+            continue
+        kept.append(market)
+    return kept
 
 
 # #8884 — Kalshi suffixes a doubleheader's team-code with its game number:

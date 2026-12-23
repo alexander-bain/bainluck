@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Create deduped GitHub issues from Sentry and GitHub Actions alerts.
+"""Create deduped GitHub issues from Sentry alerts.
+
+A red master run used to be filed here too. The master red alarm
+(``backend/scripts/master_red_alarm.py``) reports it now, so ``--mode
+github-workflow-run`` only says so (#992).
 
 This is intentionally a safe intake loop: it files or updates issues with
 agent-ready context. It never edits code, commits, pushes, deploys, or resolves
@@ -77,9 +81,9 @@ def _priority(severity: object = None) -> str:
     return _ISSUE_LABELS.priority_label(severity)
 
 
-# Both intake families are born at the ratified alert-intake default (Alex
-# 2026-07-27: "priority is earned at triage, not stamped at birth") rather than at
-# whatever their source vocabulary calls itself.
+# An alert is born at the ratified alert-intake default (Alex 2026-07-27: "priority
+# is earned at triage, not stamped at birth") rather than at whatever its source
+# vocabulary calls itself.
 #
 # For Sentry that is a deliberate refusal to read `level` as a severity: Sentry's
 # DEFAULT level is `error`, so mapping error→P1 would stamp P1 on essentially every
@@ -91,9 +95,6 @@ _SENTRY_ESCALATIONS = {"fatal": "priority:p1"}
 DEFAULT_LABELS = ["alert-intake", "needs-agent"]
 SENTRY_LABELS = DEFAULT_LABELS + [
     "prod-error", "sentry", "area:backend", "type:bug",
-]
-GITHUB_ACTIONS_LABELS = DEFAULT_LABELS + [
-    "ci-failure", "github-actions", "area:infra", "type:ops", _priority(),
 ]
 
 
@@ -399,73 +400,28 @@ def sentry_alerts() -> list[AlertIssue]:
     return alerts
 
 
-def github_workflow_run_alert() -> list[AlertIssue]:
-    event_path = _env("GITHUB_EVENT_PATH")
-    if not event_path:
-        print("Skipping workflow_run intake: GITHUB_EVENT_PATH is not set")
-        return []
-    with open(event_path, "r", encoding="utf-8") as handle:
-        event = json.load(handle)
+#: The page the master red alarm posts on. It is replaced when it fills up, so its
+#: number is read from the file the alarm itself reads.
+NOW_LINES_ISSUE_FILE = (
+    pathlib.Path(__file__).resolve().parent.parent / ".github" / "now-lines-issue.txt"
+)
 
-    run = event.get("workflow_run") or {}
-    conclusion = run.get("conclusion")
-    if conclusion not in {"failure", "cancelled", "timed_out", "action_required"}:
-        return []
 
-    # Only alert on push-triggered failures on master.
-    # Skip: issue_comment (agent work), workflow_run (cascade), schedule (cron).
-    trigger_event = run.get("event", "")
-    head_branch = run.get("head_branch") or ""
-    if trigger_event != "push" or head_branch not in ("master", "main"):
-        print(f"Skipping non-push CI failure: event={trigger_event} branch={head_branch}")
-        return []
+def master_red_note() -> str:
+    """The one line ``--mode github-workflow-run`` prints. It files nothing (#992).
 
-    repo = event.get("repository", {}).get("full_name") or _env("GITHUB_REPOSITORY", "")
-    workflow = run.get("name") or "GitHub Actions"
-    title = (
-        run.get("display_title")
-        or run.get("head_commit", {}).get("message")
-        or workflow
-    )
-    run_id = run.get("id")
-    url = run.get("html_url") or ""
-    head_sha = run.get("head_sha") or ""
-    head_branch = run.get("head_branch") or ""
-    body = textwrap.dedent(f"""
-        ## GitHub Actions Alert
-
-        - Repository: `{repo}`
-        - Workflow: `{workflow}`
-        - Conclusion: `{conclusion}`
-        - Branch: `{head_branch}`
-        - SHA: `{head_sha}`
-        - Run: {url}
-
-        ## Agent Prompt
-
-        Investigate the failed GitHub Actions run above.
-
-        Suggested first commands:
-
-        ```bash
-        gh run view {run_id} --repo {repo} --log-failed
-        git show --stat {head_sha}
-        ```
-
-        Constraints:
-        - Confirm whether a newer commit already fixed this failure before editing.
-        - Keep the fix narrowly scoped to the failing check.
-        - Run the failing test/check locally when possible.
-        - Push only after the relevant verification passes.
-        """)
-    return [
-        AlertIssue(
-            key=f"github-actions:{workflow}:{head_branch}",
-            title=f"[Alert] CI failed: {title}",
-            body=body,
-            labels=GITHUB_ACTIONS_LABELS,
-        )
-    ]
+    This mode kept a single ticket for every red master run since July: 1,101 comments,
+    none of them naming the failing test, and closing it did not last, because the
+    next failed run set it back to open. ``master_red_alarm.py`` runs in the same
+    workflow before this, names the test and runs it again. The mode is still accepted
+    because two workflow steps call it; they can be deleted when the workflows are
+    next opened.
+    """
+    try:
+        page = f"#{NOW_LINES_ISSUE_FILE.read_text(encoding='utf-8').strip()}"
+    except OSError:
+        page = "its own page"
+    return f"Nothing to file (#992): the master red alarm on {page} reports a red master run now."
 
 
 def main() -> int:
@@ -486,7 +442,9 @@ def main() -> int:
             print(f"Sentry intake failed: {exc}", file=sys.stderr)
             return 1
     if args.mode in {"github-workflow-run", "all"}:
-        alerts.extend(github_workflow_run_alert())
+        print(master_red_note())
+    if args.mode == "github-workflow-run":
+        return 0
 
     if not alerts:
         print("No alert issues to upsert")
