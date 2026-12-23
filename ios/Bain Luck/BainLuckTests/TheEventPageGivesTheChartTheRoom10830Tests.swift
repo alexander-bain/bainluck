@@ -83,7 +83,7 @@ final class TheEventPageGivesTheChartTheRoom10830Tests: XCTestCase {
         let text = FreshnessRevealView.receiptClock(receivedAt, now: now, calendar: calendar)
         XCTAssertFalse(text.contains("2026"), text)
         XCTAssertFalse(text.contains("Oct"), text)
-        XCTAssertEqual(text, receivedAt.formatted(date: .omitted, time: .standard))
+        XCTAssertEqual(text, "\(receivedAt.formatted(date: .omitted, time: .standard)) \(clockZoneLabel(for: receivedAt))")
     }
 
     func testAnEarlierDaysReceiptKeepsItsDate() throws {
@@ -92,14 +92,14 @@ final class TheEventPageGivesTheChartTheRoom10830Tests: XCTestCase {
             year: 2026, month: 10, day: 10, hour: 0, minute: 5)))
         let receivedAt = now.addingTimeInterval(-15 * 60)
         let text = FreshnessRevealView.receiptClock(receivedAt, now: now, calendar: calendar)
-        XCTAssertEqual(text, receivedAt.formatted(date: .abbreviated, time: .standard))
+        XCTAssertEqual(text, "\(receivedAt.formatted(date: .abbreviated, time: .standard)) \(clockZoneLabel(for: receivedAt))")
     }
 
     func testTheExactReceiptStaysInTheAccessibleDetail() throws {
         let feedback = try code("Components", "LivePriceChangeFeedback.swift")
         let reveal = try span(feedback, from: "structFreshnessRevealView:View{", to: "privatefuncreceipt(")
         XCTAssertTrue(reveal.contains(
-            ".accessibilityLabel(\"Receivedonthisdeviceat\\(lastReceivedAt.formatted(date:.abbreviated,time:.standard)).\")"))
+            ".accessibilityLabel(\"Receivedonthisdeviceat\\(lastReceivedAt.formatted(date:.abbreviated,time:.standard))\\(clockZoneLabel(for:lastReceivedAt)).\")"))
     }
 
     func testTheHeroBasisNamesOnlyWhatTheHeroReads() {
