@@ -1332,8 +1332,12 @@ class TestEveryReaderIsKnown:
         cards = "backend/app/utils/exceptional_discover_cards.py"
         feed = "backend/app/routes/feed.py"
         policy = "backend/app/utils/card_explore_policy.py"
-        # #16376 leaves volume out here on purpose, and checks it separately.
-        assert found - {(policy, "is_discover_junk_v9", False)} == {
+        market_moves = "backend/app/routes/market_moves.py"
+        # #16376 and #16421 leave volume out here on purpose, and check it separately.
+        assert found - {
+            (policy, "is_discover_junk_v9", False),
+            (market_moves, "is_discover_junk_v9", False),
+        } == {
             (feed, "is_discover_junk_v9", True),
             (feed, "compute_non_fresh_salience_boost", True),
             (cards, "is_discover_junk_v9", True),
