@@ -11570,7 +11570,11 @@ celery_app.conf.beat_schedule = {
         # 15-minute price pass queued. The main key lives 50 h
         # (`_MAIN_CACHE_TTL`) so one missed night still serves; every
         # cadence-derived constant moved with it.
-        "schedule": crontab(minute=15, hour=10),
+        # #14845 (Dec 23 2026): 10:15 -> 12:15 UTC (4:15 AM PT). The nightly database
+        # backup runs from 10:05 to about 10:58 UTC and slowed both of this job's long
+        # reads. At :15 the hour's other long heavy task, `poll-kalshi`, is still 30
+        # minutes away (:45 on even hours), as it was at 10:15.
+        "schedule": crontab(minute=15, hour=12),
         "options": {"queue": "heavy"},
     },
     "prewarm-calibration-examples": {

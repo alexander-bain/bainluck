@@ -362,7 +362,7 @@ SERVE_MAX_AGE_S = 7 * 86400
 COHORT_MIN_N = 1000
 
 #: The producer's beat cadence: ``precompute-calibration-main`` is
-#: ``crontab(minute=15, hour=10)`` (daily since 215-B, Nov 16 2026; hourly
+#: ``crontab(minute=15, hour=12)`` (daily since 215-B, Nov 16 2026; hourly
 #: before) in ``app.tasks.__init__``. Named here because every
 #: age judgement about this artifact is really a count of missed publishes, and
 #: a bare number of seconds hides that.
