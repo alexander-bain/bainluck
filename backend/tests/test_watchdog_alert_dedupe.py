@@ -109,6 +109,7 @@ class TestFireTwiceFilesOnce:
     def test_second_firing_comments_instead_of_filing(self):
         created: list = []
         comments: list = []
+        bodies: list = []
 
         def _create(title, body, labels):
             created.append((title, body, labels))
@@ -121,6 +122,9 @@ class TestFireTwiceFilesOnce:
             side_effect=lambda n, c: comments.append((n, c)),
         ), patch(
             "app.tasks.bug_report_github.add_to_project_board", return_value=None
+        ), patch(
+            "app.tasks.bug_report_github.update_issue_body",
+            side_effect=lambda n, b: bodies.append((n, b)),
         ), patch(
             "app.tasks.sentinel_filing._claim_fingerprint", return_value="no_redis"
         ):
@@ -152,6 +156,13 @@ class TestFireTwiceFilesOnce:
         # value stay visible in one place.
         assert "7" in comments[0][1]
         assert "espn_freshness" in comments[0][1]
+        # #12833: and the ticket's own text is brought up to date with this firing's
+        # evidence, keeping the line the next firing finds it by.
+        ((number, refreshed),) = bodies
+        assert number == 4242 and "d2" in refreshed and "d1" not in refreshed
+        assert (
+            _WATCHDOG_MARKER, watchdog_alert_fingerprint(CHECK["name"])
+        ) in declared_fingerprints(refreshed)
 
     def test_a_distinct_condition_still_files_its_own_issue(self):
         """Dedupe must not over-collapse — that hides a real new alarm."""

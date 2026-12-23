@@ -59,6 +59,30 @@ WATCHDOG_CHECK_TIMEOUT_MS = 15_000
 #: 50 = 280 s stays inside the soft limit at the worst.
 WATCHDOG_COVERAGE_TIMEOUT_MS = 50_000
 
+#: #12833: the games `odds_api_sparsity` counts, read once by its count and once by
+#: the evidence it files, so the two can never mean different games.
+#:
+#: LISTED is the condition that was missing. A game counts only when the sportsbook
+#: feed lists it: the event carries the feed's own id (32 hex characters, the shape
+#: `matching_reconciliation.anchor_provenance` accepts), or it has had a sportsbook
+#: reading at some time. A college game against a school outside Division I comes
+#: from ESPN's schedule alone and no sportsbook lists it, so nothing is missing; on
+#: 2026-12-23 one such game was the only one of 30 with no prices, and it rang.
+_SPARSE_LISTED_GAMES = (
+    "FROM events e "
+    "JOIN sports s ON s.id = e.sport_id "
+    "WHERE e.status IN ('live', 'scheduled') "
+    "AND s.key IN ('baseball_mlb', 'basketball_nba', "
+    "              'americanfootball_nfl', 'icehockey_nhl', 'basketball_ncaab') "
+    "AND e.commence_time < NOW() + INTERVAL '1 hour' "
+    "AND e.commence_time > NOW() - INTERVAL '12 hours' "
+    "AND (e.external_id ~ '^[0-9a-f]{32}$' "
+    "     OR EXISTS (SELECT 1 FROM odds_snapshots seen WHERE seen.event_id = e.id)) "
+    "AND (SELECT COUNT(*) FROM odds_snapshots os "
+    "     WHERE os.event_id = e.id "
+    "     AND os.captured_at > NOW() - INTERVAL '48 hours') < 10"
+)
+
 CHECKS: list[dict[str, Any]] = [
     # --- Ingestion freshness (P0) ---
     {
@@ -287,17 +311,16 @@ CHECKS: list[dict[str, Any]] = [
         # the actual Tier-1 leagues (CLAUDE.md SPORT_POLLING_TIERS) and to a
         # recently-active window (started within 12h or starting within 1h) so a
         # genuinely under-covered Tier-1 game is the only thing that fires.
-        "query": (
-            "SELECT COUNT(*) FROM events e "
-            "JOIN sports s ON s.id = e.sport_id "
-            "WHERE e.status IN ('live', 'scheduled') "
-            "AND s.key IN ('baseball_mlb', 'basketball_nba', "
-            "              'americanfootball_nfl', 'icehockey_nhl', 'basketball_ncaab') "
-            "AND e.commence_time < NOW() + INTERVAL '1 hour' "
-            "AND e.commence_time > NOW() - INTERVAL '12 hours' "
-            "AND (SELECT COUNT(*) FROM odds_snapshots os "
-            "     WHERE os.event_id = e.id "
-            "     AND os.captured_at > NOW() - INTERVAL '48 hours') < 10"
+        # #12833: and to games the sportsbook feed lists (`_SPARSE_LISTED_GAMES`).
+        "query": f"SELECT COUNT(*) {_SPARSE_LISTED_GAMES}",
+        # Which games: a count alone could not be traced a day later (#12833).
+        "context_query": (
+            "SELECT e.id AS event_id, s.key AS league, "
+            "e.away_team_name || ' at ' || e.home_team_name AS game, "
+            "e.commence_time AS starts, "
+            "(SELECT COUNT(*) FROM odds_snapshots n WHERE n.event_id = e.id "
+            " AND n.captured_at > NOW() - INTERVAL '48 hours') AS readings_in_48h "
+            f"{_SPARSE_LISTED_GAMES} ORDER BY e.commence_time, e.id LIMIT 10"
         ),
         "threshold": 0,
         "comparison": "lte",  # value <= threshold means pass (0 sparse events = good)
@@ -843,6 +866,7 @@ def reconcile_alert_issue(
     check_name = check["name"]
     severity = check["severity"].lower()
     fp = watchdog_alert_fingerprint(check_name)
+    body = build_alert_issue_body(check, value, diagnosis)
 
     return reconcile_issue(
         red=True,
@@ -850,7 +874,10 @@ def reconcile_alert_issue(
         marker_key=_WATCHDOG_MARKER,
         labels=[f"priority:{severity}", "alert-intake", "needs-agent"],
         title=build_alert_issue_title(check),
-        body=build_alert_issue_body(check, value, diagnosis),
+        body=body,
+        # #12833: the comment below carries a count; the evidence is in the body,
+        # so a later firing brings the body up to date (at most once a day).
+        red_body=body,
         title_prefix=_watchdog_title_prefix(check_name),
         red_comment=(
             f"Watchdog re-observed **{check_name}** at "
