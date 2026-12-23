@@ -386,6 +386,7 @@ from app.utils.sport_keys import (
     sport_family_key,
 )
 from app.utils.outcome_display import (
+    chance_order_key,
     display_rank_order,
     drop_dominant_field_outcomes,
     drop_incoherent_ladder_outcomes,
@@ -11422,10 +11423,7 @@ def _top_outcomes_for_trace(
     # reader hunting a row the feed no longer serves.
     sorted_outcomes = sorted(
         drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-        key=lambda o: (
-            float(o.current_probability) if o.current_probability is not None else 0
-        ),
-        reverse=True,
+        key=chance_order_key,
     )
     outcomes_data = []
     for outcome in sorted_outcomes[:10]:
@@ -16112,14 +16110,11 @@ async def _score_sports_mode_futures(
         # all rendering 0% — the "No" is the `_yes`/`_no` leg of ONE of those
         # people's own sub-markets, duplicating a bare rung this market already
         # holds. Dropped before the sort, so it can never win the leader pick.
-        # #4679: this one stays truthy on purpose. It is a SORT KEY, and `0.0`
-        # and `0` sort identically, so the `is not None` sweep that fixed the ten
-        # `else None` reads below would change nothing here. Its twin in
-        # `_score_futures` is the same call for the same reason.
+        # #16369: options at the same chance stay in id order, the order the hook
+        # writer reads them in. `_score_futures` and the trace use the same key.
         sorted_outcomes = sorted(
             drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-            key=lambda o: float(o.current_probability) if o.current_probability else 0,
-            reverse=True,
+            key=chance_order_key,
         )
         # #11493: the twin of `_score_futures`' out-division drop.
         sorted_outcomes = drop_out_division_legs(
@@ -18136,12 +18131,10 @@ async def _score_futures(
             # Q480: one condition, one outcome — see the sibling call in the card
             # builder. This is the SCORING half of the same market, so the leg must
             # go here too or the card and its score disagree about what is on it.
-            # #4679: sort key — see the sibling in the sports-mode serializer.
-            # Truthy is correct here and only here.
+            # #16369: the same key as the sibling in the sports-mode serializer.
             sorted_outcomes = sorted(
                 drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-                key=lambda o: float(o.current_probability) if o.current_probability else 0,
-                reverse=True,
+                key=chance_order_key,
             )
             # #11493: a division the grid has put out leaves the card the way
             # the venue's graded divisions already do ("AL Central <1%" read as

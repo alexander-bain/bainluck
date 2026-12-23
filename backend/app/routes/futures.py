@@ -13083,6 +13083,7 @@ def _format_market_detail(
     from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         assign_display_ranks,
+        chance_order_key,
         is_field_outcome,
         is_placeholder_outcome_name,
         ladder_rungs_out_of_order,
@@ -13160,11 +13161,8 @@ def _format_market_detail(
     # <1%" read as a live chance with all five clubs eliminated; the venue's graded
     # divisions carry no price, but this one kept its last quote until graded.
     valid_outcomes = drop_out_division_legs(valid_outcomes, out_division_labels)
-    sorted_outcomes = sorted(
-        valid_outcomes,
-        key=lambda o: o.current_probability or 0,
-        reverse=True
-    )
+    # #16369: tied options in id order, so the page and the card name one leader.
+    sorted_outcomes = sorted(valid_outcomes, key=chance_order_key)
     targets_settlement_display = settlement_display_applies(market)
 
     # `is not None`, NOT a truth test, and this is #6081's whole fix (nine served
