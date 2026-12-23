@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 from pathlib import Path
 import subprocess
+import sys
+import time
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +22,12 @@ _SPEC = importlib.util.spec_from_file_location("nightly_iphone_issue", ISSUE_FOR
 assert _SPEC is not None and _SPEC.loader is not None
 ISSUE_FORMATTER = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(ISSUE_FORMATTER)
+
+STEP_PATH = REPO_ROOT / "tools" / "nightly_iphone_step.py"
+_STEP_SPEC = importlib.util.spec_from_file_location("nightly_iphone_step", STEP_PATH)
+assert _STEP_SPEC is not None and _STEP_SPEC.loader is not None
+STEP = importlib.util.module_from_spec(_STEP_SPEC)
+_STEP_SPEC.loader.exec_module(STEP)
 
 
 def test_nightly_iphone_workflow_triggers_only_on_schedule_and_dispatch():
@@ -71,6 +82,108 @@ def test_nightly_iphone_runner_script_runs_whole_scheme_with_cleanup():
     assert "watch_iphone_receipt.py" in non_comment
     assert "--min-tests 7800" in non_comment
     assert "--min-tests 1\n" not in non_comment
+
+
+def test_the_script_ends_itself_before_the_hosted_job_is_cancelled():
+    """#14412: every scheduled night from Nov 30 on was cancelled at the job's limit,
+    so nobody got a result. The script's own limit leaves 8 minutes for the rest."""
+    job = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))["jobs"]["iphone-full-suite"]
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    budget = int(text.split('BUDGET_SECONDS="${NIGHTLY_IPHONE_BUDGET_SECONDS:-')[1].split("}")[0])
+    assert budget <= (job["timeout-minutes"] - 8) * 60
+    for long_step in ("xcodebuild build-for-testing", "xcodebuild test-without-building"):
+        (line,) = [x for x in text.splitlines() if long_step in x]
+        assert line.strip().startswith("step "), line
+
+
+_STUBS = {
+    "xcrun": """#!/bin/bash
+case "$*" in
+  "simctl list --json") cat "$STUB_DIR/simulators.json" ;;
+  *--show-sdk-version*) echo 27.2 ;;
+  "simctl create"*) echo SIM-1 ;;
+esac
+echo "xcrun $*" >> "$STUB_DIR/calls.txt"
+""",
+    "xcodebuild": """#!/bin/bash
+echo "xcodebuild $*" >> "$STUB_DIR/calls.txt"
+case "$1" in
+  build-for-testing) echo "building"; exit "${STUB_BUILD_EXIT:-0}" ;;
+  test-without-building) cat "$STUB_DIR/tests.txt"; exit "${STUB_TEST_EXIT:-0}" ;;
+esac
+""",
+}
+
+
+def _run_script(tmp_path, tests_log="", **env):
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    for name, body in _STUBS.items():
+        (stubs / name).write_text(body)
+        (stubs / name).chmod(0o755)
+    runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+    (stubs / "simulators.json").write_text(json.dumps({
+        "runtimes": [{"identifier": runtime, "version": "27.2", "isAvailable": True}],
+        "devices": {runtime: [{"deviceTypeIdentifier": "iPhone-17", "isAvailable": True}]},
+    }))
+    (stubs / "tests.txt").write_text(tests_log)
+    out = tmp_path / "out"
+    proc = subprocess.run(
+        ["bash", str(SCRIPT_PATH)], capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_DIR": str(stubs),
+             "NIGHTLY_IPHONE_OUT": str(out), **env},
+    )
+    return proc, out, (stubs / "calls.txt").read_text()
+
+
+def test_a_whole_night_builds_once_runs_every_test_and_prints_the_slowest_classes(tmp_path):
+    log = (
+        "Test Case '-[BainLuckTests.QuickTests testOne]' started.\n"
+        "Test Case '-[BainLuckTests.QuickTests testOne]' passed (0.002 seconds).\n"
+        "Test Case '-[BainLuckTests.SlowTests testTwo]' started.\n"
+        "Test Case '-[BainLuckTests.SlowTests testTwo]' passed (41.500 seconds).\n"
+        "Test Suite 'All tests' passed at 2020-01-02 03:04:05.000.\n"
+        "\t Executed 7801 tests, with 0 failures (0 unexpected) in 41.502 (42.000) seconds\n"
+        "** TEST EXECUTE SUCCEEDED **\n"
+    )
+    proc, out, calls = _run_script(tmp_path, log)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert calls.count("xcodebuild build-for-testing") == 1
+    assert calls.count("xcodebuild test-without-building") == 1
+    assert "simctl delete SIM-1" in calls
+    assert json.loads((out / "receipt.json").read_text())["verdict"] == "PASS"
+    assert "2 tests finished in 0.7 minutes of test time" in proc.stdout
+    assert proc.stdout.index("SlowTests") < proc.stdout.index("QuickTests")
+
+
+@pytest.mark.parametrize(
+    "env,exit_code",
+    [({"NIGHTLY_IPHONE_BUDGET_SECONDS": "0"}, 124), ({"STUB_BUILD_EXIT": "65"}, 65)],
+)
+def test_a_night_that_runs_out_or_cannot_build_still_leaves_a_receipt(tmp_path, env, exit_code):
+    proc, out, calls = _run_script(tmp_path, **env)
+    assert proc.returncode != 0
+    assert "test-without-building" not in calls
+    receipt = json.loads((out / "receipt.json").read_text())
+    assert receipt["verdict"] == "UNPAID" and receipt["exit_code"] == exit_code
+    assert f"exit code {exit_code}" in proc.stdout
+
+
+def test_a_step_past_its_time_is_stopped_and_its_log_names_the_running_test(tmp_path):
+    log = tmp_path / "tests.log"
+    child = (
+        "import time\n"
+        "print(\"Test Case '-[BainLuckTests.FirstTests testDone]' started.\")\n"
+        "print(\"Test Case '-[BainLuckTests.FirstTests testDone]' failed (1.250 seconds).\")\n"
+        "print(\"Test Case '-[BainLuckTests.StuckTests testForever]' started.\", flush=True)\n"
+        "time.sleep(600)\n"
+    )
+    ready = time.monotonic()
+    assert STEP.run_step([sys.executable, "-c", child], log, 5, grace_seconds=0.5) == 124
+    assert time.monotonic() - ready < 60
+    said = "\n".join(STEP.describe(log.read_text()))
+    assert "1 tests finished" in said and "1 failed" in said
+    assert "Still running when the log ended: StuckTests.testForever" in said
 
 
 def test_nightly_iphone_issue_formatter_tracks_first_night_diffs_and_incomplete_runs():
