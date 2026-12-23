@@ -25,17 +25,17 @@ from __future__ import annotations
 
 import calendar
 import colorsys
+import itertools
 import json
 import math
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from app.utils.discover_image_policy import _lookup_team_or_nation_logo
-from app.utils.sport_keys import SPORT_LEAGUE_MAP
 from app.utils.kit_v1_spec import (
     _adaptive_team_color,
     _has_first_and_last_name,
@@ -53,6 +53,7 @@ from app.utils.kit_v1_spec import (
     compute_one_in_n,
     validate_kit_v1_card,
 )
+from app.utils.sport_keys import SPORT_LEAGUE_MAP
 
 
 def _mark_bar_range(*, lo: float, hi: float, width: str = "flex", pct_label: str | None = None) -> dict[str, Any]:
@@ -441,11 +442,11 @@ def _parse_iso_dt(raw: Any) -> datetime | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
-        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(raw.strip())
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 
@@ -795,7 +796,7 @@ def _source_count_from_bundle(bundle: dict[str, Any] | None, container: dict[str
             for s in card.get("sources") or []:
                 sources.add(str(s))
             if isinstance(card.get("win_probability_sources"), dict):
-                sources.update(str(k) for k in card["win_probability_sources"].keys())
+                sources.update(str(k) for k in card["win_probability_sources"])
     return max(1, len(sources) or (2 if sources else 1))
 
 
@@ -1288,7 +1289,7 @@ def _try_build_single_sport_slate(
     shown = sorted(
         active[:3],
         key=lambda g: (
-            _parse_iso_dt(g.get("commence_time")) or datetime.max.replace(tzinfo=timezone.utc),
+            _parse_iso_dt(g.get("commence_time")) or datetime.max.replace(tzinfo=UTC),
             str(g.get("away_team") or ""),
         ),
     )
@@ -1464,8 +1465,8 @@ def _try_build_bubble_line(
         total = len(members)
         return (
             None,
-            f"Only {total - len(missing_logos)} of {total} teams have verified crests "
-            f"(missing e.g. {', '.join(missing_logos[:3])})",
+            (f"Only {total - len(missing_logos)} of {total} teams have verified crests "
+            f"(missing e.g. {', '.join(missing_logos[:3])})"),
         )
 
     pcts = [e[2] for e in entries]
@@ -1695,6 +1696,153 @@ def _select_chronological_tiles_with_peak(
     return sorted(chosen, key=lambda kv: kv[1][0])
 
 
+def _grouped_field(
+    bundle: dict[str, Any] | None,
+    container: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Recognize one field accompanied only by its own binary contracts."""
+    data = (bundle or {}).get("data") or {}
+    if (data.get("roundup") or {}).get("machinery_card"):
+        return None  # authored rows are authoritative
+    items = data.get("items") or []
+    cards = [it.get("data") or {} for it in items if it.get("type") == "market"]
+    if len(cards) < 2 or len(cards) != len(items):
+        return None
+    fields = [m for m in cards if m.get("market_type") == "field"]
+    if len(fields) != 1:
+        return None
+    parent = fields[0]
+    if (
+        not parent.get("source")
+        or not parent.get("group_id")
+        or parent.get("mutually_exclusive") is not False
+    ):
+        return None
+    if any(
+        m.get("group_id") != parent["group_id"]
+        or m.get("source") != parent["source"]
+        or not m.get("id")
+        or (m is not parent and m.get("market_type") != "container_member")
+        for m in cards
+    ):
+        return None
+    ids = {m["id"] for m in cards}
+    if len(ids) != len(cards):
+        return None
+    if container:
+        members = [m for s in container.get("sections") or [] for m in s.get("members") or []]
+        if len(members) != len(ids) or any(m.get("type") != "market" for m in members):
+            return None
+        by_id = {c["id"]: c for c in cards}
+        if {(m.get("card") or {}).get("id") for m in members} != ids:
+            return None
+        for member in members:
+            card = member["card"]
+            if any(
+                card.get(k) != by_id[card["id"]].get(k)
+                for k in ("name", "source", "group_id", "market_type", "status", "top_outcomes")
+            ):
+                return None
+    return parent
+
+
+def _open_field_member(card: dict[str, Any], parent: dict[str, Any], now: datetime) -> bool:
+    end = _parse_iso_dt(card.get("resolution_date"))
+    if not end or end <= now or card.get("status") != "open" or not _is_open_grid_market({"card": card}):
+        return False
+    if card is parent:
+        return True
+    rows = card.get("top_outcomes") or []
+    return len(rows) == 2 and {str(o.get("name")).casefold() for o in rows if isinstance(o, dict)} == {
+        "yes",
+        "no",
+    }
+
+
+def _field_rows(
+    parent: dict[str, Any],
+    now: datetime,
+    resolver: Any,
+) -> tuple[str, list[dict[str, Any]], str | None]:
+    """Use only the parent's priced rows. Never rank a child's No as its subject."""
+    rows = parent.get("top_outcomes") or []
+    title = str(parent.get("name") or "").strip()
+    end = _parse_iso_dt(parent.get("resolution_date"))
+    if (
+        not title
+        or not end
+        or end <= now
+        or len(rows) < 3
+        or parent.get("outcome_count", len(rows)) != len(rows)
+    ):
+        return "", [], "Incomplete or expired field"
+    names = {"yes", "no"}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+            return "", [], "Missing field outcome name"
+        name = str(row.get("name") or "").strip()
+        p = row.get("probability")
+        if (
+            not name
+            or name.casefold() in names
+            or type(p) not in (int, float)
+            or not 0 <= p <= 1
+            or row.get("rendered_percent", round(p * 100)) != round(p * 100)
+            or row.get("is_winner")
+            or row.get("settled_at")
+        ):
+            return "", [], "Invalid or duplicate field outcome"
+        names.add(name.casefold())
+
+    ladder = re.fullmatch(r"(.+?)\s+by\s*(?:\.{3}|…)\??", title, re.IGNORECASE)
+    if ladder:
+        end_day = end.astimezone(PT_TZ).date()
+        today = now.astimezone(PT_TZ).date()
+        dates: dict[date, float] = {}
+        for row in rows:
+            label = str(row["name"]).strip()
+            match = re.fullmatch(r"(?:by\s+)?[a-z]+\s+(\d{1,2}),\s+20\d\d", label, re.IGNORECASE)
+            parsed = _parse_outcome_deadline(label, reference_year=end_day.year) if match else None
+            if not match or not parsed or parsed[0][-1] != int(match[1]) or not parsed[0][-1]:
+                return "", [], "Ladder needs explicit, valid day and year"
+            day = date(*parsed[0])
+            if day in dates or day > end_day:
+                return "", [], "Inconsistent ladder dates"
+            dates[day] = row["probability"]
+        prices = [dates[day] for day in sorted(dates) if day > today]
+        if len(prices) < 3 or prices != sorted(prices) or today in dates:
+            return "", [], "Ladder needs three increasing open deadlines with nondecreasing prices"
+        event = _scrub_card_copy(ladder[1])
+        if not event or re.search(r"_{2,}|\.{3}|…", event):
+            return "", [], "Incomplete field headline"
+        return event, [], None
+
+    if re.search(r"_{2,}|\.{3}|…", title):
+        return "", [], "Incomplete field headline"
+    leaders = sorted(rows, key=lambda row: (-row["probability"], row["name"].casefold()))[:3]
+    pictured = []
+    urls: set[str] = set()
+    for row in leaders:
+        label = row["name"].strip()
+        art = resolver.resolve(label)
+        if row.get("art") and row["art"] != art:
+            return "", [], "Conflicting field artwork"
+        url = (art or {}).get("url")
+        if (
+            not _is_valid_image_url(url)
+            or url in urls
+            or _subject_kind_from_art(art) not in {"team", "person", "film", "flag"}
+            or art.get("kind") in (None, "monogram", "explicit")
+            or _art_matches_subject(label, art)
+            or (_subject_kind_from_art(art) == "person" and not _has_first_and_last_name(label))
+        ):
+            return "", [], "Field leaders need three distinct verified pictures"
+        urls.add(url)
+        pictured.append(dict(row, art=art))
+    headline = _restate_source_question(_scrub_card_copy(title))
+    return (headline, pictured, None) if headline else ("", [], "Incomplete field headline")
+
+
 def _try_build_dated_tiles(
     *,
     slug: str,
@@ -1707,8 +1855,9 @@ def _try_build_dated_tiles(
     container: dict[str, Any] | None,
     now: datetime,
     resolver: Any,
+    field_title: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, list[dict[str, Any]]]:
-    """Build grid/dated_tiles when >= 2 markets each carry >= 2 open dated outcomes."""
+    """Compare dated markets, or three checkpoints on one verified parent ladder."""
     markets = _collect_market_entries(bundle, container)
     today_pt = now.astimezone(PT_TZ).date()
     dated_rows: list[tuple[str, dict[str, tuple[tuple[int, int, int], str, int]], list[dict[str, Any]]]] = []
@@ -1778,9 +1927,7 @@ def _try_build_dated_tiles(
         mono_refusal: str | None = None
         if len(by_col) >= 2:
             sorted_open = sorted(by_col.items(), key=lambda kv: kv[1][0])
-            for (_p_ck, (_p_sk, p_cl, p_pct)), (_c_ck, (_c_sk, c_cl, c_pct)) in zip(
-                sorted_open, sorted_open[1:]
-            ):
+            for (_p_ck, (_p_sk, p_cl, p_pct)), (_c_ck, (_c_sk, c_cl, c_pct)) in itertools.pairwise(sorted_open):
                 if c_pct < p_pct - 1:
                     p_txt = _tile_deadline_label(p_cl)
                     c_txt = _tile_deadline_label(c_cl)
@@ -1810,7 +1957,7 @@ def _try_build_dated_tiles(
                     break
 
         if mono_refusal is None and len(by_col) >= 2:
-            dated_rows.append((short_title, by_col, expired_items))
+            dated_rows.append((field_title or short_title, by_col, expired_items))
         elif mono_refusal is None and raw_dated_count >= 2:
             dropped_left_off = list(expired_items) + [
                 {"outcome": _tile_deadline_label(cl), "date": ck, "pct": pct, "reason": "fewer_than_2_open_deadlines"}
@@ -1818,7 +1965,7 @@ def _try_build_dated_tiles(
             ]
             dropped_lanes_audit.append({"lane": short_title, "shown": [], "left_off": dropped_left_off, "dropped": True})
 
-    if len(dated_rows) < 2:
+    if len(dated_rows) < 2 and not (field_title and len(dated_rows) == 1 and len(dated_rows[0][1]) >= 3):
         mono_msg = next((d["refusal_reason"] for d in dropped_lanes_audit if d.get("refusal_reason")), None)
         return None, mono_msg, (dropped_lanes_audit if mono_msg else [])
     # Only promote roundup sets to dated_tiles when a majority (>= half) of served markets are multi-deadline
@@ -1830,7 +1977,7 @@ def _try_build_dated_tiles(
     for row_title, cmap, expired_items in dated_rows[:3]:
         art_req, req_kind, _ = _row_requires_picture(row_title, None, resolver)
         pic_url, pic_kind, _acc, _herr = _resolve_row_picture(row_title, None, resolver)
-        if not pic_url:
+        if not pic_url and not field_title:
             for nation, flag_subj in (("iran", "Iran"), ("russia", "Russia"), ("ukraine", "Ukraine"), ("israel", "Israel"), ("us ", "United States"), ("u.s.", "United States"), ("china", "China")):
                 if nation in row_title.lower():
                     flag = _lookup_team_or_nation_logo(flag_subj)
@@ -1927,6 +2074,9 @@ def _try_build_dated_tiles(
     max_tiles = max((len(r["cells"]) for r in rows), default=3)
     cols = [{"key": f"slot-{i}", "label": f"Checkpoint {i + 1}"} for i in range(max_tiles)]
     stat_sentence = "; ".join(summaries[:2]) + "."
+    if field_title:
+        first, *_, last = lanes_audit[0]["shown"]
+        stat_sentence = f"{first['pct']}% {first['outcome']} and {last['pct']}% {last['outcome']}."
 
     card = _make_kit_card(
         card_id=f"kit-{slug}",
@@ -2155,7 +2305,8 @@ def _parse_numeric_bucket(label: str, unit: str) -> tuple[float, float] | None:
     if unit == "$M":
         m_rng = re.match(r"^(\d+(?:\.\d+)?)m\s*[-–]\s*(\d+(?:\.\d+)?)m$", s)
         if m_rng:
-            return float(m_rng.group(1)), float(m_rng.group(2))
+            lo, hi = float(m_rng.group(1)), float(m_rng.group(2))
+            return (lo, hi) if lo < hi and math.isfinite(hi) else None
         m_plus = re.match(r"^(\d+(?:\.\d+)?)m\+$", s)
         if m_plus:
             v = float(m_plus.group(1))
@@ -2222,7 +2373,6 @@ def _try_build_shared_scale(
         else:
             label = re.sub(r'^"(.+?)"\s+opening weekend box office$', r"\1", m_name, flags=re.IGNORECASE).strip()
 
-        _art_req, s_kind, _acc, _herr = _resolve_row_picture(label, None, resolver)
         pic_url, resolved_kind, _acc2, _herr2 = _resolve_row_picture(label, None, resolver)
         pic_dict = {"url": pic_url, "kind": resolved_kind} if pic_url else None
         series_candidates.append((label, top_lo, top_hi, top_pct, top_lbl, pic_dict))
@@ -2231,21 +2381,16 @@ def _try_build_shared_scale(
         return None, None
 
     if detected_unit == "$M":
-        s_min, s_max = 0.0, 460.0
-        ticks = [
-            {"x": 0, "label": "$0M"},
-            {"x": 115, "label": "$115M"},
-            {"x": 230, "label": "$230M"},
-            {"x": 345, "label": "$345M"},
-            {"x": 460, "label": "$460M"},
-        ]
-        headline = "2026 opening weekend box office comparisons ($M)"
+        step = max(115, math.ceil(max(row[2] for row in series_candidates) / 4))
+        s_min, s_max = 0.0, float(step * 4)
+        ticks = [{"x": i * step, "label": f"${i * step}M"} for i in range(5)]
+        headline = "Opening weekend box office ($M)"
     else:
         lo_vals = [c[1] for c in series_candidates]
         hi_vals = [c[2] for c in series_candidates]
         s_min = float(int(min(lo_vals) // 5) * 5)
         s_max = float(int((max(hi_vals) + 6) // 5) * 5)
-        step = max(5, int((s_max - s_min) / 4))
+        step = max(5, math.ceil((s_max - s_min) / 4))
         ticks = [{"x": int(s_min + i * step), "label": f"{int(s_min + i * step)}°C"} for i in range(5)]
         s_max = float(ticks[-1]["x"])
         headline = "Forecast high temperatures across global cities (°C)"
@@ -2526,9 +2671,7 @@ def _is_open_grid_market(m: dict[str, Any]) -> bool:
         return False
     if card.get("is_resolved") is True:
         return False
-    if any(card.get(k) for k in ("winner", "settled_at", "result")):
-        return False
-    return True
+    return not any(card.get(k) for k in ("winner", "settled_at", "result"))
 
 
 def _extract_market_target_ym(m: dict[str, Any]) -> tuple[int, int] | None:
@@ -2546,10 +2689,10 @@ def _extract_market_target_ym(m: dict[str, Any]) -> tuple[int, int] | None:
     raw_res = card.get("resolution_date")
     if raw_res:
         try:
-            dt = datetime.fromisoformat(str(raw_res).replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(str(raw_res))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            dt_utc = dt.astimezone(timezone.utc)
+                dt = dt.replace(tzinfo=UTC)
+            dt_utc = dt.astimezone(UTC)
             if dt_utc.hour < 6:
                 dt_utc = dt_utc - timedelta(days=1)
             return (dt_utc.year, dt_utc.month)
@@ -3226,6 +3369,8 @@ def _try_build_casting_sheet(
                 return None, "Container member missing top outcome"
             top = outs[0]
             leader = str(top.get("name") or "").strip()
+            if leader.casefold() in {"yes", "no"}:
+                return None, "Binary side is not a contender"
             if "°" in leader:
                 return None, "Weather bucket markets hold temperature brackets rather than verified entity pictures"
             pct = _safe_pct(top.get("probability"), top.get("rendered_percent"))
@@ -3437,18 +3582,38 @@ def build_kit_card_for_real_set(
     resolver: Any | None = None,
 ) -> dict[str, Any]:
     """Deterministically convert one public bundle/container into Kit v1 or honest refusal."""
-    resolved_now = now or datetime.now(timezone.utc)
+    resolved_now = now or datetime.now(UTC)
     active_resolver = resolver if resolver is not None else _NullResolver()
     slug, kicker, common, stat, route = _derive_slug_and_copy(bundle, container)
     source_count = _source_count_from_bundle(bundle, container)
 
     dated_lanes_audit: list[dict[str, Any]] = []
+    parent = _grouped_field(bundle, container)
+    field_title = None
+    field_error = None
+    if parent is not None and bundle is not None:
+        title, leaders, field_error = _field_rows(parent, resolved_now, active_resolver)
+        if not all(_open_field_member(it["data"], parent, resolved_now) for it in bundle["data"]["items"]):
+            field_error = "Missing, closed or nonbinary field member"
+        if not field_error:
+            # Do not mix the parent with binary repeats or their No prices.
+            data = dict(bundle["data"], items=[{"type": "market", "data": parent}])
+            container = None
+            stat = ""
+            if leaders:
+                common = title
+                data["roundup"] = {"machinery_card": {"rows": leaders}}
+            else:
+                common = "Chances by deadline"
+                field_title = _restate_source_question(title + "?")
+            bundle = {"data": data}
+
 
     def _detect_dated_tiles() -> tuple[dict[str, Any] | None, str | None]:
         card, msg, lanes = _try_build_dated_tiles(
             slug=slug, kicker=kicker, common=common, stat=stat, route=route,
             source_count=source_count, bundle=bundle, container=container,
-            now=resolved_now, resolver=active_resolver,
+            now=resolved_now, resolver=active_resolver, field_title=field_title,
         )
         dated_lanes_audit[:] = lanes
         return card, msg
@@ -3512,8 +3677,10 @@ def build_kit_card_for_real_set(
             out["dated_tiles_lanes"] = dated_lanes_audit
         return out, None
 
-    refusal: str | None = None
+    refusal = field_error
     for run in detectors:
+        if refusal:
+            break
         card, msg = run()
         if card is not None:
             accepted, val_err = _accept_kit_card(card)
@@ -3526,7 +3693,7 @@ def build_kit_card_for_real_set(
             break
 
     # Non-picture shared-deadline sets only fall back to countdown after pictured/specific shapes decline.
-    if refusal is None or "has no verified picture" in refusal:
+    if parent is None and (refusal is None or "has no verified picture" in refusal):
         fallback_cd, cd_msg = _try_build_countdown(
             slug=slug,
             kicker=kicker,
@@ -3548,7 +3715,7 @@ def build_kit_card_for_real_set(
             refusal = cd_msg
 
     # 388: A — plain bars strictly as last resort after dated_tiles, one_in_n, and countdown.
-    if refusal is None:
+    if refusal is None and parent is None:
         pb_card, pb_msg = _try_build_plain_bar_stack(
             slug=slug,
             kicker=kicker,
@@ -3759,7 +3926,7 @@ def build_real_sets_audit_report(
     snapshot_captured_at: str | None = None,
 ) -> dict[str, Any]:
     """Run deterministic Kit v1 conversion across Top 10 + all public sets in snapshot."""
-    resolved_now = now or datetime.now(timezone.utc)
+    resolved_now = now or datetime.now(UTC)
     captured_at = (
         snapshot_captured_at
         or snapshot.get("captured_at")
