@@ -15,16 +15,18 @@ from datetime import timedelta
 from decimal import Decimal
 from itertools import combinations
 
+from .competitive import competitive
 from .grade_checks import _utc
 from .split_guard import subject_keys
 from .topic_priors import flags
 
+CALIBRATION_TWIN = "equal_odds_calibration_twin"
 FAMILIES = (
     "fate_paradox",
     "place_time_collision",
     "rivalry_torch_pass",
     "wallet_vs_world",
-    "equal_odds_calibration_twin",
+    CALIBRATION_TWIN,
     "causal_domino_non_monotone",
 )
 PEERS = {
@@ -53,6 +55,16 @@ VALENCE = {
 def token(x):
     v = " ".join(unicodedata.normalize("NFKC", str(x or "")).casefold().split())
     return "" if v in {"none", "unknown", "n/a", "other", "null"} else v
+
+
+def competitive_trial_pair(family, left, right):
+    """Calibration inventory and competitive trials have disjoint spreads."""
+    return (
+        isinstance(family, str)
+        and bool(token(family))
+        and token(family) != CALIBRATION_TWIN
+        and competitive({"p_market": left}, {"p_market": right})
+    )
 
 
 @dataclass(frozen=True, repr=False)
@@ -102,7 +114,7 @@ def _matches(a, b, links):
     cross = a.domain != b.domain
     gap = abs(Decimal(str(a.probability)) - Decimal(str(b.probability)))
     if gap <= Decimal(".04") and cross:
-        yield FAMILIES[4]
+        yield CALIBRATION_TWIN
         return
     if not Decimal(".08") <= gap <= Decimal(".30"):
         return

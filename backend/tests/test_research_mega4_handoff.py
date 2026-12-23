@@ -23,10 +23,11 @@ def evidence(batch, forecast, pin):
             "display_hash": r["display_hash"],
             "pair_clear": True,
         }
-        for k in r["members"]:
+        for k, probability in zip(r["members"], (0.25, 0.45), strict=True):
             legs[k] = {
                 "component": k,
                 "story": k,
+                "probability": probability,
                 "eligible": True,
                 "unseen": True,
                 "reserved": False,
@@ -87,6 +88,11 @@ def example():
                 blind.append({"draft_id": token, "card": face})
     manifest = {
         "forecast": forecast,
+        "member_facts": {
+            k: {"story": k, "probability": p}
+            for r in forecast
+            for k, p in zip(r["members"], (0.25, 0.45), strict=True)
+        },
         "panels": panels,
         "mapping": mapping,
         "stamp": START,
@@ -143,6 +149,97 @@ def test_live_seal_item_key_is_the_blind_draft_id():
         forecast = by_key[m["mapping"][token]]
         assert item["atom_ids"] == forecast["members"]
         assert item["frozen_scores"]["display_sha256"] == forecast["display_hash"]
+
+
+@pytest.mark.parametrize("slot", ["f0-0", "f0-14", "f2-15", "f6-21"])
+@pytest.mark.parametrize("stage", ["freeze", "offer"])
+@pytest.mark.parametrize(
+    "value", [None, True, "0.45", -0.01, 0.29, 0.32999, 0.55001, 1.01, float("nan")]
+)
+def test_competitive_evidence_required_across_union(slot, stage, value):
+    b, m, r = example()
+    facts = m["member_facts"] if stage == "freeze" else r["legs"]
+    facts[slot + "b"]["probability"] = value
+    r["manifest_sha256"] = h.sha256_json(m)
+    with pytest.raises(ValueError, match="handoff evidence"):
+        compile_example(b, m, r)
+
+
+@pytest.mark.parametrize("prices", [(0.25, 0.33), (0.55, 0.25)])
+def test_competitive_reprice_at_boundary_stays_blind(prices):
+    b, m, r = example()
+    for k, price in zip(("f0-0a", "f0-0b"), prices, strict=True):
+        r["legs"][k]["probability"] = price
+    body = compile_example(b, m, r)
+    assert len(body["items"]) == 90
+    assert "probability" not in json.dumps(body)
+
+
+@pytest.mark.parametrize("defect", ["legacy", "missing", "substitute", "swap", "twin"])
+def test_frozen_members_even_outside_draw(defect):
+    b, m, r = example()
+    assert "f0-14" not in m["mapping"].values()
+    if defect == "legacy":
+        del m["member_facts"]
+    if defect == "missing":
+        del r["legs"]["f0-14a"]["probability"]
+    if defect == "substitute":
+        m["member_facts"]["other"] = m["member_facts"].pop("f0-14b")
+    if defect == "swap":
+        a, c = r["legs"]["f0-14a"], r["legs"]["f0-14b"]
+        a["story"], c["story"] = c["story"], a["story"]
+    if defect == "twin":
+        m["forecast"][14]["bridge_family"] = "EQUAL_ODDS_CALIBRATION_TWIN"
+    r["manifest_sha256"] = h.sha256_json(m)
+    with pytest.raises(ValueError, match="handoff evidence"):
+        compile_example(b, m, r)
+
+
+def test_seven_panel_compiler_to_seal():
+    from .test_research_blind_trial_compiler import compile_seven, seven, six
+
+    data = seven()
+    # An extra calibration candidate would win on weight, but cannot
+    # displace an eligible competitive pair in the same panel.
+    data["forecasts"].append(
+        {
+            **data["forecasts"][0],
+            "key": "calibration",
+            "weight": 1000,
+            "bridge_family": "equal_odds_calibration_twin",
+        }
+    )
+    # A competitive label cannot rescue a close spread either.
+    atoms = {a["key"]: a for a in data["market_atoms"]}
+    first = data["forecasts"][0]
+    atoms["m400"]["price"] = atoms[first["members"][0]]["price"] + 0.02
+    data["forecasts"].append(
+        {
+            **first,
+            "members": [first["members"][0], "m400"],
+            "key": "tight",
+            "weight": 999,
+        }
+    )
+    b, m, pin = compile_seven(data)
+    assert all(row["key"] not in {"calibration", "tight"} for row in m["forecast"])
+    assert len(m["member_facts"]) == 350
+    r = evidence(BATCH, m["forecast"], pin)
+    for k, leg in r["legs"].items():
+        assert m["member_facts"][k] == {
+            "story": atoms[k]["story"],
+            "probability": atoms[k]["price"],
+        }
+        leg.update(story=atoms[k]["story"], probability=atoms[k]["price"])
+    r["checked_at"] = six.stamp(3)
+    body = h.seal_body(
+        BATCH, b, m, r, manifest_pin=pin, receipt_pin=h.sha256_json(r), at=six.stamp(3)
+    )
+    assert len(body["items"]) == 90
+    assert "member_facts" not in json.dumps([b, body])
+    data["forecasts"].remove(first)
+    with pytest.raises(ValueError, match="short supply"):
+        compile_seven(data)
 
 
 @pytest.mark.parametrize(
