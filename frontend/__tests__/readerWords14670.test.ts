@@ -138,6 +138,7 @@ const ZONE_NAMED_BESIDE: Record<string, { clocks: number; how: string }> = {
   "lib/publicationJourney.ts": { clocks: 1, how: 'adds "PT"' },
   "lib/guess/rodeoServed.ts": { clocks: 0, how: 'adds "PT"' },
   "lib/searchEval.ts": { clocks: 1, how: 'adds "PT"' },
+  "lib/collectionShareRows.ts": { clocks: 1, how: 'adds "PT" (the file comes with #16488)' },
   "lib/evals/truth.ts": { clocks: 1, how: 'adds "PT"' },
   "lib/evals/watchers.ts": { clocks: 1, how: "reads the Pacific hour as a number; nothing is printed" },
   "lib/guess/engine.ts": { clocks: 1, how: "reads the Pacific hour as a number; nothing is printed" },
