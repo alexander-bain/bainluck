@@ -42,6 +42,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.utils import event_history_cache as ehc
+from app.utils.backdated_results import old_writer_reached
 from app.utils.durable_state import DurableEnvelope, canonical_json
 
 logger = logging.getLogger(__name__)
@@ -348,6 +349,11 @@ def build_fingerprint(
     }
     if swapped_score_twins:
         fp["swapped_score_twins"] = sorted(int(eid) for eid in swapped_score_twins)
+    # #13766: a chart stored while results at a time before the start were still
+    # drawn is rebuilt when it is next opened. Only games old enough to hold such
+    # a row carry the key, so no newer stored chart is thrown away.
+    if old_writer_reached(getattr(event, "commence_time", None)):
+        fp["backdated_results"] = "left_out"
     return fp
 
 

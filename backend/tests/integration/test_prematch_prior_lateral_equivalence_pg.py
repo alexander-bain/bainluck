@@ -819,3 +819,72 @@ async def test_a_timestamp_tie_goes_to_the_later_inserted_row(seeded_db):
     assert [r[:2] for r in walk] == [r[:2] for r in top1]
     assert {r[2] for r in walk[:2]} <= {Decimal("0.4000"), Decimal("0.4500")}
     assert walk[2] == (null_last, "kalshi", Decimal("0.4000"))
+
+
+async def test_a_result_stored_before_the_start_is_stepped_over(seeded_db):
+    """#13766: the old writer put a finished game's result onto its newest row and
+    kept that row's time. Both statements answer with the reading before it, and
+    neither steps over an honest favourite or a row the new writer closed."""
+    from app.utils.backdated_results import OLD_WRITER_RETIRED_AT
+
+    session, _candidates = seeded_db
+    sport_id = (
+        await session.execute(
+            text("SELECT id FROM sports WHERE key = 'baseball_mlb_p222'")
+        )
+    ).scalar_one()
+
+    async def game(start, *rows):
+        ev = Event(
+            sport_id=sport_id,
+            home_team_name="P222 Late Home",
+            away_team_name="P222 Late Away",
+            commence_time=start,
+            status="completed",
+        )
+        session.add(ev)
+        await session.flush()
+        for minutes, home, closed in rows:
+            session.add(
+                WinProbSnapshot(
+                    event_id=ev.id,
+                    source="kalshi",
+                    captured_at=start + timedelta(minutes=minutes),
+                    valid_until=(
+                        None if closed is None else start + timedelta(minutes=closed)
+                    ),
+                    home_win_probability=home,
+                    away_win_probability=1 - home,
+                )
+            )
+        await session.commit()
+        return ev.id, start
+
+    old = OLD_WRITER_RETIRED_AT - timedelta(days=30)
+    new = OLD_WRITER_RETIRED_AT - timedelta(minutes=60)
+    games = {
+        "won": await game(old, (-90, 0.5800, -9), (-9, 0.9990, 190)),
+        "lost": await game(old, (-90, 0.5800, -9), (-9, 0.0010, 190)),
+        "nothing_else": await game(old, (-9, 0.9990, 190)),
+        "favourite": await game(old, (-90, 0.9900, -9), (-9, 0.9950, 4)),
+        "still_open": await game(old, (-90, 0.5800, -9), (-9, 0.9950, None)),
+        "honest": await game(old, (-90, 0.5800, -9), (-9, 0.6200, 190)),
+        "new_writer": await game(new, (-90, 0.5800, -9), (-9, 0.9950, 60)),
+    }
+    names = {event_id: name for name, (event_id, _) in games.items()}
+    binds = {
+        "ids": [event_id for event_id, _ in games.values()],
+        "cutoffs": [start for _, start in games.values()],
+        "sources": list(PREDICTION_MARKET_SOURCES),
+    }
+    want = {
+        "won": Decimal("0.5800"),
+        "lost": Decimal("0.5800"),
+        "favourite": Decimal("0.9950"),
+        "still_open": Decimal("0.9950"),
+        "honest": Decimal("0.6200"),
+        "new_writer": Decimal("0.9950"),
+    }
+    for sql in (PREMATCH_PRIOR_SQL, PREMATCH_PRIOR_TOP1_SQL):
+        rows = await _run(session, sql, binds)
+        assert {names[r[0]]: r[2] for r in rows} == want

@@ -75,6 +75,7 @@ from typing import Any, Iterable, Mapping, NamedTuple, Optional, Sequence
 # payload and the pre-match row cannot disagree about which away figures are a
 # real price. `draw_priced_winner` imports only `graded_card`, which is stdlib
 # only, so this adds no cycle.
+from app.utils.backdated_results import NOT_A_BACKDATED_RESULT_SQL
 from app.utils.draw_priced_winner import away_is_the_complement, sport_prices_a_draw
 from app.utils.graded_card import rendered_duel_percents
 
@@ -547,7 +548,10 @@ def serialize_prematch_odds(
 #     It is deliberately NOT in the `IS NOT NULL` guard — it is NULL on every
 #     two-way source and on every row written before that fix, and requiring it
 #     would silently empty this read of almost everything it serves.
-PREMATCH_PRIOR_SQL = """
+#   * a row the old writer filled with the RESULT and left at its time from
+#     before the start is stepped over (#13766), so the reading before it is the
+#     answer. See `app.utils.backdated_results`; both statements carry the rule.
+PREMATCH_PRIOR_SQL = f"""
     SELECT x.event_id, x.source,
            x.home_win_probability, x.away_win_probability, x.draw_probability
     FROM unnest(cast(:ids as integer[]), cast(:cutoffs as timestamptz[]))
@@ -562,6 +566,7 @@ PREMATCH_PRIOR_SQL = """
           AND s.source = ANY(:sources)
           AND s.home_win_probability IS NOT NULL
           AND s.captured_at <= t.cutoff
+          AND {NOT_A_BACKDATED_RESULT_SQL}
         ORDER BY s.source, s.captured_at DESC
     ) x
 """
@@ -597,13 +602,13 @@ PREMATCH_PRIOR_SQL = """
 # TIES: two rows for one game and source with the same `captured_at` are a real
 # shape (one transaction's writes share `now()`). `DISTINCT ON` above keeps an
 # arbitrary one of them. This form says which: `s.id DESC`, the later-inserted
-# row wins. The old statement is left byte-for-byte as it runs today, because it
-# is the rollback, so the two forms can disagree ONLY on such a tie.
+# row wins. The old statement keeps its shape, because it is the rollback, so
+# the two forms can disagree ONLY on such a tie.
 #
 # `PREMATCH_PRIOR_TOP1=0` executes the statement above instead, unchanged. The
 # cache keys still digest `PREMATCH_PRIOR_SQL`: they name the answer, which both
 # forms give, so flipping the switch does not empty the shared cache.
-PREMATCH_PRIOR_TOP1_SQL = """
+PREMATCH_PRIOR_TOP1_SQL = f"""
     SELECT x.event_id, x.source,
            x.home_win_probability, x.away_win_probability, x.draw_probability
     FROM unnest(cast(:ids as integer[]), cast(:cutoffs as timestamptz[]))
@@ -622,6 +627,7 @@ PREMATCH_PRIOR_TOP1_SQL = """
           AND s.source = w.src
           AND s.home_win_probability IS NOT NULL
           AND s.captured_at <= t.cutoff
+          AND {NOT_A_BACKDATED_RESULT_SQL}
         ORDER BY s.captured_at DESC, s.id DESC
         LIMIT 1
     ) x
