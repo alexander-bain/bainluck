@@ -174,7 +174,7 @@ export const CORRECTION_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   // single leaders stay in." The copy names the two-at-once shape, which is the
   // part that makes the price impossible rather than merely confident.
   "Golf FIELD one-sided-ask placeholder exclusion":
-    "Golf: prices that put two players in one event both above 80% to win are no longer scored",
+    "Golf: probabilities that put two players in one event both above 80% to win are no longer scored",
 
   // "Mutually-exclusive markets with >=3 outcomes are one question and must sum
   // to ~1.0, but sources stamp each candidate at its one-sided ask so the sum
@@ -189,7 +189,7 @@ export const CORRECTION_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   // win-or-lose rather than naming the market type: it is the reader's phrase for
   // the rows that went, and it keeps the scope honest (spreads and totals stayed).
   "Soccer 2-way (draw-omission) historical exclusion":
-    "Soccer: older win-or-lose prices left the draw out, so they are no longer scored",
+    "Soccer: older win-or-lose probabilities left the draw out, so they are no longer scored",
 
   // "Polymarket packs a whole esports match (cumulative Total-Kills ladders per
   // game, per-game winners, first-blood props) into one non-partition market …

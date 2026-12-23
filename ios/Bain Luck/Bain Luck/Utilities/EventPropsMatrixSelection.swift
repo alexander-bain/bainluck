@@ -43,15 +43,6 @@ enum EventPropsMatrixLayout {
         let showsChange: Bool
     }
 
-    /// #10474: how solid a column is drawn when its leading edge sits at `leadingEdge` in the scroller.
-    /// A number is centred in its column, so the first seventh of the width holds no digit: the column is
-    /// gone by then. Never quite 0, so VoiceOver still finds it. One fully past the edge is clipped anyway.
-    nonisolated static func columnOpacity(leadingEdge: CGFloat, width: CGFloat) -> Double {
-        let covered = -leadingEdge
-        guard covered > 0, covered < width else { return 1 }
-        return max(0.001, 1 - 7 * Double(covered / width))
-    }
-
     static func grid(_ props: DuringPlayerProps, statKey: String, now: Date) -> Grid? {
         guard let stat = props.stats.first(where: { $0.statKey == statKey }) else { return nil }
         let rows = props.rows.filter { $0.statKey == statKey }
