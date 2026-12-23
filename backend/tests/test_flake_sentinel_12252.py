@@ -173,6 +173,92 @@ def test_the_report_names_tests_seen_once_and_says_partial_when_the_read_stopped
     assert "PARTIAL" in text and T1 in text and "search-recall: 1" in text
 
 
+# --- one bad answer from GitHub costs one CI run, not the week (#15549) ------
+
+
+class _Ci:
+    """GitHub, with some answers it will not give. ``refused`` maps a piece of a path to
+    the HTTP code it is answered with; every other read holds a fail-then-pass of T1."""
+
+    def __init__(self, runs, refused):
+        self.runs, self.refused = runs, refused
+        self.calls, self.unread, self.runs_read = 0, [], 0
+        self.at = fs._iso(fs.dt.datetime.now(fs.dt.timezone.utc) - fs.dt.timedelta(days=1))
+
+    def _answer(self, path):
+        self.calls += 1
+        for piece, code in self.refused.items():
+            if piece in path:
+                raise fs.urllib.error.HTTPError(f"https://api.github.com{path}", code, "no", {}, None)
+
+    def _job(self, run_id, attempt):
+        return {"id": run_id * 10 + attempt, "name": "backend-tests (8)", "run_id": run_id,
+                "run_attempt": attempt, "started_at": f"{self.at[:-1]}.{attempt}Z",
+                "conclusion": "failure" if attempt == 1 else "success"}
+
+    def get(self, path):
+        self._answer(path)
+        if "/workflows/" in path:
+            first, self.runs = self.runs, []  # the first day's page holds them all
+            return {"workflow_runs": first}
+        if "/artifacts?" in path:
+            return {"artifacts": []}
+        if "/issues?" in path:
+            return []
+        run_id = int(path.split("/runs/")[1].split("/")[0])
+        attempts = [int(path.split("/attempts/")[1].split("/")[0])] if "/attempts/" in path else [1, 2]
+        return {"jobs": [self._job(run_id, n) for n in attempts]}
+
+    def raw(self, path):
+        self._answer(path)
+        return f"FAILED {T1} - boom".encode()
+
+
+def _run_main(monkeypatch, capsys, refused, runs=(1, 2, 3)):
+    ci = _Ci([{"id": n, "head_sha": str(n) * 40, "run_attempt": 2, "conclusion": "success"}
+              for n in runs], refused)
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(fs, "Api", lambda _token: ci)
+    return fs.main([]), capsys.readouterr().out
+
+
+def test_one_unreadable_run_does_not_cost_the_flaky_test_the_others_hold(filed, monkeypatch, capsys):
+    code, text = _run_main(monkeypatch, capsys, {"/runs/1/": 502})
+    assert code == 0
+    assert [kw["title"] for kw in filed] == [f"Flaky: {T1}"]
+    assert "Not read (2)" in text and "PARTIAL" not in text
+    assert "run 1, attempt 1: job list (GitHub answered 502, then GitHub answered 502)" in text
+
+
+def test_a_job_list_github_cannot_build_whole_is_read_attempt_by_attempt(filed, monkeypatch, capsys):
+    """Run 49982884681 had eight attempts and answered 502 for six days."""
+    code, text = _run_main(monkeypatch, capsys, {"jobs?filter=all": 502}, runs=(1, 2))
+    assert code == 0 and "Not read" not in text
+    assert [kw["title"] for kw in filed] == [f"Flaky: {T1}"]
+    assert "(2 events" not in text and "2 events" in text
+
+
+def test_an_expired_log_is_named_and_the_rest_is_filed(filed, monkeypatch, capsys):
+    code, text = _run_main(monkeypatch, capsys, {"/jobs/11/logs": 404})
+    assert code == 0 and [kw["title"] for kw in filed] == [f"Flaky: {T1}"]
+    assert "run 1, attempt 1: log of backend-tests (8) (GitHub answered 404)" in text
+
+
+@pytest.mark.parametrize(
+    ("refused", "said"),
+    [
+        ({"/runs/": 502}, "not one CI run could be read"),
+        ({"/workflows/": 502}, "GitHub answered 502"),
+        ({"/issues?": 502}, "GitHub answered 502"),  # no open list, no filing blind
+    ],
+)
+def test_the_job_still_ends_red_when_nothing_could_be_read(filed, monkeypatch, capsys, refused, said):
+    code, text = _run_main(monkeypatch, capsys, refused)
+    assert code == 1 and "PARTIAL" in text and said in text
+    assert filed == []
+
+
 # --- the quarantine (conftest) ----------------------------------------------
 
 def _rep(when="call", failed=True, nodeid=T1):
