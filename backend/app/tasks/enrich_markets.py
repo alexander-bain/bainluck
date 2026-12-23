@@ -922,7 +922,7 @@ async def enrich_market_hooks(limit: int = 50):
                     FuturesOutcome.id,  # #10248 D5: `reader_change_24h` keys on it
                 )
                 .where(FuturesOutcome.market_id == market.id)
-                .order_by(FuturesOutcome.rank.asc().nullslast())
+                .order_by(FuturesOutcome.rank.asc().nullslast(), FuturesOutcome.id.asc())
                 .limit(5)
             )
             outcomes = outcome_result.all()
@@ -1342,7 +1342,7 @@ async def enrich_discover_llm_metadata(limit: int = 100):
                     FuturesOutcome.id,  # #10248 D5: `reader_change_24h` keys on it
                 )
                 .where(FuturesOutcome.market_id == market["id"])
-                .order_by(FuturesOutcome.rank.asc().nullslast())
+                .order_by(FuturesOutcome.rank.asc().nullslast(), FuturesOutcome.id.asc())
                 .limit(8)
             )
             outcomes = outcome_result.all()
@@ -2294,7 +2294,7 @@ async def generate_discover_comparison_candidates(limit: int = 60):
             outcome_result = await session.execute(
                 select(FuturesOutcome.name, FuturesOutcome.current_probability)
                 .where(FuturesOutcome.market_id == market.id)
-                .order_by(FuturesOutcome.rank.asc().nullslast())
+                .order_by(FuturesOutcome.rank.asc().nullslast(), FuturesOutcome.id.asc())
                 .limit(1)
             )
             leader = outcome_result.first()
@@ -2693,7 +2693,7 @@ async def enrich_snippet_angles(limit: int = 125):
             outcome_result = await session.execute(
                 select(FuturesOutcome)
                 .where(FuturesOutcome.market_id == market.id)
-                .order_by(FuturesOutcome.rank.asc().nullslast())
+                .order_by(FuturesOutcome.rank.asc().nullslast(), FuturesOutcome.id.asc())
                 .limit(1)
             )
             leader = outcome_result.scalar_one_or_none()
