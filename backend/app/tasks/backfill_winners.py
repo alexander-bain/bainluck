@@ -444,12 +444,27 @@ def _fresh_settlement_budget(limit: int) -> tuple[int, int]:
 #: ``{event ticker: unix time it may be asked again}``, in one Redis key. Losing
 #: it costs one run of the old behaviour and never a grade.
 _FRESH_RESTING_KEY = "bainluck:kalshi_fresh_grades:resting"
-#: Every market of the event is final (or the venue no longer lists any): asking
-#: again soon cannot help.
+#: The venue has declared every market of the event (or no longer lists any):
+#: asking again soon cannot help.
 _FRESH_REST_FINAL_S = 3 * 3600
-#: The venue is still finishing the event: miss one half-hourly run, no more, so
-#: a game that just ended is not left waiting.
+#: A market of the event is still trading: miss one half-hourly run, no more.
 _FRESH_REST_OPEN_S = 50 * 60
+
+
+def _fresh_rest_seconds(markets: list[dict]) -> int | None:
+    """How long an event that gave nothing new rests; ``None`` is not at all.
+
+    ``closed`` is the state of a game that has just ended: trading is over and the
+    result is due any minute. ``all_terminal`` counts it as over (that is about our
+    status column, #1818), so it cannot be the test here: such an event would rest
+    for hours while a reader waits for the result. It is asked on every run.
+    """
+    states = {str(m.get("status") or "").lower() for m in markets}
+    if states <= kms.RESULT_CARRYING_STATUSES | {"settled"}:
+        return _FRESH_REST_FINAL_S
+    if "closed" in states:
+        return None
+    return _FRESH_REST_OPEN_S
 
 
 def _load_resting_events(rc, now: float) -> dict[str, float]:
@@ -2118,11 +2133,9 @@ async def _backfill_kalshi_winners(
                     event_all_terminal = bool(
                         kms.all_terminal(m.get("status") for m in nested)
                     )
-                    batch_quiet[event_ticker] = (
-                        _FRESH_REST_FINAL_S
-                        if event_all_terminal or not nested
-                        else _FRESH_REST_OPEN_S
-                    )
+                    rest = _fresh_rest_seconds(nested)
+                    if rest is not None:
+                        batch_quiet[event_ticker] = rest
                     if not dry_run:
                         for grade_winner, raw_side_tickers in (
                             (True, yes_tickers),

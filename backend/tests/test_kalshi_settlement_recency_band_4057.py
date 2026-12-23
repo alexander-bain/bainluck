@@ -780,16 +780,19 @@ def _event(status, result, ticker="E"):
 async def test_only_an_event_read_to_no_effect_rests(monkeypatch):
     stats, rc, _venue, _, _ld = await _drive(
         monkeypatch,
-        fresh=["GRADED", "SCALAR", "PLAYING", "GONE"],
+        fresh=["GRADED", "SCALAR", "PLAYING", "GONE", "JUST_ENDED"],
         tail=["TAIL"],
         fast_lane_only=True,
         answers={
             "GRADED": _event("finalized", "yes", "GRADED"),
             "SCALAR": _event("finalized", "scalar", "SCALAR"),
             "PLAYING": _event("active", "", "PLAYING"),
+            "JUST_ENDED": _event("closed", "", "JUST_ENDED"),
         },
     )
     held = _resting(rc)
+    # Trading is over and the result is due: asked again on the very next run.
+    assert "JUST_ENDED" not in held
     assert set(held) == {"SCALAR", "PLAYING", "GONE"}
     assert stats["fresh_quiet"] == 3
     # One the venue has finished rests for hours; one still going misses one run.
@@ -818,6 +821,22 @@ async def test_a_failed_read_does_not_rest(monkeypatch):
 async def test_the_six_hourly_pass_rests_nothing(monkeypatch):
     stats, rc, _venue, _, _ld = await _drive(monkeypatch, fresh=["GONE"], tail=["TAIL"])
     assert _resting(rc) == {} and stats["fresh_quiet"] == 0
+
+
+@pytest.mark.parametrize(
+    "states, rest",
+    [
+        (["finalized", "determined"], bw._FRESH_REST_FINAL_S),
+        ([], bw._FRESH_REST_FINAL_S),  # the venue lists none of its markets
+        (["closed"], None),
+        (["finalized", "closed"], None),
+        (["active", "closed"], None),
+        (["finalized", "active"], bw._FRESH_REST_OPEN_S),
+        ([None], bw._FRESH_REST_OPEN_S),  # unreadable is not final
+    ],
+)
+def test_an_event_waiting_for_its_result_never_rests(states, rest):
+    assert bw._fresh_rest_seconds([{"status": s} for s in states]) == rest
 
 
 def test_the_memory_forgets_on_time_and_never_stops_the_grader():

@@ -419,7 +419,7 @@ async def never_graded_backlog(session, window: tuple) -> tuple[int | None, str]
         logger.warning("clob_resolve: never-graded window count unavailable: %s", e)
         try:
             await session.rollback()
-        except Exception:
+        except Exception:  # the count is only reported; the run goes on without it
             pass
         return None, f"unmeasured:{str(e)[:80]}"
 
