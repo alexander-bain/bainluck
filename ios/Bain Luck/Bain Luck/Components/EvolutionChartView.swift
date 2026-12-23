@@ -1351,9 +1351,11 @@ struct EvolutionChartView: View {
             Text(caption)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal)
                 .padding(.top, 2)
+                .padding(.bottom, 6)
         }
     }
 
