@@ -93,9 +93,9 @@ final class FuturesAgeAndCanonicalHistory12633Tests: XCTestCase {
         } else {
             XCTFail("Expected .chance on Kansas headline")
         }
-        XCTAssertEqual(page.header.primaryDisplay.asOfText, "As of 4:10 AM PT")
+        XCTAssertEqual(page.header.primaryDisplay.asOfText, "As of 4:10 AM")
         XCTAssertNil(page.header.recordedAtText)
-        XCTAssertEqual(page.detailsSheet.currentOrSettlementNote, "As of 4:10 AM PT")
+        XCTAssertEqual(page.detailsSheet.currentOrSettlementNote, "As of 4:10 AM")
 
         // Top 3 contender rows: Kansas (> 30m) gets "As of 4:10 AM"; Georgia (1m) and Alaska (13m) stay clean.
         // Movement labels state points ("1.2 pts", "0.8 pts"), never "%".
@@ -113,7 +113,7 @@ final class FuturesAgeAndCanonicalHistory12633Tests: XCTestCase {
         } else {
             XCTFail("Expected .chance on Georgia row")
         }
-        XCTAssertEqual(page.body.primaryRows[0].displayValue.asOfText, "As of 4:10 AM PT")
+        XCTAssertEqual(page.body.primaryRows[0].displayValue.asOfText, "As of 4:10 AM")
         XCTAssertNil(page.body.primaryRows[1].displayValue.asOfText)
         XCTAssertNil(page.body.primaryRows[2].displayValue.asOfText)
 
@@ -121,7 +121,7 @@ final class FuturesAgeAndCanonicalHistory12633Tests: XCTestCase {
         // with "As of Nov 12, 4:52 PM" rather than being hidden.
         let floridaRow = try XCTUnwrap(page.body.allRows.first(where: { $0.id == 235955690 }))
         XCTAssertEqual(floridaRow.displayValue.primaryLabel, "2%")
-        XCTAssertEqual(floridaRow.displayValue.asOfText, "As of Nov 12, 4:52 PM PT")
+        XCTAssertEqual(floridaRow.displayValue.asOfText, "As of Nov 12, 4:52 PM")
 
         // None of the priced outcomes are withheld from the chart's current column.
         let withheld = FuturesAtlasPresentation11666.withheldCurrentOutcomeIds(presentation: page)

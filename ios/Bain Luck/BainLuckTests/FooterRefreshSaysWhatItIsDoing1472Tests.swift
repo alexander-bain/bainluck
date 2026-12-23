@@ -162,7 +162,7 @@ final class FooterRefreshSaysWhatItIsDoing1472Tests: XCTestCase {
     /// support, and would read as a failure on every honest no-change refresh.
     func testSuccessConfirmsTheCheckAndPromisesNoNewContent() {
         let shown = NativeFeedEndCard.refreshPresentation(.refreshed)
-        XCTAssertEqual(shown.status, "Up to date")
+        XCTAssertEqual(shown.status, "Checked just now")
         XCTAssertTrue(shown.isEnabled, "the reader may check again immediately")
 
         let claimsContent = ["new", "found", "added", "more markets"]
@@ -179,7 +179,7 @@ final class FooterRefreshSaysWhatItIsDoing1472Tests: XCTestCase {
         XCTAssertGreaterThan(DiscoverView.refreshConfirmationWindow, 0)
         XCTAssertLessThanOrEqual(
             DiscoverView.refreshConfirmationWindow, 10,
-            "\"Up to date\" stops being true long before this; it is a confirmation, not a status field"
+            "\"Checked just now\" stops being true long before this; it is a confirmation, not a status field"
         )
     }
 

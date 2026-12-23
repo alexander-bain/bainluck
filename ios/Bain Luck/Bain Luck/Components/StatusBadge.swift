@@ -257,8 +257,8 @@ extension StatusBadge {
     /// #12616 / Ruling 182-A — scheduled game-card time shown ONCE as plain text:
     /// - TBD start (#8841): `"Sep 29 · TBD"`
     /// - Inside the last hour (`0 < interval < 3600`): `"In 42m"` (countdown)
-    /// - Today (`>= 1h` or at kickoff): `"Today 7:00 PM PT"`
-    /// - Tomorrow (`>= 1h`): `"Tomorrow 3:30 PM PT"`
+    /// - Today (`>= 1h` or at kickoff): `"Today 7:00 PM"`
+    /// - Tomorrow (`>= 1h`): `"Tomorrow 3:30 PM"`
     /// - Days away (`2+` calendar days): the date (`"Sun, Nov 15"`, with year if
     ///   in another calendar year).
     static func scheduledGameCardTimeText(
@@ -286,11 +286,11 @@ extension StatusBadge {
         timeFormatter.dateFormat = "h:mm a"
 
         if cal.isDate(date, inSameDayAs: now) {
-            return "Today \(timeFormatter.string(from: date)) \(clockZoneLabel(for: date, in: timeZone))"
+            return "Today \(timeFormatter.string(from: date))"
         }
         if let tomorrow = cal.date(byAdding: .day, value: 1, to: now),
            cal.isDate(date, inSameDayAs: tomorrow) {
-            return "Tomorrow \(timeFormatter.string(from: date)) \(clockZoneLabel(for: date, in: timeZone))"
+            return "Tomorrow \(timeFormatter.string(from: date))"
         }
         let dateFormatter = DateFormatter()
         dateFormatter.calendar = cal

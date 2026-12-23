@@ -10,11 +10,6 @@ import SwiftUI
 //
 // Zero model-written text in 1.0.8.
 
-/// Said wherever the teams' futures could not load. Teams are followed, never "saved" (#14724).
-nonisolated enum MyStuffTeamFuturesCopy14724 {
-    static let teamsStillHere = "Your teams are still here. This part didn't load."
-}
-
 /// #13770 part 2: Keep My Stuff rows readable on iPad without stretching full screen width.
 nonisolated enum MyStuffLandingLayout13770 {
     static let singleColumnMaxWidth: CGFloat = 560
@@ -607,7 +602,7 @@ private struct MyStuffLandingBody295A: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(MyStuffTeamFuturesCopy14724.teamsStillHere)
+                Text("Your teams are still saved. This part didn't load.")
                     .font(.caption)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)

@@ -13,12 +13,12 @@ nonisolated struct LivePriceReceiptCue: Equatable {
 
     static func receiptText(_ receivedAt: Date?) -> String {
         guard let receivedAt else { return "No live update yet" }
-        return "Received \(receivedAt.formatted(date: .omitted, time: .standard)) \(clockZoneLabel(for: receivedAt))"
+        return "Received \(receivedAt.formatted(date: .omitted, time: .standard))"
     }
 
     static func accessibilityText(status: LiveUpdateStatus, receivedAt: Date?) -> String {
         let receipt = receivedAt.map {
-            "Last probability update received on this device at \($0.formatted(date: .abbreviated, time: .standard)) \(clockZoneLabel(for: $0))."
+            "Last probability update received on this device at \($0.formatted(date: .abbreviated, time: .standard))."
         } ?? "No live update received on this page yet."
         return "\(status.accessibilityText) \(receipt)"
     }

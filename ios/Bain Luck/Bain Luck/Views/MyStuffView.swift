@@ -964,7 +964,7 @@ struct MyStuffView: View {
             ContentUnavailableView {
                 Label("Couldn't Load Your Teams' Futures", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(MyStuffTeamFuturesCopy14724.teamsStillHere)
+                Text("Your teams are still saved. This part didn't load.")
             } actions: {
                 Button {
                     Task { await vm.retryTeamFutures() }
@@ -1015,7 +1015,7 @@ struct MyStuffView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Couldn't load your teams' futures")
                                 .font(.subheadline.weight(.semibold))
-                            Text(MyStuffTeamFuturesCopy14724.teamsStillHere)
+                            Text("Your teams are still saved. This part didn't load.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -1057,7 +1057,7 @@ struct MyStuffView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Couldn't load your teams' futures")
                         .font(.subheadline.weight(.semibold))
-                    Text(MyStuffTeamFuturesCopy14724.teamsStillHere)
+                    Text("Your teams are still saved. This part didn't load.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
