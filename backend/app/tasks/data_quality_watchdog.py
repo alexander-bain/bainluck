@@ -849,8 +849,14 @@ def reconcile_alert_issue(
     value: Any,
     diagnosis: str,
     open_issues: Any = None,
+    evidence: str = "",
 ) -> dict:
     """File-or-comment this condition's canonical issue via the shared rail.
+
+    ``evidence`` is the check's ``context_query`` block, already part of
+    ``diagnosis`` for a new issue. A repeat puts it in its comment, because a count
+    alone could not be traced a day later (#12833). It is never written over the
+    issue's own text: people keep status notes there (#4057, #6564).
 
     Returns the rail's result dict; ``action`` is one of ``filed`` /
     ``commented`` / ``dedup_unknown_no_op`` / ``filing_deferred`` /
@@ -866,7 +872,6 @@ def reconcile_alert_issue(
     check_name = check["name"]
     severity = check["severity"].lower()
     fp = watchdog_alert_fingerprint(check_name)
-    body = build_alert_issue_body(check, value, diagnosis)
 
     return reconcile_issue(
         red=True,
@@ -874,10 +879,7 @@ def reconcile_alert_issue(
         marker_key=_WATCHDOG_MARKER,
         labels=[f"priority:{severity}", "alert-intake", "needs-agent"],
         title=build_alert_issue_title(check),
-        body=body,
-        # #12833: the comment below carries a count; the evidence is in the body,
-        # so a later firing brings the body up to date (at most once a day).
-        red_body=body,
+        body=build_alert_issue_body(check, value, diagnosis),
         title_prefix=_watchdog_title_prefix(check_name),
         red_comment=(
             f"Watchdog re-observed **{check_name}** at "
@@ -886,7 +888,8 @@ def reconcile_alert_issue(
             f"({check.get('comparison', 'gte')}), severity {check['severity']} "
             f"(fingerprint `{fp}`).\n\n"
             f"{check['message']}\n\n"
-            f"Still open — recurrence recorded here rather than filed as a new issue."
+            + (f"{evidence}\n\n" if evidence else "")
+            + "Still open — recurrence recorded here rather than filed as a new issue."
         ),
         open_issues=open_issues,
     )
@@ -1118,7 +1121,9 @@ async def _run_data_quality_watchdog() -> dict[str, Any]:
                 # GitHub Issue — file OR comment on the canonical open issue.
                 issue_number = None
                 try:
-                    res = reconcile_alert_issue(check, value, diagnosis, open_issues=open_issues)
+                    res = reconcile_alert_issue(
+                        check, value, diagnosis, open_issues=open_issues, evidence=context,
+                    )
                     action = res.get("action")
                     issue_number = res.get("issue")
                     stats["results"][check_name]["filing_action"] = action
