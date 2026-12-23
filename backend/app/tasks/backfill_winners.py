@@ -13,9 +13,11 @@ Risk mitigations:
 """
 
 import asyncio
+import json
 import logging
 import math
 import re
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -433,8 +435,54 @@ def _fresh_settlement_budget(limit: int) -> tuple[int, int]:
     return fresh, limit - fresh
 
 
+#: #4057 — the half-hourly grader's short memory of events that had nothing new.
+#: Band 1 is "the newest 400 settled events with a leg still ungraded", for three
+#: days, so an event with a leg Kalshi never answers kept its place in every run:
+#: all 170 runs in a row hit the 400, one of them re-reading 9,080 unchanged
+#: outcomes to grade 182, while newer results waited behind them. An event that
+#: was read and gave nothing now rests, and its place goes to the next one.
+#: ``{event ticker: unix time it may be asked again}``, in one Redis key. Losing
+#: it costs one run of the old behaviour and never a grade.
+_FRESH_RESTING_KEY = "bainluck:kalshi_fresh_grades:resting"
+#: Every market of the event is final (or the venue no longer lists any): asking
+#: again soon cannot help.
+_FRESH_REST_FINAL_S = 3 * 3600
+#: The venue is still finishing the event: miss one half-hourly run, no more, so
+#: a game that just ended is not left waiting.
+_FRESH_REST_OPEN_S = 50 * 60
+
+
+def _load_resting_events(rc, now: float) -> dict[str, float]:
+    """Events still resting at ``now``. Anything unreadable means nobody rests."""
+    try:
+        raw = rc.get(_FRESH_RESTING_KEY)
+        held = json.loads(raw) if raw else {}
+        return {t: float(u) for t, u in held.items() if float(u) > now}
+    except Exception as e:  # noqa: BLE001 — a lost memory must not stop grading
+        logger.warning("Kalshi winner backfill: resting events unreadable: %s", e)
+        return {}
+
+
+def _save_resting_events(
+    rc, resting: dict[str, float], quiet: dict[str, int], now: float
+) -> None:
+    """Add this run's quiet events (``ticker -> seconds to rest``) and store."""
+    merged = {**resting, **{t: now + rest for t, rest in quiet.items()}}
+    if not merged:
+        return
+    try:
+        rc.setex(_FRESH_RESTING_KEY, _FRESH_REST_FINAL_S, json.dumps(merged))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Kalshi winner backfill: resting events not saved: %s", e)
+
+
 async def _select_kalshi_settlement_tickers(
-    session, limit: int, cursor: str, *, include_tail: bool = True
+    session,
+    limit: int,
+    cursor: str,
+    *,
+    include_tail: bool = True,
+    resting: list[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Pick this cycle's Kalshi event tickers: (just-settled band, tail band).
 
@@ -455,6 +503,10 @@ async def _select_kalshi_settlement_tickers(
     omnibus would have asked about — the same rows, sooner, never different rows.
     The tail statement is not merely discarded, it is NOT RUN: it is the expensive
     half (a 71k-ticker alphabetical walk) and the cheap half is the whole point.
+
+    `resting` (#4057) are events the half-hourly lane read lately to no effect.
+    They are left out BEFORE the limit, so the band is filled by the events behind
+    them. Only that lane passes any; membership and order are otherwise unchanged.
     """
     # #1853: band 7's slice comes out of the tail's, so this statement's LIMIT is
     # what the three-way split leaves it. Band 1's slice is unchanged.
@@ -589,6 +641,15 @@ async def _select_kalshi_settlement_tickers(
     # is where they lived before this band existed.
     fresh_tickers: list[str] = []
     if fresh_limit > 0:
+        not_resting = (
+            """
+                  AND NOT EXISTS (
+                      SELECT 1 FROM unnest(CAST(:resting AS text[])) AS r(ticker)
+                      WHERE r.ticker = fm.external_id
+                  )"""
+            if resting
+            else ""
+        )
         fresh_rows = await session.execute(
             text("""
                 SELECT fm.external_id
@@ -603,12 +664,16 @@ async def _select_kalshi_settlement_tickers(
                       WHERE fo.market_id = fm.id
                         AND COALESCE(fo.resolution_source, '') NOT IN """ + AUTHORITATIVE_SOURCES_SQL + """
                         AND COALESCE(fo.resolution_source, '') <> 'ungradeable_result'
-                  )
+                  )""" + not_resting + """
                 GROUP BY fm.external_id
                 ORDER BY MAX(LEAST(fm.settled_at, fm.resolution_date)) DESC
                 LIMIT :fresh_limit
             """),
-            {"fresh_limit": fresh_limit, "floor_days": _FRESH_SETTLEMENT_FLOOR_DAYS},
+            {
+                "fresh_limit": fresh_limit,
+                "floor_days": _FRESH_SETTLEMENT_FLOOR_DAYS,
+                **({"resting": list(resting)} if resting else {}),
+            },
         )
         fresh_tickers = [r[0] for r in fresh_rows.all()]
 
@@ -1533,6 +1598,10 @@ async def _backfill_kalshi_winners(
         "fresh_selected": 0,
         "fresh_graded": 0,
         "fresh_unchanged": 0,
+        # #4057: events left out of this run because they had nothing new lately,
+        # and events this run read to no effect, which rest from now on.
+        "fresh_resting": 0,
+        "fresh_quiet": 0,
         # #1853 band 7 — never-graded markets nearest the purge. Its own
         # receipt for band 1's reason: the shared counters cannot say whether
         # the markets about to become unprovable were the ones graded.
@@ -1590,6 +1659,12 @@ async def _backfill_kalshi_winners(
     else:
         _last_cursor = ""
 
+    # #4057: only the half-hourly lane rests anything; the 6-hourly pass still
+    # reads every event in the band, so nothing depends on this memory.
+    resting = _load_resting_events(_rc, time.time()) if fast_lane_only else {}
+    stats["fresh_resting"] = len(resting)
+    quiet: dict[str, int] = {}
+
     deadline = (
         asyncio.get_running_loop().time() + _FRESH_GRADER_BUDGET_S
         if fast_lane_only
@@ -1599,7 +1674,11 @@ async def _backfill_kalshi_winners(
     try:
         async with _settlement_budget(deadline), get_task_session() as session:
             fresh_tickers, tail_tickers = await _select_kalshi_settlement_tickers(
-                session, limit, _last_cursor, include_tail=not fast_lane_only
+                session,
+                limit,
+                _last_cursor,
+                include_tail=not fast_lane_only,
+                **({"resting": sorted(resting)} if resting else {}),
             )
             # #1853 — band 7. Its slice comes from the SAME split the selector above
             # applied, so the tail statement's LIMIT already left room for it.
@@ -1857,12 +1936,15 @@ async def _backfill_kalshi_winners(
                     "ungraded_price_withdrawn",
                 )
             }
+            # What this batch read to no effect; counted only once it commits.
+            batch_quiet: dict[str, int] = {}
             async with _settlement_budget(deadline), get_task_session() as session:
                 for event_ticker, event_data in results:
                     stats["tickers_queried"] += 1
 
                     if not event_data:
                         stats["api_miss"] += 1
+                        batch_quiet[event_ticker] = _FRESH_REST_FINAL_S
                         continue
 
                     stats["events_found"] += 1
@@ -2036,6 +2118,11 @@ async def _backfill_kalshi_winners(
                     event_all_terminal = bool(
                         kms.all_terminal(m.get("status") for m in nested)
                     )
+                    batch_quiet[event_ticker] = (
+                        _FRESH_REST_FINAL_S
+                        if event_all_terminal or not nested
+                        else _FRESH_REST_OPEN_S
+                    )
                     if not dry_run:
                         for grade_winner, raw_side_tickers in (
                             (True, yes_tickers),
@@ -2089,6 +2176,7 @@ async def _backfill_kalshi_winners(
                             )
                             changed = updated.rowcount or 0
                             if changed > 0:
+                                batch_quiet.pop(event_ticker, None)
                                 if grade_winner:
                                     stats["winners_set"] += changed
                                 else:
@@ -2262,6 +2350,7 @@ async def _backfill_kalshi_winners(
                     try:
                         await session.commit()
                         committed_batches += 1
+                        quiet.update(batch_quiet)
                     except Exception as commit_err:
                         failed_tickers.update(batch)
                         await session.rollback()
@@ -2303,6 +2392,11 @@ async def _backfill_kalshi_winners(
         stats.update(pre_commit_counts)
         await service.close()
 
+    if fast_lane_only and not dry_run:
+        quiet = {t: rest for t, rest in quiet.items() if t in fresh_set}
+        stats["fresh_quiet"] = len(quiet)
+        _save_resting_events(_rc, resting, quiet, time.time())
+
     if "terminal" not in stats:
         all_fetches_failed = stats["tickers_queried"] > 0 and (
             stats["api_errors"] >= stats["tickers_queried"]
@@ -2319,6 +2413,7 @@ async def _backfill_kalshi_winners(
         "Kalshi winner backfill: %d queried, %d found, %d api_miss, "
         "%d winners, %d losers, %d not_found, %d errors "
         "(just-settled band: %d selected, %d outcomes graded, %d unchanged; "
+        "%d events resting, %d more with nothing new; "
         "status-sync band: %d selected; "
         "%d market(s) flipped to resolved)",
         stats["tickers_queried"],
@@ -2331,6 +2426,8 @@ async def _backfill_kalshi_winners(
         stats["fresh_selected"],
         stats["fresh_graded"],
         stats["fresh_unchanged"],
+        stats["fresh_resting"],
+        stats["fresh_quiet"],
         # #7870 band 5: the selection count is the half that proves the band is
         # ARMED. `status_resolved` alone cannot — it reads 0 both when the band
         # asked about 50 rows the venue has not finished (correct, the common
