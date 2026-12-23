@@ -358,3 +358,47 @@ def test_absent_or_malformed_exposure_index_is_not_empty_history(bindings):
 
     with pytest.raises(ValueError, match="handoff evidence"):
         h.pool_counts(a, files, through=START)
+
+
+@pytest.mark.parametrize("archived", [False, True])
+@pytest.mark.parametrize(
+    "left,right,remaining",
+    [
+        ("unknown", "UNKNOWN", 1),
+        ("ent_unknown", "unknown", 1),
+        ("Unknown Artist", "ent_unknown_artist", 0),
+        ("First Subject", "ent_will_first_subject", 0),
+    ],
+)
+def test_missing_subject_is_not_an_alias(archived, left, right, remaining):
+    graph = Links()
+    prior = {"atom_id": "a"}
+    candidate = {
+        "atom_id": "b",
+        "source": "example",
+        "external_id": "second",
+        "volume_24h": 1,
+        "p_market": 0.4,
+        "resolution_date": END,
+    }
+    if archived:
+        # Only the graph retained the earlier subject fields.
+        graph.join([("atom", "a"), ("entity", left)])
+        graph.join([("atom", "b"), ("entity", right)])
+    else:
+        prior["sem__secondary_entity"] = left
+        candidate["entity_key"] = right
+    a = SimpleNamespace(
+        atoms={"a": prior},
+        groups=graph,
+        extra=SimpleNamespace(choices=set()),
+        seen={("atom", "a")},
+        reserved=set(),
+    )
+
+    def files(path):
+        return [] if path.endswith(".jsonl") else {"markets": [candidate]}
+
+    result = h.pool_counts(a, files, through=START)
+    assert result["outside_known"] == result["window_groups"] == remaining
+    assert result["certified"] == 0

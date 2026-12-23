@@ -225,6 +225,11 @@ def pool_counts(a, files, *, through):
             isinstance(k, str) and re.fullmatch(r"fun:[0-9a-f]{64}", k) for k in choices
         )
     )
+
+    def aliases(value):
+        # As in split_guard, a missing subject is not a shared identity.
+        return [("deny_alias", k) for k in sorted(subject_keys(value) - {"unknown"})]
+
     late = set()
     # Include even filtered, unavailable and exposure-only connectors.
     # subject_keys is deliberately conservative and is never match evidence.
@@ -252,11 +257,11 @@ def pool_counts(a, files, *, through):
         ):
             v = x.get(field)
             if isinstance(v, str):
-                identities.extend(("deny_alias", q) for q in subject_keys(v))
+                identities.extend(aliases(v))
         g.join(identities)
     for identity in list(g.parent):
         if identity[0] == "entity":
-            g.join([identity] + [("deny_alias", q) for q in subject_keys(identity[1])])
+            g.join([identity, *aliases(identity[1])])
     denied = {g.find(k) for k in a.seen | a.reserved | late}
     denied.update(
         g.find(("atom", x["atom_id"]))
