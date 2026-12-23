@@ -120,7 +120,7 @@ final class RodeoViewModel14973: ObservableObject {
         randomSource: @escaping RandomSource = { Double.random(in: 0..<1) },
         initialBank: [RodeoCard14919]? = nil,
         initialPhase: RodeoPhase14973? = nil,
-        initialGuess: Int = RodeoRules14919.luckGuess,
+        initialGuess: Int = RodeoRules14919.sliderStart,
         initialReadAt: String? = nil
     ) {
         self.cardsFetcher = cardsFetcher
@@ -297,7 +297,7 @@ final class RodeoViewModel14973: ObservableObject {
             position = 0
             run = progressStore.load().currentRun ?? resumed.run
             best = resumed.best
-            guess = RodeoRules14919.luckGuess
+            guess = RodeoRules14919.sliderStart
             phase = .guess
             restoreOrBeginDraft()
         } catch {
@@ -382,7 +382,7 @@ final class RodeoViewModel14973: ObservableObject {
             )
         }
         position = nextPosition
-        guess = RodeoRules14919.luckGuess
+        guess = RodeoRules14919.sliderStart
         phase = .guess
         if let currentCard {
             progressStore.saveDraft(card: currentCard, guess: guess)
@@ -392,7 +392,7 @@ final class RodeoViewModel14973: ObservableObject {
     private func startAfterRestoredReveal() {
         restoredReveal = nil
         position = 0
-        guess = RodeoRules14919.luckGuess
+        guess = RodeoRules14919.sliderStart
         if bank.isEmpty {
             phase = .loading
             Task { await loadIfNeeded() }
@@ -434,7 +434,7 @@ final class RodeoViewModel14973: ObservableObject {
             }
             phase = .guess
         }
-        guess = RodeoRules14919.luckGuess
+        guess = RodeoRules14919.sliderStart
         if phase == .guess, let currentCard {
             progressStore.saveDraft(card: currentCard, guess: guess)
         }

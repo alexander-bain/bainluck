@@ -713,10 +713,11 @@ final class Rodeo14973Tests: XCTestCase {
                 "61%",
                 "+1",
                 "Lock it in",
-                "Pure Luck",
+                "Pure Luck, picking at random",
+                "Movies, TV and music",
                 "The numbers on these cards were read at 4:21 AM PT on Mon Dec 7.",
             ],
-            forbiddenWords: ["A prototype", "do not update"],
+            forbiddenWords: ["A prototype", "do not update", "always says", "Screen and music"],
             expectedAccessibilityLabelCounts: [
                 "Down 1": 1,
                 "Up 1": 1,
@@ -1015,6 +1016,6 @@ final class Rodeo14973Tests: XCTestCase {
         XCTAssertEqual(vm.bank.map(\.id), ["good-1", "good-2"])
         XCTAssertEqual(vm.bank.first?.sub, "", "Placeholder sub line must be cleared")
         XCTAssertTrue(RodeoRules14919.hasReadableWords(vm.currentCard?.prompt))
-        XCTAssertEqual(vm.guess, RodeoRules14919.luckGuess, "Stale bad draft guess must be reset")
+        XCTAssertEqual(vm.guess, RodeoRules14919.sliderStart, "Stale bad draft guess must be reset")
     }
 }
