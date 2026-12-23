@@ -81,6 +81,17 @@ VENUE_CLUB_SPELLINGS: dict[str, str] = {
     # #15983: Men's college basketball spelling — ESPN "UT Martin Skyhawks"
     # vs Odds API "Tenn-Martin Skyhawks" (event 15362825).
     "UT Martin Skyhawks": "Tenn-Martin Skyhawks",
+    # #15983: the same schools `name_normalization._CLUB_NAME_ALIASES` names, so a
+    # venue's markets reach the row and two rows show as one card.
+    "UAlbany Great Danes": "Albany Great Danes",
+    "Cal State Bakersfield Roadrunners": "Bakersfield Roadrunners",
+    "CSU Fullerton Titans": "Cal State Fullerton Titans",
+    "CSU Northridge Matadors": "Cal State Northridge Matadors",
+    "Long Island University Sharks": "LIU Sharks",
+    "IUPUI Jaguars": "IU Indianapolis Jaguars",
+    "Grand Canyon Antelopes": "Grand Canyon Lopes",
+    "Cal Baptist Lancers": "California Baptist Lancers",
+    "N Colorado Bears": "Northern Colorado Bears",
     # #13594: UEFA Europa League / Conference League club spellings (>=2 words each side)
     # split across Odds API, Polymarket, Kalshi, and ESPN. Single-word club names live
     # in LEAGUE_CLUB_SPELLINGS below (#8100 TestTheTable).

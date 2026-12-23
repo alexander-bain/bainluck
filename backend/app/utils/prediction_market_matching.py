@@ -1527,6 +1527,12 @@ def _build_venue_spelling_pairs() -> frozenset[tuple[str, str]]:
         if a and b and a != b:
             pairs.add((a, b))
             pairs.add((b, a))
+    # #15983: two listed spellings of one club are that club to each other as well.
+    # "Cal State Bakersfield" and "CSU Bakersfield" are both our "Bakersfield".
+    for venue, ours in VENUE_CLUB_SPELLINGS.items():
+        for other, same in VENUE_CLUB_SPELLINGS.items():
+            if ours == same and venue != other:
+                pairs.add((_normalize_for_matching(venue), _normalize_for_matching(other)))
     return frozenset(pairs)
 
 
