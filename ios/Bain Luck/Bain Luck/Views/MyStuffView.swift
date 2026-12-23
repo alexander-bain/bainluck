@@ -184,11 +184,6 @@ struct MyStuffView: View {
             hasChecklistBanner: checklistStore.state.showsInMyStuff
         )
         if !isWaitingForInitialSessionOrFeed295A && !landingVM.isPreloadedSnapshot {
-            if !pinsToReload.isEmpty {
-                // #16327: read every pin again, not only the failed ones, or a pin keeps the number
-                // it first loaded. In its own task: no section below draws from these cards.
-                Task { await pinContent.load(pinsToReload, refresh: true) }
-            }
             Task {
                 isExplicitFeedReloadInFlight14363 = true
                 defer { isExplicitFeedReloadInFlight14363 = false }
@@ -196,6 +191,9 @@ struct MyStuffView: View {
                     vm.viewDidStart()
                     await vm.startLoad(bypassCache: true)
                     lastConsumedFeedPublishRevision14363 = vm.feedPublishRevision
+                }
+                if !pinsToReload.isEmpty {
+                    await pinContent.load(pinsToReload, retryFailed: true)
                 }
                 await landingVM.refresh(
                     followedSubjects: followManager.subjects,
@@ -966,7 +964,7 @@ struct MyStuffView: View {
             ContentUnavailableView {
                 Label("Couldn't Load Your Teams' Futures", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(MyStuffTeamFuturesCopy14724.teamsStillHere)
+                Text("Your teams are still saved. This part didn't load.")
             } actions: {
                 Button {
                     Task { await vm.retryTeamFutures() }
@@ -1017,7 +1015,7 @@ struct MyStuffView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Couldn't load your teams' futures")
                                 .font(.subheadline.weight(.semibold))
-                            Text(MyStuffTeamFuturesCopy14724.teamsStillHere)
+                            Text("Your teams are still saved. This part didn't load.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -1059,7 +1057,7 @@ struct MyStuffView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Couldn't load your teams' futures")
                         .font(.subheadline.weight(.semibold))
-                    Text(MyStuffTeamFuturesCopy14724.teamsStillHere)
+                    Text("Your teams are still saved. This part didn't load.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

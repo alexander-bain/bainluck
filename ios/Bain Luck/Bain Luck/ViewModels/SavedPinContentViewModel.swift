@@ -128,28 +128,23 @@ final class SavedPinContentViewModel: ObservableObject {
     @Published private(set) var content: [SavedPin: SavedPinContent] = [:]
     private let lookup: Lookup
     private var generation = UUID()
-    /// #16327: shown pins whose re-read was asked for and has not been answered. A later load
-    /// calls off the one before it, and the screen starts a plain load of its own each time it
-    /// comes back, so that load finishes these instead of leaving their old number up.
-    private var awaitingReread: Set<SavedPin> = []
 
     init(lookup: @escaping Lookup = SavedPinContentViewModel.lookupPin) {
         self.lookup = lookup
     }
 
-    /// `refresh` re-reads every pin (pull to refresh, or coming back to the
-    /// screen) while the previous card stays up; a failed re-read keeps the card
-    /// it had rather than turning a shown game into an error row. Otherwise only
-    /// unread pins (and failed ones when `retryFailed`) are fetched.
+    /// `refresh` re-reads every pin (pull to refresh) while the previous card
+    /// stays up; a failed re-read keeps the card it had rather than turning a
+    /// shown game into an error row. Otherwise only unread pins (and failed ones
+    /// when `retryFailed`) are fetched.
     @MainActor
     func load(_ pins: [SavedPin], refresh: Bool = false, retryFailed: Bool = false) async {
         let token = UUID()
         generation = token
         content = content.filter { pins.contains($0.key) }
-        awaitingReread = refresh ? Set(pins) : awaitingReread.intersection(pins)
         let needed = pins.filter { pin in
             guard let known = content[pin] else { return true }
-            if awaitingReread.contains(pin) { return true }
+            if refresh { return true }
             if case .failed = known { return retryFailed }
             return false
         }
@@ -164,7 +159,6 @@ final class SavedPinContentViewModel: ObservableObject {
                     group.cancelAll()
                     return
                 }
-                awaitingReread.remove(pin)
                 if case .failed = result, let known = content[pin], known.isAnswer {
                     // keep the last good card, or the confirmed gone answer
                     // that keeps a stale feed card from coming back
@@ -180,7 +174,6 @@ final class SavedPinContentViewModel: ObservableObject {
     @MainActor
     func reset() {
         generation = UUID()
-        awaitingReread = []
         content = [:]
     }
 

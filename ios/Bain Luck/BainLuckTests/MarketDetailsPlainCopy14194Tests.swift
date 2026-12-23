@@ -142,7 +142,7 @@ final class MarketDetailsPlainCopy14194Tests: XCTestCase {
         XCTAssertEqual(sheet.openingChanceValue, "36%")
         XCTAssertNil(sheet.openingChanceNote)
         XCTAssertEqual(sheet.currentOrSettlementValue, "21%")
-        XCTAssertEqual(sheet.currentOrSettlementNote, "As of 1:52 PM PT")
+        XCTAssertEqual(sheet.currentOrSettlementNote, "As of 1:52 PM")
         XCTAssertNotNil(sheet.scheduledResolutionValue)
         XCTAssertNil(sheet.scheduledResolutionNote)
         XCTAssertEqual(sheet.attributionSummary, "Kalshi")

@@ -9,8 +9,7 @@ nonisolated enum RodeoRules14919 {
     static let minCardsForALine = 3
     static let minCardsForALean = 5
     static let leanPoints = 4
-    /// Where the slider stands on a new card: the middle, an even chance.
-    static let sliderStart = 50
+    static let luckGuess = 50
     static let coinName = "Pure Luck"
 
     /// JavaScript `Math.round(value)` rounds halves (`x.5`) toward `+infinity`.
@@ -39,16 +38,8 @@ nonisolated enum RodeoRules14919 {
         mean(plays.suffix(handicapCards).map { Double(missOf($0)) })
     }
 
-    /// What Pure Luck says on a card: one whole number from 0 to 100, picked at random, as in the
-    /// Daily and in Showdown (#15557). The card's id fixes the pick, so a replay and the website show
-    /// the same one and nothing new is stored. Matches `luckGuessFor` in `frontend/lib/guess/rodeo.ts`.
-    static func luckGuess(cardId: String) -> Int {
-        let random = SeededRandom14919.seeded("rodeo-luck:\(cardId)")
-        return Int(floor(random() * 101))
-    }
-
     static func luckHandicap(_ plays: [RodeoPlay14919]) -> Double? {
-        mean(plays.suffix(handicapCards).map { Double(abs(luckGuess(cardId: $0.cardId) - $0.answer)) })
+        mean(plays.suffix(handicapCards).map { Double(abs(luckGuess - $0.answer)) })
     }
 
     static func yardstickLine(_ plays: [RodeoPlay14919]) -> String? {
@@ -69,7 +60,7 @@ nonisolated enum RodeoRules14919 {
         } else {
             verdict = "You are behind by \(oneDecimal(abs(gap)))."
         }
-        return "\(coinName), picking at random, missed \(cards) by \(oneDecimal(luck))\(average). \(verdict)"
+        return "\(coinName), who always says \(luckGuess)%, missed \(cards) by \(oneDecimal(luck))\(average). \(verdict)"
     }
 
     static func byTopic(_ plays: [RodeoPlay14919]) -> [RodeoTopicLine14919] {
@@ -133,8 +124,8 @@ nonisolated enum RodeoRules14919 {
         let topics = byTopic(plays).filter { $0.cards >= minCardsForALine }
         if topics.count >= 2, let worst = topics.first, let best = topics.last {
             if worst.averageMiss - best.averageMiss >= 1 {
-                lines.append("Your best topic is \(best.topic.label): off by \(oneDecimal(best.averageMiss)) on average over \(best.cards) cards.")
-                lines.append("\(worst.topic.label) costs you the most: off by \(oneDecimal(worst.averageMiss)) on average over \(worst.cards) cards.")
+                lines.append("Your best topic is \(best.topic.rawValue): off by \(oneDecimal(best.averageMiss)) on average over \(best.cards) cards.")
+                lines.append("\(worst.topic.rawValue) costs you the most: off by \(oneDecimal(worst.averageMiss)) on average over \(worst.cards) cards.")
             }
         }
         if let lean = leanOf(plays) {
@@ -180,8 +171,6 @@ nonisolated enum RodeoRules14919 {
         return order
     }
 
-    /// A deal leaves out the cards a person voted down only while this many cards are left (#16312).
-    static let minDealWithoutVotedDown = 10
     static let spreadBlock = 10
     static let spreadTopicCap = 3
     static let spreadNear = 5
@@ -297,26 +286,18 @@ nonisolated enum RodeoRules14919 {
         return out
     }
 
-    /// Positions in `cards`: the unseen ones first, then the seen ones. With `votedDownIds` (solo
-    /// Rodeo only, #16312) a card voted down counts as seen and stays out of the deal, which can then
-    /// be shorter than `cards`. Same rule as `dealUnplayedFirst` in `frontend/lib/guess/rodeo.ts`.
     static func dealUnplayedFirst(
         cards: [RodeoCard14919],
         playedIds: [String],
-        votedDownIds: Set<String> = [],
         avoidingFirst justPlayed: String? = nil,
         initialRecentClusters: Set<String> = [],
         lastRecentCluster: String? = nil,
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> [Int] {
-        let played = Set(playedIds).union(votedDownIds)
+        let played = Set(playedIds)
         let shuffled = dealOrder(count: cards.count, random: random)
         var unplayedIndices = shuffled.filter { !played.contains(cards[$0].id) }
         var playedIndices = shuffled.filter { played.contains(cards[$0].id) }
-        let keptIndices = playedIndices.filter { !votedDownIds.contains(cards[$0].id) }
-        if unplayedIndices.count + keptIndices.count >= minDealWithoutVotedDown {
-            playedIndices = keptIndices
-        }
         if let justPlayed {
             if let first = unplayedIndices.first,
                cards[first].id == justPlayed,
@@ -364,8 +345,7 @@ nonisolated enum RodeoRules14919 {
         savedBest: Int,
         cards: [RodeoCard14919],
         random: () -> Double = { Double.random(in: 0..<1) },
-        alsoSeenIds: [String] = [],
-        votedDownIds: Set<String> = []
+        alsoSeenIds: [String] = []
     ) -> RodeoResume14919 {
         let run = currentRun(plays)
         return RodeoResume14919(
@@ -374,7 +354,6 @@ nonisolated enum RodeoRules14919 {
             order: dealUnplayedFirst(
                 cards: cards,
                 playedIds: plays.map(\.cardId) + alsoSeenIds,
-                votedDownIds: votedDownIds,
                 avoidingFirst: plays.last?.cardId,
                 random: random
             )

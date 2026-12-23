@@ -53,7 +53,7 @@ final class SourceMark12581Tests: XCTestCase {
     }
 
     /// Fable, 10:41 PM Tue + 8:19 AM Wed (139-A, 145-A): the tapped number large
-    /// and whole above the rows, one line of method below, and "Combined probability"
+    /// and whole above the rows, one line of method below, and "Bain Luck blend"
     /// only where the mark is a blend of more than one source.
     func testTheSheetRepeatsTheNumberAndSaysHowItWasMade() throws {
         let blend = try XCTUnwrap(try decode(fixture()).sourceMark)
@@ -61,7 +61,7 @@ final class SourceMark12581Tests: XCTestCase {
         XCTAssertEqual(SourceMarkSheet.headline(0.996), ">99%", "a live number never prints 100%")
         XCTAssertEqual(SourceMarkSheet.headline(0.004), "<1%", "a live number never prints 0%")
         XCTAssertNil(SourceMarkSheet.headline(nil))
-        XCTAssertEqual(SourceMarkSheet.method(blend), "Combined probability")
+        XCTAssertEqual(SourceMarkSheet.method(blend), "Bain Luck blend")
         let extremes = SourceMark(state: .blend, sources: [
             .init(key: "kalshi", name: "Kalshi", probability: 0.996, observedAt: nil),
             .init(key: "polymarket", name: "Polymarket", probability: 0.004, observedAt: nil)])
@@ -98,23 +98,23 @@ final class SourceMark12581Tests: XCTestCase {
         XCTAssertEqual(served.method, "Bain Luck blend, weighted by freshness")
         XCTAssertEqual(SourceMarkSheet.method(served), "Bain Luck blend, weighted by freshness")
 
-        // 2. Absent: prints "Combined probability" and nothing more.
+        // 2. Absent: prints "Bain Luck blend" and nothing more.
         let absent = try XCTUnwrap(try decode(blendRow(methodJSON: nil)).sourceMark)
         XCTAssertNil(absent.method)
-        XCTAssertEqual(SourceMarkSheet.method(absent), "Combined probability")
+        XCTAssertEqual(SourceMarkSheet.method(absent), "Bain Luck blend")
 
-        // 3. Empty / whitespace string: falls back to "Combined probability".
+        // 3. Empty / whitespace string: falls back to "Bain Luck blend".
         let empty = try XCTUnwrap(try decode(blendRow(methodJSON: "\"\"")).sourceMark)
-        XCTAssertEqual(SourceMarkSheet.method(empty), "Combined probability")
+        XCTAssertEqual(SourceMarkSheet.method(empty), "Bain Luck blend")
         let blank = try XCTUnwrap(try decode(blendRow(methodJSON: "\"   \"")).sourceMark)
-        XCTAssertEqual(SourceMarkSheet.method(blank), "Combined probability")
+        XCTAssertEqual(SourceMarkSheet.method(blank), "Bain Luck blend")
 
-        // 4. Not-a-string: decodes as absent, the row still decodes, and prints "Combined probability".
+        // 4. Not-a-string: decodes as absent, the row still decodes, and prints "Bain Luck blend".
         for bad in ["7", "true", "[\"bad\"]", "{\"kind\": 1}"] {
             let row = try decode(blendRow(methodJSON: bad))
             let mark = try XCTUnwrap(row.sourceMark, "\(bad) must not drop the row or its mark")
             XCTAssertNil(mark.method, "\(bad) decodes as absent")
-            XCTAssertEqual(SourceMarkSheet.method(mark), "Combined probability")
+            XCTAssertEqual(SourceMarkSheet.method(mark), "Bain Luck blend")
         }
     }
 

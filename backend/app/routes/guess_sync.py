@@ -926,21 +926,6 @@ async def get_my_guess_games(
     anchor_today = today_pt()
     target_day = day or anchor_today
 
-    # Read before the day's games: a save landing between the two reads is then added below, so the
-    # count never holds a day that ``daily_played`` says is still open (#15310).
-    daily_days = set(
-        (
-            await db.scalars(
-                select(GuessUserGame.day_pt)
-                .where(
-                    GuessUserGame.user_id == uid,
-                    GuessUserGame.game_kind == "daily",
-                )
-                .distinct()
-            )
-        ).all()
-    )
-
     stmt = select(GuessUserGame).where(
         GuessUserGame.user_id == uid,
         GuessUserGame.day_pt == target_day,
@@ -979,8 +964,19 @@ async def get_my_guess_games(
         (g for g in serialized_games if g["game_kind"] == "daily"),
         None,
     )
-    if daily_game is not None:
-        daily_days.add(target_day)
+
+    daily_days = set(
+        (
+            await db.scalars(
+                select(GuessUserGame.day_pt)
+                .where(
+                    GuessUserGame.user_id == uid,
+                    GuessUserGame.game_kind == "daily",
+                )
+                .distinct()
+            )
+        ).all()
+    )
 
     return {
         "day_pt": target_day.isoformat(),

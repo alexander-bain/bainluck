@@ -394,7 +394,7 @@ struct DiscoverView: View {
     /// claimed it since.
     @State private var footerRefreshGeneration = 0
 
-    /// How long "Up to date" stays true enough to keep saying.
+    /// How long "Checked just now" stays true enough to keep saying.
     ///
     /// A success confirmation that never expires becomes a lie by sitting still;
     /// only `.refreshed` decays, because `.failed` is the reader's sole notice of
@@ -5190,14 +5190,8 @@ enum GuessCardTeamTextColour {
     /// card paints is covered too: this card prints the HOME team's colour, and a
     /// silent change to `awayTeamData` here would be a different card with the
     /// same tests passing.
-    static func homeHex(_ event: FeedEventData, colorScheme: ColorScheme = .light) -> String {
-        TeamTextContrast.textHexOnSurface(
-            event.homeTeamData?.primaryColor,
-            secondaryHex: event.homeTeamData?.secondaryColor,
-            fallback: fallbackHex,
-            colorScheme: colorScheme,
-            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
-        )
+    static func homeHex(_ event: FeedEventData) -> String {
+        TeamTextContrast.textHexOnCard(event.homeTeamData?.primaryColor, fallback: fallbackHex)
     }
 }
 
@@ -5299,21 +5293,21 @@ private enum NativeGuessCardContent {
         }
     }
 
-    func thresholdColor(_ colorScheme: ColorScheme) -> Color {
+    var thresholdColor: Color {
         switch self {
         case .futures:
             return .primary
         case .event(let event):
-            return Color(hex: GuessCardTeamTextColour.homeHex(event, colorScheme: colorScheme))
+            return Color(hex: GuessCardTeamTextColour.homeHex(event))
         }
     }
 
-    func resultColor(_ colorScheme: ColorScheme) -> Color? {
+    var resultColor: Color? {
         switch self {
         case .futures:
             return nil
         case .event(let event):
-            return Color(hex: GuessCardTeamTextColour.homeHex(event, colorScheme: colorScheme))
+            return Color(hex: GuessCardTeamTextColour.homeHex(event))
         }
     }
 
@@ -5369,7 +5363,6 @@ struct NativeGuessCard: View {
     @State private var streak: Int? = nil
     @State private var displayPct: Int = 0
     @State private var showShare = false
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.discoverCardLikeAction420D) private var likeAction
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -5545,7 +5538,7 @@ struct NativeGuessCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(threshold)%")
                     .font(.system(size: thresholdNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
-                    .foregroundStyle(content.thresholdColor(colorScheme))
+                    .foregroundStyle(content.thresholdColor)
                 if let subject = content.questionSubject {
                     Text(subject)
                         .font(.caption.weight(.semibold))
@@ -5576,13 +5569,10 @@ struct NativeGuessCard: View {
     }
 
     private func matchupPanel(event: FeedEventData) -> some View {
-        let pairColors = TeamTextContrast.surfaceColors(
+        let pairColors = TeamTextContrast.cardColors(
             awayHex: event.awayTeamData?.primaryColor,
             homeHex: event.homeTeamData?.primaryColor,
-            awaySecondaryHex: event.awayTeamData?.secondaryColor,
-            homeSecondaryHex: event.homeTeamData?.secondaryColor,
-            colorScheme: colorScheme,
-            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
+            awaySecondaryHex: event.awayTeamData?.secondaryColor
         )
         let awayColor = pairColors.away
         let homeColor = pairColors.home
@@ -5744,12 +5734,12 @@ struct NativeGuessCard: View {
         if content.animatesResult {
             Text("\(displayPct)%")
                 .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
-                .foregroundStyle(content.resultColor(colorScheme) ?? .primary)
+                .foregroundStyle(content.resultColor ?? .primary)
                 .motionContentTransition(.numericText(), reduceMotion: accessibilityReduceMotion)
         } else {
             Text("\(actualPct)%")
                 .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
-                .foregroundStyle(content.resultColor(colorScheme) ?? .primary)
+                .foregroundStyle(content.resultColor ?? .primary)
         }
     }
 

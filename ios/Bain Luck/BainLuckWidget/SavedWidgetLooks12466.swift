@@ -35,8 +35,8 @@ struct SavedLookModel12466 {
 
     /// A two-sided game with its art.
     var isGame: Bool { art != nil && reading.rows.count == 2 }
-    var away: SavedWidgetReading10875.Row { reading.firstTwoRows.away }
-    var home: SavedWidgetReading10875.Row { reading.firstTwoRows.home }
+    var away: SavedWidgetReading10875.Row { reading.rows[0] }
+    var home: SavedWidgetReading10875.Row { reading.rows[1] }
 
     /// The looks draw a priced game, a finished game with its verdicts, and a
     /// priced or settled market. Anything else (no chance to show, no result
