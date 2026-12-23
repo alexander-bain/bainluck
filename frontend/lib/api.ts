@@ -2677,6 +2677,9 @@ export interface PoliticsCandidate {
   kalshi: number | null;
   poly: number | null;
   merged: number;
+  // The whole percent to print for `merged`, when the server shared the field out
+  // to 100. Absent when it did not.
+  rendered_percent?: number | null;
   change_7d: number | null;
   history: { t: string; p: number }[];
 }
@@ -2685,6 +2688,8 @@ export interface PoliticsThemePresidential {
   count: number;
   headline_q: string | null;
   candidates: PoliticsCandidate[];
+  /** Priced candidates beyond the ones in `candidates`. Absent on an older payload. */
+  more_count?: number;
   has_dual_source: boolean;
   kalshi_market_id: number | null;
   poly_market_id: number | null;

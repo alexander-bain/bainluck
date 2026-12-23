@@ -6,12 +6,8 @@ import useSWR from "swr";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { fetchPolitics } from "@/lib/api";
 import type {
-  ChamberControl,
-  PoliticsData,
-  PoliticsMarketRow,
   PoliticsCandidate,
   PoliticsThemePresidential,
-  PoliticsThemeCongressional,
   PoliticsThemeSimple,
 } from "@/lib/api";
 import ErrorState from "@/components/ErrorState";
@@ -19,23 +15,21 @@ import PoliticsSkeleton from "@/components/skeletons/PoliticsSkeleton";
 import Sparkline from "@/components/Sparkline";
 import { AsOfStamp } from "@/components/AsOfStamp";
 import { manyWayChartCeiling, manyWayChartYTicks } from "@/lib/chartScaleRule201";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { NEVER_A_HOLE_MS, seriesFreshness, seriesWindowLabel } from "@/lib/seriesFreshness";
 import s from "./politics.module.css";
-import { SourceBadge } from "@/components/politics/atoms";
-import { CrossSourceSpotlight } from "@/components/politics/CrossSourceSpotlight";
 import { SideMarketCard } from "@/components/politics/SideMarketCard";
 import PartyControlRow from "@/components/politics/PartyControlRow";
 import MarketCard from "@/components/politics/MarketCard";
+import SenateMap from "@/components/politics/SenateMap";
 import DiscoverCollectionCard from "@/components/discover/DiscoverCollectionCard";
 import { usePinnedCollection } from "@/hooks/usePinnedCollection";
 import PoliticsAtlasView from "@/components/politics/PoliticsAtlasView";
-import { useAtlasPageOptIn } from "@/components/atlas/CategoryAtlasComponents";
+import { useAtlasPageOnPhones } from "@/components/atlas/CategoryAtlasComponents";
 
 // ─────────────────────────────────────────────────────────
 // Constants
 // ─────────────────────────────────────────────────────────
-
-type SourceMode = "merged" | "kalshi" | "poly";
 
 const THEMES = [
   { key: "presidential", emoji: "🏛", label: "Presidential 2028" },
@@ -48,41 +42,10 @@ const THEMES = [
 ] as const;
 
 const PARTY_COLOR: Record<string, string> = {
-  R: "#DC2626",
-  D: "#2563EB",
-  I: "#9CA3AF",
+  R: "var(--party-republican)",
+  D: "var(--party-democratic)",
+  I: "var(--text-muted)",
 };
-
-// ─────────────────────────────────────────────────────────
-// Atoms
-// ─────────────────────────────────────────────────────────
-
-function SourceToggle({
-  mode,
-  onChange,
-}: {
-  mode: SourceMode;
-  onChange: (m: SourceMode) => void;
-}) {
-  const items: { k: SourceMode; l: string }[] = [
-    { k: "merged", l: "Merged" },
-    { k: "kalshi", l: "Kalshi" },
-    { k: "poly", l: "Polymarket" },
-  ];
-  return (
-    <div className={s.sourceToggle}>
-      {items.map((it) => (
-        <button
-          key={it.k}
-          className={mode === it.k ? s.sourceToggleBtnActive : s.sourceToggleBtn}
-          onClick={() => onChange(it.k)}
-        >
-          {it.l}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 // ─────────────────────────────────────────────────────────
 // Sub-theme navigation
@@ -186,13 +149,15 @@ function CandidateSpark({ history, width = 60, height = 18 }: {
   );
 }
 
+// A move is a number of points, printed whole like the chance beside it.
 function MoveChip({ change }: { change: number | null | undefined }) {
-  if (change == null || Math.abs(change) < 0.1)
+  const points = change == null ? 0 : Math.round(Math.abs(change));
+  if (change == null || points === 0)
     return <span className={s.moveFlat}>—</span>;
   const cls = change > 0 ? s.moveUp : s.moveDown;
   return (
     <span className={cls}>
-      {change > 0 ? "↑" : "↓"}{Math.abs(change).toFixed(1)}%
+      {change > 0 ? "↑" : "↓"}{points} {points === 1 ? "point" : "points"}
     </span>
   );
 }
@@ -208,27 +173,18 @@ const CANDIDATE_COLORS = [
   "#0891B2", "#65A30D", "#C026D3", "#EA580C", "#4F46E5", "#059669",
 ];
 
-function getCandidateProb(c: PoliticsCandidate, mode: SourceMode): number {
-  if (mode === "kalshi") return c.kalshi ?? c.merged;
-  if (mode === "poly") return c.poly ?? c.merged;
-  return c.merged;
+/** The one number a candidate has: the server's whole percent (#11949). */
+function candidatePercent(c: PoliticsCandidate): string {
+  return formatProbabilityPercent(c.merged / 100, { rendered: c.rendered_percent });
 }
 
 function PresHero({ data }: { data: PoliticsThemePresidential }) {
-  const [sourceMode, setSourceMode] = useState<SourceMode>("merged");
   const [variant, setVariant] = useState<HeroVariant>("bar-race");
   const candidates = data.candidates;
 
   const sorted = useMemo(
-    () =>
-      candidates
-        ? [...candidates].sort(
-            (a, b) =>
-              getCandidateProb(b, sourceMode) -
-              getCandidateProb(a, sourceMode)
-          )
-        : [],
-    [candidates, sourceMode]
+    () => (candidates ? [...candidates].sort((a, b) => b.merged - a.merged) : []),
+    [candidates]
   );
 
   const hasHistory = useMemo(
@@ -246,7 +202,6 @@ function PresHero({ data }: { data: PoliticsThemePresidential }) {
           <h2 className={s.presHeroQ}>{data.headline_q || "Who wins the 2028 presidential election?"}</h2>
           <div className={s.presHeroMeta}>
             {candidates.length} candidates tracked · Market-implied probability
-            {data.has_dual_source && " · Both sources"}
           </div>
         </div>
         <div className={s.presHeroActions}>
@@ -266,17 +221,14 @@ function PresHero({ data }: { data: PoliticsThemePresidential }) {
               </button>
             </div>
           )}
-          {data.has_dual_source && (
-            <SourceToggle mode={sourceMode} onChange={setSourceMode} />
-          )}
         </div>
       </div>
 
       {variant === "bar-race" && (
-        <PresBarRace sorted={sorted} sourceMode={sourceMode} data={data} />
+        <PresBarRace sorted={sorted} />
       )}
       {variant === "evolution" && (
-        <PresEvolution candidates={sorted.slice(0, 6)} sourceMode={sourceMode} />
+        <PresEvolution candidates={sorted.slice(0, 6)} />
       )}
 
       {/* Related markets */}
@@ -296,15 +248,11 @@ function PresHero({ data }: { data: PoliticsThemePresidential }) {
   );
 }
 
-function PresBarRace({ sorted, sourceMode, data }: {
-  sorted: PoliticsCandidate[];
-  sourceMode: SourceMode;
-  data: PoliticsThemePresidential;
-}) {
-  const maxProb = Math.max(...sorted.map((c) => getCandidateProb(c, sourceMode)), 1);
-  const scale = 100 / Math.max(maxProb * 1.1, 10);
-  const showDualBars = sourceMode === "merged" && data.has_dual_source;
-
+/**
+ * One bar per candidate, for the one combined chance printed beside it (#11949).
+ * The track is the whole 0 to 100, so a 20% chance fills a fifth of it.
+ */
+function PresBarRace({ sorted }: { sorted: PoliticsCandidate[] }) {
   /**
    * #2961 — the definition behind the dimmed trend lines, or `null` for silence.
    *
@@ -344,17 +292,16 @@ function PresBarRace({ sorted, sourceMode, data }: {
         <span></span>
         <span></span>
         <span>Candidate</span>
-        <span>Probability{showDualBars ? " (K / P)" : ""}</span>
+        <span>Probability</span>
         <span className={s.hideOnMobile} style={{ textAlign: "right" }}>
           {trendWindow ? `${trendWindow} trend` : "Trend"}
         </span>
-        <span className={s.hideOnMobile} style={{ textAlign: "right" }}>Δ 7d</span>
+        <span className={s.hideOnMobile} style={{ textAlign: "right" }}>7-day change</span>
         <span style={{ textAlign: "right" }}>Now</span>
       </div>
 
       {/* Candidate rows */}
       {sorted.map((c, i) => {
-        const prob = getCandidateProb(c, sourceMode);
         // #7228: an unevidenced party arrives as "" and is drawn as NOTHING —
         // an empty coloured pill is the same false claim in a quieter voice.
         // The cell itself stays (it is one of the seven tracks #3704 pins), it
@@ -367,18 +314,11 @@ function PresBarRace({ sorted, sourceMode, data }: {
             <span className={c.party ? s.partyBadge : undefined} style={c.party ? { background: partyBg } : undefined}>{c.party}</span>
             <span className={s.candidateName}>{c.name}</span>
             <div className={s.barWrap}>
-              {showDualBars && c.kalshi != null && c.poly != null ? (
-                <div className={s.barStack}>
-                  <div className={s.barKalshi} style={{ width: `${c.kalshi * scale * 0.5}%` }} title={`Kalshi ${c.kalshi.toFixed(1)}%`} />
-                  <div className={s.barPoly} style={{ width: `${c.poly * scale * 0.5}%` }} title={`Polymarket ${c.poly.toFixed(1)}%`} />
-                </div>
-              ) : (
-                <div className={s.barFill} style={{ width: `${Math.max(prob * scale, 1.5)}%`, background: partyBg, opacity: i === 0 ? 0.7 : 0.45 }} />
-              )}
+              <div className={s.barFill} style={{ width: `${Math.min(100, Math.max(c.merged, 1))}%`, background: partyBg, opacity: i === 0 ? 0.7 : 0.45 }} />
             </div>
             <span className={s.hideOnMobile}><CandidateSpark history={c.history} /></span>
             <span className={s.hideOnMobile}><MoveChip change={c.change_7d} /></span>
-            <span className={s.pct}>{prob.toFixed(1)}%</span>
+            <span className={s.pct}>{candidatePercent(c)}</span>
           </div>
         );
       })}
@@ -402,19 +342,6 @@ function PresBarRace({ sorted, sourceMode, data }: {
           <span>{trendNote}</span>
         </div>
       )}
-
-      {/* Source legend */}
-      {showDualBars && (
-        <div className={s.sourceLegend}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            <span className={s.legendDot} style={{ background: "#22C55E" }} /> Kalshi
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            <span className={s.legendDot} style={{ background: "#3B82F6" }} /> Polymarket
-          </span>
-          <span style={{ marginLeft: "auto" }}>Bars stacked side-by-side; numerals are merged average</span>
-        </div>
-      )}
     </div>
   );
 }
@@ -423,10 +350,7 @@ function PresBarRace({ sorted, sourceMode, data }: {
 // Evolution chart — top 6 candidates over time
 // ─────────────────────────────────────────────────────────
 
-function PresEvolution({ candidates, sourceMode }: {
-  candidates: PoliticsCandidate[];
-  sourceMode: SourceMode;
-}) {
+function PresEvolution({ candidates }: { candidates: PoliticsCandidate[] }) {
   const [range, setRange] = useState<string>("30d");
   const ranges = ["7d", "30d", "All"] as const;
 
@@ -495,7 +419,7 @@ function PresEvolution({ candidates, sourceMode }: {
             <span key={sr.name} className={s.evoLegendItem}>
               <span className={s.evoSwatch} style={{ background: sr.color }} />
               <span style={{ color: "var(--text-secondary)" }}>{sr.name}</span>
-              <span className={s.probNum} style={{ fontSize: 11 }}>{getCandidateProb(sr, sourceMode).toFixed(0)}%</span>
+              <span className={s.probNum} style={{ fontSize: 11 }}>{candidatePercent(sr)}</span>
             </span>
           ))}
         </div>
@@ -504,96 +428,6 @@ function PresEvolution({ candidates, sourceMode }: {
   );
 }
 
-
-// ─────────────────────────────────────────────────────────
-// Chamber control cards
-// ─────────────────────────────────────────────────────────
-
-// ─────────────────────────────────────────────────────────
-// Senate map
-// ─────────────────────────────────────────────────────────
-
-const STATE_GRID = [
-  ["", "", "", "", "", "", "", "", "", "", "AK"],
-  ["", "", "", "", "", "", "", "", "", "", ""],
-  ["", "", "", "", "", "", "", "", "", "ME", ""],
-  ["WA", "", "MT", "ND", "MN", "WI", "", "MI", "", "VT", "NH"],
-  ["OR", "ID", "WY", "SD", "IA", "IL", "IN", "OH", "PA", "NY", "MA"],
-  ["CA", "NV", "UT", "CO", "NE", "MO", "KY", "WV", "VA", "NJ", "CT"],
-  ["", "AZ", "NM", "KS", "AR", "TN", "NC", "SC", "MD", "DE", "RI"],
-  ["HI", "", "", "OK", "LA", "MS", "AL", "GA", "", "", ""],
-  ["", "", "", "TX", "", "", "", "FL", "", "", ""],
-];
-
-function probColor(p: number | null | undefined): string | undefined {
-  if (p == null) return undefined;
-  if (p >= 50) {
-    const t = (p - 50) / 50;
-    return `rgba(37, 99, 235, ${(0.25 + t * 0.7).toFixed(2)})`;
-  }
-  const t = (50 - p) / 50;
-  return `rgba(220, 38, 38, ${(0.25 + t * 0.7).toFixed(2)})`;
-}
-
-function SenateMap({ map }: { map: Record<string, number> | null }) {
-  const [hover, setHover] = useState<{ st: string; p: number } | null>(null);
-
-  if (!map || Object.keys(map).length === 0) return null;
-
-  return (
-    <div className={s.card} style={{ padding: 16, marginBottom: 16, cursor: "default" }}>
-      <div style={{ display: "flex", alignItems: "baseline", marginBottom: 10 }}>
-        <h3 style={{ margin: 0, fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>Senate races by state</h3>
-        <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--text-muted)" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            <span style={{ width: 10, height: 10, borderRadius: 2, background: "rgba(220,38,38,0.85)" }} /> R likely
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            <span style={{ width: 10, height: 10, borderRadius: 2, background: "rgba(156,163,175,0.5)" }} /> Toss-up
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            <span style={{ width: 10, height: 10, borderRadius: 2, background: "rgba(37,99,235,0.85)" }} /> D likely
-          </span>
-        </span>
-      </div>
-      <div className={s.senateGrid}>
-        {STATE_GRID.flatMap((row, r) =>
-          row.map((st, c) => {
-            if (!st)
-              return <div key={`${r}-${c}`} />;
-            const p = map[st];
-            const empty = p == null;
-            return (
-              <button
-                key={`${r}-${c}`}
-                type="button"
-                disabled={empty}
-                aria-label={empty ? `${st}, no race data` : `${st}, ${p.toFixed(0)}% Democratic probability`}
-                className={empty ? s.senateCellEmpty : s.senateCell}
-                style={!empty ? { background: probColor(p) } : undefined}
-                onMouseEnter={() => !empty && setHover({ st, p })}
-                onMouseLeave={() => setHover(null)}
-                onFocus={() => !empty && setHover({ st, p })}
-                onBlur={() => setHover(null)}
-                onClick={() => setHover({ st, p })}
-              >
-                {st}
-              </button>
-            );
-          })
-        )}
-      </div>
-      <div style={{ marginTop: 10, fontSize: 11, color: "var(--text-muted)", display: "flex", justifyContent: "space-between" }}>
-        <span>{Object.keys(map).length} {Object.keys(map).length === 1 ? "state" : "states"} with Senate race data · Select a state for detail</span>
-        {hover && (
-          <span style={{ color: "var(--text-primary)", fontFamily: "var(--font-mono, monospace)" }}>
-            <b>{hover.st}</b> — Dem prob <b className={s.probNum}>{hover.p.toFixed(0)}%</b>
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
 
 // ─────────────────────────────────────────────────────────
 // Market cards — binary and multi-outcome
@@ -665,7 +499,8 @@ export default function PoliticsPage() {
     refreshInterval: 60000,
   });
 
-  const atlasEnabled = useAtlasPageOptIn();
+  // #11949: phones open on the redesign; wider screens keep this page.
+  const atlasEnabled = useAtlasPageOnPhones();
 
   if (error || (data as { error?: string } | undefined)?.error === "timeout") {
     return (
@@ -695,7 +530,7 @@ export default function PoliticsPage() {
             </div>
           )}
           <PoliticsAtlasView data={data} />
-          <footer className={s.footer}>
+          <footer className={`${s.footer} px-4`}>
             Bain Luck translates prediction-market prices into probabilities.
             Prediction market data. Not financial advice.
           </footer>
@@ -746,9 +581,6 @@ export default function PoliticsPage() {
               </b>{" "}
               markets
             </span>
-            <span>
-              <b className={s.metaNum}>2</b> sources
-            </span>
             <AsOfStamp
               iso={data.updated_at}
               render={(label) => (
@@ -795,7 +627,7 @@ export default function PoliticsPage() {
               senate={t.congressional.chamber_control?.senate || null}
               house={t.congressional.chamber_control?.house || null}
             />
-            <SenateMap map={t.congressional.senate_map} />
+            <SenateMap map={t.congressional.senate_map} className="mb-4" />
             {t.congressional.markets && t.congressional.markets.length > 0 && (
               <div className={s.grid}>
                 {t.congressional.markets.map((m, i) => (
@@ -805,9 +637,6 @@ export default function PoliticsPage() {
             )}
           </section>
         )}
-
-        {/* Cross-source spotlight */}
-        <CrossSourceSpotlight matches={data.cross_source} />
 
         {/* Remaining sections */}
         <ThemeSection themeKey="gubernatorial" data={t.gubernatorial} />

@@ -1594,12 +1594,43 @@ def _build_presidential(
         "count": len(pres_markets),
         "headline_q": headline_q,
         "candidates": candidates[:14],
+        # What the 14 leave out, so a page can say how big the field really is.
+        "more_count": max(0, len(candidates) - 14),
         "has_dual_source": has_dual,
         "kalshi_market_id": kalshi_headline["market_id"] if kalshi_headline else None,
         "poly_market_id": poly_headline["market_id"] if poly_headline else None,
         "side_markets": [row for row, _ in side_markets][:8],
     }
     return response, outcome_id_map
+
+
+def _combined_history(
+    readings: list[tuple[datetime, str, float]],
+) -> list[tuple[datetime, float]]:
+    """One chance over time, from (time, venue, probability) rows, oldest first.
+
+    Each reading is the blend of every venue's latest price, the number the bar
+    beside it draws. A candidate two venues price used to keep both venues'
+    readings in one list, so the gap between the venues was drawn as movement
+    and `change_7d` could be nothing but that gap (#11949). The line starts once
+    each venue has been read, or the second one's arrival would be a move too.
+    """
+    from app.utils.futures_source_merge import blend_probabilities
+
+    venues = {venue for _, venue, _ in readings}
+    latest: dict[str, float] = {}
+    line: list[tuple[datetime, float]] = []
+    for at, venue, probability in readings:
+        latest[venue] = probability
+        if len(latest) < len(venues):
+            continue
+        chance = probability
+        if len(venues) > 1:
+            chance = blend_probabilities(
+                [{"source": v, "probability": p} for v, p in latest.items()]
+            )
+        line.append((at, round(float(chance) * 100, 1)))
+    return line
 
 
 # ---------------------------------------------------------------------------
@@ -2332,18 +2363,22 @@ async def get_politics(db: AsyncSession, stage_ms: dict | None = None):
             .order_by(FuturesOddsSnapshot.captured_at)
         )
 
-        cand_raw: dict[str, list[tuple[datetime, float]]] = defaultdict(list)
+        venue_by_outcome = {
+            o.id: _source(m)
+            for m in themed.get("presidential", [])
+            for o in m.outcomes
+        }
+        readings: dict[str, list[tuple[datetime, str, float]]] = defaultdict(list)
         for snap_outcome_id, captured_at, probability in hist_result.all():
             cand_key = outcome_id_map.get(snap_outcome_id)
             if cand_key and probability is not None:
-                cand_raw[cand_key].append(
-                    (captured_at, round(float(probability) * 100, 1))
-                )
+                venue = venue_by_outcome.get(snap_outcome_id) or ""
+                readings[cand_key].append((captured_at, venue, float(probability)))
 
         seven_days_ago = now - timedelta(days=7)
         for c in presidential["candidates"]:
             key = c["name"].lower()
-            raw = cand_raw.get(key, [])
+            raw = _combined_history(readings.get(key, []))
             if raw:
                 past = [p for t, p in raw if t <= seven_days_ago]
                 c["change_7d"] = (
