@@ -236,7 +236,8 @@ describe("#7692 — what must not have come back", () => {
   it("the bare ceiling round is gone from the chip", () => {
     // Strawman guard first: the component has to still be the thing being read.
     expect(PROGRESSION_SOURCE).toContain("function SourceBreakdown");
-    expect(PROGRESSION_SOURCE).toContain("probabilityChipText(s.probability)");
+    // `true`: the grid is still being played for, so a chip at 1 is a bound (#14703).
+    expect(PROGRESSION_SOURCE).toContain("probabilityChipText(s.probability, true)");
     const breakdown = PROGRESSION_SOURCE.slice(
       PROGRESSION_SOURCE.indexOf("function SourceBreakdown")
     ).slice(0, 900);

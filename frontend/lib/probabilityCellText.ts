@@ -164,6 +164,8 @@ export function probabilityCellText(p: number, open = false): string {
  * The last row is deliberately left alone. A chip printing `0` would make the
  * impossibility claim that #7670 removed from the cell, and `<.1` is the
  * conservative side of that; changing it is not this fix's business.
+ *
+ * `open` as above: while the grid is being played for, a chip at 1 is `>99.9`.
  */
 export function probabilityChipText(p: number, open = false): string {
   const pct = p * 100;
