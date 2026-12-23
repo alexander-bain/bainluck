@@ -29,6 +29,10 @@
       "cost": { "quote": "All 360 replies collected. Actual usage-rated run-2 cost $7.737527, within its fresh $10 cap.", "from": "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6674874973" },
       "model": { "quote": "model (`claude-sonnet-5-5`), high effort", "from": "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6674874973" },
       "disclosure": { "quote": "Run 2 is a repeated evaluation, **not fresh blind validation**", "from": "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6674874973" }
+    },
+    "feed-order-trial": {
+      "result": { "quote": "That fails the +0.10 average, and Nov 11 is below the −0.03 floor.", "from": "https://github.com/alexander-bain/bainluck/issues/11937#issuecomment-6829001188" },
+      "cards": { "quote": "its adult grades (**30**, seats 1–21 plus a spread)", "from": "https://github.com/alexander-bain/bainluck/issues/11937#issuecomment-6829001188" }
     }
   }
 }
