@@ -1428,6 +1428,18 @@ def normalized_field_comparisons(
     cells = {
         row["id"]: read_dated_basis_entry(bank.get(str(row["id"]))) for row in rows
     }
+    # #12490: the sweep may bank only one side of a Yes/No pair. The pair is
+    # exclusive, so that observation fixes the other side at the same instant.
+    # The unbanked leg still gets no dated move of its own below.
+    names = sorted(str(row.get("name") or "").strip().casefold() for row in rows)
+    if names == ["no", "yes"]:
+        banked = [c for c in cells.values() if c[0] is not None and c[1] is not None]
+        if len(banked) == 1 and 0 <= banked[0][0] <= 1:
+            value, at = banked[0]
+            cells = {
+                oid: cell if cell == banked[0] else (1 - value, at)
+                for oid, cell in cells.items()
+            }
     instants = {
         at for value, at in cells.values() if value is not None and at is not None
     }
