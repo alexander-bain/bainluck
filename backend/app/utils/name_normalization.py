@@ -573,6 +573,16 @@ _TOKEN_TRAILING_PERIOD_RE = re.compile(r"\.(?=\s|$)")
 # 2026-09-25 were two rows each, the Kalshi one timed hours after the match.
 _PAIR_SLASH_RE = re.compile(r"\s*/\s*")
 
+# #13834: one school, two spellings of its state. Our rows print "Hawai'i Rainbow
+# Warriors" (ESPN and the sportsbook feed), Kalshi and Polymarket print "Hawaii",
+# and the two words share no token. So the two-team check refused both venues'
+# markets for every Hawai'i home game and its page said it had none.
+#
+# ONE WORD, not a rule about apostrophes: with every apostrophe dropped, "Queen's
+# Park" reads as the start of "Queens Park Rangers". Hawai'i Hilo and Hawai'i
+# Pacific are other schools and keep the mark, so "Hawaii" still does not reach them.
+_HAWAII_RE = re.compile(r"\bhawai'i\b(?![\s-]+(?:hilo|pacific)\b)")
+
 
 def expand_trailing_state_abbrev(name: str) -> str:
     """Expand a trailing "St."/"St" abbreviation to "State".
@@ -611,8 +621,9 @@ def normalize_team_name_for_matching(name: str) -> str:
         "Youngstown St Penguins" -> "youngstown state penguins"
         "St. Louis Cardinals"    -> "st louis cardinals"
         "Alcaraz / Mensik"       -> "alcaraz/mensik"
+        "Hawai'i Rainbow Warriors" -> "hawaii rainbow warriors"
     """
-    normalized = normalize_name(name)
+    normalized = _HAWAII_RE.sub("hawaii", normalize_name(name))
     if not normalized:
         return ""
     normalized = _TOKEN_TRAILING_PERIOD_RE.sub("", normalized)

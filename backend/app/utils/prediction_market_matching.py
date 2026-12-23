@@ -3818,6 +3818,12 @@ _VENUE_PARTNER_SEARCH_TERMS: dict[str, tuple[str, ...]] = (
     _build_venue_partner_search_terms()
 )
 
+#: The two spellings of one school's state, each with the other (#13834).
+_HAWAII_SPELLINGS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bHawaii\b", re.IGNORECASE), "Hawai'i"),
+    (re.compile(r"\bHawai['\u2018\u2019\u02bb]i\b", re.IGNORECASE), "Hawaii"),
+)
+
 
 def _expand_team_search_terms(team: str) -> list[str]:
     """Generate multiple ILIKE-friendly search terms from a team name.
@@ -3831,6 +3837,7 @@ def _expand_team_search_terms(team: str) -> list[str]:
     - City abbreviations ("MIN" → also search "Minnesota")
     - City-only names ("Pittsburgh" → already matches "Pittsburgh Pirates")
     - College "St." abbreviation ("Ball St." → also search "Ball State")
+    - Hawaii with and without its mark ("Hawaii" → also search "Hawai'i")
 
     Returns [original] plus expanded terms.
     """
@@ -3871,6 +3878,14 @@ def _expand_team_search_terms(team: str) -> list[str]:
         expanded = _CITY_ABBREV_TO_NAME.get(team.lower())
         if expanded:
             terms.append(expanded)
+
+    # #13834: our rows print "Hawai'i", Kalshi and Polymarket print "Hawaii", and
+    # neither ILIKE reaches the other. Both spellings, for the short name and the
+    # full one. Only what is LOOKED AT widens; the name gate decides as before.
+    for spelled, other in _HAWAII_SPELLINGS:
+        variant = spelled.sub(other, team)
+        if variant not in terms:
+            terms.append(variant)
 
     # College feeds write a trailing "State" as "St.", and "%Ball St.%" matches
     # no event row that has ever existed. Add the expansion as its own term.
