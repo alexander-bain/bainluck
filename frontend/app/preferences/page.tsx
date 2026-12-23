@@ -13,6 +13,7 @@ import {
   removeFavorite,
 } from "@/lib/api";
 import { PinnedReadFailureNotice } from "@/components/FailedReadNotice";
+import { InterestSaveNotice } from "@/components/AccountSaveNotice";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { trackFollowTeam } from "@/lib/analytics/followPin";
 import { useCategoryInterests, getInterestLabel, isChosenLevel } from "@/hooks/useCategoryInterests";
@@ -279,9 +280,12 @@ export default function PreferencesPage() {
         }`}
         data-testid="preferences-interests-section"
       >
-        <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-1">
-          Your Interests
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 mb-1">
+          <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide">
+            Your Interests
+          </h2>
+          <InterestSaveNotice />
+        </div>
 
         {isAuthenticated && user ? (
           <>

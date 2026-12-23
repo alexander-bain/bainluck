@@ -14,6 +14,7 @@ import {
 import { clearFeedRestore } from "@/lib/discover/feedRestore";
 import { clearFirstDeck } from "@/lib/discover/firstDeck";
 import { createPrincipalDebouncer } from "@/lib/principalDebounce";
+import { saveToAccount } from "@/lib/accountSaveNotice";
 
 const SAVE_DEBOUNCE_MS = 2000;
 
@@ -197,22 +198,24 @@ export function useCategoryInterests() {
       clearFirstDeck();
 
       if (scope.kind === "principal") {
+        // Each save sends the whole map, so the latest one stands for all of them.
+        const save = (payload: Interests) =>
+          void saveToAccount({
+            kind: "interest",
+            key: "all",
+            owner: scope.principal,
+            send: () => updateSportAffinities(payload),
+          });
         if (value < 0) {
           // Explicit Hide saves right away so tapping Discover immediately
           // after never loses the Hide to an unmount-cancelled debounce.
           debouncerRef.current.cancel();
-          updateSportAffinities(updated).catch((err) => {
-            console.warn("Failed to save interests:", err);
-          });
+          save(updated);
         } else {
           // Debounce server saves to batch rapid thumb clicks. The save is owned
           // by this principal; if the account changes before it fires, the
           // `retarget` effect above drops it before it is ever dispatched.
-          debouncerRef.current.schedule(scope.principal, updated, (payload) => {
-            updateSportAffinities(payload).catch((err) => {
-              console.warn("Failed to save interests:", err);
-            });
-          });
+          debouncerRef.current.schedule(scope.principal, updated, save);
         }
       } else {
         browserStore()?.setItem(bucket, serializeInterests(updated));
