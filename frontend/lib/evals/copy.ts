@@ -67,14 +67,14 @@ export const TOP_COPY = {
   // a mistake caught on all three of its tries reads 3 of 3 above one green bug.
   reviewerCaughtBefore: "Caught the hidden mistake in",
   reviewerCaughtMiddle: "of",
-  reviewerCaughtAfter: "tries",
+  reviewerCaughtAfter: "tries with a result",
   reviewerNoneChecked: "It has not tried any yet",
   reviewerHidBefore: "We hid",
   reviewerHidMiddle: "mistakes in real code changes, plus",
   reviewerHidAfter: "harmless decoys.",
   // The study ended with these still empty (Decide 81-A): lost on the way, or never started.
   reviewerNoResultOf: "of",
-  reviewerNoResultAfter: "tries were lost or never ran.",
+  reviewerNoResultAfter: "planned tries were lost or never ran.",
   reviewerChartLabel:
     "One bug per hidden mistake, green when it was caught, red when it was missed, grey when no try has a result; one page per harmless decoy.",
   // Alex, Nov 6: his son read the page and did not know what an "automatic
@@ -191,14 +191,15 @@ export const NEEDS_LIST_COPY = {
   matchingExamOr: "or",
   matchingExamAfterWrong:
     "pairs that belong apart (fewest and most across three runs on the same pairs; a person still checks every match).",
-  matchingAuditBefore: "Full check of",
+  matchingAuditBefore: "Check of",
   matchingAuditGames: "games on the Sports page:",
   matchingAuditTwo: "had numbers from two or more sources,",
   matchingAuditOne: "from one and",
   matchingAuditNone: "from none.",
   matchingAuditLinkBefore: "Of",
   matchingAuditLinkMiddle: "NBA and NHL games,",
-  matchingAuditLinkAfter: "had their markets linked to the right game.",
+  matchingAuditLinkAfter:
+    "had a page that named the same two teams and held at least one market from the prediction market we check. We did not check that each market belongs to its game.",
   matchingAuditSeasonAfter: "showed every season market we look for.",
   matchingAuditKindsBefore: "Of the next",
   matchingAuditKindsMiddle: "to start,",
@@ -232,8 +233,9 @@ export const NEEDS_LIST_COPY = {
   speedOf: "of",
   searchBefore: "A person graded the first result for",
   searchOf: "of",
-  searchMiddle: "searches. Counted by how often each is typed, the right one came first",
-  searchAfter: "of the time.",
+  searchMiddle: "searches. Weighted by how often each search is typed, the right result was first",
+  searchAfter:
+    "of the time. Only the first result is graded, so this does not say whether the right one was further down.",
   searchLoading: "loading…",
   searchUnavailable: "not available right now",
   items: {
@@ -272,7 +274,7 @@ export const NEEDS_LIST_COPY = {
   matching: {
       title: "Matching",
       need: "The same event or market across different sites combines into one view, while different markets stay apart so their numbers never mix.",
-      howWeKnow: "We test the matcher on never-seen market pairs across three tries, run real markets against our fixed market list, and check the games on the Sports page.",
+      howWeKnow: "We test the matcher on never-seen market pairs across three tries, run real markets against our fixed market list, and check game pages for missing sources and markets.",
       example: "Two sites listing “Boston to win the title” combine onto one card, while “Boston to win the first round” stays separate.",
     },
     coverage: {
@@ -566,7 +568,7 @@ export const TOPIC_COPY = {
     legendAfter: "tries planned.",
     passedBefore: "It let the harmless change through in",
     passedOf: "of",
-    passedAfter: "tries.",
+    passedAfter: "tries with a result.",
   },
   tests: {
     caughtBefore: "Caught",
@@ -733,13 +735,18 @@ export const TESTS_FOR_TESTS_COPY = {
   fullStudyAfter: ".",
   fullStudyFirstLink: "See the first result",
   studyEndBefore: "The study ended on",
-  studyEndCaught: ". The reviewer caught the planted bug in",
+  studyEndCaught: ". In the tries with a result, the reviewer caught the planted bug in",
   studyEndOf: "of",
-  studyEndPassed: "tries and let the healthy change through in",
-  studyEndTries: "tries.",
-  studyEndNoResult: "planned tries have no result:",
+  studyEndPassed: "and let the healthy change through in",
+  studyEndNotAll: "Not every planned try got a result:",
+  studyEndNoResult: "have none,",
+  studyEndOnBugs: "on planted bugs and",
+  studyEndOnHealthy: "on healthy changes.",
   studyEndLost: "reviews were lost on the way and",
   studyEndNeverRan: "never ran.",
+  studyEndUsed: "The study used",
+  studyEndFewer: "healthy changes, fewer than",
+  studyEndAsksFor: "asks for.",
   studyEndLink: "See the final count",
   droppedBefore:
     "One more planted bug was left out: it was never fixed, so there is no healthy version of the code to plant it into. It is filed as",

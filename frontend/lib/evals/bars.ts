@@ -5,7 +5,7 @@
  * near miss can neither be rounded into a pass nor be printed as the bar itself.
  */
 
-/** The right result first in at least this many of 100 graded searches. */
+/** The right result first at least this percent of the time, each search weighted by how often it is typed. */
 export const SEARCH_RIGHT_FIRST_BAR_PCT = 80;
 /** People keep at least this many of 100 groups, as a new kind of group already must. */
 export const GROUPS_KEPT_BAR_PCT = 80;

@@ -126,10 +126,10 @@ describe("/evals eight needs list (#14083)", () => {
       expect(row?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
     }
 
-    // Search shows the live graded reading, counted by how often each search is typed (#14073).
+    // Search is a weighted share of first places, and says what it does not look at (#14073).
     const search = section?.querySelector('[data-evals-need="search"]');
     expect(search?.textContent).toContain(
-      "A person graded the first result for 11 of 12 searches. Counted by how often each is typed, the right one came first 82% of the time.",
+      "A person graded the first result for 11 of 12 searches. Weighted by how often each search is typed, the right result was first 82% of the time. Only the first result is graded, so this does not say whether the right one was further down.",
     );
     expect(search?.querySelector('[data-truth-chip][data-truth="live"]')?.getAttribute("data-as-of")).toBe(
       SEARCH_GRADES.as_of,
@@ -188,7 +188,16 @@ describe("/evals eight needs list (#14083)", () => {
     expect(Array.from(audit?.querySelectorAll("[data-evals-figure]") ?? []).map((f) => f.textContent)).toEqual([
       "128", "67", "58", "3", "10", "10", "5", "2", "3", "0",
     ]);
-    expect(audit?.textContent).toContain("128 games on the Sports page: 67 had numbers from two or more sources");
+    // It reads the page's teams and that a market is there, so it claims no more than that (#12516).
+    expect(audit?.querySelector("span")?.textContent).toBe(
+      "Check of 128 games on the Sports page: 67 had numbers from two or more sources, 58 from one and 3 from none. " +
+        "Of 10 NBA and NHL games, 10 had a page that named the same two teams and held at least one market from the prediction market we check. " +
+        "We did not check that each market belongs to its game. " +
+        "Of 5 NBA and NHL games, 2 showed every season market we look for. " +
+        "Of the next 3 to start, 0 showed every kind of game market we look for: each had player lines, totals and margins, " +
+        "but no total or margin from the prediction market we check, which may not have opened them.",
+    );
+    expect(matching?.textContent).not.toMatch(/linked to the right game|full check/i);
     expect(matching?.textContent).not.toContain("not measured yet");
 
     const coverage = section?.querySelector('[data-evals-need="coverage"]');

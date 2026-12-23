@@ -158,7 +158,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   {
     id: "search-finds-it",
     promise: "Search finds what you typed, and finds it first",
-    bar: "The right result comes first in at least 80 of 100 graded searches",
+    bar: "Weighted by how often each search is typed, the right result is first at least 80% of the time",
     issue: 14073,
     expectedDate: null,
   },
@@ -686,11 +686,14 @@ function buildCodeChecksRow(
   if (reviewerResults && reviewerStudy) {
     const tally = reviewerTally(reviewerResults, reviewerStudy);
     const totalReviewed = tally.mistakes.reviewed + tally.harmless.reviewed;
+    const noResult = reviewerResults.planned - totalReviewed;
     items.push({
       label: "AI reviewer study",
       value: `${tally.mistakes.right}/${tally.mistakes.reviewed || tally.mistakes.planned} planted caught`,
       tone: totalReviewed === 0 ? "neutral" : tally.mistakes.wrong > 0 ? "danger" : "good",
-      note: `${tally.harmless.right}/${tally.harmless.reviewed} harmless passed`,
+      note: `${tally.harmless.right}/${tally.harmless.reviewed} harmless passed${
+        noResult > 0 ? ` · ${noResult} of ${reviewerResults.planned} planned tries have no result` : ""
+      }`,
     });
   }
   let watcherSummaryText: string | null = null;
@@ -872,7 +875,7 @@ function buildSearchRow(
   });
   return measuredRow(spec, todayPt, {
     asOf: as_of,
-    todayText: `Right result first ${rightPct}% of the time (${count(practice.graded)} searches graded)`,
+    todayText: `Right result first ${rightPct}% of the time, weighted by how often each search is typed (${count(practice.graded)} searches graded)`,
     met,
     breakdown: {
       summary: "A person's grade of the first result, each search counted as often as it is typed",
@@ -887,7 +890,8 @@ function buildSearchRow(
           tone: "neutral",
         },
       ],
-      footnote: "The same live reading is on /evals.",
+      footnote:
+        "Only the first result is graded, so this does not say whether the right one was further down. The same live reading is on /evals.",
     },
   });
 }

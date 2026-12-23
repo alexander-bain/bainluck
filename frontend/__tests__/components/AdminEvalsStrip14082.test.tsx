@@ -223,7 +223,7 @@ describe("AdminEvalsStrip (#14082)", () => {
       const start = html.indexOf(`data-eval-row="${id}"`);
       return html.slice(start, html.indexOf("</tr>", start));
     };
-    expect(rowHtml("search-finds-it")).toContain("Right result first 82% of the time (11 searches graded)");
+    expect(rowHtml("search-finds-it")).toContain("Right result first 82% of the time, weighted by how often each search is typed (11 searches graded)");
     expect(rowHtml("search-finds-it")).toContain(">Met<");
     expect(rowHtml("search-finds-it")).toContain("Dec 20");
     expect(rowHtml("sets-hold-together")).toContain("9 of 12 groups kept (75%)");
@@ -335,6 +335,15 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(speed?.breakdown?.items.some((i) => i.label.includes("related markets") && i.tone === "danger")).toBe(true);
     expect(speed?.breakdown?.summary).toContain("leaves out streams");
 
+    // The reviewer study counts tries with a result, apart from the tries that were planned (#12515).
+    expect(rows.find((r) => r.id === "code-checks")?.breakdown?.items).toContainEqual(
+      expect.objectContaining({
+        label: "AI reviewer study",
+        value: "25/25 planted caught",
+        note: "13/13 harmless passed · 7 of 45 planned tries have no result",
+      })
+    );
+
     // Point 1: /guess shows its numbers with NO Met and NO Missed verdict
     const guess = rows.find((r) => r.id === "guessing-game");
     expect(guess?.status).toBe("no_bar");
@@ -379,11 +388,20 @@ describe("AdminEvalsStrip (#14082)", () => {
       return [r.todayText, r.lastMeasured, r.statusLabel];
     };
     expect(seen("search-finds-it")).toEqual([
-      "Right result first 82% of the time (11 searches graded)",
+      "Right result first 82% of the time, weighted by how often each search is typed (11 searches graded)",
       "Dec 20",
       "Met",
     ]);
     expect(seen("sets-hold-together")).toEqual(["80 of 100 groups kept (80%)", "Dec 21", "Met"]);
+
+    // The Search row names its measure in the bar too, and says what it does not look at.
+    const search = rows.find((r) => r.id === "search-finds-it")!;
+    expect(search.bar).toBe(
+      "Weighted by how often each search is typed, the right result is first at least 80% of the time"
+    );
+    expect(search.breakdown!.footnote).toBe(
+      "Only the first result is graded, so this does not say whether the right one was further down. The same live reading is on /evals."
+    );
 
     // Under each row, what moves it: how the searches split, and the exam beside the live count.
     const items = (id: string) => rows.find((r) => r.id === id)!.breakdown!.items;
@@ -434,7 +452,7 @@ describe("AdminEvalsStrip (#14082)", () => {
       const search = rows.find((r) => r.id === "search-finds-it")!;
       const groups = rows.find((r) => r.id === "sets-hold-together")!;
       expect([search.todayText, search.statusLabel]).toEqual([
-        `Right result first ${share} of the time (58 searches graded)`,
+        `Right result first ${share} of the time, weighted by how often each search is typed (58 searches graded)`,
         verdict,
       ]);
       expect(search.breakdown!.items[0]).toMatchObject({

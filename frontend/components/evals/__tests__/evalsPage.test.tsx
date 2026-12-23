@@ -894,6 +894,25 @@ describe("S4: the test library", () => {
   });
 });
 
+describe("the reviewer study's short sentences (#12515)", () => {
+  it("count only tries with a result, and say how many planned tries have none", async () => {
+    const page = await mountPage();
+    const words = (selector: string) => page.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim();
+    const top = '[data-evals-top-card="reviewer"]';
+    expect(words(`${top} [data-review-kind="mistakes"]`)).toBe(
+      "Caught the hidden mistake in 25 of 25 tries with a result"
+    );
+    expect(words(`${top} [data-review-kind="harmless"]`)).toBe(
+      "We hid 10 mistakes in real code changes, plus 5 harmless decoys. 7 of 45 planned tries were lost or never ran."
+    );
+    const picture = '[data-chapter-picture="reviewer"]';
+    expect(words(`${picture} [data-review-kind="mistakes"]`)).toBe(
+      "Caught the hidden mistake in 25 of 25 tries with a result. It let the harmless change through in 13 of 13 tries with a result."
+    );
+    expect(words(picture)).toContain("Every one had 3 tries planned. 7 of 45 planned tries were lost or never ran.");
+  });
+});
+
 describe("how often a test run fails by chance (#12518)", () => {
   it("sits with the library, says what it counts, and claims no cause", async () => {
     const page = await mountPage();
@@ -976,11 +995,12 @@ describe("S4: the tests for the tests", () => {
     );
     const end = page.querySelector('[data-testid="evals-reviewer-study-end"]');
     expect(end?.textContent?.replace(/\s+/g, " ")).toBe(
-      "The study ended on Nov 7. The reviewer caught the planted bug in 25 of 25 tries and let the healthy change through in 13 of 13 tries. 7 of 45 planned tries have no result: 3 reviews were lost on the way and 4 never ran. See the final count."
+      "The study ended on Nov 7. In the tries with a result, the reviewer caught the planted bug in 25 of 25 and let the healthy change through in 13 of 13. Not every planned try got a result: 7 of 45 have none, 5 on planted bugs and 2 on healthy changes. 3 reviews were lost on the way and 4 never ran. The study used 5 healthy changes, fewer than #12515 asks for. See the final count."
     );
-    expect(end?.querySelector("a")?.getAttribute("href")).toBe(
-      "https://github.com/alexander-bain/bainluck/issues/12235#issuecomment-6708298211"
-    );
+    expect(Array.from(end?.querySelectorAll("a") ?? []).map((a) => a.getAttribute("href"))).toEqual([
+      "https://github.com/alexander-bain/bainluck/issues/12515",
+      "https://github.com/alexander-bain/bainluck/issues/12235#issuecomment-6708298211",
+    ]);
     expect(full?.querySelector("time")?.getAttribute("dateTime")).toBe(study?.fullStudy?.firstResultAt);
     expect(full?.querySelector("a")?.getAttribute("href")).toBe(
       "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6679966474"

@@ -126,7 +126,7 @@ function MatchingStatus({
   );
 }
 
-/** The dated full check of how markets sit on their games (#12516). */
+/** The dated check of games and the markets on their pages (#12516). */
 function MatchingAuditLine() {
   const a = MATCHING_AUDIT;
   return (
@@ -140,8 +140,8 @@ function MatchingAuditLine() {
         <N truth={a.truth} value={a.twoOrMoreSources} /> {COPY.matchingAuditTwo}{" "}
         <N truth={a.truth} value={a.oneSource} /> {COPY.matchingAuditOne}{" "}
         <N truth={a.truth} value={a.noSource} /> {COPY.matchingAuditNone} {COPY.matchingAuditLinkBefore}{" "}
-        <N truth={a.truth} value={a.linkChecked} plain /> {COPY.matchingAuditLinkMiddle}{" "}
-        <N truth={a.truth} value={a.linkedRight} /> {COPY.matchingAuditLinkAfter} {COPY.matchingAuditLinkBefore}{" "}
+        <N truth={a.truth} value={a.pagesChecked} plain /> {COPY.matchingAuditLinkMiddle}{" "}
+        <N truth={a.truth} value={a.pagesWithMarket} /> {COPY.matchingAuditLinkAfter} {COPY.matchingAuditLinkBefore}{" "}
         <N truth={a.truth} value={a.seasonChecked} plain /> {COPY.matchingAuditLinkMiddle}{" "}
         <N truth={a.truth} value={a.seasonComplete} /> {COPY.matchingAuditSeasonAfter} {COPY.matchingAuditKindsBefore}{" "}
         <N truth={a.truth} value={a.kindsChecked} plain /> {COPY.matchingAuditKindsMiddle}{" "}

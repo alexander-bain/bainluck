@@ -107,7 +107,7 @@ function CaseDetail({ c }: { c: ReviewerCase }) {
   );
 }
 
-/** How the finished study came out, with the tries that never got a result counted beside it. */
+/** How the study came out: the tries with a result, apart from everything that was planned. */
 function StudyEnd({
   study,
   results,
@@ -128,9 +128,12 @@ function StudyEnd({
     <p className="text-caption text-text-primary" data-testid="evals-reviewer-study-end">
       {COPY.studyEndBefore} <time dateTime={results.asOf}>{pacificDayLabel(results.asOf)}</time>
       {COPY.studyEndCaught} {n(mistakes.right)} {COPY.studyEndOf} {n(mistakes.reviewed)} {COPY.studyEndPassed}{" "}
-      {n(harmless.right)} {COPY.studyEndOf} {n(harmless.reviewed)} {COPY.studyEndTries}{" "}
+      {n(harmless.right)} {COPY.studyEndOf} {n(harmless.reviewed)}. {COPY.studyEndNotAll}{" "}
       {n(noResult.lost + noResult.neverRan)} {COPY.studyEndOf} {n(results.planned)} {COPY.studyEndNoResult}{" "}
-      {n(noResult.lost)} {COPY.studyEndLost} {n(noResult.neverRan)} {COPY.studyEndNeverRan}{" "}
+      {n(mistakes.planned - mistakes.reviewed)} {COPY.studyEndOnBugs} {n(harmless.planned - harmless.reviewed)}{" "}
+      {COPY.studyEndOnHealthy} {n(noResult.lost)} {COPY.studyEndLost} {n(noResult.neverRan)} {COPY.studyEndNeverRan}{" "}
+      {COPY.studyEndUsed} {n(study.cases.filter((c) => c.kind === "control").length)} {COPY.studyEndFewer}{" "}
+      <RepoRefLink repoRef={issueRef(12515)} /> {COPY.studyEndAsksFor}{" "}
       <a
         href={results.receipt.href}
         target="_blank"
