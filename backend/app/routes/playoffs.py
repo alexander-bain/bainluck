@@ -582,6 +582,54 @@ def _extract_season_max_year(season_pattern: str) -> int | None:
         return None
 
 
+def _effective_grid_season(
+    config: LeagueConfig | None, now: datetime | None = None
+) -> str | None:
+    """Return the active season pattern for a playoff grid build (#16422).
+
+    Calendar-year MLB rolls over in November (`month >= 11`) via
+    `season_windows.season_string("mlb", now)`, so offseason futures for
+    the upcoming season are not dropped by a static prior-year config.
+    Other leagues keep `config.season_pattern` unchanged (e.g. NFL's
+    `season_string` is the start year while its grid filters on "2026-27").
+    """
+    if config is None:
+        return None
+    if config.slug == "mlb":
+        window_season = season_windows.season_string("mlb", now=now)
+        if window_season:
+            return window_season
+    return config.season_pattern
+
+
+def _effective_grid_name(config: LeagueConfig, effective_season: str | None) -> str:
+    """Keep the reader-facing grid name aligned with `effective_season`."""
+    if (
+        effective_season
+        and config.season_pattern
+        and effective_season != config.season_pattern
+        and config.season_pattern in config.name
+    ):
+        return config.name.replace(config.season_pattern, effective_season, 1)
+    return config.name
+
+
+def _grid_payload_matches_season(payload, expected_season: str | None) -> bool:
+    """True when a cached grid payload belongs to `expected_season`.
+
+    Rejects cached payloads that explicitly carry a different `season` so
+    a last-good snapshot from the finished season is never served after
+    rollover. Payloads without a `season` key remain accepted for legacy
+    and unit-test fixtures.
+    """
+    if not expected_season or not isinstance(payload, dict):
+        return True
+    payload_season = payload.get("season")
+    if not payload_season:
+        return True
+    return str(payload_season) == str(expected_season)
+
+
 def _extract_years_from_name(market_name: str) -> list[int]:
     """Extract all year references from a market name.
 
@@ -4288,6 +4336,7 @@ async def _serve_grid_degraded(
     cache_key: str,
     cache_eligible: bool,
     reason: str,
+    expected_season: str | None = None,
 ):
     """The single degradation path: labelled last-good if usable, else 503.
 
@@ -4313,7 +4362,9 @@ async def _serve_grid_degraded(
             await rc.aclose()
             if raw:
                 candidate = json.loads(raw)
-                if _grid_payload_usable(candidate):
+                if _grid_payload_usable(candidate) and _grid_payload_matches_season(
+                    candidate, expected_season
+                ):
                     last_good = candidate
         except Exception:
             last_good = None
@@ -4522,6 +4573,7 @@ async def get_playoff_grid_cached(
     # two doors build the same grid, which is the precondition for them sharing
     # a key at all.
     league_slug = resolve_league_slug(league_slug)
+    expected_season = _effective_grid_season(get_league_config(league_slug))
 
     # Only cache default/simple requests (no debug, default params)
     cache_eligible = not debug and hours is None and top == 10
@@ -4533,8 +4585,10 @@ async def get_playoff_grid_cached(
             rc = get_async_redis_client()
             cached = await rc.get(cache_key)
             if cached:
-                await rc.aclose()
-                return json.loads(cached)
+                candidate = json.loads(cached)
+                if _grid_payload_matches_season(candidate, expected_season):
+                    await rc.aclose()
+                    return candidate
             # Stale fallback: serve old data while recomputing. #1484 changes
             # two things here. (a) It is LABELLED — serving a last-good payload
             # is right, serving it unlabelled made a stale grid
@@ -4546,7 +4600,9 @@ async def get_playoff_grid_cached(
             stale = await rc.get(f"{cache_key}:stale")
             if stale:
                 candidate = json.loads(stale)
-                if _grid_payload_usable(candidate):
+                if _grid_payload_usable(candidate) and _grid_payload_matches_season(
+                    candidate, expected_season
+                ):
                     await rc.aclose()
                     # #7109. Serving last-good and STOPPING is what made a
                     # lapsed key self-sustaining: neither key is rewritten, so
@@ -4582,7 +4638,11 @@ async def get_playoff_grid_cached(
             league_slug,
         )
         return await _serve_grid_degraded(
-            league_slug, cache_key, cache_eligible, GRID_FAILURE_TIMEOUT
+            league_slug,
+            cache_key,
+            cache_eligible,
+            GRID_FAILURE_TIMEOUT,
+            expected_season=expected_season,
         )
     except Exception as exc:
         # #2303. A Postgres ``statement_timeout`` fires BELOW this route's 25 s
@@ -4610,22 +4670,33 @@ async def get_playoff_grid_cached(
             exc_info=True,
         )
         return await _serve_grid_degraded(
-            league_slug, cache_key, cache_eligible, GRID_FAILURE_DB_CANCELED
+            league_slug,
+            cache_key,
+            cache_eligible,
+            GRID_FAILURE_DB_CANCELED,
+            expected_season=expected_season,
         )
 
     if cache_eligible:
-        try:
-            rc = get_async_redis_client()
-            payload = json.dumps(result, default=str)
-            # #901: raise TTL 900 -> 3900 so a request-rebuilt grid outlives the
-            # hourly precompute warm beat (e.g. immediately post-deploy, before
-            # the first warm). 900s expired before the next warm, forcing repeated
-            # ~12s cold rebuilds; 3900s bridges to the next warm cycle.
-            await rc.set(cache_key, payload, ex=3900)
-            await rc.set(f"{cache_key}:stale", payload, ex=86400)
-            await rc.aclose()
-        except Exception:
-            pass
+        if not _grid_payload_usable(result):
+            logger.warning(
+                "Playoff grid %s built an unusable/empty payload — keeping "
+                "last-good and skipping cache write (#16422)",
+                league_slug,
+            )
+        else:
+            try:
+                rc = get_async_redis_client()
+                payload = json.dumps(result, default=str)
+                # #901: raise TTL 900 -> 3900 so a request-rebuilt grid outlives the
+                # hourly precompute warm beat (e.g. immediately post-deploy, before
+                # the first warm). 900s expired before the next warm, forcing repeated
+                # ~12s cold rebuilds; 3900s bridges to the next warm cycle.
+                await rc.set(cache_key, payload, ex=3900)
+                await rc.set(f"{cache_key}:stale", payload, ex=86400)
+                await rc.aclose()
+            except Exception:
+                pass
 
     return result
 
@@ -5987,7 +6058,9 @@ async def get_playoff_grid(
     # whole fuzzy candidate scan below is skipped for that league. Leagues with
     # no register keep their existing path byte-for-byte, which makes this
     # cutover per-league and reversible by deleting a file.
-    register_data = load_register(config.slug, config.season_pattern)
+    effective_season = _effective_grid_season(config)
+    effective_name = _effective_grid_name(config, effective_season)
+    register_data = load_register(config.slug, effective_season or config.season_pattern)
     register = GridRegister(register_data) if register_data else None
     register_stats: dict[str, int] = {}
     register_entities: dict[int, tuple[str, str]] = {}
@@ -6051,7 +6124,11 @@ async def get_playoff_grid(
         # both map to the championship column from the same source, the min()
         # dedup picks the stale ~1% value instead of the live ~30% value.
         # This caused 30x staleness on the NBA grid (issue #708).
-        _season_max_year = _extract_season_max_year(config.season_pattern)
+        _season_max_year = (
+            _extract_season_max_year(effective_season)
+            if effective_season and effective_season != config.season_pattern
+            else _extract_season_max_year(config.season_pattern)
+        )
         if _season_max_year:
             before_filter = len(markets)
             markets = [
@@ -7447,8 +7524,8 @@ async def get_playoff_grid(
 
     resp = {
         "league": config.slug,
-        "name": config.name,
-        "season": config.season_pattern,
+        "name": effective_name,
+        "season": effective_season or config.season_pattern,
         "columns": active_columns,
         "trend_chart": trend_chart,
         "teams": teams,
@@ -7651,7 +7728,8 @@ async def _get_team_progression_for_event_uncached(
             markets.append(market)
 
     # Filter out non-current-season markets (same logic as main grid endpoint)
-    _prog_season_max = _extract_season_max_year(config.season_pattern)
+    _prog_season = _effective_grid_season(config) or config.season_pattern
+    _prog_season_max = _extract_season_max_year(_prog_season)
     if _prog_season_max:
         markets = [
             m for m in markets
