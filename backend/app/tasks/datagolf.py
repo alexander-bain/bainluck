@@ -7,7 +7,8 @@ Two task implementations:
 
 Data flow:
   DataGolf /preds/in-play
-    → FuturesMarket (source="datagolf", external_id="datagolf:pga:{event_id}:win")
+    → FuturesMarket (source="datagolf", external_id="datagolf:pga:{event_id}:win";
+      "datagolf:pga:{event_id}-{year}:win" once an earlier year holds that id, #13985)
       → FuturesOutcome (external_id="dg_{dg_id}", name="Scottie Scheffler")
         → FuturesOddsSnapshot (bookmaker="datagolf_model", probability=0.15)
     → FuturesMarket.market_metadata.leaderboard (pos, score, round, thru per player)
@@ -231,7 +232,7 @@ def _market_belongs_to_current_edition(market, current_event) -> bool:
     return True
 
 
-def _edition_cutoff(event) -> Optional[datetime]:
+def _edition_cutoff(event) -> datetime | None:
     """A stored row that began before this is an EARLIER year of ``event`` (#13985).
 
     New Year's Day of the event's year, or three weeks before the event when that comes
@@ -246,7 +247,8 @@ def _edition_cutoff(event) -> Optional[datetime]:
 
 def edition_rows(tour: str, event):
     """SQL for the stored rows of ``event`` THIS year: its dated ids, and the plain ones
-    unless they are an earlier year's (#13985)."""
+    unless they are an earlier year's (#13985). `_find_edition_market` is the same rule
+    for one row."""
     from app.models.models import FuturesMarket
 
     plain = FuturesMarket.external_id.like(f"{_external_id(tour, event.event_id, '')}%")
@@ -261,6 +263,48 @@ def edition_rows(tour: str, event):
         FuturesMarket.created_at,
     )
     return or_(FuturesMarket.external_id.like(dated), and_(plain, began >= cutoff))
+
+
+async def _find_edition_market(session, tour: str, event, market_type: str):
+    """``(row, id)``: this YEAR's stored market if there is one, and its id (#13985).
+
+    A new market takes the plain id, as it always has, unless an earlier year's market
+    already holds it. Then this year's gets a dated id beside it, and neither writer
+    ever sees the old row. A plain row of the same year comes back whatever its dates
+    say, so the guards after this still refuse a tournament put off within one year.
+    """
+    from app.models.models import FuturesMarket
+
+    async def stored(ext_id: str):
+        result = await session.execute(
+            select(FuturesMarket).where(
+                FuturesMarket.source == "datagolf",
+                FuturesMarket.external_id == ext_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    plain_id = _external_id(tour, event.event_id, market_type)
+    cutoff = _edition_cutoff(event)
+    if cutoff is None:
+        return await stored(plain_id), plain_id
+
+    dated_id = _external_id(
+        tour, event.event_id, market_type, _to_utc_dt(event.start_date).year
+    )
+    market = await stored(dated_id)
+    if market is not None:
+        return market, dated_id
+    market = await stored(plain_id)
+    # The same three dates, in the same order, as `edition_rows`.
+    began = _to_utc_dt(
+        getattr(market, "commence_time", None)
+        or getattr(market, "resolution_date", None)
+        or getattr(market, "created_at", None)
+    )
+    if began is not None and began < cutoff:
+        return None, dated_id
+    return market, plain_id
 
 
 def _normalize_event_label(name: str | None) -> str:
@@ -348,7 +392,7 @@ def _golf_inplay_window_active(r) -> bool:
 
 
 def _external_id(
-    tour: str, event_id: str, market_type: str, year: Optional[int] = None
+    tour: str, event_id: str, market_type: str, year: int | None = None
 ) -> str:
     """Build deterministic external_id for DataGolf FuturesMarket."""
     return datagolf_id(tour, event_id, market_type, year)
@@ -725,17 +769,12 @@ async def _poll_datagolf_markets() -> dict:
 
                     # 3. Upsert FuturesMarket + FuturesOutcome + Snapshot per market type
                     for market_type, category in MARKET_TYPES:
-                        ext_id = _external_id(tour, current_event.event_id, market_type)
                         market_name = f"{current_event.event_name} - {_market_label(market_type)}"
 
                         # Upsert market
-                        result = await session.execute(
-                            select(FuturesMarket).where(
-                                FuturesMarket.source == "datagolf",
-                                FuturesMarket.external_id == ext_id,
-                            )
+                        market, ext_id = await _find_edition_market(
+                            session, tour, current_event, market_type
                         )
-                        market = result.scalar_one_or_none()
 
                         poll_now = datetime.now(timezone.utc)
                         if not market:
@@ -1290,16 +1329,11 @@ async def _poll_datagolf_live() -> dict:
 
                             if current_event:
                                 for market_type, category in MARKET_TYPES:
-                                    ext_id = _external_id(tour, current_event.event_id, market_type)
                                     market_name = f"{current_event.event_name} - {_market_label(market_type)}"
 
-                                    existing = await session.execute(
-                                        select(FuturesMarket).where(
-                                            FuturesMarket.source == "datagolf",
-                                            FuturesMarket.external_id == ext_id,
-                                        )
+                                    market, ext_id = await _find_edition_market(
+                                        session, tour, current_event, market_type
                                     )
-                                    market = existing.scalar_one_or_none()
 
                                     # #11315: a RESOLVED market is not reopened.
                                     # DataGolf's status string lags the result,

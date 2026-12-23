@@ -1011,3 +1011,245 @@ class TestTheFinishedPageShowsTheRightYear:
         ]
         markets[0].source = "kalshi"
         assert golf_route._one_edition(markets) is markets
+
+
+# ---------------------------------------------------------------------------
+# Both writers, through two years of the same tournament
+# ---------------------------------------------------------------------------
+
+
+class _Redis(dict):
+    def set(self, key, value, **_options):
+        self[key] = value
+
+    def delete(self, key):
+        self.pop(key, None)
+
+
+class _Feed:
+    """DataGolf on one day. The last tournament on its schedule is this week's."""
+
+    def __init__(self, schedule, field):
+        self._schedule = schedule
+        self._players = [
+            datagolf_api.DataGolfPlayer(
+                dg_id=number,
+                player_name=name,
+                position=str(number),
+                current_round=1,
+                **dict.fromkeys(TYPES, chance),
+            )
+            for number, (name, chance) in enumerate(field.items(), 1)
+        ]
+
+    async def get_schedule(self, *, tour):
+        return self._schedule if tour == "pga" else []
+
+    async def _this_week(self, *, tour):
+        if tour != "pga" or not self._players:
+            return [], {}
+        return self._players, {"event_name": self._schedule[-1].event_name}
+
+    get_pre_tournament_with_info = get_in_play_with_info = _this_week
+
+    async def close(self):
+        return None
+
+
+def _poll(monkeypatch, session, writer, now, schedule, field, *, db=None) -> dict:
+    """Run one real poll at a made-up moment. ``db`` takes the place of SQLite."""
+    _clock(monkeypatch, datagolf, now)
+    _use(monkeypatch, datagolf, db or _Db(session))
+    monkeypatch.setattr(
+        datagolf_api, "DataGolfAPIService", lambda: _Feed(schedule, field)
+    )
+    monkeypatch.setattr(redis_state, "get_redis_client", _Redis)
+    return asyncio.run(getattr(datagolf, writer)())
+
+
+def _ids(year=None) -> list[str]:
+    return [datagolf_id("pga", "14", market_type, year) for market_type in TYPES]
+
+
+def _statuses(session) -> dict[str, str]:
+    rows = session.execute(text("SELECT external_id, status FROM futures_markets"))
+    return dict(rows.all())
+
+
+def _stored(session, external_ids="%") -> list:
+    """Every column of the matching markets, of their players and of the readings."""
+    markets = "SELECT id FROM futures_markets WHERE external_id LIKE :ids"
+    players = f"SELECT id FROM futures_outcomes WHERE market_id IN ({markets})"
+    return [
+        session.execute(
+            text(f"SELECT * FROM {table} WHERE {key} IN ({which}) ORDER BY id"),
+            {"ids": external_ids},
+        ).all()
+        for table, key, which in (
+            ("futures_markets", "id", markets),
+            ("futures_outcomes", "id", players),
+            ("futures_odds_snapshots", "outcome_id", players),
+        )
+    ]
+
+
+def _prices(session, external_id) -> dict[str, float]:
+    rows = session.execute(
+        text(
+            "SELECT o.name, o.current_probability FROM futures_outcomes o "
+            "JOIN futures_markets m ON m.id = o.market_id WHERE m.external_id = :id"
+        ),
+        {"id": external_id},
+    )
+    return dict(rows.all())
+
+
+HOURLY = "_poll_datagolf_markets"
+IN_PLAY = "_poll_datagolf_live"
+
+#: Each writer, and when in tournament week it runs: two days before, or on day 2.
+both_writers = pytest.mark.parametrize(
+    "writer, day", [(HOURLY, -2), (IN_PLAY, 1)], ids=["hourly", "in-play"]
+)
+
+
+def _database():
+    session = _sqlite_session()
+
+    @sa_event.listens_for(session, "loaded_as_persistent")
+    def _utc(_session, row):
+        """Give back the time zone that SQLite drops and Postgres keeps."""
+        for name, value in list(vars(row).items()):
+            if isinstance(value, datetime) and value.tzinfo is None:
+                set_committed_value(row, name, value.replace(tzinfo=timezone.utc))
+
+    return session
+
+
+@pytest.fixture
+def after_2020(monkeypatch):
+    """The first year, stored and settled by the writers themselves."""
+    session = _database()
+    schedule = [_event(FIRST_DAY[2020])]
+    field = {"Ann Archer": 0.3, "Ben Birdie": 0.2}
+    _poll(monkeypatch, session, HOURLY, _day(2020, 4, 7), schedule, field)
+    assert _statuses(session) == dict.fromkeys(_ids(), "open")
+
+    final = {"Ann Archer": 1.0, "Ben Birdie": 0.0}
+    _poll(monkeypatch, session, IN_PLAY, _day(2020, 4, 12, 23), schedule, final)
+    assert _statuses(session) == dict.fromkeys(_ids(), "resolved")
+    return session
+
+
+class TestTheWritersKeepTheYearsApart:
+    @both_writers
+    def test_a_returning_tournament_is_stored_beside_last_years(
+        self, monkeypatch, after_2020, writer, day
+    ):
+        last_year = _stored(after_2020)
+        schedule = [_event(FIRST_DAY[2021])]
+        now = FIRST_DAY[2021] + timedelta(days=day)
+        # The second poll finds the five markets the first one made.
+        for hour, field in enumerate(
+            (
+                {"Ben Birdie": 0.4, "Cal Chipper": 0.1},
+                {"Ben Birdie": 0.5, "Cal Chipper": 0.1},
+            )
+        ):
+            _poll(
+                monkeypatch,
+                after_2020,
+                writer,
+                now + timedelta(hours=hour),
+                schedule,
+                field,
+            )
+            assert _statuses(after_2020) == {
+                **dict.fromkeys(_ids(), "resolved"),
+                **dict.fromkeys(_ids(2021), "open"),
+            }
+            assert _prices(after_2020, DATED) == field
+        assert _stored(after_2020, "datagolf:pga:14:%") == last_year
+        assert _prices(after_2020, PLAIN) == {"Ann Archer": 1.0, "Ben Birdie": 0.0}
+
+    @pytest.mark.parametrize("how", ["final board", "hourly", "in-play"])
+    def test_when_this_year_ends_only_this_year_is_settled(
+        self, monkeypatch, after_2020, how
+    ):
+        last_year = _stored(after_2020)
+        this_year = _event(FIRST_DAY[2021])
+        field = {"Ben Birdie": 0.4, "Cal Chipper": 0.1}
+        _poll(monkeypatch, after_2020, HOURLY, _day(2021, 4, 6), [this_year], field)
+
+        monday = _day(2021, 4, 12, 1)
+        over = _event(FIRST_DAY[2021], status="completed")
+        next_week = _event(_day(2021, 4, 15), event_id="15")
+        next_week.event_name = "Cedar Lake Open"
+        if how == "final board":
+            final = {"Ben Birdie": 1.0, "Cal Chipper": 0.0}
+            _poll(monkeypatch, after_2020, IN_PLAY, monday, [this_year], final)
+        elif how == "hourly":
+            _poll(monkeypatch, after_2020, HOURLY, monday, [over, next_week], field)
+        else:
+            _poll(monkeypatch, after_2020, IN_PLAY, monday, [over, next_week], {})
+
+        settled = {
+            k for k, status in _statuses(after_2020).items() if status == "resolved"
+        }
+        assert settled == {*_ids(), *_ids(2021)}
+        assert _stored(after_2020, "datagolf:pga:14:%") == last_year
+
+        # DataGolf goes on answering with a finished board: nothing is opened again.
+        if how == "final board":
+            everything = _stored(after_2020)
+            _poll(
+                monkeypatch,
+                after_2020,
+                IN_PLAY,
+                monday + timedelta(hours=1),
+                [this_year],
+                final,
+            )
+            assert _stored(after_2020) == everything
+
+    def test_the_third_year_is_a_third_set(self, monkeypatch):
+        session = _database()
+        for year, first_day in ((None, _day(2019, 4, 11)), (2020, FIRST_DAY[2020])):
+            for external_id in _ids(year):
+                _seed(session, external_id, first_day)
+        schedule, field = [_event(FIRST_DAY[2021])], {"Ben Birdie": 0.4}
+        _poll(monkeypatch, session, HOURLY, _day(2021, 4, 6), schedule, field)
+        assert _statuses(session) == {
+            **dict.fromkeys([*_ids(), *_ids(2020)], "resolved"),
+            **dict.fromkeys(_ids(2021), "open"),
+        }
+
+    @both_writers
+    @pytest.mark.parametrize("year", [None, 2021], ids=["plain", "dated"])
+    def test_a_market_already_stored_this_year_is_reused(
+        self, monkeypatch, writer, day, year
+    ):
+        session = _database()
+        for external_id in _ids(year):
+            _seed(session, external_id, FIRST_DAY[2021], status="closed")
+        now = FIRST_DAY[2021] + timedelta(days=day)
+        field = {"Ben Birdie": 0.4}
+        _poll(monkeypatch, session, writer, now, [_event(FIRST_DAY[2021])], field)
+        assert sorted(_statuses(session)) == sorted(_ids(year))
+        assert _prices(session, _ids(year)[0]) == field
+
+    @both_writers
+    def test_a_tournament_put_off_within_one_year_writes_nothing(
+        self, monkeypatch, writer, day
+    ):
+        """As before this change: its rows name April and the schedule says November."""
+        session = _database()
+        for external_id in _ids():
+            _seed(session, external_id, FIRST_DAY[2020], status="closed")
+        before = _stored(session)
+        november = _day(2020, 11, 12)
+        now = november + timedelta(days=day)
+        _poll(
+            monkeypatch, session, writer, now, [_event(november)], {"Ben Birdie": 0.4}
+        )
+        assert _stored(session) == before
