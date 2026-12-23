@@ -926,7 +926,10 @@ _NON_WINNER_MARKET_RE = re.compile(
     r"\bcompete\s+(?:in|at)\b|"  # "Golfers to compete in/at The Masters"
     r"\bplay\s+(?:in|at)\b|"     # "Will Tiger Woods play in/at..."
     r"\bparticipat|"             # "participate in"
-    r"\binvitational\b|"         # "Augusta National Invitational" (Kalshi participation market)
+    # Kalshi's participation market, by its full name. The bare word also refused
+    # every tournament called "... Invitational", which then had no winner market
+    # left and so no card (#16504).
+    r"\baugusta\s+national\s+invitational\b|"
     r"\bmake\s+(?:the\s+)?cut\b|" # "Make Cut" / "Make the Cut" placement markets
     r"\bmade\s+(?:the\s+)?cut\b|" # "Made Cut" / "Made the Cut" (past tense)
     r"\bTop\s+\d+\b|"            # "Top 5/10/20 Finishers"
