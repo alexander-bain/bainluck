@@ -2904,7 +2904,8 @@ struct DiscoverView: View {
                 // exist, keep fetching for fresh content (the card grid can't
                 // drive pagination when it renders zero rows); otherwise show
                 // the quiet, VoiceOver-labeled caught-up state with a refresh.
-                if grouped.isEmpty, !vm.items.isEmpty {
+                // A reader who hid every sport gets no cards at all, and lands here too (#14346).
+                if grouped.isEmpty, !vm.items.isEmpty || vm.everyCardIsHidden14346 {
                     if vm.error != nil {
                         // Pagination stalled or failed while cards exist but none
                         // are eligible (C26 P2): offer an explicit retry rather
@@ -2950,7 +2951,9 @@ struct DiscoverView: View {
                         // so this branch no longer pairs it with a separate button.
                         NativeFeedEndCard(
                             onRefresh: { Task { await refreshFeed(returningToTopWith: feedProxy) } },
-                            phase: footerRefreshPhase
+                            phase: footerRefreshPhase,
+                            hiddenSportsNotice: vm.hiddenSportsNotice,
+                            onReviewInterests: { openYourInterests14346() }
                         )
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal)
@@ -2988,7 +2991,9 @@ struct DiscoverView: View {
                         // now the guard rather than the only defence.)
                         NativeFeedEndCard(
                             onRefresh: { Task { await refreshFeed(returningToTopWith: feedProxy) } },
-                            phase: footerRefreshPhase
+                            phase: footerRefreshPhase,
+                            hiddenSportsNotice: vm.hiddenSportsNotice,
+                            onReviewInterests: { openYourInterests14346() }
                         )
                             .padding(.horizontal)
                             .padding(.bottom, 24)
@@ -3004,7 +3009,9 @@ struct DiscoverView: View {
                         // else on this half of the page does.
                         NativeFeedEndCard(
                             onRefresh: { Task { await refreshFeed(returningToTopWith: feedProxy) } },
-                            phase: footerRefreshPhase
+                            phase: footerRefreshPhase,
+                            hiddenSportsNotice: vm.hiddenSportsNotice,
+                            onReviewInterests: { openYourInterests14346() }
                         )
                             .padding(.horizontal)
                             .padding(.bottom, 24)
@@ -4105,6 +4112,11 @@ struct DiscoverView: View {
         )
     }
 
+    /// #14346: from the end card to the four choices, where a hidden sport can come back.
+    private func openYourInterests14346() {
+        navigationPath.append(Route.preferences)
+    }
+
     private func inviteSignInForFeedback() {
         if guestFeedbackGate.requestInvitation(current: feedbackAuthState) {
             showFeedbackSignIn = true
@@ -5190,8 +5202,14 @@ enum GuessCardTeamTextColour {
     /// card paints is covered too: this card prints the HOME team's colour, and a
     /// silent change to `awayTeamData` here would be a different card with the
     /// same tests passing.
-    static func homeHex(_ event: FeedEventData) -> String {
-        TeamTextContrast.textHexOnCard(event.homeTeamData?.primaryColor, fallback: fallbackHex)
+    static func homeHex(_ event: FeedEventData, colorScheme: ColorScheme = .light) -> String {
+        TeamTextContrast.textHexOnSurface(
+            event.homeTeamData?.primaryColor,
+            secondaryHex: event.homeTeamData?.secondaryColor,
+            fallback: fallbackHex,
+            colorScheme: colorScheme,
+            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
+        )
     }
 }
 
@@ -5293,21 +5311,21 @@ private enum NativeGuessCardContent {
         }
     }
 
-    var thresholdColor: Color {
+    func thresholdColor(_ colorScheme: ColorScheme) -> Color {
         switch self {
         case .futures:
             return .primary
         case .event(let event):
-            return Color(hex: GuessCardTeamTextColour.homeHex(event))
+            return Color(hex: GuessCardTeamTextColour.homeHex(event, colorScheme: colorScheme))
         }
     }
 
-    var resultColor: Color? {
+    func resultColor(_ colorScheme: ColorScheme) -> Color? {
         switch self {
         case .futures:
             return nil
         case .event(let event):
-            return Color(hex: GuessCardTeamTextColour.homeHex(event))
+            return Color(hex: GuessCardTeamTextColour.homeHex(event, colorScheme: colorScheme))
         }
     }
 
@@ -5363,6 +5381,7 @@ struct NativeGuessCard: View {
     @State private var streak: Int? = nil
     @State private var displayPct: Int = 0
     @State private var showShare = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.discoverCardLikeAction420D) private var likeAction
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -5538,7 +5557,7 @@ struct NativeGuessCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(threshold)%")
                     .font(.system(size: thresholdNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
-                    .foregroundStyle(content.thresholdColor)
+                    .foregroundStyle(content.thresholdColor(colorScheme))
                 if let subject = content.questionSubject {
                     Text(subject)
                         .font(.caption.weight(.semibold))
@@ -5569,10 +5588,13 @@ struct NativeGuessCard: View {
     }
 
     private func matchupPanel(event: FeedEventData) -> some View {
-        let pairColors = TeamTextContrast.cardColors(
+        let pairColors = TeamTextContrast.surfaceColors(
             awayHex: event.awayTeamData?.primaryColor,
             homeHex: event.homeTeamData?.primaryColor,
-            awaySecondaryHex: event.awayTeamData?.secondaryColor
+            awaySecondaryHex: event.awayTeamData?.secondaryColor,
+            homeSecondaryHex: event.homeTeamData?.secondaryColor,
+            colorScheme: colorScheme,
+            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
         )
         let awayColor = pairColors.away
         let homeColor = pairColors.home
@@ -5734,12 +5756,12 @@ struct NativeGuessCard: View {
         if content.animatesResult {
             Text("\(displayPct)%")
                 .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
-                .foregroundStyle(content.resultColor ?? .primary)
+                .foregroundStyle(content.resultColor(colorScheme) ?? .primary)
                 .motionContentTransition(.numericText(), reduceMotion: accessibilityReduceMotion)
         } else {
             Text("\(actualPct)%")
                 .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
-                .foregroundStyle(content.resultColor ?? .primary)
+                .foregroundStyle(content.resultColor(colorScheme) ?? .primary)
         }
     }
 
