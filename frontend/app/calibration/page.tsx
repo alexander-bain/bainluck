@@ -1,5 +1,6 @@
 "use client";
 
+import SettledGames from "./SettledGames";
 import { useState, useMemo } from "react";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import Link from "next/link";
@@ -1514,6 +1515,8 @@ export default function CalibrationPage() {
             keeps: the ban, in calibrationCohort.test.ts, on any label that
             upgrades the cohort NAME into a claim about activity. */}
       </div>
+
+      <SettledGames payload={data} />
 
       {/* Source Comparison */}
       {/* #6211, #4340's rule: the fact travels as DATA from the same derivation
