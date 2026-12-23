@@ -18,7 +18,9 @@ WHAT IT CHECKS, every matching cycle:
   Positives must be on their event, negatives must be on none. The baseline is
   the state captured with the fixture, so the check is *regression*, not
   perfection — most pairs are the audit's open failure classes and filing them
-  every 15 minutes would be noise, not signal.
+  every 15 minutes would be noise, not signal. Two pairs that were judged and
+  cannot go green by themselves are RULED (``RULED_ATTACHMENTS``): known and
+  named, not RED, for as long as each sits on the event it was ruled on.
 * **anchor_collision** — INVARIANTS-2026-09-02 query (a): one
   ``(source, source_id, id_kind)`` naming two events. Target 0.
 * **event_espn_id_collision** — one ESPN event id worn by two ``events`` rows.
@@ -274,7 +276,9 @@ def anchor_provenance(external_id: str | None, event_row_missing: bool = False) 
 #: The sentinel's two ``self_answered`` rows, same adjudication. Neither
 #: CURRENT attachment is accepted — and an entry could not promote an id-less
 #: destination anyway, because provenance is checked before the map — but the
-#: decisions are recorded so nobody re-derives them:
+#: decisions are recorded so nobody re-derives them, and ``RULED_ATTACHMENTS``
+#: below is where the check reads them (until Dec 23 they lived only in this
+#: comment, so the alarm could never go green):
 #:
 #: * 59173215 "Cagliari vs Inter" -> 15298708 is a WRONG attachment (#12275).
 #:   The destination is an id-less, scoreless "Cagliari v Inter" row at the
@@ -283,9 +287,9 @@ def anchor_provenance(external_id: str | None, event_row_missing: bool = False) 
 #:   2026-08-30 18:45Z, closed 0-1, Odds API id — it sat in the pair's own
 #:   frozen candidate list, and it serves ZERO game markets while the twin
 #:   carries the whole Kalshi family. The map records 15291115 as the
-#:   adjudicated destination, so the row reads ``self_answered`` (RED) while
-#:   the market sits on the twin and ``baseline_stale`` the cycle after a lane
-#:   moves it, with no second baseline PR in between.
+#:   adjudicated destination, so the row reads ``ruled`` while the market sits
+#:   on that one twin, ``baseline_stale`` the cycle after a lane moves it, and
+#:   RED anywhere else, with no second baseline PR in between.
 #: * 59701031 "Raca vs 1914 Samorin" -> 15297320 is UNKNOWN, and has no entry.
 #:   The venue names the fixture (Slovakian Cup, "originally scheduled for
 #:   Sep 2, 2026") but no outside schedule covers the competition, the
@@ -325,6 +329,17 @@ ACCEPTED_ATTACHMENTS: dict[int, int] = {
     59173709: 14959572,
     59173714: 14968128,
     59173715: 15290654,
+}
+
+#: #12144: the pairs a person has already judged that can never go green alone.
+#: market id -> (the ONE event the ruling is about, why it is known). While the
+#: pair sits on exactly that event it is reported by name and is not RED: the
+#: ruling was made on Nov 7 and neither pair has moved since, so ringing every day
+#: says nothing new. On any other event the pair is judged like every other one and
+#: is RED again. This is not acceptance: neither attachment is called right.
+RULED_ATTACHMENTS: dict[int, tuple[int, str]] = {
+    59173215: (15298708, "wrong event, repair kept on #12275"),
+    59701031: (15297320, "no outside schedule covers this cup"),
 }
 
 #: A market this old without a single price snapshot is not "sourced".
@@ -424,6 +439,11 @@ async def check_golden_pairs(session) -> dict:
       passing. The id-less-claim rule (gotcha #32 / ruling 048) means such a row
       can never be absorbed or reconciled later, so it is permanent.
 
+    * **ruled** — a person judged this pair on exactly this event and it cannot go
+      green by itself (``RULED_ATTACHMENTS``, #12144). Counted and named in the
+      detail line, never RED; the same pair on any other event falls through to
+      the three verdicts above.
+
     The provenance discriminator is itself deliberately an allowlist and not
     ``external_id IS NOT NULL``: the proxy would read all 21,978
     prediction-market-derived events as outside corroboration.
@@ -460,7 +480,7 @@ async def check_golden_pairs(session) -> dict:
     }
 
     regressed, self_answered, unadjudicated, baseline_stale = [], [], [], []
-    recovered, vanished = [], []
+    recovered, vanished, ruled = [], [], []
     by_provenance: dict[str, int] = {}
     for mid, was_ok in baseline.items():
         if mid not in current:
@@ -482,6 +502,14 @@ async def check_golden_pairs(session) -> dict:
                 # The audit knew the right answer and the market left it.
                 row["verdict"] = "regressed"
                 regressed.append(row)
+                continue
+            ruled_event, ruling = RULED_ATTACHMENTS.get(mid, (None, None))
+            if ruled_event is not None and actual == ruled_event and not event_missing:
+                # Judged already, on exactly this event. Before provenance: the
+                # ruling IS that no outside schedule vouches for it.
+                row["verdict"] = "ruled"
+                row["ruling"] = ruling
+                ruled.append(row)
                 continue
             provenance = anchor_provenance(external_id, bool(event_missing))
             row["anchor_provenance"] = provenance
@@ -531,11 +559,17 @@ async def check_golden_pairs(session) -> dict:
         f"exist at capture — baseline stale, not a regression; "
         f"{len(recovered)} recovered, {len(vanished)} markets no longer exist)"
     )
+    if ruled:
+        detail += f"; {len(ruled)} already ruled on and not counted: " + ", ".join(
+            f"market {r['market_id']} on event {r['actual_event_id']} ({r['ruling']})"
+            for r in sorted(ruled, key=lambda r: r["market_id"])
+        )
     out = _finding("golden", bool(red_rows), len(red_rows), detail, red_rows)
     out["regressed"] = len(regressed)
     out["self_answered"] = len(self_answered)
     out["unadjudicated"] = len(unadjudicated)
     out["baseline_stale"] = len(baseline_stale)
+    out["ruled"] = len(ruled)
     out["by_provenance"] = by_provenance
     out["recovered"] = len(recovered)
     out["vanished"] = len(vanished)

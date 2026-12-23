@@ -132,19 +132,20 @@ def _row(market_id, event_id, external_id=None, event_missing=False):
     return (market_id, event_id, external_id, event_missing)
 
 
-def _run_golden(pairs, current_rows, accepted=None):
+def _run_golden(pairs, current_rows, accepted=None, ruled=None):
     """Run the check over synthetic pairs.
 
-    ``accepted`` defaults to EMPTY, never to the shipped map: a synthetic market
-    id must never collide with a real adjudicated one, and the default in a test
-    should be the default in production — nothing is accepted until somebody
-    adjudicates it.
+    ``accepted`` and ``ruled`` default to EMPTY, never to the shipped maps: a
+    synthetic market id must never collide with a real adjudicated one, and the
+    default in a test should be the default in production — nothing is accepted
+    or ruled until somebody adjudicates it.
     """
     # Tolerate the 2-tuples the pre-provenance tests were written with: those
     # cases turn on the pair, not on what it attached to.
     rows = [tuple(r) + (None, False)[len(r) - 2:] for r in current_rows]
     with patch.object(mrec, "FIXTURE_PATH") as fp, \
-            patch.object(mrec, "ACCEPTED_ATTACHMENTS", dict(accepted or {})):
+            patch.object(mrec, "ACCEPTED_ATTACHMENTS", dict(accepted or {})), \
+            patch.object(mrec, "RULED_ATTACHMENTS", dict(ruled or {})):
         fp.read_text.return_value = _fake_fixture(pairs)
         return asyncio.run(mrec.check_golden_pairs(_Session([rows])))
 
@@ -587,13 +588,11 @@ def test_the_12144_adjudication_reads_as_recorded_against_the_shipped_fixture():
     This is the adjudication's own receipt: the one ``regressed`` positive
     becomes ``recovered`` (the amended answer is where production put it), the
     22 ``unadjudicated`` negatives become ``baseline_stale`` (accepted, and
-    still provider-anchored), and the two id-less rows stay ``self_answered`` —
-    RED on purpose, because nothing outside the matcher can vouch for either
-    destination and one of them is a real twin defect (#12275). A map entry
-    cannot promote them even by mistake: provenance is checked before the map,
-    which is why 59173215's entry (its adjudicated destination 15291115) does
-    not move it out of RED while it sits on the twin, and is reported on the
-    row as ``accepted_event_id`` so the sentinel body says where it belongs.
+    still provider-anchored), and the two id-less rows are ``ruled``: judged on
+    Nov 7, unable to go green alone, named in the detail line and not RED. Until
+    Dec 23 they were RED ``self_answered`` rows, and the alarm rang every day on
+    a state nobody could change. A map entry in ``ACCEPTED_ATTACHMENTS`` cannot
+    promote them even by mistake: neither destination is anchored.
     """
     pairs, _ = mrec.load_golden_baseline()
     reported = {m: (e, x) for m, e, x in _ROWS_12144}
@@ -613,49 +612,93 @@ def test_the_12144_adjudication_reads_as_recorded_against_the_shipped_fixture():
     assert out["baseline_stale"] == 22
     assert out["recovered"] == 1          # 59977706, onto 15306137
     assert out["vanished"] == 0
-    assert out["self_answered"] == 2
-    assert out["by_provenance"] == {"schedule_provider": 22, "idless": 2}
-    by_row = {r["market_id"]: r for r in out["rows"]}
-    assert set(by_row) == {59173215, 59701031}
-    assert all(r["verdict"] == "self_answered" for r in by_row.values())
-    # Still RED — on exactly those two, and for the right reason.
-    assert out["red"] is True and out["count"] == 2
+    assert out["self_answered"] == 0
+    assert out["ruled"] == 2
+    assert out["by_provenance"] == {"schedule_provider": 22}
+    # Green, because nothing here is news, and still said out loud.
+    assert out["red"] is False and out["count"] == 0 and out["rows"] == []
     assert out["detail"].startswith(
-        "0 adjudicated pairs regressed, 2 negative pairs attached to an event "
-        "no outside provider corroborates (2 idless), and 0 attached to a "
+        "0 adjudicated pairs regressed, 0 negative pairs attached to an event "
+        "no outside provider corroborates (none), and 0 attached to a "
         "provider-anchored event nobody has adjudicated them onto, of 709 pairs "
         "(22 sit on one of the 28 adjudicated-accepted fixtures"
     )
-    # The decisions are recorded, not just implied. The wrong row names where
-    # it belongs and is RED anyway; the unknown row has no entry at all; the
-    # positive row's amended answer is the fixture's answer.
-    assert by_row[59173215]["accepted_event_id"] == 15291115
-    assert by_row[59173215]["actual_event_id"] == 15298708
+    assert out["detail"].endswith(
+        "2 already ruled on and not counted: "
+        "market 59173215 on event 15298708 (wrong event, repair kept on #12275), "
+        "market 59701031 on event 15297320 (no outside schedule covers this cup)"
+    )
+    # Ruled is not accepted: the wrong row still names where it belongs, and the
+    # unknown row has no accepted destination at all.
+    assert mrec.ACCEPTED_ATTACHMENTS[59173215] == 15291115
     assert 59701031 not in mrec.ACCEPTED_ATTACHMENTS
-    assert "accepted_event_id" not in by_row[59701031]
     by_market = {int(p["market_id"]): p for p in pairs}
     assert by_market[59977706]["correct_event_id"] == 15306137
 
 
-def test_the_wrong_idless_row_goes_green_only_by_landing_on_its_adjudicated_fixture():
-    """#12275's fix must not need a second baseline PR, and must not be
-    satisfiable by any OTHER provider-anchored destination either."""
+@pytest.mark.parametrize("market_id", [59173215, 59701031])
+def test_a_ruled_pair_is_quiet_on_its_ruled_event_and_red_on_any_other(market_id):
+    """#12144. The ruling is about ONE pair on ONE event, never about a market."""
     pairs, _ = mrec.load_golden_baseline()
-    pair = next(p for p in pairs if int(p["market_id"]) == 59173215)
+    pair = next(p for p in pairs if int(p["market_id"]) == market_id)
     assert pair["correct_event_id"] is None and pair["market"]["event_id_at_capture"] is None
+    ruled_event, ruling = mrec.RULED_ATTACHMENTS[market_id]
+
+    def run(event_id, external_id=None, event_missing=False):
+        return _run_golden(
+            [_pair(market_id, None, None)],
+            [_row(market_id, event_id, external_id, event_missing)],
+            accepted=mrec.ACCEPTED_ATTACHMENTS, ruled=mrec.RULED_ATTACHMENTS,
+        )
+
+    at_rest = run(ruled_event)
+    assert at_rest["red"] is False and at_rest["ruled"] == 1
+    assert ruling in at_rest["detail"]
+    # Moved: onto another event nobody outside vouches for, onto a real game nobody
+    # judged it onto, or the ruled event's own row cannot be read.
+    for moved, verdict in (
+        (run(ruled_event + 1), "self_answered"),
+        (run(15290723, _ODDS_API_ID), "unadjudicated"),
+        (run(ruled_event, event_missing=True), "self_answered"),
+    ):
+        assert moved["red"] is True and moved["ruled"] == 0
+        assert moved["rows"][0]["verdict"] == verdict
+
+
+def test_the_wrong_idless_row_is_accepted_only_on_its_adjudicated_fixture():
+    """#12275's fix must not need a second baseline PR."""
     accepted = mrec.ACCEPTED_ATTACHMENTS[59173215]
     assert accepted == 15291115
+    moved = _run_golden(
+        [_pair(59173215, None, None)],
+        [_row(59173215, accepted, "3e8cb1ccc68725b086d8e0af6bbc72ce")],  # its real id
+        accepted=mrec.ACCEPTED_ATTACHMENTS, ruled=mrec.RULED_ATTACHMENTS,
+    )
+    assert moved["red"] is False and moved["baseline_stale"] == 1 and moved["ruled"] == 0
 
-    def run(event_id, external_id):
-        return _run_golden([_pair(59173215, None, None)], [_row(59173215, event_id, external_id)],
-                           accepted={59173215: accepted})
 
-    on_twin = run(15298708, None)
-    assert on_twin["red"] is True and on_twin["self_answered"] == 1
-    moved = run(15291115, "3e8cb1ccc68725b086d8e0af6bbc72ce")   # the fixture's real id
-    assert moved["red"] is False and moved["baseline_stale"] == 1
-    elsewhere = run(15290723, _ODDS_API_ID)                      # some other real fixture
-    assert elsewhere["red"] is True and elsewhere["unadjudicated"] == 1
+def test_a_new_pair_on_an_event_without_an_outside_id_still_rings():
+    """The control for the ruled map: it silences two pairs, not the class."""
+    out = _run_golden(
+        [_pair(7, None, None, cls="a-no-event"), _pair(59173215, None, None)],
+        [_row(7, 15298708, external_id=None), _row(59173215, 15298708, external_id=None)],
+        ruled=mrec.RULED_ATTACHMENTS,
+    )
+    assert out["red"] is True and out["count"] == 1 and out["ruled"] == 1
+    assert out["rows"][0]["market_id"] == 7
+
+
+def test_the_ruled_pairs_are_the_two_from_12144_and_never_a_known_answer():
+    """A tripwire on the map's exact contents, like the accepted map's: a third
+    entry has to be somebody's judgement, said in a diff."""
+    assert {m: e for m, (e, _why) in mrec.RULED_ATTACHMENTS.items()} == {
+        59173215: 15298708, 59701031: 15297320,
+    }
+    by_market = {int(p["market_id"]): p for p in mrec.load_golden_baseline()[0]}
+    for market_id, (event_id, why) in mrec.RULED_ATTACHMENTS.items():
+        assert by_market[market_id]["correct_event_id"] is None
+        assert mrec.ACCEPTED_ATTACHMENTS.get(market_id) != event_id
+        assert why.strip()
 
 
 def test_a_market_that_no_longer_exists_is_counted_not_accused():
