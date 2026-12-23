@@ -877,7 +877,7 @@ def _derive_round_boundaries(metadata: dict | None) -> list[dict] | None:
 @router.get("/debug/sources")
 async def debug_futures_sources(request: Request, db: AsyncSession = Depends(get_db)):
     """Debug endpoint to see futures counts by source and status. Requires admin auth."""
-    _check_admin_secret(request=request, allow_readonly=True)
+    _check_admin_secret(request=request)
     # Count by source and status
     query = select(
         FuturesMarket.source,

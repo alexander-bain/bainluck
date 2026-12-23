@@ -9055,7 +9055,7 @@ _LEADERBOARD_CACHE_TTL = 120  # 2 minutes
 @router.get("/leaderboard/debug")
 async def get_golf_leaderboard_debug(request: Request):
     """Debug: raw DataGolf in-play response, to diagnose field names. Requires admin auth."""
-    _check_admin_secret(request=request, allow_readonly=True)
+    _check_admin_secret(request=request)
     from app.services.datagolf_api import DataGolfAPIService, redact_api_key
     service = DataGolfAPIService()
     try:

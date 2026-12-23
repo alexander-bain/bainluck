@@ -64,13 +64,20 @@ async def test_no_diagnostics_route_answers_without_the_admin_check(
     mock_db.execute.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    "token", [ADMIN_TOKEN, READONLY_TOKEN], ids=["admin", "read_only"]
-)
 @pytest.mark.parametrize("address", GATED[:4])
-async def test_an_admin_still_reads_them(client, address, token):
-    resp = await client.get(address, headers={"Authorization": f"Bearer {token}"})
+async def test_an_admin_still_reads_them(client, address):
+    resp = await client.get(address, headers={"Authorization": f"Bearer {ADMIN_TOKEN}"})
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("address", GATED)
+async def test_the_read_only_key_does_not_open_them(client, mock_db, address):
+    """The pinned list of read-only addresses (#11996) stays as it is."""
+    resp = await client.get(
+        address, headers={"Authorization": f"Bearer {READONLY_TOKEN}"}
+    )
+    assert resp.status_code == 403
+    mock_db.execute.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

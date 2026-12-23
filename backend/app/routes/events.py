@@ -21172,7 +21172,7 @@ async def _build_search_suggestions(db: AsyncSession) -> dict:
 @router.get("/debug/sport-keys")
 async def debug_sport_keys(request: Request, db: AsyncSession = Depends(get_db)):
     """Debug endpoint to see all sport keys in the database. Requires admin auth."""
-    _check_admin_secret(request=request, allow_readonly=True)
+    _check_admin_secret(request=request)
     # Get sports with event counts
     result = await db.execute(
         select(
@@ -21282,7 +21282,7 @@ async def debug_ei_status(request: Request, db: AsyncSession = Depends(get_db)):
 
     Shows how many events have EI scores calculated.
     """
-    _check_admin_secret(request=request, allow_readonly=True)
+    _check_admin_secret(request=request)
     # Count events by EI status
     result = await db.execute(
         select(
@@ -42089,7 +42089,7 @@ async def debug_event_snapshots(
 
     Returns recent snapshots with all fields to diagnose data issues.
     """
-    _check_admin_secret(request=request, allow_readonly=True)
+    _check_admin_secret(request=request)
     # Verify event exists
     event_result = await db.execute(
         select(Event)
