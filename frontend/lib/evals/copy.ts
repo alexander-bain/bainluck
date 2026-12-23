@@ -307,7 +307,7 @@ export const STORY_COPY = {
     step: "Step one",
     title: "Where the numbers come from",
     paragraphs: [
-      "Bain Luck does not invent its own odds. We read them from sportsbooks, prediction markets where people put real money behind their views, and a few sports forecasters.",
+      "Bain Luck does not invent its own odds. We read them from odds sites, prediction markets where people put real money behind their views, and a few sports forecasters.",
       "Every site uses its own shorthand, so we turn each one into a simple chance out of a hundred that anyone can read.",
     ],
   },
@@ -323,7 +323,7 @@ export const STORY_COPY = {
     step: "Step three",
     title: "One number instead of many",
     paragraphs: [
-      "When several sources cover the same outcome, we merge them into one probability. Before a game, sportsbooks count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match sportsbooks and fresher reads count more.",
+      "When several sources cover the same outcome, we merge them into one probability. Before a game, odds sites count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match odds sites and fresher reads count more.",
       "When three or more sources agree on covering an outcome, no single one can take over. We check every source's accuracy side by side on the live record below (alongside all measured outcomes pooled together), while scoring the merged multi-source number head-to-head on the exact same games is queued next.",
     ],
   },
@@ -361,11 +361,11 @@ export const STORY_COPY = {
     ],
   },
   exampleLabel: "For example",
-  exampleBetting: "A sportsbook",
+  exampleBetting: "An odds site",
   exampleMarket: "A prediction market",
   exampleUs: "On Bain Luck",
   exampleAriaBefore: "For example, odds of",
-  exampleAriaMiddle: "at a sportsbook and a share costing",
+  exampleAriaMiddle: "on an odds site and a share costing",
   exampleAriaCents: "cents",
   exampleAriaAfter: "on a prediction market both mean a chance of",
   recordLead:
