@@ -2569,10 +2569,13 @@ def _capture_prompt(tmp_path, lane, directive_name, body, notices="# NOTICES\n1.
     binp = tmp_path / "bin"
     binp.mkdir()
     stub = binp / "claude"
+    # bash writes a long text line by line, so the file takes its final name only when whole:
+    # a reader that found it early once read "# NOTICES" and nothing after it.
+    whole = f'printf %s "$2" > "{capture}.part" && mv "{capture}.part" "{capture}"'
     stub.write_text(
         "#!/bin/bash\n"
         "while [ $# -gt 0 ]; do\n"
-        '  if [ "$1" = "-p" ]; then printf %s "$2" > ' + f'"{capture}"' + "; break; fi\n"
+        f'  if [ "$1" = "-p" ]; then {whole}; break; fi\n'
         "  shift\n"
         "done\n"
         "exit 0\n"
