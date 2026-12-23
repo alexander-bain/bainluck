@@ -11,6 +11,7 @@ Public API:
     clean_slug(name)          — URL-safe slug from a name
     token_overlap_score(a, b) — Jaccard-like fuzzy score (0.0-1.0)
     names_match(a, b)         — Boolean: do these names refer to the same entity?
+    names_match_one_school(a, b) — names_match, minus two schools that share part of a name
     expand_city_abbreviations(s) — Expand standalone city abbreviations ("la" → "los angeles")
 """
 
@@ -19,6 +20,7 @@ import unicodedata
 from functools import lru_cache
 
 from app.config.diacritic_search_folds import DIACRITIC_SEARCH_FOLDS
+from app.utils.team_short_name import school_label
 
 # Reserve/youth team suffixes to strip during normalization
 _RESERVE_SUFFIX_RE = re.compile(
@@ -794,6 +796,154 @@ def _token_stems_agree(a: str, b: str) -> bool:
         return False
     it = iter(long)
     return all(ch in it for ch in short)
+
+
+# #15647 — one school's name is often part of ANOTHER school's: South Dakota and
+# South Dakota State, Kentucky and Eastern Kentucky, Miami and Miami (OH).
+# :func:`names_match` reads the shorter name as the longer one's short form, so a
+# South Dakota State row could take South Dakota's game: its ESPN id, start and score.
+
+#: A place a school is named after. With a word of :data:`_OTHER_SCHOOL_WORDS`
+#: added it names another school.
+_SCHOOL_PLACES = frozenset(
+    {
+        "alabama", "alaska", "arizona", "arkansas", "cal", "california", "carolina",
+        "charleston", "colorado", "columbia", "connecticut", "dakota", "delaware",
+        "diego", "florida", "georgia", "hampshire", "hawaii", "hawai'i", "houston",
+        "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana",
+        "maine", "mary's", "maryland", "massachusetts", "mexico", "miami", "michigan",
+        "minnesota", "mississippi", "missouri", "montana", "nebraska", "nevada",
+        "ohio", "oklahoma", "oregon", "orleans", "penn", "pennsylvania", "purdue",
+        "tennessee", "texas", "umass", "unc", "usc", "ut", "utah", "virginia",
+        "washington", "wisconsin", "xavier",
+    }
+)
+
+#: What turns one school's name into another's: a kind (State, Tech, A&M), a
+#: direction, a branch campus. Never a nickname or a club word, so
+#: "Utah" / "Utah Mammoth" and "Minnesota" / "Minnesota United" stay one team.
+#: Never a school's own campus either ("Alaska Fairbanks", "Louisiana-Lafayette").
+_OTHER_SCHOOL_WORDS = frozenset(
+    {
+        "state", "tech", "a&m", "a&t", "poly", "christian", "baptist", "wesleyan",
+        "methodist", "lutheran", "union", "valley", "atlantic", "pacific",
+        "international", "int'l", "gulf", "upstate", "mines", "commonwealth",
+        "military", "british", "george", "loyola", "mount", "sam", "stephen", "uc",
+        "city", "oh", "ohio", "pa", "la",
+        "north", "south", "east", "west", "central", "middle", "northeast",
+        "northwest", "southeast", "southwest",
+        "anchorage", "antonio", "arlington", "asheville", "bay", "birmingham",
+        "bluff", "cc", "charlotte", "chattanooga", "chicago", "christi", "commerce",
+        "corpus", "dallas", "duluth", "greensboro", "huntsville", "indianapolis",
+        "kearney", "kingsville", "lowell", "lynchburg", "martin", "milwaukee",
+        "monroe", "omaha", "parkside", "paso", "pembroke", "pomona", "rock",
+        "springfield", "tyler", "vegas", "wayne", "wilmington",
+    }
+)
+
+#: One spelling per direction, so ESPN's "E Kentucky" is Eastern Kentucky.
+_SCHOOL_WORD_FORMS = {
+    "n": "north", "northern": "north",
+    "s": "south", "southern": "south",
+    "e": "east", "eastern": "east",
+    "w": "west", "western": "west",
+    "c": "central", "cent": "central", "mid": "middle", "mt": "mount",
+    "ne": "northeast", "northeastern": "northeast",
+    "nw": "northwest", "northwestern": "northwest",
+    "se": "southeast", "southeastern": "southeast",
+    "sw": "southwest", "southwestern": "southwest",
+}
+
+#: Southern, Northwestern, Northeastern and Pacific are whole school names, so any
+#: word added to one ("Southern Miss", "Texas Southern") is another school.
+_ONE_WORD_SCHOOLS = frozenset(
+    {("south",), ("northwest",), ("northeast",), ("pacific",)}
+)
+
+#: Schools the feeds write with and without "State". No other school has the
+#: shorter name.
+_STATE_IS_OPTIONAL = frozenset(
+    {
+        ("mcneese",),
+        ("nicholls",),
+        ("grambling",),
+        ("sam", "houston"),
+        ("middle", "tennessee"),
+        ("central", "connecticut"),
+        ("southeast", "missouri"),
+        ("north", "carolina", "a&t"),
+    }
+)
+
+_SCHOOL_WORD_RE = re.compile(r"[a-z0-9&']+")
+
+
+@lru_cache(maxsize=16384)
+def _school_and_nickname(name: str) -> tuple[tuple[str, ...], str]:
+    """``"South Dakota St Jackrabbits"`` -> ``(("south", "dakota", "state"), "jackrabbits")``.
+
+    The nickname is cut only when it is one ESPN lists for a college team
+    (:func:`~app.utils.team_short_name.school_label`); otherwise it stays with the
+    words and the nickname is empty. A final "St" is State, any other is Saint.
+    """
+    whole = " ".join(normalize_name(name or "").split())
+    school = school_label(whole) or ""
+    words = _SCHOOL_WORD_RE.findall(school)
+    if len(words) > 1 and words[-1] == "st":
+        words[-1] = "state"
+    return (
+        tuple(
+            _SCHOOL_WORD_FORMS.get(w, w)
+            for w in words
+            if w not in _INSTITUTION_TYPE_WORDS and w not in _MATCH_STOPWORDS
+        ),
+        whole[len(school):].strip(),
+    )
+
+
+def partial_school_name(name_a: str, name_b: str) -> bool:
+    """Is one school's name only PART of the other's, so they are two schools? (#15647)
+
+    ``South Dakota`` / ``South Dakota State Jackrabbits``, ``Kentucky`` /
+    ``Eastern Kentucky``, ``Texas A&M`` / ``Texas A&M-Corpus Christi``: every word
+    of the shorter school is in the longer one, and the longer one adds a word
+    that names another school, or the two carry different college nicknames.
+
+    REFUSES ONLY. It never says two names agree, and it is silent (False) when it
+    has no evidence: the same nickname on both sides is one school written two
+    ways (``McNeese Cowboys`` / ``McNeese State Cowboys``), and a word that is not
+    a school word is a club's nickname (``Utah`` / ``Utah Mammoth``).
+    """
+    school_a, nickname_a = _school_and_nickname(name_a)
+    school_b, nickname_b = _school_and_nickname(name_b)
+    if len(school_a) > len(school_b):
+        school_a, school_b = school_b, school_a
+    base, longer = set(school_a), set(school_b)
+    extra = longer - base
+    if not base or not extra or not base <= longer:
+        return False
+    if nickname_a and nickname_a == nickname_b:
+        return False
+    if extra == {"state"} and school_a in _STATE_IS_OPTIONAL:
+        return False
+    if nickname_a and nickname_b:
+        return True
+    if school_b[: len(school_a) + 1] == (*school_a, "state"):
+        return True
+    if school_a in _ONE_WORD_SCHOOLS:
+        return True
+    return bool(base & _SCHOOL_PLACES) and bool(extra & _OTHER_SCHOOL_WORDS)
+
+
+def names_match_one_school(name_a: str, name_b: str) -> bool:
+    """:func:`names_match`, except that a partial school name is another school (#15647).
+
+    For the rails that write one game's id, start or score onto a row found by
+    name. `names_match` finds candidates and accepts ``South Dakota`` for ``South
+    Dakota State``; a rail that then writes needs the two to be one school. Same
+    answer as `names_match` for every pair that is not two schools.
+    """
+    return names_match(name_a, name_b) and not partial_school_name(name_a, name_b)
 
 
 def shared_token_rivals(name_a: str, name_b: str) -> bool:

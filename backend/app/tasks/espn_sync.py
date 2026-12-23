@@ -42,7 +42,9 @@ from app.utils.name_normalization import (
     expand_city_abbreviations as _expand_city_abbreviations,
     token_overlap_score as _team_name_match_score,
     names_match as _canonical_names_match,
+    names_match_one_school as _names_match_one_school,
     normalize_name as _normalize_name_canonical,
+    partial_school_name as _partial_school_name,
     shared_token_rivals as _shared_token_rivals,
 )
 from app.utils.nfl_team_matching import (
@@ -221,9 +223,28 @@ def _is_bare_mascot_hit(our_name: str, espn_name: str, espn_team) -> bool:
     return len(norm_ours.split()) == 1
 
 
+def _is_part_of_another_school(our_name: str, espn_team) -> bool:
+    """True when ESPN's school is only part of ours, or ours of ESPN's (#15647).
+
+    ESPN states the school (``location``) and the nickname (``name``) apart, so a
+    nickname no list knows cannot hide the difference. Our name ending in ESPN's
+    own nickname is one school written two ways ("McNeese State Cowboys").
+    """
+    school = getattr(espn_team, "location", None)
+    if not school or _is_bare_mascot_suffix(getattr(espn_team, "name", None), our_name):
+        return False
+    return _partial_school_name(our_name, school)
+
+
 def _espn_name_pair_matches(our_name: str, espn_name: str, espn_team) -> bool:
-    """Match one of our team names against one ESPN variant, refusing bare-mascot-only hits on non-pro teams (#15647)."""
-    if not _canonical_names_match(our_name, espn_name):
+    """Match one of our team names against one ESPN variant (#15647).
+
+    Refuses a bare-mascot-only hit on a non-pro team, and a school whose name is
+    only part of the other's (South Dakota / South Dakota State).
+    """
+    if not _names_match_one_school(our_name, espn_name):
+        return False
+    if _is_part_of_another_school(our_name, espn_team):
         return False
     if _is_bare_mascot_hit(our_name, espn_name, espn_team) and not _is_pro_espn_team(espn_team):
         return False
