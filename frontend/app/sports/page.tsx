@@ -651,12 +651,6 @@ export default function SportsPage() {
   // #14727 — which sections' folded games the reader has opened. Kept per
   // section, up here, so neither the 30 s poll nor a scroll page shuts one.
   const [openTucked, setOpenTucked] = useState<Record<string, boolean>>({});
-  // Cards still behind a shut row: the reader has not seen them, so the end card
-  // does not count them.
-  const foldedAway = gameSections.reduce(
-    (n, s) => (openTucked[s.key] ? n : n + splitTuckedGames(s.key, s.items).tucked.length),
-    0
-  );
 
   // =========================================================================
   // Section renderer (shared by game sections + Top Markets)
@@ -1031,10 +1025,11 @@ export default function SportsPage() {
                 </>
               ) : (
                 <div className="flex justify-center pt-4">
-                  {/* The count the reader actually saw — guarded, not loaded, and
-                      not the games still folded away (#14727). */}
+                  {/* The cards on the page — guarded, not loaded. Games behind a
+                      folded row count too: the card goes on to say this is every
+                      market in the feed (#14727). */}
                   <EndOfFeedCard
-                    count={guardedFeed.items.length - foldedAway + finishedSection.shown.length}
+                    count={guardedFeed.items.length + finishedSection.shown.length}
                     onRefresh={() => refreshFeed()}
                   />
                 </div>

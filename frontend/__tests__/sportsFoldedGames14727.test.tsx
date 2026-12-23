@@ -298,17 +298,26 @@ describe("the Sports page folds small leagues away (#14727)", () => {
     ]);
   });
 
-  test("the end card counts the cards the reader could see, not the folded ones", () => {
+  test("the end card counts every game on the page, so it agrees with the folded row above it", () => {
     show([
       game({ id: 1, away: "Lanterns", ...NHL }),
       game({ id: 2, away: "Kettles", ...AHL }),
       game({ id: 3, away: "Pinecones", ...LIIGA }),
     ]);
-    const endCount = () =>
-      container.querySelector('[data-testid="discover-empty-state"]')?.textContent?.match(/\d+/)?.[0];
-    expect(endCount()).toBe("1");
+    const endCard = () =>
+      container.querySelector('[data-testid="discover-empty-state"]')?.textContent ?? "";
+    // It goes on to say "that is every market in your feed", so a shut row may
+    // not be left out of the number.
+    expect(endCard()).toContain("3 cards explored");
     press(rows()[0]);
-    expect(endCount()).toBe("3");
+    expect(endCard()).toContain("3 cards explored");
+  });
+
+  test("with only folded games the end card still gives their number", () => {
+    show([game({ id: 2, away: "Kettles", ...AHL }), game({ id: 3, away: "Pinecones", ...LIIGA })]);
+    const card = container.querySelector('[data-testid="discover-empty-state"]');
+    expect(card?.textContent).toContain("2 cards explored");
+    expect(card?.getAttribute("data-empty-state-name")).toBe("end-of-feed");
   });
 
   test("the scroll marker is watched as soon as it is drawn, so a short page keeps loading", () => {
