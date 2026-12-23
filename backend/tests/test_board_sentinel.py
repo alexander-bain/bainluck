@@ -1053,7 +1053,12 @@ def test_repo_gap_targets_json_loads_cleanly_and_backend_mirror_matches():
     assert isinstance(loaded, dict)
     assert loaded.get("project_id") == "PVT_kwHOC0ai9c4Bp5gq"
     entries = bs._iter_gap_target_entries(loaded)
-    assert len(entries) == 17
+    assert len(entries) == 12
+    # Every row left is one nobody is working on, so one open issue owns them all:
+    # the Later list. The check itself then finds nothing to report while it is open.
+    assert {e["issue"] for e in entries} == {16390}
+    assert bs.check_evals_gap_targets(loaded, [_iss(16390)], {}) == []
+    assert len(bs.check_evals_gap_targets(loaded, [], {})) == len(entries)
 
     backend_dir = Path(bs.__file__).resolve().parents[2]
     repo_root = Path(bs.__file__).resolve().parents[3]

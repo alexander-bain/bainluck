@@ -11,7 +11,11 @@
  *   • Words only. A row that needs a measured figure gets it through `Figure`
  *     from the section whose record holds it, never typed here; a date is a
  *     `{placeholder}` that renders as a `<time>`.
- *   • Each row links the issue or pull request that owns the gap.
+ *   • Each row links the OPEN issue that owns the gap; a row nobody is working
+ *     on belongs to the Later list (`LATER_LIST_ISSUE`). The daily board check
+ *     (`backend/app/tasks/board_sentinel.py`) reports a row with a closed owner.
+ *   • A row leaves in two ways only: its sentence stops being true, or it moves
+ *     to another open owner.
  *   • A row whose fix is being built carries a PLANNED chip that names what it
  *     waits on — present tense, no promise of a date (ruling 142).
  *   • `GAPS_REVIEWED_AT` moves only when someone has gone through every row
@@ -19,7 +23,10 @@
  */
 
 import GAP_TARGETS_RAW from "@/lib/evals/data/gap-targets.json";
-import { issueRef, pullRef, type RepoRef } from "@/lib/evals/truth";
+import { issueRef, type RepoRef } from "@/lib/evals/truth";
+
+/** The open issue that owns every row nobody is working on: the Later list. */
+export const LATER_LIST_ISSUE = 16390;
 
 export interface GapTargetEntry {
   issue: number;
@@ -72,36 +79,14 @@ export const GAPS: readonly Gap[] = [
     ...targetFor("rare-pair-kinds"),
   },
   {
-    id: "code-reviewer",
-    text: "The AI code reviewer's study is not finished, so how often it catches a hidden mistake is not known yet.",
-    ...targetFor("code-reviewer"),
-  },
-  {
     id: "feed-reviewer",
     text: "The AI that looks over the top of the Discover feed each day has not been compared with people's judgments.",
     ...targetFor("feed-reviewer"),
   },
   {
-    id: "ranking-grades",
-    text: "No change to the order of the feed has been scored against people's grades.",
-    ...targetFor("ranking-grades"),
-    planned: { waitingOn: "the ranking scorer", ref: pullRef(12100) },
-  },
-  {
-    id: "matching-audit",
-    text: "Our full check of how markets are matched to events has no dated result since {since}.",
-    dates: { since: "2026-07" },
-    ...targetFor("matching-audit"),
-  },
-  {
     id: "time-before-result",
     text: "We do not yet show accuracy by how far ahead a forecast was made, such as a week or a day before the result.",
     ...targetFor("time-before-result"),
-  },
-  {
-    id: "chance-failures",
-    text: "Nothing measures how often a test fails by bad luck rather than a real problem.",
-    ...targetFor("chance-failures"),
   },
   {
     id: "cu-fact-labels",
@@ -112,7 +97,7 @@ export const GAPS: readonly Gap[] = [
     id: "cu-scorecard-numbers",
     text: "The scorecard for market understanding has no numbers yet.",
     ...targetFor("cu-scorecard-numbers"),
-    planned: { waitingOn: "two-person labels on the sealed set", ref: issueRef(13900) },
+    planned: { waitingOn: "two-person labels on the sealed set", ref: issueRef(LATER_LIST_ISSUE) },
   },
   {
     id: "cu-entity-linking",

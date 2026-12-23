@@ -55,7 +55,7 @@ import Figure from "@/components/evals/Figure";
 import TestLibrary from "@/components/evals/TestLibrary";
 import TestsForTheTests from "@/components/evals/TestsForTheTests";
 import { BreakagesPicture } from "@/components/evals/Topics";
-import { PROGRAM_PLANNED_KEYS, PROGRAM_TOP_PLANNED_KEYS } from "@/components/evals/TopScreen";
+import { PROGRAM_PLANNED_KEYS } from "@/components/evals/TopScreen";
 import Watchers from "@/components/evals/Watchers";
 import { fetchCalibration } from "@/lib/api";
 import { compactOutcomeCount, proofCohortFigures } from "@/lib/calibrationProofFigures";
@@ -63,7 +63,8 @@ import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, findBannedCopy } from "@/lib/copyBa
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import { calibrationFixture, calibrationFixtureBuckets } from "@/lib/evals/fixtures/calibration";
 import { forwardRecordView } from "@/lib/evals/forwardRecord";
-import { GAPS, GAP_TARGETS, GAPS_REVIEWED_AT } from "@/lib/evals/gaps";
+import { GAPS, GAP_TARGETS, GAPS_REVIEWED_AT, LATER_LIST_ISSUE } from "@/lib/evals/gaps";
+import { PROGRAM_ROWS } from "@/lib/evals/programRows";
 import { loadReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { loadRuns } from "@/lib/evals/runs";
 import { familyView, loadScoreboard, type Scoreboard } from "@/lib/evals/scoreboard";
@@ -194,14 +195,45 @@ describe("/evals S1 renders the shell", () => {
     const page = await mountPage();
     const rows = Array.from(page.querySelectorAll("[data-gap-id]"));
     expect(rows.map((r) => r.getAttribute("data-gap-id"))).toEqual(GAPS.map((g) => g.id));
-    expect(rows).toHaveLength(11);
-    const allProgramPlanned = [...PROGRAM_TOP_PLANNED_KEYS, ...PROGRAM_PLANNED_KEYS] as const;
-    expect(allProgramPlanned).toHaveLength(7);
+    expect(rows).toHaveLength(7);
+    expect(PROGRAM_PLANNED_KEYS).toHaveLength(5);
     const expectedIds = Array.from(
-      new Set([...GAPS.map((g) => g.id), ...allProgramPlanned, "at-least-once"])
+      new Set([...GAPS.map((g) => g.id), ...PROGRAM_PLANNED_KEYS, "at-least-once"])
     ).sort();
     expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(expectedIds);
-    expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain("#13897");
+    expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain(`#${LATER_LIST_ISSUE}`);
+    // A row nobody is working on belongs to the one open Later list, never to a closed issue.
+    expect(new Set(Object.values(GAP_TARGETS.gaps).map((g) => g.issue))).toEqual(new Set([LATER_LIST_ISSUE]));
+    expect(PROGRAM_ROWS.filter((r) => r.issue === LATER_LIST_ISSUE).map((r) => r.id)).toEqual([
+      "at-least-once",
+      "only-once",
+      "biggest-first",
+      "discover-mix",
+      "numbers-fresh",
+      "combined-probability",
+      "one-number-everywhere",
+      "settled-means-settled",
+      "props-as-story",
+      "words-on-page",
+      "right-picture",
+      "chart-covers-life",
+      "judge-earns-job",
+      "cu-facts",
+    ]);
+    // What has a dated reading now no longer reads as untested.
+    const gapWords = page.querySelector("#gaps")?.textContent ?? "";
+    for (const old of [
+      "by bad luck",
+      "scored against people's grades",
+      "study is not finished",
+      "has no dated result",
+    ]) {
+      expect(gapWords).not.toContain(old);
+    }
+    // Built but not published: the accuracy page has no such table until its next answer (#12517).
+    for (const id of ["time-before-result", "combined-probability"]) {
+      expect(page.querySelector(`[data-gap-id="${id}"]`)?.textContent).toContain(`#${LATER_LIST_ISSUE}`);
+    }
     for (const row of rows) {
       const id = row.getAttribute("data-gap-id")!;
       const entry = GAP_TARGETS.gaps[id];
@@ -302,8 +334,8 @@ describe("/evals S1 renders the shell", () => {
     expect(chip?.getAttribute("data-truth")).toBe("reviewed");
     expect(chip?.textContent?.startsWith(`LAST REVIEWED · ${REVIEWED_LABEL}`)).toBe(true);
     expect(chip?.querySelector("[data-age-days]")?.textContent).toBe("today");
-    const planned = page.querySelector('[data-gap-id="ranking-grades"] [data-planned-item]');
-    expect(planned?.textContent).toMatch(/PLANNED\s*waiting on the ranking scorer #12100/);
+    const planned = page.querySelector('[data-gap-id="cu-scorecard-numbers"] [data-planned-item]');
+    expect(planned?.textContent).toMatch(/PLANNED\s*waiting on two-person labels on the sealed set #16390/);
   });
 
   it("the gaps' age turns amber after two weeks without a review, and not before", async () => {
@@ -863,6 +895,20 @@ describe("S4: the test library", () => {
   });
 });
 
+describe("how often a test run fails by chance (#12518)", () => {
+  it("sits with the library, says what it counts, and claims no cause", async () => {
+    const page = await mountPage();
+    const box = page.querySelector('#test-library [data-testid="evals-chance-failures"]');
+    expect(box?.textContent?.replace(/\s+/g, " ")).toContain(
+      "In the seven days to Dec 22, 15 of 424 test runs on the main branch had a check fail and then pass on the same code: 3.5% of runs, with a likely range of 2.2–5.8%. 29 runs, or 6.8%, were run again."
+    );
+    expect(box?.textContent).toContain("it does not name the cause");
+    expect(box?.querySelector('[data-truth-chip][data-truth="last_run"] a')?.getAttribute("href")).toContain(
+      "/pull/16339#issuecomment-7956651422"
+    );
+  });
+});
+
 describe("S4: the tests for the tests", () => {
   const board = loadScoreboard() as Scoreboard;
   const study = loadReviewerStudy();
@@ -927,7 +973,14 @@ describe("S4: the tests for the tests", () => {
     expect(grid?.textContent).not.toMatch(/has not reviewed/);
     const full = page.querySelector('[data-testid="evals-reviewer-full-study"]');
     expect(full?.textContent?.replace(/\s+/g, " ")).toBe(
-      "The reviews started after these squares were recorded. The full study's first result came in at Nov 5, 11:48 PM PT, and each new result follows it on the same thread: results so far."
+      "The reviews ran after these squares were recorded. The full study's first result came in at Nov 5, 11:48 PM PT. See the first result."
+    );
+    const end = page.querySelector('[data-testid="evals-reviewer-study-end"]');
+    expect(end?.textContent?.replace(/\s+/g, " ")).toBe(
+      "The study ended on Nov 7. The reviewer caught the planted bug in 25 of 25 tries and let the healthy change through in 13 of 13 tries. 7 of 45 planned tries have no result: 3 reviews were lost on the way and 4 never ran. See the final count."
+    );
+    expect(end?.querySelector("a")?.getAttribute("href")).toBe(
+      "https://github.com/alexander-bain/bainluck/issues/12235#issuecomment-6708298211"
     );
     expect(full?.querySelector("time")?.getAttribute("dateTime")).toBe(study?.fullStudy?.firstResultAt);
     expect(full?.querySelector("a")?.getAttribute("href")).toBe(

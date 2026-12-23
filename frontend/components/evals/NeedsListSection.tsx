@@ -5,7 +5,10 @@ import Figure from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { EvalsGroupingsState } from "@/components/evals/useEvalsGroupings";
+import type { EvalsSearchState } from "@/components/evals/useEvalsSearch";
 import { NEEDS_LIST_COPY as COPY, STORY_COPY } from "@/lib/evals/copy";
+import { LATER_LIST_ISSUE } from "@/lib/evals/gaps";
+import { MATCHING_AUDIT } from "@/lib/evals/matchingAudit";
 import { libraryTruth, type Scoreboard } from "@/lib/evals/scoreboard";
 import {
   siblingFamilyExamTruth,
@@ -16,6 +19,15 @@ import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
 import { examTruth, PASSES, type TwinExam } from "@/lib/evals/twinExam";
+
+/** A number in a status line: always a `Figure`, printed the way the page prints counts. */
+function N({ truth, value, plain = false }: { truth: FigureTruth; value: number | string; plain?: boolean }) {
+  return (
+    <Figure truth={truth} value={String(value)} className={plain ? "" : "font-semibold text-text-primary"}>
+      {typeof value === "number" ? value.toLocaleString("en-US") : value}
+    </Figure>
+  );
+}
 
 function UnmeasuredLine({ issues }: { issues: readonly number[] }) {
   return (
@@ -43,10 +55,6 @@ function MatchingStatus({
   exam: TwinExam | null;
   board: Scoreboard | null;
 }) {
-  if (!exam && !board) {
-    return <UnmeasuredLine issues={[11951, 12516]} />;
-  }
-
   const matcherTruth = exam ? examTruth(exam) : null;
   const tries = exam ? PASSES.map((p) => exam.perPass[p].test) : [];
   const found = tries.length > 0 ? tries[0].perRelation.twin.recall.k : 0;
@@ -110,9 +118,79 @@ function MatchingStatus({
             {COPY.matchingListAfter}
           </span>
           <TruthChip truth={boardTruth} />
-          <RepoRefLink repoRef={issueRef(12516)} />
         </div>
       )}
+      <MatchingAuditLine />
+    </div>
+  );
+}
+
+/** The dated full check of how markets sit on their games (#12516). */
+function MatchingAuditLine() {
+  const a = MATCHING_AUDIT;
+  return (
+    <div
+      data-evals-matching-audit=""
+      data-truth-scope={a.truth.kind}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1"
+    >
+      <span>
+        {COPY.matchingAuditBefore} <N truth={a.truth} value={a.games} /> {COPY.matchingAuditGames}{" "}
+        <N truth={a.truth} value={a.twoOrMoreSources} /> {COPY.matchingAuditTwo}{" "}
+        <N truth={a.truth} value={a.oneSource} /> {COPY.matchingAuditOne}{" "}
+        <N truth={a.truth} value={a.noSource} /> {COPY.matchingAuditNone} {COPY.matchingAuditLinkBefore}{" "}
+        <N truth={a.truth} value={a.linkChecked} plain /> {COPY.matchingAuditLinkMiddle}{" "}
+        <N truth={a.truth} value={a.linkedRight} /> {COPY.matchingAuditLinkAfter} {COPY.matchingAuditLinkBefore}{" "}
+        <N truth={a.truth} value={a.seasonChecked} plain /> {COPY.matchingAuditLinkMiddle}{" "}
+        <N truth={a.truth} value={a.seasonComplete} /> {COPY.matchingAuditSeasonAfter} {COPY.matchingAuditKindsBefore}{" "}
+        <N truth={a.truth} value={a.kindsChecked} plain /> {COPY.matchingAuditKindsMiddle}{" "}
+        <N truth={a.truth} value={a.kindsComplete} /> {COPY.matchingAuditKindsAfter}
+      </span>
+      <TruthChip truth={a.truth} />
+      <RepoRefLink repoRef={issueRef(12516)} />
+    </div>
+  );
+}
+
+const SEARCH_EVALS_SOURCE = {
+  label: "Live Search grades",
+  href: "https://api.bainluck.com/api/evals/search",
+} as const;
+
+/** The live graded reading: how often the right result came first, by how often each search is typed. */
+function SearchStatus({ state }: { state?: EvalsSearchState }) {
+  if (!state || (state.status === "unavailable" && state.reason === "incomplete")) {
+    return <UnmeasuredLine issues={[14073]} />;
+  }
+  if (state.status !== "ready") {
+    return (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-secondary">
+        <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
+        <span>{state.status === "loading" ? COPY.searchLoading : COPY.searchUnavailable}</span>
+        <RepoRefLink repoRef={issueRef(14073)} />
+      </div>
+    );
+  }
+  const { practice, as_of } = state.data;
+  const truth: FigureTruth = {
+    kind: state.refreshError ? "last_run" : "live",
+    asOf: as_of,
+    source: SEARCH_EVALS_SOURCE,
+  };
+  const rightPct = `${((100 * practice.right_first) / practice.total_weight).toFixed(1)}%`;
+  return (
+    <div
+      data-truth-scope={truth.kind}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-secondary"
+    >
+      <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
+      <span>
+        {COPY.searchBefore} <N truth={truth} value={practice.graded} plain /> {COPY.searchOf}{" "}
+        <N truth={truth} value={practice.searches} plain /> {COPY.searchMiddle} <N truth={truth} value={rightPct} />{" "}
+        {COPY.searchAfter}
+      </span>
+      <TruthChip truth={truth} />
+      <RepoRefLink repoRef={issueRef(14073)} />
     </div>
   );
 }
@@ -461,17 +539,19 @@ export default function NeedsListSection({
   siblingExam,
   board,
   groupingsState,
+  searchEvalState,
 }: {
   exam: TwinExam | null;
   siblingExam: SiblingFamilyExam | null;
   board: Scoreboard | null;
   groupingsState?: EvalsGroupingsState;
+  searchEvalState?: EvalsSearchState;
 }) {
   const rows = [
     {
       id: "search",
       ...COPY.items.search,
-      status: <UnmeasuredLine issues={[14073]} />,
+      status: <SearchStatus state={searchEvalState} />,
     },
     {
       id: "card-quality",
@@ -481,12 +561,12 @@ export default function NeedsListSection({
     {
       id: "visual-variety",
       ...COPY.items.visualVariety,
-      status: <UnmeasuredLine issues={[14075, 14080]} />,
+      status: <UnmeasuredLine issues={[LATER_LIST_ISSUE]} />,
     },
     {
       id: "discover-order",
       ...COPY.items.discoverOrder,
-      status: <UnmeasuredLine issues={[11937]} />,
+      status: <UnmeasuredLine issues={[LATER_LIST_ISSUE]} />,
     },
     {
       id: "grouping-creativity",

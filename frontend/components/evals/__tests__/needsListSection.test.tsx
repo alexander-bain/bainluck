@@ -20,22 +20,33 @@ jest.mock("@/lib/api", () => ({
   ...jest.requireActual("@/lib/api"),
   fetchCalibration: jest.fn(),
   fetchEvalsGroupings: jest.fn(),
+  fetchEvalsSearch: jest.fn(),
 }));
 
 import EvalsPage from "@/app/evals/page";
 import NeedsListSection from "@/components/evals/NeedsListSection";
-import { fetchCalibration, fetchEvalsGroupings } from "@/lib/api";
+import { fetchCalibration, fetchEvalsGroupings, fetchEvalsSearch } from "@/lib/api";
 import { calibrationFixture } from "@/lib/evals/fixtures/calibration";
 import { scanEvalsDom } from "@/lib/evals/scanEvalsDom";
 import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
 import { libraryTruth, loadScoreboard } from "@/lib/evals/scoreboard";
 import { loadSiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
+import { MATCHING_AUDIT } from "@/lib/evals/matchingAudit";
 import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import { loadExam } from "@/lib/evals/twinExam";
 
 const fetchCalibrationMock = fetchCalibration as jest.Mock;
 const fetchEvalsGroupingsMock = fetchEvalsGroupings as jest.Mock;
+const fetchEvalsSearchMock = fetchEvalsSearch as jest.Mock;
+
+/** Made-up grades: 41 of 50 typed searches had the right result first. */
+const SEARCH_GRADES = {
+  as_of: "2024-06-16T08:00:00Z",
+  weighted_by: "search_count",
+  practice: { searches: 12, graded: 11, total_weight: 50, right_first: 41, wrong_first: 6, unclear: 2, nothing_shown: 1 },
+  held_back: { searches: 4, graded: 0 },
+};
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -67,6 +78,8 @@ describe("/evals eight needs list (#14083)", () => {
       kill: 24,
       keep_rate: 18 / 42,
     });
+    fetchEvalsSearchMock.mockReset();
+    fetchEvalsSearchMock.mockResolvedValue(SEARCH_GRADES);
   });
 
   afterEach(async () => {
@@ -107,11 +120,21 @@ describe("/evals eight needs list (#14083)", () => {
       expect(example?.textContent).toContain("For example");
     }
 
-    for (const unmeasuredId of ["search", "visual-variety", "discover-order"]) {
+    for (const unmeasuredId of ["visual-variety", "discover-order"]) {
       const row = section?.querySelector(`[data-evals-need="${unmeasuredId}"]`);
-      expect(row?.textContent).toContain("not measured yet");
+      expect(row?.textContent).toContain("not measured yet#16390");
       expect(row?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
     }
+
+    // Search shows the live graded reading, counted by how often each search is typed (#14073).
+    const search = section?.querySelector('[data-evals-need="search"]');
+    expect(search?.textContent).toContain(
+      "A person graded the first result for 11 of 12 searches. Counted by how often each is typed, the right one came first 82.0% of the time.",
+    );
+    expect(search?.querySelector('[data-truth-chip][data-truth="live"]')?.getAttribute("data-as-of")).toBe(
+      SEARCH_GRADES.as_of,
+    );
+    expect(search?.textContent).not.toContain("not measured yet");
 
     const speed = section?.querySelector('[data-evals-need="speed"]');
     expect(speed?.textContent).toContain("3.6% (7,233 of 202,521, highest day 4.7%)");
@@ -160,7 +183,12 @@ describe("/evals eight needs list (#14083)", () => {
       Array.from(matching?.querySelectorAll('[data-truth-chip][data-truth="last_run"]') ?? []).map((el) =>
         el.getAttribute("data-as-of"),
       ),
-    ).toEqual([exam.recordedAt, libraryTruth(board).asOf]);
+    ).toEqual([exam.recordedAt, libraryTruth(board).asOf, MATCHING_AUDIT.truth.asOf]);
+    const audit = matching?.querySelector("[data-evals-matching-audit]");
+    expect(Array.from(audit?.querySelectorAll("[data-evals-figure]") ?? []).map((f) => f.textContent)).toEqual([
+      "128", "67", "58", "3", "10", "10", "5", "2", "3", "0",
+    ]);
+    expect(audit?.textContent).toContain("128 games on the Sports page: 67 had numbers from two or more sources");
     expect(matching?.textContent).not.toContain("not measured yet");
 
     const coverage = section?.querySelector('[data-evals-need="coverage"]');
@@ -178,14 +206,32 @@ describe("/evals eight needs list (#14083)", () => {
     expect(scan.figuresInPlanned).toEqual([]);
   });
 
-  it("falls back cleanly to 'not measured yet' if exam records cannot be read", async () => {
+  it("falls back cleanly to 'not measured yet' if exam records cannot be read, and the dated matching check stays", async () => {
     const page = await mount(<NeedsListSection exam={null} siblingExam={null} board={null} />);
     const groupings = page.querySelector('[data-evals-need="grouping-creativity"]');
     const matching = page.querySelector('[data-evals-need="matching"]');
     expect(groupings?.textContent).toContain("not measured yet");
-    expect(matching?.textContent).toContain("not measured yet");
     expect(groupings?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
-    expect(matching?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
+    expect(matching?.querySelectorAll("[data-evals-figure]")).toHaveLength(10);
+    expect(matching?.querySelector("[data-evals-matching-audit]")).not.toBeNull();
+  });
+
+  it("Search says it is loading, or cannot be read, and only a read with no grades says not measured yet", async () => {
+    const states = [
+      [{ status: "loading" }, "loading…"],
+      [{ status: "unavailable", reason: "error" }, "not available right now"],
+      [{ status: "unavailable", reason: "incomplete" }, "not measured yet"],
+    ] as const;
+    for (const [searchEvalState, words] of states) {
+      const page = await mount(
+        <NeedsListSection exam={null} siblingExam={null} board={null} searchEvalState={searchEvalState} />,
+      );
+      const row = page.querySelector('[data-evals-need="search"]');
+      expect(row?.textContent).toContain(words);
+      expect(row?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
+      await act(async () => root?.unmount());
+      host?.remove();
+    }
   });
 
   it("renders live owner Keep/Kill totals when ready and 'not available' when unavailable", async () => {

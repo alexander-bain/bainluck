@@ -157,9 +157,9 @@ describe("evals freshness registry (Call 572)", () => {
     expect(watcherItem.note).toContain(`${health.overdue} overdue`);
   });
 
-  it("tracks all 17 committed /evals files and keeps watcher group unavailable while 3 lack receipts", () => {
+  it("tracks all 19 committed /evals files and keeps watcher group unavailable while 3 lack receipts", () => {
     const report = evaluateEvalsFreshness(PINNED_NOW, buildDefaultEvalSources());
-    expect(report.counts.total).toBe(17);
+    expect(report.counts.total).toBe(19);
     expect(report.counts.unavailable).toBe(1); // watchers: 9 fresh, 0 overdue, 3 missing
     // Partial coverage (9 fresh, 0 overdue, 3 missing) must stay unavailable at group level.
     expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("unavailable");
@@ -235,6 +235,10 @@ describe("evals freshness registry (Call 572)", () => {
       { encoding: "utf8" }
     );
     const parsed = JSON.parse(out);
+    // The script keeps its own copy of the list: same records, same dates.
+    expect(
+      parsed.entries.map((e: { id: string; evidenceDate: string }) => [e.id, e.evidenceDate]).sort()
+    ).toEqual(buildDefaultEvalSources().map((e) => [e.id, e.evidenceDate]).sort());
     expect(parsed.entries.find((e: { id: string }) => e.id === "watchers").status).toBe("unavailable");
     expect(parsed.entries.find((e: { id: string }) => e.id === "speed").ownerLane).toBe("Builder E");
     expect(parsed.watcherSummary).toMatchObject({ fresh: 9, overdue: 0, missing: 3, status: "unavailable" });

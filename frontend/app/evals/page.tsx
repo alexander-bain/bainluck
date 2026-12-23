@@ -213,7 +213,13 @@ export default function EvalsPage() {
             {STORY_COPY.recordSummary}
           </summary>
           <div className="space-y-8 pt-6">
-            <NeedsListSection exam={EXAM} siblingExam={SIBLING_EXAM} board={SCOREBOARD} groupingsState={groupingsState} />
+            <NeedsListSection
+              exam={EXAM}
+              siblingExam={SIBLING_EXAM}
+              board={SCOREBOARD}
+              groupingsState={groupingsState}
+              searchEvalState={searchEvalState}
+            />
             <LadderSection
               ladderGradesState={ladderGradesState}
               searchEvalState={searchEvalState}
@@ -233,7 +239,7 @@ export default function EvalsPage() {
             >
               <RunTimeline runs={RUNS} />
             </EvalsSection>
-            {REVIEWER_STUDY && <TestsForTheTests board={null} study={REVIEWER_STUDY} />}
+            {REVIEWER_STUDY && <TestsForTheTests board={null} study={REVIEWER_STUDY} results={REVIEWER_RESULTS} />}
             {SCOREBOARD && (
               <TestLibrary board={SCOREBOARD}>
                 <BiteMeter board={SCOREBOARD} />
