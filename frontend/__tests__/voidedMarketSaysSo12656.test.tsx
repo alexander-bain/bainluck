@@ -36,9 +36,10 @@ jest.mock("@/components/Analytics", () => ({
 }));
 
 import FuturesDetailPage from "../app/futures/[id]/page";
+import FuturesCard from "@/components/FuturesCard";
 import { outcomeRowVerdict } from "@/components/futures/OutcomeRow";
 import { VOIDED_LABEL } from "@/lib/settledResultDisplay";
-import type { SettlementDisplay } from "@/lib/types";
+import type { FuturesMarket, SettlementDisplay } from "@/lib/types";
 
 const VOID: SettlementDisplay = { verdict: "void", basis: "venue_voided" };
 const UNKNOWN: SettlementDisplay = { verdict: "unknown", basis: "stepped_payout_series" };
@@ -101,6 +102,12 @@ function draw(home: Leg, away: Leg): string {
   return renderToStaticMarkup(<FuturesDetailPage params={{ id: "12656" }} />);
 }
 
+/** The same market as a card in a reader's pinned list, which is fed the same answer. */
+function drawInTheList(home: Leg, away: Leg): string {
+  draw(home, away);
+  return renderToStaticMarkup(<FuturesCard market={mockMarket as FuturesMarket} isPinned />);
+}
+
 /** The words in the first element with this test id, or null when it is not drawn. */
 function words(html: string, id: string): string | null {
   const m = new RegExp(`data-testid="${id}"[^>]*>([^<]*)<`).exec(html);
@@ -143,6 +150,36 @@ describe("a voided market", () => {
     expect(h).not.toContain('data-testid="hero-resolved-name"');
     expect(words(h, "hero-result-unknown")).toBe(VOIDED_LABEL);
     expect(outcomeRowVerdict({ is_winner: true, resolution_source: "game_score", settlement_display: VOID }, true)).toBeNull();
+  });
+});
+
+describe("a voided market in a reader's pinned list", () => {
+  it("says the ruled words once, with both names and no chance", () => {
+    const h = drawInTheList({ chance: null, says: VOID }, { chance: null, says: VOID });
+    expect(h.split(VOIDED_LABEL)).toHaveLength(2);
+    expect(h).toContain("Harbor Gulls");
+    expect(h).toContain("Pine Owls");
+    expect(h).not.toMatch(/\d%/);
+    expect(h).not.toContain('role="progressbar"');
+  });
+
+  it("puts no ✓ beside a side our own grader had picked", () => {
+    const guess = { source: "binary_higher_wins", says: VOID };
+    const h = drawInTheList({ chance: null, won: true, ...guess }, { chance: null, won: false, ...guess });
+    expect(h).toContain(VOIDED_LABEL);
+    expect(h).not.toContain("✓");
+  });
+
+  it("leaves a graded card and an unknown one as they were", () => {
+    const graded = drawInTheList(
+      { chance: 1, won: true, source: "api_settlement" },
+      { chance: 0, won: false, source: "api_settlement" },
+    );
+    expect(graded).toContain("Won");
+    expect(graded).toContain("Lost");
+    const unknown = drawInTheList({ chance: 0.47, says: UNKNOWN }, { chance: 0.53, says: UNKNOWN });
+    expect(unknown).toContain("47%");
+    for (const h of [graded, unknown]) expect(h).not.toContain("Voided");
   });
 });
 

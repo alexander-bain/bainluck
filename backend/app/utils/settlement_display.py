@@ -48,7 +48,8 @@ One more market is covered, by its own function: a Kalshi market the venue
 itself VOIDED (`voided_market_display`, #12656). There the venue's word is
 stored, so the row does not say unknown. It says void.
 
-Pure module: imports only `resolution_authority`, no DB or network.
+Pure module: imports only `resolution_authority` and the void's names from
+`kalshi_resolution_window`, no DB or network.
 """
 
 from __future__ import annotations
@@ -57,6 +58,11 @@ from collections.abc import Iterable, Mapping
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
+from app.utils.kalshi_resolution_window import (
+    KALSHI_MARKET_SOURCE,
+    KALSHI_RESOLVED_STATUS,
+    VENUE_VOIDED_METADATA_KEY,
+)
 from app.utils.resolution_authority import KNOWN_SOURCES, is_authoritative
 
 # Mirror of `RETRACTION_SOURCE` in `app/utils/kalshi_fabricated_loss.py` and of
@@ -112,12 +118,15 @@ def voided_market_display(
     does not count: it says who won the game, not what the market paid.
     """
     if (
-        getattr(market, "source", None) != "kalshi"
-        or getattr(market, "status", None) != "resolved"
+        getattr(market, "source", None) != KALSHI_MARKET_SOURCE
+        or getattr(market, "status", None) != KALSHI_RESOLVED_STATUS
     ):
         return None
     metadata = getattr(market, "market_metadata", None)
-    if not isinstance(metadata, Mapping) or metadata.get("venue_voided") is not True:
+    if (
+        not isinstance(metadata, Mapping)
+        or metadata.get(VENUE_VOIDED_METADATA_KEY) is not True
+    ):
         return None
     if any(is_authoritative(getattr(o, "resolution_source", None)) for o in outcomes):
         return None

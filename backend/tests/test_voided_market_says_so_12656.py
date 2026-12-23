@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.routes.futures import _format_market_detail
+from app.utils.kalshi_resolution_window import derive_venue_void
 from app.utils.settlement_display import voided_market_display
 
 STAMP = datetime(2020, 2, 14, 18, tzinfo=UTC)
@@ -161,6 +162,23 @@ def test_a_series_that_pays_in_steps_stays_unknown(series):
 def test_only_a_settled_kalshi_market_with_the_note_is_void(change):
     market = _market(**change)
     assert voided_market_display(market, market.outcomes) is None
+
+
+@pytest.mark.parametrize(
+    "status, result, voided",
+    [
+        ("finalized", "scalar", True),
+        ("closed", "", False),
+        ("determined", "", False),
+        ("active", "", False),
+        ("finalized", None, False),
+        ("finalized", "no", False),
+    ],
+)
+def test_a_market_that_only_closed_never_gets_the_note(status, result, voided):
+    """The writer's own rule, held here because a wrong note is now a wrong word on
+    a page: trading has stopped and no result is in yet is not a void."""
+    assert derive_venue_void([status, status], [result, result]).voided is voided
 
 
 @pytest.mark.parametrize(

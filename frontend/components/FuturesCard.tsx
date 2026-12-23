@@ -26,6 +26,7 @@ import { AsOfStamp } from "@/components/AsOfStamp";
 // per branch is exactly how that surface drifted, so this card calls the one function
 // instead of growing a private second copy of the rule.
 import { outcomeRowVerdict } from "@/components/futures/OutcomeRow";
+import { isVoided, VOIDED_LABEL } from "@/lib/settledResultDisplay";
 import { PinIcon } from "@/components/PinButton";
 import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 import { categoryKeyLabel } from "@/lib/sportCategories";
@@ -124,6 +125,9 @@ export default function FuturesCard({
   const pinNote = useFirstTapNote("pin");
   const outcomes = market.top_outcomes || market.outcomes || [];
   const isResolved = market.status === "resolved";
+  // #12656 (175: A) — a pinned market the venue voided: the names, and the ruled
+  // words once. No number, no bar, and no ✓ from a grader of our own.
+  const voided = isResolved && outcomes.length > 0 && outcomes.every(isVoided);
   // #6018: the footer pip's subject. Derived off the same row pick as `outcomes`
   // above, so the age covers exactly what is drawn beneath it.
   const pricesAsOf = renderedPricesAsOf(market);
@@ -308,6 +312,15 @@ export default function FuturesCard({
               <span className="min-w-0 truncate">{listing}</span>
               <span aria-hidden className="flex-shrink-0">›</span>
             </p>
+          ) : voided ? (
+            <div className="flex-grow space-y-2" data-testid="futures-card-voided">
+              {topOutcomes.map((row) => (
+                <p key={row.outcome.id} className="truncate text-sm text-text-secondary">
+                  {row.displayName}
+                </p>
+              ))}
+              <p className="text-xs font-medium text-text-primary">{VOIDED_LABEL}</p>
+            </div>
           ) : (
           /* Top Outcomes — staggered entrance */
           <motion.div
