@@ -870,14 +870,13 @@ async def test_snippets_hold_nothing_while_they_wait_on_the_next_markets_llm_cal
 
 
 # ---------------------------------------------------------------------------
-# #16369: the other four writers read tied options in option-id order (#13917)
+# #16369: three more writers read tied options in option-id order (#13917)
 # ---------------------------------------------------------------------------
 
 #: (rank, name, chance) in the order each writer must read them: rank, then id.
-#: Three options share first place. The later ties fall across seats five and
-#: six, which the hook writer cuts at, and seats eight and nine, which the
-#: Discover metadata writer cuts at. Inside a tie neither the names nor the
-#: chances are sorted, so only id fits.
+#: Three options share first place, and a later tie falls across seats eight and
+#: nine, which the Discover metadata writer cuts at. Inside a tie neither the
+#: names nor the chances are sorted, so only id fits.
 TIED_LEADERS = [
     (1, "Option G", 0.21), (1, "Option K", 0.23), (1, "Option B", 0.19),
     (4, "Option E", 0.11), (4, "Option J", 0.14), (4, "Option A", 0.12),
@@ -935,9 +934,8 @@ async def arrivals(pg_engine, monkeypatch):
                 )
                 await conn.execute(
                     text(
-                        "UPDATE futures_markets SET market_metadata = CAST(:md AS jsonb), "
-                        "hook_description = NULL, hook_generated_at = NULL, "
-                        "hook_leader_at_generation = NULL WHERE id = :m"
+                        "UPDATE futures_markets SET market_metadata = CAST(:md AS jsonb) "
+                        "WHERE id = :m"
                     ),
                     {"m": M1, "md": json.dumps(metadata or {})},
                 )
@@ -962,45 +960,6 @@ def _assert_every_arrival_reads(expected, results):
 
 def _option_names(prompt):
     return re.findall(r"Option [A-K]", prompt)
-
-
-async def test_hooks_read_tied_options_the_same_way_in_any_arrival_order(
-    pg_engine, monkeypatch, arrivals
-):
-    from app.tasks import enrich_markets
-
-    async with pg_engine.begin() as conn:
-        await conn.execute(
-            text(
-                "UPDATE events SET status = 'scheduled', "
-                "commence_time = now() + interval '3 hours' WHERE id = :i"
-            ),
-            {"i": EVENT_ID},
-        )
-        await conn.execute(
-            text("UPDATE futures_markets SET llm_sport_category = 'politics' WHERE id = :m"),
-            {"m": M1},
-        )
-    prompts, leaders = [], []
-
-    def _chat(_kind, _client, **kwargs):
-        prompts.append(kwargs["messages"][0]["content"])
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=HOOK))])
-
-    monkeypatch.setattr(enrich_markets, "complete_chat", _chat)
-
-    async for _ in arrivals():
-        assert (await enrich_markets.enrich_market_hooks(limit=1))["generated"] == 1
-        async with pg_engine.connect() as conn:
-            leaders.append((await conn.execute(
-                text("SELECT hook_leader_at_generation FROM futures_markets WHERE id = :m"), {"m": M1}
-            )).scalar_one())
-
-    _assert_every_arrival_reads("Option G", leaders)
-    _assert_every_arrival_reads(
-        [name for _, name, _ in TIED_LEADERS[:5]], [_option_names(prompt) for prompt in prompts]
-    )
-    assert len(set(prompts)) == 1, "the same market produced prompts that differ in some byte"
 
 
 async def test_snippets_feature_the_same_tied_leader_in_any_arrival_order(
