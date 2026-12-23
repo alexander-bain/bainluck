@@ -29,6 +29,7 @@ from app.models import (
     Sport,
     Team,
 )
+from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db, OddsAPIService
 from app.services.futures_chart_cache import (
     LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD,
@@ -974,12 +975,13 @@ async def debug_sport_mapping(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/available")
-async def get_available_futures():
+async def get_available_futures(request: Request):
     """
     Get list of sports with futures markets available from The Odds API.
 
-    Useful for discovering what futures can be tracked.
+    Requires admin auth (makes a direct Odds API call).
     """
+    _check_admin_secret(request=request)
     try:
         service = OddsAPIService()
         sports = await service.get_sports_with_outrights()
@@ -998,7 +1000,7 @@ async def get_available_futures():
             "count": len(sports),
         }
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Error fetching from Odds API: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"Error fetching from Odds API: {type(e).__name__}")
 
 
 # ── /movers: why "Biggest Movers" cost 11 s of database time to produce ten
@@ -1768,13 +1770,15 @@ async def get_futures_movers(
 @router.get("/live/{sport_key}")
 async def get_live_futures(
     sport_key: str,
+    request: Request,
 ):
     """
-    Fetch live futures odds directly from The Odds API.
+    Fetch live futures odds directly from The Odds API. Requires admin auth.
 
     Bypasses the database for real-time data. Useful for debugging
     or when you need the absolute latest odds.
     """
+    _check_admin_secret(request=request)
     try:
         service = OddsAPIService()
         api_response = await service.get_futures_odds(sport_key)
@@ -1801,7 +1805,7 @@ async def get_live_futures(
             "bookmaker_count": len(markets),
         }
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Error fetching from Odds API: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"Error fetching from Odds API: {type(e).__name__}")
 
 
 @router.get("/canonical-keys")

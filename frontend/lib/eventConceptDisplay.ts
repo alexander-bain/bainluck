@@ -250,7 +250,8 @@ export function childLeader(
 const STAGE_SETTLED_FLOOR = 0.9;
 
 /** L2-175 Item 2b: the graded winner of a settled single-winner child (a completed
- *  Tour de France stage), or null when it is genuinely live/undecided. Prefers
+ *  Tour de France stage), or null when it is live/undecided or settled without a
+ *  grade. Prefers
  *  authoritative signals — the backend `graded_winner` (#249 Item 4c) or an outcome
  *  flagged `won` on a settled child — then falls back to the impossible-live tell
  *  above so a completed stage never renders two riders at 90%+ even before the
@@ -268,7 +269,9 @@ export function stageGradedWinner(
   const ranked = [...outs].sort((a, b) => (b.probability ?? -1) - (a.probability ?? -1));
   const top = ranked[0];
   const second = ranked[1];
-  if (child.settled === true) return top ? { name: top.name } : null;
+  // #11655: finished with no grade names nobody. Price order is not a result (a
+  // dead heat can leave every priced row at 0, and the first row is a loser).
+  if (child.settled === true) return null;
   // Impossible-live: two outcomes both at/above the extreme floor → stale/settled.
   if (
     top &&

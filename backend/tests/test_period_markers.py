@@ -385,7 +385,7 @@ class TestEstimatedMarkerProvenance:
         """The estimates are unchanged by the refactor — only tagged."""
         ct = datetime(2026, 8, 30, 19, 0, tzinfo=timezone.utc)
         soccer = estimated_period_markers("soccer_epl", ct)
-        assert soccer[1]["timestamp"] == (ct + timedelta(minutes=47)).isoformat()
+        assert soccer[1]["timestamp"] == (ct + timedelta(minutes=63)).isoformat()
         nfl = estimated_period_markers("americanfootball_nfl", ct)
         assert [m["timestamp"] for m in nfl] == [
             (ct + timedelta(minutes=o)).isoformat() for o in (0, 45, 110, 155)

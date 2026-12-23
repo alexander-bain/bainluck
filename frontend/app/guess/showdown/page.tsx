@@ -25,7 +25,7 @@ import {
 } from "@/lib/guess/rodeo";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
 import { useRodeoDeck, type ServedDeckSourceState } from "@/lib/guess/rodeoServed";
-import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
+import { loadCardsSeenHere, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
 import {
   createShowdownRound,
   fetchShowdownRound,
@@ -248,7 +248,7 @@ function ShowdownGame({
 
   const [seen, setSeen] = useState<string[]>([]);
   useEffect(() => {
-    const remembered = [...loadRodeo().plays.map((p) => p.cardId), ...loadShowdownSeen()];
+    const remembered = loadCardsSeenHere();
     if (remembered.length > 0) setSeen((now) => [...remembered, ...now]);
   }, []);
 
@@ -325,7 +325,7 @@ function ShowdownGame({
     setDealing(true);
     setSubmitError(null);
     try {
-      const created = await createShowdownRound(nextRoundId);
+      const created = await createShowdownRound(nextRoundId, seen);
       if (created.cards.length !== SHOWDOWN_CARDS || created.cards.some((c) => !hasRodeoCardWords(c))) {
         throw new Error("Served round held a card without words.");
       }
@@ -372,7 +372,7 @@ function ShowdownGame({
     } finally {
       setDealing(false);
     }
-  }, [dealing, names, readLabel, rememberShownCard, startLocalRound, typed.length]);
+  }, [dealing, names, readLabel, rememberShownCard, seen, startLocalRound, typed.length]);
 
   const show = useCallback(() => {
     const firstPlayerGuess = guesses[0] ?? PURE_LUCK_GUESS;
@@ -416,6 +416,7 @@ function ShowdownGame({
           nickname: names[sIdx],
           guesses: seatGuesses,
           seatToken: serverRound.seatTokens[sIdx],
+          seenIds: seen,
         });
         if (requestAuthKey !== currentAuthKeyRef.current) return;
         confirmed = sIdx + 1;
@@ -460,7 +461,7 @@ function ShowdownGame({
         setSubmitting(false);
       }
     }
-  }, [auth, authUserKey, guesses, index, names, serverRound, submitting]);
+  }, [auth, authUserKey, guesses, index, names, seen, serverRound, submitting]);
 
   const advanceServerCard = useCallback(() => {
     if (!serverRound) return;

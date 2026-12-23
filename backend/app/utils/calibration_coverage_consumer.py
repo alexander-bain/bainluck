@@ -254,6 +254,27 @@ def coverage_census_for_payload(
     )
 
 
+def _public_settled_fields(payload):
+    """Unwrap only the two public summaries from this exact cache generation."""
+    paired = payload.get("paired_accuracy") if isinstance(payload, Mapping) else None
+    if not isinstance(paired, Mapping) or "settled_readout" not in paired:
+        return payload
+    block = dict(paired)
+    fields = block.pop("settled_readout")
+    out = {**payload, "paired_accuracy": block}
+    generation = block.get("published_with_generated_at")
+    keys = ("by_horizon", "blended_vs_sources")
+    if (
+        generation
+        and generation == payload.get("generated_at")
+        and isinstance(fields, Mapping)
+        and all(isinstance(fields.get(k), dict) for k in keys)
+    ):
+        for key in keys:
+            out.setdefault(key, fields[key])
+    return out
+
+
 def attach_coverage_census(
     payload: Any,
     *,
@@ -262,12 +283,12 @@ def attach_coverage_census(
 ) -> Any:
     """:func:`coverage_census_for_payload`, applied. Returns the payload to serve.
 
-    Copy-on-write and single-key: the input mapping is never mutated, and the
-    returned dict differs from it in ``calibration_coverage_census`` or not at
-    all. Never raises — a supporting census must not be able to break the
-    payload it supports, which is the same rule the builder's own read of the
+    Copy on write. Unwrap any same-generation game readout first, then
+    replace only the census when the independent evidence permits. Never raises.
+    A supporting census must not be able to break the payload it supports, which is the same rule the builder's own read of the
     reachability rail follows.
     """
+    payload = _public_settled_fields(payload)
     try:
         census = coverage_census_for_payload(payload, published=published, cursor=cursor)
     except Exception:  # noqa: BLE001 — never the reason the page is down

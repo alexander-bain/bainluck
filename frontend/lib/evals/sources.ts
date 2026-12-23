@@ -212,7 +212,7 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     id: "matching-reconciliation-newest-run",
     label: "Matching check, newest run on GitHub",
     date: "2026-12-22",
-    href: `${REPO}/issues/10523#issuecomment-7972967398`,
+    href: `${REPO}/issues/10523#issuecomment-7981103167`,
     usedBy: ["watchers"],
   },
   {

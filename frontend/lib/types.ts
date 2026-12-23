@@ -2841,6 +2841,8 @@ export interface GolfTournamentDetailResponse {
     venue: string | null;
     location: string | null;
     schedule_status: string | null;
+    /** #9212 — see `FeedTournamentData.champion`. */
+    champion?: string | null;
     commence_time: string | null;
     resolution_date: string | null;
   };

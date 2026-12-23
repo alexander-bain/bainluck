@@ -656,26 +656,36 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     return market.outcomes;
   }, [market?.outcomes, market?.status, market?.market_type, market?.mutually_exclusive]);
 
+  // #15366: "Last move" is offered only when some row in the table can print one,
+  // shown or behind "Show more". If a refresh takes the last move away while the
+  // reader is sorting by it, the table falls back to probability.
+  const canSortByMove = normalizedOutcomes.some((o) =>
+    outcomeRowPrintsMove(o, market?.status === "resolved"),
+  );
+  const moveSortGone = sortField === "change" && !canSortByMove;
+  const activeSortField: SortField = moveSortGone ? "probability" : sortField;
+  const activeSortDirection: SortDirection = moveSortGone ? "desc" : sortDirection;
+
   const sortedOutcomes = useMemo(() => {
     if (normalizedOutcomes.length === 0) return [];
     const resolved = market?.status === "resolved";
     if (
       !userChoseSort &&
       !resolved &&
-      sortField === "probability" &&
-      sortDirection === "desc" &&
+      activeSortField === "probability" &&
+      activeSortDirection === "desc" &&
       numericalScaleOrderIndices(normalizedOutcomes, { marketType: market?.market_type }) !== null
     ) {
       return orderByNumericalScale(normalizedOutcomes, { marketType: market?.market_type });
     }
     return sortFuturesOutcomes(
       normalizedOutcomes,
-      sortField,
-      sortDirection,
+      activeSortField,
+      activeSortDirection,
       resolved,
       tieRanks,
     );
-  }, [normalizedOutcomes, market?.status, market?.market_type, tieRanks, sortField, sortDirection, userChoseSort]);
+  }, [normalizedOutcomes, market?.status, market?.market_type, tieRanks, activeSortField, activeSortDirection, userChoseSort]);
 
   // #2831: a two-outcome market prints both sides of one question, so the pair is
   // decided ONCE — here, over `market.outcomes` — and looked up per row by id.
@@ -1024,8 +1034,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
 
   const toggleSort = (field: SortField) => {
     setUserChoseSort(true);
-    if (sortField === field) {
-      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+    if (activeSortField === field) {
+      setSortField(field);
+      setSortDirection(activeSortDirection === "asc" ? "desc" : "asc");
     } else {
       setSortField(field);
       setSortDirection(field === "name" ? "asc" : "desc");
@@ -2236,26 +2247,28 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           <SortButton
             label="Probability"
             field="probability"
-            currentField={sortField}
-            direction={sortDirection}
+            currentField={activeSortField}
+            direction={activeSortDirection}
             onClick={() => toggleSort("probability")}
           />
-          <SortButton
-            // UX-P233: was "24h Change". It sorts `probability_change_24h`, which
-            // CAL-P159 proved is a per-write delta that freezes — every row on
-            // 109441 is dated 2026-08-28. A control that names a window the data
-            // does not have is the same false claim as the badge beside it.
-            label="Last move"
-            field="change"
-            currentField={sortField}
-            direction={sortDirection}
-            onClick={() => toggleSort("change")}
-          />
+          {canSortByMove && (
+            <SortButton
+              // UX-P233: was "24h Change". It sorts `probability_change_24h`, which
+              // CAL-P159 proved is a per-write delta that freezes — every row on
+              // 109441 is dated 2026-08-28. A control that names a window the data
+              // does not have is the same false claim as the badge beside it.
+              label="Last move"
+              field="change"
+              currentField={activeSortField}
+              direction={activeSortDirection}
+              onClick={() => toggleSort("change")}
+            />
+          )}
           <SortButton
             label="Name"
             field="name"
-            currentField={sortField}
-            direction={sortDirection}
+            currentField={activeSortField}
+            direction={activeSortDirection}
             onClick={() => toggleSort("name")}
           />
         </div>

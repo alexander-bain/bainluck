@@ -34,6 +34,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.models import Event, OddsSnapshot, Sport, ScoreSnapshot, EIPercentile, FuturesMarket, FuturesOutcome, Team, User
 from app.models.models import OpenFuturesOutcome
 from app.dependencies.auth import get_optional_user
+from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db, get_db_rw, OddsAPIService, fetch_current_odds
 from app.services.anchor_channel import (
     is_drain_candidate_row,
@@ -78,6 +79,7 @@ from app.routes.futures import (
 )
 _ORIG_FLEET_NEWEST_OBSERVATION = _fleet_newest_observation
 _ORIG_WITHHELD_PRICE_OUTCOME_IDS = _withheld_price_outcome_ids
+from app.utils.futures_price_screen import withheld_team_market_price_ids
 from app.utils.futures_verified_title import SUPER_BOWL_2027_ALIAS_ID, SUPER_BOWL_2027_BOARD_ID
 from app.utils.feed_reasons import _points as format_movement_points
 from app.utils.game_market_club_names import (
@@ -4134,8 +4136,8 @@ def _todays_final_order_key(armed: bool, status_order, upcoming_order, now: date
 
     `completed`/`closed` only: a `suspended` row has no result to show. Today
     is the Eastern day, from the route's own `now` (`_intent_day_order_key`),
-    widened by #10186 to the last `_RECENT_FINAL_LOOKBACK` so a night game is
-    still "today's final" the morning after (`_recent_final_window_start`).
+    widened to yesterday's (#10186, #11654) so a result is still lifted the
+    morning after (`_recent_final_window_start`).
     Armed for a club query (the TEAMS card has a row, #8942's test); None
     otherwise, and the SQL is then unchanged.
     """
@@ -4144,8 +4146,8 @@ def _todays_final_order_key(armed: bool, status_order, upcoming_order, now: date
     # The window as two UTC instants, not a per-row `timezone()` cast: the same
     # rows, a range the `commence_time` index can serve, and no `timezone` token
     # for #5688's named-day guard to mistake for its own key. It opens at
-    # `_recent_final_window_start` (#10186: today's Eastern day OR the last
-    # `_RECENT_FINAL_LOOKBACK`, so last night's game survives midnight ET).
+    # `_recent_final_window_start` (#11654: the start of yesterday's Eastern
+    # day, so yesterday's result survives the night).
     eastern = ZoneInfo(_EASTERN_TZ_NAME)
     today = now.astimezone(eastern).date()
     day_start = _recent_final_window_start(now)
@@ -8768,6 +8770,7 @@ def _build_league_ticker_match(expanded: list[tuple[str, str | None]]):
 @router.post("/discover")
 @router.get("/discover")
 async def discover_all_events(
+    request: Request,
     categories: Optional[str] = Query(
         None,
         description="Comma-separated category prefixes to discover (e.g., 'rugby,cricket,aussierules'). If not specified, discovers ALL sports."
@@ -8775,7 +8778,7 @@ async def discover_all_events(
     db: AsyncSession = Depends(get_db_rw),
 ):
     """
-    Discover and create events for all sports from The Odds API.
+    Discover and create events for all sports from The Odds API. Requires admin auth.
 
     This fetches events from the API and upserts them into the database,
     along with their odds snapshots. Use this to populate events for
@@ -8784,6 +8787,7 @@ async def discover_all_events(
     Supports both GET and POST for compatibility.
     Call /api/sports/sync first to ensure sports exist in DB.
     """
+    _check_admin_secret(request=request)
     service = OddsAPIService()
 
     try:
@@ -8933,7 +8937,7 @@ async def discover_all_events(
             except Exception as e:
                 # Rollback failed transaction so subsequent sports can proceed
                 await db.rollback()
-                errors.append(f"{sport.key}: {str(e)}")
+                errors.append(f"{sport.key}: {type(e).__name__}")
                 continue
 
         return {
@@ -18673,6 +18677,10 @@ async def typeahead_search(
         # dedup key so a live row sharing the key can take it.
         if _search_market_is_past_and_frozen(market):
             continue
+        # #14371: a board with one stored quote is not a suggestion. Asked before
+        # the dedup key, so a priced sibling can take it.
+        if withheld_team_market_price_ids(market, set()):
+            continue
         # #10165: before the dedup key, for #8852's reason — the container must
         # not claim a key a real row would otherwise take.
         if market.id in _ta_container_ids:
@@ -18696,6 +18704,9 @@ async def typeahead_search(
         # printed Polymarket's `Oscars 2027: Best Picture Winner` and Kalshi's
         # `Oscar Winner: Best Picture` on consecutive rows, both at 49%.
         _ta_withheld = await _search_withheld_price_ids(db, market)
+        # #14371: the refusals above can also leave just one quote standing.
+        if getattr(_ta_withheld, "lone_quote", False):
+            continue
         if _search_same_question_as_a_kept_card(market, _ta_withheld, _ta_kept_cards):
             continue
         # #6447 residual: the two scalars the club-name repair needs, read HERE
@@ -21299,14 +21310,15 @@ async def debug_all_events(
 
 
 @router.get("/debug/api-bookmakers/{sport_key}")
-async def debug_api_bookmakers(sport_key: str):
+async def debug_api_bookmakers(sport_key: str, request: Request):
     """
-    Debug endpoint to check what bookmakers the API is returning.
+    Debug endpoint to check what bookmakers the API is returning. Requires admin auth.
 
     This makes a direct call to the-odds-api.com to see all available
     bookmakers for a sport. Useful for diagnosing why only one bookmaker
     appears in the data.
     """
+    _check_admin_secret(request=request)
     service = OddsAPIService()
     try:
         events_data = await service.get_odds(sport_key)
@@ -21340,7 +21352,7 @@ async def debug_api_bookmakers(sport_key: str):
         }
     except Exception as e:
         return {
-            "error": str(e),
+            "error": type(e).__name__,
             "sport_key": sport_key,
         }
     finally:
@@ -46870,6 +46882,7 @@ async def _search_withheld_price_ids(
         )
         withheld |= unobserved_ids
         withheld.board_unobserved = bool(unobserved_ids)
+        _refuse_lone_search_quote(market, withheld)
         await _close(commit=True)
         return withheld
     except AttributeError:
@@ -46891,6 +46904,17 @@ async def _search_withheld_price_ids(
             getattr(market, "id", None),
         )
         return _fail_closed()
+
+
+def _refuse_lone_search_quote(market: "FuturesMarket", withheld: set[int]) -> None:
+    """#14371: refuse the one quote left on a multi-choice venue board.
+
+    The team lists and the market's page already do. ``lone_quote`` tells the
+    dropdown not to offer the board; the results page keeps it, without a number.
+    """
+    lone = withheld_team_market_price_ids(market, withheld)
+    withheld |= lone
+    withheld.lone_quote = bool(lone)
 
 
 def _fail_closed_withheld_market(market: "FuturesMarket", shed: Optional[list] = None) -> set[int]:
@@ -46975,6 +46999,7 @@ async def _batch_search_withheld_prices(
             )
             withheld |= unobserved_ids
             withheld.board_unobserved = bool(unobserved_ids)
+            _refuse_lone_search_quote(market, withheld)
             out[market.id] = withheld
         await _close(commit=True)
         return out
@@ -47297,26 +47322,20 @@ def _eastern_day_start(now: datetime) -> datetime:
     return datetime.combine(now.astimezone(tz).date(), datetime.min.time(), tzinfo=tz)
 
 
-#: #10186: how far back a finished game still counts as "today's final". The
-#: Eastern calendar day alone (#9211) dropped a night game at midnight ET:
-#: Steelers at Browns, TNF, kicked off 2026-10-02 00:15Z (8:15 PM ET) and ended
-#: ~03:30Z; at 09:55Z `steelers` printed 13 upcoming games first and the 27–24
-#: result as card 16, and the dropdown left it out. 18 h keeps an 8:15 PM ET
-#: kickoff lifted until 2:15 PM ET / 11:15 AM PT the next day, the morning after
-#: in every US time zone, and lets go before that evening's games. The day rule
-#: still holds on its own, so an afternoon final is unchanged.
-_RECENT_FINAL_LOOKBACK = timedelta(hours=18)
-
-
 def _recent_final_window_start(now: datetime) -> datetime:
-    """Where "today's final" opens: Eastern midnight or `now - 18 h`, the EARLIER.
+    """Where "today's final" opens: midnight of the PREVIOUS Eastern day (#11654).
 
     One instant shared by /search's `_todays_final_order_key` and the dropdown's
     `_lead_team_todays_final_query`, so the two agree about which game counts.
-    The earlier of the two, so the window only ever WIDENS #9211's day: a game
-    that finished today is still lifted, and last night's game is too.
+    #9211's today-only day dropped a night game at midnight ET (#10186), and the
+    18 h lookback that fixed it still let go of a 1 PM ET kickoff at 7 AM ET the
+    next morning: on Monday `Buccaneers` printed 10 upcoming games above
+    Sunday's 43–13 win. Yesterday's result stays until today ends.
     """
-    return min(_eastern_day_start(now), now - _RECENT_FINAL_LOOKBACK)
+    yesterday = _eastern_day_start(now).date() - timedelta(days=1)
+    return datetime.combine(
+        yesterday, datetime.min.time(), tzinfo=ZoneInfo(_EASTERN_TZ_NAME)
+    )
 
 
 def _lead_team_todays_final_query(
@@ -47335,8 +47354,8 @@ def _lead_team_todays_final_query(
 
     The `_lead_team_next_match_query` predicate (team id OR exact name, never a
     LIKE, for the reasons that docstring measured) over a window that opens at
-    `_recent_final_window_start` (midnight Eastern, or 18 h back when that is
-    earlier — #10186) and closes at `now`. Priced before it was chosen: EXPLAIN
+    `_recent_final_window_start` (midnight Eastern yesterday, #11654) and
+    closes at `now`. Priced before it was chosen: EXPLAIN
     ANALYZE on production 2026-09-27 for Kansas City Chiefs, 1.5 ms execution /
     0.5 ms planning, a BitmapAnd of `ix_events_status_commence` with the four
     team indexes. No text predicate, so #4506's generic-plan pathology does not

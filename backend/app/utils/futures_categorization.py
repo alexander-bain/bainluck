@@ -1119,6 +1119,15 @@ def correct_rate_decision_category(
     return current_category
 
 
+# "Pirates" is also the Pittsburgh club, so sea-piracy wording has to say which
+# one is meant (#13090: "Will Somali pirates successfully seize a vessel").
+_SEA_PIRACY_RE = re.compile(
+    r"(?=.*\bpirates?\b).*\b(somali|somalia|vessels?|hijack\w*|tankers?|"
+    r"cargo\s+ships?|gulf\s+of\s+aden|red\s+sea)\b",
+    re.I,
+)
+
+
 def _non_sport_override(market_name: str) -> Optional[str]:
     """Detect markets about a political figure's civic action that only mention a
     sport keyword incidentally (venue name, pardoned athlete, etc.).
@@ -1135,6 +1144,8 @@ def _non_sport_override(market_name: str) -> Optional[str]:
         market_name
     ):
         return "politics"
+    if _SEA_PIRACY_RE.search(market_name):
+        return "geopolitics"
     return None
 
 

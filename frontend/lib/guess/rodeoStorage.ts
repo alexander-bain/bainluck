@@ -143,6 +143,20 @@ export function saveShowdownSeen(ids: string[]): void {
   }
 }
 
+/**
+ * Every card this device has been dealt in either game, Showdown's last. Ids
+ * only. Showdown's own page, the link page and a rematch all read this one
+ * list, so none of them deals a card another has just shown (#16428).
+ */
+export function loadCardsSeenHere(): string[] {
+  return [...loadRodeo().plays.map((play) => play.cardId), ...loadShowdownSeen()];
+}
+
+/** Put one Showdown card at the recent end of this device's list. */
+export function rememberShowdownCard(id: string): void {
+  saveShowdownSeen([...loadShowdownSeen().filter((previous) => previous !== id), id]);
+}
+
 export function clearRodeo(): void {
   if (typeof window === "undefined") return;
   try {
