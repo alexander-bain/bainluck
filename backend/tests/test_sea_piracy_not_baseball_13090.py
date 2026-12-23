@@ -5,14 +5,14 @@ import pytest
 from app.tasks.polymarket import resolve_event_category
 from app.utils.futures_categorization import categorize_by_rules
 
-SOMALI = "Will Somali pirates successfully seize a vessel by December 31, 2026?"
+SOMALI = "Will Somali pirates successfully seize a vessel before the deadline?"
 
 
 @pytest.mark.parametrize(
     "name",
     [
         SOMALI,
-        "Will pirates hijack a tanker before 2027?",
+        "Will pirates hijack a tanker before the deadline?",
         "Pirates seize a cargo ship in the Gulf of Aden?",
     ],
 )
