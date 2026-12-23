@@ -32,6 +32,7 @@ from sqlalchemy.orm import selectinload
 from app.models import FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
 from app.services import get_db
 from app.utils import golf_tournament_cache
+from app.utils.datagolf_ids import parse_datagolf_id  # #13985
 from app.utils.golf_blended_timeline import (
     GOLF_TIMELINE_BUILD_BUDGET_S,
     GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
@@ -3545,9 +3546,9 @@ def _pregame_cutoff(tourn: dict, tourn_markets: list, redis_client) -> tuple[dat
     seen: list[datetime] = []
     if redis_client is not None:
         for market in tourn_markets:
-            parts = (getattr(market, "external_id", None) or "").split(":")
-            if len(parts) == 4 and parts[0] == "datagolf" and all(parts):
-                moment = read_first_play(redis_client, parts[1], parts[2])
+            parsed = parse_datagolf_id(getattr(market, "external_id", None))
+            if parsed is not None:
+                moment = read_first_play(redis_client, parsed.tour, parsed.event_id)
                 if moment is not None:
                     seen.append(moment)
     if seen:

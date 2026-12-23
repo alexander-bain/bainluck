@@ -24,6 +24,11 @@ from sqlalchemy import func as sa_func, select, and_, null, or_, update
 
 from app.services.datagolf_api import redact_api_key
 from app.tasks.base import get_task_session
+from app.utils.datagolf_ids import (  # #13985
+    EDITION_DATE_MATCH_WINDOW,
+    datagolf_id,
+    parse_datagolf_id,
+)
 from app.utils.futures_rank import rerank_market_field_stmt  # #6598
 from app.utils.golf_event_format import is_team_match_play_name  # #7985
 from app.utils.market_settlement import SETTLED_STATUS, settled_values
@@ -97,7 +102,6 @@ _INVALID_EVENT_IDS = frozenset({"", "tbd", "none", "null", "n/a", "na", "unknown
 #: week while blocking next week's Thursday–Sunday event from mutating it.
 MARKET_WRITE_END_GRACE = timedelta(hours=77)
 MARKET_WRITE_TS_END_GRACE = timedelta(hours=53)
-EDITION_DATE_MATCH_WINDOW = timedelta(days=21)
 
 
 def _has_valid_event_id(event_id: str | None) -> bool:
@@ -311,23 +315,26 @@ def _golf_inplay_window_active(r) -> bool:
         return True
 
 
-def _external_id(tour: str, event_id: str, market_type: str) -> str:
+def _external_id(
+    tour: str, event_id: str, market_type: str, year: Optional[int] = None
+) -> str:
     """Build deterministic external_id for DataGolf FuturesMarket."""
-    return f"datagolf:{tour}:{event_id}:{market_type}"
+    return datagolf_id(tour, event_id, market_type, year)
 
 
 def _event_id_of(external_id: str | None) -> Optional[str]:
-    """The datagolf event_id inside `datagolf:{tour}:{event_id}:{market_type}`.
+    """DataGolf's own event_id inside one of our market ids, dated or plain (#13985).
+
+    Never our dated form: the in-play payload, the owner key and the first-tee key all
+    compare it with the id DataGolf sent.
 
     Returns None for anything that is not that shape — wrong arity, a foreign
     source, or any empty part — so a malformed id can never be published as an
     owned event (#7958). Publishing garbage would stand the hourly poll down
     against an event that cannot exist, which is the freeze again.
     """
-    parts = (external_id or "").split(":")
-    if len(parts) != 4 or not all(parts) or parts[0] != "datagolf":
-        return None
-    return parts[2]
+    parsed = parse_datagolf_id(external_id)
+    return parsed.event_id if parsed else None
 
 
 def _per_write_change(previous, prob: float) -> Optional[float]:

@@ -47,6 +47,7 @@ from app.utils.resolution_authority import (
 from app.utils.kalshi_fabricated_loss import RETRACTION_SOURCE
 from app.utils.kalshi_retention import PROVABLY_PURGED_AGE_DAYS
 from app.utils.box_score_capture import box_is_live_capture
+from app.utils.datagolf_ids import DataGolfId, parse_datagolf_id  # #13985
 from app.utils.price_change_stamp import price_changed_at_value
 from app.utils.soccer_three_way import (  # #1011
     SOCCER_THREE_WAY_CONTRACT,
@@ -2990,16 +2991,15 @@ async def _resolve_golf_matchups_from_datagolf():
             )
             dg_markets = dg_result.all()
 
-        # Map tournament_key → (tour, event_id)
-        tourn_to_dg: dict[str, tuple[str, str]] = {}
+        # Map tournament_key → its DataGolf id
+        tourn_to_dg: dict[str, DataGolfId] = {}
         for dg_row in dg_markets:
             dg_tourn_key = _normalize_tournament(dg_row.name or "")
             if dg_tourn_key == "other":
                 continue
-            # Parse external_id: "datagolf:pga:123:win"
-            parts = dg_row.external_id.split(":")
-            if len(parts) >= 4:
-                tourn_to_dg[dg_tourn_key] = (parts[1], parts[2])  # (tour, event_id)
+            dg_event = parse_datagolf_id(dg_row.external_id)
+            if dg_event is not None:
+                tourn_to_dg[dg_tourn_key] = dg_event
 
         # Step 4: For each tournament, fetch matchup data and resolve
         service = DataGolfAPIService()
@@ -3012,15 +3012,14 @@ async def _resolve_golf_matchups_from_datagolf():
                     stats["no_dg_event"] += len(tourn_market_rows)
                     continue
 
-                tour, event_id = dg_info
                 stats["tournaments_with_dg"] += 1
 
                 # Fetch matchup data — try multiple books until we get data
                 matchup_rows = None
                 for book in books_to_try:
                     raw_rows = await service.get_historical_matchups(
-                        tour=tour,
-                        event_id=event_id,
+                        tour=dg_info.tour,
+                        event_id=dg_info.event_id,
                         book=book,
                     )
                     stats["api_calls"] += 1
@@ -3272,7 +3271,7 @@ async def _resolve_golf_matchups_from_datagolf():
                               AND fm.event_id IS NOT NULL
                             LIMIT 1
                         """),
-                        {"prefix": f"datagolf:{tour}:{event_id}:%"},
+                        {"prefix": f"{dg_info.prefix}%"},
                     )
                     event_row = event_result.first()
                     if event_row and event_row.event_id:
@@ -7332,13 +7331,10 @@ async def _backfill_datagolf_leaderboards():
                 ext_id = row.external_id  # "datagolf:pga:123:win"
 
                 # Extract tour and event_id from external_id
-                parts = ext_id.split(":")
-                if len(parts) < 4:
+                dg_event = parse_datagolf_id(ext_id)
+                if dg_event is None:
                     stats["errors"].append(f"Bad external_id: {ext_id}")
                     continue
-
-                tour = parts[1]
-                event_id = parts[2]
 
                 # Try to determine the year from commence_time or metadata
                 # DataGolf events use calendar year
@@ -7358,8 +7354,8 @@ async def _backfill_datagolf_leaderboards():
 
                 # Fetch full historical results from DataGolf API
                 historical = await service.get_historical_results(
-                    tour=tour,
-                    event_id=event_id,
+                    tour=dg_event.tour,
+                    event_id=dg_event.event_id,
                     year=year,
                 )
 
@@ -7387,7 +7383,6 @@ async def _backfill_datagolf_leaderboards():
                     full_leaderboard.append(entry)
 
                 # Update ALL market types for this event (win, top_5, top_10, top_20, make_cut)
-                event_prefix = f"datagolf:{tour}:{event_id}:"
                 async with get_task_session() as session:
                     sibling_result = await session.execute(
                         text("""
@@ -7397,7 +7392,7 @@ async def _backfill_datagolf_leaderboards():
                               AND external_id LIKE :prefix
                               AND market_metadata IS NOT NULL
                         """),
-                        {"prefix": f"{event_prefix}%"},
+                        {"prefix": f"{dg_event.prefix}%"},
                     )
                     siblings = sibling_result.all()
 
@@ -7770,10 +7765,11 @@ async def _recover_datagolf_participation(limit: int = 150, deadline: float | No
                 # gotcha #36) must NOT abort the batch or wedge the cursor on the
                 # first bad market forever. Skip + advance.
                 try:
-                    parts = ext_id.split(":")
-                    if len(parts) < 4:
+                    # #13985: DataGolf's own event id. Asked about our dated "14-2021" it
+                    # would answer "no such event", which this pass writes down for good.
+                    dg_event = parse_datagolf_id(ext_id)
+                    if dg_event is None:
                         continue
-                    tour, event_id = parts[1], parts[2]
 
                     # #994: pace BEFORE every request. DataGolf caps at 45 req/min;
                     # the pacing MUST wrap error paths too — invalid-tour (400) and
@@ -7783,7 +7779,7 @@ async def _recover_datagolf_participation(limit: int = 150, deadline: float | No
                     # 40/min, under the cap).
                     await asyncio.sleep(1.5)
                     historical = await service.get_historical_results(
-                        tour=tour, event_id=event_id, year=row.yr,
+                        tour=dg_event.tour, event_id=dg_event.event_id, year=row.yr,
                     )
 
                     if not historical:
