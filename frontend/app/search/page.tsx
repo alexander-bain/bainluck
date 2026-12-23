@@ -17,6 +17,7 @@ import {
 import { getLeagueDisplay, getEmojiForLeague, getSportLabel } from "@/lib/sportCategories";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime, useAnalytics } from "@/hooks";
 import { useSearchPriceStream } from "@/hooks/useSearchPriceStream";
+import { useSearchResultRestoration } from "@/hooks/useSearchResultRestoration";
 import { patchSearchFamilies, searchAnswerMarkets } from "@/lib/searchFuturesStream";
 import EventCard from "@/components/EventCard";
 import FuturesCard from "@/components/FuturesCard";
@@ -350,6 +351,19 @@ function SearchContent() {
   resultsRef.current = results;
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<MaybeSearchApiError>(null);
+  // #9731: Back from a result lands on that result again. `resultsKey` names the
+  // search the results on screen answer, so nothing lands on another one's list;
+  // an answer with nothing in it has nothing to land on, so the landing waits.
+  const searchKey = JSON.stringify([query, sportFilter ?? "", currentPage]);
+  const [resultsKey, setResultsKey] = useState<string | null>(null);
+  const listsResults = [
+    results?.results, results?.futures, results?.futures_families,
+    results?.teams, results?.event_concepts, results?.collections,
+  ].some((list) => (list?.length ?? 0) > 0);
+  const rememberResultPosition = useSearchResultRestoration(
+    searchKey,
+    !isLoading && !error && resultsKey === searchKey && listsResults,
+  );
   const [refreshError, setRefreshError] = useState<MaybeSearchApiError>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const prevRefreshTickRef = useRef(0);
@@ -414,7 +428,6 @@ function SearchContent() {
       return;
     }
 
-    const searchKey = `${query}\0${sportFilter ?? ""}\0${currentPage}`;
     const isRefresh = refreshTick > prevRefreshTickRef.current && prevSearchKeyRef.current === searchKey;
     prevRefreshTickRef.current = refreshTick;
     prevSearchKeyRef.current = searchKey;
@@ -468,6 +481,7 @@ function SearchContent() {
           throw { status: 502, message: "Search returned an unreadable response." };
         }
         setResults(data);
+        setResultsKey(searchKey);
         setRefreshError(null);
         setIsLoading(false);
         setIsRefreshingNumbers(false);
@@ -511,7 +525,7 @@ function SearchContent() {
       });
 
     return () => { ignore = true; controller.abort(); };
-  }, [query, sportFilter, currentPage, refreshTick]);
+  }, [query, sportFilter, currentPage, searchKey, refreshTick]);
 
   useEffect(() => {
     if (!isZeroState) return;
@@ -968,7 +982,7 @@ function SearchContent() {
     liveEvents.some(e => e.status === "completed" || e.status === "closed");
 
   return (
-    <div>
+    <div onClickCapture={rememberResultPosition}>
       {/* Header */}
       <div className="mb-6">
         <Link

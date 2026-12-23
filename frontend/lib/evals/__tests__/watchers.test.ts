@@ -286,9 +286,9 @@ describe("watcher freshness and overdue health (Call 572)", () => {
     expect(watchdog.verdict!.issues).toEqual([1132]);
     const matching = list.watchers.find((w) => w.id === "matching-reconciliation")!;
     expect(isWatcherVerdictStale(matching.verdict!, lateNow)).toBe(false);
-    expect(matching.verdict!.runAt).toBe("2026-12-23T12:42:04Z");
+    expect(matching.verdict!.runAt).toBe("2026-12-23T15:12:06Z");
     expect(matching.verdict!.receipt.href).toBe(
-      "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7992966877"
+      "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7997716988"
     );
     const anchor = list.watchers.find((w) => w.id === "anchor-schedule-sentinel-daily")!;
     expect(isWatcherVerdictStale(anchor.verdict!, lateNow)).toBe(false);

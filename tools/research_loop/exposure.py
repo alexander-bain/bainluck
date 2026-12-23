@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from .contract_keys import comparison_keys, shown_keys
 from .schema import sha256_json
 from .split_guard import story_components
 
@@ -43,7 +44,8 @@ def _choice_exposures(conn):
             if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
                 raise ValueError("unresolved prior comparison")
             for key in keys:
-                yield _grader_key(grader), choice_identity(key)
+                for alias in sorted(shown_keys(key)):
+                    yield _grader_key(grader), choice_identity(alias)
 
 
 def _resolved_choices(conn, bindings):
@@ -55,10 +57,11 @@ def _resolved_choices(conn, bindings):
     if choices:
         for source, external, story in conn.execute(
             """SELECT source,external_id,story_cluster_id FROM market_atoms
-               WHERE atom_kind IN ('binary_market','field_market')"""
+               WHERE atom_kind IN ('binary_market','field_market','field_outcome_leg')"""
         ):
-            for grader in choices.get(choice_identity(f"fun:{source}:{external}"), ()):
-                yield grader, story
+            for key in comparison_keys(source, external):
+                for grader in choices.get(choice_identity(key), ()):
+                    yield grader, story
 
 
 def inherited_exposures(conn):
