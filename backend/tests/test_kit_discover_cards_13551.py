@@ -1,0 +1,498 @@
+"""A kit card in Discover says what today's card says, or today's card stays (#13551).
+
+Behind the owner's preview switch the page sends its grouped cards and gets a
+Kit v1 look back for the ones that fit. The cards in
+``fixtures/kit_discover_13551.json`` are invented; the website's tests draw the
+same cards with the answers stored beside them, from their own copy of the file
+(``kitDiscover13551.json``), so both halves are held to one set of numbers.
+
+To store new answers after a change to the set builder's wording, run
+``python3 -m tests.test_kit_discover_cards_13551`` from ``backend/``, copy the
+file over the website's, and put the printed fingerprint in both tests.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import app.utils.kit_discover_cards as kit
+from app.utils.kit_v1_spec import validate_kit_v1_card
+
+FIXTURE = Path(__file__).parent / "fixtures" / "kit_discover_13551.json"
+SET = json.loads(FIXTURE.read_text(encoding="utf-8"))
+CARDS = {c["case"]: c for c in SET["cards"]}
+NOW = datetime.fromisoformat(SET["now"])
+#: The website's test names the same one, so neither copy changes alone.
+FINGERPRINT = "6527a670e1185a47b678d0bbbe5a522c4ebc832945ec9503eae90dda591453a4"
+
+
+class InventedPictures:
+    def resolve(self, name: Any, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return dict(SET["pictures"].get(str(name or "").strip().lower(), {}))
+
+
+def _item(case: str) -> dict[str, Any]:
+    return copy.deepcopy(CARDS[case]["item"])
+
+
+def _build(item: dict[str, Any], now: datetime = NOW) -> dict[str, Any]:
+    return kit.kit_card_for_discover_item(item, now=now, resolver=InventedPictures())
+
+
+def _printed(answer: dict[str, Any]) -> list[int]:
+    """Every percent the kit card draws, in reading order."""
+    texts = kit._texts(answer["kit_card"]["body"])
+    return [n for t in texts for n in sorted(kit._percents([t]))]
+
+
+def _words(answer: dict[str, Any]) -> str:
+    return json.dumps(answer["kit_card"], ensure_ascii=False)
+
+
+def _members(item: dict[str, Any]) -> list[dict[str, Any]]:
+    return [m["data"] for m in item["data"]["items"]]
+
+
+def _machinery_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
+    return item["data"]["roundup"]["machinery_card"]["rows"]
+
+
+# -- which cards fit ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", sorted(CARDS))
+def test_every_invented_card_is_answered_like_the_stored_answer(case: str) -> None:
+    fresh, stored = _build(_item(case)), CARDS[case]["answer"]
+    for key in ("fits", "layout", "variant"):
+        assert fresh[key] == stored[key]
+    if not fresh["fits"]:
+        assert fresh["kit_card"] is None and fresh["reason"]
+        return
+    assert fresh["reason"] is None
+    assert _printed(fresh) == _printed(stored)
+    assert validate_kit_v1_card(fresh["kit_card"]) == (True, [])
+
+
+def test_the_website_draws_the_same_invented_cards() -> None:
+    assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == FINGERPRINT
+
+
+def test_the_invented_cards_reach_three_layouts_and_two_refusals() -> None:
+    layouts = {c["answer"]["layout"] for c in SET["cards"]}
+    assert layouts == {"stack", "grid", "axis", None}
+    assert sum(not c["answer"]["fits"] for c in SET["cards"]) == 2
+
+
+def test_the_sent_card_is_not_changed() -> None:
+    for case in CARDS:
+        item = _item(case)
+        _build(item)
+        assert item == CARDS[case]["item"]
+
+
+# -- the numbers are the ones the page prints ---------------------------------
+
+
+def test_an_award_grid_prints_the_percents_todays_rows_print() -> None:
+    """The raw prices round to 57% and 100%; today's rows print 58% and 99%."""
+    rows = _build(_item("grid"))["kit_card"]["body"]["rows"]
+    cells = [[c["marks"][0]["center_label"] for c in row["cells"]] for row in rows]
+    assert cells[:3] == [["58%", "99%"], ["34%", "94%"], ["6%", "98%"]]
+    # Today's card prints three films. The fourth takes its market page's own percent.
+    assert cells[3] == ["1%", "81%"]
+
+
+def test_a_game_prints_the_two_chances_of_its_row() -> None:
+    first = _build(_item("slate"))["kit_card"]["body"]["items"][0]["marks"]
+    assert [m["display"] for m in first if m["mark"] == "number"] == ["49%", "51%"]
+
+
+def test_where_a_row_and_its_market_disagree_the_printed_row_wins() -> None:
+    """The feed can carry a newer price on the market than on the row the reader sees."""
+    item = _item("axis")
+    item["data"]["roundup"]["rows"][0].update(probability=0.361, rendered_percent=36)
+    assert _printed(_build(item)) == [36, 41, 33]
+
+
+def test_a_yes_or_no_market_shows_the_chance_that_it_happens() -> None:
+    """These markets are served with No first."""
+    assert all(
+        m["top_outcomes"][0]["name"] == "No" for m in _members(_item("countdown"))
+    )
+    item = _item("countdown")
+    assert _printed(_build(item)) == [62, 39, 15, 8]
+    # The same markets on a card that prints no rows of its own.
+    item["data"].update(kind="theme", roundup=None)
+    assert _printed(_build(item)) == [62, 39, 15, 8]
+
+
+def test_a_same_deadline_row_keeps_the_words_of_todays_row() -> None:
+    """From the title the set builder makes "The Lindow tram open"."""
+    item = _item("countdown")
+    items = _build(item)["kit_card"]["body"]["items"]
+    kit_rows = [m["text"] for i in items for m in i["marks"] if m["mark"] == "word"]
+    assert kit_rows == [row["label"] for row in item["data"]["roundup"]["rows"]]
+
+
+def test_a_moved_price_moves_the_kit_card_with_it() -> None:
+    item = _item("stack")
+    for row in (item["data"]["roundup"]["rows"][0], _machinery_rows(item)[0]):
+        row.update(probability=0.61, rendered_percent=61, unfloored_percent=61)
+    assert _printed(_build(item))[0] == 61
+
+
+def test_an_open_chance_never_prints_0_or_100() -> None:
+    item = _item("stack")
+    machinery = _machinery_rows(item)
+    for rows in (item["data"]["roundup"]["rows"], machinery):
+        rows[0].update(probability=0.998, rendered_percent=99, unfloored_percent=100)
+        rows[1].update(probability=0.002, rendered_percent=1, unfloored_percent=0)
+    answer = _build(item)
+    drawn = [
+        m["display"]
+        for i in answer["kit_card"]["body"]["items"]
+        for m in i["marks"]
+        if m["mark"] == "number"
+    ]
+    assert drawn == [">99%", "<1%", "34%"]
+
+
+def test_a_percent_the_page_does_not_hold_keeps_todays_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = copy.deepcopy(CARDS["stack"]["answer"]["kit_card"])
+    number = next(
+        m for m in built["body"]["items"][0]["marks"] if m["mark"] == "number"
+    )
+    number.update(value=59, display="59%")
+    monkeypatch.setattr(
+        kit,
+        "build_kit_card_for_real_set",
+        lambda *_a, **_k: {"fits": True, "kit_card": built},
+    )
+    answer = _build(_item("stack"))
+    assert not answer["fits"]
+    assert answer["reason"] == "A percent on the kit card is not one this page holds"
+
+
+def test_a_sentence_never_quotes_a_percent_the_card_does_not_draw() -> None:
+    item = _item("stack")
+    item["data"]["roundup"]["machinery_card"][
+        "subtitle"
+    ] = "Tobin Ashgrove leads at 71%."
+    answer = _build(item)
+    assert "71%" not in _words(answer)
+
+
+# -- a result is not a chance --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"is_winner": True},
+        {"probability": 1.0},
+        {"status": "resolved"},
+        {"probability": 0},
+    ],
+)
+def test_a_row_with_its_result_keeps_todays_card(result: dict[str, Any]) -> None:
+    item = _item("stack")
+    _machinery_rows(item)[1].update(result)
+    assert _build(item)["reason"] == "A row on this card already has its result"
+
+
+def test_a_shown_member_that_is_over_keeps_todays_card() -> None:
+    item = _item("stack")
+    _members(item)[0]["status"] = "resolved"
+    assert not _build(item)["fits"]
+
+
+def test_a_member_that_is_over_and_not_shown_is_left_out() -> None:
+    """Twelve teams, five printed: a sixth that is out must not come back as a chance."""
+    item = _item("bubble")
+    gone = _members(item)[6]
+    gone["status"] = "resolved"
+    gone["top_outcomes"][1].update(probability=0.0, rendered_percent=0)
+    answer = _build(item)
+    assert answer["fits"]
+    assert gone["short_label"] not in _words(answer)
+    assert len(answer["kit_card"]["body"]["marks"]) == 11
+
+
+def test_a_decided_award_stage_keeps_todays_card() -> None:
+    item = _item("grid")
+    item["data"]["roundup"]["paired_metric_set"]["stage_1_settled"] = True
+    assert not _build(item)["fits"]
+
+
+# -- names, headings and sources ------------------------------------------------
+
+
+def test_a_team_wears_its_own_short_code() -> None:
+    """The set builder would write OWLS and OMF; these teams are MRB and MIL."""
+    answer = _build(_item("slate"))
+    codes = [
+        m["text"]
+        for i in answer["kit_card"]["body"]["items"]
+        for m in i["marks"]
+        if m["mark"] == "word"
+    ]
+    assert codes == ["MIL", "HAR", "TPB", "MRB", "NQY", "COP"]
+    bars = [
+        s["label"]
+        for i in answer["kit_card"]["body"]["items"]
+        for m in i["marks"]
+        for s in m.get("segments") or []
+    ]
+    assert bars == codes
+
+
+def test_a_team_without_a_known_short_code_keeps_todays_card() -> None:
+    item = _item("slate")
+    nameless = "https://a.espncdn.com/i/teamlogos/leagues/500/plain.png"
+    for member in _members(item):
+        for side in ("home", "away"):
+            member[f"{side}_team_data"].update(
+                abbreviation=None, logo_small=nameless, logo_large=nameless
+            )
+    for row in _machinery_rows(item):
+        for side in ("home", "away"):
+            row[f"{side}_art"]["url"] = nameless
+    assert str(_build(item)["reason"]).startswith("No short name is known for ")
+
+
+@pytest.mark.parametrize(
+    ("case", "label"),
+    [("stack", "1 source"), ("slate", "2 sources"), ("grid", "2 sources")],
+)
+def test_the_source_line_counts_the_sources_of_the_shown_set(
+    case: str, label: str
+) -> None:
+    answer = _build(_item(case))
+    assert answer["kit_card"]["source_mark"]["label"] == label
+    assert answer["source_count_known"] is True
+
+
+def test_a_member_that_does_not_say_its_source_makes_the_count_unknown() -> None:
+    item = _item("stack")
+    _members(item)[3].pop("source")
+    answer = _build(item)
+    assert answer["fits"] and answer["source_count_known"] is False
+
+
+def test_a_cut_off_column_heading_keeps_todays_card() -> None:
+    item = _item("grid")
+    for member, name in zip(
+        _members(item), ("Best Actress in a Drama", "Best Actress in a Comedy")
+    ):
+        member["name"] = f"Golden Lantern: {name}"
+    assert _build(item)["reason"] == "A column heading is cut off"
+
+
+def test_people_never_stand_under_a_heading_that_says_film() -> None:
+    item = _item("grid")
+    pictures = {
+        name: {**art, "kind": "tmdb_headshot"} for name, art in SET["pictures"].items()
+    }
+
+    class People:
+        def resolve(self, name: Any, *_a: Any, **_k: Any) -> dict[str, Any]:
+            return dict(pictures.get(str(name or "").strip().lower(), {}))
+
+    answer = kit.kit_card_for_discover_item(item, now=NOW, resolver=People())
+    assert answer["reason"] == "The rows are people under a heading that says Film"
+
+
+def test_one_answer_per_date_is_not_drawn_as_a_ladder_of_deadlines() -> None:
+    item = _item("tiles")
+    _members(item)[0]["mutually_exclusive"] = True
+    assert (
+        _build(item)["reason"]
+        == "One set of dates is one answer each, not a deadline ladder"
+    )
+
+
+def test_a_deadline_that_has_passed_keeps_todays_card() -> None:
+    late = datetime.fromisoformat("2020-04-02T18:00:00+00:00")
+    assert not _build(_item("countdown"), now=late)["fits"]
+
+
+def test_no_venue_is_named_on_a_card_face() -> None:
+    item = _item("stack")
+    _machinery_rows(item)[0]["name"] = "Kalshi · Tobin Ashgrove"
+    answer = _build(item)
+    assert not answer["fits"] or "kalshi" not in _words(answer).lower()
+
+
+def test_an_invalid_card_from_the_builder_keeps_todays_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = copy.deepcopy(CARDS["stack"]["answer"]["kit_card"])
+    built["layout"] = "spiral"
+    monkeypatch.setattr(
+        kit,
+        "build_kit_card_for_real_set",
+        lambda *_a, **_k: {"fits": True, "kit_card": built},
+    )
+    assert str(_build(_item("stack"))["reason"]).startswith("Validator: ")
+
+
+# -- a page of cards ------------------------------------------------------------
+
+
+def test_one_bad_card_never_costs_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = kit.build_kit_card_for_real_set
+
+    def breaks_on_the_slate(
+        bundle: dict[str, Any], *args: Any, **kwargs: Any
+    ) -> dict[str, Any]:
+        if bundle["data"]["id"] == CARDS["slate"]["item"]["data"]["id"]:
+            raise RuntimeError("invented failure")
+        return real(bundle, *args, **kwargs)
+
+    monkeypatch.setattr(kit, "build_kit_card_for_real_set", breaks_on_the_slate)
+    sent = [
+        {"key": "a", "item": _item("stack")},
+        {"key": "b", "item": _item("slate")},
+        {
+            "key": "c",
+            "item": {"type": "bundle", "data": {"items": "not a list"}},
+        },
+        {"key": "d", "item": None},
+        {"key": "e", "item": _item("axis")},
+    ]
+    answers = kit.kit_cards_for_discover(sent, now=NOW, resolver=InventedPictures())
+    assert {k: a["fits"] for k, a in answers.items()} == {
+        "a": True,
+        "b": False,
+        "c": False,
+        "d": False,
+        "e": True,
+    }
+
+
+# -- the owner's address ----------------------------------------------------------
+
+ADDRESS = "/api/containers/preview/kit-discover"
+
+
+@pytest.fixture
+def owner(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """Who is asking. Flip ``is_owner`` to ask as somebody else."""
+    who = {"is_owner": True}
+
+    async def check(*_args: Any, **_kwargs: Any) -> bool:
+        return who["is_owner"]
+
+    monkeypatch.setattr("app.routes.admin_utils._check_admin_auth", check)
+    monkeypatch.setattr(kit, "discover_art_resolver", InventedPictures)
+    return who
+
+
+@pytest.fixture
+def client() -> TestClient:
+    """The collection routes alone, with a database that breaks when it is read."""
+    from app.routes.containers import router
+    from app.services import get_db
+
+    class NoDatabase:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"The kit preview read the database ({name})")
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/containers")
+    app.dependency_overrides[get_db] = lambda: NoDatabase()
+    return TestClient(app)
+
+
+def test_the_owner_gets_an_answer_for_each_card(
+    owner: dict[str, bool], client: TestClient
+) -> None:
+    sent = {"cards": [{"key": c, "item": _item(c)} for c in ("stack", "today_two")]}
+    reply = client.post(ADDRESS, json=sent)
+    assert reply.status_code == 200
+    assert reply.headers["cache-control"] == "no-store"
+    body = reply.json()
+    assert (body["kit_version"], body["count"], body["fitting"]) == (1, 2, 1)
+    assert body["build_ms"] >= 0
+    assert body["cards"]["stack"]["kit_card"]["layout"] == "stack"
+    assert body["cards"]["today_two"]["kit_card"] is None
+
+
+def test_anybody_else_is_refused_and_nothing_is_built(
+    owner: dict[str, bool], client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def built(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a kit card was built for somebody who is not the owner")
+
+    monkeypatch.setattr(kit, "kit_cards_for_discover", built)
+    owner["is_owner"] = False
+    assert (
+        client.post(
+            ADDRESS, json={"cards": [{"key": "a", "item": _item("stack")}]}
+        ).status_code
+        == 403
+    )
+
+
+def test_the_real_owner_check_refuses_a_stranger(client: TestClient) -> None:
+    assert client.post(ADDRESS, json={"cards": []}).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        (b"", 400),
+        (b"not json", 400),
+        (b"[]", 400),
+        (b'{"cards": []}', 400),
+        (b'{"cards": [{"item": {}}]}', 400),
+        (json.dumps({"cards": [{"key": str(n)} for n in range(25)]}).encode(), 400),
+        (b" " * 2_000_001, 413),
+    ],
+)
+def test_a_body_that_is_not_a_page_of_cards_is_refused(
+    owner: dict[str, bool], client: TestClient, body: bytes, status: int
+) -> None:
+    assert client.post(ADDRESS, content=body).status_code == status
+
+
+def test_a_slow_build_is_given_up(
+    owner: dict[str, bool], client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def out_of_time(work: Any, timeout: float) -> None:
+        work.close()
+        raise TimeoutError
+
+    monkeypatch.setattr("app.routes.containers.asyncio.wait_for", out_of_time)
+    reply = client.post(ADDRESS, json={"cards": [{"key": "a", "item": _item("stack")}]})
+    assert reply.status_code == 503
+
+
+def test_the_address_is_matched_before_a_collection_of_that_name() -> None:
+    from app.routes.containers import router
+
+    paths = [r.path for r in router.routes]
+    assert paths.index("/preview/kit-discover") < paths.index("/{slug}")
+
+
+def _write_answers() -> None:
+    cards = [{**c, "answer": _build(copy.deepcopy(c["item"]))} for c in SET["cards"]]
+    lines = ",\n".join(json.dumps(card, ensure_ascii=False) for card in cards)
+    head = json.dumps({k: v for k, v in SET.items() if k != "cards"})[:-1]
+    FIXTURE.write_text(f'{head}, "cards": [\n{lines}\n]}}\n', encoding="utf-8")
+    print(hashlib.sha256(FIXTURE.read_bytes()).hexdigest())
+
+
+if __name__ == "__main__":
+    _write_answers()

@@ -1200,6 +1200,74 @@ async def refresh_kit_v1_real_sets_preview_endpoint(
     }
 
 
+#: One page of Discover is 20 cards, about half of them grouped (~0.3 MB).
+KIT_DISCOVER_MAX_CARDS = 24
+KIT_DISCOVER_MAX_BYTES = 2_000_000
+KIT_DISCOVER_DEADLINE_S = 4.0
+
+
+def _build_kit_discover_answers(raw: bytes) -> dict[str, Any]:
+    """Decode the page's cards and build their kit cards. Runs off the event loop."""
+    from datetime import datetime, timezone
+
+    from app.utils.kit_discover_cards import discover_art_resolver, kit_cards_for_discover
+
+    try:
+        sent = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="The body is not JSON") from exc
+    cards = sent.get("cards") if isinstance(sent, dict) else None
+    if (
+        not isinstance(cards, list)
+        or not 0 < len(cards) <= KIT_DISCOVER_MAX_CARDS
+        or not all(isinstance(c, dict) and isinstance(c.get("key"), str) for c in cards)
+    ):
+        raise HTTPException(
+            status_code=400, detail=f"Send 1 to {KIT_DISCOVER_MAX_CARDS} cards, each with a key"
+        )
+    started = perf_counter()
+    answers = kit_cards_for_discover(
+        cards, now=datetime.now(timezone.utc), resolver=discover_art_resolver()
+    )
+    return {
+        "kit_version": 1,
+        "count": len(answers),
+        "fitting": sum(1 for a in answers.values() if a["fits"]),
+        "build_ms": round((perf_counter() - started) * 1000, 1),
+        "cards": answers,
+    }
+
+
+@router.post("/preview/kit-discover")
+async def build_kit_discover_preview(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Owner preview: the Kit v1 look of each grouped card a Discover page holds (#13551).
+
+    The page behind ``?kit=1`` sends its own cards, so the numbers and members
+    are the ones on its screen. A POST only because the cards do not fit in an
+    address: nothing is stored, no feed or collection is read, no model runs.
+    """
+    from app.routes.admin_utils import _check_admin_auth
+
+    if not await _check_admin_auth(None, request, db):
+        raise HTTPException(status_code=403, detail="Admin authentication required")
+    declared = request.headers.get("content-length") or "0"
+    too_big = not declared.isdigit() or int(declared) > KIT_DISCOVER_MAX_BYTES
+    raw = b"" if too_big else await request.body()
+    if too_big or len(raw) > KIT_DISCOVER_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Too many cards in one read")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_build_kit_discover_answers, raw), timeout=KIT_DISCOVER_DEADLINE_S
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail="The kit cards took too long") from exc
+
+
 @router.get("/{slug}")
 async def get_container(
     slug: str = Path(..., min_length=1, max_length=200),
