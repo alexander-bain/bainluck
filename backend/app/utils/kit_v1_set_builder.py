@@ -3754,10 +3754,9 @@ def build_kit_card_for_real_set(
 def _summarize_today_card(
     bundle: dict[str, Any] | None,
     container: dict[str, Any] | None,
-    slug: str,
-    common: str,
-    stat: str,
 ) -> dict[str, Any]:
+    # The reference side must not depend on the proposed Kit layout or art.
+    slug, _, common, _, _ = _derive_slug_and_copy(bundle, container)
     d = (bundle or {}).get("data") or {}
     ru = d.get("roundup") or {}
     mc = ru.get("machinery_card") or {}
@@ -3950,9 +3949,7 @@ def build_real_sets_audit_report(
         result = build_kit_card_for_real_set(b, container, now=resolved_now, resolver=active_resolver)
         slug = result["slug"]
         seen_slugs.add(slug)
-        today_card = _summarize_today_card(
-            b, container, slug, result["common_headline"], result["stat_caption"]
-        )
+        today_card = _summarize_today_card(b, container)
         entry = {
             "rank": idx,
             "in_top_10": idx <= 10,
@@ -3984,9 +3981,7 @@ def build_real_sets_audit_report(
         extra_rank += 1
         container = containers[c_slug]
         result = build_kit_card_for_real_set(None, container, now=resolved_now, resolver=active_resolver)
-        today_card = _summarize_today_card(
-            None, container, result["slug"], result["common_headline"], result["stat_caption"]
-        )
+        today_card = _summarize_today_card(None, container)
         entry = {
             "rank": extra_rank,
             "in_top_10": False,

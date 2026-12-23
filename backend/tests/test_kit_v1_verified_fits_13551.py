@@ -218,3 +218,69 @@ def test_shared_scale_expands_beyond_old_ceiling_without_inventing_a_year():
     assert "2026" not in result["common_headline"]
     scale = result["kit_card"]["body"]["scale"]
     assert scale["max"] == scale["ticks"][-1]["x"] >= 530
+
+
+@pytest.mark.parametrize("headline", [None, "Original headline"])
+@pytest.mark.parametrize("dated", [True, False])
+def test_today_is_independent_of_the_kit_proposal(headline, dated):
+    from app.utils.kit_v1_set_builder import build_real_sets_audit_report
+
+    bundle = grouped(dated)
+    if headline:
+        bundle["headline"] = headline
+    container = {
+        "sections": [
+            {
+                "members": [
+                    {"type": "market", "card": it["data"]}
+                    for it in bundle["data"]["items"]
+                ]
+            }
+        ]
+    }
+    snapshot = {"bundles": [bundle], "containers": {"cup": container}}
+    without, with_art = [
+        build_real_sets_audit_report(snapshot, now=NOW, resolver=r)["top_10"][0]
+        for r in (None, Pictures())
+    ]
+    assert without["fits"] is dated
+    assert with_art["fits"]
+    assert with_art["today"] == without["today"]
+    assert with_art["today"]["headline"] == (headline or "Shared group")
+    assert with_art["today"]["kicker"] == "SHARED GROUP"
+    assert with_art["today"]["headline"] != with_art["common_headline"]
+
+
+def test_invented_phone_reference_matches_the_four_preview_specs():
+    """Refresh the 390px reference when the inputs to KitCardRenderer change."""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    class Missing(Pictures):
+        def resolve(self, label):
+            return {} if label == NAMES[1] else super().resolve(label)
+
+    repeated = grouped()
+    repeated["data"]["items"][0]["data"]["top_outcomes"][2]["name"] = NAMES[0]
+    cases = [
+        render(grouped(True)),
+        render(grouped()),
+        render(grouped(), resolver=Missing()),
+        render(repeated),
+    ]
+    assert [r["variant"] for r in cases] == ["dated_tiles", "casting_sheet", None, None]
+    specs = json.dumps(
+        [r["kit_card"] for r in cases], sort_keys=True, separators=(",", ":")
+    ).encode()
+    assert (
+        hashlib.sha256(specs).hexdigest()
+        == "903dcd89a45af64e5b1b89c237e525397a6f6453fcc4b0caa430484553e8a5dd"
+    )
+    reference = Path(__file__).parent / "fixtures" / "kit_v1_verified_fits_13551.png"
+    image = reference.read_bytes()
+    assert int.from_bytes(image[16:20], "big") == 390
+    assert (
+        hashlib.sha256(image).hexdigest()
+        == "3adb607af3a60c2060e27ab2907831ee28f3bbf5a1fa607af9fea30eb931ca9c"
+    )
