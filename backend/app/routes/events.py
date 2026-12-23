@@ -39178,6 +39178,8 @@ async def get_event_odds_history(
         folded_series_event_ids,
         oriented_series_event_ids,
         series_row_for_each_source,
+        turned_series_event_ids,
+        turned_series_rows,
     )
 
     # #3391 — plus the rows a serve-time fold absorbed into this one: the
@@ -39192,6 +39194,11 @@ async def get_event_odds_history(
         db, event
     )
     series_event_ids = await folded_series_event_ids(db, event_id, absorbed)
+    # #16534 — and the labelled rows that list a tennis match's two players the
+    # other way round. Their points are read with the rest, and each one is
+    # turned before anything looks at it (`turned_series_rows`, twice below).
+    turned_ids = await turned_series_event_ids(db, event) - set(series_event_ids)
+    series_event_ids = [*series_event_ids, *sorted(turned_ids)]
 
     # ── #10090: the revision vector a FRESH build can certify, read HERE ──────
     #
@@ -39224,6 +39231,9 @@ async def get_event_odds_history(
         swapped_twin_ids = await swapped_score_twin_ids(
             db, event, oriented_series_ids
         )
+        # A reversed row's score stands the other way round too: no score line and
+        # no ESPN line from it, and a stored chart that lacks it is built again.
+        swapped_twin_ids |= turned_ids
 
     # Get snapshots within time range
     # For completed/closed events, return ALL snapshots (no time window)
@@ -39573,6 +39583,7 @@ async def get_event_odds_history(
                 event_id=_series_single_id,
                 end_cap=end_cap,
             )
+    snapshots = turned_series_rows(snapshots, turned_ids)
     # #11105: where the read above may have lost rows, a per-minute book count
     # cannot be trusted. Asked of the rows as read, before the series filter.
     snapshot_read_complete_until = _snapshot_read_complete_until(
@@ -39914,6 +39925,7 @@ async def get_event_odds_history(
         # wins rather than the canonical.
         from app.utils.proven_duplicates import is_espn_source
 
+        wp_snapshots = turned_series_rows(wp_snapshots, turned_ids)
         series_row = series_row_for_each_source(
             Counter(
                 (s.source, s.event_id)
