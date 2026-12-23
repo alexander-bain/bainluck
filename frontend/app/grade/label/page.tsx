@@ -2222,7 +2222,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
             <div
               data-testid="label-choices-container"
-              className={`sticky bottom-16 md:bottom-0 z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
+              className={`sticky bottom-[calc(4rem+env(safe-area-inset-bottom)+var(--consent-banner-height,0px))] md:bottom-[var(--consent-banner-height,0px)] z-10 mt-4 -mx-1 border-t border-surface-border bg-surface-card/95 px-1 pt-3 pb-2 ${
                 pendingFix ? "space-y-2.5" : useTwoByTwo ? "grid grid-cols-2 gap-2" : "space-y-2.5"
               }`}
             >
