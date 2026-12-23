@@ -281,6 +281,7 @@ from app.utils.name_normalization import (
     diacritic_fold_query,
     expand_search_terms,
 )
+from app.config.person_aliases import resolve_reviewed_person_alias
 from app.config.team_aliases import (
     curated_team_aliases,
     expand_club_short_forms,
@@ -7095,6 +7096,28 @@ def _alias_futures_arms(terms: list[str]) -> list:
     return arms + _postseason_round_futures_arms(terms)
 
 
+def _person_alias_literal_futures_arms(q: str, person_alias) -> list:
+    """#11617: the typed initials as a whole word of a market's OWN title.
+
+    A reviewed person alias swaps `_q_identity` for the full name, so every other
+    arm asks for "Shai Gilgeous-Alexander" and a market titled with the initials
+    themselves would be asked for by none of them. A whole word, because `sga` is
+    also inside Dam(sga)ard. Title only: the initials are a person's, not a club's.
+    [] with no alias, so every other query compiles the SQL it always did.
+    """
+    if person_alias is None:
+        return []
+    typed = q.strip()
+    return [
+        and_(
+            FuturesMarket.name.ilike(f"%{typed}%"),
+            FuturesMarket.name.op("~*")(
+                f"(^|[^[:alnum:]]){_regex_escape(typed)}([^[:alnum:]]|$)"
+            ),
+        )
+    ]
+
+
 #: #9333 — a postseason ROUND, named by the reader and by no stored text.
 #: `/search?q=wild card` on Monday 2026-09-28 served ZERO games with four MLB
 #: Wild Card series opening the next day, and led its futures with the NCAAB and
@@ -12324,6 +12347,11 @@ async def search_events(
     # nothing. An identity site, so it rewrites the subject and never `q`; the
     # same call sits at `/typeahead`'s `_q_identity` so the two cannot disagree.
     _q_identity = expand_club_short_forms(_q_identity)
+    # #11617: a person's reviewed initials (`sga`) identify the person the same
+    # way. Read from `q` itself, so initials beside another word stay as typed.
+    _person_alias = resolve_reviewed_person_alias(q, sport_key=sport)
+    if _person_alias is not None:
+        _q_identity = _person_alias.canonical_name
 
     # `search_pattern = f"%{q}%"` STOOD HERE AND WAS DEAD — assigned on this line
     # and read nowhere in the backend (one occurrence in the tree). It is deleted
@@ -12940,6 +12968,11 @@ async def search_events(
     # from stored `FuturesMarket.name` (e.g. Kalshi `108326` displayed as
     # "Who will be inaugurated U.S. president in 2029?").
     _futures_reader_override_arms = _reader_name_override_futures_arms(expanded)
+    # #11617: a market titled with the typed initials is a literal title match, so
+    # it rides these arms' three wirings (recall, the tier<=1 split, tier 0).
+    _futures_reader_override_arms += _person_alias_literal_futures_arms(
+        q, _person_alias
+    )
     _futures_where_or.extend(_futures_reader_override_arms)
 
     # #14522: indexed topic arm (`llm_sport_category == 'weather'`) for bare
@@ -17151,6 +17184,10 @@ async def typeahead_search(
     # #9834: club short forms (`man utd`, `bvb`) name the club — the same
     # rewrite, at the same identity site, as `/search`.
     _q_identity = expand_club_short_forms(_q_identity)
+    # #11617: and a person's reviewed initials name the person, as `/search`.
+    _person_alias = resolve_reviewed_person_alias(q)
+    if _person_alias is not None:
+        _q_identity = _person_alias.canonical_name
     # #9527: the same subject with a matchup connector dropped, for the sites
     # that ask whether the reader named the teams and for the ranker. Read
     # `_matchup_subject` for why those, and only those.
@@ -18057,6 +18094,9 @@ async def typeahead_search(
         ta_expanded, allow_prefix=True
     )
     ta_futures_where.extend(_ta_reader_override_arms)
+    # #11617: recall only. The arms above also lead the dropdown's order, and a
+    # title that merely holds the initials must not pass the person's own markets.
+    ta_futures_where.extend(_person_alias_literal_futures_arms(q, _person_alias))
     _ta_topic_arms = _topic_category_futures_arms(ta_expanded)
     ta_futures_where.extend(_ta_topic_arms)
 
