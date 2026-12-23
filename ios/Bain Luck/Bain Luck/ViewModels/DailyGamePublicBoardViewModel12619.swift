@@ -31,6 +31,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     private var conflictedDayGroups545: Set<String> = []
     private(set) var activeGroupCode545: String?
     private var activeEntryId545: Int?
+    private var activeIsRestoredAccount555: Bool = false
     private var hasExplicitActiveGroup545: Bool = false
     private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
     private let snapshotStore: DailyGameGroupStore12619
@@ -38,10 +39,12 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     func setActiveGroupCode545(
         _ groupCode: String?,
         day: String?,
-        entryId: Int? = nil
+        entryId: Int? = nil,
+        isRestoredAccount: Bool = false
     ) {
         activeGroupCode545 = groupCode
         activeEntryId545 = entryId
+        activeIsRestoredAccount555 = isRestoredAccount
         hasExplicitActiveGroup545 = true
         let conflictDay = (day?.isEmpty == false ? day : nil) ?? trackedDay
         if let conflictDay, !conflictDay.isEmpty {
@@ -56,7 +59,8 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             reconcileLoadedBoardWithSnapshots(
                 day: day,
                 entryId: entryId,
-                groupCode: groupCode
+                groupCode: groupCode,
+                isRestoredAccount: isRestoredAccount
             )
         }
     }
@@ -186,12 +190,40 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         incoming: DailyGamePublicBoardResponse12619,
         snapshots: [DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545],
         entryId: Int?,
-        groupCode: String? = nil
+        groupCode: String? = nil,
+        isRestoredAccount: Bool = false
     ) -> Bool {
         let daySnapshots = snapshots.filter { snap in
             snap.day == incoming.day && (groupCode == nil || snap.groupCode == groupCode)
         }
         guard !daySnapshots.isEmpty else { return false }
+
+        if isRestoredAccount {
+            guard let expectedId = entryId, expectedId > 0 else { return false }
+            var restoredCandidates: [DailyGamePublicBoardEntry12619] = []
+            if let me = incoming.me, me.entryId == expectedId {
+                restoredCandidates.append(me)
+            }
+            for row in incoming.entries where row.entryId == expectedId {
+                if !restoredCandidates.contains(where: { $0.entryId == row.entryId && $0.points == row.points && $0.stepPoints == row.stepPoints }) {
+                    restoredCandidates.append(row)
+                }
+            }
+            guard !restoredCandidates.isEmpty else { return false }
+            for row in restoredCandidates {
+                let matchingIdSnapshots = daySnapshots.filter { $0.entryId == row.entryId }
+                guard !matchingIdSnapshots.isEmpty else { continue }
+                for snap in matchingIdSnapshots {
+                    if row.points != snap.points {
+                        return true
+                    }
+                    if !snap.stepPoints.isEmpty && !row.stepPoints.isEmpty && row.stepPoints != snap.stepPoints {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
 
         var candidates: [DailyGamePublicBoardEntry12619] = []
         if let me = incoming.me {
@@ -243,9 +275,11 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     func reconcileLoadedBoardWithSnapshots(
         day: String,
         entryId: Int? = nil,
-        groupCode: String? = nil
+        groupCode: String? = nil,
+        isRestoredAccount: Bool? = nil
     ) {
         guard case .loaded(let existing) = state, existing.day == day else { return }
+        let resolvedRestored = isRestoredAccount ?? activeIsRestoredAccount555
         let sanitized = Self.responseForActiveGroupCheck545(
             existing,
             requestEntryId: lastLoadedRequestEntryId545,
@@ -256,7 +290,8 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             incoming: sanitized,
             snapshots: snapshots,
             entryId: entryId,
-            groupCode: groupCode
+            groupCode: groupCode,
+            isRestoredAccount: resolvedRestored
         ) {
             state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
             lastLoadedRequestEntryId545 = nil
@@ -274,11 +309,18 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         }
     }
 
-    func loadIfNeeded(day: String? = nil, page: Int = 1, entryId: Int? = nil, groupCode: String? = nil) async {
+    func loadIfNeeded(
+        day: String? = nil,
+        page: Int = 1,
+        entryId: Int? = nil,
+        groupCode: String? = nil,
+        isRestoredAccount: Bool? = nil
+    ) async {
         let targetPage = max(1, page)
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString()
-        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
-        let requestScope = "\(requestedDay)|\(entryId ?? -1)|\(groupCode ?? "")"
+        let resolvedRestored = isRestoredAccount ?? activeIsRestoredAccount555
+        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")|\(resolvedRestored ? 1 : 0)"
+        let requestScope = "\(requestedDay)|\(entryId ?? -1)|\(groupCode ?? "")|\(resolvedRestored ? 1 : 0)"
         if case .loaded = state, lastLoadedRequestKey == requestKey {
             if isRefreshing && inFlightRequestScope545 == requestScope {
                 return
@@ -288,19 +330,35 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             isRefreshing = false
             return
         }
-        await load(day: requestedDay, page: targetPage, entryId: entryId, groupCode: groupCode)
+        await load(
+            day: requestedDay,
+            page: targetPage,
+            entryId: entryId,
+            groupCode: groupCode,
+            isRestoredAccount: resolvedRestored
+        )
     }
 
-    func load(day: String? = nil, page: Int = 1, entryId: Int? = nil, groupCode: String? = nil) async {
+    func load(
+        day: String? = nil,
+        page: Int = 1,
+        entryId: Int? = nil,
+        groupCode: String? = nil,
+        isRestoredAccount: Bool? = nil
+    ) async {
         let targetPage = max(1, page)
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString()
-        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
-        let requestScope = "\(requestedDay)|\(entryId ?? -1)|\(groupCode ?? "")"
+        let resolvedRestored = isRestoredAccount ?? activeIsRestoredAccount555
+        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")|\(resolvedRestored ? 1 : 0)"
+        let requestScope = "\(requestedDay)|\(entryId ?? -1)|\(groupCode ?? "")|\(resolvedRestored ? 1 : 0)"
         requestNumber += 1
         let currentRequest = requestNumber
         inFlightRequestScope545 = requestScope
         if hasExplicitActiveGroup545 && activeGroupCode545 == groupCode {
             activeEntryId545 = entryId
+            if let isRestoredAccount {
+                activeIsRestoredAccount555 = isRestoredAccount
+            }
         }
         let currentActiveGroupAtStart: String? = hasExplicitActiveGroup545 ? activeGroupCode545 : groupCode
         let conflictKey = "\(requestedDay)|\(groupCode ?? "")"
@@ -336,9 +394,11 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 incoming: response,
                 snapshots: daySnapshots,
                 entryId: entryId,
-                groupCode: groupCode
+                groupCode: groupCode,
+                isRestoredAccount: resolvedRestored
             )
             let currentActiveEntryId: Int? = hasExplicitActiveGroup545 ? activeEntryId545 : entryId
+            let currentActiveRestored: Bool = hasExplicitActiveGroup545 ? activeIsRestoredAccount555 : resolvedRestored
             if detectedRequestConflict {
                 let isDifferentGroupOrDay = currentActiveGroup != groupCode
                     || (trackedDay != nil && trackedDay != response.day)
@@ -366,7 +426,8 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                     incoming: activeResponse,
                     snapshots: daySnapshots,
                     entryId: currentActiveEntryId,
-                    groupCode: currentActiveGroup
+                    groupCode: currentActiveGroup,
+                    isRestoredAccount: currentActiveRestored
                 )
             }()
             if detectedActiveConflict {

@@ -246,12 +246,14 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 lastRefreshedAt = nowProvider()
                 refreshError = nil
             }
-            recordConfirmedSelfSnapshot(
-                board: board,
-                entryId: board.entryId,
-                nickname: submission.nickname,
-                targetStore: targetStore
-            )
+            if Self.isOwnedSubmissionReceipt555(board: board, submittedNickname: submission.nickname) {
+                recordConfirmedSelfSnapshot(
+                    board: board,
+                    entryId: board.entryId,
+                    nickname: submission.nickname,
+                    targetStore: targetStore
+                )
+            }
             return .loaded(board)
         } catch let APIError.httpError(code, body) {
             let isPackChanged = Self.isDailyPackChangedResponse(statusCode: code, body: body)

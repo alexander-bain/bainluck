@@ -1003,6 +1003,254 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
             "Foreign-only entries with nil entryId/entryKey must be rejected"
         )
     }
+
+    // MARK: - 11. Checker 7977069460 / Coordinator 7977098020 regressions
+
+    func testRejectedPeerReceiptNeverSavesConfirmedSelfSnapshotOnJoinOrAdd555() async throws {
+        let edition = try makeEdition(day: dayPT)
+        let ownPicks = DailyGameScoring12619.submissionAnswers(pack: edition.pack, answers: sampleAnswers)
+        let peerMina = makeEntry(id: 901, nickname: "Mina", answers: ownPicks, points: 180, seconds: 22)
+        let driftedMina = makeEntry(id: 901, nickname: "Mina", answers: ownPicks, points: 140, seconds: 22)
+
+        for packVersion in [Optional("pv-match"), Optional<String>.none] {
+            let duplicateBoard = DailyGameGroupBoardResponse12619(
+                day: dayPT, editionCode: "555D", groupCode: groupCode,
+                entries: [peerMina], entryId: 901, entryKey: nil, packVersion: packVersion
+            )
+            let driftedBoard = DailyGameGroupBoardResponse12619(
+                day: dayPT, editionCode: "555D", groupCode: groupCode,
+                entries: [driftedMina], entryId: 901, entryKey: nil, packVersion: packVersion
+            )
+            let tag = packVersion ?? "nil"
+
+            // Join path (`autoAddFinishedScoreDetailed`)
+            let joinStore = DailyGameGroupStore12619(defaults: makeDefaults("Call555SnapJoin.\(tag)"))
+            let joinVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in driftedBoard },
+                submitter: { _, _ in duplicateBoard },
+                snapshotStore: joinStore
+            )
+            let joinRes = await joinVM.autoAddFinishedScoreDetailed(
+                dayPT: dayPT, answers: ownPicks, stepTimes: [10, 12, 14],
+                incomingGroupCode: groupCode, store: joinStore, packVersion: "pv-match"
+            )
+            XCTAssertTrue(joinRes.posted)
+            XCTAssertFalse(joinVM.lastSubmitVerifiedOwnReceipt555, "Join \(tag): peer receipt must not verify ownership")
+            XCTAssertNil(joinStore.submittedEntryId(groupCode: groupCode, dayPT: dayPT), "Join \(tag): must not persist peer entryId")
+            XCTAssertNil(joinStore.confirmedSelfSnapshot(groupCode: groupCode, dayPT: dayPT), "Join \(tag): must not save peer as confirmed self snapshot")
+            await joinVM.load(groupCode: groupCode, day: dayPT)
+            XCTAssertNil(joinVM.refreshError, "Join \(tag): subsequent refresh must not fail from poisoned peer snapshot")
+
+            // Add path (`addScoreToBoardDetailed`)
+            let addStore = DailyGameGroupStore12619(defaults: makeDefaults("Call555SnapAdd.\(tag)"))
+            let addVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in driftedBoard },
+                submitter: { _, _ in duplicateBoard },
+                snapshotStore: addStore
+            )
+            let addRes = await addVM.addScoreToBoardDetailed(
+                dayPT: dayPT, answers: ownPicks, stepTimes: [10, 12, 14],
+                groupCode: groupCode, boardName: "Sora", store: addStore, packVersion: "pv-match"
+            )
+            XCTAssertTrue(addRes.posted)
+            XCTAssertFalse(addVM.lastSubmitVerifiedOwnReceipt555, "Add \(tag): peer receipt must not verify ownership")
+            XCTAssertNil(addStore.submittedEntryId(groupCode: groupCode, dayPT: dayPT), "Add \(tag): must not persist peer entryId")
+            XCTAssertNil(addStore.confirmedSelfSnapshot(groupCode: groupCode, dayPT: dayPT), "Add \(tag): must not save peer as confirmed self snapshot")
+            await addVM.load(groupCode: groupCode, day: dayPT)
+            XCTAssertNil(addVM.refreshError, "Add \(tag): subsequent refresh must not fail from poisoned peer snapshot")
+        }
+
+        // Control: owned submission STILL saves confirmed self snapshot and catches genuine drift on refresh.
+        let ownRow = makeEntry(id: 915, nickname: "Sora", answers: ownPicks, points: 180, seconds: 22)
+        let ownDrifted = makeEntry(id: 915, nickname: "Sora", answers: ownPicks, points: 150, seconds: 22)
+        let ownedBoard = DailyGameGroupBoardResponse12619(
+            day: dayPT, editionCode: "555D", groupCode: groupCode,
+            entries: [ownRow], entryId: 915, entryKey: "k-915", packVersion: "pv-match"
+        )
+        let ownedDriftedBoard = DailyGameGroupBoardResponse12619(
+            day: dayPT, editionCode: "555D", groupCode: groupCode,
+            entries: [ownDrifted], entryId: 915, entryKey: nil, packVersion: "pv-match"
+        )
+        let ownStore = DailyGameGroupStore12619(defaults: makeDefaults("Call555SnapCtrl"))
+        let ownVM = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in ownedDriftedBoard },
+            submitter: { _, _ in ownedBoard },
+            snapshotStore: ownStore
+        )
+        let ownRes = await ownVM.addScoreToBoardDetailed(
+            dayPT: dayPT, answers: ownPicks, stepTimes: [10, 12, 14],
+            groupCode: groupCode, boardName: "Sora", store: ownStore, packVersion: "pv-match"
+        )
+        XCTAssertTrue(ownRes.posted)
+        XCTAssertTrue(ownVM.lastSubmitVerifiedOwnReceipt555)
+        XCTAssertEqual(ownStore.confirmedSelfSnapshot(groupCode: groupCode, dayPT: dayPT)?.entryId, 915)
+        await ownVM.load(groupCode: groupCode, day: dayPT)
+        XCTAssertEqual(ownVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+    }
+
+    func testPriorPlayerSnapshotNeverBlocksRestoredAccountPublicBoard555() async {
+        let store = DailyGameGroupStore12619(defaults: makeDefaults("Call555PubSwitch"))
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: groupCode,
+                day: dayPT,
+                packVersion: "pv-1",
+                entryId: 101,
+                nickname: "Alex",
+                points: 180,
+                stepPoints: [60, 60, 60]
+            )
+        )
+
+        let cases: [(label: String, points: Int, steps: [Int])] = [
+            ("different_total", 140, [40, 50, 50]),
+            ("same_total_different_steps", 180, [50, 70, 60]),
+        ]
+        for testCase in cases {
+            let playerB = makePublicEntry(id: 202, rank: 2, nickname: "Sora", points: testCase.points, seconds: 30)
+            let bWithSteps = DailyGamePublicBoardEntry12619(
+                entryId: playerB.entryId,
+                rank: playerB.rank,
+                nickname: playerB.nickname,
+                points: testCase.points,
+                stepPoints: testCase.steps,
+                totalTimeSeconds: 30
+            )
+            let board = DailyGamePublicBoardResponse12619(
+                day: dayPT, editionCode: "555P", totalCount: 2, page: 1, totalPages: 1,
+                entries: [bWithSteps], me: bWithSteps
+            )
+            let pubVM = DailyGamePublicBoardViewModel12619(
+                loader: { _, _, _, _ in board },
+                snapshotStore: store
+            )
+            await pubVM.load(day: dayPT, page: 1, entryId: 202, groupCode: groupCode, isRestoredAccount: true)
+            XCTAssertFalse(pubVM.lastLoadDetectedConflict545, "\(testCase.label): Player A snapshot must not block restored Player B")
+            if case .loaded(let loaded) = pubVM.state {
+                XCTAssertEqual(loaded.me?.entryId, 202)
+            } else {
+                XCTFail("\(testCase.label): expected .loaded for restored Player B, got \(pubVM.state)")
+            }
+        }
+
+        // Control 1: genuine same-player drift for restored Player B (matching entryId 202) STILL conflicts.
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: groupCode,
+                day: dayPT,
+                packVersion: "pv-1",
+                entryId: 202,
+                nickname: "Sora",
+                points: 120,
+                stepPoints: [40, 40, 40]
+            )
+        )
+        let driftedB = DailyGamePublicBoardEntry12619(
+            entryId: 202, rank: 2, nickname: "Sora", points: 140, stepPoints: [40, 50, 50], totalTimeSeconds: 30
+        )
+        let driftedBBoard = DailyGamePublicBoardResponse12619(
+            day: dayPT, editionCode: "555P", totalCount: 2, page: 1, totalPages: 1,
+            entries: [driftedB], me: driftedB
+        )
+        let driftVM = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in driftedBBoard },
+            snapshotStore: store
+        )
+        await driftVM.load(day: dayPT, page: 1, entryId: 202, groupCode: groupCode, isRestoredAccount: true)
+        XCTAssertTrue(driftVM.lastLoadDetectedConflict545, "Genuine same-player drift for restored Player B must still fail")
+
+        // Control 2: anonymous/non-restored comparison preserves existing strict behavior.
+        let anonBoard = DailyGamePublicBoardResponse12619(
+            day: dayPT, editionCode: "555P", totalCount: 2, page: 1, totalPages: 1,
+            entries: [DailyGamePublicBoardEntry12619(
+                entryId: 303, rank: 2, nickname: "Devon", points: 90, stepPoints: [30, 30, 30], totalTimeSeconds: 30
+            )],
+            me: DailyGamePublicBoardEntry12619(
+                entryId: 303, rank: 2, nickname: "Devon", points: 90, stepPoints: [30, 30, 30], totalTimeSeconds: 30
+            )
+        )
+        XCTAssertTrue(
+            DailyGamePublicBoardViewModel12619.isConflictingPublicBoard545(
+                incoming: anonBoard,
+                snapshots: store.confirmedSelfSnapshots(dayPT: dayPT),
+                entryId: 303,
+                groupCode: groupCode,
+                isRestoredAccount: false
+            ),
+            "Non-restored strict conflict check must remain unchanged"
+        )
+    }
+
+    func testGraphNameAndWinnerUseVerifiedIdentityAfterAccountSwitch555() async throws {
+        let edition = try makeEdition(day: dayPT)
+        let ownPicks = DailyGameScoring12619.submissionAnswers(pack: edition.pack, answers: sampleAnswers)
+        let priorAlex = makeEntry(id: 101, nickname: "Alex", answers: ownPicks, points: 190, seconds: 18)
+        let restoredSora = makeEntry(id: 202, nickname: "Sora", answers: ownPicks, points: 150, seconds: 25)
+        let peerDevon = makeEntry(id: 303, nickname: "Devon", answers: ownPicks, points: 120, seconds: 30)
+
+        // 1. Restored Player B with boardEntryId=202 while previous Player A's name ("Alex") is saved in groupStore.
+        let store1 = DailyGameGroupStore12619(defaults: makeDefaults("Call555GraphName"))
+        store1.saveBoardName("Alex")
+        store1.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: "Alex", entryId: 101, entryKey: "k-alex")
+        let vm1 = try await makeRestoredVM(edition: edition, boardEntryId: 202, groupCode: groupCode, accountUserID: "user-sora")
+        let board1 = DailyGameGroupBoardResponse12619(
+            day: dayPT, editionCode: "555G", groupCode: groupCode,
+            entries: [priorAlex, restoredSora]
+        )
+        let gvm1 = DailyGameGroupBoardViewModel12619(loader: { _, _ in board1 }, snapshotStore: store1)
+        let pubVM1 = DailyGamePublicBoardViewModel12619(snapshotStore: store1)
+        let viewBeforeLoad = makeView(vm: vm1, groupBoardVM: gvm1, groupStore: store1, publicBoardVM: pubVM1)
+        XCTAssertEqual(
+            viewBeforeLoad.resolvedResultGraphPlayerName555(forPackId: edition.pack.id),
+            "You",
+            "Before group board loads, restored account must never inherit prior saved name Alex"
+        )
+        await gvm1.load(groupCode: groupCode, day: dayPT)
+        let viewAfterLoad = makeView(vm: vm1, groupBoardVM: gvm1, groupStore: store1, publicBoardVM: pubVM1)
+        let graphPlayerName = viewAfterLoad.resolvedResultGraphPlayerName555(forPackId: edition.pack.id)
+        XCTAssertEqual(graphPlayerName, "Sora")
+        let graphModel = DailyGameResultGraphsModelCall213.build(
+            pack: edition.pack,
+            playerAnswers: sampleAnswers,
+            playerName: graphPlayerName,
+            coinSliders: edition.pack.coinSliders,
+            groupEntries: board1.entries,
+            selfGroupEntryId: 202,
+            groupBoardStatus: .loaded
+        )
+        let seriesNames = graphModel.series.map(\.name)
+        XCTAssertTrue(seriesNames.contains("Sora"), "Graph must show Sora as self: \(seriesNames)")
+        XCTAssertTrue(seriesNames.contains("Alex"), "Graph must keep prior player Alex as peer: \(seriesNames)")
+
+        // 2. Restored Player B with boardEntryId=nil when Alex leads a 2-player board in BOTH row orders.
+        for (label, entries) in [("alex_first", [priorAlex, peerDevon]), ("peer_first", [peerDevon, priorAlex])] {
+            let store2 = DailyGameGroupStore12619(defaults: makeDefaults("Call555Win.\(label)"))
+            store2.saveBoardName("Alex")
+            store2.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: "Alex", entryId: 101, entryKey: "k-alex")
+            let vm2 = try await makeRestoredVM(edition: edition, boardEntryId: nil, groupCode: groupCode, accountUserID: "user-sora-noid")
+            let board2 = DailyGameGroupBoardResponse12619(
+                day: dayPT, editionCode: "555W", groupCode: groupCode, entries: entries
+            )
+            let gvm2 = DailyGameGroupBoardViewModel12619(loader: { _, _ in board2 }, snapshotStore: store2)
+            let pubVM2 = DailyGamePublicBoardViewModel12619(snapshotStore: store2)
+            await gvm2.load(groupCode: groupCode, day: dayPT)
+            let view2 = makeView(vm: vm2, groupBoardVM: gvm2, groupStore: store2, publicBoardVM: pubVM2)
+            XCTAssertFalse(
+                view2.isCurrentBoardWinner,
+                "\(label): restored account without entryId must NOT claim prior player Alex's win"
+            )
+        }
+
+        // 3. Control: restored Player B with verified boardEntryId=202 leading the 2-player board IS winner.
+        let leadingSora = makeEntry(id: 202, nickname: "Sora", answers: ownPicks, points: 210, seconds: 20)
+        let board3 = DailyGameGroupBoardResponse12619(
+            day: dayPT, editionCode: "555W", groupCode: groupCode, entries: [leadingSora, priorAlex]
+        )
+        let gvm3 = DailyGameGroupBoardViewModel12619(loader: { _, _ in board3 }, snapshotStore: store1)
+        await gvm3.load(groupCode: groupCode, day: dayPT)
+        let view3 = makeView(vm: vm1, groupBoardVM: gvm3, groupStore: store1, publicBoardVM: pubVM1)
+        XCTAssertTrue(view3.isCurrentBoardWinner, "Restored account with verified leading entryId must still be winner")
+    }
 }
 
 private nonisolated final class Call555AccountOrigin: URLProtocol, @unchecked Sendable {

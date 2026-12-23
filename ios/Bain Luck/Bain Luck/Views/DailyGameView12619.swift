@@ -2153,26 +2153,29 @@ struct DailyGameView12619: View {
                 .task(id: "\(pack.id)|\(vm.edition?.day ?? "")") {
                     await autoSyncFinishedBoard(pack: pack)
                 }
-                .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
+                .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)|\(vm.restoredAccountGame != nil ? 1 : 0)") {
                     await publicBoardVM.loadIfNeeded(
                         day: currentBoardDayPT,
                         page: currentPublicBoardPage,
                         entryId: currentPlayerPublicBoardEntryId,
-                        groupCode: activeGroupBoardCode
+                        groupCode: activeGroupBoardCode,
+                        isRestoredAccount: vm.restoredAccountGame != nil
                     )
                 }
                 .onChange(of: activeGroupBoardCode) { _, newCode in
                     publicBoardVM.setActiveGroupCode545(
                         newCode,
                         day: currentBoardDayPT,
-                        entryId: currentPlayerPublicBoardEntryId
+                        entryId: currentPlayerPublicBoardEntryId,
+                        isRestoredAccount: vm.restoredAccountGame != nil
                     )
                 }
                 .onChange(of: currentPlayerPublicBoardEntryId) { _, newEntryId in
                     publicBoardVM.setActiveGroupCode545(
                         activeGroupBoardCode,
                         day: currentBoardDayPT,
-                        entryId: newEntryId
+                        entryId: newEntryId,
+                        isRestoredAccount: vm.restoredAccountGame != nil
                     )
                 }
                 .task(id: "\(pack.id)|\(isSignedIn)|\(resolvedAccountUserId ?? "")") {
@@ -2348,10 +2351,7 @@ struct DailyGameView12619: View {
                     DailyGameResultGraphsViewCall213(
                         pack: pack,
                         playerAnswers: vm.answers,
-                        playerName: activeGroupBoardCode.flatMap { activeBoardDisplayNickname(for: $0) }
-                            ?? savedBoardNameState
-                            ?? groupStore.boardName
-                            ?? "You",
+                        playerName: resolvedResultGraphPlayerName555(forPackId: pack.id),
                         coinSliders: pack.coinSliders,
                         groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
                         selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
@@ -2395,7 +2395,8 @@ struct DailyGameView12619: View {
                                         day: currentBoardDayPT,
                                         page: nextPage,
                                         entryId: currentPlayerPublicBoardEntryId,
-                                        groupCode: activeGroupBoardCode
+                                        groupCode: activeGroupBoardCode,
+                                        isRestoredAccount: vm.restoredAccountGame != nil
                                     )
                                 }
                             },
@@ -2405,7 +2406,8 @@ struct DailyGameView12619: View {
                                         day: currentBoardDayPT,
                                         page: currentPublicBoardPage,
                                         entryId: currentPlayerPublicBoardEntryId,
-                                        groupCode: activeGroupBoardCode
+                                        groupCode: activeGroupBoardCode,
+                                        isRestoredAccount: vm.restoredAccountGame != nil
                                     )
                                 }
                             },
@@ -2568,16 +2570,36 @@ struct DailyGameView12619: View {
             dayPT: board.day,
             boardEntries: board.entries
         )
-        let selfName = activeBoardDisplayNickname(for: board.groupCode)
-            ?? savedBoardNameState
-            ?? groupStore.boardName
-            ?? playerName
+        let selfName = resolvedGroupBoardSelfNickname555(
+            for: board.groupCode,
+            dayPT: board.day
+        ) ?? (vm.restoredAccountGame == nil ? (savedBoardNameState ?? groupStore.boardName ?? playerName) : nil)
         return boardReportController.visibleGroupEntries(
             from: board.entries,
             day: board.day,
             currentPlayerEntryId: selfId,
             currentPlayerNickname: selfName
         )
+    }
+
+    func resolvedResultGraphPlayerName555(forPackId packId: String) -> String {
+        if let restored = vm.restoredAccountGame, restored.dayPt == packId {
+            if let selfId = resolvedResultGraphSelfEntryId15797(forPackId: packId),
+               case .loaded(let board) = groupBoardVM.state,
+               board.day == packId,
+               let matched = board.entries.first(where: { $0.entryId == selfId }) {
+                let cleaned = DailyGameChallengeLink639A.cleanNickname(matched.nickname)
+                    ?? matched.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    return cleaned
+                }
+            }
+            return "You"
+        }
+        return activeGroupBoardCode.flatMap { activeBoardDisplayNickname(for: $0) }
+            ?? savedBoardNameState
+            ?? groupStore.boardName
+            ?? "You"
     }
 
     private func resolvedResultGraphSelfEntryId15797(forPackId packId: String) -> Int? {
@@ -3336,13 +3358,15 @@ struct DailyGameView12619: View {
                 publicBoardVM.reconcileLoadedBoardWithSnapshots(
                     day: dayPT,
                     entryId: currentPlayerPublicBoardEntryId,
-                    groupCode: targetCode
+                    groupCode: targetCode,
+                    isRestoredAccount: vm.restoredAccountGame != nil
                 )
                 await publicBoardVM.load(
                     day: dayPT,
                     page: 1,
                     entryId: currentPlayerPublicBoardEntryId,
-                    groupCode: targetCode
+                    groupCode: targetCode,
+                    isRestoredAccount: vm.restoredAccountGame != nil
                 )
             }
         } else {
@@ -3379,13 +3403,15 @@ struct DailyGameView12619: View {
                 publicBoardVM.reconcileLoadedBoardWithSnapshots(
                     day: dayPT,
                     entryId: currentPlayerPublicBoardEntryId,
-                    groupCode: result.groupCode
+                    groupCode: result.groupCode,
+                    isRestoredAccount: vm.restoredAccountGame != nil
                 )
                 await publicBoardVM.load(
                     day: dayPT,
                     page: 1,
                     entryId: currentPlayerPublicBoardEntryId,
-                    groupCode: result.groupCode
+                    groupCode: result.groupCode,
+                    isRestoredAccount: vm.restoredAccountGame != nil
                 )
             }
         }
@@ -3422,7 +3448,8 @@ struct DailyGameView12619: View {
             day: currentBoardDayPT,
             page: currentPublicBoardPage,
             entryId: currentPlayerPublicBoardEntryId,
-            groupCode: activeGroupBoardCode
+            groupCode: activeGroupBoardCode,
+            isRestoredAccount: vm.restoredAccountGame != nil
         )
     }
 
@@ -3433,9 +3460,9 @@ struct DailyGameView12619: View {
         syncWinnerCrownFromLoadedBoard()
     }
 
-    private var isCurrentBoardWinner: Bool {
+    var isCurrentBoardWinner: Bool {
         guard case .loaded(let board) = groupBoardVM.state else { return false }
-        let boardNickname = activeBoardDisplayNickname(for: board.groupCode)
+        let boardNickname = resolvedGroupBoardSelfNickname555(for: board.groupCode, dayPT: board.day)
         let selfId = currentPlayerGroupEntryId(for: board.groupCode, dayPT: board.day, boardEntries: board.entries)
         let visibleEntries = boardReportController.visibleGroupEntries(
             from: board.entries,
@@ -3443,7 +3470,16 @@ struct DailyGameView12619: View {
             currentPlayerEntryId: selfId,
             currentPlayerNickname: boardNickname
         )
-        let hasSubmitted = groupStore.hasSubmitted(groupCode: board.groupCode, dayPT: board.day)
+        let hasSubmitted: Bool = {
+            if let restored = vm.restoredAccountGame, restored.dayPt == board.day {
+                return selfId != nil
+            }
+            return groupStore.hasSubmitted(
+                groupCode: board.groupCode,
+                dayPT: board.day,
+                packVersion: vm.playedPackVersion
+            )
+        }()
         return DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
             entries: visibleEntries,
             currentPlayerEntryId: selfId,
@@ -4315,7 +4351,8 @@ struct DailyGameView12619: View {
             day: dayPT,
             page: 1,
             entryId: currentPlayerPublicBoardEntryId,
-            groupCode: groupCode
+            groupCode: groupCode,
+            isRestoredAccount: vm.restoredAccountGame != nil
         )
     }
 
@@ -4440,7 +4477,8 @@ struct DailyGameView12619: View {
         publicBoardVM.reconcileLoadedBoardWithSnapshots(
             day: dayPT,
             entryId: currentPlayerPublicBoardEntryId,
-            groupCode: result.groupCode
+            groupCode: result.groupCode,
+            isRestoredAccount: vm.restoredAccountGame != nil
         )
         let expectedPackVersionBeforePublicRead = vm.playedPackVersion
         let expectedSubmitGenBeforePublicRead = groupBoardVM.submitGeneration
@@ -4449,7 +4487,8 @@ struct DailyGameView12619: View {
             day: dayPT,
             page: 1,
             entryId: currentPlayerPublicBoardEntryId,
-            groupCode: result.groupCode
+            groupCode: result.groupCode,
+            isRestoredAccount: vm.restoredAccountGame != nil
         )
         if publicBoardVM.hasConflict545(day: dayPT, groupCode: result.groupCode)
             || groupBoardVM.isPackVersionRejected545(packVersion: vm.playedPackVersion, dayPT: dayPT) {
@@ -4773,7 +4812,8 @@ struct DailyGameView12619: View {
                 day: dayPT,
                 page: currentPublicBoardPage,
                 entryId: currentPlayerPublicBoardEntryId,
-                groupCode: incoming
+                groupCode: incoming,
+                isRestoredAccount: vm.restoredAccountGame != nil
             )
             return
         }
@@ -4862,6 +4902,7 @@ struct DailyGameView12619: View {
             return false
         }()
         if !wasAlreadySent,
+           explicitEntryId != nil,
            let acceptedBoard = boardAutoSender.lastAcceptedBoard,
            acceptedBoard.groupCode == syncedCode,
            acceptedBoard.day == dayPT {
@@ -4874,7 +4915,8 @@ struct DailyGameView12619: View {
             publicBoardVM.reconcileLoadedBoardWithSnapshots(
                 day: dayPT,
                 entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId,
-                groupCode: syncedCode
+                groupCode: syncedCode,
+                isRestoredAccount: vm.restoredAccountGame != nil
             )
         }
         if !wasAlreadySent || !hasLoadedGroupBoardForDay {
@@ -4898,14 +4940,16 @@ struct DailyGameView12619: View {
                 day: dayPT,
                 page: currentPublicBoardPage,
                 entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId,
-                groupCode: syncedCode
+                groupCode: syncedCode,
+                isRestoredAccount: vm.restoredAccountGame != nil
             )
         } else {
             await publicBoardVM.load(
                 day: dayPT,
                 page: 1,
                 entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId,
-                groupCode: syncedCode
+                groupCode: syncedCode,
+                isRestoredAccount: vm.restoredAccountGame != nil
             )
         }
     }
@@ -4989,13 +5033,15 @@ struct DailyGameView12619: View {
         publicBoardVM.reconcileLoadedBoardWithSnapshots(
             day: dayPT,
             entryId: currentPlayerPublicBoardEntryId,
-            groupCode: result.groupCode
+            groupCode: result.groupCode,
+            isRestoredAccount: vm.restoredAccountGame != nil
         )
         await publicBoardVM.load(
             day: dayPT,
             page: 1,
             entryId: currentPlayerPublicBoardEntryId,
-            groupCode: result.groupCode
+            groupCode: result.groupCode,
+            isRestoredAccount: vm.restoredAccountGame != nil
         )
         return nil
     }
@@ -5227,7 +5273,8 @@ struct DailyGameView12619: View {
             publicBoardVM.reconcileLoadedBoardWithSnapshots(
                 day: dayPT,
                 entryId: currentPlayerPublicBoardEntryId,
-                groupCode: shareCode
+                groupCode: shareCode,
+                isRestoredAccount: vm.restoredAccountGame != nil
             )
         }
         let expectedPackVersionBeforePublicRead = vm.playedPackVersion
@@ -5237,7 +5284,8 @@ struct DailyGameView12619: View {
             day: dayPT,
             page: 1,
             entryId: currentPlayerPublicBoardEntryId,
-            groupCode: shareCode
+            groupCode: shareCode,
+            isRestoredAccount: vm.restoredAccountGame != nil
         )
         if publicBoardVM.hasConflict545(day: dayPT, groupCode: shareCode)
             || groupBoardVM.isPackVersionRejected545(packVersion: vm.playedPackVersion, dayPT: dayPT) {
@@ -5334,7 +5382,8 @@ struct DailyGameView12619: View {
                 day: dayPT,
                 page: 1,
                 entryId: currentPlayerPublicBoardEntryId,
-                groupCode: code
+                groupCode: code,
+                isRestoredAccount: vm.restoredAccountGame != nil
             )
             boardNamePromptPurpose = nil
         }
