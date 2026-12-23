@@ -506,7 +506,7 @@ final class TournamentHubPresentationTests: XCTestCase {
         let f = DateFormatter()
         f.dateStyle = .none
         f.timeStyle = .short
-        return "\(f.string(from: date)) \(clockZoneLabel(for: date))"
+        return f.string(from: date)
     }
 
     // MARK: - Event links: the second channel, and no dead chevrons

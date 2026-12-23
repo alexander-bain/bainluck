@@ -131,7 +131,7 @@ final class AccountPitchCard14536Tests: XCTestCase {
         XCTAssertEqual(AccountPitchCopy14536.exitButtonTitle, "Not now · keep on this iPhone")
         XCTAssertEqual(
             AccountPitchCopy14536.emptyMyStuffHeadline,
-            "Follow a team or pin a game and it lands here."
+            "Follow a team or a market and it lands here."
         )
         XCTAssertEqual(
             AccountPitchCopy14536.emptyMyStuffHelper,
@@ -422,7 +422,7 @@ final class AccountPitchCard14536Tests: XCTestCase {
             }
             let p2OCR = recognizeText(in: place2Img)
             XCTAssertFalse(p2OCR.contains("…"), "Ellipsis in Place 2 (\(tag)): \(p2OCR)")
-            XCTAssertTrue(OCRTestText.contains(p2OCR, phrase: "Follow a team or pin a game and it lands here.", caseInsensitive: false), "Missing empty headline in Place 2 (\(tag)): \(p2OCR)")
+            XCTAssertTrue(OCRTestText.contains(p2OCR, phrase: "Follow a team or a market and it lands here.", caseInsensitive: false), "Missing empty headline in Place 2 (\(tag)): \(p2OCR)")
             XCTAssertTrue(OCRTestText.contains(p2OCR, phrase: "Tap Follow on any team or league", caseInsensitive: false), "Missing empty helper in Place 2 (\(tag)): \(p2OCR)")
             XCTAssertTrue(OCRTestText.contains(p2OCR, phrase: "Make Bain Luck yours", caseInsensitive: false), "Missing card headline in Place 2 (\(tag)): \(p2OCR)")
             XCTAssertTrue(OCRTestText.contains(p2OCR, phrase: "Not now", caseInsensitive: false), "Missing exit CTA in Place 2 (\(tag)): \(p2OCR)")

@@ -824,7 +824,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
             }
             let startLabel: String? = (statusLower == "live" || statusLower == "in_progress")
                 ? nil
-                : "\(startTimeFormatter.string(from: start)) \(clockZoneLabel(for: start))"
+                : startTimeFormatter.string(from: start)
             let timing = timingLabels(for: ev, now: now, calendar: calendar)
             list.append((
                 isMajorLeague: prio <= 3,
@@ -1324,7 +1324,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
                     percent: pct,
                     deltaText: FirstRunCard212A.shiftText(points: diff, window: baseline.window),
                     deltaPoints: diff,
-                    startTimeText: parseDate(ev.commenceTime).map { "\(startTimeFormatter.string(from: $0)) \(clockZoneLabel(for: $0))" },
+                    startTimeText: parseDate(ev.commenceTime).map { startTimeFormatter.string(from: $0) },
                     imageUrl: FirstRunSubjectArt364A.cleanHTTPS(ev.homeTeamData?.logoSmall ?? ev.homeTeamData?.logoLarge ?? ev.homeImageUrl),
                     sfSymbol: FirstRunCard212A.sfSymbol(forCategory: DiscoverCategory.token(forSport: ev.sport), isSports: true),
                     accentHex: "#D97706",

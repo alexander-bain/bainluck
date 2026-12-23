@@ -82,7 +82,7 @@ struct NativeResolutionDigestCard: View {
 /// Refresh produces no visible response or loading feedback."
 enum NativeFeedRefreshPhase: Equatable {
     /// Nothing has been asked for, or the confirmation for the last refresh has
-    /// expired. "Up to date" must not still be on screen ten minutes later.
+    /// expired. "Checked just now" must not still be on screen ten minutes later.
     case idle
     /// A refresh is in flight. The control is not tappable in this phase — a
     /// second tap would bump `visibleCount` and the dismiss store again for a
@@ -181,8 +181,8 @@ struct NativeFeedEndCard: View {
             // claim this card cannot make.
             return NativeFeedRefreshPresentation(
                 title: "Refresh", systemImage: "arrow.clockwise", isEnabled: true,
-                status: "Up to date",
-                accessibilityLabel: "Refresh feed. Up to date.")
+                status: "Checked just now",
+                accessibilityLabel: "Refresh feed. Checked just now.")
         case .failed:
             return NativeFeedRefreshPresentation(
                 title: "Try again", systemImage: "arrow.clockwise", isEnabled: true,
