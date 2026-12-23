@@ -38,7 +38,9 @@ import {
   leagueResultsLinks,
 } from "@/lib/sports/finishedSection";
 import { orderSportsGameSections } from "@/lib/sports/headline";
+import { splitTuckedGames, tuckedGamesLabel } from "@/lib/sports/tuckedGames";
 import { FinishedMoreResultsNote } from "@/components/sports/FinishedMoreResultsNote";
+import { TuckedGamesRow } from "@/components/sports/TuckedGamesRow";
 import { areSportsLowerSectionsSettled } from "@/lib/sports/lowerSectionsHoldStill";
 import { trackEvent } from "@/lib/analytics";
 import CombinedFeedCard from "@/components/CombinedFeedCard";
@@ -295,19 +297,6 @@ export default function SportsPage() {
     setFeedUnavailable(false);
     refreshFeed();
   }, [refreshFeed]);
-
-  // Infinite-scroll sentinel. Re-armed on feedUnavailable changes because the
-  // node it observes is swapped for the retry notice and back (L2-238 lesson).
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (!sentinel) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => { if (entry.isIntersecting) loadNextPage(); },
-      { rootMargin: "600px" }
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [loadNextPage, feedUnavailable]);
 
   // The accumulated, de-duplicated feed across all loaded pages. Everything
   // downstream (sections, stats) reads this, so pagination is invisible to the
@@ -615,6 +604,23 @@ export default function SportsPage() {
     hierarchyData,
     hierarchyError,
   });
+
+  // Infinite-scroll sentinel. Re-armed on feedUnavailable changes because the
+  // node it observes is swapped for the retry notice and back (L2-238 lesson),
+  // and on lowerSectionsSettled because that is what draws the node (#14341):
+  // without it nobody watched the node until the next 30 s poll, and a page the
+  // fold makes short (#14727) sat there with no more games coming.
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => { if (entry.isIntersecting) loadNextPage(); },
+      { rootMargin: "600px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [loadNextPage, feedUnavailable, lowerSectionsSettled]);
+
   const finishedMoreLinks = useMemo(
     () =>
       finishedSection.cappedMore
@@ -642,6 +648,16 @@ export default function SportsPage() {
     [feedSections]
   );
 
+  // #14727 — which sections' folded games the reader has opened. Kept per
+  // section, up here, so neither the 30 s poll nor a scroll page shuts one.
+  const [openTucked, setOpenTucked] = useState<Record<string, boolean>>({});
+  // Cards still behind a shut row: the reader has not seen them, so the end card
+  // does not count them.
+  const foldedAway = gameSections.reduce(
+    (n, s) => (openTucked[s.key] ? n : n + splitTuckedGames(s.key, s.items).tucked.length),
+    0
+  );
+
   // =========================================================================
   // Section renderer (shared by game sections + Top Markets)
   // =========================================================================
@@ -651,6 +667,43 @@ export default function SportsPage() {
       // For "markets" section, group futures by canonical_market_key
       const isMarkets = section.key === "markets";
       const groupedMarkets = isMarkets ? groupTopMarkets(section.items) : null;
+      // #14727 — the games the server folds away wait behind one row.
+      const { main, tucked } = splitTuckedGames(section.key, section.items);
+      const tuckedOpen = openTucked[section.key] === true;
+      const tuckedId = `sports-more-${section.key}`;
+
+      const renderCard = (item: FeedItem, itemIndex: number) => {
+        const key = item.type === "event"
+          ? `feed-event-${(item.data as FeedEventData).id}`
+          : item.type === "tournament"
+          ? `feed-tournament-${(item.data as FeedTournamentData).key}`
+          : item.type === "concept"
+          ? `feed-concept-${(item.data as FeedConceptData).key}`
+          : `feed-futures-${(item.data as FeedFuturesData).id}`;
+        const category = item.type === "event"
+          ? getCategoryForLeague((item.data as FeedEventData).sport ?? "")?.key ?? "other"
+          : item.type === "tournament"
+          ? "golf"
+          : item.type === "concept"
+          ? (item.data as FeedConceptData).domain ?? "other"
+          : (item.data as FeedFuturesData).llm_sport_category ?? "other";
+        return (
+          <SportsCardShell
+            key={key}
+            owner={key}
+            items={[item]}
+            itemIndex={itemIndex}
+            onPriceVisibility={setPriceVisibility}
+          >
+            <FeedCard
+              item={item}
+              onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
+              onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
+              category={category}
+            />
+          </SportsCardShell>
+        );
+      };
 
       return (
         <section key={section.key}>
@@ -712,43 +765,33 @@ export default function SportsPage() {
                   );
                 })
               : /* Other sections: render as before */
-                section.items.map((item, itemIndex) => {
-                  const key = item.type === "event"
-                    ? `feed-event-${(item.data as FeedEventData).id}`
-                    : item.type === "tournament"
-                    ? `feed-tournament-${(item.data as FeedTournamentData).key}`
-                    : item.type === "concept"
-                    ? `feed-concept-${(item.data as FeedConceptData).key}`
-                    : `feed-futures-${(item.data as FeedFuturesData).id}`;
-                  const category = item.type === "event"
-                    ? getCategoryForLeague((item.data as FeedEventData).sport ?? "")?.key ?? "other"
-                    : item.type === "tournament"
-                    ? "golf"
-                    : item.type === "concept"
-                    ? (item.data as FeedConceptData).domain ?? "other"
-                    : (item.data as FeedFuturesData).llm_sport_category ?? "other";
-                  return (
-                    <SportsCardShell
-                      key={key}
-                      owner={key}
-                      items={[item]}
-                      itemIndex={itemIndex}
-                      onPriceVisibility={setPriceVisibility}
-                    >
-                      <FeedCard
-                        item={item}
-                        onThumbsUp={isAuthenticated ? handleThumbsUp : undefined}
-                        onThumbsDown={isAuthenticated ? handleThumbsDown : undefined}
-                        category={category}
-                      />
-                    </SportsCardShell>
-                  );
-                })}
+                main.map(renderCard)}
           </div>
+          {tucked.length > 0 && (
+            <div className={main.length > 0 ? "mt-3" : undefined}>
+              <TuckedGamesRow
+                label={tuckedGamesLabel(section.key, tucked)}
+                open={tuckedOpen}
+                controls={tuckedId}
+                onToggle={() =>
+                  setOpenTucked((prev) => ({ ...prev, [section.key]: !prev[section.key] }))
+                }
+              />
+              {tuckedOpen && (
+                <div
+                  id={tuckedId}
+                  className="mt-3 grid gap-3"
+                  style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
+                >
+                  {tucked.map(renderCard)}
+                </div>
+              )}
+            </div>
+          )}
         </section>
       );
     },
-    [handleThumbsUp, handleThumbsDown, setPriceVisibility]
+    [handleThumbsUp, handleThumbsDown, setPriceVisibility, openTucked, isAuthenticated]
   );
 
   // =========================================================================
@@ -988,9 +1031,10 @@ export default function SportsPage() {
                 </>
               ) : (
                 <div className="flex justify-center pt-4">
-                  {/* The count the reader actually saw — guarded, not loaded. */}
+                  {/* The count the reader actually saw — guarded, not loaded, and
+                      not the games still folded away (#14727). */}
                   <EndOfFeedCard
-                    count={guardedFeed.items.length + finishedSection.shown.length}
+                    count={guardedFeed.items.length - foldedAway + finishedSection.shown.length}
                     onRefresh={() => refreshFeed()}
                   />
                 </div>
