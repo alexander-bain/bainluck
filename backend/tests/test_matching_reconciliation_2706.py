@@ -1243,7 +1243,8 @@ class _SeededSession:
         # Scalars answer in check order, so seeding one subject cannot
         # accidentally light up another and make "one violation, one issue"
         # pass for the wrong reason.
-        self._scalars = [unattempted, links_not_durable]
+        # (The last two are the lost-link check's older totals, never counted.)
+        self._scalars = [unattempted, links_not_durable, 200, 161]
 
     async def execute(self, stmt, params=None):
         return _Result(self._queue.pop(0))
@@ -1430,6 +1431,24 @@ def test_the_write_time_downgrades_are_reported_too_not_just_the_lies():
     assert out["red"] is True
     assert out["count"] == 7
     assert "link_not_durable" in out["detail"]
+
+
+def test_old_disagreements_are_one_plain_line_and_never_ring():
+    """#12145: all 25 rows the alarm listed were ten weeks old or more, and its two
+    counts had not moved for weeks. History is told, not rung. The time limit and
+    the collection records are proved on a real database in
+    tests/integration/test_linked_unsourced_priced_10529_pg.py."""
+
+    class _History(_Session):
+        async def scalar(self, stmt):
+            sql = str(stmt)
+            if "last_attempted_at <= NOW()" not in sql:
+                return 0
+            return 161 if "link_not_durable" in sql else 200
+
+    out = asyncio.run(mrec.check_receipt_contradicts_link(_History([[]])))
+    assert out["red"] is False and out["count"] == 0
+    assert out["detail"].endswith("Older and not counted: at least 200 and 161")
 
 
 def test_agreement_between_receipt_and_database_is_green():

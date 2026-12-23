@@ -362,6 +362,17 @@ UNSOURCED_AFTER_MINUTES = 90
 #: first draft of this check transient.
 UNSOURCED_WINDOW_HOURS = 6
 
+#: #12145: how recent a receipt has to be to say the matcher IS losing links. A
+#: receipt is one row per market and keeps its last word for ever, so an old one is
+#: history: on Dec 23 all 25 rows the alarm listed were from Sep 3 to 13, and its
+#: two counts had not moved since Nov 6 and Dec 3. 48 hours is some 190 matching
+#: passes, and long enough that a loss late on one day is still there the next.
+RECEIPT_FRESH_HOURS = 48
+
+#: Older disagreements are given as one line and counted no further than this, so
+#: the read stops as early as it always has.
+OLD_CONTRADICTIONS_COUNTED_TO = 200
+
 
 # ---------------------------------------------------------------------------
 # The checks. Each returns {"key", "red", "count", "detail", "rows"}.
@@ -895,6 +906,14 @@ async def check_receipt_contradicts_link(session) -> dict:
 
     The second is the healthy path and should still be reported: nonzero means
     the matcher IS losing links, even though the receipt no longer lies about it.
+
+    ONLY RECENT RECEIPTS, ONLY MATCHER RECEIPTS (#12145). Neither query had a
+    time limit, so a September record rang every day until it was the whole
+    alarm; ``RECEIPT_FRESH_HOURS`` is the limit, and what is older is one plain
+    line. A collection record is left out of both: container assembly writes
+    ``linked`` with a ``container_id`` and no event id, so it claims nothing about
+    a game and disagreed with every market that has one (7 of the 25 rows). Both
+    marks are read, because deleting a collection clears its ``container_id``.
     """
     rows = (await session.execute(text(
         """
@@ -903,10 +922,14 @@ async def check_receipt_contradicts_link(session) -> dict:
         FROM market_match_receipts r
         JOIN futures_markets fm ON fm.id = r.market_id
         WHERE r.outcome = 'linked'
+          AND r.last_attempted_at > NOW() - (:hrs * INTERVAL '1 hour')
+          AND r.container_id IS NULL
+          AND r.linked_event_id IS NOT NULL
           AND r.linked_event_id IS DISTINCT FROM fm.event_id
+        ORDER BY r.last_attempted_at DESC
         LIMIT 200
         """
-    ))).all()
+    ), {"hrs": RECEIPT_FRESH_HOURS})).all()
     contradictions = [
         {"market_id": int(r[0]), "receipt_says_event_id": int(r[1]) if r[1] is not None else None,
          "database_says_event_id": int(r[2]) if r[2] is not None else None,
@@ -916,17 +939,47 @@ async def check_receipt_contradicts_link(session) -> dict:
     ]
 
     lost = int(await session.scalar(text(
-        "SELECT count(*) FROM market_match_receipts "
-        "WHERE reject_reason = 'link_not_durable'"
-    )) or 0)
+        """
+        SELECT count(*) FROM market_match_receipts
+        WHERE reject_reason = 'link_not_durable'
+          AND last_attempted_at > NOW() - (:hrs * INTERVAL '1 hour')
+          AND container_id IS NULL
+        """
+    ).bindparams(hrs=RECEIPT_FRESH_HOURS)) or 0)
+
+    old_contradictions = int(await session.scalar(text(
+        """
+        SELECT count(*) FROM (
+            SELECT 1
+            FROM market_match_receipts r
+            JOIN futures_markets fm ON fm.id = r.market_id
+            WHERE r.outcome = 'linked'
+              AND r.last_attempted_at <= NOW() - (:hrs * INTERVAL '1 hour')
+              AND r.container_id IS NULL
+              AND r.linked_event_id IS NOT NULL
+              AND r.linked_event_id IS DISTINCT FROM fm.event_id
+            LIMIT :cap
+        ) AS old
+        """
+    ).bindparams(hrs=RECEIPT_FRESH_HOURS, cap=OLD_CONTRADICTIONS_COUNTED_TO)) or 0)
+    old_lost = int(await session.scalar(text(
+        """
+        SELECT count(*) FROM market_match_receipts
+        WHERE reject_reason = 'link_not_durable'
+          AND last_attempted_at <= NOW() - (:hrs * INTERVAL '1 hour')
+          AND container_id IS NULL
+        """
+    ).bindparams(hrs=RECEIPT_FRESH_HOURS)) or 0)
 
     total = len(contradictions) + lost
+    at_least = "at least " if old_contradictions >= OLD_CONTRADICTIONS_COUNTED_TO else ""
     return _finding(
         "receipt_contradicts_link", total > 0, total,
-        f"{len(contradictions)} receipt(s) disagree with the database about "
-        f"where their market sits, and {lost} were caught by the write-time "
-        "guard as link_not_durable — either way the matcher is losing links a "
-        "sibling market's failure rolled back",
+        f"in the last {RECEIPT_FRESH_HOURS} hours {len(contradictions)} receipt(s) "
+        f"disagree with the database about where their market sits, and {lost} "
+        "were caught by the write-time guard as link_not_durable — either way "
+        "the matcher is losing links a sibling market's failure rolled back. "
+        f"Older and not counted: {at_least}{old_contradictions} and {old_lost}",
         contradictions,
     )
 
