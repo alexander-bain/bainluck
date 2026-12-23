@@ -78,6 +78,7 @@ from app.routes.futures import (
 )
 _ORIG_FLEET_NEWEST_OBSERVATION = _fleet_newest_observation
 _ORIG_WITHHELD_PRICE_OUTCOME_IDS = _withheld_price_outcome_ids
+from app.utils.futures_price_screen import withheld_team_market_price_ids
 from app.utils.futures_verified_title import SUPER_BOWL_2027_ALIAS_ID, SUPER_BOWL_2027_BOARD_ID
 from app.utils.feed_reasons import _points as format_movement_points
 from app.utils.game_market_club_names import (
@@ -18673,6 +18674,10 @@ async def typeahead_search(
         # dedup key so a live row sharing the key can take it.
         if _search_market_is_past_and_frozen(market):
             continue
+        # #14371: a board with one stored quote is not a suggestion. Asked before
+        # the dedup key, so a priced sibling can take it.
+        if withheld_team_market_price_ids(market, set()):
+            continue
         # #10165: before the dedup key, for #8852's reason — the container must
         # not claim a key a real row would otherwise take.
         if market.id in _ta_container_ids:
@@ -18696,6 +18701,9 @@ async def typeahead_search(
         # printed Polymarket's `Oscars 2027: Best Picture Winner` and Kalshi's
         # `Oscar Winner: Best Picture` on consecutive rows, both at 49%.
         _ta_withheld = await _search_withheld_price_ids(db, market)
+        # #14371: the refusals above can also leave just one quote standing.
+        if getattr(_ta_withheld, "lone_quote", False):
+            continue
         if _search_same_question_as_a_kept_card(market, _ta_withheld, _ta_kept_cards):
             continue
         # #6447 residual: the two scalars the club-name repair needs, read HERE
@@ -46870,6 +46878,7 @@ async def _search_withheld_price_ids(
         )
         withheld |= unobserved_ids
         withheld.board_unobserved = bool(unobserved_ids)
+        _refuse_lone_search_quote(market, withheld)
         await _close(commit=True)
         return withheld
     except AttributeError:
@@ -46891,6 +46900,17 @@ async def _search_withheld_price_ids(
             getattr(market, "id", None),
         )
         return _fail_closed()
+
+
+def _refuse_lone_search_quote(market: "FuturesMarket", withheld: set[int]) -> None:
+    """#14371: refuse the one quote left on a multi-choice venue board.
+
+    The team lists and the market's page already do. ``lone_quote`` tells the
+    dropdown not to offer the board; the results page keeps it, without a number.
+    """
+    lone = withheld_team_market_price_ids(market, withheld)
+    withheld |= lone
+    withheld.lone_quote = bool(lone)
 
 
 def _fail_closed_withheld_market(market: "FuturesMarket", shed: Optional[list] = None) -> set[int]:
@@ -46975,6 +46995,7 @@ async def _batch_search_withheld_prices(
             )
             withheld |= unobserved_ids
             withheld.board_unobserved = bool(unobserved_ids)
+            _refuse_lone_search_quote(market, withheld)
             out[market.id] = withheld
         await _close(commit=True)
         return out
