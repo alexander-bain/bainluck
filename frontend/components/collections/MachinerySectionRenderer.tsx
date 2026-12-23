@@ -16,7 +16,7 @@ import type { Event } from "@/lib/types";
 import {
   describeMachineryOutcomeDisplay,
 } from "@/lib/machineryOutcomeDisplay";
-import { formatGroupedProbability, formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { formatGroupedProbability } from "@/lib/probabilityDisplay";
 import { renderedPercent } from "@/lib/renderedPercent";
 
 export function isMachinerySlice1Enabled(): boolean {
@@ -1074,7 +1074,7 @@ function LeaderBarsRows({
                   ) : null}
                 </div>
                 <span className="shrink-0 whitespace-nowrap text-sm font-bold tabular-nums text-text-primary">
-                  {Number.isFinite(rawProb) ? formatProbabilityPercent(rawProb, { rendered: clampedPct }) : `${clampedPct}%`}
+                  {formatGroupedProbability({ probability: rawProb, rendered_percent: clampedPct })}
                 </span>
               </div>
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">

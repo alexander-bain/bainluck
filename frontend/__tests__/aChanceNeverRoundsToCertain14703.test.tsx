@@ -154,7 +154,7 @@ const NAMED_LEFT: Record<string, number> = {
   "components/RelatedByTag.tsx": 1, // the chance before the game
   "components/SourceAggregationBlock.tsx": 1, // drawn on no page
   "components/TeamGameCards.tsx": 2, // the old card, drawn only when the new one is switched off
-  "components/collections/MachinerySectionRenderer.tsx": 5, // two teams' and a chart's whole numbers only
+  "components/collections/MachinerySectionRenderer.tsx": 4, // two teams' and a chart's whole numbers only
   "components/discover/ConceptCard.tsx": 1, // a fight's two sides: whole numbers only
   "components/discover/EventCard.tsx": 2, // the chance before the game
   "components/discover/kit/KitCardRenderer.tsx": 1, // the ring, when the server sent no words
