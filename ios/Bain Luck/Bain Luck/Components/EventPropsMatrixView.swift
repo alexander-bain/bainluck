@@ -183,22 +183,17 @@ struct EventPropsMatrixView: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: cellWidth, height: 22)
                                 .accessibilityHidden(true)
-                                .fadesBeforeItIsCut10474()
                         }
                     }
-                    .scrollTargetLayout()
                     ForEach(grid.players) { player in
                         HStack(spacing: 4) {
                             ForEach(grid.columns, id: \.self) { count in
                                 cell(player.cells[count], stat: grid.stat, now: now)
-                                    .fadesBeforeItIsCut10474()
                             }
                         }
                     }
                 }
             }
-            // #10474: the scroll comes to rest on a whole column.
-            .scrollTargetBehavior(.viewAligned)
             .id(grid.stat.statKey)
         }
     }
@@ -226,10 +221,8 @@ struct EventPropsMatrixView: View {
                             .foregroundStyle(.secondary)
                             .frame(width: cellWidth)
                             .accessibilityHidden(true)
-                            .fadesBeforeItIsCut10474()
                     }
                 }
-                .scrollTargetLayout()
                 ForEach(grid.players) { player in
                     pinnedToViewport(Text(player.label).font(.subheadline))
                         .padding(.top, 6)
@@ -237,13 +230,11 @@ struct EventPropsMatrixView: View {
                     HStack(spacing: 4) {
                         ForEach(grid.columns, id: \.self) { count in
                             cell(player.cells[count], stat: grid.stat, now: now)
-                                .fadesBeforeItIsCut10474()
                         }
                     }
                 }
             }
         }
-        .scrollTargetBehavior(.viewAligned)
         .id(grid.stat.statKey)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { matrixWidth = $0 }
     }
@@ -346,19 +337,6 @@ struct EventPropsMatrixView: View {
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
-    }
-}
-
-private extension View {
-    /// #10474: half under the player column, "49%" read as "9%". A column that slides past the left edge
-    /// fades out before the edge reaches its digits, also where the last scroll position cannot line up.
-    func fadesBeforeItIsCut10474() -> some View {
-        visualEffect { content, proxy in
-            content.opacity(EventPropsMatrixLayout.columnOpacity(
-                leadingEdge: proxy.frame(in: .scrollView(axis: .horizontal)).minX,
-                width: proxy.size.width
-            ))
-        }
     }
 }
 
@@ -892,21 +870,17 @@ struct AfterPropsMatrixView: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: thresholdWidth, height: columnHeaderHeight)
                                 .accessibilityHidden(true)
-                                .fadesBeforeItIsCut10474()
                         }
                     }
-                    .scrollTargetLayout()
                     ForEach(grid.players) { player in
                         HStack(spacing: 4) {
                             ForEach(grid.columns, id: \.self) { count in
                                 cell(player.cells[count], stat: grid.stat)
-                                    .fadesBeforeItIsCut10474()
                             }
                         }
                     }
                 }
             }
-            .scrollTargetBehavior(.viewAligned)
             .id(grid.stat.statKey)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { matrixWidth = $0 }

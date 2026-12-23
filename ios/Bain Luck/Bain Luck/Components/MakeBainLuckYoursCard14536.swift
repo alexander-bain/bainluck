@@ -26,7 +26,7 @@ enum AccountPitchCopy14536 {
     static let googleButtonTitle = "Continue with Google"
     static let exitButtonTitle = "Not now · keep on this iPhone"
 
-    static let emptyMyStuffHeadline = "Follow a team or a market and it lands here."
+    static let emptyMyStuffHeadline = "Follow a team or pin a game and it lands here."
     static let emptyMyStuffHelper = "Tap Follow on any team or league. No account needed."
 
     static func bullets(leadWithTeamsAndMarkets: Bool) -> [AccountPitchBullet14536] {
