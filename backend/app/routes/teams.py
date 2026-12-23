@@ -804,7 +804,9 @@ async def get_team(identifier: str, debug_timing: bool = False, db: AsyncSession
             "championship_path": champ_path,
             "championship_path_market_ids": stream_market_ids,
         }
-        if _futures_unavailable:
+        # #13604: a read that broke and left no rows is "couldn't load", whatever
+        # broke it. A bare empty list would say the team has no futures.
+        if _futures_unavailable or (_futures_failed and not futures_items):
             resp["futures_unavailable"] = True
         if _futures_partial:
             resp["futures_partial"] = True

@@ -1,10 +1,8 @@
 /**
  * #13604: a season-futures read that failed, or only partly finished, must not
- * look like a team with no futures.
+ * look like a team with no futures. The page itself, retry and all, is
+ * rendered in `teamSeasonFuturesRetry13604.test.tsx`.
  */
-import { readFileSync } from "fs";
-import { join } from "path";
-
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -57,15 +55,5 @@ describe("#13604 team page season futures", () => {
   test("a complete read has no notice, and a complete empty one no section", () => {
     expect(text({ futures: [row] })).not.toContain("loaded");
     expect(text({})).toBe("");
-  });
-
-  test("the team page passes the served flags through", () => {
-    const page = readFileSync(
-      join(__dirname, "..", "app/sport/[sport]/[league]/team/[team]/page.tsx"),
-      "utf8",
-    );
-    expect(page).toContain("unavailable={data.futures_unavailable}");
-    expect(page).toContain("partial={data.futures_partial}");
-    expect(page).toContain("omittedCount={data.futures_omitted_count}");
   });
 });

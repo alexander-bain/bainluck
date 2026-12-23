@@ -37,8 +37,8 @@ const NO_CHAMPIONSHIP_PATH: ChampionshipPathEntry[] = [];
 
 // #11484: the last payload read for each team route, kept for this browser
 // session so Back from a game paints the rows at once and the browser can put
-// the reader back on the one they tapped. Only written from an effect, so the
-// server render and a hard load always start empty.
+// the reader back on the one they tapped. Only written from an effect or a tap,
+// so the server render and a hard load always start empty.
 const lastRead = new Map<string, { slug: string; data: TeamPageResponse }>();
 
 export default function TeamPage() {
@@ -148,12 +148,14 @@ export default function TeamPage() {
 
   // #13604: ask again for futures that did not load, keeping the page on screen.
   // A failed retry leaves the notice up; an answer for a team the reader has
-  // since left is dropped.
+  // since left is dropped. The answer is also what Back from a game paints
+  // (#11484), or the reader would come back to the notice they just cleared.
   const retryFutures = () => {
     fetchTeamPage(resolvedSlug)
-      .then((next) =>
-        setData((current) => (current?.team.id === next.team.id ? next : current)),
-      )
+      .then((next) => {
+        lastRead.set(routeKey, { slug: resolvedSlug, data: next });
+        setData((current) => (current?.team.id === next.team.id ? next : current));
+      })
       .catch(() => {});
   };
 
