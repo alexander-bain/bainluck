@@ -2931,16 +2931,21 @@ def _build_player_lookups(
 
 
 async def _lookup_datagolf_outcome_ids(
-    db: AsyncSession, tour: str, event_id: str,
+    db: AsyncSession, tour: str, event,
 ) -> dict[str, dict[str, int]]:
-    """Look up DataGolf FuturesOutcome IDs for trend charts and movers."""
+    """Look up DataGolf FuturesOutcome IDs for trend charts and movers.
+
+    ``event`` is the schedule row, not its id: DataGolf reuses the id every year, and
+    the grid must draw this year's readings, never last year's (#13985).
+    """
+    from app.tasks.datagolf import edition_rows
+
     dg_outcome_lookup: dict[str, dict[str, int]] = {}
-    dg_ext_prefix = f"datagolf:{tour}:{event_id}:"
     dg_market_stmt = (
         select(FuturesMarket)
         .where(
             FuturesMarket.source == "datagolf",
-            FuturesMarket.external_id.like(f"{dg_ext_prefix}%"),
+            edition_rows(tour, event),
         )
         .options(selectinload(FuturesMarket.outcomes))
     )
@@ -3366,7 +3371,7 @@ async def _build_golf_tour_grid(
 
         # 3. DataGolf outcome IDs + DB markets
         dg_outcome_lookup = await _lookup_datagolf_outcome_ids(
-            db, tour, current_event.event_id,
+            db, tour, current_event,
         )
         logger.info("Golf grid [%s]: found %d DataGolf outcome IDs",
                     tour, sum(len(v) for v in dg_outcome_lookup.values()))

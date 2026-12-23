@@ -5,6 +5,7 @@ The two specimens are the shapes of the Nov 15-16 red masters: run 43797011147
 print them — Actions timestamps and pytest's colour escapes included.
 """
 
+import importlib.util
 import json
 import re
 import sys
@@ -240,6 +241,70 @@ def test_main_reruns_failed_jobs_once_on_attempt_1_and_never_on_attempt_2(monkey
     reruns5, posted5 = run_once(1, rerun_error="gh api exited 403")
     assert len(reruns5) == 1 and len(posted5) == 1
     assert "Automatic re-run failed" in posted5[0]
+
+
+def _alert_intake():
+    spec = importlib.util.spec_from_file_location(
+        "alert_intake_992", REPO_ROOT / "scripts" / "alert_intake.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_old_ci_ticket_is_never_filed_commented_or_reopened_again(
+    monkeypatch, tmp_path, capsys
+):
+    """#992. The older rail kept a second ticket for every red master run and set it back
+    to open each time it was closed. Given a real red push to master it now makes no
+    GitHub call and prints one line that names the page this alarm posts on."""
+    intake = _alert_intake()
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"workflow_run": {
+        "conclusion": "failure", "event": "push", "head_branch": "master",
+        "name": "CI", "id": 1, "head_sha": "a" * 40,
+    }}))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+
+    def no_call(*_a, **_k):
+        raise AssertionError("the old rail called GitHub")
+
+    monkeypatch.setattr(intake, "_github_request", no_call)
+    monkeypatch.setattr(intake.urllib.request, "urlopen", no_call)
+    monkeypatch.setattr(sys, "argv", ["alert_intake.py", "--mode", "github-workflow-run"])
+    assert intake.main() == 0
+    (line,) = capsys.readouterr().out.splitlines()
+    assert f"master red alarm on #{alarm.read_now_lines_issue()}" in line
+
+    # The same run is this alarm's: it is a red conclusion here, and the workflow that
+    # calls the old rail runs this one for a red push to master.
+    assert "failure" in alarm.RED_CONCLUSIONS
+    helpers = yaml.safe_load((WORKFLOW.parent / "post-ci-helpers.yml").read_text())
+    steps = [step for job in helpers["jobs"].values() for step in job["steps"]]
+    assert any(
+        str(step.get("run", "")).rstrip().endswith("scripts/master_red_alarm.py")
+        for step in steps
+    )
+
+
+def test_a_sentry_alert_is_still_filed(monkeypatch, capsys):
+    """The control for the test above: only the CI half went quiet."""
+    intake = _alert_intake()
+    alert = intake.AlertIssue(
+        key="sentry:X-1", title="[Alert] Sentry X-1: boom", body="b",
+        labels=intake.sentry_labels_for("error"),
+    )
+    filed = []
+    monkeypatch.setattr(intake, "sentry_alerts", lambda: [alert])
+    monkeypatch.setattr(
+        intake, "upsert_issue", lambda a, dry_run=False: filed.append(a) or "created issue #1"
+    )
+    monkeypatch.setattr(sys, "argv", ["alert_intake.py", "--mode", "sentry"])
+    assert intake.main() == 0 and filed == [alert]
+    assert capsys.readouterr().out.splitlines() == ["created issue #1"]
 
 
 def test_no_test_line_names_the_failed_jobs_and_long_lists_are_capped():
