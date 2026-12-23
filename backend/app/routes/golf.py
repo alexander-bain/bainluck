@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models import FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
+from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db
 from app.utils import golf_tournament_cache
 from app.utils.golf_blended_timeline import (
@@ -9052,15 +9053,16 @@ _LEADERBOARD_CACHE_TTL = 120  # 2 minutes
 
 
 @router.get("/leaderboard/debug")
-async def get_golf_leaderboard_debug():
-    """Debug: return raw DataGolf in-play response to diagnose field names."""
+async def get_golf_leaderboard_debug(request: Request):
+    """Debug: raw DataGolf in-play response, to diagnose field names. Requires admin auth."""
+    _check_admin_secret(request=request, allow_readonly=True)
     from app.services.datagolf_api import DataGolfAPIService, redact_api_key
     service = DataGolfAPIService()
     try:
         data = await service._get("preds/in-play", {"tour": "pga"})
     except Exception as e:
-        # #10114: a PUBLIC route. httpx error text carries the ?key= URL, so the
-        # detail goes to the log (redacted) and the caller gets a fixed string.
+        # #10114: httpx error text carries the ?key= URL, so the detail goes to
+        # the log (redacted) and the caller gets a fixed string.
         logger.warning("golf leaderboard debug: DataGolf error: %s", redact_api_key(e))
         return {"error": "datagolf_request_failed"}
     finally:

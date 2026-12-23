@@ -320,10 +320,7 @@ curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "https://api.bainluck.com/a
 **Debug endpoints:**
 ```bash
 # See futures count by source (odds_api vs kalshi vs polymarket)
-curl "https://api.bainluck.com/api/futures/debug/sources"
-
-# See sport linking for futures
-curl "https://api.bainluck.com/api/futures/debug/sport-mapping"
+curl -H "Authorization: Bearer $ADMIN_TOKEN" "https://api.bainluck.com/api/futures/debug/sources"
 ```
 
 ### Pinned Events & Futures
