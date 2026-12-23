@@ -18,6 +18,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .pair_history import PREFIX, PairHistory
 from .schema import init_warehouse, sha256_json, sha256_text
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1014,6 +1015,7 @@ def reconcile_all_grades(
             item_key: str,
             raw_grade: str,
             canonical_grade: str,
+            pair_members=None,
             titles: list[str] | None = None,
             market_ids: list[int] | None = None,
             shown_text: Any = None,
@@ -1059,7 +1061,12 @@ def reconcile_all_grades(
             mids_list = list(market_ids or _extract_market_ids_from_key(item_key))
 
             right_atom_ids: list[str] | None = None
-            if surface == "label_fun_choice":
+            if pair_members is not None:
+                # Whole-question ordinal evidence only. Neither side receives a label.
+                atom_ids = [atom for _, atom, _ in pair_members]
+                resolved_mids = [mid for mid, _, _ in pair_members]
+                cluster_id, cv_fold, is_sealed = pair_members[0][2], None, 0
+            elif surface == "label_fun_choice":
                 # Preserve side order even when a presentation shares an anchor.
                 # Titles alone never supply the identity of either side.
                 left_keys, right_keys = (
@@ -1340,10 +1347,44 @@ def reconcile_all_grades(
                 for row in _export_rows(doc, "grades", require_page=True)
             )
 
+        pair_history = PairHistory(conn)
+
         def _add_mixed_or_claim(row: dict[str, Any], source: Path) -> int | None:
             slate = str(row.get("set") or row.get("slate_id") or "")
             surface = row.get("surface")
-            if slate.startswith("label-claim") or surface == "label_claim":
+            if any(
+                str(row.get(k) or "").startswith(PREFIX) for k in ("set", "slate_id")
+            ):
+                if any(
+                    k in row and row[k] != slate for k in ("set", "slate_id")
+                ) or surface not in (None, "label_triage"):
+                    raise ValueError("conflicting Fun pair identifiers")
+                key = row["item_key"]
+                refs = pair_history.keys(slate, key)
+                for ref in refs:
+                    comparison_keys.add(
+                        (_grader_key(_grader(row)), choice_identity(ref))
+                    )
+                members = pair_history.members(refs, key)
+                if members is None:
+                    return 0
+                if "answer" in row or "raw_grade" in row:
+                    raw, answer = _checked_answer(row, _TRIAGE_RAW_TO_CANON)
+                else:
+                    raw = row["grade"]
+                    answer = decode_grade("label_triage", raw)
+                    if row.get("canonical_grade", answer) != answer:
+                        raise ValueError("Conflicting exported grades")
+                fields = {
+                    "surface": "label_triage",
+                    "judgment_type": "ordinal_5",
+                    "target_kind": "combination",
+                    "population_regime": "fun_pair_history",
+                    "pair_members": members,
+                    "raw_grade": raw,
+                    "canonical_grade": answer,
+                }
+            elif slate.startswith("label-claim") or surface == "label_claim":
                 raw, answer = _checked_answer(row, _CLAIM_RAW)
                 fields = {
                     "surface": "label_claim",

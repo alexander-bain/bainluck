@@ -733,6 +733,7 @@ def load_training_dataset(
         WHERE is_founder = 1
           AND judgment_type IN ('ordinal_5', 'pairwise_pref')
           AND target_kind = 'single_atom' AND surface != 'label_claim'
+          AND slate_id NOT LIKE 'label-fun-pairs%'
           AND target_kind != 'claim'
           AND judgment_type != 'claim_truth_excluded'
           AND judgment_type != 'label_claim'
