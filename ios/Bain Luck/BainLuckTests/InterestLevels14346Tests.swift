@@ -38,7 +38,8 @@ final class InterestLevels14346Tests: XCTestCase {
 
     private func waitForSaves(_ count: Int, in log: SaveLog) async {
         for _ in 0..<400 {
-            if await log.sent.count >= count { return }
+            let saved = await log.sent.count
+            if saved >= count { return }
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
     }
