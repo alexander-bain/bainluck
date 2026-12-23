@@ -1,0 +1,153 @@
+{
+ "about": "Twelve invented collections (#13551). Every name and number is made up.",
+ "saved_at": "2020-06-01T12:00:00+00:00",
+ "collections": [
+  {
+   "slug": "film-prize",
+   "title": "Best film",
+   "one_winner_total": 99,
+   "rows": [
+    {"outcome_id": 11, "label": "Cedar Tide", "rendered_percent": 58},
+    {"outcome_id": 12, "label": "Harbor Song", "rendered_percent": 25},
+    {"outcome_id": 13, "label": "The Long Field", "rendered_percent": 8}
+   ],
+   "says": "Only one of these can win, and more than half of the chance sits with Cedar Tide. That leaves less than half for all the others put together."
+  },
+  {
+   "slug": "city-mayor",
+   "title": "Next mayor of Larkspur",
+   "one_winner_total": 101,
+   "rows": [
+    {"outcome_id": 21, "label": "Ada Marlow", "rendered_percent": 41},
+    {"outcome_id": 22, "label": "Bo Linden", "rendered_percent": 30},
+    {"outcome_id": 23, "label": "Cy Ashby", "rendered_percent": 9},
+    {"outcome_id": 24, "label": "Dee Firth", "rendered_percent": 6}
+   ],
+   "says": "Only one of these can win, and more than half of the chance sits with Ada Marlow and Bo Linden. That leaves less than half for all the others put together."
+  },
+  {
+   "slug": "open-race",
+   "title": "Next leader of the Orchard Party",
+   "one_winner_total": 99,
+   "rows": [
+    {"outcome_id": 31, "label": "Eve Holm", "rendered_percent": 15},
+    {"outcome_id": 32, "label": "Finn Reed", "rendered_percent": 9},
+    {"outcome_id": 33, "label": "Gia Moss", "rendered_percent": 8}
+   ],
+   "why_not": "no one or two members clearly hold most of the chance"
+  },
+  {
+   "slug": "bridge-opens",
+   "title": "When does the Larkspur bridge open?",
+   "rows": [
+    {"outcome_id": 41, "label": "By March 31", "rendered_percent": 12},
+    {"outcome_id": 42, "label": "By June 30", "rendered_percent": 41},
+    {"outcome_id": 43, "label": "By December 31", "rendered_percent": 77}
+   ],
+   "says": "Anything that happens by an early date has also happened by a later one. That is why the latest date is on top and the earliest is at the bottom."
+  },
+  {
+   "slug": "goals-this-season",
+   "title": "How many goals will Ada Marlow score?",
+   "rows": [
+    {"outcome_id": 51, "label": "20+", "rendered_percent": 88},
+    {"outcome_id": 52, "label": "30+", "rendered_percent": 51},
+    {"outcome_id": 53, "label": "40+", "rendered_percent": 9}
+   ],
+   "says": "A result that clears a high mark clears every lower one too. That is why the lowest mark is on top and the highest is at the bottom."
+  },
+  {
+   "slug": "show-length",
+   "title": "How long will the show run?",
+   "rows": [
+    {"outcome_id": 61, "label": "Under 60 minutes", "rendered_percent": 9},
+    {"outcome_id": 62, "label": "Under 90 minutes", "rendered_percent": 48},
+    {"outcome_id": 63, "label": "Under 120 minutes", "rendered_percent": 91}
+   ],
+   "says": "A result that stays under a low mark stays under every higher one too. That is why the highest mark is on top and the lowest is at the bottom."
+  },
+  {
+   "slug": "who-makes-the-playoffs",
+   "title": "Who makes the playoffs?",
+   "rows": [
+    {"outcome_id": 70, "label": "Finches", "rendered_percent": 100, "is_winner": true},
+    {"outcome_id": 71, "label": "Comets", "rendered_percent": 96},
+    {"outcome_id": 72, "label": "Harbors", "rendered_percent": 88},
+    {"outcome_id": 73, "label": "Owls", "rendered_percent": 21},
+    {"outcome_id": 74, "label": "Larks", "rendered_percent": 7}
+   ],
+   "records": {
+    "71": {"won": 24, "played": 32, "league": "sample", "as_of": "2020-06-01T06:00:00+00:00"},
+    "72": {"won": 22, "played": 32, "league": "sample", "as_of": "2020-06-01T06:00:00+00:00"},
+    "73": {"won": 12, "played": 31, "league": "sample", "as_of": "2020-06-01T06:00:00+00:00"},
+    "74": {"won": 8, "played": 32, "league": "sample", "as_of": "2020-06-01T06:00:00+00:00"}
+   },
+   "says": "Comets and Harbors won a bigger share of their games so far than Owls and Larks. Their places here match their records."
+  },
+  {
+   "slug": "records-do-not-match",
+   "title": "Who makes the playoffs?",
+   "rows": [
+    {"outcome_id": 81, "label": "Comets", "rendered_percent": 96},
+    {"outcome_id": 82, "label": "Harbors", "rendered_percent": 88},
+    {"outcome_id": 83, "label": "Owls", "rendered_percent": 21},
+    {"outcome_id": 84, "label": "Larks", "rendered_percent": 7}
+   ],
+   "records": {
+    "81": {"won": 24, "played": 32, "league": "sample", "as_of": "2020-06-01T06:00:00+00:00"},
+    "82": {"won": 12, "played": 32, "league": "sample", "as_of": "2020-06-01T06:00:00+00:00"},
+    "83": {"won": 16, "played": 31, "league": "sample", "as_of": "2020-06-01T06:00:00+00:00"},
+    "84": {"won": 8, "played": 32, "league": "sample", "as_of": "2020-06-01T06:00:00+00:00"}
+   },
+   "why_not": "the records do not match the order"
+  },
+  {
+   "slug": "snow-in-cities",
+   "title": "Where will it snow on the holiday?",
+   "rows": [
+    {"outcome_id": 91, "label": "Birchport", "rendered_percent": 91},
+    {"outcome_id": 92, "label": "Elm City", "rendered_percent": 53},
+    {"outcome_id": 93, "label": "Firhaven", "rendered_percent": 18}
+   ],
+   "why_not": "we hold no reason for this order"
+  },
+  {
+   "slug": "who-gets-engaged",
+   "title": "Who gets engaged this year?",
+   "rows": [
+    {"outcome_id": 101, "label": "Hal and Ivy", "rendered_percent": 59},
+    {"outcome_id": 102, "label": "Jo and Kit", "rendered_percent": 10}
+   ],
+   "draft": "Hal and Ivy lead because friends saw a ring. Jo and Kit have been apart all year.",
+   "why_not": "we hold no reason for this order"
+  },
+  {
+   "slug": "song-prize-with-a-bad-draft",
+   "title": "Song of the year",
+   "one_winner_total": 100,
+   "rows": [
+    {"outcome_id": 111, "label": "Night Ferry", "rendered_percent": 94},
+    {"outcome_id": 112, "label": "Paper Moon Road", "rendered_percent": 4},
+    {"outcome_id": 113, "label": "Slow Harbor", "rendered_percent": 1}
+   ],
+   "draft": "Night Ferry leads after a sold-out tour. That leaves less than half for the others.",
+   "draft_problems": [
+    "a cause we do not hold",
+    "something that the fact sheet does not say",
+    "a sentence that says nothing we can prove"
+   ],
+   "says": "Only one of these can win, and nearly all of the chance sits with Night Ferry. That leaves very little for all the others put together."
+  },
+  {
+   "slug": "tie-at-the-top",
+   "title": "Best new artist",
+   "one_winner_total": 98,
+   "rows": [
+    {"outcome_id": 121, "label": "Lia Voss", "rendered_percent": 41},
+    {"outcome_id": 122, "label": "Mo Hart", "rendered_percent": 41},
+    {"outcome_id": 123, "label": "Nell Quay", "rendered_percent": 7}
+   ],
+   "why_not": "the top or the bottom is a tie"
+  }
+ ]
+}
