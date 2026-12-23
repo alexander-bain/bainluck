@@ -236,13 +236,16 @@ describe("evals freshness registry (Call 572)", () => {
     expect(parsed.entries.find((e: { id: string }) => e.id === "speed").ownerLane).toBe("Builder E");
     expect(parsed.watcherSummary).toMatchObject({ fresh: 8, overdue: 1, missing: 3, status: "overdue" });
 
-    // Confirm Pacific inventoryDate matches 2026-12-22 even though UTC is 2026-12-23T01:00:00Z.
+    // Confirm Pacific inventoryDate matches 2026-12-22 even though UTC is 2026-12-23T01:00:00Z,
+    // and reconciled scoreboard inventory stays IN SYNC while lastResultDate remains overdue Nov 3.
     const outWithDiff = execFileSync(
       process.execPath,
       [script, "--as-of", "2026-12-22T17:00:00-08:00", "--json"],
       { encoding: "utf8" }
     );
     const parsedDiff = JSON.parse(outWithDiff);
+    expect(parsedDiff.entries.find((e: { id: string }) => e.id === "scoreboard").status).toBe("overdue");
+    expect(parsedDiff.scoreboardInventoryDrift.hasDrift).toBe(false);
     expect(parsedDiff.scoreboardInventoryDrift.inventoryDate).toBe("2026-12-22");
     expect(parsedDiff.scoreboardInventoryDrift.lastResultDate).toBe("2026-11-03");
   });
@@ -306,26 +309,17 @@ describe("evals freshness registry (Call 572)", () => {
   });
 
   it("detects scoreboard inventory drift while preserving lastResultDate separately from inventoryDate", () => {
-    const committed = SCOREBOARD_RAW as RawScoreboardSnapshot;
-    const generated: RawScoreboardSnapshot = JSON.parse(JSON.stringify(SCOREBOARD_RAW));
-    const cal = generated.families.find((f) => f.canonical === "calibration_population_integrity")!;
-    cal.cases = 228;
-    generated.families.push({
-      canonical: "guess_card_quality",
-      cases: 208,
-      members: [{ name: "guess_card_quality", cases: 208, last_result: null }],
-    });
-    generated.registry.registered = 114;
-    generated.registry.unregistered = 7;
-    generated.registry.unregistered_names = [
-      "card_judge_agreement",
-      "guess_card_comparison",
-      "guess_card_judge_comparison",
-      "guess_cards_report",
-      "guess_daily_eval_runner",
-      "owner_card_ratings",
-      "search_practice",
-    ];
+    const generated = SCOREBOARD_RAW as RawScoreboardSnapshot;
+    const committed: RawScoreboardSnapshot = JSON.parse(JSON.stringify(SCOREBOARD_RAW));
+    committed.families = committed.families.filter((f) => f.canonical !== "guess_card_quality");
+    const cal = committed.families.find((f) => f.canonical === "calibration_population_integrity")!;
+    cal.cases = 227;
+    cal.members = cal.members.filter(
+      (m) => !["blend_replay_export", "blend_scorer", "blend_replay_reliability"].includes(m.name)
+    );
+    committed.registry.registered = 110;
+    committed.registry.unregistered = 0;
+    committed.registry.unregistered_names = [];
 
     const diff = compareScoreboardInventory(committed, generated, "2026-12-22");
     expect(diff.hasDrift).toBe(true);
@@ -343,7 +337,7 @@ describe("evals freshness registry (Call 572)", () => {
         canonical: "calibration_population_integrity",
         committedCases: 227,
         generatedCases: 228,
-        addedMembers: [],
+        addedMembers: ["blend_replay_export", "blend_replay_reliability", "blend_scorer"],
         removedMembers: [],
       },
     ]);

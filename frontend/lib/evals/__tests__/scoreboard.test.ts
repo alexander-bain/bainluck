@@ -14,6 +14,7 @@ import {
   FAMILY_WORDS,
   biteTruth,
   familyView,
+  inventoryTruth,
   libraryTruth,
   loadScoreboard,
   recordedClock,
@@ -53,15 +54,34 @@ describe("the committed scoreboard", () => {
 
   it("the number of checks the page prints is the registry's, and it equals the families' members", () => {
     const members = RAW.families.reduce((s, f) => s + f.members.length, 0);
+    expect(board?.families).toHaveLength(11);
+    expect(board?.registry.registered).toBe(114);
+    expect(board?.registry.unregistered).toBe(7);
     expect(board?.registry.registered).toBe(members);
+    const guess = RAW.families.find((f) => f.canonical === "guess_card_quality")!;
+    expect(familyView(guess)).toMatchObject({
+      name: "Daily game card quality",
+      cases: 208,
+      passed: 0,
+      failed: 0,
+      unrecorded: 1,
+    });
   });
 
-  it("the source links pin the record's own commit", () => {
+  it("the source links pin the record's own commit, separately from the inventory source", () => {
     const short = RAW.recorded_source_sha.slice(0, 10);
     expect(sourceLink("bite-audit").href).toContain(`/blob/${short}/`);
     expect(sourceLink("golden-baseline").href).toContain(`/blob/${short}/`);
     expect(board && biteTruth(board)).toEqual({ kind: "last_run", asOf: "2026-11-03", source: sourceLink("bite-audit") });
     expect(board && libraryTruth(board).asOf).toBe("2026-11-03");
+    const inv = inventoryTruth();
+    expect(inv).toEqual({
+      kind: "reviewed",
+      asOf: "2026-12-22",
+      source: sourceLink("scoreboard-inventory"),
+    });
+    expect(inv.source.href).toContain("/blob/f265e6290c/backend/scripts/evals/eval_registry.json");
+    expect(inv.source.href).not.toBe(board && libraryTruth(board).source.href);
   });
 });
 
@@ -83,6 +103,7 @@ describe("a family is read by the command's rules", () => {
     }
     expect(families.filter((f) => f.casesAtLeast).map((f) => f.canonical)).toEqual([
       "admin_surface_truth_contract",
+      "calibration_population_integrity",
     ]);
   });
 

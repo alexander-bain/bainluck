@@ -797,7 +797,7 @@
     },
     {
       "canonical": "calibration_population_integrity",
-      "cases": 227,
+      "cases": 228,
       "domain": "calibration-evidence",
       "members": [
         {
@@ -873,7 +873,7 @@
               "unit": "fingerprint inputs"
             }
           ],
-          "cases": 91,
+          "cases": 92,
           "last_result": {
             "failed": 0,
             "passed": 13,
@@ -1068,9 +1068,31 @@
             ]
           },
           "name": "staged_calibration_convergence_contract"
+        },
+        {
+          "case_sources": [],
+          "cases": null,
+          "last_result": null,
+          "name": "blend_replay_export"
+        },
+        {
+          "case_sources": [],
+          "cases": null,
+          "last_result": null,
+          "name": "blend_scorer"
+        },
+        {
+          "case_sources": [],
+          "cases": null,
+          "last_result": null,
+          "name": "blend_replay_reliability"
         }
       ],
-      "unknown_case_counts": []
+      "unknown_case_counts": [
+        "blend_replay_export",
+        "blend_scorer",
+        "blend_replay_reliability"
+      ]
     },
     {
       "canonical": "feed_card_trust_contract",
@@ -2046,6 +2068,60 @@
         }
       ],
       "unknown_case_counts": []
+    },
+    {
+      "canonical": "guess_card_quality",
+      "cases": 208,
+      "domain": "guess-card-quality",
+      "members": [
+        {
+          "case_sources": [
+            {
+              "path": "backend/scripts/evals/guess_cards/gold.json",
+              "selector": [
+                "hand_written",
+                "days"
+              ],
+              "unit": "reference days"
+            },
+            {
+              "path": "backend/scripts/evals/guess_cards/gold.json",
+              "selector": [
+                "writer_review",
+                "cases"
+              ],
+              "unit": "labeled cards"
+            },
+            {
+              "path": "backend/scripts/evals/guess_cards/gold.json",
+              "selector": [
+                "retired_writer_review",
+                "cases"
+              ],
+              "unit": "labeled cards"
+            },
+            {
+              "path": "backend/scripts/evals/guess_cards/gold.json",
+              "selector": [
+                "hand_written_edits",
+                "pairs"
+              ],
+              "unit": "copy reviews"
+            },
+            {
+              "path": "backend/data/guess/owner_card_ratings.json",
+              "selector": [
+                "rows"
+              ],
+              "unit": "owner ratings"
+            }
+          ],
+          "cases": 208,
+          "last_result": null,
+          "name": "guess_card_quality"
+        }
+      ],
+      "unknown_case_counts": []
     }
   ],
   "golden": {
@@ -2074,9 +2150,17 @@
     "grandfathered": 100,
     "legacy": 0,
     "legacy_names": [],
-    "registered": 110,
-    "unregistered": 0,
-    "unregistered_names": []
+    "registered": 114,
+    "unregistered": 7,
+    "unregistered_names": [
+      "card_judge_agreement",
+      "guess_card_comparison",
+      "guess_card_judge_comparison",
+      "guess_cards_report",
+      "guess_daily_eval_runner",
+      "owner_card_ratings",
+      "search_practice"
+    ]
   },
   "schema_version": "eval-scoreboard/v1"
 }

@@ -7,7 +7,8 @@ import TopScreen from "@/components/evals/TopScreen";
 import TestLibrary from "@/components/evals/TestLibrary";
 import { ChecksPicture } from "@/components/evals/Topics";
 import Watchers from "@/components/evals/Watchers";
-import { loadScoreboard, type Scoreboard } from "@/lib/evals/scoreboard";
+import { buildAdminEvalRows } from "@/lib/evals/programRows";
+import { loadScoreboard } from "@/lib/evals/scoreboard";
 import { loadWatchers, type WatcherList } from "@/lib/evals/watchers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -93,40 +94,88 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
     }
   });
 
-  it("renders drifted guess_card_quality family from the same record without counting missing results as passed", () => {
-    const base = loadScoreboard()!;
-    const drifted: Scoreboard = {
-      ...base,
-      families: [
-        ...base.families,
-        {
-          canonical: "guess_card_quality",
-          domain: "guess",
-          cases: 208,
-          unknown_case_counts: [],
-          members: [{ name: "guess_card_quality", cases: 208, last_result: null }],
-        },
-      ],
-      registry: { ...base.registry, registered: base.registry.registered + 1 },
-    };
+  it("renders reconciled guess_card_quality family and registry counts across public and admin views without counting missing results as passed", () => {
+    const board = loadScoreboard()!;
+    const watchers = loadWatchers()!;
     const top = mount(
       <TopScreen
         forward={{ status: "unavailable" }}
         study={null}
         results={null}
-        board={drifted}
-        watchers={loadWatchers()}
+        board={board}
+        watchers={watchers}
       />
     );
-    const lib = mount(<TestLibrary board={drifted} />);
+    const lib = mount(<TestLibrary board={board} />);
     try {
       expect(top.el.textContent).toContain("40 of 40");
+      expect(lib.el.textContent).toContain("114");
+      expect(lib.el.textContent).toContain("11");
+      expect(lib.el.textContent).toContain("7 unregistered");
+
+      // Separate run-result (Nov 3) vs inventory (Dec 22) citations.
+      const recLine = lib.el.querySelector('[data-testid="evals-library-recorded"]');
+      expect(recLine?.textContent).toContain("Nov 3");
+      expect(recLine?.textContent).toContain("54470c89fd");
+      const invLine = lib.el.querySelector('[data-testid="evals-library-inventory-source"]');
+      expect(invLine?.textContent).toContain("Dec 22");
+      expect(invLine?.textContent).toContain("f265e6290c");
+      expect(invLine?.querySelector("a")?.getAttribute("href")).toContain(
+        "/blob/f265e6290c/backend/scripts/evals/eval_registry.json"
+      );
+
+      // Summary inventory figures point at Dec 22 eval_registry.json.
+      const summaryFigures = Array.from(
+        lib.el.querySelectorAll('[data-testid="evals-library-inventory-source"] ~ p [data-evals-figure]')
+      );
+      expect(summaryFigures.map((n) => n.getAttribute("data-value"))).toEqual(["114", "11", "100", "7"]);
+      for (const fig of summaryFigures) {
+        expect(fig.getAttribute("data-truth")).toBe("reviewed");
+        expect(fig.getAttribute("data-as-of")).toBe("2026-12-22");
+        expect(fig.getAttribute("data-source")).toContain(
+          "/blob/f265e6290c/backend/scripts/evals/eval_registry.json"
+        );
+      }
+
       const row = lib.el.querySelector('[data-family="guess_card_quality"]');
       expect(row).not.toBeNull();
       expect(row?.textContent).toContain("Daily game card quality");
       expect(row?.textContent).toContain("0 passed, 0 failed");
-      expect(row?.textContent).toContain("1 of its 1");
-      expect(row?.textContent).toContain("no recorded run");
+      expect(row?.textContent).toContain("1 of its 1 check has no recorded run.");
+      expect(row?.textContent).toContain("1 check.");
+      expect(row?.textContent).not.toContain("1 checks");
+
+      const rowFigures = Array.from(row!.querySelectorAll("[data-evals-figure]"));
+      const invRowFigs = rowFigures.filter((n) => n.getAttribute("data-truth") === "reviewed");
+      const runRowFigs = rowFigures.filter((n) => n.getAttribute("data-truth") === "last_run");
+      expect(invRowFigs.map((n) => n.getAttribute("data-value"))).toEqual(["208", "1", "1", "1"]);
+      for (const fig of invRowFigs) {
+        expect(fig.getAttribute("data-as-of")).toBe("2026-12-22");
+        expect(fig.getAttribute("data-source")).toContain(
+          "/blob/f265e6290c/backend/scripts/evals/eval_registry.json"
+        );
+      }
+      expect(runRowFigs.map((n) => n.getAttribute("data-value"))).toEqual(["0", "0"]);
+      for (const fig of runRowFigs) {
+        expect(fig.getAttribute("data-as-of")).toBe("2026-11-03");
+        expect(fig.getAttribute("data-source")).toContain(
+          "/blob/82b61ab815/backend/scripts/evals/scoreboard_record.json"
+        );
+      }
+
+      const adminRows = buildAdminEvalRows({
+        forward: { status: "unavailable" },
+        scoreboard: board,
+        watchers,
+        now: new Date("2026-12-23T01:00:00Z"),
+      });
+      const invItem = adminRows
+        .find((r) => r.id === "code-checks")
+        ?.breakdown?.items.find((i) => i.label === "Test library inventory");
+      expect(invItem).toBeDefined();
+      expect(invItem?.value).toBe("114 registered in 11 families");
+      expect(invItem?.note).toContain("7 unregistered");
+      expect(invItem?.note).toContain("53 without a recorded run");
     } finally {
       top.unmount();
       lib.unmount();
