@@ -368,12 +368,24 @@ def total_title_sport(market) -> str | None:
     return getattr(getattr(market, "__dict__", {}).get("sport"), "key", None)
 
 
-_PRINTED = re.compile(
-    r"^(?P<lead>.*?\S)\s*[:,]\s*(?:[^:]*,\s*)?"
-    r"(?:at least (?P<count>\d+)|more than (?P<line>\d+(?:\.\d+)?))\b(?P<rest>.*)$",
+_PRINTED_CLAIM = re.compile(
+    r"\b(?:at least (?P<count>\d{1,6})|more than (?P<line>\d{1,6}(?:\.\d{1,3})?))\b",
     re.IGNORECASE,
 )
 _UNIT_WORDS = frozenset(w.lower() for pair in _COUNTED.items() for w in pair)
+
+
+def _printed_claim(text: str) -> tuple[str, re.Match[str]] | None:
+    """What a printed title is about, and its claim. String steps: a reader typed this."""
+    for claim in _PRINTED_CLAIM.finditer(text):
+        before = text[: claim.start()].rstrip()
+        about, mark = before[:-1], before[-1:]
+        if mark == ",":
+            # "Elms vs. Oaks: 1st half, at least 2": the matchup, not the part of it.
+            about = about.rpartition(":")[0] or about.partition(",")[0]
+        if about.strip() and mark in (":", ","):
+            return about.strip(), claim
+    return None
 
 
 def stored_words_for_plain_total(query: str) -> tuple[str, str] | None:
@@ -383,19 +395,19 @@ def stored_words_for_plain_total(query: str) -> tuple[str, str] | None:
     A market must be found by the title we print (#14459), and a tapped dropdown
     row is saved as a recent search in those words.
     """
-    printed = _PRINTED.match(" ".join((query or "").split()).rstrip("?! "))
+    text = " ".join((query or "").split()).rstrip("?! ")
+    printed = _printed_claim(text)
     if printed is None:
         return None
-    after = printed["rest"].lower().replace(",", " ").split()
+    about, claim = printed
+    after = text[claim.end() :].lower().replace(",", " ").split()
     if not _UNIT_WORDS.intersection(after[:6]) and (
-        printed["count"] or (after and after[0] != "in")
+        claim["count"] or (after and after[0] != "in")
     ):
         return None
-    segments = [part.strip() for part in re.split(r"[:,]\s", printed["lead"])]
+    segments = [part.strip() for part in re.split(r"[:,]\s", about)]
     names = [part for part in segments if part and not _PERIOD.fullmatch(part)]
     who = max(names, key=len, default="")
     if len(who) < 3:
         return None
-    return who, (
-        f"{int(printed['count']) - 1}.5" if printed["count"] else printed["line"]
-    )
+    return who, f"{int(claim['count']) - 1}.5" if claim["count"] else claim["line"]
