@@ -934,7 +934,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
                     || box.text.contains("Couldn’t load your")
                     || box.text.contains("teams' futures")
                     || box.text.contains("teams’ futures")
-                    || box.text.contains("Your teams are still saved")
+                    || box.text.contains("Your teams are still here")
             },
             "Late team-futures error must still appear below existing sections; saw: \(afterBoxes.map(\.text))"
         )
