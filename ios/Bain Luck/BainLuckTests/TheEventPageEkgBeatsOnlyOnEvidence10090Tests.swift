@@ -175,9 +175,10 @@ final class TheEventPageEkgBeatsOnlyOnEvidence10090Tests: XCTestCase {
     func testEachRowNamesItsVenueAndItsTimeToTheSecond() {
         let utc = TimeZone(identifier: "UTC")!
         let time = Date(timeIntervalSince1970: 1_793_573_823.427)   // 2026-11-01 22:57:03.427Z
-        XCTAssertEqual(LiveUpdateStream.timeText(time, timeZone: utc), "10:57:03 PM")
+        XCTAssertEqual(LiveUpdateStream.timeText(time, timeZone: utc),
+                       "10:57:03 PM \(clockZoneLabel(for: time, in: utc))")
         XCTAssertEqual(LiveUpdateStream.timeText(Date(timeIntervalSince1970: 1_793_491_200.055), timeZone: utc),
-                       "12:00:00 AM")
+                       "12:00:00 AM \(clockZoneLabel(for: time, in: utc))")
         XCTAssertEqual(LiveUpdateStream.venueName("kalshi"), "Kalshi")
         XCTAssertEqual(LiveUpdateStream.venueName("polymarket"), "Polymarket")
         XCTAssertEqual(LiveUpdateStream.venueName("new_venue"), "Another venue", "#4135: never a title-cased key")

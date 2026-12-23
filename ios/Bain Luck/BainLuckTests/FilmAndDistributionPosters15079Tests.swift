@@ -228,6 +228,70 @@ final class FilmAndDistributionPosters15079Tests: XCTestCase {
         XCTAssertNotNil(textOnlyRenderer.uiImage)
     }
 
+    // MARK: - #13776 / #14888 Team rows
+
+    private let gullsLogo = "https://logos.example.com/gulls.png"
+
+    @MainActor
+    func testATeamRowFillsItsBarInTheTeamsColourWhenItCanBeSeen14888() throws {
+        func hex(_ color: String, kind: String = "team_logo", url: String?, scheme: ColorScheme = .light) -> String? {
+            DistributionTeamBar14888.hex(
+                for: MachinerySubjectArt(url: url, kind: kind, accentColor: color),
+                scheme: scheme
+            )
+        }
+        XCTAssertEqual(hex("#0A5C8F", url: gullsLogo), "#0A5C8F")
+        XCTAssertNil(hex("#FFFFFF", url: gullsLogo), "white on a white card keeps the card's own bar")
+        XCTAssertNil(hex("", url: gullsLogo), "no colour served")
+        XCTAssertNil(hex("#0A5C8F", url: nil), "no logo drawn")
+        XCTAssertNil(hex("#0A5C8F", kind: "tmdb_poster", url: gullsLogo), "a film poster is not a team")
+        XCTAssertNil(DistributionTeamBar14888.hex(for: nil, scheme: .light))
+
+        let onDark = try XCTUnwrap(hex("#0A2343", url: gullsLogo, scheme: .dark))
+        XCTAssertTrue(
+            TeamTextContrast.readableOnSurface(onDark, surfaceLuminance: TeamTextContrast.darkSurfaceLuminance),
+            "a very dark colour is lightened on the dark card"
+        )
+    }
+
+    @MainActor
+    func testARankedTeamCardDrawsLogosAtStandardAndAX5() throws {
+        let card = try makeDistributionFutures(
+            outcomes: [
+                FeedDiscoverDistributionOutcome(
+                    renderedPercent: 41,
+                    label: "Harbor City Gulls",
+                    probability: 0.41,
+                    movement: nil,
+                    art: MachinerySubjectArt(url: gullsLogo, kind: "team_logo", detail: "HCG", accentColor: "#0A5C8F")
+                ),
+                FeedDiscoverDistributionOutcome(
+                    renderedPercent: 29,
+                    label: "Lakeside Comets",
+                    probability: 0.29,
+                    movement: nil,
+                    art: MachinerySubjectArt(url: gullsLogo, kind: "team_logo", detail: "LAC", accentColor: "#FFFFFF")
+                ),
+                FeedDiscoverDistributionOutcome(
+                    renderedPercent: 12,
+                    label: "Saltmarsh Herons",
+                    probability: 0.12,
+                    movement: nil,
+                    art: nil // Ruling 387: A initials slot keeps row alignment
+                ),
+            ]
+        )
+        for size in [DynamicTypeSize.large, .accessibility5] {
+            let renderer = rendererForMeasurement(
+                DistributionCardView(data: card, navigationPath: .constant(NavigationPath()))
+                    .frame(width: 390)
+                    .environment(\.machineryPreloadedImages12288, [gullsLogo: makePreloadedPosterImage()]),
+                at: size
+            )
+            XCTAssertNotNil(renderer.uiImage, "DistributionCardView failed to render at \(size)")
+        }
+    }
+
     private func makeDistributionFutures(outcomes: [FeedDiscoverDistributionOutcome]) throws -> FeedFuturesData {
         let baseJSON = """
         {

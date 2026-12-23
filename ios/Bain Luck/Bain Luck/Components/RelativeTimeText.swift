@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Formats a commence_time string relative to now: "Today 7:30 PM", "Tomorrow 2 PM", "Wed Mar 5".
+/// Formats a commence_time string relative to now: "Today 7:30 PM PT", "Wed 2:00 PM PT", "Mar 5, 7:30 PM PT".
 struct RelativeTimeText: View {
     let dateString: String?
     /// Defaults to ``Style/full`` so every existing call site keeps the string
@@ -113,19 +113,19 @@ struct RelativeTimeText: View {
     private static func timeString(_ date: Date) -> String {
         let f = DateFormatter()
         f.dateFormat = "h:mm a"
-        return f.string(from: date)
+        return "\(f.string(from: date)) \(clockZoneLabel(for: date))"
     }
 
     private static func dayOfWeekString(_ date: Date) -> String {
         let f = DateFormatter()
         f.dateFormat = "EEE h:mm a"
-        return f.string(from: date)
+        return "\(f.string(from: date)) \(clockZoneLabel(for: date))"
     }
 
     private static func dateWithMonthString(_ date: Date) -> String {
         let f = DateFormatter()
         f.dateFormat = "MMM d, h:mm a"
-        return f.string(from: date)
+        return "\(f.string(from: date)) \(clockZoneLabel(for: date))"
     }
 
     private static func weekdayString(_ date: Date) -> String {
