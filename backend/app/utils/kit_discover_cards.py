@@ -163,6 +163,23 @@ def _is_decided(outcome: Mapping[str, Any]) -> bool:
     return _is_over(outcome) or _number(outcome.get("probability")) in (0.0, 1.0)
 
 
+def _has_ended(card: Mapping[str, Any]) -> bool:
+    """A member with its result, also when only an outcome says so.
+
+    A market can keep ``status: open`` after it settles. A yes-or-no market has
+    ended once either side has; a market with one answer, once an outcome won.
+    """
+    if _is_over(card):
+        return True
+    outcomes = _dicts(card.get("top_outcomes"))
+    if outcomes and {_norm(o.get("name")) for o in outcomes} <= {"yes", "no"}:
+        return any(_is_decided(o) for o in outcomes)
+    return card.get("mutually_exclusive") is True and any(
+        o.get("is_winner") or o.get("winner") or _number(o.get("probability")) == 1.0
+        for o in outcomes
+    )
+
+
 def _source_keys(card: Mapping[str, Any]) -> set[str]:
     """Where a member's price comes from. Empty when the page does not say."""
     listed = card.get("sources")
@@ -205,6 +222,8 @@ class _PageCard:
         ]
         if not self.members:
             raise _KeepsToday("The card holds no members")
+        #: Members with a result. One such copy of a market speaks for every copy.
+        self.ended = {(kind, c["id"]) for kind, c in self.members if _has_ended(c)}
         #: Rows today's card prints, whichever of its two contracts carries them.
         self.rows = _dicts(self.machinery.get("rows")) + _dicts(
             self.roundup.get("rows")
@@ -240,7 +259,7 @@ class _PageCard:
         shown |= {("futures", r.get("market_id")) for r in self.rows}
         for kind, card in self.members:
             on_the_card = not self.rows or (kind, card["id"]) in shown
-            if on_the_card and _is_over(card):
+            if on_the_card and (kind, card["id"]) in self.ended:
                 raise _KeepsToday("A member of this card already has its result")
 
     def _printed_market_percents(self) -> dict[tuple[Any, str], int]:
@@ -287,7 +306,7 @@ class _PageCard:
         self, card: dict[str, Any], printed: Mapping[tuple[Any, str], int]
     ) -> dict[str, Any] | None:
         outcomes = [o for o in _dicts(card.get("top_outcomes")) if not _is_decided(o)]
-        if _is_over(card) or not outcomes:
+        if not outcomes:
             return None
         names = {_norm(o.get("name")) for o in outcomes}
         priced = [
@@ -338,7 +357,7 @@ class _PageCard:
 
     def _event_input(self, card: dict[str, Any]) -> dict[str, Any] | None:
         percents = self._event_percents(card)
-        if percents is None or _is_over(card):
+        if percents is None:
             return None
         self._read_codes(card)
         self.percents.update(percents)
@@ -390,6 +409,8 @@ class _PageCard:
         items: list[dict[str, Any]] = []
         section: list[dict[str, Any]] = []
         for kind, card in self.members:
+            if (kind, card["id"]) in self.ended:
+                continue
             is_game = kind == "event"
             ready = (
                 self._event_input(card)

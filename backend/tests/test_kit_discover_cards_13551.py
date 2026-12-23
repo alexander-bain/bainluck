@@ -229,6 +229,36 @@ def test_a_member_that_is_over_and_not_shown_is_left_out() -> None:
     assert len(answer["kit_card"]["body"]["marks"]) == 11
 
 
+def test_one_settled_copy_of_a_market_speaks_for_every_copy() -> None:
+    for place in (0, 12):
+        item = _item("bubble")
+        twin = copy.deepcopy(item["data"]["items"][6])
+        twin["data"]["status"] = "resolved"
+        item["data"]["items"].insert(place, twin)
+        answer = _build(item)
+        assert answer["fits"]
+        assert twin["data"]["short_label"] not in _words(answer)
+
+
+def test_a_market_that_has_its_result_but_still_says_open_is_not_a_chance() -> None:
+    """Yes has won and No is priced at 1%: neither is a chance any more."""
+    item = _item("bubble")
+    won = _members(item)[6]
+    no, yes = won["top_outcomes"]
+    yes.update(is_winner=True, probability=0.99, rendered_percent=99)
+    no.update(probability=0.01, rendered_percent=1)
+    answer = _build(item)
+    assert answer["fits"] and won["short_label"] not in _words(answer)
+
+    shown = _item("countdown")
+    _members(shown)[1]["top_outcomes"][1]["is_winner"] = True
+    assert _build(shown)["reason"] == "A member of this card already has its result"
+
+    one_answer = _item("axis")
+    _members(one_answer)[0]["top_outcomes"][2]["is_winner"] = True
+    assert not _build(one_answer)["fits"]
+
+
 def test_a_decided_award_stage_keeps_todays_card() -> None:
     item = _item("grid")
     item["data"]["roundup"]["paired_metric_set"]["stage_1_settled"] = True
