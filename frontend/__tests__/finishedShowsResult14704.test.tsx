@@ -220,7 +220,6 @@ describe("#14704: which list a tournament is under", () => {
 });
 
 describe("#14704: the old golf tournament page", () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { pathToRegexp } = require("next/dist/compiled/path-to-regexp");
   const config = readFileSync(join(process.cwd(), "next.config.mjs"), "utf8");
   const source = config.match(/source: "(\/sport\/golf\/:tour\/:slug[^"]*)",\s*destination: "\/event\/golf\/:slug",\s*permanent: true/)?.[1];
