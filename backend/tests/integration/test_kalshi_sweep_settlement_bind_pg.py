@@ -197,9 +197,7 @@ class TestTheSettlementUpdatePrepares:
 
     async def test_an_existing_settled_at_survives(self, pg_session):
         stamped = NOW - timedelta(days=3)
-        market_id = await _seed(
-            pg_session, ext="KXBIND-STAMPED-26", settled_at=stamped
-        )
+        market_id = await _seed(pg_session, ext="KXBIND-STAMPED-26", settled_at=stamped)
 
         await pg_session.execute(
             text(UPDATE_SQL),
@@ -226,7 +224,9 @@ class TestTheSettledFeedLookupPrepares:
     return only ``open`` rows and the 5-tuple ``run_backfill`` unpacks.
     """
 
-    async def test_it_returns_only_open_rows_for_the_tickers_the_venue_settled(self, pg_session):
+    async def test_it_returns_only_open_rows_for_the_tickers_the_venue_settled(
+        self, pg_session
+    ):
         from app.tasks.kalshi_resolution_sweep import _open_rows_for_tickers
 
         open_id = await _seed(pg_session, ext="KXFEED-OPEN-26")
@@ -329,4 +329,34 @@ class TestTheForgottenRowStatementsPrepare:
         )
         await pg_session.commit()
         status, settled_at, _rd, _exp = await _read(pg_session, gone)
+        assert (status, settled_at) == ("withdrawn", None)
+
+    async def test_an_award_with_no_result_yet_is_selected_and_withdrawn(
+        self, pg_session
+    ):
+        """#11334, on the same nightly run."""
+        from app.tasks import kalshi_resolution_sweep as sweep
+
+        early = await _seed(pg_session, ext="KXOSCARVIS-26", settled_at=NOW)
+        graded = await _seed(pg_session, ext="KXOSCARPIC-26", settled_at=NOW)
+        await pg_session.execute(text("UPDATE futures_markets SET status = 'resolved'"))
+        await pg_session.execute(
+            text("""
+                INSERT INTO futures_outcomes
+                    (market_id, external_id, name, is_winner, resolution_source)
+                VALUES (:early, 'A', 'River Stone', FALSE, 'ungradeable_result'),
+                       (:graded, 'B', 'Hill Meadow', TRUE, 'api_settlement')
+                """),
+            {"early": early, "graded": graded},
+        )
+        await pg_session.commit()
+
+        rows = (await pg_session.execute(text(sweep.UNHELD_AWARD_SELECT_SQL))).all()
+        assert [r.external_id for r in rows] == ["KXOSCARVIS-26"]
+
+        await pg_session.execute(
+            text(sweep.UNHELD_AWARD_UPDATE_SQL), {"id": early, "updated_at": NOW}
+        )
+        await pg_session.commit()
+        status, settled_at, _rd, _exp = await _read(pg_session, early)
         assert (status, settled_at) == ("withdrawn", None)

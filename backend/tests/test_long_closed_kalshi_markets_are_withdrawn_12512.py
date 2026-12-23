@@ -68,7 +68,8 @@ def _table(**rows):
                     commence_time TEXT, resolution_date TEXT, expiration_time TEXT,
                     settled_at TEXT, updated_at TEXT, volume_updated_at TEXT)"""))
         conn.execute(text("""CREATE TABLE futures_outcomes (
-                    id INTEGER PRIMARY KEY, market_id INTEGER, is_winner BOOLEAN)"""))
+                    id INTEGER PRIMARY KEY, market_id INTEGER, is_winner BOOLEAN,
+                    resolution_source TEXT)"""))
         rows = {
             CONTROL: {
                 "commence_time": NOW + timedelta(days=30),
@@ -105,10 +106,15 @@ def _table(**rows):
             )
             conn.execute(
                 text(
-                    "INSERT INTO futures_outcomes (market_id, is_winner) "
-                    "VALUES (:id, :won)"
+                    "INSERT INTO futures_outcomes "
+                    "(market_id, is_winner, resolution_source) "
+                    "VALUES (:id, :won, :source)"
                 ),
-                {"id": market_id, "won": row["is_winner"]},
+                {
+                    "id": market_id,
+                    "won": row["is_winner"],
+                    "source": row.get("resolution_source"),
+                },
             )
     return engine
 

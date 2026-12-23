@@ -432,6 +432,27 @@ def ceremony_end_date(resolution_date) -> str | None:
         return None
 
 
+def ceremony_still_ahead(market, now: datetime | None = None) -> str | None:
+    """"The Oscars 2027", when our calendar puts this award market's ceremony after today.
+
+    #11334: a ceremony nobody has held has no results, whatever a market's status
+    says. The date is the calendar's own (`majors_calendar.yaml`), never the market's:
+    the exchange's year-end backstop is not a schedule. No entry, no claim.
+    """
+    ticker = (getattr(market, "external_id", None) or "").upper()
+    cfg = next((c for c in CEREMONIES.values() if c.ticker in ticker), None)
+    year = edition_year(ticker, getattr(market, "resolution_date", None)) if cfg else None
+    if year is None:
+        return None
+    from app.utils.majors_calendar import calendar_entry_by_concept_key
+
+    entry = calendar_entry_by_concept_key().get(f"event:awards:{cfg.slug}-20{year:02d}")
+    held_on = (entry or {}).get("start")
+    if held_on is None or held_on <= (now or datetime.now(timezone.utc)).date():
+        return None
+    return f"{cfg.display} 20{year:02d}"
+
+
 def classify_market(external_id: str | None, name: str | None) -> str:
     """Classify an award market: "category" (a co-equal winner category),
     "nominations" (who gets nominated), or "novelty" (attendance/most-wins/etc.).

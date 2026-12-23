@@ -63,6 +63,7 @@ from sqlalchemy import text
 # raised before argparse ran, so the script could not select a row, let alone
 # write one, and the catch-up this whole ship depends on was a no-op.
 from app.services.kalshi_api import KalshiAPIService, KalshiArchiveResponseMalformed
+from app.utils.event_awards import CEREMONIES, ceremony_still_ahead
 from app.utils.kalshi_fabricated_loss import RETRACTION_SOURCE
 from app.utils.kalshi_resolution_window import (
     VENUE_SETTLED_STATUSES,
@@ -1990,7 +1991,8 @@ async def run_sweep(
 
     ``withdraw_forgotten`` (#12512) is passed by the beat: after the batch, rows
     behind the retention floor that the venue has no market for are withdrawn
-    (:func:`run_forgotten_rows`).
+    (:func:`run_forgotten_rows`), and so are award listings stored as settled
+    before their ceremony (:func:`withdraw_unheld_awards`, #11334).
     """
     if offset is None:
         start, scanned = await _read_cursor()
@@ -2099,9 +2101,11 @@ async def run_sweep(
     # #12512, isolated for the walk's reason: its failure is reported, and costs
     # the batch neither its writes nor its report.
     if withdraw_forgotten and apply:
+        maker = session_maker or default_session_maker()
         try:
+            report["unheld_awards"] = await withdraw_unheld_awards(maker)
             forgotten = await run_forgotten_rows(
-                session_maker=session_maker or default_session_maker(),
+                session_maker=maker,
                 client_factory=client_factory or KalshiAPIService,
                 concurrency=concurrency,
             )
@@ -2447,6 +2451,52 @@ async def run_forgotten_rows(
         "withdrawn": [r[1] for r in gone],
         "errors": report["stats"]["errors"],
     }
+
+
+# ---------------------------------------------------------------------------
+# An award nobody has won yet — #11334
+# ---------------------------------------------------------------------------
+#
+# "Oscar Winner: Best Makeup and Hairstyling" read "This market has been settled"
+# with "Result unavailable" on every row, months before the ceremony. The venue had
+# closed that one listing, and the poll stores an event whose legs are all closed as
+# `resolved`. While our calendar puts the ceremony ahead and no leg carries a
+# result, that is a listing no longer offered, not an award decided. Settled lists
+# and the ceremony's own page then drop it, and the category's other listing stays.
+
+UNHELD_AWARD_SELECT_SQL = f"""
+    SELECT external_id, id, resolution_date
+    FROM futures_markets
+    WHERE source = 'kalshi'
+      AND status = 'resolved'
+      AND ({" OR ".join(f"external_id LIKE '%{c.ticker}%'" for c in CEREMONIES.values())})
+      AND NOT EXISTS (
+          SELECT 1 FROM futures_outcomes fo
+           WHERE fo.market_id = futures_markets.id
+             AND (fo.is_winner OR fo.resolution_source <> '{RETRACTION_SOURCE}'))
+"""
+
+UNHELD_AWARD_UPDATE_SQL = """
+    UPDATE futures_markets
+    SET status = 'withdrawn', settled_at = NULL, updated_at = :updated_at
+    WHERE id = :id AND status = 'resolved'
+"""
+
+
+async def withdraw_unheld_awards(
+    session_maker: Callable, *, now: datetime | None = None
+) -> list:
+    """Withdraw award listings stored as settled before their ceremony, by ticker."""
+    now = now or datetime.now(timezone.utc)
+    async with session_maker() as session:
+        rows = (await session.execute(text(UNHELD_AWARD_SELECT_SQL))).all()
+        early = [(r.id, r.external_id) for r in rows if ceremony_still_ahead(r, now)]
+        for market_id, _ticker in early:
+            await session.execute(
+                text(UNHELD_AWARD_UPDATE_SQL), {"id": market_id, "updated_at": now}
+            )
+        await session.commit()
+    return [ticker for _id, ticker in early]
 
 
 async def run_recent_finals(

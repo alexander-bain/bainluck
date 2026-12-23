@@ -14245,6 +14245,15 @@ def _format_market_detail(
     if hook_withheld:
         hook_description = None
 
+    # #11334: "no longer offered" leaves a reader of an award category wondering who
+    # won. Nobody has: the ceremony is still ahead, and the page says that much.
+    if _board_status == WITHDRAWN_STATUS:
+        from app.utils.event_awards import ceremony_still_ahead
+
+        ahead = ceremony_still_ahead(market)
+        if ahead:
+            hook_description = f"{ahead} have not been held yet."
+
     # #8892: named by ID, and only if the display pipeline above kept the row and
     # left it a price. A dropped or withheld leg is never offered as a hero.
     lead_outcome_id = None
