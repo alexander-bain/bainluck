@@ -6,7 +6,6 @@
 // file. They move there once those land.
 
 import { API_URL } from "@/lib/api";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
 
 export type RippleTag = "Surging" | "Plunging" | "Reversing";
 export type RippleLink = "event" | "team" | "subject" | "league";
@@ -209,21 +208,16 @@ function earlierLevel(move: RippleMove): { percent: number; ago: string } | null
 /** "Was 40% a day ago", or null when there is no turn to show. */
 export function describeEarlier(move: RippleMove): string | null {
   const earlier = earlierLevel(move);
-  return earlier ? `Was ${movePercent(earlier.percent)} ${earlier.ago}` : null;
+  return earlier ? `Was ${earlier.percent}% ${earlier.ago}` : null;
 }
 
 /** The whole move in one spoken line, for a screen reader. */
-/** A moved market is still open, so neither end of its move is a certainty (#14703). */
-export function movePercent(percent: number): string {
-  return formatOpenPercent(percent, percent);
-}
-
 export function readMoveAloud(move: RippleMove): string {
   const subject = moveSubject(move);
   const what = subject ? `${move.title}, ${subject}` : move.title;
-  const said = `${what}: ${movePercent(move.before_percent)} to ${movePercent(move.now_percent)}. ${describeMove(move)}.`;
+  const said = `${what}: ${move.before_percent}% to ${move.now_percent}%. ${describeMove(move)}.`;
   const earlier = earlierLevel(move);
-  return earlier ? `${said} It was ${movePercent(earlier.percent)} ${earlier.ago}.` : said;
+  return earlier ? `${said} It was ${earlier.percent}% ${earlier.ago}.` : said;
 }
 
 const sameName = (a: string, b: string) =>

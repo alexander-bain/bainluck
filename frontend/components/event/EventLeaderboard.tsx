@@ -7,7 +7,7 @@
 
 import { useState } from "react";
 import { formatProbability } from "@/lib/api";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
+import { formatServedPercent } from "@/lib/probabilityDisplay";
 import {
   fieldOrder,
   settledChampion,
@@ -66,7 +66,7 @@ export interface FinishColumnDef {
 
 /** Format a 0–100 point placement probability as a whole-percent, "—" absent. */
 function fmtPts(v: number | null): string {
-  return v == null ? "—" : formatOpenPercent(v);
+  return v == null ? "—" : formatServedPercent(v);
 }
 
 /** Colour a placement probability like the win column: confident end bright,
@@ -229,7 +229,7 @@ function GolfRow({
           </span>
         )}
         <span className="font-mono font-semibold text-text-primary tabular-nums">
-          {cut ? "—" : formatProbability(c.probability, { rendered: c.rendered_percent, open: true })}
+          {cut ? "—" : formatProbability(c.probability, { rendered: c.rendered_percent })}
         </span>
       </span>
       {finishColumns.length > 0 && (
@@ -371,7 +371,7 @@ function WinnerFieldRow({
 
       {/* Big probability — OUT rows never show a stale live % (reads 0%). */}
       <span className="font-mono text-base font-semibold text-text-primary tabular-nums shrink-0 w-14 text-right">
-        {formatProbability(out ? 0 : c.probability, { rendered: out ? undefined : c.rendered_percent, open: !out })}
+        {formatProbability(out ? 0 : c.probability, { rendered: out ? undefined : c.rendered_percent })}
       </span>
       {hasFinish && <FinishCells c={c} columns={finishColumns} muted={out} />}
     </div>

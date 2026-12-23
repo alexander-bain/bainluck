@@ -54,9 +54,8 @@ export function quotedChance(row: DuringPropsRow): number | null {
   return row.current.state === "quoted" && finiteChance(row.current.probability) ? row.current.probability : null;
 }
 // The site's one percentage rule (boundaries + rounding) — never a local copy.
-// The matrix prints quoted lines while the game is on, so both ends are bounds.
 export function chanceLabel(value: number): string {
-  return formatProbabilityPercent(value, { open: true });
+  return formatProbabilityPercent(value);
 }
 export function exactChanceLabel(value: number): string {
   return `${Number((value * 100).toPrecision(12))}%`;

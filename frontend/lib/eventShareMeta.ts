@@ -358,8 +358,8 @@ export function shareForecastPercents(
   );
   if (awayRendered === null || homeRendered === null) return null;
   return {
-    away: formatProbabilityPercent(awayProb, { rendered: awayRendered, open: true }),
-    home: formatProbabilityPercent(homeProb, { rendered: homeRendered, open: true }),
+    away: formatProbabilityPercent(awayProb, { rendered: awayRendered }),
+    home: formatProbabilityPercent(homeProb, { rendered: homeRendered }),
   };
 }
 

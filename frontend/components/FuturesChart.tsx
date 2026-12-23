@@ -683,7 +683,7 @@ export function FuturesChart({
             : settlementResult === "lost"
               ? ATLAS_STATE_COPY.lostWithCross
               : lastPoint && lastPoint.probability !== null
-                ? formatProbabilityPercent(lastPoint.probability, { open: !settled })
+                ? formatProbabilityPercent(lastPoint.probability)
                 : "";
 
       const rawName = seriesLabel(plottedOutcomes[idx].name);
@@ -1337,7 +1337,7 @@ export function FuturesChart({
                       {v.name}
                     </span>
                     <span className="text-[11px] font-mono font-bold text-text-primary ml-auto pl-2 flex-shrink-0 whitespace-nowrap">
-                      {formatProbabilityPercent(v.prob, { open: !settled })}
+                      {formatProbabilityPercent(v.prob)}
                     </span>
                   </div>
                 ))}

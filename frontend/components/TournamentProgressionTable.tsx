@@ -343,7 +343,7 @@ function cellDisplay(
       return { text: "—", label: "Unavailable" };
     default:
       return {
-        text: formatProb(probability, rendered, true),
+        text: formatProb(probability, rendered),
         label: probability === null ? "No data" : "Live probability",
       };
   }
@@ -392,7 +392,7 @@ export function decidedCellDisplay(
   }
   if (status === "eliminated") return { text: "—", label: "Eliminated", state: "eliminated" };
   if (status === null && probability != null && Number.isFinite(probability)) {
-    const text = formatProb(probability, null, true);
+    const text = formatProb(probability);
     return {
       text,
       label: `Result unconfirmed · Live probability ${text}`,
@@ -407,17 +407,17 @@ export function decidedCellDisplay(
  * Format probability for display in cells.
  * Shows percentage with appropriate precision.
  */
-function formatProb(p: number | null, rendered?: number | null, open = false): string {
+function formatProb(p: number | null, rendered?: number | null): string {
   if (p === null || p === undefined || !Number.isFinite(p)) return "—";
   if (rendered != null && Number.isInteger(rendered) && rendered >= 0 && rendered <= 100) {
-    return formatProbabilityPercent(p, { rendered, open });
+    return formatProbabilityPercent(p, { rendered });
   }
   // #7670: this function guarded its FLOOR (`<0.1%` rather than a `0%` that
   // claims impossibility) and rounded its CEILING, which claimed certainty for
   // the mirror reason — Boston printed `100%` at a served 0.9972, two rows
   // under clubs showing ✓ for actually having clinched. Both ends now live in
   // one place, shared with the grid's own renderer.
-  return probabilityCellText(p, open);
+  return probabilityCellText(p);
 }
 
 /**
@@ -504,7 +504,7 @@ function SourceBreakdown({ sources }: { sources: { source: string; probability: 
         const label = SOURCE_LABELS[s.source] || s.source;
         // A non-finite probability is a hole, not a number: the chip shows the
         // dash the rest of the grid uses rather than printing `NaN`.
-        const probStr = Number.isFinite(s.probability) ? probabilityChipText(s.probability, true) : "—";
+        const probStr = Number.isFinite(s.probability) ? probabilityChipText(s.probability) : "—";
         return (
           <span
             key={s.source}

@@ -195,11 +195,9 @@ export default function GamePlayCard({
   // #9704 — the pair decides the INTEGERS; the boundary rule still runs on the
   // PROBABILITY, exactly as the hero's `sideParts` does. Printed raw, a live
   // 0.999 blend read `Yankees 100% — Red Sox 0%` under a hero reading `>99% –
-  // <1%` (/events/15319563, Bottom 8th, 9–0). While the game is not over an exact
-  // 0 or 1 is a quote too (#14703); a finished game's points print plainly.
-  const open = !restingFinalScore;
-  const homeText = formatProbabilityPercent(point.homeProb, { rendered: homeProb, open });
-  const awayText = formatProbabilityPercent(point.awayProb, { rendered: awayProb, open });
+  // <1%` (/events/15319563, Bottom 8th, 9–0). Exact 0 and 1 still print plainly.
+  const homeText = formatProbabilityPercent(point.homeProb, { rendered: homeProb });
+  const awayText = formatProbabilityPercent(point.awayProb, { rendered: awayProb });
 
   // #2936 — the ninth copy of the last-word rule, and the one directly under a
   // hero that had already been fixed. `split(" ").pop()` collapses 6,335 of

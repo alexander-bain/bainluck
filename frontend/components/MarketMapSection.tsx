@@ -701,7 +701,7 @@ export default function MarketMapSection({
        all (#5206), because the result is already on the card twice. */
     const headline = isDone || favoredProb == null
       ? ""
-      : `${favoredAbbr} ${formatProbability(favoredProb, { open: true })}`;
+      : `${favoredAbbr} ${formatProbability(favoredProb)}`;
 
     const markers: MarketMapMarker[] = [];
 

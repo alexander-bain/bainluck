@@ -227,7 +227,6 @@ export default function RainForecast() {
                               99.5¢ day cannot draw an umbrella over a `>99%`. */}
                           {formatProbabilityPercent(weatherProbability(d), {
                             rendered: d.prob,
-                            open: !weatherRowSettled(d),
                           })}
                         </span>
                         <div className="w-full mt-2 px-1">
@@ -334,7 +333,6 @@ export default function RainForecast() {
                           ? ATLAS_STATE_COPY.wonWithCheck
                           : formatProbabilityPercent(weatherProbability(m), {
                               rendered: m.prob,
-                              open: true,
                             })}
                       </span>
                       {showMonthlyDelta && (

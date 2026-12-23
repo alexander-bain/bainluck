@@ -77,7 +77,7 @@ function MatchupCard({ child, dim }: { child: EventConceptChild; dim?: boolean }
                     <span className="text-sm text-text-primary truncate">{o.name}</span>
                   </div>
                   <span className="font-mono text-xs font-semibold text-text-primary tabular-nums shrink-0">
-                    {formatProbability(o.probability, { rendered: served[i], open: true })}
+                    {formatProbability(o.probability, { rendered: served[i] })}
                   </span>
                 </div>
                 {pct != null && (
@@ -195,7 +195,7 @@ export function AwardsCategoryCard({ child }: { child: EventConceptChild }) {
       )}
     </> : result.state === "closed" ? <p className="text-sm text-text-secondary">Trading closed · Result not yet confirmed</p> : <>
       <p className="text-xs font-semibold text-text-secondary">{result.nominations ? "Chance of a nomination" : "Not announced"}</p>
-      <ul className="space-y-1 text-sm text-text-secondary">{topOutcomes(child).map((outcome) => <li key={outcome.name} className="flex justify-between gap-3"><span className="min-w-0 break-words">{display(outcome.name)}</span><span className="shrink-0 font-mono">{formatProbability(outcome.probability, { open: true })}</span></li>)}</ul>
+      <ul className="space-y-1 text-sm text-text-secondary">{topOutcomes(child).map((outcome) => <li key={outcome.name} className="flex justify-between gap-3"><span className="min-w-0 break-words">{display(outcome.name)}</span><span className="shrink-0 font-mono">{formatProbability(outcome.probability)}</span></li>)}</ul>
       {result.nominations && (
         <p className="text-xs text-text-muted">Covers candidates listed in available markets</p>
       )}

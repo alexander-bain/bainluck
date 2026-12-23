@@ -44,10 +44,10 @@ interface PlacementGridProps {
   compact?: boolean;
 }
 
-/** Whole-percent, "—" when absent. A finish still being played for is never certain (#14703). */
+/** Whole-percent, "—" when absent. */
 export function formatPlacementCell(v: number | null | undefined): string {
   if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  return formatProbabilityPercent(v, { open: true });
+  return formatProbabilityPercent(v);
 }
 
 /** A light heat gradient without raw palette — same steps as the concept

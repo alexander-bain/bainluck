@@ -218,13 +218,11 @@ export function buildRoundupCardModel(
     const settled = settledRows[i];
     const parts = probabilityParts(row.probability, {
       rendered: row.unfloored_percent ?? row.rendered_percent,
-      open: settled === null,
     });
     let secondary: RoundupSecondaryBarModel | null = null;
     if (settled === null && typeof row.secondary_probability === "number") {
       const secParts = probabilityParts(row.secondary_probability, {
         rendered: row.secondary_unfloored_percent ?? row.secondary_rendered_percent,
-        open: true,
       });
       secondary = {
         marker: secParts.marker,

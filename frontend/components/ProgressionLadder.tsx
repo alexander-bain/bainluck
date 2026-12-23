@@ -152,7 +152,7 @@ export default function ProgressionLadder({
                   {stage.stage_name.replace(/^(Make |Win )/, "")}
                 </div>
                 <div className={cn("font-mono font-medium", achieved ? "text-accent-brand" : probabilityTextClass(prob))}>
-                  {achieved ? "done" : formatProbabilityPercent(prob, { open: stage.status !== "eliminated" })}
+                  {achieved ? "done" : formatProbabilityPercent(prob)}
                 </div>
               </button>
             );
@@ -221,7 +221,7 @@ export default function ProgressionLadder({
                 />
               </div>
               <span className={cn("font-mono font-medium min-w-[32px] text-right", achieved ? "text-accent-brand" : probabilityTextClass(prob))}>
-                {achieved ? "done" : formatProbabilityPercent(prob, { open: stage.status !== "eliminated" })}
+                {achieved ? "done" : formatProbabilityPercent(prob)}
               </span>
             </button>
           );

@@ -550,7 +550,7 @@ export function legendValue(
     const label = legendStateLabel(entry.state);
     if (label !== null) return label;
   }
-  return formatBoardProbability(entry.probability, rendered, legendStateLabel(entry.state) === null);
+  return formatBoardProbability(entry.probability, rendered);
 }
 
 /** Colour per selected entity — so the board's name underline follows the chart. */

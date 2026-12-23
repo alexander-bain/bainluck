@@ -16,7 +16,7 @@ import {
 } from "@/lib/gameTimeLabel";
 import EventCard183A, { buildUnifiedCardFromTeamGame } from "./EventCard183A";
 import { isWebGameCard183AEnabled } from "@/lib/gameCard183AFlag";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 // ---------------------------------------------------------------------------
 // Team-page game cards (L2-158). Extracted from the team page so the
@@ -159,7 +159,7 @@ export function UpcomingGameCard({
               className="text-3xl font-mono font-bold"
               style={{ color: teamTextColor(teamColor) || undefined }}
             >
-              {formatOpenPercent(teamPct, teamPct)}
+              {formatProbabilityPercent(wp ?? NaN, { rendered: teamPct })}
             </span>
             {live && teamScore !== null && oppScore !== null && (
               <span className="font-mono text-sm font-bold text-accent-live">
@@ -185,7 +185,7 @@ export function UpcomingGameCard({
             <span className="truncate">{teamShort}</span>
             {oppPct !== null && (
               <span className="truncate ml-2">
-                {opponentShort} {formatOpenPercent(oppPct, oppPct)}
+                {opponentShort} {formatProbabilityPercent(1 - (wp ?? NaN), { rendered: oppPct })}
               </span>
             )}
           </div>

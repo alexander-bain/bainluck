@@ -23,7 +23,7 @@ import { animatedProbabilityReading } from "@/lib/animatedProbabilityReading";
 
 // ── Animated Counter ──
 
-export function AnimatedProbability({ value, className, resolved }: { value: number; className?: string; resolved?: boolean }) {
+export function AnimatedProbability({ value, className, resolved, probability }: { value: number; className?: string; resolved?: boolean; probability?: number | null }) {
   const [displayed, setDisplayed] = useState(0);
   // #3119: whether the count-up has BEGUN, as state rather than the `animated`
   // ref below — a ref cannot re-render, and this decides what is on screen.
@@ -64,8 +64,8 @@ export function AnimatedProbability({ value, className, resolved }: { value: num
     return <span ref={ref} className={className}>&mdash;</span>;
   }
 
-  // #14703: nothing open is certain, so the two ends print `<1` and `>99`.
-  const parts = probabilityParts(reading.percent / 100, { rendered: reading.percent, open: !resolved });
+  // #14703: the chance itself decides the two ends, so 0.997 counts up to `>99`.
+  const parts = probabilityParts(probability ?? reading.percent / 100, { rendered: reading.percent });
   return <span ref={ref} className={className}>{parts.marker}{parts.digits}<span className="text-3xl">%</span></span>;
 }
 

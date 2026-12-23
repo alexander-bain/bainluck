@@ -115,7 +115,7 @@ function PropCard({ child, domain }: { child: EventConceptChild; domain?: string
                   <span className="text-sm text-text-primary truncate">{o.name}</span>
                 </span>
                 <span className="font-mono text-xs font-semibold text-text-primary tabular-nums shrink-0">
-                  {formatProbability(o.probability, { open: true })}
+                  {formatProbability(o.probability)}
                 </span>
               </div>
               {pct != null && (

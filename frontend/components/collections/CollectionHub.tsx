@@ -767,7 +767,7 @@ export default function CollectionHub({
                     <span className="text-text-secondary">
                       <span className="font-medium text-text-primary">{set.leadLabel}</span>{" "}
                       <span className="font-mono font-semibold text-accent-brand">
-                        {formatProbabilityPercent(set.leadProbability, { rendered: set.leadRenderedPercent, open: true })}
+                        {formatProbabilityPercent(set.leadProbability, { rendered: set.leadRenderedPercent })}
                       </span>
                       <AsOfStamp
                         iso={set.asOf}

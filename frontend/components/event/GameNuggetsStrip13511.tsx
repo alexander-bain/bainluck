@@ -122,15 +122,14 @@ function DuelBarBody({
   const yesText =
     headlineMatch && nugget.probability >= 0.005 && nugget.probability <= 0.995
       ? probText
-      : formatProbability(nugget.probability, { open: true });
+      : formatProbability(nugget.probability);
   const oppositeProb = Math.max(0, 1 - nugget.probability);
   const oppositeText =
     headlineMatch && oppositeProb >= 0.005 && oppositeProb <= 0.995
       ? formatProbability(oppositeProb, {
           rendered: Math.max(0, 100 - yesPct),
-          open: true,
         })
-      : formatProbability(oppositeProb, { open: true });
+      : formatProbability(oppositeProb);
   return (
     <>
       <NuggetCardHeader nugget={nugget} />
@@ -313,7 +312,7 @@ function FacesRowBody({
 }
 
 function NuggetCard({ nugget }: { nugget: GameNuggetItem }) {
-  const probText = formatProbability(nugget.probability, { open: true });
+  const probText = formatProbability(nugget.probability);
   const renderedForm =
     nugget.form === "pregame_vs_now" ||
     nugget.form === "ladder" ||

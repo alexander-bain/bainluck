@@ -83,7 +83,6 @@ function SharedFuturesTeaserCard({ item }: { item: FeedItem }) {
 
   const pctLabel = formatProbabilityPercent(leader.probability, {
     rendered: leader.rendered_percent,
-    open: !data.resolved,
   });
   if (!pctLabel) return null;
 

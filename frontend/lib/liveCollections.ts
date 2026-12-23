@@ -65,7 +65,7 @@ function resolveOutcomeProb(entry: Record<string, unknown>): string {
     typeof entry.rendered_percent === "number" && Number.isFinite(entry.rendered_percent)
       ? entry.rendered_percent
       : null;
-  return formatProbabilityPercent(prob, { rendered, open: true });
+  return formatProbabilityPercent(prob, { rendered });
 }
 
 export function formatLiveMemberPrice(raw: {
@@ -81,7 +81,7 @@ export function formatLiveMemberPrice(raw: {
       typeof raw.rendered_percent === "number" && Number.isFinite(raw.rendered_percent)
         ? raw.rendered_percent
         : null;
-    return formatProbabilityPercent(raw.probability, { rendered, open: true });
+    return formatProbabilityPercent(raw.probability, { rendered });
   }
   if (Array.isArray(raw.outcomes)) {
     const entries = raw.outcomes.filter(isObject);
@@ -141,7 +141,7 @@ function sanitizeNumberMark(mark: Record<string, unknown>): KitV1NumberMark {
 
   return {
     ...(mark as unknown as KitV1NumberMark),
-    display: rawDisplay || (unit === "%" ? formatProbabilityPercent(rawValue / 100, { open: true }) : String(rawValue)),
+    display: rawDisplay || (unit === "%" ? formatProbabilityPercent(rawValue / 100) : String(rawValue)),
   };
 }
 

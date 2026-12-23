@@ -1154,10 +1154,10 @@ export function resolveEventPageHeadline199(
       const awayAllowed = printableAway(input.servedAwayProb, event.sport);
       const awayPctAllowed = printableAway(input.servedAwayPct, event.sport);
       homeRaw = input.homeProb;
-      homeChance = formatProbability(input.homeProb, { rendered: input.homePct, open: true });
+      homeChance = formatProbability(input.homeProb, { rendered: input.homePct });
       if (!sportPricesADraw(event.sport) && awayAllowed !== null) {
         awayRaw = awayAllowed;
-        awayChance = formatProbability(awayAllowed, { rendered: awayPctAllowed, open: true });
+        awayChance = formatProbability(awayAllowed, { rendered: awayPctAllowed });
         bottomBar = {
           kind: "twoWay",
           awayShare: awayAllowed,
@@ -1583,12 +1583,11 @@ export function resolveEventPageHeadline199(
         homeNow = tenths.home ?? "";
         awayNow = tenths.away ?? "";
       } else {
-        homeNow = formatProbability(input.homeProb, { rendered: input.homePct, open: true });
+        homeNow = formatProbability(input.homeProb, { rendered: input.homePct });
         awayNow =
           !awayWithheld && awayAllowed !== null
             ? formatProbability(awayAllowed, {
                 rendered: printableAway(input.servedAwayPct, event.sport),
-                open: true,
               })
             : "";
       }
@@ -1827,9 +1826,9 @@ export function resolveEventPageHeadline199(
   let awayPre = "";
   let homePre = "";
   if (strictPre) {
-    homePre = formatProbability(strictPre.homeProb, { rendered: strictPre.homePct, open: true });
+    homePre = formatProbability(strictPre.homeProb, { rendered: strictPre.homePct });
     if (strictPre.awayProb != null) {
-      awayPre = formatProbability(strictPre.awayProb, { rendered: strictPre.awayPct, open: true });
+      awayPre = formatProbability(strictPre.awayProb, { rendered: strictPre.awayPct });
     }
   }
 

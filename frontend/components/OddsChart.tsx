@@ -3005,7 +3005,7 @@ export default function OddsChart({
         // tested home of this rule, it derives the second end so a complement
         // pair cannot print 101, and an expression repeated at two call sites
         // is a rule that can drift at one of them.
-        const percents = chartAxisPercents(homeProb, !isClosed);
+        const percents = chartAxisPercents(homeProb);
         // NO CALLOUT RATHER THAN A FALLBACK. The first draft of this kept
         // `?? Math.round(homeProb)` for a non-finite axis value, which reads
         // like a safety net and is not one: `Math.round(NaN)` is `NaN`, so the
@@ -3060,7 +3060,7 @@ export default function OddsChart({
       }
     }
     return null;
-  }, [chartData, primarySeriesKey, drawableCheckpoints, rowStartMs, awayWithheld, tenthsLabel, isClosed]);
+  }, [chartData, primarySeriesKey, drawableCheckpoints, rowStartMs, awayWithheld, tenthsLabel]);
 
   // #11974 Step E2 — settled result word ("won" / "lost") and real reading rows
   // for the shared Atlas mark layer when `atlasMode` is enabled. Deliberately
@@ -3722,7 +3722,7 @@ export default function OddsChart({
                 // an exact complement on the half-percent grid could print
                 // `57% / 43%` beside `58%` in the hero. Deriving the second end
                 // from the first keeps a sportsbook's own pair summing to 100.
-                const percents = chartAxisPercents(homeProb, !isClosed);
+                const percents = chartAxisPercents(homeProb);
                 // A book with no usable number is omitted rather than listed
                 // with a placeholder — same reason as the callout above.
                 if (percents.home === null || percents.away === null) return null;

@@ -371,7 +371,7 @@ function readoutText(card: MilestoneCard, rung: MilestoneRung, atlasMode = false
         ? ATLAS_STATE_COPY.noRecentPrice
         : "No recent price"
       : "No pregame chance";
-  return `${targetLabel(rung.threshold)} · ${rung.chance !== null ? formatProbability(rung.chance, { open: true }) : none}`;
+  return `${targetLabel(rung.threshold)} · ${rung.chance !== null ? formatProbability(rung.chance) : none}`;
 }
 
 function verdictText(card: MilestoneCard, rung: MilestoneRung, expanded: boolean, atlasMode = false, hasDetails = false): string {
@@ -432,7 +432,7 @@ function MilestoneProfileChart({
   );
   const spoken =
     `${card.stat}, chance to reach each line: ` +
-    profile.points.map((p) => `${targetLabel(p.threshold)} ${formatProbability(p.chance, { open: true })}`).join(", ") +
+    profile.points.map((p) => `${targetLabel(p.threshold)} ${formatProbability(p.chance)}`).join(", ") +
     (card.actual !== null ? `. Final ${formatPoints(card.actual)}` : "");
   return (
     <div ref={boxRef} className="w-full max-w-[720px]">
@@ -651,7 +651,7 @@ function ladderReadout(card: LadderCard, p: LadderPoint, atlasMode = false): { m
   const noPriceLabel = atlasMode ? ATLAS_STATE_COPY.noRecentPrice : "No recent price";
   const main =
     p.chance !== null
-      ? `${p.label} · ${formatProbability(p.chance, { open: true })}`
+      ? `${p.label} · ${formatProbability(p.chance)}`
       : card.phase === "before"
         ? `${p.label} · ${noPriceLabel}`
         : p.label;
@@ -663,7 +663,7 @@ function ladderReadout(card: LadderCard, p: LadderPoint, atlasMode = false): { m
   if (p.result !== null) {
     parts.push(`${propVerdictMark(p.result)} ${propVerdictLabel(p.result)}`);
   }
-  if (p.now !== null) parts.push(`now ${formatProbability(p.now, { open: true })}`);
+  if (p.now !== null) parts.push(`now ${formatProbability(p.now)}`);
   return { main, sub: parts.join(" · ") };
 }
 
@@ -719,7 +719,7 @@ function LadderChart({
   const actualText = card.actual === null ? null : margin ? marginWords(card, card.actual) : String(card.actual);
   const spoken =
     `${ladderTitle(card)}. ${ladderCaption(card)}: ` +
-    (drawn.length ? drawn.map((p) => `${p.label} ${formatProbability(p.chance!, { open: true })}`).join(", ") : "none recorded") +
+    (drawn.length ? drawn.map((p) => `${p.label} ${formatProbability(p.chance!)}`).join(", ") : "none recorded") +
     (actualText ? `. ${card.phase === "after" ? "Final" : "So far"} ${actualText}` : "") +
     (card.forecast !== null ? `. Pregame projection ${margin ? marginWords(card, card.forecast) : card.forecast}` : "");
   return (
@@ -1062,7 +1062,7 @@ export function MlbHomeRunCardView({
                     {entry.player}
                   </span>
                   <span className="text-xs font-semibold tabular-nums" style={{ color: txt }}>
-                    {formatProbability(entry.saved, { open: true })} pregame
+                    {formatProbability(entry.saved)} pregame
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -1176,7 +1176,7 @@ export function MlbExtraInningsCardView({
               {outcome.pregameChance !== null && (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold tabular-nums text-text-secondary">
                   <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-full border-2 border-text-secondary bg-surface-card" />
-                  <span>{formatProbability(outcome.pregameChance, { open: true })} pregame</span>
+                  <span>{formatProbability(outcome.pregameChance)} pregame</span>
                 </span>
               )}
               {outcome.venueResult === "won" && (
@@ -1296,7 +1296,7 @@ export function MlbSeriesCardView({
                         className="text-sm font-bold tabular-nums"
                         style={{ color: opt.pregame !== null ? accent : undefined }}
                       >
-                        {opt.pregame !== null ? formatProbability(opt.pregame, { open: true }) : "Unavailable"}
+                        {opt.pregame !== null ? formatProbability(opt.pregame) : "Unavailable"}
                       </span>
                     </div>
                   )}
@@ -1415,7 +1415,7 @@ export function NhlScoringCardView({
                   </span>
                   <span className="text-xs font-semibold tabular-nums" style={{ color: txt }}>
                     {entry.pregameChance !== null
-                      ? `${formatProbability(entry.pregameChance, { open: true })} pregame`
+                      ? `${formatProbability(entry.pregameChance)} pregame`
                       : "Pregame unavailable"}
                   </span>
                 </div>
@@ -1597,8 +1597,8 @@ export function SoccerThreeWayCardView({
                   <span className="text-xs font-bold tabular-nums text-text-primary">
                     {activeChance !== null
                       ? card.phase === "after"
-                        ? `${formatProbability(activeChance, { open: true })} pregame`
-                        : formatProbability(activeChance, { open: true })
+                        ? `${formatProbability(activeChance)} pregame`
+                        : formatProbability(activeChance)
                       : ATLAS_STATE_COPY.noRecentPrice}
                   </span>
                 </div>
@@ -1755,7 +1755,7 @@ export function SoccerExactScoreCardView({
                     : 0;
               const pctText =
                 cell && cell.chance !== null
-                  ? formatProbability(cell.chance, { open: true })
+                  ? formatProbability(cell.chance)
                   : isWon
                     ? "✓"
                     : cell
@@ -1771,7 +1771,7 @@ export function SoccerExactScoreCardView({
                   aria-label={
                     cell
                       ? `${card.homeShort} ${xGoal} – ${yGoal} ${card.awayShort}: ${
-                          cell.chance !== null ? formatProbability(cell.chance, { open: true }) : cell.result ?? "quoted"
+                          cell.chance !== null ? formatProbability(cell.chance) : cell.result ?? "quoted"
                         }`
                       : `${xGoal}–${yGoal}: not listed`
                   }
@@ -1829,7 +1829,7 @@ export function SoccerExactScoreCardView({
             )}
             {selectedCell.chance !== null && (
               <span className="text-sm font-bold tabular-nums text-text-primary">
-                {formatProbability(selectedCell.chance, { open: true })}
+                {formatProbability(selectedCell.chance)}
               </span>
             )}
           </div>

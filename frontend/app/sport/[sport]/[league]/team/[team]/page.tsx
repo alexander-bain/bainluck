@@ -386,7 +386,7 @@ export default function TeamPage() {
                   trading at 0.001 while their own grid row read out. */}
               {headline.state
                 ? decidedHeadlineText(headline.state)
-                : formatProbabilityPercent(headline.probability, { open: true })}
+                : formatProbabilityPercent(headline.probability)}
             </span>
             {/* UX-P275: ask the STRING, not the number. `!== 0` let a move that
                 rounds to nothing through, so a 0.0034-point drift printed a

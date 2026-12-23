@@ -529,7 +529,7 @@ export function formatGridCell(cell: GridCell): string | null {
   // carried the same minute — an absolute claimed at both ends from a number
   // that stated neither. Shared with `TournamentProgressionTable.formatProb`,
   // which prints the same vocabulary for the same quantity.
-  return probabilityCellText(cell.probability, true);
+  return probabilityCellText(cell.probability);
 }
 
 /**

@@ -415,7 +415,7 @@ function PropCard({
                 }`}
                 data-testid="prop-probability"
               >
-                {formatPropProbability(answer.probability, true)}
+                {formatPropProbability(answer.probability)}
               </span>
             )
           )}
@@ -525,7 +525,7 @@ function PropCard({
                         : "text-text-secondary"
                     }`}
                   >
-                    {formatPropProbability(outcome.probability, true)}
+                    {formatPropProbability(outcome.probability)}
                   </span>
                 </span>
               )}

@@ -220,9 +220,9 @@ export default async function Image({ params }: { params: { id: string } }) {
   // and notice 34's "leave the space empty" is now enforced a rung above by
   // `forecastWithheld` dropping the slot entirely instead of filling it with a
   // dash.
-  // #14703 — only a game still open draws these two, so neither is ever 0% or 100%.
-  const awayPct = formatProbabilityPercent(awayProbability, { rendered: awayRendered, open: true });
-  const homePct = formatProbabilityPercent(homeProbability, { rendered: homeRendered, open: true });
+  // #14703 — the chance itself decides the two ends: 0.2% is "<1%", never "0%".
+  const awayPct = awayRendered != null ? formatProbabilityPercent(awayProbability, { rendered: awayRendered }) : "--";
+  const homePct = homeRendered != null ? formatProbabilityPercent(homeProbability, { rendered: homeRendered }) : "--";
 
   const awayTeam = event.away_team || "Away";
   const homeTeam = event.home_team || "Home";

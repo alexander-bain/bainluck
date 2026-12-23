@@ -41,8 +41,8 @@ import { propRosterCoverageNote, type PropRosterCoverage } from "@/lib/propRoste
 // settled rows, every one carries exactly `0.0` or exactly `1.0`, the two
 // boundaries the payload states and the helper prints plainly. A `✓ Won` badge
 // therefore still sits beside `100%`.
-function pct(v: number | null, settled: boolean): string {
-  return v === null ? NO_READING : formatProbabilityPercent(v, { open: !settled });
+function pct(v: number | null): string {
+  return v === null ? NO_READING : formatProbabilityPercent(v);
 }
 
 // `result` has THREE states and each needs its own branch (#7405). It used to
@@ -178,7 +178,7 @@ function PropFamilyRowLine({
           row.settled ? "text-text-muted" : "text-text-primary"
         }`}
       >
-        {pct(row.probability, row.settled)}
+        {pct(row.probability)}
       </span>
     </div>
   );

@@ -311,7 +311,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
                     <div className="text-xs text-text-secondary truncate mt-0.5" data-testid="search-answer">
                       <span className="text-text-primary font-medium">
                         {leader.name}{" "}
-                        {formatProbabilityPercent(leader.probability, { rendered: outcomePercent(leader), open: true })}
+                        {formatProbabilityPercent(leader.probability, { rendered: outcomePercent(leader) })}
                       </span>
                       {isMovementWorthShowing(movement) && (
                         <span className={movement > 0 ? "text-accent-live" : "text-accent-danger"}>
@@ -321,7 +321,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
                       {second && (
                         <span className="text-text-muted">
                           {" · "}{second.name}{" "}
-                          {formatProbabilityPercent(second.probability, { rendered: outcomePercent(second), open: true })}
+                          {formatProbabilityPercent(second.probability, { rendered: outcomePercent(second) })}
                         </span>
                       )}
                     </div>
@@ -347,7 +347,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
                           <span className="whitespace-nowrap">
                             {a.label}{" "}
                             <span className="text-text-primary font-medium">
-                              {formatProbabilityPercent(a.probability, { rendered: toPercent(a.probability), open: true })}
+                              {formatProbabilityPercent(a.probability, { rendered: toPercent(a.probability) })}
                             </span>
                           </span>
                         </span>

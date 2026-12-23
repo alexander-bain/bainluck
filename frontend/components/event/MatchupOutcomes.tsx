@@ -85,7 +85,7 @@ export default function MatchupOutcomes({
                 />
               </div>
               <span className={`text-xs font-bold tabular-nums w-11 text-right ${isLeader ? "text-text-primary" : "text-text-muted"}`}>
-                {formatProbabilityPercent(outcome.probability, { rendered: pct, open: !finished })}
+                {formatProbabilityPercent(outcome.probability, { rendered: pct })}
               </span>
             </div>
           );

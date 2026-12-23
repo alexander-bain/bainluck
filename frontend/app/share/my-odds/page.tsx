@@ -164,7 +164,7 @@ function SharedMyOddsContent() {
 function SharedFutureRow({ item }: { item: TeamFutureItem }) {
   const prob = item.probability;
   const change = item.probability_change_24h;
-  const probStr = prob !== null ? formatProbabilityPercent(prob, { open: item.is_winner !== true }) : "-";
+  const probStr = prob !== null ? formatProbabilityPercent(prob) : "-";
 
   let changeStr = "";
   let changeColor = "text-text-muted";

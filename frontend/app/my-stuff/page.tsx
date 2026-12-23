@@ -1409,7 +1409,7 @@ function AwardNomineeRow({ nominee }: { nominee: AwardNominee }) {
         </span>
       )}
       <span className="text-sm font-bold text-text-primary font-mono tabular-nums flex-shrink-0 w-10 text-right">
-        {nominee.probability !== null ? formatProbabilityPercent(nominee.probability, { open: true }) : "-"}
+        {nominee.probability !== null ? formatProbabilityPercent(nominee.probability) : "-"}
       </span>
       <span
         className={`text-[11px] font-medium flex-shrink-0 w-11 text-right ${
@@ -1469,7 +1469,7 @@ function MergedTeamFutureRow({
 
   // Display average probability for multi-source, single probability otherwise
   const displayProb = isMultiSource ? avgProbability : primary.probability;
-  const probStr = displayProb !== null ? formatProbabilityPercent(displayProb, { open: true }) : "-";
+  const probStr = displayProb !== null ? formatProbabilityPercent(displayProb) : "-";
 
   // Movement indicator
   let changeEl: React.ReactNode = null;
@@ -1581,7 +1581,7 @@ function MergedTeamFutureRow({
                     style={{ color: sourceHex(s.source) }}
                     title={SOURCE_LABELS[s.source] || s.source}
                   >
-                    {s.probability !== null ? formatProbabilityPercent(s.probability, { open: true }) : "—"}
+                    {s.probability !== null ? formatProbabilityPercent(s.probability) : "—"}
                   </span>
                 );
               })}

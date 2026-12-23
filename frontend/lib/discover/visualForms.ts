@@ -423,7 +423,7 @@ export function formatStage1Display(
   return {
     kind: "percent",
     percent: pct,
-    label: formatProbabilityPercent(probability, { rendered: pct, open: true }),
+    label: formatProbabilityPercent(probability, { rendered: pct }),
   };
 }
 
@@ -460,7 +460,6 @@ export function formatStage2Display(
       percent: entry.stage_2_rendered_percent,
       label: formatProbabilityPercent(entry.stage_2_probability, {
         rendered: entry.stage_2_rendered_percent,
-        open: true,
       }),
     };
   }
@@ -481,7 +480,7 @@ export function formatStage2Display(
   return {
     kind: "percent",
     percent: pct,
-    label: formatProbabilityPercent(probability, { rendered: pct, open: true }),
+    label: formatProbabilityPercent(probability, { rendered: pct }),
   };
 }
 

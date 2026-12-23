@@ -1060,7 +1060,7 @@ export function matchRoundReconciliation(
  */
 export function titleChipLabel(titleChance: number | null): string | null {
   if (titleChance === null || !Number.isFinite(titleChance)) return null;
-  return `${formatProbabilityPercent(titleChance, { open: true })} title`;
+  return `${formatProbabilityPercent(titleChance)} title`;
 }
 
 /** Full sentence for screen readers and `title=` — the chip is terse by design. */

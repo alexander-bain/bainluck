@@ -113,21 +113,6 @@ export const ABOVE_NINETY_NINE_PERCENT = joinParts(ABOVE_NINETY_NINE_PARTS);
 export interface ProbabilityFormatOptions {
   /** The card-level integer this surface has already decided to print. */
   rendered?: number | null;
-  /**
-   * #14703 — the thing this number is about is still OPEN.
-   *
-   * Nothing open is certain. A venue quote sitting exactly on 0 or 1 has hit
-   * its floor or its ceiling; the answer has not arrived. So with `open: true`
-   * the two ends print `BELOW_ONE_PERCENT` / `ABOVE_NINETY_NINE_PERCENT` too,
-   * a rung already reached on a market that is still open among them.
-   *
-   * Pass `false` (or leave it out) for anything settled, and where the caller
-   * cannot tell: an exact 0 or 1 is then a result, and the row says the result
-   * in words. A market's `status` alone does not answer it. A graded leg can sit
-   * at exactly 0 or 1 while its market still says "open" (gotcha #33), and
-   * calling that leg `<1%` would tell a reader it is still alive.
-   */
-  open?: boolean;
 }
 
 /** A plain decimal numeral: digits, one optional point, an optional exponent. */
@@ -172,11 +157,9 @@ export function probabilityParts(
       ? override
       : (renderedPercent(prob) as number);
 
-  // Strictly inside the interval, but rounding would claim a boundary. On the
-  // boundary itself, the claim is only true once the thing has settled (#14703).
-  const open = options?.open === true;
-  if (rounded <= 0 && (prob > 0 || open)) return BELOW_ONE_PARTS;
-  if (rounded >= 100 && (prob < 1 || open)) return ABOVE_NINETY_NINE_PARTS;
+  // Strictly inside the interval, but rounding would claim a boundary.
+  if (rounded <= 0 && prob > 0) return BELOW_ONE_PARTS;
+  if (rounded >= 100 && prob < 1) return ABOVE_NINETY_NINE_PARTS;
 
   return { marker: null, digits: `${rounded}` };
 }
@@ -189,44 +172,37 @@ export function formatProbabilityPercent(
 }
 
 /**
- * A percent on the 0–100 scale, for something still OPEN (#14703).
+ * A percent on the 0–100 scale (#14703).
  *
  * The category pages (/economics, /entertainment, /politics) are served
- * percents, already rounded to one decimal, and only for markets that are still
- * open. Each of them wrote its own `Math.round(prob)` and a `%`, so an open
- * market printed a flat `0%` or `100%`. `rendered` is the integer the card has
- * already decided, when it has one.
+ * percents with a decimal, not probabilities. Each of them wrote its own
+ * `Math.round(prob)` and a `%`, so 0.2 printed `0%` and 99.8 printed `100%`:
+ * the boundary rule above, broken in every copy. `rendered` is the integer the
+ * card has already decided, when it has one.
  */
-export function openPercentParts(
-  percent: number,
-  rendered?: number | null,
-  open = true,
-): ProbabilityParts {
-  return probabilityParts(percent / 100, { rendered, open });
+export function servedPercentParts(percent: number, rendered?: number | null): ProbabilityParts {
+  return probabilityParts(percent / 100, { rendered });
+}
+
+/** `servedPercentParts` as one string. */
+export function formatServedPercent(percent: number, rendered?: number | null): string {
+  return joinParts(servedPercentParts(percent, rendered));
 }
 
 /**
- * `openPercentParts` as one string. `open: false` is for a caller whose card can
- * outlive the thing it is about: the two ends are then results and print plainly.
+ * The one-decimal spelling a few boards keep (the golf cards, the chart's ranked
+ * list). The same rule, a decimal finer: 0.04 reads `<0.1%`, never `0.0%`, and
+ * 99.96 reads `>99.9%`, never `100.0%`. An exact 0 or 100 prints as it is.
  */
-export function formatOpenPercent(percent: number, rendered?: number | null, open = true): string {
-  return joinParts(openPercentParts(percent, rendered, open));
-}
-
-/**
- * The one-decimal spelling a few open boards keep (the golf cards, the chart's
- * ranked list). The two ends are bounds here too, a decimal finer: a chance that
- * is still open reads `<0.1%`, never `0.0%`, and `>99.9%`, never `100.0%`.
- */
-export function openOneDecimalParts(percent: number): ProbabilityParts {
-  if (percent < 0.05) return { marker: "<", digits: "0.1" };
-  if (percent >= 99.95) return { marker: ">", digits: "99.9" };
+export function oneDecimalPercentParts(percent: number): ProbabilityParts {
+  if (percent > 0 && percent < 0.05) return { marker: "<", digits: "0.1" };
+  if (percent < 100 && percent >= 99.95) return { marker: ">", digits: "99.9" };
   return { marker: null, digits: percent.toFixed(1) };
 }
 
-/** `openOneDecimalParts` as one string. */
-export function formatOpenOneDecimal(percent: number): string {
-  return joinParts(openOneDecimalParts(percent));
+/** `oneDecimalPercentParts` as one string. */
+export function formatOneDecimalPercent(percent: number): string {
+  return joinParts(oneDecimalPercentParts(percent));
 }
 
 /** Grouped rows carry a legacy integer and may carry the unfloored allocation. */
@@ -234,25 +210,18 @@ export function formatGroupedProbability(row: {
   probability?: unknown;
   rendered_percent?: unknown;
   unfloored_percent?: unknown;
-  settled_out?: unknown;
 }): string {
-  // A collection's rows come from markets that are still open (#14703). A row
-  // the server has marked out says so in words before it gets here.
-  const open = row.settled_out !== true;
   const probability = typeof row.probability === "number" || typeof row.probability === "string"
     ? probabilityValue(row.probability)
     : NaN;
   const legacy = typeof row.rendered_percent === "number" && Number.isFinite(row.rendered_percent)
     ? row.rendered_percent
     : null;
-  if (!Number.isFinite(probability)) {
-    if (legacy === null) return NO_READING;
-    return formatProbabilityPercent(legacy / 100, { rendered: legacy, open });
-  }
+  if (!Number.isFinite(probability)) return legacy === null ? NO_READING : `${legacy}%`;
   const allocated = typeof row.unfloored_percent === "number" && Number.isFinite(row.unfloored_percent)
     ? row.unfloored_percent
     : legacy;
-  return formatProbabilityPercent(probability, { rendered: allocated, open });
+  return formatProbabilityPercent(probability, { rendered: allocated });
 }
 
 /**

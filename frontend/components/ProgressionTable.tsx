@@ -102,7 +102,7 @@ export default function ProgressionTable({
                       {topOutcome.name}
                     </div>
                     <div className="text-xs font-mono text-[var(--text-secondary)]">
-                      {formatProbabilityPercent(prob, { open: true })}
+                      {formatProbabilityPercent(prob)}
                     </div>
                   </div>
                 ) : (

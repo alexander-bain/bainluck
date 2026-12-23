@@ -282,7 +282,7 @@ export function dateLadder(market: LeagueMarket): DateLadder | null {
     // Epoch ms. The reader never sees it — QuantityGroup sorts on it, which is
     // what turns eight probability-sorted rows back into a ladder.
     value: p.at,
-    // A date that has been answered says so, beside a plain 100% or 0% (#14703).
+    // A date that has been answered says so in words, beside its number (#14704).
     verdict: !p.o.settled || p.o.is_winner == null ? null : p.o.is_winner ? "won" : "lost",
   }));
 

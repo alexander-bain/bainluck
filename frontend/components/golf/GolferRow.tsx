@@ -17,17 +17,17 @@
 import { formatProbability } from "@/lib/api";
 import { sourceHex } from "@/lib/sourceColors";
 import type { GolfGolfer, GolfOverflowOutcome } from "@/lib/types";
-import { formatOpenOneDecimal } from "@/lib/probabilityDisplay";
+import { formatOneDecimalPercent } from "@/lib/probabilityDisplay";
 
 /** Priced contracts that belong to the field but do not identify a golfer. */
-export function GolfOverflowRows({ outcomes, over = false }: { outcomes?: GolfOverflowOutcome[]; over?: boolean }) {
+export function GolfOverflowRows({ outcomes }: { outcomes?: GolfOverflowOutcome[] }) {
   if (!outcomes?.length) return null;
   return (
     <dl aria-label="Other outcomes" className="border-t border-surface-border pt-3 space-y-2">
       {outcomes.map((outcome) => (
         <div key={outcome.name} className="flex items-center justify-between gap-3 text-sm text-text-secondary">
           <dt>{outcome.name}</dt>
-          <dd className="font-mono tabular-nums">{formatProbability(outcome.probability, { rendered: outcome.rendered_percent, open: !over })}</dd>
+          <dd className="font-mono tabular-nums">{formatProbability(outcome.probability, { rendered: outcome.rendered_percent })}</dd>
         </div>
       ))}
     </dl>
@@ -68,13 +68,10 @@ export function GolferRow({
   golfer,
   tournamentKey,
   showSourceBreakdown,
-  over = false,
 }: {
   golfer: GolfGolfer;
   tournamentKey: string;
   showSourceBreakdown?: boolean;
-  /** The tournament has its winner, so an exact 0 or 1 is a result (#14703). */
-  over?: boolean;
 }) {
   // UX-P046's floor, finally reaching this surface: `pct` stays the GEOMETRY
   // (the bar below is a width, and a width may round to nothing), but the
@@ -135,7 +132,7 @@ export function GolferRow({
         )}
         <MovementBadge movement={golfer.movement_24h} />
         <span className="text-sm font-mono text-text-primary w-10 text-right">
-          {formatProbability(golfer.probability, { rendered: golfer.rendered_percent, open: !over })}
+          {formatProbability(golfer.probability, { rendered: golfer.rendered_percent })}
         </span>
         {sourceCount > 1 && (
           <SourceDots sources={golfer.sources} />
@@ -177,7 +174,7 @@ export function GolferRow({
                       golfer at all must not be quoted as having priced them at
                       zero — the per-source line is the reader's evidence that
                       the number is real. */}
-                  : {formatProbability(prob, { open: !over })}
+                  : {formatProbability(prob)}
                 </span>
               );
             })}
@@ -215,7 +212,7 @@ function SourceDots({ sources }: { sources: Record<string, number> }) {
         return (
           <span
             key={s}
-            title={`${label}: ${formatOpenOneDecimal(sources[s] * 100)}`}
+            title={`${label}: ${formatOneDecimalPercent(sources[s] * 100)}`}
             className={`w-1.5 h-1.5 rounded-full inline-block cursor-help ${
               meta?.type === "model" ? "ring-1 ring-amber-400/50" : ""
             }`}

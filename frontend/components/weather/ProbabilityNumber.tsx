@@ -40,11 +40,8 @@ export default function ProbabilityNumber({
 }: ProbabilityNumberProps) {
   const color = forceColor ?? probColor(value);
   const pctSize = size * 0.42;
-  // `open`: the hero and the wild cards only ever draw a market that is still
-  // open, so an exact 0 or 1 here is a quote, not a result (#14703).
   const { marker, digits } = probabilityParts(probability ?? value / 100, {
     rendered: value,
-    open: true,
   });
 
   return (

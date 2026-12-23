@@ -28,7 +28,7 @@ function TargetRow({ stat, live }: { stat: PlayerStat; live: boolean }) {
         </span>
         {selected?.overProb != null && (
           <strong className="text-lg font-mono tabular-nums">
-            {formatProbabilityPercent(selected.overProb, { open: true })}
+            {formatProbabilityPercent(selected.overProb)}
           </strong>
         )}
       </div>
@@ -42,7 +42,7 @@ function TargetRow({ stat, live }: { stat: PlayerStat; live: boolean }) {
               key={r.threshold}
               type="button"
               aria-pressed={selected === r}
-              aria-label={`${r.threshold}+ ${stat.type}${r.overProb != null ? `, ${formatProbabilityPercent(r.overProb, { open: true })}` : ""}`}
+              aria-label={`${r.threshold}+ ${stat.type}${r.overProb != null ? `, ${formatProbabilityPercent(r.overProb)}` : ""}`}
               onClick={() => setTarget(r.threshold)}
               className={`relative isolate overflow-hidden min-w-12 min-h-11 rounded-md border text-xs font-mono tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-brand ${selected === r ? "border-accent-brand text-text-primary font-bold" : "border-surface-border text-text-secondary"}`}
             >

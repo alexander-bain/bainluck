@@ -20,7 +20,7 @@ import Sparkline from "@/components/Sparkline";
 import { AsOfStamp } from "@/components/AsOfStamp";
 import { manyWayChartCeiling, manyWayChartYTicks } from "@/lib/chartScaleRule201";
 import { NEVER_A_HOLE_MS, seriesFreshness, seriesWindowLabel } from "@/lib/seriesFreshness";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
+import { formatServedPercent } from "@/lib/probabilityDisplay";
 import s from "./politics.module.css";
 import { SourceBadge } from "@/components/politics/atoms";
 import { CrossSourceSpotlight } from "@/components/politics/CrossSourceSpotlight";
@@ -481,7 +481,7 @@ function PresEvolution({ candidates, sourceMode }: {
           const last = sr.pts[sr.pts.length - 1].p;
           const x = padL + innerW + 3;
           const y = padT + innerH - (last / yMax) * innerH + 3;
-          return <text key={sr.name} x={x} y={y} fontSize="9" fill={sr.color} fontFamily="JetBrains Mono, monospace" fontWeight="600">{formatOpenPercent(last)}</text>;
+          return <text key={sr.name} x={x} y={y} fontSize="9" fill={sr.color} fontFamily="JetBrains Mono, monospace" fontWeight="600">{formatServedPercent(last)}</text>;
         })}
       </svg>
 
@@ -496,7 +496,7 @@ function PresEvolution({ candidates, sourceMode }: {
             <span key={sr.name} className={s.evoLegendItem}>
               <span className={s.evoSwatch} style={{ background: sr.color }} />
               <span style={{ color: "var(--text-secondary)" }}>{sr.name}</span>
-              <span className={s.probNum} style={{ fontSize: 11 }}>{formatOpenPercent(getCandidateProb(sr, sourceMode))}</span>
+              <span className={s.probNum} style={{ fontSize: 11 }}>{formatServedPercent(getCandidateProb(sr, sourceMode))}</span>
             </span>
           ))}
         </div>
@@ -569,7 +569,7 @@ function SenateMap({ map }: { map: Record<string, number> | null }) {
                 key={`${r}-${c}`}
                 type="button"
                 disabled={empty}
-                aria-label={empty ? `${st}, no race data` : `${st}, ${formatOpenPercent(p)} Democratic probability`}
+                aria-label={empty ? `${st}, no race data` : `${st}, ${formatServedPercent(p)} Democratic probability`}
                 className={empty ? s.senateCellEmpty : s.senateCell}
                 style={!empty ? { background: probColor(p) } : undefined}
                 onMouseEnter={() => !empty && setHover({ st, p })}
@@ -588,7 +588,7 @@ function SenateMap({ map }: { map: Record<string, number> | null }) {
         <span>{Object.keys(map).length} {Object.keys(map).length === 1 ? "state" : "states"} with Senate race data · Select a state for detail</span>
         {hover && (
           <span style={{ color: "var(--text-primary)", fontFamily: "var(--font-mono, monospace)" }}>
-            <b>{hover.st}</b> — Dem prob <b className={s.probNum}>{formatOpenPercent(hover.p)}</b>
+            <b>{hover.st}</b> — Dem prob <b className={s.probNum}>{formatServedPercent(hover.p)}</b>
           </span>
         )}
       </div>

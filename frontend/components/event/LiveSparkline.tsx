@@ -275,7 +275,7 @@ export default function LiveSparkline({
       viewBox={`0 0 ${width} ${height}`}
       className={className}
       role="img"
-      aria-label={`Last ${windowMinutes} minutes: ${formatProbabilityPercent(firstValue, { open: true })} to ${formatProbabilityPercent(lastValue, { open: true })}`}
+      aria-label={`Last ${windowMinutes} minutes: ${formatProbabilityPercent(firstValue)} to ${formatProbabilityPercent(lastValue)}`}
       data-testid="live-sparkline"
       data-point-count={windowed.length}
       data-direction={direction}

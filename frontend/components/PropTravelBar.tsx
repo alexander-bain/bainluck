@@ -37,27 +37,22 @@ import {
   propVerdictMark,
   SETTLED_NO_GRADE_LABEL,
 } from "@/lib/propGrade";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 // #8754: the rounding `direction` is decided with, so a flat bar and its two
 // printed ends cannot disagree.
 export function pct(p: number): string {
-  return openPoints(railPercentPoints(p));
-}
-
-/** A line still in play is never certain (#14703). */
-function openPoints(points: number): string {
-  return formatOpenPercent(points, points);
+  return formatProbabilityPercent(p, { rendered: railPercentPoints(p) });
 }
 
 /** #9003: where the row opened, as the row prints it (pair-rounded when paired). */
 export function markPct(row: DivergenceRow): string {
-  return openPoints(printedMarkPoints(row));
+  return formatProbabilityPercent(row.pregameMark, { rendered: printedMarkPoints(row) });
 }
 
 /** #9003: where the row is now, as the row prints it (pair-rounded when paired). */
 export function nowPct(row: DivergenceRow): string {
-  return row.settled ? `${printedCurrentPoints(row)}%` : openPoints(printedCurrentPoints(row));
+  return formatProbabilityPercent(row.current, { rendered: printedCurrentPoints(row) });
 }
 
 /**

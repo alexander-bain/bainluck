@@ -40,7 +40,7 @@ export default function FinalGameWinnerQuote({ quote, eventId, finished, closedI
     <div className="flex flex-wrap gap-x-6 gap-y-1 mt-1.5">
       {quote.outcomes.map((row, index) => <div key={row.outcome_id} className="min-w-0 text-sm text-text-primary">
         <span className="break-words">{row.name}</span>{' '}
-        <strong className="tabular-nums">{formatProbabilityPercent(row.probability, { rendered: percents[index], open: true })}</strong>
+        <strong className="tabular-nums">{formatProbabilityPercent(row.probability, { rendered: percents[index] })}</strong>
       </div>)}
     </div>
     {!unit || cardSumReason(probabilities) ? <p className="text-xs text-text-muted mt-1">Individual venue prices</p> : null}

@@ -6,8 +6,8 @@ import useSWR from "swr";
 import Link from "next/link";
 import { searchMovie, posterUrl, hasTMDBToken } from "@/lib/tmdb";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
-import { fetchEntertainment } from "@/lib/api";
-import { NO_READING, formatOpenPercent, openPercentParts } from "@/lib/probabilityDisplay";
+import { fetchEntertainment, formatProbability } from "@/lib/api";
+import { NO_READING, formatServedPercent, probabilityParts, servedPercentParts } from "@/lib/probabilityDisplay";
 import { renderedDuelPercents } from "@/lib/renderedPercent";
 import { namedPairLabels, twoLegCardPair } from "@/lib/twoLegCardPair";
 import { eventPath } from "@/lib/eventKey";
@@ -201,9 +201,8 @@ function MetaRow({
  * shape on the event hero, and taking it is what keeps the boundary rule in one
  * place rather than re-implemented here.
  *
- * `value` is a PERCENT (0-100) on this page's wire, and every market the server
- * puts on this page is still open, so `openPercentParts` (#14703): a leg quoted
- * at exactly 0 or 1 is not a result either.
+ * `value` is a PERCENT (0-100) on this page's wire; the contract takes a
+ * probability, hence the divide.
  */
 function ProbPct({
   value,
@@ -219,7 +218,7 @@ function ProbPct({
       stylesheet can scale the number per breakpoint. `size` is the fallback. */
   sizeVar?: string;
 }) {
-  const { marker, digits } = openPercentParts(value, rendered);
+  const { marker, digits } = probabilityParts(value / 100, { rendered });
   const fontSize = sizeVar ? `var(${sizeVar}, ${size}px)` : size;
   return (
     <span
@@ -289,8 +288,8 @@ function YesNoBar({
   return (
     <div className={s.ynBar}>
       <span className={s.ynFill} style={{ width: `${yes}%` }} aria-hidden="true" />
-      <span className={s.ynYes}>{yesWord} {formatOpenPercent(yes, yesPct)}</span>
-      <span className={s.ynNo}>{noWord} {formatOpenPercent(no, noPct)}</span>
+      <span className={s.ynYes}>{yesWord} {formatProbability(yes / 100, { rendered: yesPct })}</span>
+      <span className={s.ynNo}>{noWord} {formatProbability(no / 100, { rendered: noPct })}</span>
     </div>
   );
 }
@@ -316,8 +315,8 @@ function EntProbBar({
 }
 
 /** The number alone, for a cell whose column already says percent: `<1`, `42`, `>99`. */
-function bareOpenPercent(percent: number): string {
-  const { marker, digits } = openPercentParts(percent);
+function barePercent(percent: number): string {
+  const { marker, digits } = servedPercentParts(percent);
   return `${marker ?? ""}${digits}`;
 }
 
@@ -357,9 +356,9 @@ function EntHistogram({
               key={i}
               className={isPeak ? s.histBarPeak : s.histBar}
               style={{ height: `${(d.prob / maxV) * 100}%` }}
-              title={`${d.range} · ${formatOpenPercent(d.prob * 100)}`}
+              title={`${d.range} · ${formatServedPercent(d.prob * 100)}`}
             >
-              <span className={s.histVal}>{bareOpenPercent(d.prob * 100)}</span>
+              <span className={s.histVal}>{barePercent(d.prob * 100)}</span>
             </div>
           );
         })}
@@ -941,7 +940,7 @@ function StreamingGrid({ markets }: { markets: EntMarketRow[] }) {
                   {m.hook && <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{m.hook}</div>}
                 </div>
                 <span className={s.probNum} style={{ fontSize: 13, color: dirColor }}>
-                  {direction === "up" ? "↑" : direction === "down" ? "↓" : ""} {formatOpenPercent(m.prob)}
+                  {direction === "up" ? "↑" : direction === "down" ? "↓" : ""} {formatServedPercent(m.prob)}
                 </span>
               </div>
             </Link>
@@ -991,8 +990,8 @@ function RTHeatmap({ groups }: { groups: EntThresholdGroup[] }) {
           </div>
           {group.thresholds.map((t, ti) => (
             <Link key={ti} href={`/futures/${t.market_id}`}>
-              <div className={s.heatmapCell} style={{ background: cellColor(t.prob), color: t.prob > 50 ? "#111827" : "#6B7280", borderRight: ti === maxThresholds - 1 ? "none" : undefined, borderBottom: gi === groups.length - 1 ? "none" : undefined }} title={`${group.title} ${t.label}: ${formatOpenPercent(t.prob)}`}>
-                {bareOpenPercent(t.prob)}
+              <div className={s.heatmapCell} style={{ background: cellColor(t.prob), color: t.prob > 50 ? "#111827" : "#6B7280", borderRight: ti === maxThresholds - 1 ? "none" : undefined, borderBottom: gi === groups.length - 1 ? "none" : undefined }} title={`${group.title} ${t.label}: ${formatServedPercent(t.prob)}`}>
+                {barePercent(t.prob)}
               </div>
             </Link>
           ))}

@@ -13,7 +13,7 @@ import { splitSettlementPoints, type SettlementResult } from "@/lib/chartSettlem
 import { latestOutcomeProb, outcomesByLatestProb } from "@/lib/eventConceptDisplay";
 import { LOST_LEGEND_WORD_CLASS } from "@/components/FuturesChart";
 import { SettledMark } from "@/components/SettledOutcomeMark";
-import { formatOpenOneDecimal } from "@/lib/probabilityDisplay";
+import { formatOneDecimalPercent } from "@/lib/probabilityDisplay";
 
 /**
  * Fallback dot palette — the canonical shared series palette (L2-157). When
@@ -70,7 +70,7 @@ function lastReading(o: FuturesOutcomeHistory): number | null {
  *   nor 0 says a result exists that the chart will not name: "Settled", no word
  *   for who won and no percent.
  * - an ungraded leg shows its last real reading — a genuinely observed 0% or
- *   100% is a price, and at either end it prints as "<0.1%" or ">99.9%" (#14703).
+ *   100% is a price and prints as one.
  * - an ungraded leg with no reading prints a dash, not "0.0%".
  *
  * The result outranks "Unavailable now": a settled market has no current price
@@ -105,8 +105,7 @@ function Reading({
   }
   if (currentPriceAvailable === false) return <>Unavailable now</>;
   if (probability === null) return <span title="No price recorded">—</span>;
-  // Still open: every decided row returned above (#14703).
-  return <>{formatOpenOneDecimal(probability * 100)}</>;
+  return <>{formatOneDecimalPercent(probability * 100)}</>;
 }
 
 export function EvolutionLeaderboard({

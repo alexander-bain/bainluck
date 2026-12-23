@@ -329,7 +329,7 @@ function TrendMiniChart({ chart }: { chart: ChampionshipGridResponse["trend_char
               <span className="truncate max-w-[120px]">{name}</span>
               {meta?.current_probability != null && (
                 <span className="font-mono text-text-secondary/60">
-                  {formatProbabilityPercent(meta.current_probability, { open: true })}
+                  {formatProbabilityPercent(meta.current_probability)}
                 </span>
               )}
             </div>

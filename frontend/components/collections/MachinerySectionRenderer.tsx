@@ -5,7 +5,6 @@ import { useState } from "react";
 import Link from "next/link";
 import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
 import EventCard183A, { buildUnifiedCardFromEvent } from "@/components/EventCard183A";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
 import {
   normalizeContainerHref,
   type CollectionMember,
@@ -17,7 +16,7 @@ import type { Event } from "@/lib/types";
 import {
   describeMachineryOutcomeDisplay,
 } from "@/lib/machineryOutcomeDisplay";
-import { formatGroupedProbability } from "@/lib/probabilityDisplay";
+import { formatGroupedProbability, formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { renderedPercent } from "@/lib/renderedPercent";
 
 export function isMachinerySlice1Enabled(): boolean {
@@ -277,14 +276,14 @@ function CoinFlipMatchupsBlock({
                   />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-semibold text-text-primary">{awayShort}</div>
-                    <div className="text-xs font-bold tabular-nums text-text-secondary">{formatOpenPercent(awayPct, awayPct)}</div>
+                    <div className="text-xs font-bold tabular-nums text-text-secondary">{awayPct}%</div>
                   </div>
                 </div>
                 <span className="text-xs font-medium text-text-muted">at</span>
                 <div className="flex min-w-0 items-center gap-2 text-right">
                   <div className="min-w-0">
                     <div className="truncate text-sm font-semibold text-text-primary">{homeShort}</div>
-                    <div className="text-xs font-bold tabular-nums text-text-secondary">{formatOpenPercent(homePct, homePct)}</div>
+                    <div className="text-xs font-bold tabular-nums text-text-secondary">{homePct}%</div>
                   </div>
                   <SubjectAvatar
                     art={homeArt}
@@ -436,7 +435,7 @@ function DuelBarVisual({
           />
           <span>{draw.name}</span>
           <span className="font-bold tabular-nums text-text-primary">
-            {formatOpenPercent(Number(draw.rendered_percent), Number(draw.rendered_percent))}
+            {formatGroupedProbability(draw)}
           </span>
         </div>
       ) : null}
@@ -885,7 +884,7 @@ function SingleHistoryChartCard({
               style={{ backgroundColor: s.color }}
             />
             <span className="break-words font-medium leading-snug text-text-secondary">{s.name}</span>
-            <span className="shrink-0 font-bold tabular-nums text-text-primary">{formatOpenPercent(s.current_pct, s.current_pct)}</span>
+            <span className="shrink-0 font-bold tabular-nums text-text-primary">{s.current_pct}%</span>
           </span>
         ))}
       </div>
@@ -1075,7 +1074,7 @@ function LeaderBarsRows({
                   ) : null}
                 </div>
                 <span className="shrink-0 whitespace-nowrap text-sm font-bold tabular-nums text-text-primary">
-                  {formatOpenPercent(clampedPct, clampedPct)}
+                  {Number.isFinite(rawProb) ? formatProbabilityPercent(rawProb, { rendered: clampedPct }) : `${clampedPct}%`}
                 </span>
               </div>
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
@@ -1414,7 +1413,7 @@ export function MachineryDiscoverCard({ card }: { card: MachineryCardContract })
                     data-testid="machinery-matchup-pcts"
                     className="ml-auto shrink-0 whitespace-nowrap text-xs font-bold tabular-nums text-text-primary"
                   >
-                    {formatOpenPercent(awayPct, awayPct)}–{formatOpenPercent(homePct, homePct)}
+                    {awayPct}%–{homePct}%
                   </span>
                 </div>
               );

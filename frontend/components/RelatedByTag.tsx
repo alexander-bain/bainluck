@@ -534,7 +534,6 @@ export default function RelatedByTag({
                           <span className={FIELD_VALUE}>
                             {formatProbability(side.probability, {
                               rendered: side.rendered,
-                              open: true,
                             })}
                           </span>
                         )}
@@ -552,7 +551,6 @@ export default function RelatedByTag({
           // laxer: presence plus a real name plus a numeric probability.
           if (item.type === "concept") {
             const d = item.data as FeedConceptData;
-            const conceptOver = d.status === "settled" || !!d.winner?.trim();
             const leader =
               d.leader && (d.leader.name ?? "").trim() &&
               typeof d.leader.probability === "number"
@@ -574,7 +572,7 @@ export default function RelatedByTag({
                     <li className={FIELD_ROW}>
                       <span className={FIELD_NAME}>{leader.name}</span>
                       <span className={FIELD_VALUE}>
-                        {formatProbability(leader.probability, { open: !conceptOver })}
+                        {formatProbability(leader.probability)}
                       </span>
                     </li>
                   </ol>
@@ -667,7 +665,6 @@ export default function RelatedByTag({
                       <span className={FIELD_VALUE}>
                         {formatProbability(outcome.probability, {
                           rendered: fieldPercents[index],
-                          open: !d.resolved,
                         })}
                       </span>
                     </li>

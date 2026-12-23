@@ -812,7 +812,7 @@ export function chartAxisToHomeProb(axisValue: number): number {
  * the ROUNDED integer would convert every finished game on the site — and it is
  * pinned by its own case in `chartCalloutHonoursTheBoundaryRule6858`.
  */
-export function chartAxisPercents(axisValue: number, open = false): {
+export function chartAxisPercents(axisValue: number): {
   home: number | null;
   away: number | null;
   homeLabel: string | null;
@@ -833,8 +833,8 @@ export function chartAxisPercents(axisValue: number, open = false): {
   return {
     home,
     away,
-    homeLabel: formatProbabilityPercent(homeProb, { rendered: home, open }),
-    awayLabel: formatProbabilityPercent(1 - homeProb, { rendered: away, open }),
+    homeLabel: formatProbabilityPercent(homeProb, { rendered: home }),
+    awayLabel: formatProbabilityPercent(1 - homeProb, { rendered: away }),
   };
 }
 

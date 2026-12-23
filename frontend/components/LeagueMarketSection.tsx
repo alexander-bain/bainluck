@@ -109,7 +109,7 @@ function BinaryRow({ market, answer }: { market: LeagueMarket; answer: { probabi
   const heat = probabilityHeat(p);
   const width = p == null ? 0 : Math.max(2, Math.round(p * 100));
   const yesSide = market.top_outcomes.find((o) => o.name.trim().toLowerCase() === "yes") ?? null;
-  const pair = p == null ? null : twoOutcomePair(market.top_outcomes, yesSide, { open: !yesSide?.settled });
+  const pair = p == null ? null : twoOutcomePair(market.top_outcomes, yesSide);
 
   return (
     <Link
@@ -145,7 +145,7 @@ function BinaryRow({ market, answer }: { market: LeagueMarket; answer: { probabi
         </span>
       ) : (
         <span className="w-11 shrink-0 text-right font-mono text-sm font-bold tabular-nums text-text-primary">
-          {p == null ? "—" : formatProbability(p, { open: !yesSide?.settled })}
+          {p == null ? "—" : formatProbability(p)}
         </span>
       )}
     </Link>

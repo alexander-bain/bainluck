@@ -101,7 +101,6 @@ export default function ScoringRecordsLadders({
             key={c.market_id ?? childLabel(c)}
             title={childLabel(c)}
             rungs={rungs}
-            settled={c.settled === true}
             sort={numeric}
             wideLabels={!numeric}
             maxRungs={numeric ? undefined : 8}

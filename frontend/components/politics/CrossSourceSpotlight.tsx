@@ -9,7 +9,7 @@
  */
 import type { CrossSourceMatch } from "@/lib/api";
 import { BORDER_COLOR, SourceBadge } from "@/components/politics/atoms";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
+import { formatOneDecimalPercent } from "@/lib/probabilityDisplay";
 import s from "@/app/politics/politics.module.css";
 
 export function CrossSourceSpotlight({ matches }: { matches: CrossSourceMatch[] }) {
@@ -33,13 +33,6 @@ export function CrossSourceSpotlight({ matches }: { matches: CrossSourceMatch[] 
       </div>
     </div>
   );
-}
-
-/** One decimal, because this card compares two quotes. The two ends go to the
- *  shared formatter: an open market is never 0% or 100% (#14703). */
-function sourcePercent(percent: number): string {
-  const tenths = percent.toFixed(1);
-  return tenths === "0.0" || tenths === "100.0" ? formatOpenPercent(percent) : `${tenths}%`;
 }
 
 export function CrossSourceCard({ market }: { market: CrossSourceMatch }) {
@@ -132,7 +125,7 @@ export function CrossSourceCard({ market }: { market: CrossSourceMatch }) {
               color: market.kalshi >= market.poly ? "#111827" : "#6B7280",
             }}
           >
-            {sourcePercent(market.kalshi)}
+            {formatOneDecimalPercent(market.kalshi)}
           </span>
         </div>
         <div className={s.sourceCellPoly}>
@@ -154,7 +147,7 @@ export function CrossSourceCard({ market }: { market: CrossSourceMatch }) {
               color: market.poly >= market.kalshi ? "#111827" : "#6B7280",
             }}
           >
-            {sourcePercent(market.poly)}
+            {formatOneDecimalPercent(market.poly)}
           </span>
         </div>
       </div>
@@ -171,7 +164,7 @@ export function CrossSourceCard({ market }: { market: CrossSourceMatch }) {
         <span>
           Merged:{" "}
           <b className={s.probNum} style={{ color: "var(--text-primary)" }}>
-            {sourcePercent(merged)}
+            {formatOneDecimalPercent(merged)}
           </b>
         </span>
         {disagree && (

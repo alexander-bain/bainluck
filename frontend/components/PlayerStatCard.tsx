@@ -213,7 +213,7 @@ export default function PlayerStatCard({
                 />
               </div>
               <span className={cn("font-mono font-medium min-w-[32px] text-right", probColor(prob))}>
-                {formatProbabilityPercent(prob, { open: true })}
+                {formatProbabilityPercent(prob)}
               </span>
             </button>
           );

@@ -591,7 +591,6 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
                 // is "no override" rather than a decision.
                 const pct = formatProbabilityPercent(probability, {
                   rendered: racePairPercents[index],
-                  open: true,
                 });
                 // #1574 acceptance (c): the fill IS the printed number. This was
                 // previously divided by the leader's probability, which renders
@@ -774,11 +773,10 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
   // UX-P046's floor still runs on the PROBABILITY, not on the override, so a
   // served 0 over a live 0.003 prints `<1%` and not `0%`. That composition lives
   // in `formatProbabilityPercent`; passing `{ rendered }` does not opt out of it.
-  const pctDisplay = prob != null ? formatProbabilityPercent(prob, { rendered: heroPercent, open: true }) : null;
+  const pctDisplay = prob != null ? formatProbabilityPercent(prob, { rendered: heroPercent }) : null;
   const twoPair = twoOutcomePair(data.top_outcomes, leader, {
     outcomeCount: data.outcome_count,
     isThresholdLadder: hasThresholdLadder(data),
-    open: true,
   });
   // #9876 — "Will AOC announce a run for Senate or President …?" headlined
   // 48% over "Senate" and printed President nowhere. The other choice the
@@ -1540,7 +1538,6 @@ function otherChoiceTexts(
     // `titleNamedChoices` returns only priced choices, so the `?? 0` never runs.
     const pct = formatProbabilityPercent(o.probability ?? 0, {
       rendered: renderedLeaderPercent(data.top_outcomes, o),
-      open: true,
     });
     return `${o.name} ${pct}`;
   });
@@ -1595,7 +1592,6 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   const compactTwoPair = twoOutcomePair(data.top_outcomes, leader, {
     outcomeCount: data.outcome_count,
     isThresholdLadder: hasThresholdLadder(data),
-    open: true,
   });
   const context = feedContextSnippet(item);
   // #4396 — and that "no outcome label at all" was still true a week later, on
@@ -1738,7 +1734,7 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
                   widthClass="min-w-[3.5rem]"
                 >
                   <span className="font-mono tabular-nums text-base font-bold" data-testid="compact-row-percent">
-                    {formatProbabilityPercent(leader.probability, { rendered: compactPercent, open: true })}
+                    {formatProbabilityPercent(leader.probability, { rendered: compactPercent })}
                   </span>
                 </QuietFillPercentBox>
               )

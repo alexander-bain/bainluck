@@ -18,7 +18,6 @@ import { teamColorStyle } from "@/lib/teamColors";
 import TeamNameLink from "./TeamNameLink";
 import { isStoredOpeningChance, shouldWithholdProbability } from "@/lib/probabilityEvidence";
 import { renderedDuelPercents } from "@/lib/renderedPercent";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
 import { awayIsTheComplement } from "@/lib/drawPricedWinner";
 import { PREMATCH_SAID, prematchReading } from "@/lib/prematchReading";
 import { teamCrestInitials, teamShortNames } from "@/lib/teamShortName";
@@ -100,7 +99,7 @@ function AnimatedProbability({
     damping: 20,
     mass: 0.5,
   });
-  const display = useTransform(springValue, (v: number) => formatOpenPercent(Math.round(v)));
+  const display = useTransform(springValue, (v: number) => `${Math.round(v)}%`);
 
   // Update spring target when value changes
   useEffect(() => {

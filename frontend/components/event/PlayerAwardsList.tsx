@@ -1,6 +1,5 @@
 import { teamTextColor } from "@/lib/teamColors";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
-import { useOpenRows } from "./openRows";
 import type { PlayerAwardRow } from "@/lib/playerAwardRows";
 
 /**
@@ -15,7 +14,6 @@ import type { PlayerAwardRow } from "@/lib/playerAwardRows";
  * rule (#3867), so a near-certain finalist cannot print "100%".
  */
 export default function PlayerAwardsList({ rows, color }: { rows: PlayerAwardRow[]; color: string }) {
-  const rowsOpen = useOpenRows();
   return (
     <div
       className="grid grid-cols-[1.5rem_fit-content(55%)_minmax(0,1fr)] items-center gap-x-2 gap-y-3 py-1"
@@ -30,7 +28,7 @@ export default function PlayerAwardsList({ rows, color }: { rows: PlayerAwardRow
             <div className="flex items-center gap-3 flex-wrap min-w-0">
               {p.awards.map((a, i) => (
                 <span key={i} className="text-[10px] text-text-secondary">
-                  {a.label} <span className="font-bold font-mono" style={{ color: teamTextColor(color) || "var(--text-primary)" }}>{formatProbabilityPercent(a.prob, { open: rowsOpen })}</span>
+                  {a.label} <span className="font-bold font-mono" style={{ color: teamTextColor(color) || "var(--text-primary)" }}>{formatProbabilityPercent(a.prob)}</span>
                 </span>
               ))}
             </div>

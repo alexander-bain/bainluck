@@ -225,7 +225,7 @@ export function RelatedEventRow({
                 </span>
                 {lt.probability !== null && (
                   <span className="font-mono text-text-muted flex-shrink-0">
-                    {formatProbabilityPercent(lt.probability, { open: true })}
+                    {formatProbabilityPercent(lt.probability)}
                   </span>
                 )}
               </span>

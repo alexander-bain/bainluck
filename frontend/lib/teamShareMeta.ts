@@ -54,7 +54,7 @@
 import { accentFor, type UnfurlCardProps } from "@/components/og/UnfurlCard";
 import type { ChampionshipPathEntry, TeamFutureItem, TeamPageTeam } from "@/lib/api";
 import { withSiteSuffix } from "@/lib/eventShareMeta";
-import { formatOpenShareProbability } from "@/lib/share";
+import { formatShareProbability } from "@/lib/share";
 import { decidedHeadlineSentence, teamHeadline } from "@/lib/teamHeadline";
 import { teamLeagueLabel } from "@/lib/teamLeagueLabel";
 import { resolveTeamForRoute } from "@/lib/teamRouteResolve";
@@ -274,7 +274,7 @@ export function buildTeamShareCopy(
     verdict.payload.futures,
   );
   const probability = headline
-    ? formatOpenShareProbability(headline.probability)
+    ? formatShareProbability(headline.probability)
     : null;
   // #11493: a decided question is stated as its result, never as the price an
   // eliminated leg still trades at (`<1% to win the championship`).
@@ -431,7 +431,7 @@ export function teamCardCopy(
     verdict.payload.futures,
   );
   const probability = headline
-    ? formatOpenShareProbability(headline.probability)
+    ? formatShareProbability(headline.probability)
     : null;
 
   // #11493: a decided headline takes the card's verdict slot — the one

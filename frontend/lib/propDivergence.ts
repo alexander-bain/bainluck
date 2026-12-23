@@ -28,7 +28,7 @@ import {
   renderedPercent,
 } from "./renderedPercent";
 import { isPregameStatus, isSettledStatus } from "./settledQuote";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 /**
  * The surprise threshold — MEASURED, not tuned.
@@ -957,9 +957,8 @@ function possessive(player: string, matchup?: string): string {
   return last.endsWith("s") ? `${last}'` : `${last}'s`;
 }
 
-function pct(p: number, open = true): string {
-  const points = railPercentPoints(p);
-  return open ? formatOpenPercent(points, points) : `${points}%`;
+function pct(p: number): string {
+  return formatProbabilityPercent(p, { rendered: railPercentPoints(p) });
 }
 
 /**
@@ -998,7 +997,7 @@ export function divergenceSentence(
   }
 
   const tail = settled
-    ? `finished at ${pct(current, false)}.`
+    ? `finished at ${pct(current)}.`
     : `it's ${pct(current)} now.`;
   return `${possessive(player, matchup)} ${question} opened at ${pct(pregameMark)} — ${tail}`;
 }

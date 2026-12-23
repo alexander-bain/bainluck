@@ -104,17 +104,13 @@ const DECIMALS_ABOVE = 99;
  * finite number in [0, 1]. Callers handle null/absent themselves, because what
  * a MISSING number prints is a per-surface decision (a dash, a word, nothing)
  * and is not this function's business.
- *
- * `open`: the cell is still being played for (#14703). Then an exact 0 or 1 is a
- * quote at its floor or ceiling and prints the same bound as its neighbour; a
- * club that is really in or out has its own cell state, with its own mark.
  */
-export function probabilityCellText(p: number, open = false): string {
+export function probabilityCellText(p: number): string {
   const pct = p * 100;
 
   // The absolutes, printed only when the payload states them.
-  if (pct <= 0) return open ? "<0.1%" : "0%";
-  if (pct >= 100) return open ? ">99.9%" : "100%";
+  if (pct <= 0) return "0%";
+  if (pct >= 100) return "100%";
 
   // Nearer an absolute than a decimal can express: say that, do not round to it.
   if (pct < UNRENDERABLY_CLOSE) return "<0.1%";
@@ -164,14 +160,12 @@ export function probabilityCellText(p: number, open = false): string {
  * The last row is deliberately left alone. A chip printing `0` would make the
  * impossibility claim that #7670 removed from the cell, and `<.1` is the
  * conservative side of that; changing it is not this fix's business.
- *
- * `open` as above: while the grid is being played for, a chip at 1 is `>99.9`.
  */
-export function probabilityChipText(p: number, open = false): string {
+export function probabilityChipText(p: number): string {
   const pct = p * 100;
 
   // The one absolute the chip prints, and only when the payload states it.
-  if (pct >= 100) return open ? ">99.9" : "100";
+  if (pct >= 100) return "100";
 
   // Too close to render, at either end. The floor keeps its elided spelling.
   if (pct < UNRENDERABLY_CLOSE) return "<.1";

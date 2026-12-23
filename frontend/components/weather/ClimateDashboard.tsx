@@ -122,7 +122,6 @@ function ClimateColumn({
                       book quoted at 0.995. */}
                   {formatProbabilityPercent(weatherProbability(item), {
                     rendered: item.prob,
-                    open: true,
                   })}
                 </span>
               </div>

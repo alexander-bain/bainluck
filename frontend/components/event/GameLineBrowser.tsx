@@ -40,7 +40,7 @@ function renderOutcomeStatus(
     return (
       <strong className="font-mono tabular-nums whitespace-nowrap">
         {settled ? "Last quote " : ""}
-        {formatProbabilityPercent(leg.probability, { open: !settled })}
+        {formatProbabilityPercent(leg.probability)}
       </strong>
     );
   }

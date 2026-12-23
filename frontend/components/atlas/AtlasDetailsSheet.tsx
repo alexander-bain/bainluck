@@ -261,7 +261,6 @@ export default function AtlasDetailsSheet({
                   {hasLastProbability
                     ? formatProbabilityPercent(lastProbability!, {
                         rendered: renderedLast,
-                        open: true,
                       })
                     : ATLAS_STATE_COPY.noRecentPrice}
                 </strong>

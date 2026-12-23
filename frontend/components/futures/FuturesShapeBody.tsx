@@ -155,14 +155,12 @@ export function resolveAtlasBodyKind(params: {
 function formatServerChance(
   probability: number | null | undefined,
   rendered?: number | null,
-  open = false,
 ): string {
   if (probability == null || !Number.isFinite(probability)) {
     return ATLAS_STATE_COPY.noRecentPrice;
   }
   return formatProbabilityPercent(probability, {
     rendered: rendered ?? undefined,
-    open,
   });
 }
 
@@ -231,7 +229,7 @@ function MovementRail({
   const recLabel =
     recorded == null
       ? "unavailable"
-      : formatServerChance(recorded, renderedCurrent, true);
+      : formatServerChance(recorded, renderedCurrent);
 
   return (
     <svg
@@ -472,7 +470,7 @@ export default function FuturesShapeBody({
                   ? ATLAS_STATE_COPY.wonWithCheck
                   : ATLAS_STATE_COPY.lostWithCross
                 : !isResolved && hasCurrentPrice(row)
-                  ? formatServerChance(row.probability, rowRendered?.current, true)
+                  ? formatServerChance(row.probability, rowRendered?.current)
                   : currentOutcomeBound(row, isResolved) ?? ATLAS_STATE_COPY.noRecentPrice;
 
               return (
@@ -559,7 +557,7 @@ export default function FuturesShapeBody({
                     : ATLAS_STATE_COPY.lostWithCross
                   : recorded == null
                     ? currentOutcomeBound(selected, isResolved) ?? ATLAS_STATE_COPY.noRecentPrice
-                    : formatServerChance(recorded, selectedRendered?.current, true)}
+                    : formatServerChance(recorded, selectedRendered?.current)}
               </div>
               <div className="mt-0.5 truncate text-[11px] text-text-muted">
                 {verdict ? "Confirmed grade" : selectedLabel}
@@ -643,7 +641,7 @@ export default function FuturesShapeBody({
                 : changePoints != null
                   ? `${changePoints > 0 ? "+" : ""}${changePoints} pp`
                   : recorded != null
-                    ? formatServerChance(recorded, selectedRendered?.current, true)
+                    ? formatServerChance(recorded, selectedRendered?.current)
                     : "—"}
             </text>
             <text
@@ -858,7 +856,7 @@ export default function FuturesShapeBody({
                     </span>
                   ) : (
                     <span className="font-bold text-text-primary">
-                      {formatServerChance(rowRecorded, rowRendered?.current, true)}
+                      {formatServerChance(rowRecorded, rowRendered?.current)}
                     </span>
                   )}
                 </div>
@@ -991,7 +989,7 @@ export default function FuturesShapeBody({
                               ? ATLAS_STATE_COPY.lostWithCross
                               : rowRecorded == null
                                 ? currentOutcomeBound(row, isResolved) ?? ATLAS_STATE_COPY.noRecentPrice
-                                : formatServerChance(rowRecorded, rowRendered?.current, true)}
+                                : formatServerChance(rowRecorded, rowRendered?.current)}
                       </strong>
                     </button>
                   );

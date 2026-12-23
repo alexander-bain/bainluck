@@ -32,7 +32,6 @@ import { FuturesChart } from "@/components/FuturesChart";
 import { EvolutionViewWithFallback } from "@/components/golf/GolfWinnerEvolutionChart";
 import TournamentProgressionTable from "@/components/TournamentProgressionTable";
 import TournamentCard from "@/components/TournamentCard";
-import { isTournamentDecided } from "@/lib/tournamentLive";
 import { GolferRow, GolfOverflowRows } from "@/components/golf/GolferRow";
 import UpcomingTournaments from "@/components/golf/UpcomingTournaments";
 // UX-P274 (#2672): lifted out of this file so a render test can reach it.
@@ -826,10 +825,9 @@ function TournamentModal({
               golfer={golfer}
               tournamentKey={tournament.key}
               showSourceBreakdown
-              over={isTournamentDecided(tournament)}
             />
           ))}
-          <GolfOverflowRows outcomes={tournament.overflow_outcomes} over={isTournamentDecided(tournament)} />
+          <GolfOverflowRows outcomes={tournament.overflow_outcomes} />
         </div>
 
         {/* Footer */}

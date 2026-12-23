@@ -3,7 +3,6 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { posOnRail, rgbaFromIntensity } from "@/lib/marketMapUtils";
 import { propVerdictLabel, propVerdictMark } from "@/lib/propGrade";
-import { formatOpenPercent } from "@/lib/probabilityDisplay";
 
 export interface MarketMapMarker {
   key: string;
@@ -433,7 +432,6 @@ export default function MarketMap({
             ladder={ladder}
             accentRgb={accentRgb}
             heading={ladderHeading(status, variant, ladderGraded(ladder))}
-            over={status === "done"}
           />
         </div>
       )}
@@ -464,7 +462,6 @@ export default function MarketMap({
             ladder={ladder}
             accentRgb={accentRgb}
             heading={ladderHeading(status, variant, ladderGraded(ladder))}
-            over={status === "done"}
           />
         </div>
       )}
@@ -581,13 +578,10 @@ function LadderRows({
   ladder,
   accentRgb,
   heading,
-  over,
 }: {
   ladder: MarketMapLadderRow[];
   accentRgb: string;
   heading: string;
-  /** The game is done: these are last quotes, and an exact 0 or 1 is plain (#14703). */
-  over: boolean;
 }) {
   const barColor = `rgba(${accentRgb},0.65)`;
   // #3769: all-or-nothing, decided by the same `ladderGraded` the heading used,
@@ -669,7 +663,7 @@ function LadderRows({
                 />
               </div>
               <div style={{ textAlign: "right", fontSize: 10, fontWeight: 950 }}>
-                {formatOpenPercent(row.probability, row.probability, !over)}
+                {row.probability}%
               </div>
             </>
           )}

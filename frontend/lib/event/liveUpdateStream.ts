@@ -1,4 +1,3 @@
-import { formatOpenOneDecimal } from '@/lib/probabilityDisplay';
 /**
  * #10090 (Alex 2026-11-01) — THE EKG'S SCROLLING LIST OF VENUE UPDATES.
  *
@@ -104,8 +103,7 @@ export function updateTimeText(at: number, timeZone?: string): string {
 
 /** A venue's home-team probability as the row prints it: 81.0%. */
 export function updateProbabilityText(p: number | null): string {
-  // A venue's quote during the game, so both ends are bounds (#14703).
-  return p === null ? '—' : formatOpenOneDecimal(Math.round(p * 1000) / 10);
+  return p === null ? '—' : `${(Math.round(p * 1000) / 10).toFixed(1)}%`;
 }
 
 /**

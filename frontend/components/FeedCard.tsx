@@ -7,7 +7,7 @@ import type { FeedItem, FeedBundleData, FeedEventData, FeedFuturesData, FeedTour
 import { flattenFeedBundles } from "@/lib/feedSections";
 import { formatProbability } from "@/lib/api";
 import { servedDuelPercents } from "@/lib/servedDuelPercents";
-import { formatMovementPoints, formatOpenPercent, formatProbabilityPercent, isRenderedMove } from "@/lib/probabilityDisplay";
+import { formatMovementPoints, formatProbabilityPercent, isRenderedMove } from "@/lib/probabilityDisplay";
 import { SettledMark } from "@/components/SettledOutcomeMark";
 import { headlineEchoesReason } from "@/lib/headlineEcho";
 // `servedDuelPercents` for the CURRENT line (LAT-P120: prefer the server's own
@@ -1195,19 +1195,19 @@ function EventFeedCard({
                 </div>
               ) : (
                 <div className={`font-mono text-sm font-bold mb-0.5 ${displayAwayProb! >= 0.5 ? "text-text-primary" : "text-text-secondary"}`}>
-                  {formatProbability(displayAwayProb, { rendered: chipAwayPct, open: true })}
+                  {formatProbability(displayAwayProb, { rendered: chipAwayPct })}
                 </div>
               )}
               {/* Home prob */}
               <div className={`font-mono text-sm font-bold ${displayHomeProb >= 0.5 ? "text-text-primary" : "text-text-secondary"}`}>
-                {formatProbability(displayHomeProb, { rendered: chipHomePct, open: true })}
+                {formatProbability(displayHomeProb, { rendered: chipHomePct })}
               </div>
               {hasExplicitThreeWayCurrent && (
                 <div
                   className="font-mono text-sm font-bold mt-0.5 text-text-secondary"
                   data-testid="feed-card-draw-prob"
                 >
-                  {formatProbability(rawCurrentDraw, { rendered: drawPct, open: true })}
+                  {formatProbability(rawCurrentDraw, { rendered: drawPct })}
                 </div>
               )}
             </div>
@@ -1498,7 +1498,7 @@ function FuturesFeedCard({
   // how the two surfaces would have drifted back apart. Same slice (leader-first,
   // 3) and therefore the same answer as the inline form it replaces.
   const heroPercent = renderedLeaderPercent(data.top_outcomes, leader);
-  // A market that is over prints its result, not a number (#14703). Only when the
+  // A market that is over prints its result, not a number (#14704). Only when the
   // named winner is one of these rows: otherwise every row would read "Lost".
   const winnerRow =
     data.resolved && data.top_outcomes?.some((o) => o.name === data.winner) ? data.winner : null;
@@ -1722,7 +1722,7 @@ function FuturesFeedCard({
                     {mo.probability !== null && (
                       <span className="ml-1 font-mono text-text-secondary">
                         {mo.rank != null && `#${mo.rank} \u00B7 `}
-                        {winnerRow ? <SettledMark won={mo.name === winnerRow} /> : formatProbabilityPercent(mo.probability, { open: !data.resolved })}
+                        {winnerRow ? <SettledMark won={mo.name === winnerRow} /> : formatProbabilityPercent(mo.probability)}
                       </span>
                     )}
                   </span>
@@ -1740,7 +1740,7 @@ function FuturesFeedCard({
                   summing to 0.99 shows 57% here and 58% one line down. Same
                   `{ rendered }` channel the event card already uses. */}
               <div className="font-mono text-sm font-bold text-text-primary">
-                {winnerRow ? <SettledMark won={leader.name === winnerRow} /> : formatProbability(leaderProb, { rendered: heroPercent, open: !data.resolved })}
+                {winnerRow ? <SettledMark won={leader.name === winnerRow} /> : formatProbability(leaderProb, { rendered: heroPercent })}
               </div>
               {/* #4245, second half — `truncate` was on this FLEX container, and that
                   never ellipsises. text-overflow applies to the box that owns the text;
@@ -1814,7 +1814,6 @@ function FuturesFeedCard({
               // probability, and a `null` is "no override", not a decision.
               const pct = formatProbabilityPercent(row.probability ?? 0, {
                 rendered: board.rowPercents[i],
-                open: !data.resolved,
               });
               // #8112 — the crown comes off the shared board, not off `i`. This
               // card has no rank digit, so the weight and the bar colour are the
@@ -1915,7 +1914,7 @@ function FuturesFeedCard({
                 </div>
                 {pct !== null && pct !== undefined && (
                   <span className="font-mono tabular-nums text-[11px] font-bold text-text-primary w-8 text-right">
-                    {winnerRow ? <SettledMark won={outcome.name === winnerRow} /> : formatProbabilityPercent(outcome.probability ?? pct / 100, { rendered: pct, open: !data.resolved })}
+                    {winnerRow ? <SettledMark won={outcome.name === winnerRow} /> : formatProbabilityPercent(outcome.probability ?? pct / 100, { rendered: pct })}
                   </span>
                 )}
               </div>
@@ -2074,7 +2073,7 @@ function ConceptFeedCard({ item, data }: { item: FeedItem; data: FeedConceptData
                 {bout.sides[0].name}
               </span>
               <span className="text-sm font-bold text-text-primary font-mono tabular-nums flex-shrink-0">
-                {formatOpenPercent(bout.sides[0].percent)}
+                {bout.sides[0].percent}%
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 mt-0.5">
@@ -2082,7 +2081,7 @@ function ConceptFeedCard({ item, data }: { item: FeedItem; data: FeedConceptData
                 {bout.sides[1].name}
               </span>
               <span className="text-sm font-bold text-text-secondary font-mono tabular-nums flex-shrink-0">
-                {formatOpenPercent(bout.sides[1].percent)}
+                {bout.sides[1].percent}%
               </span>
             </div>
             <p className="text-[11px] text-text-secondary mt-1">
@@ -2101,7 +2100,7 @@ function ConceptFeedCard({ item, data }: { item: FeedItem; data: FeedConceptData
               {leader.name}
             </span>
             <span className="bg-accent-brand/15 text-accent-brand px-1.5 py-0.5 rounded text-[10px] font-bold flex-shrink-0">
-              {formatProbabilityPercent(leader.probability, { open: true })}
+              {formatProbabilityPercent(leader.probability)}
             </span>
             {movementLabel && (
               <span className="text-[11px] font-bold text-text-secondary flex-shrink-0">

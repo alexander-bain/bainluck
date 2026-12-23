@@ -117,7 +117,7 @@ export function ComparisonCard({
           {outcomes.slice(0, 4).map((o, i) => {
             const prob = o.probability ?? 0;
             // UX-P046: a nonzero probability must never print as "0%".
-            const pct = o.probability == null ? NO_READING : formatProbabilityPercent(prob, { open: true });
+            const pct = o.probability == null ? NO_READING : formatProbabilityPercent(prob);
             const barWidth = Math.max(5, Math.round((prob / maxProb) * 100));
             const isLeader = i === 0;
 
