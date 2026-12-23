@@ -196,7 +196,13 @@ class TestNoOtherRowStandsAtTheNewTime:
         "home_team_id, away_team_id, home_team_name, away_team_name"
     )
 
-    def _moved(self, *others, decision=None, guard=rail.no_other_row_at_the_new_time):
+    def _moved(
+        self,
+        *others,
+        decision=None,
+        guard=rail.no_other_row_at_the_new_time,
+        our_teams=(31, 32),
+    ):
         decision = decision or _decide()[2]
         engine = create_engine("sqlite://")
         with engine.begin() as db:
@@ -207,8 +213,7 @@ class TestNoOtherRowStandsAtTheNewTime:
                 decision.espn_id,
                 decision.ours,
                 "scheduled",
-                31,
-                32,
+                *our_teams,
                 "Gulls",
                 "Otters",
             )
@@ -299,3 +304,69 @@ class TestNoOtherRowStandsAtTheNewTime:
         assert self._moved(
             twin, decision=announced, guard=sentinel._automatic_write_guard
         )
+
+    # -- Either order of the two names, asked with the guard the nightly run uses --
+
+    def _moved_by_itself(self, other, **kw):
+        return self._moved(other, guard=sentinel._automatic_write_guard, **kw)
+
+    @pytest.mark.parametrize("names", [("Gulls", "Otters"), ("Otters", "Gulls")])
+    @pytest.mark.parametrize("status", ["scheduled", "live"])
+    @pytest.mark.parametrize("minutes", [-30, -5, 0, 5, 30])
+    def test_a_row_with_only_the_two_names_blocks_the_move_in_either_order(
+        self, minutes, status, names
+    ):
+        start = self.NEW + timedelta(minutes=minutes)
+        other = (2, 7, None, start, status, None, None, *names)
+        assert not self._moved_by_itself(other)
+
+    @pytest.mark.parametrize(
+        "theirs, ours",
+        [
+            ((31, None), (31, 32)),
+            ((None, 31), (31, 32)),
+            ((None, None), (31, None)),
+            ((32, 31), (None, 32)),
+            ((32, None), (None, 32)),
+            ((None, None), (None, None)),
+        ],
+    )
+    @pytest.mark.parametrize("names", [("Gulls", "Otters"), ("Otters", "Gulls")])
+    def test_a_missing_team_id_on_either_row_does_not_hide_the_pair(
+        self, names, theirs, ours
+    ):
+        other = (2, 7, None, self.NEW, "scheduled", *theirs, *names)
+        assert not self._moved_by_itself(other, our_teams=ours)
+
+    @pytest.mark.parametrize("status", ["scheduled", "live"])
+    @pytest.mark.parametrize(
+        "minutes, names",
+        [
+            (31, ("Otters", "Gulls")),  # past the same-game distance
+            (-31, ("Otters", "Gulls")),
+            (0, ("Otters", "Foxes")),  # one of the two teams, and another
+            (0, ("Foxes", "Gulls")),
+            (0, ("Gulls", "Gulls")),
+        ],
+    )
+    def test_a_later_row_or_another_pair_still_lets_the_game_move(
+        self, minutes, names, status
+    ):
+        start = self.NEW + timedelta(minutes=minutes)
+        assert self._moved_by_itself((2, 7, None, start, status, None, None, *names))
+
+    def test_reversed_names_in_another_league_or_a_voided_row_do_not_count(self):
+        names = (None, None, "Otters", "Gulls")
+        assert self._moved_by_itself((2, 9, None, self.NEW, "scheduled", *names))
+        assert self._moved_by_itself((2, 7, None, self.NEW, "voided", *names))
+
+    def test_an_announced_time_joins_a_twin_with_its_names_reversed_too(self):
+        """#3023's exception does not look at other rows at all, and still does not."""
+        announced = _decide(hours=16, ours=MIDNIGHT)[2]
+        twin = (2, 7, None, announced.theirs, "live", None, None, "Otters", "Gulls")
+        assert self._moved_by_itself(twin, decision=announced)
+
+    def test_a_persons_own_repair_is_not_fenced_by_this(self):
+        """A person who has looked at both rows may still move one of them."""
+        other = (2, 7, None, self.NEW, "scheduled", None, None, "Otters", "Gulls")
+        assert self._moved(other, guard=None)

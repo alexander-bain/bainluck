@@ -445,6 +445,9 @@ def no_other_row_at_the_new_time(decision) -> Any:
     row for the same game stands there with the fresher price, and moving ours would fold
     the two and show the older one (14969919: July's 50% over that day's 27%). Either
     way nothing is written and the row stays on the report for a person.
+
+    Either order of the pair counts, by team and by name. Both team columns may be
+    empty, and then the names are all there is to see that a row holds the same two.
     """
     from app.models.models import Event
 
@@ -455,6 +458,10 @@ def no_other_row_at_the_new_time(decision) -> Any:
         (
             other.home_team_name, other.away_team_name,
             Event.home_team_name, Event.away_team_name,
+        ),
+        (
+            other.home_team_name, other.away_team_name,
+            Event.away_team_name, Event.home_team_name,
         ),
     )
     return ~exists(
