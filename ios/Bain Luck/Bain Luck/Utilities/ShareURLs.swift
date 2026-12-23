@@ -711,16 +711,16 @@ nonisolated func futuresShareURL(_ marketID: Int, surface: OutgoingShareSurface1
     ).absoluteString
 }
 
-/// Canonical share URL for a set / collection (`bainluck.com/collections/<slug>`, #13103 / #14758).
+/// Canonical share URL for a set / collection (`bainluck.com/containers/<name>`, #13103 / #14758 / #15382).
 nonisolated func collectionShareURL(_ slug: String, surface: OutgoingShareSurface14758 = .card) -> String {
-    let trimmed = slug.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return "https://bainluck.com" }
+    let name = LiveCollectionSlugMatcher16165.publicContainerSlug(slug.trimmingCharacters(in: .whitespacesAndNewlines))
+    guard !name.isEmpty else { return "https://bainluck.com" }
     let segmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
-    let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: segmentAllowed) ?? trimmed
+    let encoded = name.addingPercentEncoding(withAllowedCharacters: segmentAllowed) ?? name
     return buildOutgoingShareURL14758(
-        path: "/collections/\(encoded)",
+        path: LiveCollectionSlugMatcher16165.publicContainerPath(encoded),
         surface: surface,
         contentType: .collection,
-        itemId: trimmed
+        itemId: name
     ).absoluteString
 }
