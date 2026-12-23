@@ -6,6 +6,10 @@ and `/api/telemetry/anonymous-counts/summary?days=365` via `tools/admin/readonly
 writes a shareable shares-only `growth-read.md` into `--out-dir`
 (default: `/Users/bain/bainluck-dev/exports/<PT-day>`), and optionally writes the private
 full-count report (`growth-read-full.md`) only when `--full` is passed.
+
+`--steps tell_app,tell_email,tell_none --at-least 100` reads the funnel summary alone and
+answers one question about the named steps (#15588): each one's share, by day, and whether
+it was counted at least that many times. Shares and yes or no only, never a bare count.
 """
 
 from __future__ import annotations
@@ -269,6 +273,80 @@ def render_full_growth_read(
     return "\n".join(lines)
 
 
+def render_step_shares(
+    *, funnel: dict[str, Any], steps: list[str], at_least: int, report_day: str
+) -> str:
+    """Answer one question about named steps: shares, by day, and "at least N: yes or no"."""
+
+    def share(num: int, den: int) -> str:
+        return _pct(num, den) if den >= 50 else "too few to say"
+
+    def enough(count: int) -> str:
+        return "yes" if count >= at_least else "no"
+
+    # A step's share is of the people who arrived by a door that sends it: the
+    # app's arrivals say nothing about a button only the website has.
+    every_door = list(funnel.get("doors") or [])
+    doors = [
+        d for d in every_door if any((d.get("totals") or {}).get(s) for s in steps)
+    ] or every_door
+    arrived = _sum_doors(doors, "arrived")
+    counts = {step: _sum_doors(doors, step) for step in steps}
+    together = sum(counts.values())
+
+    by_day: dict[str, dict[str, int]] = {}
+    for door in doors:
+        for row in door.get("per_day") or []:
+            day = by_day.setdefault(str(row.get("day")), {})
+            for step in ("arrived", *steps):
+                day[step] = day.get(step, 0) + int(
+                    (row.get("counts") or {}).get(step) or 0
+                )
+
+    lines = [
+        "Shares-only step read (safe to post on GitHub; base sizes are shown in bands, with no raw counts).",
+        "",
+        f"# Steps: {', '.join(steps)} ({report_day})",
+        "",
+        (
+            f"Window: **{funnel.get('start_day')} to {funnel.get('end_day')}**, "
+            f"doors {', '.join(str(d.get('door')) for d in doors)}, base size: **{_base_band(arrived)}**. "
+            "A person is counted once for each step, on the day of the tap."
+        ),
+        "",
+        f"| Step | Share of arrived | Share of these steps | At least {at_least} |",
+        "|---|---:|---:|---|",
+    ]
+    for step in steps:
+        lines.append(
+            f"| `{step}` | {share(counts[step], arrived)} | {share(counts[step], together)} | {enough(counts[step])} |"
+        )
+    if len(steps) > 1:
+        lines.append(
+            f"| All of these together | {share(together, arrived)} | | {enough(together)} |"
+        )
+
+    days = [
+        day
+        for day in sorted(by_day, reverse=True)
+        if any(by_day[day][s] for s in steps)
+    ]
+    lines.extend(["", "## By day (share of that day's arrivals)", ""])
+    if not days:
+        lines.append("None of these steps was counted on any day in this window.")
+    else:
+        lines.append(
+            "| Day | Base size | " + " | ".join(f"`{s}`" for s in steps) + " |"
+        )
+        lines.append("|---|---|" + "---:|" * len(steps))
+        for day in days:
+            base = by_day[day]["arrived"]
+            shares = " | ".join(share(by_day[day][s], base) for s in steps)
+            lines.append(f"| {day} | {_base_band(base)} | {shares} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _run_readonly(lane: str, issue: str, path: str, out_path: Path) -> None:
     proc = subprocess.run(
         [
@@ -307,6 +385,17 @@ def main() -> int:
         action="store_true",
         help="Also write private full-count report to growth-read-full.md (never post on GitHub).",
     )
+    parser.add_argument(
+        "--steps",
+        default=None,
+        help="Comma-separated funnel steps: print each one's share, by day, and stop (reads the funnel only).",
+    )
+    parser.add_argument(
+        "--at-least",
+        type=int,
+        default=100,
+        help="With --steps: say yes or no to 'counted at least this many times' (default 100).",
+    )
     args = parser.parse_args()
 
     out_dir: Path = args.out_dir
@@ -319,6 +408,32 @@ def main() -> int:
 
     if args.from_dir is None:
         _run_readonly(args.lane, args.issue, "/api/admin/funnel-summary?days=30", funnel_path)
+
+    if args.steps is not None:
+        funnel = json.loads(funnel_path.read_text(encoding="utf-8"))
+        steps = list(
+            dict.fromkeys(s.strip() for s in args.steps.split(",") if s.strip())
+        )
+        unknown = [s for s in steps if s not in (funnel.get("steps") or [])]
+        # Neither of these is "nobody tapped it", so neither may print as a share.
+        if not funnel.get("available", True):
+            raise SystemExit(
+                f"The funnel summary could not be read ({funnel.get('error')}). No shares were worked out."
+            )
+        if not steps or unknown:
+            parser.error(
+                f"--steps needs names the funnel counts; not known: {', '.join(unknown) or '(none given)'}"
+            )
+        report = render_step_shares(
+            funnel=funnel, steps=steps, at_least=args.at_least, report_day=today_pt
+        )
+        steps_path = out_dir / "growth-read-steps.md"
+        steps_path.write_text(report, encoding="utf-8")
+        print(report)
+        print(f"Wrote {steps_path}")
+        return 0
+
+    if args.from_dir is None:
         _run_readonly(args.lane, args.issue, "/api/guess/admin/return-counts?days=365", return_path)
         _run_readonly(
             args.lane,

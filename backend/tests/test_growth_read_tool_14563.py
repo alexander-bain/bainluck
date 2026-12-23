@@ -8,6 +8,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 _SCRIPT_PATH = Path(__file__).resolve().parents[2] / "tools" / "admin" / "growth_read.py"
 
 
@@ -100,3 +102,108 @@ def test_default_growth_read_has_shares_only_and_no_bare_counts(tmp_path: Path, 
     full_md = (out / "growth-read-full.md").read_text(encoding="utf-8")
     assert "PRIVATE" in full_md.splitlines()[0]
     assert "1039" in full_md
+
+
+# --- #15588: `--steps` answers one question about named steps -----------------
+
+_STEPS = ["arrived", "tell_app", "tell_email", "tell_none", "board_open"]
+
+
+def _funnel_with_answers() -> dict:
+    # Primes again, so a leaked count cannot hide inside a share.
+    web_days = [
+        {"day": "2020-05-02", "counts": {"arrived": 211, "tell_app": 53, "tell_email": 29, "tell_none": 7}},
+        {"day": "2020-05-01", "counts": {"arrived": 31, "tell_app": 59, "tell_email": 23, "tell_none": 0}},
+        {"day": "2020-04-30", "counts": {"arrived": 797}},
+    ]
+    return {
+        "available": True,
+        "start_day": "2020-04-03",
+        "end_day": "2020-05-02",
+        "steps": _STEPS,
+        "doors": [
+            {
+                "door": "G",
+                "totals": {"arrived": 1039, "tell_app": 112, "tell_email": 52, "tell_none": 7},
+                "per_day": web_days,
+            },
+            # The app does not send these steps, so its arrivals are not their base.
+            {
+                "door": "S",
+                "totals": {"arrived": 5003, "tell_app": 0},
+                "per_day": [{"day": "2020-05-02", "counts": {"arrived": 5003}}],
+            },
+        ],
+        "campaigns": [],
+    }
+
+
+def _run_steps(mod, tmp_path: Path, monkeypatch, funnel: dict, *extra: str) -> tuple[int, Path]:
+    src = tmp_path / "src"
+    src.mkdir(exist_ok=True)
+    (src / "admin-funnel-summary.json").write_text(json.dumps(funnel), encoding="utf-8")
+    out = tmp_path / "out"
+    argv = ["growth_read.py", "--from-dir", str(src), "--out-dir", str(out), *extra]
+    monkeypatch.setattr(sys, "argv", argv)
+    return mod.main(), out
+
+
+def test_steps_prints_shares_by_day_and_yes_or_no_and_no_bare_count(tmp_path, monkeypatch, capsys):
+    mod = _load_growth_read()
+    code, out = _run_steps(
+        mod, tmp_path, monkeypatch, _funnel_with_answers(),
+        "--steps", "tell_app,tell_email,tell_none", "--at-least", "100",
+    )
+    assert code == 0
+    report = (out / "growth-read-steps.md").read_text(encoding="utf-8")
+    assert report in capsys.readouterr().out
+    lines = report.splitlines()
+    assert "| Step | Share of arrived | Share of these steps | At least 100 |" in lines
+    # 112, 52 and 7 of 1,039 people who arrived on the website, and of 171 answers.
+    assert "| `tell_app` | 10.8% | 65.5% | yes |" in lines
+    assert "| `tell_email` | 5.0% | 30.4% | no |" in lines
+    assert "| `tell_none` | 0.7% | 4.1% | no |" in lines
+    assert "| All of these together | 16.5% | | yes |" in lines
+    # Newest first; a day with few newcomers says so; a day with no answer is not listed.
+    assert "| 2020-05-02 | over 200 | 25.1% | 13.7% | 3.3% |" in lines
+    assert "| 2020-05-01 | under 50 | too few to say | too few to say | too few to say |" in lines
+    assert "2020-04-30" not in report
+    for leaked in (1039, 5003, 797, 211, 171, 112, 59, 53, 52, 31, 29, 23):
+        assert not re.search(rf"(?<![.\d-]){leaked}(?![.\d%-])", report), f"Leaked count {leaked}"
+    # The ordinary report is a different question and is not written.
+    assert not (out / "growth-read.md").exists()
+
+
+def test_steps_reads_only_the_funnel_summary(tmp_path, monkeypatch):
+    mod = _load_growth_read()
+    asked: list[str] = []
+
+    def fake_read(_lane, _issue, path, out_path):
+        asked.append(path)
+        out_path.write_text(json.dumps(_funnel_with_answers()), encoding="utf-8")
+
+    monkeypatch.setattr(mod, "_run_readonly", fake_read)
+    monkeypatch.setattr(sys, "argv", ["growth_read.py", "--out-dir", str(tmp_path), "--steps", "tell_app"])
+    assert mod.main() == 0
+    assert asked == ["/api/admin/funnel-summary?days=30"]
+
+
+def test_a_known_step_nobody_tapped_is_a_plain_no(tmp_path, monkeypatch):
+    mod = _load_growth_read()
+    _, out = _run_steps(mod, tmp_path, monkeypatch, _funnel_with_answers(), "--steps", "board_open")
+    report = (out / "growth-read-steps.md").read_text(encoding="utf-8")
+    assert "| `board_open` | 0.0% | too few to say | no |" in report
+    assert "None of these steps was counted on any day in this window." in report
+
+
+def test_an_unknown_step_or_an_unread_funnel_never_prints_as_zero(tmp_path, monkeypatch, capsys):
+    mod = _load_growth_read()
+    with pytest.raises(SystemExit) as misspelled:
+        _run_steps(mod, tmp_path, monkeypatch, _funnel_with_answers(), "--steps", "tell_app,tel_email")
+    assert misspelled.value.code == 2
+    assert "not known: tel_email" in capsys.readouterr().err
+
+    unread = {**_funnel_with_answers(), "available": False, "error": "table_missing"}
+    with pytest.raises(SystemExit, match="could not be read \\(table_missing\\)"):
+        _run_steps(mod, tmp_path, monkeypatch, unread, "--steps", "tell_app")
+    assert not (tmp_path / "out" / "growth-read-steps.md").exists()
