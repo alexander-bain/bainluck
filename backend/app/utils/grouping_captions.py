@@ -34,6 +34,7 @@ _PT_TZ = ZoneInfo("America/Los_Angeles")
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from app.services.llm_models import LEGACY_MODEL
+from app.utils.comparison_caption import COMPARISON_KIND, ORDER_FIELDS, why_hidden
 from app.utils.cu_frame import value_appears_in_title
 
 DEFAULT_CAPTION_MODEL = LEGACY_MODEL
@@ -1010,6 +1011,7 @@ def compose_container_caption(
     *,
     members: Sequence[Mapping[str, Any]],
     default_observed_at: Optional[str] = None,
+    now: Optional[datetime] = None,
 ) -> Optional[Dict[str, Any]]:
     """Compose and sanitize a container's caption + set-linked figures.
 
@@ -1018,10 +1020,22 @@ def compose_container_caption(
     no-number rule and factual claims against ``members``. Returns ``None`` if
     the caption is absent, unbound, stale after the set rolls, or fails any
     check.
+
+    A comparison caption (#13551) is bound to the order of its leaders instead, so it
+    outlives a change that leaves its words true and is hidden by one that does not.
     """
     raw_caption = definition.get("caption")
     if not isinstance(raw_caption, Mapping):
         return None
+    if raw_caption.get("kind") == COMPARISON_KIND:
+        if why_hidden(raw_caption, members, now=now or datetime.now(timezone.utc)):
+            return None
+        # No figures: the rows under these words already show every number.
+        words = {"commentary": raw_caption.get("commentary"), "figures": []}
+        caption = sanitize_grouping_caption(words, members=members)["caption"]
+        if caption is not None:
+            caption["order"] = {key: raw_caption.get(key) for key in ORDER_FIELDS}
+        return caption
 
     commentary_text = str(
         raw_caption.get("commentary")
