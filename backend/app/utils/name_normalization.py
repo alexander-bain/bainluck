@@ -231,6 +231,11 @@ def expand_search_terms(terms: list[str]) -> list[tuple[str, str | None]]:
     reproduce the seq scan that got LAT-P002 reverted. See
     `app/config/diacritic_search_folds.py` for the corpus and the measurement.
     """
+    from app.utils.search_instant_page import recall
+
+    alternatives = recall(terms)
+    if alternatives:
+        return [(term, alt if alt != term.lower() else None) for term, alt in zip(terms, alternatives, strict=True)]
     result: list[tuple[str, str | None]] = []
     for index, term in enumerate(terms):
         lower = term.lower()
