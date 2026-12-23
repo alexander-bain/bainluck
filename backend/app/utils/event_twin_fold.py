@@ -166,6 +166,9 @@ from app.utils.cricket_test_days import (
     is_same_multiday_test_day,
     squash_multiday_team,
 )
+from app.utils.duplicate_finished_events_guard import (
+    FINISHED_DUPLICATE_WINDOW_SECONDS,
+)
 from app.utils.kalshi_occurrence_start import (
     _is_orm_instance,
     loaded_sport_key,
@@ -1108,6 +1111,15 @@ def fold_twin_events(events: Iterable[Any]) -> FoldResult:
         )
     except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
         logger.exception("twin fold: college school merge failed; serving groups")
+
+    # #15604 — two rows bound to the same two teams and minutes apart are one game,
+    # however each feed spells them.
+    try:
+        grouped = _merge_same_teams_twins(
+            grouped, corner_flips, reversed_ids, forced_loser_ids
+        )
+    except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
+        logger.exception("twin fold: same-teams merge failed; serving groups")
 
     # #7993 — last, on whole clusters, for the same reason the catch-all pass is:
     # it only ever UNIONS what the passes above built, so an `mma_other` claim the
@@ -4320,6 +4332,87 @@ def _merge_college_school_twins(
         if forced_loser_ids is not None:
             forced_loser_ids.update(id(m) for m in members if m is not survivor)
     return out
+
+
+def _stored_team_ids(member: Any) -> Optional[tuple]:
+    """``(home_team_id, away_team_id)`` as already loaded, or ``None``. No lazy load."""
+    loaded = getattr(member, "__dict__", {})
+    pair = (loaded.get("home_team_id"), loaded.get("away_team_id"))
+    return pair if None not in pair and pair[0] != pair[1] else None
+
+
+def _merge_same_teams_twins(
+    clusters: list[list],
+    corner_flips: dict,
+    reversed_ids: set,
+    forced_loser_ids: set,
+) -> list[list]:
+    """Fold two rows bound to the same two teams, five minutes apart or less. #15604.
+
+    THE SHIP. Six finished games were stored twice and each was on the list twice:
+    "App State" and "Appalachian St" are one team, and no spelling rule here knew it.
+    Both rows already pointed at the same two `teams` rows. This asks that question,
+    the one :mod:`app.utils.duplicate_finished_events_guard` counts by: one league,
+    the same two team ids, a start within its window. A team plays one game at a time,
+    so the names are not needed, and no pair the guard counts is served twice.
+
+    Listed the other way round, a pair folds only when both rows are final on the one
+    score, and the dropped row's numbers are turned with it. Two final scores that
+    disagree stay two cards: one is wrong and this cannot say which.
+    """
+    listed: dict[tuple, list[tuple]] = {}
+    for index, members in enumerate(clusters):
+        own = [m for m in members if id(m) not in reversed_ids]
+        teams = {_stored_team_ids(m) for m in own}
+        leagues = {league_identity(loaded_sport_key(m)) or m.sport_id for m in own}
+        if len(teams) != 1 or None in teams or len(leagues) != 1:
+            continue
+        if _anchored_claim_group_status_is_known(members):
+            home_away = teams.pop()
+            start = min(m.commence_time for m in own)
+            listed.setdefault((leagues.pop(), frozenset(home_away)), []).append(
+                (start, index, home_away)
+            )
+
+    window = timedelta(seconds=FINISHED_DUPLICATE_WINDOW_SECONDS)
+    merged_into: dict[int, int] = {}
+    for games in listed.values():
+        games.sort(key=lambda game: game[:2])
+        while games:
+            near = [game for game in games if game[0] - games[0][0] <= window]
+            games = games[len(near):]
+            if len(near) < 2:
+                continue
+            rows = [m for _, i, _ in near for m in clusters[i] if id(m) not in reversed_ids]
+            best = max(rows, key=lambda m: (_is_final(m), twin_identity_rank(m)))
+            turned = [
+                m for _, i, home_away in near
+                if home_away != _stored_team_ids(best)
+                for m in clusters[i]
+            ]
+            survivor = _one_game_survivor(rows, frozenset(id(m) for m in turned))
+            flips = {
+                id(m): _corner_flip(m) for m in turned if _group_carries_oriented_readings([m])
+            }
+            if (
+                survivor is None
+                or None in flips.values()
+                or any(id(m) in reversed_ids for m in turned)
+            ):
+                continue
+            corner_flips.update(flips)
+            reversed_ids.update(id(m) for m in turned)
+            forced_loser_ids.update(
+                id(m) for _, i, _ in near for m in clusters[i] if m is not survivor
+            )
+            merged_into.update((i, near[0][1]) for _, i, _ in near)
+
+    if not merged_into:
+        return clusters
+    out: dict[int, list] = {}
+    for index, members in enumerate(clusters):
+        out.setdefault(merged_into.get(index, index), []).extend(members)
+    return list(out.values())
 
 
 def _multiday_cricket_cluster_key(members: list) -> Optional[tuple[str, str, str]]:
