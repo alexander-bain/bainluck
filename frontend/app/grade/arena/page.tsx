@@ -23,11 +23,12 @@ import {
 } from "@/lib/tasteArena/types";
 
 const PENDING_PAYOUT_KEYS_STORAGE = "taste_arena_pending_payout_keys";
+const PENDING_DEAL_KEYS_STORAGE = "taste_arena_pending_deal_keys";
 
-function readStoredPayoutKeys(): Record<string, string> {
+function readStoredKeys(storageName: string): Record<string, string> {
   if (typeof window === "undefined") return {};
   try {
-    const raw = window.sessionStorage.getItem(PENDING_PAYOUT_KEYS_STORAGE);
+    const raw = window.sessionStorage.getItem(storageName);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
@@ -36,13 +37,42 @@ function readStoredPayoutKeys(): Record<string, string> {
   }
 }
 
-function writeStoredPayoutKeys(map: Record<string, string>): void {
+function writeStoredKeys(storageName: string, map: Record<string, string>): void {
   if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.setItem(PENDING_PAYOUT_KEYS_STORAGE, JSON.stringify(map));
+    window.sessionStorage.setItem(storageName, JSON.stringify(map));
   } catch {
     // Storage blocked or unavailable; in-memory ref still covers this mount.
   }
+}
+
+/**
+ * The key a pair is asked for with, kept until that pair is on screen (#16313).
+ *
+ * The server answers a repeated key with the pair it already dealt. A reply can
+ * be lost while the page is loading or after Next, and the page can then be
+ * opened again, so the key has to outlive the page. One slot per grader and mode.
+ */
+function dealKeySlot(userId: number | null | undefined, freePlay: boolean): string {
+  return `${userId ?? "unknown"}:${freePlay ? "practice" : "wave"}`;
+}
+
+function keepDealKey(slot: string): string {
+  const stored = readStoredKeys(PENDING_DEAL_KEYS_STORAGE);
+  if (stored[slot]) return stored[slot];
+  const requestId =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? `next-${globalThis.crypto.randomUUID()}`
+      : `next-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  writeStoredKeys(PENDING_DEAL_KEYS_STORAGE, { ...stored, [slot]: requestId });
+  return requestId;
+}
+
+function dropDealKey(slot: string): void {
+  const stored = readStoredKeys(PENDING_DEAL_KEYS_STORAGE);
+  if (!stored[slot]) return;
+  delete stored[slot];
+  writeStoredKeys(PENDING_DEAL_KEYS_STORAGE, stored);
 }
 
 interface CompletedDuelSnapshot {
@@ -201,8 +231,10 @@ function TasteArenaShell() {
       pendingNextRequestIdRef.current = null;
     }
     const stashed = stashedNextDuelRef.current;
+    const dealSlot = dealKeySlot(userId, useFreePlay);
     if (stashed && Boolean(stashed.freePlay) === useFreePlay) {
       updateStashedNextDuel(null);
+      dropDealKey(dealSlot);
       setDuel(stashed.duel);
       activeDuelIdRef.current = stashed.duel.duel_id;
       setGuessA(stashed.guessA);
@@ -250,10 +282,7 @@ function TasteArenaShell() {
       ) {
         requestId = existingReq.requestId;
       } else {
-        requestId =
-          typeof globalThis.crypto?.randomUUID === "function"
-            ? `next-${globalThis.crypto.randomUUID()}`
-            : `next-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        requestId = keepDealKey(dealSlot);
         pendingNextRequestIdRef.current = {
           sessionGen: reqSessionGen,
           useFreePlay,
@@ -331,6 +360,7 @@ function TasteArenaShell() {
       if (stashedNextDuelRef.current?.duel.duel_id === next.duel_id) {
         updateStashedNextDuel(null);
       }
+      dropDealKey(dealSlot);
       setDuel(next);
       activeDuelIdRef.current = next.duel_id;
       setGuessA(null);
@@ -359,7 +389,7 @@ function TasteArenaShell() {
         setLoadingNext(false);
       }
     }
-  }, [freePlayMode, submitting, undoing, updateStashedNextDuel]);
+  }, [freePlayMode, submitting, undoing, updateStashedNextDuel, userId]);
 
   const resetSessionState = useCallback(() => {
     sessionGenRef.current += 1;
@@ -405,13 +435,19 @@ function TasteArenaShell() {
     resetSessionState();
     lastUserIdRef.current = userId !== undefined && userId !== null ? userId : null;
     setLoading(true);
+    // Kept until the pair is on screen: if this reply is lost, or the state read
+    // beside it fails, the next opening asks for the same pair (#16313).
+    const dealSlot = dealKeySlot(userId, false);
+    const firstRequestId = keepDealKey(dealSlot);
     Promise.all([
       adminFetchJSON<ArenaStateResponse>("/api/admin/taste-arena/state", secretRef.current, {
         cache: "no-store",
       }),
-      adminFetchJSON<NextDuelResponse>("/api/admin/taste-arena/next-duel", secretRef.current, {
-        cache: "no-store",
-      }),
+      adminFetchJSON<NextDuelResponse>(
+        `/api/admin/taste-arena/next-duel?client_request_id=${encodeURIComponent(firstRequestId)}`,
+        secretRef.current,
+        { cache: "no-store" },
+      ),
     ])
       .then(([stateRes, duelRes]) => {
         if (cancelled) return;
@@ -427,6 +463,7 @@ function TasteArenaShell() {
         }
         setArena(stateRes);
         setHasPreviousDuel(Boolean(stateRes.has_previous_duel));
+        dropDealKey(dealSlot);
         setDuel(duelRes);
         activeDuelIdRef.current = duelRes.duel_id;
         elapsedMsSoFarRef.current = 0;
@@ -707,7 +744,7 @@ function TasteArenaShell() {
   const handleMarkPaid = async (helper: OwnerHelperRow, amountCents: number) => {
     const reqIdentity = identityKeyRef.current;
     const keySlot = `${reqIdentity}:${helper.user_id}`;
-    const stored = readStoredPayoutKeys();
+    const stored = readStoredKeys(PENDING_PAYOUT_KEYS_STORAGE);
     let idempotencyKey = pendingPayoutKeysRef.current.get(keySlot) ?? stored[keySlot];
     if (!idempotencyKey) {
       idempotencyKey =
@@ -717,7 +754,7 @@ function TasteArenaShell() {
     }
     pendingPayoutKeysRef.current.set(keySlot, idempotencyKey);
     stored[keySlot] = idempotencyKey;
-    writeStoredPayoutKeys(stored);
+    writeStoredKeys(PENDING_PAYOUT_KEYS_STORAGE, stored);
 
     await adminFetchJSON("/api/admin/taste-arena/owner/mark-paid", secretRef.current, {
       method: "POST",
@@ -737,10 +774,10 @@ function TasteArenaShell() {
     if (pendingPayoutKeysRef.current.get(keySlot) === idempotencyKey) {
       pendingPayoutKeysRef.current.delete(keySlot);
     }
-    const latestStored = readStoredPayoutKeys();
+    const latestStored = readStoredKeys(PENDING_PAYOUT_KEYS_STORAGE);
     if (latestStored[keySlot] === idempotencyKey) {
       delete latestStored[keySlot];
-      writeStoredPayoutKeys(latestStored);
+      writeStoredKeys(PENDING_PAYOUT_KEYS_STORAGE, latestStored);
     }
     if (reqIdentity === identityKeyRef.current) {
       await loadOwnerOverview();
