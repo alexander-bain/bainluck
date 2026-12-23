@@ -216,12 +216,14 @@ def odds_market(*, anchor="default", rows=ODDS_ROWS, at=POLLED, meta_extra=None,
 
 
 def kalshi_market(*, mid=KALSHI_ID, ticker="KXSB-27", rows=KALSHI_ROWS,
-                  resolution_date=datetime(2027, 2, 14, 23, 30, tzinfo=timezone.utc), **kw):
+                  resolution_date=datetime(2027, 2, 14, 23, 30, tzinfo=timezone.utc),
+                  expiration_time=datetime(2029, 2, 13, 23, 30, tzinfo=timezone.utc), **kw):
     return _market(
         mid, "kalshi", ticker, "2027 Pro Football Champion",
         [_outcome(i, n, p, KALSHI_AT, external_id=t) for i, n, t, p in rows],
         metadata={"kalshi_event_ticker": ticker, "competition": "Pro Football"},
         resolution_date=resolution_date,
+        expiration_time=expiration_time,
         commence_time=datetime(2029, 2, 13, 23, 30, tzinfo=timezone.utc),
         **kw,
     )

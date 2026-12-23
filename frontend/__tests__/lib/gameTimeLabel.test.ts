@@ -141,7 +141,9 @@ describe("anti-drift: one home for the finished-game label", () => {
     expect(read(rel)).not.toMatch(/getTime\(\)\s*>\s*now\.getTime\(\)/);
   });
 
-  test("the word 'Yesterday' lives in exactly one lib module", () => {
+  // `lib/sports/dayRow.ts` (#14515) names a DAY: the pill on the Sports page's row
+  // of days and its closing line. It labels no game, so it is not a second copy.
+  test("the word 'Yesterday' labels a game in exactly one lib module", () => {
     const libDir = path.join(FRONTEND, "lib");
     const owners: string[] = [];
     const walk = (dir: string) => {
@@ -154,7 +156,7 @@ describe("anti-drift: one home for the finished-game label", () => {
       }
     };
     walk(libDir);
-    expect(owners).toEqual(["lib/gameTimeLabel.ts"]);
+    expect(owners).toEqual(["lib/gameTimeLabel.ts", "lib/sports/dayRow.ts"]);
   });
 });
 

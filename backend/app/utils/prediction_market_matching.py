@@ -26,6 +26,7 @@ from app.utils.sport_keys import (
     LLM_CATEGORY_TO_SPORT_PREFIX as _SPORT_CATEGORY_TO_KEY_PREFIX,
     get_sport_key_from_ticker as get_sport_prefix_from_ticker,
     is_kalshi_game_level_ticker,
+    is_kalshi_shadowed_futures_ticker,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,53 @@ TENNIS_MATCH_WINNER_PREFIXES = frozenset({
     # Kigali) linked by `pass1_ticker`, priced 65.5/34.5, and event 15324991's
     # blend held `polymarket` only. Both ITF doubles series stay out by scope.
     "kxitfmatch",
+})
+
+# #2460 — the FOURTH shape of the same bug. Cricket and darts also spell the
+# winner line ``…match``, so a linked, priced Kalshi winner wrote nothing into
+# the blend of its own match page: the tennis failure, on sports nobody had
+# listed yet.
+#
+# ENUMERATED for the reason tennis is, and each one READ AT THE VENUE rather
+# than off its letters (Kalshi public API, ``/markets?series_ticker=…``,
+# 2026-12-23). In all five, one event lists ONE BINARY LEG PER SIDE ("If <side>
+# wins the <A> vs <B> … match") and no third leg. A cricket tie or no-result
+# pays both legs half, which is what two sides of one blend can carry.
+OTHER_MATCH_WINNER_PREFIXES = frozenset({
+    "kxt20match",    # men's T20 cricket
+    "kxwt20match",   # women's T20 cricket
+    "kxodimatch",    # men's one-day cricket
+    "kxwodimatch",   # women's one-day cricket
+    "kxdartsmatch",  # darts
+})
+
+# The other half of the same decision: every Kalshi prefix this repo names that
+# ends in ``match`` or ``fight`` and is deliberately NOT a winner line. The
+# guard in `tests/test_winner_prefixes_outside_tennis_2460.py` holds the series
+# registry to these lists — a registered prefix with either suffix is a declared
+# winner or is named here — so the next one cannot be left out in silence.
+# Moving a prefix up is its own change: read its markets at the venue first.
+MATCH_OR_FIGHT_PREFIXES_KEPT_OUT_OF_THE_BLEND = frozenset({
+    # PROPS: the exact set score (see TENNIS_MATCH_WINNER_PREFIXES above).
+    "kxatpexactmatch", "kxwtaexactmatch",
+    # THREE-WAY, read the same morning: a French Top 14 rugby match lists a
+    # ``-TIE`` leg beside the two clubs. A draw-bearing series is a different
+    # admission from the two-sided ones above and was not made here.
+    "kxrugbyfra14match",
+    # NOT VERIFIED — read on 2026-12-23, and the venue listed no markets. The NRL
+    # is out of season; the KXBOXINGFIGHT series exists ("Boxing fight winner")
+    # but listed none, and the bout winner we hold is ``kxboxing``, admitted above.
+    "kxrugbynrlmatch", "kxboxingfight", "kxchessmatch", "kxsquashmatch",
+    "kxvolleyballmatch",
+    # NOT VERIFIED — ``…match`` series named in this repo's tests and fixtures
+    # whose markets were not read for this change. Rugby and multi-day cricket
+    # can be drawn, so do not assume two sides.
+    "kxcricketodimatch", "kxcplmatch", "kxtestmatch",
+    "kxwtestmatch", "kxcrickettestmatch", "kxcountychampmatch", "kxsshieldmatch",
+    "kxrugbyeslmatch", "kxrugbymlrmatch", "kxsixnationsmatch",
+    "kxttelitematch", "kxttstarmatch", "kxpplmatch",
+    "kxncaawvmatch", "kxtglmatch", "kxpickleballmatch",
+    "kxwrestlingmatch", "kxmixeddoublesmatch", "kxdaviscupmatch", "kxprescupmatch",
 })
 
 
@@ -264,7 +312,8 @@ def feeds_win_prob_blend(external_id: Optional[str]) -> bool:
     Admits team-sport game winners (prefix ends in ``game``), combat fight
     winners (``kxufcfight`` / ``kxboxing``) and racquet-sport match winners
     (``kxatpmatch`` / ``kxwtamatch`` / challenger + doubles variants, Laver Cup,
-    ITF singles ``kxitfwmatch`` / ``kxitfmatch``). Everything
+    ITF singles ``kxitfwmatch`` / ``kxitfmatch``), and the two-sided cricket and
+    darts match winners in ``OTHER_MATCH_WINNER_PREFIXES`` (#2460). Everything
     else — spreads, totals, player props, set winners, exact scores,
     method/round/distance combat props — is excluded. Replaces the old
     ``prefix.endswith("game")`` heuristic, which silently dropped every combat
@@ -276,6 +325,7 @@ def feeds_win_prob_blend(external_id: Optional[str]) -> bool:
         prefix.endswith("game")
         or prefix in COMBAT_FIGHT_WINNER_PREFIXES
         or prefix in TENNIS_MATCH_WINNER_PREFIXES
+        or prefix in OTHER_MATCH_WINNER_PREFIXES
     )
 
 
@@ -3574,6 +3624,39 @@ def filter_foreign_game_markets(markets, event_date):
     if not true_codes:
         return markets  # fail-open — can't establish the true game
     return [m for m, tc, _ in info if tc is None or tc in true_codes]
+
+
+def filter_shadowed_futures_markets(markets):
+    """Keep a season-long Kalshi market off one game's page (#2231).
+
+    Drops exactly the rows the matcher's Phase 1.5 pass would unlink, by the
+    same two tests: a Kalshi ticker whose game prefix is shadowed by a longer
+    futures prefix (the Home Run Derby under ``kxmlbhr``, a division winner
+    under ``kxnbapa``), and a name that is not one game's. That pass reads
+    ``status='open'`` rows only, so a resolved one keeps its ``event_id`` and
+    was still served on the finished game's page (#2362).
+
+    Nothing wider. "Not game-level" alone would take every market linked by
+    name under a ticker with no game prefix at all (``kxboxing`` bouts), and the
+    ticker test alone would take a per-game prop mis-filed in the futures map,
+    as ``kxnbaptsleader`` once was. Nothing is unlinked or written here: this
+    only decides what one page serves.
+    """
+    kept = []
+    for market in markets:
+        ticker = getattr(market, "external_id", None)
+        name = getattr(market, "name", None)
+        if (
+            getattr(market, "source", None) == "kalshi"
+            and isinstance(ticker, str)
+            and is_kalshi_shadowed_futures_ticker(ticker)
+            and not is_game_level_market(
+                name if isinstance(name, str) else "", external_id=ticker
+            )
+        ):
+            continue
+        kept.append(market)
+    return kept
 
 
 # #8884 — Kalshi suffixes a doubleheader's team-code with its game number:
