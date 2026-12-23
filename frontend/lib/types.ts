@@ -3637,6 +3637,9 @@ export interface EventConceptResponse {
     slug: string;
     name: string | null;
     domain?: string | null;
+    // #12430: the edition this page IS ("The Oscars 2027"). Null on a standing page
+    // ("The Masters"), absent on an envelope cached before the field existed.
+    edition?: CompetitionEdition | null;
     next_edition?: CompetitionEdition | null;
     last_edition?: CompetitionEdition | null;
   } | null;
