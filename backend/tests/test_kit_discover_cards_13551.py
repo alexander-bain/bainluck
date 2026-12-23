@@ -13,10 +13,12 @@ file over the website's, and put the printed fingerprint in both tests.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
+import itertools
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -243,39 +245,53 @@ def test_a_market_that_does_not_say_how_many_can_win_ends_with_its_first_winner(
     assert not _build(item)["fits"]
 
 
-def test_a_member_that_is_over_and_not_shown_is_left_out() -> None:
-    """Twelve teams, five printed: a sixth that is out must not come back as a chance."""
-    item = _item("bubble")
-    gone = _members(item)[6]
-    gone["status"] = "resolved"
-    gone["top_outcomes"][1].update(probability=0.0, rendered_percent=0)
-    answer = _build(item)
-    assert answer["fits"]
-    assert gone["short_label"] not in _words(answer)
-    assert len(answer["kit_card"]["body"]["marks"]) == 11
+HAS_ENDED = "An answer on this card already has its result"
 
 
-def test_one_settled_copy_of_a_market_speaks_for_every_copy() -> None:
-    for place in (0, 12):
-        item = _item("bubble")
-        twin = copy.deepcopy(item["data"]["items"][6])
-        twin["data"]["status"] = "resolved"
-        item["data"]["items"].insert(place, twin)
-        answer = _build(item)
-        assert answer["fits"]
-        assert twin["data"]["short_label"] not in _words(answer)
+def _over(member: dict[str, Any]) -> None:
+    member["status"] = "resolved"
+    member["top_outcomes"][1].update(probability=0.0, rendered_percent=0)
 
 
-def test_a_market_that_has_its_result_but_still_says_open_is_not_a_chance() -> None:
-    """Yes has won and No is priced at 1%: neither is a chance any more."""
-    item = _item("bubble")
-    won = _members(item)[6]
-    no, yes = won["top_outcomes"]
+def _says_open_but_yes_has_won(member: dict[str, Any]) -> None:
+    no, yes = member["top_outcomes"]
     yes.update(is_winner=True, probability=0.99, rendered_percent=99)
     no.update(probability=0.01, rendered_percent=1)
-    answer = _build(item)
-    assert answer["fits"] and won["short_label"] not in _words(answer)
 
+
+@pytest.mark.parametrize("ends", [_over, _says_open_but_yes_has_won])
+@pytest.mark.parametrize("copies", ["alone", "same id", "same name"])
+def test_a_finished_member_the_kit_would_draw_keeps_todays_card(
+    ends: Any, copies: str
+) -> None:
+    """Twelve teams, five printed today. The kit would draw a sixth, and it has its result.
+
+    One finished copy of a market speaks for every copy, wherever it stands.
+    """
+    for place in (0, 12):
+        item = _item("bubble")
+        ended = item["data"]["items"][6]
+        if copies != "alone":
+            ended = copy.deepcopy(ended)
+            item["data"]["items"].insert(place, ended)
+        if copies == "same name":
+            ended["data"]["id"] = 990_001
+        ends(ended["data"])
+        answer = _build(item)
+        assert (answer["fits"], answer["reason"]) == (False, HAS_ENDED)
+
+
+def test_a_finished_member_no_look_would_draw_changes_nothing() -> None:
+    item = _item("long_shots")
+    fourth = copy.deepcopy(item["data"]["items"][0])
+    fourth["data"].update(id=990_002, name="Will the old mill turn again?")
+    fourth["data"]["top_outcomes"][0].update(id=990_003, is_winner=True)
+    fourth["data"]["top_outcomes"][1].update(id=990_004)
+    item["data"]["items"].append(fourth)
+    assert _build(item) == _build(_item("long_shots"))
+
+
+def test_a_shown_member_that_has_ended_keeps_todays_card() -> None:
     shown = _item("countdown")
     _members(shown)[1]["top_outcomes"][1]["is_winner"] = True
     assert _build(shown)["reason"] == "A member of this card already has its result"
@@ -283,6 +299,138 @@ def test_a_market_that_has_its_result_but_still_says_open_is_not_a_chance() -> N
     one_answer = _item("axis")
     _members(one_answer)[0]["top_outcomes"][2]["is_winner"] = True
     assert not _build(one_answer)["fits"]
+
+
+# -- cards of the real producer, from made-up markets ---------------------------
+
+STALLS = ("Glass kiosk", "Paper kiosk", "Straw kiosk")
+DAYS = ("Apr 5, 2020", "May 7, 2020", "Jun 9, 2020")
+
+
+def _market(
+    n: int, name: str, answers: dict[str, float], **more: Any
+) -> dict[str, Any]:
+    return {
+        "id": n,
+        "name": name,
+        "status": "open",
+        "resolution_date": "2020-08-01T12:00:00Z",
+        "outcome_count": len(answers),
+        "top_outcomes": [
+            {"id": n * 100 + i, "name": answer, "probability": chance}
+            for i, (answer, chance) in enumerate(answers.items())
+        ],
+        **more,
+    }
+
+
+def _served(
+    monkeypatch: pytest.MonkeyPatch,
+    markets: list[dict[str, Any]],
+    query: dict[str, Any],
+    histories: dict[int, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """The markets as the feed serves them in one round-up card."""
+    from app.utils import container_machinery as machinery
+    from app.utils.roundup_containers import RoundupProducer, compose_roundup_feed_item
+
+    monkeypatch.setattr(machinery, "_default_art_resolver", InventedPictures)
+    sections = [{"key": "fair", "title": "At the fair", "atom_query": query}]
+    definition = {
+        "slug": "fair",
+        "name": "The fair",
+        "title": "The fair",
+        "rule": {"sections": sections, "card_rows": 3},
+    }
+    snapshot = {"markets": markets, "market_histories": histories}
+    made = asyncio.run(
+        machinery.produce_container_machinery(snapshot, definition, now=NOW)
+    )
+    producer = RoundupProducer(
+        slug="fair", name="The fair", kicker="Fair", footer="", produce=lambda _: None
+    )
+    return json.loads(json.dumps(compose_roundup_feed_item(producer, made)))
+
+
+@pytest.mark.parametrize("raw", [0.0051, 0.006, 0.0099, 0.01, 0.0101])
+@pytest.mark.parametrize("place", range(3))
+def test_a_history_row_is_judged_by_the_raw_price_of_its_own_market(
+    monkeypatch: pytest.MonkeyPatch, place: int, raw: float
+) -> None:
+    """A history row is made again from its rounded percent: 0.6% is 0.01 there."""
+    chances = [0.06, 0.08, 0.18]
+    chances[place] = raw
+    markets = [
+        _market(n, f"{stall} opens", {"Yes": chance, "No": 1 - chance})
+        for n, (stall, chance) in enumerate(zip(STALLS, chances), 1)
+    ]
+    histories = {}
+    for outcome in (o for m in markets for o in m["top_outcomes"]):
+        now = outcome["probability"]
+        before = now + (0.2 if outcome["name"] == "Yes" else -0.2)
+        histories[outcome["id"]] = [
+            {"timestamp": (NOW - timedelta(days=1)).isoformat(), "probability": before},
+            {"timestamp": NOW.isoformat(), "probability": now},
+        ]
+    query = {"kind": "market_history", "min_items": 3, "max_outcomes": 3}
+    item = _served(monkeypatch, markets, query, histories)
+    card = item["data"]["roundup"]["machinery_card"]
+    assert card["form_id"] == "probability_history_chart"
+    assert min(r["probability"] for r in card["rows"]) == 0.01
+    answer = _build(item)
+    assert answer["fits"] is (raw >= 0.01)
+    assert ("1 in 100" in _words(answer)) is (raw >= 0.01)
+
+
+@pytest.mark.parametrize(
+    "chances", [(0.06, 0.08, 0.18), (0.78, 0.88, 0.94), (0.975, 0.986, 0.995)]
+)
+def test_a_decided_date_keeps_todays_card_and_is_not_quietly_left_out(
+    monkeypatch: pytest.MonkeyPatch, chances: tuple[float, ...]
+) -> None:
+    """Three markets with three dates each: nine tiles, and one of them has its result."""
+    markets = [
+        _market(
+            n,
+            f"{stall} opens by...?",
+            dict(sorted(zip(DAYS, chances), key=lambda day: -day[1])),
+            mutually_exclusive=False,
+        )
+        for n, stall in enumerate(STALLS, 1)
+    ]
+    served = _served(monkeypatch, markets, {"kind": "markets", "max_outcomes": 3}, {})
+    open_card = _build(served)
+    assert (open_card["fits"], open_card["variant"]) == (True, "dated_tiles")
+    assert len(_printed(open_card)) == 9
+
+    won, lost = {"is_winner": True}, {"is_winner": False, "probability": 0.0}
+    for n, day, result in itertools.product(range(3), range(3), (won, lost)):
+        item = copy.deepcopy(served)
+        market = _members(item)[n]
+        market["top_outcomes"][day].update(result)
+        answer = _build(item)
+        assert not answer["fits"] and "already has its result" in answer["reason"]
+
+        # The same result, told only by a second copy or hidden behind the market's ladder.
+        told_elsewhere = copy.deepcopy(served)
+        twin = {"type": "futures", "data": {**market, "id": 990_005}}
+        told_elsewhere["data"]["items"].append(twin)
+        assert not _build(told_elsewhere)["fits"]
+        market["discover_card"] = {
+            "threshold_points": [
+                {"label": d, "probability": c} for d, c in zip(DAYS, chances)
+            ]
+        }
+        assert not _build(item)["fits"]
+
+    # An answer without a date is no tile, so its result changes nothing.
+    item = copy.deepcopy(served)
+    never = {"id": 990_006, "name": "Never", "probability": 0.0, "is_winner": False}
+    _members(item)[0]["top_outcomes"].append(never)
+    assert _build(item)["kit_card"] == open_card["kit_card"]
+
+
+# -- "1 in N" -------------------------------------------------------------------
 
 
 def _tried(trial: dict[str, Any]) -> dict[str, Any]:
@@ -303,15 +451,27 @@ def _tried(trial: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+@pytest.fixture
+def cards_own_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The address reads the real clock. The invented cards live at their own time."""
+    build = kit.kit_cards_for_discover
+
+    def at_their_time(cards: Any, *, now: datetime, resolver: Any) -> Any:
+        assert now.tzinfo is not None
+        return build(cards, now=NOW, resolver=resolver)
+
+    monkeypatch.setattr(kit, "kit_cards_for_discover", at_their_time)
+    monkeypatch.setattr(kit, "discover_art_resolver", InventedPictures)
+
+
 def test_one_in_n_is_drawn_for_open_chances_of_a_true_1_percent_and_no_others(
-    monkeypatch: pytest.MonkeyPatch,
+    cards_own_time: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Through the address's own function, one row changed at a time, in each of three places.
 
     0.4%, 0.6% and 0.99% all print as 1%, and none of them is "1 in 100". A row whose own
     outcome has won shows a result on today's card; another winner of its field does not count.
     """
-    monkeypatch.setattr(kit, "discover_art_resolver", InventedPictures)
     monkeypatch.setattr(
         "app.routes.containers.KIT_DISCOVER_MAX_CARDS", len(SET["trials"])
     )
@@ -527,7 +687,7 @@ ADDRESS = "/api/containers/preview/kit-discover"
 
 
 @pytest.fixture
-def owner(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+def owner(cards_own_time: None, monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     """Who is asking. Flip ``is_owner`` to ask as somebody else."""
     who = {"is_owner": True}
 
@@ -535,7 +695,6 @@ def owner(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
         return who["is_owner"]
 
     monkeypatch.setattr("app.routes.admin_utils._check_admin_auth", check)
-    monkeypatch.setattr(kit, "discover_art_resolver", InventedPictures)
     return who
 
 

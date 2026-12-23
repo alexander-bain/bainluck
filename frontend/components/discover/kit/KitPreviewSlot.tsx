@@ -7,12 +7,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentType,
   type ReactNode,
 } from "react";
-import { kitPreview, sentCard } from "@/lib/discover/kitPreview";
+import { kitPreview, sentCard, type KitCardProps } from "@/lib/discover/kitPreview";
 import { buildRoundupCardModel } from "@/lib/discover/roundupCard";
 import type { FeedBundleData, FeedItem } from "@/lib/types";
 import { admitCollectionRef } from "../shared";
+import type { KitV1CardSpec } from "./types";
 
 const no = () => false;
 
@@ -25,8 +27,13 @@ export function useKitWaiting(): boolean {
 }
 
 /** A card whose look today says something the kit has no place for. */
-function staysToday(item: FeedItem): boolean {
-  const { kind, title, roundup, deadline_family, collection_ref } = item.data as FeedBundleData;
+function staysToday({
+  kind,
+  title,
+  roundup,
+  deadline_family,
+  collection_ref,
+}: FeedBundleData): boolean {
   if (kind !== "roundup") return Boolean(deadline_family);
   // Today a round-up without a page to open is not drawn at all.
   if (!admitCollectionRef(collection_ref)) return true;
@@ -37,9 +44,14 @@ function staysToday(item: FeedItem): boolean {
 }
 
 interface KitPreviewSlotProps {
-  item: FeedItem;
-  positionIndex?: number;
-  onDismiss?: () => void;
+  headline: FeedItem["headline"];
+  data: FeedBundleData;
+  /** The kit card. `openAll` puts today's card in its place, with every member showing. */
+  kit: (
+    KitPreviewCard: ComponentType<KitCardProps>,
+    spec: KitV1CardSpec,
+    openAll: () => void,
+  ) => ReactNode;
   /** Today's card. `open` draws it with every member showing. */
   today: (open: boolean) => ReactNode;
 }
@@ -54,10 +66,13 @@ export function KitPreviewSlot(props: KitPreviewSlotProps) {
   return on ? <OwnerSlot {...props} /> : <>{props.today(false)}</>;
 }
 
-function OwnerSlot({ item, positionIndex, onDismiss, today }: KitPreviewSlotProps) {
+function OwnerSlot({ headline, data, kit, today }: KitPreviewSlotProps) {
   const box = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState(false);
-  const sent = useMemo(() => (staysToday(item) ? null : sentCard(item)), [item]);
+  const sent = useMemo(
+    () => (staysToday(data) ? null : sentCard({ headline, data })),
+    [headline, data],
+  );
   const spec = useSyncExternalStore(
     kitPreview.subscribe,
     () => kitPreview.lookFor(sent),
@@ -73,13 +88,7 @@ function OwnerSlot({ item, positionIndex, onDismiss, today }: KitPreviewSlotProp
     <div ref={box}>
       {spec && Card && !opened ? (
         <TodayOnError today={today(false)}>
-          <Card
-            spec={spec}
-            item={item}
-            positionIndex={positionIndex}
-            onDismiss={onDismiss}
-            onOpenAll={() => setOpened(true)}
-          />
+          {kit(Card, spec, () => setOpened(true))}
         </TodayOnError>
       ) : (
         today(opened)

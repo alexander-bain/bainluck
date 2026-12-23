@@ -211,7 +211,9 @@ function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFo
         {item.type === "concept" && <ConceptCard data={item.data as FeedConceptData} liked={liked} setLiked={setLikedWithTracking} onDismiss={handleLessLike} onDetailClick={() => trackAction("detail_click")} onShare={() => trackAction("share")} />}
         {/* #13551 — behind the owner's `?kit=1` a grouped card can wear its Kit
             v1 look. For everybody else the slot draws exactly the card below. */}
-        {item.type === "bundle" && <KitPreviewSlot item={item} positionIndex={positionIndex} onDismiss={onDismiss} today={(open) =>
+        {item.type === "bundle" && <KitPreviewSlot headline={item.headline} data={item.data as FeedBundleData} kit={(KitPreviewCard, spec, openAll) => (
+          <KitPreviewCard item={item} spec={spec} positionIndex={positionIndex} onDismiss={onDismiss} onOpenAll={openAll} />
+        )} today={(open) =>
         item.type === "bundle" && (item.data as FeedBundleData).kind === "roundup" ? (
           // #10357 — a round-up draws only from its own served contract and
           // opens only its own served container; it never falls through to the

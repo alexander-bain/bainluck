@@ -1062,11 +1062,14 @@ export function KitCardRenderer({
   spec,
   forceLargeText = false,
   alignScale = false,
+  note,
 }: {
   spec: KitV1CardSpec;
   forceLargeText?: boolean;
   /** Ends the scale under the bars where the bars end. The Discover preview asks for it. */
   alignScale?: boolean;
+  /** Goes under the heading. The Discover preview says here why a card is in the feed. */
+  note?: React.ReactNode;
 }) {
   const parsed = parseKitCardV1(spec);
   if (!parsed || !parsed.layout || !parsed.body) {
@@ -1108,6 +1111,7 @@ export function KitCardRenderer({
           {parsed.stat_caption}
         </p>
       )}
+      {note}
 
       <div className="mt-3">
         {parsed.layout === "stack" && (

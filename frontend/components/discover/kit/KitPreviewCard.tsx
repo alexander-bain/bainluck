@@ -3,12 +3,14 @@
 import Link from "next/link";
 import type { ComponentProps } from "react";
 import { publicContainerSlug } from "@/lib/collections";
+import { forYouCue, type ForYouCue } from "@/lib/discover/forYouCue";
 import type { KitCardProps } from "@/lib/discover/kitPreview";
 import { kitSpokenLabel } from "@/lib/discover/kitSpokenLabel";
-import type { FeedBundleData } from "@/lib/types";
+import type { FeedBundleData, FeedFuturesData } from "@/lib/types";
 import { BundleActionBar } from "../BundleActionBar";
-import { bundleExpandLabel } from "../constants";
+import { bundleExpandLabel, bundleSeatCount } from "../constants";
 import {
+  ForYouChip,
   admitCollectionRef,
   rememberThemeCollectionReturn,
   type AdmittedCollectionRef,
@@ -65,6 +67,27 @@ function actionBarProps(
 }
 
 /**
+ * The "For you" marks today's card prints in its rows, once each, with the names
+ * of the rows they are for. A mark on every row speaks for the card: no names.
+ */
+function cuesOfToday({ kind, items }: FeedBundleData): { cue: ForYouCue; names: string }[] {
+  // Today a round-up prints no mark.
+  const rows = kind === "roundup" ? [] : items.slice(0, bundleSeatCount(items.length));
+  const found = new Map<string, { cue: ForYouCue; names: string[] }>();
+  for (const row of rows) {
+    const cue = row.type === "futures" ? forYouCue(row) : null;
+    if (!cue) continue;
+    const mark = found.get(cue.label) ?? { cue, names: [] };
+    mark.names.push((row.data as FeedFuturesData).name);
+    found.set(cue.label, mark);
+  }
+  return Array.from(found.values(), ({ cue, names }) => ({
+    cue,
+    names: names.length === rows.length ? "" : names.join(" · "),
+  }));
+}
+
+/**
  * The Kit v1 look of one grouped Discover card (#13551), for the owner only.
  *
  * The whole card opens the page today's card opens. A set without a page keeps
@@ -73,9 +96,26 @@ function actionBarProps(
 export function KitPreviewCard({ spec, item, positionIndex, onDismiss, onOpenAll }: KitCardProps) {
   const data = item.data as FeedBundleData;
   const page = admitCollectionRef(data.collection_ref);
-  const spoken = kitSpokenLabel(spec);
+  const cues = cuesOfToday(data);
+  const spoken = [
+    kitSpokenLabel(spec),
+    ...cues.map(({ cue, names }) =>
+      `In your feed because: ${cue.label.toLowerCase()}${names && ` (${names})`}.`,
+    ),
+  ].join(" ");
+  const face = (
+    <KitCardRenderer
+      spec={spec}
+      alignScale
+      note={cues.map(({ cue, names }) => (
+        <p key={cue.label} className="mt-1.5 text-xs leading-snug text-kit-secondary">
+          <ForYouChip cue={cue} /> {names}
+        </p>
+      ))}
+    />
+  );
   return (
-    <div data-testid="kit-preview-card" data-kit-layout={spec.layout}>
+    <div data-testid="kit-preview-card" data-kit-look={spec.layout}>
       {page ? (
         <Link
           href={page.href}
@@ -83,12 +123,12 @@ export function KitPreviewCard({ spec, item, positionIndex, onDismiss, onOpenAll
           onClick={() => rememberThemeCollectionReturn(data.id, false)}
           className="block rounded-2xl no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--series-1)]"
         >
-          <KitCardRenderer spec={spec} alignScale />
+          {face}
         </Link>
       ) : (
         <>
           <div role="group" aria-label={spoken}>
-            <KitCardRenderer spec={spec} alignScale />
+            {face}
           </div>
           <button
             type="button"

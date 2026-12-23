@@ -8,7 +8,7 @@
 import { createHash } from "crypto";
 import { readFileSync } from "fs";
 import { join } from "path";
-import type { FeedItem } from "@/lib/types";
+import type { FeedBundleData, FeedItem } from "@/lib/types";
 import INVENTED from "../fixtures/kitDiscover13551.json";
 
 type Answer = { fits: boolean; layout: string | null; kit_card: Record<string, unknown> | null };
@@ -47,6 +47,12 @@ function tried(trial: Trial): FeedItem {
   if (trial.won === "shown") shown.is_winner = true;
   if (trial.won === "other") outcomes.find((o) => o !== shown)!.is_winner = true;
   return item;
+}
+/** What the page sends for a card. */
+function bodyOf(item: FeedItem): string {
+  const { sentCard } =
+    require("@/lib/discover/kitPreview") as typeof import("@/lib/discover/kitPreview");
+  return sentCard(item)!.body;
 }
 const FITTING = CARDS.filter((c) => c.answer.fits).map((c) => c.case);
 
@@ -200,7 +206,7 @@ describe("the owner's page", () => {
     await page.pass(100);
     expect(page.askForKitCards).toHaveBeenCalledTimes(1);
     for (const { item, answer } of CARDS) {
-      expect(page.kit(item)?.getAttribute("data-kit-layout") ?? null).toBe(answer.layout);
+      expect(page.kit(item)?.getAttribute("data-kit-look") ?? null).toBe(answer.layout);
       if (!answer.fits) {
         const inside = page.card(item).querySelector("[data-card-form] > div")!.innerHTML;
         const before = today.get(idOf(item))!.querySelector("[data-card-form]")!.innerHTML;
@@ -270,11 +276,9 @@ describe("the owner's page", () => {
 
 describe("what the server judges by", () => {
   it("every raw chance and every result is sent as the page holds it", () => {
-    const { sentCard } =
-      require("@/lib/discover/kitPreview") as typeof import("@/lib/discover/kitPreview");
     for (const trial of SET.trials) {
       const held = tried(trial).data as Record<string, any>;
-      const sent = JSON.parse(sentCard(tried(trial))!.body).data;
+      const sent = JSON.parse(bodyOf(tried(trial))).data;
       const { machinery_card: card, rows } = sent.roundup;
       expect(card.rows).toEqual(held.roundup.machinery_card.rows);
       expect(card.rows[trial.place].probability).toBe(trial.raw);
@@ -348,6 +352,94 @@ describe("a card that says more today than a kit card can", () => {
     const page = await open([item]);
     await page.pass(100);
     expect(page.card(item).textContent).toBe("");
+  });
+});
+
+describe("why a card is in the reader's feed", () => {
+  const MOVED_UP = {
+    personalized: true,
+    multiplier: 1.35,
+    personalization_reasons: ["your_team:0.35"],
+  };
+  const MOVED_DOWN = {
+    ...MOVED_UP,
+    multiplier: 0.9,
+    personalization_reasons: ["your_team:0.35", "sport_suppress:-0.50"],
+  };
+  const membersOf = (item: FeedItem) => (item.data as FeedBundleData).items;
+  const nameOf = (member: FeedItem) => (member.data as { name: string }).name;
+  const marksIn = (card: Element | null) =>
+    Array.from(card?.querySelectorAll('[data-testid="for-you-cue"]') ?? []);
+
+  /** An invented card with the members in these places moved in this reader's feed. */
+  function moved(name: string, places: number[], how: object = MOVED_UP): FeedItem {
+    const { item } = named(name);
+    places.forEach((place) => Object.assign(membersOf(item)[place], how));
+    return item;
+  }
+
+  async function bothLooks(item: FeedItem) {
+    const today = (await todayOf([item])).get(idOf(item))!;
+    const page = await open([item]);
+    await page.pass(100);
+    const kit = page.kit(item)!;
+    expect(kit).not.toBeNull();
+    return { today, kit };
+  }
+
+  it("the mark is on the same member as today, with the same words", async () => {
+    for (const place of [0, 1, 2]) {
+      const item = moved("tiles", [place]);
+      const name = nameOf(membersOf(item)[place]);
+      const { today, kit } = await bothLooks(item);
+      const [before, ...others] = marksIn(today);
+      expect(others).toEqual([]);
+      expect(before.closest("a")!.querySelector('[data-testid="compact-row-title"]')!.textContent).toBe(name);
+      expect(marksIn(kit).map((mark) => mark.outerHTML)).toEqual([before.outerHTML]);
+      expect(marksIn(kit)[0].parentElement!.textContent).toBe(`Your team ${name}`);
+      expect(kit.querySelector("[aria-label]")!.getAttribute("aria-label")).toContain(
+        `In your feed because: one of your teams (${name}).`,
+      );
+      shut();
+    }
+  });
+
+  it("a mark on every row is printed once, for the whole card", async () => {
+    const { today, kit } = await bothLooks(moved("tiles", [0, 1, 2]));
+    expect(marksIn(today)).toHaveLength(3);
+    expect(marksIn(kit)).toHaveLength(1);
+    expect(marksIn(kit)[0].parentElement!.textContent!.trim()).toBe("Your team");
+  });
+
+  it("no mark where today's card has none", async () => {
+    // A member today's card shows only after "All N markets".
+    const long = named("tiles").item;
+    const extra = [1, 2, 3].map((n) => {
+      const member = copyOf(membersOf(long)[0]);
+      Object.assign(member.data, { id: 90_000 + n, name: `Spare market ${n}` });
+      return member;
+    });
+    Object.assign(extra[2], MOVED_UP);
+    membersOf(long).push(...extra);
+    for (const item of [long, moved("tiles", [0, 1, 2], MOVED_DOWN), named("tiles").item]) {
+      const { today, kit } = await bothLooks(item);
+      expect(marksIn(today)).toEqual([]);
+      expect(marksIn(kit)).toEqual([]);
+      expect(kit.innerHTML).not.toContain("In your feed because");
+      shut();
+    }
+  });
+
+  it.each(FITTING)("%s: marked when today's card is, and only then", async (name) => {
+    const everyone = membersOf(named(name).item).map((_, place) => place);
+    const { today, kit } = await bothLooks(moved(name, everyone));
+    expect(marksIn(kit).length > 0).toBe(marksIn(today).length > 0);
+  });
+
+  it("the reader's own reasons are never sent", () => {
+    const body = bodyOf(moved("tiles", [0, 1]));
+    expect(body).toBe(bodyOf(named("tiles").item));
+    expect(body).not.toContain("personaliz");
   });
 });
 
@@ -453,7 +545,7 @@ describe("what the server cannot vouch for", () => {
     });
     await page.pass(100);
     const kit = page.kit(item)!;
-    expect(kit.getAttribute("data-kit-layout")).toBe("calendar");
+    expect(kit.getAttribute("data-kit-look")).toBe("calendar");
     expect(kit.querySelector("[aria-label]")!.getAttribute("aria-label")).toContain("Mar 3 12%. Mar 4 20%");
   });
 });

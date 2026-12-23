@@ -112,20 +112,23 @@ function sentMember(member: FeedItem): object {
   return { type: "event", data: { ...game, source_mark: data.source_mark } };
 }
 
-/** The card the page holds, ready to send. Null when it is not a readable grouped card. */
-export function sentCard(item: FeedItem): SentCard | null {
+/**
+ * The card the page holds, ready to send. Null when it is not a readable grouped
+ * card. Why a card is in this reader's feed is not part of it, and is never sent.
+ */
+export function sentCard(card: Pick<FeedItem, "headline" | "data">): SentCard | null {
   try {
-    const data = item.data as FeedBundleData;
+    const data = card.data as FeedBundleData;
     const rows = [...(data.roundup?.rows ?? []), ...(data.roundup?.machinery_card?.rows ?? [])];
     const printedGames = new Set<unknown>(rows.map((row) => row.event_id));
     const members = data.items.filter((m) => m.type !== "event" || printedGames.has(idOf(m)));
-    const card = {
-      type: item.type,
-      headline: item.headline,
+    const sent = {
+      type: "bundle",
+      headline: card.headline,
       data: { ...data, items: members.map(sentMember) },
     };
     const cast = members.map((m) => `${m.type} ${idOf(m)}`);
-    const body = JSON.stringify(card, (key, value) => {
+    const body = JSON.stringify(sent, (key, value) => {
       if (NOT_SENT.has(key)) return undefined;
       if (key === "status" ? IS_OVER.test(String(value)) : value && RESULT_MARKS.has(key)) {
         cast.push(`${key} ${String(value)}`);
