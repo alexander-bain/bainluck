@@ -4134,8 +4134,8 @@ def _todays_final_order_key(armed: bool, status_order, upcoming_order, now: date
 
     `completed`/`closed` only: a `suspended` row has no result to show. Today
     is the Eastern day, from the route's own `now` (`_intent_day_order_key`),
-    widened by #10186 to the last `_RECENT_FINAL_LOOKBACK` so a night game is
-    still "today's final" the morning after (`_recent_final_window_start`).
+    widened to yesterday's (#10186, #11654) so a result is still lifted the
+    morning after (`_recent_final_window_start`).
     Armed for a club query (the TEAMS card has a row, #8942's test); None
     otherwise, and the SQL is then unchanged.
     """
@@ -4144,8 +4144,8 @@ def _todays_final_order_key(armed: bool, status_order, upcoming_order, now: date
     # The window as two UTC instants, not a per-row `timezone()` cast: the same
     # rows, a range the `commence_time` index can serve, and no `timezone` token
     # for #5688's named-day guard to mistake for its own key. It opens at
-    # `_recent_final_window_start` (#10186: today's Eastern day OR the last
-    # `_RECENT_FINAL_LOOKBACK`, so last night's game survives midnight ET).
+    # `_recent_final_window_start` (#11654: the start of yesterday's Eastern
+    # day, so yesterday's result survives the night).
     eastern = ZoneInfo(_EASTERN_TZ_NAME)
     today = now.astimezone(eastern).date()
     day_start = _recent_final_window_start(now)
@@ -47297,26 +47297,20 @@ def _eastern_day_start(now: datetime) -> datetime:
     return datetime.combine(now.astimezone(tz).date(), datetime.min.time(), tzinfo=tz)
 
 
-#: #10186: how far back a finished game still counts as "today's final". The
-#: Eastern calendar day alone (#9211) dropped a night game at midnight ET:
-#: Steelers at Browns, TNF, kicked off 2026-10-02 00:15Z (8:15 PM ET) and ended
-#: ~03:30Z; at 09:55Z `steelers` printed 13 upcoming games first and the 27–24
-#: result as card 16, and the dropdown left it out. 18 h keeps an 8:15 PM ET
-#: kickoff lifted until 2:15 PM ET / 11:15 AM PT the next day, the morning after
-#: in every US time zone, and lets go before that evening's games. The day rule
-#: still holds on its own, so an afternoon final is unchanged.
-_RECENT_FINAL_LOOKBACK = timedelta(hours=18)
-
-
 def _recent_final_window_start(now: datetime) -> datetime:
-    """Where "today's final" opens: Eastern midnight or `now - 18 h`, the EARLIER.
+    """Where "today's final" opens: midnight of the PREVIOUS Eastern day (#11654).
 
     One instant shared by /search's `_todays_final_order_key` and the dropdown's
     `_lead_team_todays_final_query`, so the two agree about which game counts.
-    The earlier of the two, so the window only ever WIDENS #9211's day: a game
-    that finished today is still lifted, and last night's game is too.
+    #9211's today-only day dropped a night game at midnight ET (#10186), and the
+    18 h lookback that fixed it still let go of a 1 PM ET kickoff at 7 AM ET the
+    next morning: on Monday `Buccaneers` printed 10 upcoming games above
+    Sunday's 43–13 win. Yesterday's result stays until today ends.
     """
-    return min(_eastern_day_start(now), now - _RECENT_FINAL_LOOKBACK)
+    yesterday = _eastern_day_start(now).date() - timedelta(days=1)
+    return datetime.combine(
+        yesterday, datetime.min.time(), tzinfo=ZoneInfo(_EASTERN_TZ_NAME)
+    )
 
 
 def _lead_team_todays_final_query(
@@ -47335,8 +47329,8 @@ def _lead_team_todays_final_query(
 
     The `_lead_team_next_match_query` predicate (team id OR exact name, never a
     LIKE, for the reasons that docstring measured) over a window that opens at
-    `_recent_final_window_start` (midnight Eastern, or 18 h back when that is
-    earlier — #10186) and closes at `now`. Priced before it was chosen: EXPLAIN
+    `_recent_final_window_start` (midnight Eastern yesterday, #11654) and
+    closes at `now`. Priced before it was chosen: EXPLAIN
     ANALYZE on production 2026-09-27 for Kansas City Chiefs, 1.5 ms execution /
     0.5 ms planning, a BitmapAnd of `ix_events_status_commence` with the four
     team indexes. No text predicate, so #4506's generic-plan pathology does not

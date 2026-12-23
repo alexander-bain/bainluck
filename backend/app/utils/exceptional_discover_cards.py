@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Mapping, Sequence
+from enum import Enum
+from functools import lru_cache
+from typing import Any, Final, Mapping, Sequence
 
+from app.utils.capture_census import NO_VOLUME_SOURCES
 from app.utils.daily_label_set import is_placeholder_card_text
 from app.utils.graded_card import (
     is_complement_pair,
@@ -1178,6 +1181,268 @@ _LOCAL_MAYOR_RE = re.compile(
 )
 _DISTRICT_CODE_RE = re.compile(r"\b[A-Z]{2}-\d{1,2}\b")
 
+# Foreign national elections (#16380).
+#
+# A title is first put in one standard form, then read by one set of rules, so
+# "France's presidential race" and "the presidential race in France" cannot get
+# different answers. In that form every country is "@", "the" is dropped, and the
+# country comes before the election or the office: "@ presidential race".
+#
+# A country name is never enough by itself. "Georgia" is left out of the list
+# because US presidential markets name the state. Its parliamentary elections are
+# still caught, since no US state has a parliament.
+_FOREIGN_COUNTRY = (
+    # The word in front matters when the country comes last: "President of South
+    # Korea". A US state cannot match, because a country has to follow it.
+    r"(?:(?:north(?:ern)?|south(?:ern)?|d\.?\s?r\.?|"
+    r"(?:democratic\s+)?republic\s+of(?:\s+the)?)\s+)?"
+    r"(?:afghan(?:istan)?|albanian?|algerian?|andorran?|angolan?|"
+    r"antigua(?:\s+and\s+barbuda)?|argentin(?:a|e|ian)|armenian?|australian?|"
+    r"austrian?|azerbaijani?|bahamas|bahamian|bahraini?|bangladeshi?|"
+    r"barbad(?:os|ian)|belarus(?:ian)?|belgi(?:um|an)|belize(?:an)?|benin(?:ese)?|"
+    r"bhutan(?:ese)?|bolivian?|bosnian?(?:\s+and\s+herzegovina)?|botswana|"
+    r"brazil(?:ian)?|brit(?:ain|ish)|brunei|bulgarian?|burkina\s+faso|burundi(?:an)?|"
+    r"cabo\s+verde|cape\s+verde(?:an)?|cambodian?|cameroon(?:ian)?|canad(?:a|ian)|"
+    r"central\s+african(?:\s+republic)?|chad(?:ian)?|chile(?:an)?|chin(?:a|ese)|"
+    r"colombian?|comor(?:os|ian)|congo(?:lese)?|costa\s+rican?|c[oô]te\s+d['’]ivoire|"
+    r"ivory\s+coast|ivorian|croat(?:ia|ian)|cuban?|cypr(?:us|iot)|czech\s+republic|"
+    r"czech(?:ia)?|danish|denmark|djibouti(?:an)?|dominican?(?:\s+republic)?|"
+    r"dutch|ecuador(?:ian|ean)?|egypt(?:ian)?|el\s+salvador|salvadoran|"
+    r"(?<!new\s)england|english|equatorial\s+guinea|eritrean?|estonian?|eswatini|"
+    r"ethiopian?|european\s+union|fiji(?:an)?|finland|finnish|france|french|"
+    r"gabon(?:ese)?|gambian?|georgian|germany?|german|ghana(?:ian)?|greece|greek|"
+    r"grenad(?:a|ian)|guatemalan?|guinea(?:[-\s]bissau|n)?|guyan(?:a|ese)|haiti(?:an)?|"
+    r"hondura(?:s|n)|hong\s+kong|hungar(?:y|ian)|iceland(?:ic)?|indian?|"
+    r"indonesian?|iran(?:ian)?|iraqi?|ireland|irish|israeli?|ital(?:y|ian)|"
+    r"jamaican?|japan(?:ese)?|jordan(?:ian)?|kazakh(?:stan)?|kenyan?|kiribati|"
+    r"korean?|kosov(?:o|ar|an)|kuwaiti?|kyrgyz(?:stan)?|lao(?:s|tian)|latvian?|"
+    r"leban(?:on|ese)|lesotho|liberian?|libyan?|liechtenstein|lithuanian?|"
+    r"luxembourg|maca[ou]|madagascar|malawi(?:an)?|malaysian?|maldiv(?:es|ian)|"
+    r"mali(?:an)?|malt(?:a|ese)|marshall\s+islands|mauritanian?|mauriti(?:us|an)|"
+    r"(?<!new\s)mexic(?:o|an)|micronesian?|moldovan?|monaco|mongolian?|"
+    r"montenegr(?:o|in)|morocc(?:o|an)|mozambi(?:que|can)|myanmar|burmese|"
+    r"namibian?|nauru|nepal(?:ese|i)?|netherlands|new\s+zealand|nicaraguan?|"
+    r"niger(?:ien)?|nigerian?|macedonian?|norw(?:ay|egian)|omani?|pakistani?|palau|"
+    r"palestin(?:e|ian)|panama(?:nian)?|papua\s+new\s+guinea|paraguay(?:an)?|"
+    r"peru(?:vian)?|philippines?|filipino|pol(?:and|ish)|portug(?:al|uese)|qatari?|"
+    r"romanian?|russian?|rwandan?|saint\s+(?:kitts\s+and\s+nevis|lucia|"
+    r"vincent\s+and\s+the\s+grenadines)|(?<!american\s)samoan?|san\s+marino|"
+    r"sao\s+tome\s+and\s+principe|saudi(?:\s+arabian?)?|scot(?:land|tish)|"
+    r"senegal(?:ese)?|serbian?|seychelles|sierra\s+leone|singapore(?:an)?|"
+    r"slovak(?:ia|ian)?|sloven(?:ia|e|ian)|solomon\s+islands|somali(?:a|land)?|"
+    r"south\s+african?|spain|spanish|sri\s+lankan?|sudan(?:ese)?|surinam(?:e|ese)|"
+    r"swed(?:en|ish)|swiss|switzerland|syrian?|taiwan(?:ese)?|tajik(?:istan)?|"
+    r"tanzanian?|thai(?:land)?|timor[-\s]leste|togo(?:lese)?|tongan?|"
+    r"trinidad\s+and\s+tobago|tunisian?|turk(?:ey|ish|menistan)|t[uü]rkiye|tuvalu|"
+    r"ugandan?|ukrain(?:e|ian)|united\s+arab\s+emirates|uae|u\.?k\.?|"
+    r"united\s+kingdom|uruguay(?:an)?|uzbek(?:istan)?|vanuatu|vatican(?:\s+city)?|"
+    r"venezuelan?|vietnam(?:ese)?|wales|welsh|yemeni?|zambian?|zimbabwe(?:an)?)"
+    r"(?:['’]s?)?"
+)
+_COUNTRY_RE = re.compile(rf"(?<!\w){_FOREIGN_COUNTRY}(?!\w)", re.IGNORECASE)
+_FOREIGN_LEGISLATURE = (
+    r"(?:parliament(?:ary)?|bundestag|bundesrat|knesset|lok\s+sabha|rajya\s+sabha|"
+    r"riksdag|folketing|storting|sejm|d[aá]il|duma|senedd|holyrood|"
+    r"house\s+of\s+commons|national\s+assembly)"
+)
+_FOREIGN_PARTY = (
+    r"(?:labour|tory|tories|conservative\s+party|liberal\s+party|"
+    r"liberal\s+democrats?|lib\s+dems?|reform\s+@|snp|plaid\s+cymru|ndp|"
+    r"bloc\s+qu[eé]b[eé]cois|likud|ldp|cdu|csu|spd|afd|national\s+rally|fidesz|"
+    r"fianna\s+f[aá]il|fine\s+gael|sinn\s+f[eé]in|bjp|kuomintang)"
+    r"(?:\s+party)?(?:\s+of\s+@)?(?:['’]s)?"
+)
+# Words that may sit between a country and the election. Bounded on use.
+_ELECTION_WORD = (
+    r"(?:next|upcoming|20\d\d|federal|general|national|parliamentary|presidential|"
+    r"legislative|snap|early|senate|assembly|lower\s+house|upper\s+house|leadership)"
+)
+# "Election" is enough beside a country. The other words need "presidential" or
+# similar in front, because "race" and "primary" are also sport and US state words.
+_CONTEST = r"(?:elections?|race|run-?off|primary|contest|vote)"
+_CONTEST_KIND = r"(?:presidential|general|federal|legislative)"
+# Jobs the United States does not have, and jobs that need a country beside them.
+_FOREIGN_JOB = (
+    r"(?:prime\s+minister|taoiseach|"
+    rf"{_FOREIGN_PARTY}\s+leader|leader\s+of\s+(?:@\s+)?{_FOREIGN_PARTY})"
+)
+_SHARED_JOB = r"(?:pm|chancellor|premier(?!\s+(?:league|liha|liga)))"
+_RACE_FOR_JOB = (
+    r"(?:race|vote|contest)\s+for\s+(?:next\s+)?(?:president|presidency|prime\s+minister)"
+)
+# After "be": where the next leader is, not who it is. "Be at the final" is the
+# same prediction as "attend the final". The same small words also open a date
+# ("in 2027", "on January 1", "at the end of the year") or a description ("at
+# least 50", "in their 40s", "on the left"), and those still ask who it will be.
+_MONTH_NAME = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?![\w-])"
+)
+_BE_SOMEWHERE = (
+    r"(?:at(?!\s+(?:least|most|end|start|beginning|close|time|year|midnight)\b)|"
+    rf"in(?!\s+(?:\d|q[1-4]\b|{_MONTH_NAME}|"
+    r"(?:(?:next|coming)\s+)?(?:\d+\s+)?(?:years?|months?|weeks?|days?)\b|"
+    r"(?:his|her|their)\s|favou?r\b|office\b|power\b|opposition\b|"
+    rf"(?:a\s+)?coalition\b|(?:@\s+)?{_FOREIGN_PARTY}\W*$))|"
+    rf"on(?!\s+(?:(?:\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?)?{_MONTH_NAME}|"
+    r"(?:election|inauguration)\s+(?:day|night)\b|new\s+year|ballot\b|"
+    r"(?:(?:far|hard|cent(?:re|er))[\s-]+)?(?:left|right)\b))|"
+    r"present|absent|there|inside|courtside|ringside|pitchside|"
+    r"seen(?!\s+as\b)|spotted|photographed|pictured|"
+    # "A guest at", "among the dignitaries at", "the host's guest at".
+    r"(?:[\w.'’@-]+\s+){0,3}?"
+    r"(?:guests?|spectators?|visitors?|dignitaries|speakers?\s+at))\b"
+)
+# Between the office and its verb: "to be", "will be", "won't be".
+_AUXILIARY = r"(?:to|will(?:\s+not)?|would|won['’]t)"
+_COUNTRY_LAST_RE = re.compile(
+    rf"(?<!\w)((?:{_RACE_FOR_JOB}|(?:{_ELECTION_WORD}\s+){{0,4}}(?:election\s+)?"
+    rf"(?:{_CONTEST}|president|presidency|prime\s+minister|government|{_SHARED_JOB}))"
+    r"(?:\s+winner)?)\s+(?:in|of)\s+@(?!\w)",
+    re.IGNORECASE,
+)
+_COUNTRY_MIDDLE_RE = re.compile(
+    rf"(?<!\w)((?:{_ELECTION_WORD}\s+){{1,4}})@\s+"
+    rf"(?=(?:{_ELECTION_WORD}\s+){{0,4}}"
+    rf"(?:{_CONTEST}|president|presidency|prime\s+minister|government|{_SHARED_JOB})(?!\w))",
+    re.IGNORECASE,
+)
+
+
+def _standard_election_form(title: str) -> str:
+    text = _COUNTRY_RE.sub("@", title.replace("@", " "))
+    text = _collapse_ws(re.sub(r"\bthe\b", " ", text, flags=re.IGNORECASE))
+    return _COUNTRY_MIDDLE_RE.sub(r"@ \1", _COUNTRY_LAST_RE.sub(r"@ \1", text))
+
+
+# What the title predicts, against who it mentions. A meeting, a deal or a
+# response to a foreign vote is a world headline even when it names the winner:
+# "Will the US recognize the Venezuelan election results?"
+_FOREIGN_VOTE_DIPLOMACY_RE = re.compile(
+    r"\b(?:recogni[sz]\w*|interfer\w*|meddl\w*|observers?|meet(?:s|ing|ings)?|"
+    r"visit(?:s|ing)?|hosts?|invit\w*|summit|talks|(?:speak|talk)s?\s+(?:to|with)|"
+    r"phones?|calls?\s+winner|congratulat\w*|"
+    r"trade\s+(?:deal|agreement|pact|talks|war)|treaty|tariffs?|sanctions?)\b",
+    re.IGNORECASE,
+)
+# A foreign election used as a date: "Will the euro rise before the French
+# election?" The word before it stays, for "Prime Minister after the election".
+_ELECTION_AS_DATE_RE = re.compile(
+    r"\b(before|after|following|ahead\s+of|by|until|prior\s+to|during|week\s+of)\s+@\s+"
+    rf"(?:{_RACE_FOR_JOB}|(?:{_ELECTION_WORD}\s+){{0,4}}(?:election\s+)?{_CONTEST})(?!\w)",
+    re.IGNORECASE,
+)
+_FOREIGN_NATIONAL_ELECTION_RE = re.compile(
+    r"(?<!\w)(?:"
+    # A country's election, presidency or government.
+    rf"@\s+(?:{_ELECTION_WORD}\s+){{0,5}}(?:president\s+)?elections?|"
+    rf"@\s+(?:{_ELECTION_WORD}\s+){{0,3}}{_CONTEST_KIND}\s+{_CONTEST}|"
+    rf"@\s+(?:{_ELECTION_WORD}\s+){{0,3}}presidential\s+"
+    r"(?:winner|nominee|candidate|first|second)|"
+    rf"@\s+(?:{_ELECTION_WORD}\s+){{0,3}}presidency|@\s+{_RACE_FOR_JOB}|"
+    r"(?:^|(?<=:\s)|form\s+)@\s+next\s+government|"
+    # Institutions the United States does not have.
+    r"snap\s+(?:general\s+|federal\s+|parliamentary\s+)?elections?|"
+    rf"{_FOREIGN_LEGISLATURE}\s+(?:general\s+)?(?:{_CONTEST}|seats?|majority|winner)|"
+    r"(?:seats?|majority|control|largest\s+party)\s+(?:\w+\s+){0,4}(?:in|of)\s+"
+    rf"(?:(?:next|new|@)\s+){{0,2}}{_FOREIGN_LEGISLATURE}|"
+    rf"most\s+seats\s+in\s+@|seats?\s+will\s+{_FOREIGN_PARTY}|"
+    # Who will hold the job. "Next" counts where the title asks who it will be,
+    # not where it names a guest: "Will the next president of France visit?"
+    r"(?:be|become|becomes|is|elected|named|appointed|party\s+of)\s+"
+    rf"(?:(?:@\s+)?(?:20\d\d\s+)?next\s+{_FOREIGN_JOB}|"
+    rf"@\s+(?:20\d\d\s+)?next\s+(?:president|{_SHARED_JOB}))|"
+    # The office as the whole subject: "Next President of France?" With a verb
+    # after it the next rule decides: "Next President of France to visit?"
+    r"(?:^|(?<=:\s))"
+    rf"(?:(?:@\s+)?(?:20\d\d\s+)?next\s+{_FOREIGN_JOB}|"
+    rf"@\s+(?:20\d\d\s+)?next\s+(?:president|{_SHARED_JOB}))"
+    rf"(?!\s+(?:{_AUXILIARY}|is)\s)|"
+    # The same with the office first: "Will France's next president be a woman?"
+    rf"(?:(?:@\s+)?next\s+{_FOREIGN_JOB}|@\s+next\s+(?:president|{_SHARED_JOB}))"
+    rf"\s+(?:{_AUXILIARY}\s+)?"
+    rf"(?:(?:be|is)(?!\s+{_BE_SOMEWHERE})|come\s+from|belong\s+to)|"
+    r"(?:become|becomes|(?:re-?)?elected(?:\s+as)?|sworn\s+in\s+as|inaugurated(?:\s+as)?)\s+"
+    rf"(?:(?:@\s+)?(?:next\s+)?{_FOREIGN_JOB}|@\s+(?:next\s+)?(?:president|{_SHARED_JOB}))|"
+    # Keeping or losing the job. This leaves presidents out: "Putin out as
+    # President of Russia?" is a world headline.
+    r"(?:be|remain|cease\s+to\s+be|(?:out|resign|removed|ousted|replaced|replace|"
+    r"succeed|step\s+down|leave\s+office)\s+(?:[\w.'’-]+\s+){0,4}?as)\s+"
+    rf"(?:(?:@\s+)?{_FOREIGN_JOB}|@\s+{_SHARED_JOB})|"
+    rf"(?:{_FOREIGN_JOB}|@\s+{_SHARED_JOB})\s+(?:after|following|winner|race|elections?)|"
+    # Party leadership.
+    rf"{_FOREIGN_PARTY}\s+leadership|lead\s+{_FOREIGN_PARTY}|"
+    rf"conservative\s+leadership\s+{_CONTEST}|leadership\s+of\s+(?:@\s+)?{_FOREIGN_PARTY}|"
+    r"@\s+(?:[\w'’]+\s+){0,2}party\s+(?:leadership|leader)"
+    r")(?!\w)",
+    re.IGNORECASE,
+)
+# Cheap first test, so most titles never reach the long patterns.
+_ELECTION_HINT_RE = re.compile(
+    r"elect|presiden|minister|taoiseach|chancellor|premier|\bpm\b|leader|seat|"
+    r"majority|control|\bvote\b|\brace\b|\brun-?off\b|\bcontest\b|\bprimary\b|"
+    r"largest\s+party|government|bundestag|knesset|parliament",
+    re.IGNORECASE,
+)
+
+
+@lru_cache(maxsize=8192)
+def _is_foreign_national_election(title: str) -> bool:
+    """A non-US national election, head-of-government or party-leadership market."""
+    if not _ELECTION_HINT_RE.search(title):
+        return False
+    text = _standard_election_form(title)
+    if _FOREIGN_VOTE_DIPLOMACY_RE.search(text):
+        return False
+    return bool(
+        _FOREIGN_NATIONAL_ELECTION_RE.search(_ELECTION_AS_DATE_RE.sub(r"\1", text))
+    )
+
+
+class _VolumeNotGiven(Enum):
+    """Marks a call that says nothing about volume, unlike one that passes None."""
+
+    NOT_GIVEN = "not_given"
+
+
+_VOLUME_NOT_GIVEN: Final = _VolumeNotGiven.NOT_GIVEN
+
+# Sportsbook and golf-model markets never carry a volume. A caller that does not
+# say where a market came from cannot be refused for a missing volume when the
+# market could be one of theirs: any sport, no usable category, or the US
+# presidential race, which the sportsbook feed also lists.
+_SPORTSBOOK_CATEGORIES: frozenset[str] = _SPORTS_CAT_TOKENS | {
+    "",
+    "other",
+    "football",
+    "basketball",
+    "baseball",
+    "hockey",
+    "motorsports",
+    "aussierules",
+    "horse_racing",
+    "olympics",
+    "lacrosse",
+    "chess",
+    "poker",
+    "darts",
+}
+_US_PRESIDENTIAL_WINNER_RE = re.compile(
+    r"^\s*(?:20\d\d\s+)?(?:(?:u\.?s\.?|united\s+states)\s+)?"
+    r"presidential\s+elections?\s+winner(?:\s+20\d\d)?\s*\??\s*$",
+    re.IGNORECASE,
+)
+
+
+def _may_lack_volume(title: str, category: str, source: str) -> bool:
+    if source:
+        return source in NO_VOLUME_SOURCES
+    return category in _SPORTSBOOK_CATEGORIES or bool(
+        _US_PRESIDENTIAL_WINNER_RE.match(title)
+    )
+
+
 _SALIENT_CATEGORIES: frozenset[str] = frozenset(
     {
         "culture",
@@ -1338,15 +1603,26 @@ def is_discover_junk_v9(
     title: str,
     category: str = "",
     *,
-    volume_24h: float | None = None,
+    volume_24h: float | None | _VolumeNotGiven = _VOLUME_NOT_GIVEN,
     outcome_labels: Sequence[str] = (),
+    source: str = "",
 ) -> bool:
-    """Return True for low-value Discover market shapes (pure, zero-LLM)."""
+    """Return True for low-value Discover market shapes (pure, zero-LLM).
+
+    Leaving ``volume_24h`` out says nothing about volume, for callers that only
+    have a title. Passing ``None`` says the market has no recorded volume, which
+    is refused: both prediction-market importers store a true zero as NULL. Pass
+    ``source`` when it is known, so markets that never carry a volume are spared.
+    """
     title_s = _collapse_ws(title)
     if not title_s or is_placeholder_card_text(title_s):
         return True
 
-    if volume_24h is not None and not isinstance(volume_24h, bool):
+    cat_low = _collapse_ws(category).lower()
+    if volume_24h is None or isinstance(volume_24h, bool):
+        if not _may_lack_volume(title_s, cat_low, _collapse_ws(source).lower()):
+            return True
+    elif not isinstance(volume_24h, _VolumeNotGiven):
         try:
             vol_f = float(volume_24h)
         except (TypeError, ValueError):
@@ -1354,7 +1630,6 @@ def is_discover_junk_v9(
         if not math.isfinite(vol_f) or vol_f <= 0.0:
             return True
 
-    cat_low = _collapse_ws(category).lower()
     is_sports_cat = any(tok in _SPORTS_CAT_TOKENS for tok in re.split(r"[\s_/:-]+", cat_low))
 
     # 1. Unlinked vs. game matchups.
@@ -1416,17 +1691,19 @@ def is_discover_junk_v9(
     if _DISTRICT_CODE_RE.search(title_s):
         return True
 
-    return False
+    # 6. Foreign national elections.
+    return _is_foreign_national_election(title_s)
 
 
 def compute_non_fresh_salience_boost(
     title: str,
     category: str = "",
     *,
-    volume_24h: float | None = None,
+    volume_24h: float | None | _VolumeNotGiven = _VOLUME_NOT_GIVEN,
     top_prob: float | None = None,
     is_fun_flagged: bool = False,
     outcome_labels: Sequence[str] = (),
+    source: str = "",
 ) -> float:
     """Deterministic Discover salience lift bounded to ``[0.0, 18.0]``.
 
@@ -1438,6 +1715,7 @@ def compute_non_fresh_salience_boost(
         category,
         volume_24h=volume_24h,
         outcome_labels=outcome_labels,
+        source=source,
     ):
         return 0.0
 
@@ -1461,7 +1739,7 @@ def compute_non_fresh_salience_boost(
         score += 2.5
 
     # Positive volume boost (0..3.0).
-    if volume_24h is not None and not isinstance(volume_24h, bool):
+    if volume_24h is not None and not isinstance(volume_24h, (bool, _VolumeNotGiven)):
         try:
             vol_f = float(volume_24h)
         except (TypeError, ValueError):
@@ -1606,9 +1884,7 @@ def discover_relational_pair_bundles(
         vol_f: float | None = None
         if raw_vol is not None and not isinstance(raw_vol, bool):
             try:
-                parsed_vol = float(raw_vol)
-                if math.isfinite(parsed_vol):
-                    vol_f = parsed_vol
+                vol_f = float(raw_vol)
             except (TypeError, ValueError):
                 continue
         raw_outcomes = entry.get("outcome_labels") or ()
@@ -1617,6 +1893,7 @@ def discover_relational_pair_bundles(
             raw_category,
             volume_24h=vol_f,
             outcome_labels=raw_outcomes if isinstance(raw_outcomes, Sequence) and not isinstance(raw_outcomes, (str, bytes)) else (),
+            source=_collapse_ws(entry.get("source")),
         ):
             continue
         try:

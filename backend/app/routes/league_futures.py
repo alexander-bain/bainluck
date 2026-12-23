@@ -37,6 +37,7 @@ from app.services import get_db
 from app.services.anchor_channel import market_born_duplicates_on_page
 from app.services.same_instant_refutation import same_instant_refuted_on_page
 from app.utils.aggregation import compute_aggregate_probability_tiered
+from app.utils.authority_tennis_names import is_doubles_name
 from app.utils.draw_priced_winner import sport_prices_a_draw
 from app.utils.outcome_display import normalize_display_probs
 from app.utils.futures_market_snapshot import (
@@ -639,6 +640,17 @@ def _rail_league_scope(sport_key: str, also_sport_keys: Sequence[str]):
 #: venue-stated predicate `/hub/tennis` already sorts on (#3640), reading the
 #: same three fields, inferring nothing.
 RAIL_FEEDER_GROUP = "\x00feeder"
+
+
+def _yields_to_singles(event: Event) -> bool:
+    """A doubles match not yet on court gives way to singles — #11560.
+
+    Within one competition only. A live match keeps its place at the top.
+    """
+    return event.status != "live" and (
+        is_doubles_name(event.home_team_name)
+        or is_doubles_name(event.away_team_name)
+    )
 
 
 async def _event_rail_groups(
@@ -3676,6 +3688,7 @@ async def build_league(sport_key: str, db: AsyncSession) -> dict:
                     _g_events,
                     limit=UPCOMING_GAMES_LIMIT,
                     competition_of=lambda e: _groups.get(e.id),
+                    yields=_yields_to_singles,
                 )
             except Exception:
                 # Chrome, not content (gotcha #42): a rail that cannot read its

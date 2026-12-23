@@ -31,12 +31,25 @@ describe("stageGradedWinner", () => {
     ).toEqual({ name: "Ben Healy" });
   });
 
-  test("settled child with no won flag → the top outcome", () => {
+  // #11655: a tied golf round served settled, no grade, every priced row at 0.
+  test("settled, no graded winner, every row at 0 → nobody", () => {
     expect(
       stageGradedWinner(
-        child({ settled: true, outcomes: [{ name: "Mads Pedersen", probability: 0.99 }, { name: "Sean Quinn", probability: 0.2 }] }),
+        child({
+          settled: true,
+          graded_winner: null,
+          outcomes: [{ name: "Charley Hoffman", probability: 0 }, { name: "Mackenzie Hughes", probability: 0 }],
+        }),
       ),
-    ).toEqual({ name: "Mads Pedersen" });
+    ).toBeNull();
+  });
+
+  test("settled, no grade → price alone never names a winner", () => {
+    expect(
+      stageGradedWinner(
+        child({ settled: true, outcomes: [{ name: "Mads Pedersen", probability: 0.99 }, { name: "Sean Quinn", probability: 0.94 }] }),
+      ),
+    ).toBeNull();
   });
 
   test("impossible-live tell: TWO riders at 90%+ → stale/settled, top is the winner", () => {
