@@ -1181,11 +1181,16 @@ _LOCAL_MAYOR_RE = re.compile(
 )
 _DISTRICT_CODE_RE = re.compile(r"\b[A-Z]{2}-\d{1,2}\b")
 
-# Foreign national elections (#16380). A country name is never enough: it has to
-# sit beside the office or the election, so "Will France win the World Cup?" and
-# "Will Jim Jordan run for president?" are not touched. "Georgia" is left out of
-# the country list because US presidential markets name the state. Its
-# parliamentary elections are still caught, since no US state has a parliament.
+# Foreign national elections (#16380).
+#
+# A title is first put in one standard form, then read by one set of rules, so
+# "France's presidential race" and "the presidential race in France" cannot get
+# different answers. In that form every country is "@", "the" is dropped, and the
+# country comes before the election or the office: "@ presidential race".
+#
+# A country name is never enough by itself. "Georgia" is left out of the list
+# because US presidential markets name the state. Its parliamentary elections are
+# still caught, since no US state has a parliament.
 _FOREIGN_COUNTRY = (
     # The word in front matters when the country comes last: "President of South
     # Korea". A US state cannot match, because a country has to follow it.
@@ -1200,10 +1205,10 @@ _FOREIGN_COUNTRY = (
     r"cabo\s+verde|cape\s+verde(?:an)?|cambodian?|cameroon(?:ian)?|canad(?:a|ian)|"
     r"central\s+african(?:\s+republic)?|chad(?:ian)?|chile(?:an)?|chin(?:a|ese)|"
     r"colombian?|comor(?:os|ian)|congo(?:lese)?|costa\s+rican?|c[oô]te\s+d['’]ivoire|"
-    r"ivory\s+coast|ivorian|croat(?:ia|ian)|cuban?|cypr(?:us|iot)|czech(?:ia)?|"
-    r"czech\s+republic|danish|denmark|djibouti(?:an)?|dominican?(?:\s+republic)?|"
+    r"ivory\s+coast|ivorian|croat(?:ia|ian)|cuban?|cypr(?:us|iot)|czech\s+republic|"
+    r"czech(?:ia)?|danish|denmark|djibouti(?:an)?|dominican?(?:\s+republic)?|"
     r"dutch|ecuador(?:ian|ean)?|egypt(?:ian)?|el\s+salvador|salvadoran|"
-    r"england|english|equatorial\s+guinea|eritrean?|estonian?|eswatini|"
+    r"(?<!new\s)england|english|equatorial\s+guinea|eritrean?|estonian?|eswatini|"
     r"ethiopian?|european\s+union|fiji(?:an)?|finland|finnish|france|french|"
     r"gabon(?:ese)?|gambian?|georgian|germany?|german|ghana(?:ian)?|greece|greek|"
     r"grenad(?:a|ian)|guatemalan?|guinea(?:[-\s]bissau|n)?|guyan(?:a|ese)|haiti(?:an)?|"
@@ -1234,6 +1239,7 @@ _FOREIGN_COUNTRY = (
     r"venezuelan?|vietnam(?:ese)?|wales|welsh|yemeni?|zambian?|zimbabwe(?:an)?)"
     r"(?:['’]s?)?"
 )
+_COUNTRY_RE = re.compile(rf"(?<!\w){_FOREIGN_COUNTRY}(?!\w)", re.IGNORECASE)
 _FOREIGN_LEGISLATURE = (
     r"(?:parliament(?:ary)?|bundestag|bundesrat|knesset|lok\s+sabha|rajya\s+sabha|"
     r"riksdag|folketing|storting|sejm|d[aá]il|duma|senedd|holyrood|"
@@ -1241,94 +1247,106 @@ _FOREIGN_LEGISLATURE = (
 )
 _FOREIGN_PARTY = (
     r"(?:labour|tory|tories|conservative\s+party|liberal\s+party|"
-    r"liberal\s+democrats?|lib\s+dems?|reform\s+uk|snp|plaid\s+cymru|ndp|"
+    r"liberal\s+democrats?|lib\s+dems?|reform\s+@|snp|plaid\s+cymru|ndp|"
     r"bloc\s+qu[eé]b[eé]cois|likud|ldp|cdu|csu|spd|afd|national\s+rally|fidesz|"
-    r"fianna\s+f[aá]il|fine\s+gael|sinn\s+f[eé]in|bjp|kuomintang)(?:\s+party)?"
+    r"fianna\s+f[aá]il|fine\s+gael|sinn\s+f[eé]in|bjp|kuomintang)"
+    r"(?:\s+party)?(?:\s+of\s+@)?(?:['’]s)?"
 )
-# Words that may sit between a country and "election". Bounded on use.
+# Words that may sit between a country and the election. Bounded on use.
 _ELECTION_WORD = (
     r"(?:next|upcoming|20\d\d|federal|general|national|parliamentary|presidential|"
     r"legislative|snap|early|senate|assembly|lower\s+house|upper\s+house|leadership)"
 )
-# "Election" is one word for the contest. These need "presidential" or similar in
-# front, because "race" and "primary" alone are also sport and US state words.
+# "Election" is enough beside a country. The other words need "presidential" or
+# similar in front, because "race" and "primary" are also sport and US state words.
 _CONTEST = r"(?:elections?|race|run-?off|primary|contest|vote)"
-_HEAD_OF_GOVERNMENT = (
-    rf"(?:(?:{_FOREIGN_COUNTRY}\s+)?prime\s+minister"
-    rf"(?:\s+of\s+(?:the\s+)?{_FOREIGN_COUNTRY})?|taoiseach|"
-    rf"{_FOREIGN_COUNTRY}\s+(?:pm|chancellor|premier)|"
-    rf"(?:pm|chancellor|premier)\s+of\s+(?:the\s+)?{_FOREIGN_COUNTRY}|"
-    rf"{_FOREIGN_PARTY}\s+leader|"
-    rf"leader\s+of\s+(?:the\s+)?(?:{_FOREIGN_COUNTRY}\s+)?{_FOREIGN_PARTY})"
+_CONTEST_KIND = r"(?:presidential|general|federal|legislative)"
+# Jobs the United States does not have, and jobs that need a country beside them.
+_FOREIGN_JOB = (
+    r"(?:prime\s+minister|taoiseach|"
+    rf"{_FOREIGN_PARTY}\s+leader|leader\s+of\s+(?:@\s+)?{_FOREIGN_PARTY})"
 )
-_FOREIGN_PRESIDENT = (
-    rf"(?:{_FOREIGN_COUNTRY}\s+president|"
-    rf"president\s+of\s+(?:the\s+)?{_FOREIGN_COUNTRY})"
+_SHARED_JOB = r"(?:pm|chancellor|premier(?!\s+(?:league|liha|liga)))"
+_RACE_FOR_JOB = (
+    r"(?:race|vote|contest)\s+for\s+(?:next\s+)?(?:president|presidency|prime\s+minister)"
 )
-_FOREIGN_NATIONAL_ELECTION_RE = re.compile(
-    r"\b(?:"
-    # A named country's election, presidency or parliament.
-    rf"{_FOREIGN_COUNTRY}\s+(?:{_ELECTION_WORD}\s+){{0,4}}elections?|"
-    rf"{_FOREIGN_COUNTRY}\s+(?:{_ELECTION_WORD}\s+){{0,2}}presidency|"
-    rf"{_FOREIGN_COUNTRY}\s+(?:{_ELECTION_WORD}\s+){{0,2}}presidential\s+"
-    rf"(?:{_CONTEST}|winner|nominee|candidate|first|second)|"
-    rf"{_FOREIGN_COUNTRY}\s+next\s+(?:president|prime\s+minister|chancellor)|"
-    # The same with the country last.
-    r"(?:elections?|(?:presidential|general|parliamentary|federal|national)\s+"
-    rf"(?:election\s+)?{_CONTEST}|(?:race|vote)\s+for\s+(?:the\s+)?(?:president|presidency)|"
-    r"(?:re-?)?elected\s+president|presidency)\s+(?:winner\s+)?(?:in|of)\s+(?:the\s+)?"
-    rf"{_FOREIGN_COUNTRY}|"
-    # Institutions the United States does not have.
-    r"snap\s+(?:general\s+|federal\s+|parliamentary\s+)?elections?|"
-    rf"{_FOREIGN_LEGISLATURE}\s+(?:general\s+)?(?:elections?|seats?|majority|winner)|"
-    r"(?:seats?|majority|control|largest\s+party)\s+(?:\w+\s+){0,4}(?:in|of)\s+(?:the\s+)?"
-    rf"(?:next\s+|new\s+)?(?:{_FOREIGN_COUNTRY}\s+)?{_FOREIGN_LEGISLATURE}|"
-    rf"most\s+seats\s+in\s+(?:the\s+)?{_FOREIGN_COUNTRY}|"
-    rf"seats?\s+will\s+(?:the\s+)?{_FOREIGN_PARTY}|"
-    rf"next\s+{_FOREIGN_COUNTRY}\s+government|"
-    # Who gets, or loses, the top job. Losing it counts for prime ministers and
-    # party leaders only: "Putin out as President?" is a world headline.
-    # "Next" counts where the title asks who it will be, not where it names a
-    # guest: "Will the next president of France visit?" is about the visit.
-    r"(?:(?:^|:\s*)|(?:be|become|becomes|is|elected|named|appointed|party\s+of)\s+)"
-    rf"(?:the\s+)?next\s+(?:{_HEAD_OF_GOVERNMENT}|{_FOREIGN_PRESIDENT})|"
-    r"(?:become|becomes|(?:re-?)?elected(?:\s+as)?|sworn\s+in\s+as|inaugurated(?:\s+as)?)\s+"
-    rf"(?:the\s+)?(?:next\s+)?(?:{_HEAD_OF_GOVERNMENT}|{_FOREIGN_PRESIDENT})|"
-    r"(?:be|remain|cease\s+to\s+be|(?:out|resign|removed|ousted|replaced|replace|"
-    r"succeed|step\s+down|leave\s+office)\s+(?:[\w.'’-]+\s+){0,4}?as)\s+"
-    rf"(?:the\s+)?{_HEAD_OF_GOVERNMENT}|"
-    rf"{_HEAD_OF_GOVERNMENT}\s+(?:after|following|winner|race|elections?)|"
-    # Party leadership.
-    rf"{_FOREIGN_PARTY}(?:['’]s)?\s+leadership|lead\s+(?:the\s+)?{_FOREIGN_PARTY}|"
-    rf"conservative\s+leadership\s+{_CONTEST}|"
-    rf"leadership\s+of\s+(?:the\s+)?(?:{_FOREIGN_COUNTRY}\s+)?{_FOREIGN_PARTY}|"
-    rf"{_FOREIGN_COUNTRY}\s+(?:[\w'’]+\s+){{0,2}}party\s+(?:leadership|leader)"
-    r")\b",
+_COUNTRY_LAST_RE = re.compile(
+    rf"(?<!\w)((?:{_RACE_FOR_JOB}|(?:{_ELECTION_WORD}\s+){{0,4}}(?:election\s+)?"
+    rf"(?:{_CONTEST}|president|presidency|prime\s+minister|government|{_SHARED_JOB}))"
+    r"(?:\s+winner)?)\s+(?:in|of)\s+@(?!\w)",
     re.IGNORECASE,
 )
+_COUNTRY_MIDDLE_RE = re.compile(
+    rf"(?<!\w)((?:{_ELECTION_WORD}\s+){{1,4}})@\s+"
+    rf"(?=(?:{_ELECTION_WORD}\s+){{0,4}}"
+    rf"(?:{_CONTEST}|president|presidency|prime\s+minister|government|{_SHARED_JOB})(?!\w))",
+    re.IGNORECASE,
+)
+
+
+def _standard_election_form(title: str) -> str:
+    text = _COUNTRY_RE.sub("@", title.replace("@", " "))
+    text = _collapse_ws(re.sub(r"\bthe\b", " ", text, flags=re.IGNORECASE))
+    return _COUNTRY_MIDDLE_RE.sub(r"@ \1", _COUNTRY_LAST_RE.sub(r"@ \1", text))
+
+
 # What the title predicts, against who it mentions. A meeting, a deal or a
 # response to a foreign vote is a world headline even when it names the winner:
 # "Will the US recognize the Venezuelan election results?"
 _FOREIGN_VOTE_DIPLOMACY_RE = re.compile(
-    r"\b(?:recogni[sz]\w*|interfer\w*|meddl\w*|meet(?:s|ing|ings)?|"
+    r"\b(?:recogni[sz]\w*|interfer\w*|meddl\w*|observers?|meet(?:s|ing|ings)?|"
     r"visit(?:s|ing)?|hosts?|invit\w*|summit|talks|(?:speak|talk)s?\s+(?:to|with)|"
-    r"congratulat\w*|trade\s+(?:deal|agreement|pact|talks|war)|treaty|"
-    r"tariffs?|sanctions?)\b",
+    r"phones?|calls?\s+winner|congratulat\w*|"
+    r"trade\s+(?:deal|agreement|pact|talks|war)|treaty|tariffs?|sanctions?)\b",
     re.IGNORECASE,
 )
 # A foreign election used as a date: "Will the euro rise before the French
 # election?" The word before it stays, for "Prime Minister after the election".
 _ELECTION_AS_DATE_RE = re.compile(
-    r"\b(before|after|following|ahead\s+of)\s+(?:the\s+)?"
-    rf"(?:{_ELECTION_WORD}\s+){{0,2}}{_FOREIGN_COUNTRY}\s+"
-    rf"(?:{_ELECTION_WORD}\s+){{0,4}}elections?\b",
+    r"\b(before|after|following|ahead\s+of|by|until|prior\s+to|during|week\s+of)\s+@\s+"
+    rf"(?:{_RACE_FOR_JOB}|(?:{_ELECTION_WORD}\s+){{0,4}}(?:election\s+)?{_CONTEST})(?!\w)",
     re.IGNORECASE,
 )
-# Cheap first test, so most titles never reach the long pattern.
+_FOREIGN_NATIONAL_ELECTION_RE = re.compile(
+    r"(?<!\w)(?:"
+    # A country's election, presidency or government.
+    rf"@\s+(?:{_ELECTION_WORD}\s+){{0,5}}(?:president\s+)?elections?|"
+    rf"@\s+(?:{_ELECTION_WORD}\s+){{0,3}}{_CONTEST_KIND}\s+{_CONTEST}|"
+    rf"@\s+(?:{_ELECTION_WORD}\s+){{0,3}}presidential\s+"
+    r"(?:winner|nominee|candidate|first|second)|"
+    rf"@\s+(?:{_ELECTION_WORD}\s+){{0,3}}presidency|@\s+{_RACE_FOR_JOB}|"
+    r"(?:^|(?<=:\s)|form\s+)@\s+next\s+government|"
+    # Institutions the United States does not have.
+    r"snap\s+(?:general\s+|federal\s+|parliamentary\s+)?elections?|"
+    rf"{_FOREIGN_LEGISLATURE}\s+(?:general\s+)?(?:{_CONTEST}|seats?|majority|winner)|"
+    r"(?:seats?|majority|control|largest\s+party)\s+(?:\w+\s+){0,4}(?:in|of)\s+"
+    rf"(?:(?:next|new|@)\s+){{0,2}}{_FOREIGN_LEGISLATURE}|"
+    rf"most\s+seats\s+in\s+@|seats?\s+will\s+{_FOREIGN_PARTY}|"
+    # Who will hold the job. "Next" counts where the title asks who it will be,
+    # not where it names a guest: "Will the next president of France visit?"
+    r"(?:^|(?<=:\s)|(?:be|become|becomes|is|elected|named|appointed|party\s+of)\s+)"
+    rf"(?:(?:@\s+)?(?:20\d\d\s+)?next\s+{_FOREIGN_JOB}|"
+    rf"@\s+(?:20\d\d\s+)?next\s+(?:president|{_SHARED_JOB}))|"
+    r"(?:become|becomes|(?:re-?)?elected(?:\s+as)?|sworn\s+in\s+as|inaugurated(?:\s+as)?)\s+"
+    rf"(?:(?:@\s+)?(?:next\s+)?{_FOREIGN_JOB}|@\s+(?:next\s+)?(?:president|{_SHARED_JOB}))|"
+    # Keeping or losing the job. This leaves presidents out: "Putin out as
+    # President of Russia?" is a world headline.
+    r"(?:be|remain|cease\s+to\s+be|(?:out|resign|removed|ousted|replaced|replace|"
+    r"succeed|step\s+down|leave\s+office)\s+(?:[\w.'’-]+\s+){0,4}?as)\s+"
+    rf"(?:(?:@\s+)?{_FOREIGN_JOB}|@\s+{_SHARED_JOB})|"
+    rf"(?:{_FOREIGN_JOB}|@\s+{_SHARED_JOB})\s+(?:after|following|winner|race|elections?)|"
+    # Party leadership.
+    rf"{_FOREIGN_PARTY}\s+leadership|lead\s+{_FOREIGN_PARTY}|"
+    rf"conservative\s+leadership\s+{_CONTEST}|leadership\s+of\s+(?:@\s+)?{_FOREIGN_PARTY}|"
+    r"@\s+(?:[\w'’]+\s+){0,2}party\s+(?:leadership|leader)"
+    r")(?!\w)",
+    re.IGNORECASE,
+)
+# Cheap first test, so most titles never reach the long patterns.
 _ELECTION_HINT_RE = re.compile(
     r"elect|presiden|minister|taoiseach|chancellor|premier|\bpm\b|leader|seat|"
-    r"majority|control|"
-    r"\bvote\b|\brace\b|largest\s+party|government",
+    r"majority|control|\bvote\b|\brace\b|\brun-?off\b|\bcontest\b|\bprimary\b|"
+    r"largest\s+party|government|bundestag|knesset|parliament",
     re.IGNORECASE,
 )
 
@@ -1338,10 +1356,11 @@ def _is_foreign_national_election(title: str) -> bool:
     """A non-US national election, head-of-government or party-leadership market."""
     if not _ELECTION_HINT_RE.search(title):
         return False
-    if _FOREIGN_VOTE_DIPLOMACY_RE.search(title):
+    text = _standard_election_form(title)
+    if _FOREIGN_VOTE_DIPLOMACY_RE.search(text):
         return False
     return bool(
-        _FOREIGN_NATIONAL_ELECTION_RE.search(_ELECTION_AS_DATE_RE.sub(r"\1", title))
+        _FOREIGN_NATIONAL_ELECTION_RE.search(_ELECTION_AS_DATE_RE.sub(r"\1", text))
     )
 
 

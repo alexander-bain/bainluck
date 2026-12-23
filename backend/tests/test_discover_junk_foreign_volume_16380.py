@@ -126,6 +126,7 @@ GLOBAL_HEADLINES = (
     "Will the French president visit the White House?",
     "Will the US recognize the Venezuelan election results?",
     "Will Russia interfere in the German election?",
+    "Will the UN send observers to the Kenyan presidential election?",
     "China GDP growth in 2027?",
     "Will the Bank of Canada cut rates?",
     "Will the Bank of Japan raise interest rates?",
@@ -160,6 +161,9 @@ CULTURE_AND_SPORT = (
     ("FIFA World Cup Winner", "soccer"),
     ("FIFA presidential election winner", "soccer"),
     ("Canadian Grand Prix Winner", "motorsports"),
+    ("English Premier League: who will be champion?", "soccer"),
+    ("Will a new club become English Premier League champion?", "soccer"),
+    ("Who wins the race in Monaco?", "motorsports"),
     ("OpenAI launches GPT-6 in 2027?", "tech"),
 )
 
@@ -198,6 +202,170 @@ TOPIC_CATEGORIES = (
     "health",
     "legal",
 )
+
+
+def _same_thing_said_every_way(phrase: str, country: str) -> list[str]:
+    """``presidential election`` + ``France``: country last, or possessive first."""
+    ending = "" if country.endswith("s") else "s"
+    return [
+        f"the {phrase} in {country}",
+        f"the {phrase} of {country}",
+        f"{country}'{ending} {phrase}",
+        f"{country}\u2019{ending} {phrase}",
+    ]
+
+
+CONTESTS = [
+    f"{kind} {contest}"
+    for kind in ("presidential", "parliamentary", "general", "next federal")
+    for contest in ("election", "race", "vote", "runoff")
+]
+NEXT_LEADERS = ["next president", "next prime minister"]
+
+
+@pytest.mark.parametrize(
+    "country",
+    [
+        *COUNTRIES,
+        "Canada",
+        "Germany",
+        "India",
+        "Japan",
+        "the United Kingdom",
+        "Australia",
+    ],
+)
+class TestWordOrderNeverChangesTheAnswer:
+    """The same prediction gets one answer, wherever the country sits."""
+
+    @staticmethod
+    def _answers(frame: str, phrases: list[str], country: str) -> dict[str, bool]:
+        titles = [
+            frame.format(way)
+            for phrase in phrases
+            for way in _same_thing_said_every_way(phrase, country)
+        ]
+        return {
+            title: is_discover_junk_v9(title, "politics", volume_24h=VOLUME)
+            for title in titles
+        }
+
+    @pytest.mark.parametrize(
+        "frame", ["Who wins {}?", "Who will win {}?", "Winner of {}", "{}: winner"]
+    )
+    def test_who_wins_a_contest_is_refused(self, frame: str, country: str) -> None:
+        answers = self._answers(frame, CONTESTS, country)
+        assert [title for title, junk in answers.items() if not junk] == []
+
+    @pytest.mark.parametrize(
+        "frame", ["Who will be {}?", "Will Alex Example become {}?", "{}?"]
+    )
+    def test_who_gets_the_job_is_refused(self, frame: str, country: str) -> None:
+        answers = self._answers(frame, NEXT_LEADERS, country)
+        assert [title for title, junk in answers.items() if not junk] == []
+
+    @pytest.mark.parametrize("contests", [CONTESTS], ids=["contests"])
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            "Rate cut before {}?",
+            "Will the central bank cut rates before {}?",
+            "Will the central bank hold rates until {}?",
+            "Will the euro rise after {}?",
+            "Will the pound fall following {}?",
+            "Will inflation fall ahead of {}?",
+            "Will rates change by {}?",
+            "Will rates change prior to {}?",
+            "Will rates change during {}?",
+            "Will rates change in the week of {}?",
+        ],
+    )
+    def test_an_election_used_as_a_date_passes(
+        self, frame: str, contests: list[str], country: str
+    ) -> None:
+        answers = self._answers(frame, contests, country)
+        assert [title for title, junk in answers.items() if junk] == []
+
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            "Will the US president call {}?",
+            "Who calls {}?",
+            "Will the US president phone {} this year?",
+            "Will the US president meet {}?",
+            "Will the US sign a trade deal with {}?",
+            "Will {} visit the White House?",
+            "Will {} attend the World Cup final?",
+        ],
+    )
+    def test_dealing_with_the_next_leader_passes(
+        self, frame: str, country: str
+    ) -> None:
+        answers = self._answers(frame, [*NEXT_LEADERS, "president"], country)
+        assert [title for title, junk in answers.items() if junk] == []
+
+    @pytest.mark.parametrize("action", ["call", "calls", "phone", "congratulate"])
+    def test_contacting_the_winner_passes(self, action: str, country: str) -> None:
+        answers = self._answers(
+            f"Will the US president {action} the winner of {{}}?", CONTESTS, country
+        )
+        assert [title for title, junk in answers.items() if junk] == []
+
+
+def test_no_word_order_changes_any_answer() -> None:
+    """Says nothing about which answer is right. The tests above and below do."""
+    places = [
+        ("France", "French"),
+        ("South Korea", "South Korean"),
+        ("the Philippines", "Philippine"),
+        ("Czech Republic", "Czech"),
+    ]
+    phrases = [
+        *CONTESTS,
+        *NEXT_LEADERS,
+        "president",
+        "prime minister",
+        "chancellor",
+        "presidency",
+        "next government",
+        "race for president",
+        "2027 presidential primary",
+        "presidential election winner",
+    ]
+    frames = [
+        "Who wins {}?",
+        "{}",
+        "{} winner",
+        "2027: {}",
+        "Turnout in {}",
+        "Will Alex Example be {}?",
+        "Will Alex Example become {}?",
+        "Alex Example out as {}?",
+        "Who will succeed Alex Example as {}?",
+        "Party of {}?",
+        "Rate cut before {}?",
+        "Will the US president call {}?",
+        "Will {} resign?",
+        "Will {} be postponed?",
+    ]
+    disagree = []
+    for country, nationality in places:
+        for phrase in phrases:
+            ways = [
+                *_same_thing_said_every_way(phrase, country),
+                f"the {nationality} {phrase}",
+                f"{phrase} in {country}",
+            ]
+            for frame in frames:
+                answers = {
+                    is_discover_junk_v9(
+                        frame.format(way), "politics", volume_24h=VOLUME
+                    )
+                    for way in ways
+                }
+                if len(answers) != 1:
+                    disagree.append((frame, phrase, country))
+    assert disagree == []
 
 
 class TestForeignNationalElections:
@@ -275,6 +443,7 @@ class TestForeignNationalElections:
             "West Virginia",
             "New Mexico",
             "New Hampshire",
+            "New England",
             "Georgia",
             "Indiana",
             "Puerto Rico",
