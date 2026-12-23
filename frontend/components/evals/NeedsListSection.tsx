@@ -6,6 +6,7 @@ import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { EvalsGroupingsState } from "@/components/evals/useEvalsGroupings";
 import type { EvalsSearchState } from "@/components/evals/useEvalsSearch";
+import { SEARCH_RIGHT_FIRST_BAR_PCT, sharePct } from "@/lib/evals/bars";
 import { NEEDS_LIST_COPY as COPY, STORY_COPY } from "@/lib/evals/copy";
 import { LATER_LIST_ISSUE } from "@/lib/evals/gaps";
 import { MATCHING_AUDIT } from "@/lib/evals/matchingAudit";
@@ -177,7 +178,7 @@ function SearchStatus({ state }: { state?: EvalsSearchState }) {
     asOf: as_of,
     source: SEARCH_EVALS_SOURCE,
   };
-  const rightPct = `${((100 * practice.right_first) / practice.total_weight).toFixed(1)}%`;
+  const rightPct = `${sharePct(practice.right_first, practice.total_weight, SEARCH_RIGHT_FIRST_BAR_PCT)}%`;
   return (
     <div
       data-truth-scope={truth.kind}
@@ -561,7 +562,7 @@ export default function NeedsListSection({
     {
       id: "visual-variety",
       ...COPY.items.visualVariety,
-      status: <UnmeasuredLine issues={[LATER_LIST_ISSUE]} />,
+      status: <UnmeasuredLine issues={[14075]} />,
     },
     {
       id: "discover-order",

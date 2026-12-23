@@ -7,6 +7,7 @@
  */
 
 import type { EvalsGroupingsSummary, EvalsSearchSummary } from "@/lib/api";
+import { GROUPS_KEPT_BAR_PCT, SEARCH_RIGHT_FIRST_BAR_PCT, reachesBar, sharePct } from "@/lib/evals/bars";
 import type { ForwardRecordView } from "@/lib/evals/forwardRecord";
 import { GAP_TARGETS, LATER_LIST_ISSUE } from "@/lib/evals/gaps";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
@@ -50,7 +51,7 @@ export interface ProgramRowSpec {
   bar: string;
   /**
    * The issue that holds this row's reading, or, while there is none, the open
-   * issue that owns getting one (the Later list when nobody is working on it).
+   * issue that owns getting one (the Later list when it has none of its own).
    */
   issue: number;
   /** Rough expected date (`YYYY-MM-DD`) when known, or `null` when not scheduled yet. */
@@ -72,7 +73,7 @@ function owner(key: string): Pick<ProgramRowSpec, "issue" | "expectedDate"> {
   return { issue: TARGETS[key]?.issue ?? LATER_LIST_ISSUE, expectedDate: TARGETS[key]?.target ?? null };
 }
 
-/** A row nobody is working on: the Later list owns it, with no date. */
+/** A row whose own issue is closed: the Later list owns it, with no date. */
 const ON_LATER_LIST = { issue: LATER_LIST_ISSUE, expectedDate: null } as const;
 
 function issueHref(issue: number): string {
@@ -255,7 +256,8 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     id: "judge-earns-job",
     promise: "The checkers themselves: a judge earns its job",
     bar: "As good as a second person and catches planted faults",
-    ...ON_LATER_LIST,
+    issue: 13906,
+    expectedDate: null,
   },
   {
     id: "cu-facts",
@@ -491,10 +493,6 @@ export interface BuildAdminEvalsInput {
 }
 
 const CALIBRATION_BAR_PP = 2.0;
-/** The right result first in at least this many of 100 graded searches. */
-export const SEARCH_RIGHT_FIRST_BAR_PCT = 80;
-/** People keep at least this many of 100 groups, as a new kind of group already must. */
-export const GROUPS_KEPT_BAR_PCT = 80;
 
 function unmeasuredRow(
   spec: ProgramRowSpec,
@@ -844,11 +842,6 @@ function measuredRow(
   };
 }
 
-/** One decimal, and the number the verdict is worked out from, so the two cannot disagree. */
-function percentOf(part: number, whole: number): number {
-  return Math.round((part / whole) * 1000) / 10;
-}
-
 const count = (value: number) => value.toLocaleString("en-US");
 
 function liveRowState<T>(
@@ -869,11 +862,12 @@ function buildSearchRow(
     return unmeasuredRow(spec, state === "ready" ? "unmeasured" : state);
   }
   const { practice, held_back, as_of } = reading.data;
-  const rightPct = percentOf(practice.right_first, practice.total_weight);
-  const met = rightPct >= SEARCH_RIGHT_FIRST_BAR_PCT;
-  const item = (label: string, value: number, tone: BreakdownItem["tone"]): BreakdownItem => ({
+  const typed = practice.total_weight;
+  const rightPct = sharePct(practice.right_first, typed, SEARCH_RIGHT_FIRST_BAR_PCT);
+  const met = reachesBar(practice.right_first, typed, SEARCH_RIGHT_FIRST_BAR_PCT);
+  const item = (label: string, value: number, tone: BreakdownItem["tone"], bar = 0): BreakdownItem => ({
     label,
-    value: `${percentOf(value, practice.total_weight)}% (${count(value)} of ${count(practice.total_weight)} searches typed)`,
+    value: `${sharePct(value, typed, bar)}% (${count(value)} of ${count(typed)} searches typed)`,
     tone,
   });
   return measuredRow(spec, todayPt, {
@@ -883,7 +877,7 @@ function buildSearchRow(
     breakdown: {
       summary: "A person's grade of the first result, each search counted as often as it is typed",
       items: [
-        item("Right result first", practice.right_first, met ? "good" : "danger"),
+        item("Right result first", practice.right_first, met ? "good" : "danger", SEARCH_RIGHT_FIRST_BAR_PCT),
         item("Wrong result first", practice.wrong_first, "neutral"),
         item("Could not tell what they wanted", practice.unclear, "neutral"),
         item("Nothing shown", practice.nothing_shown, "neutral"),
@@ -909,8 +903,8 @@ function buildGroupsRow(
     return unmeasuredRow(spec, state === "ready" ? "unmeasured" : state);
   }
   const { keep, kill, total, as_of } = reading.data;
-  const keptPct = percentOf(keep, total);
-  const met = keptPct >= GROUPS_KEPT_BAR_PCT;
+  const keptPct = sharePct(keep, total, GROUPS_KEPT_BAR_PCT);
+  const met = reachesBar(keep, total, GROUPS_KEPT_BAR_PCT);
   const gate = exam?.gates.find((g) => g.id === "card_vs_single_member")?.observed;
   return measuredRow(spec, todayPt, {
     asOf: as_of,

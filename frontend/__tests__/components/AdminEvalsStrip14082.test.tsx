@@ -215,7 +215,7 @@ describe("AdminEvalsStrip (#14082)", () => {
     const judgeStart = html.indexOf('data-eval-row="judge-earns-job"');
     const judgeRowHtml = html.slice(judgeStart, html.indexOf("</tr>", judgeStart));
     expect(judgeRowHtml).toContain("not measured yet");
-    expect(judgeRowHtml).toContain(`#${LATER_LIST_ISSUE}`);
+    expect(judgeRowHtml).toContain("#13906");
     expect(judgeRowHtml).not.toContain("<button");
 
     // The live Search and grouping reads reach their rows, each with its own day.
@@ -347,18 +347,18 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(labels).toContain("same nickname, next day");
 
     // Unmeasured rows MUST NOT have breakdowns (Done when #4)
-    for (const unmeasuredId of [
-      "only-once",
-      "biggest-first",
-      "discover-mix",
-      "numbers-fresh",
-      "combined-probability",
-      "judge-earns-job",
-    ]) {
+    for (const [unmeasuredId, owner] of [
+      ["only-once", 12516],
+      ["biggest-first", LATER_LIST_ISSUE],
+      ["discover-mix", 14075],
+      ["numbers-fresh", 14076],
+      ["combined-probability", 11850],
+      ["judge-earns-job", 13906],
+    ] as const) {
       const row = rows.find((r) => r.id === unmeasuredId);
       expect(row?.status).toBe("unmeasured");
       expect(row?.breakdown).toBeUndefined();
-      expect([row?.issue, row?.expectedLabel]).toEqual([LATER_LIST_ISSUE, "Not scheduled yet"]);
+      expect([row?.issue, row?.expectedLabel]).toEqual([owner, "Not scheduled yet"]);
     }
     expect(rows.find((r) => r.id === "discover-mix")?.todayText).toContain("not measured yet (blind sample)");
     expect(rows.find((r) => r.id === "numbers-fresh")?.todayText).toContain("not measured yet (source lag)");
@@ -403,7 +403,52 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(build(groupGrades(79, 100)).find((r) => r.id === "sets-hold-together")?.statusLabel).toBe("Missed");
   });
 
-  it("names no closed target: a row with no reading belongs to the Later list, and no date is left behind", () => {
+  it("works met or missed out on the counts, never on the rounded share", () => {
+    for (const [part, whole, share, verdict] of [
+      [400, 500, "80%", "Met"],
+      [399, 499, "79.96%", "Missed"],
+      [398, 499, "79.8%", "Missed"],
+      [79999, 100000, "79.999%", "Missed"],
+      [80001, 100000, "80%", "Met"],
+    ] as const) {
+      const rows = buildAdminEvalRows({
+        forward: { status: "unavailable" },
+        searchGrades: {
+          status: "ready",
+          data: {
+            ...SEARCH_FIXTURE,
+            practice: {
+              searches: 60,
+              graded: 58,
+              total_weight: whole,
+              right_first: part,
+              wrong_first: whole - part,
+              unclear: 0,
+              nothing_shown: 0,
+            },
+          },
+        },
+        groupingGrades: { status: "ready", data: groupGrades(part, whole) },
+        now: NOW,
+      });
+      const search = rows.find((r) => r.id === "search-finds-it")!;
+      const groups = rows.find((r) => r.id === "sets-hold-together")!;
+      expect([search.todayText, search.statusLabel]).toEqual([
+        `Right result first ${share} of the time (58 searches graded)`,
+        verdict,
+      ]);
+      expect(search.breakdown!.items[0]).toMatchObject({
+        value: `${share} (${part.toLocaleString("en-US")} of ${whole.toLocaleString("en-US")} searches typed)`,
+        tone: verdict === "Met" ? "good" : "danger",
+      });
+      expect([groups.todayText, groups.statusLabel]).toEqual([
+        `${part.toLocaleString("en-US")} of ${whole.toLocaleString("en-US")} groups kept (${share})`,
+        verdict,
+      ]);
+    }
+  });
+
+  it("leaves no date on a row and no issue number in a bar", () => {
     expect(PROGRAM_ROWS.filter((r) => r.expectedDate !== null)).toEqual([]);
     expect(PROGRAM_ROWS.filter((r) => /#\d/.test(r.bar))).toEqual([]);
   });
