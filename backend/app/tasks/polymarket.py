@@ -4282,6 +4282,8 @@ async def _process_event_batch(
                 withdrawn = await _withdraw_book_refuted_legs(
                     session, futures_market_id, _refused_leg_books(event)
                 )
+                # #13871: the leg's own market holds a copy of that number.
+                withdrawn += await _withdraw_refused_member_prices(session, event)
                 if withdrawn:
                     stats["legs_withdrawn_book_refuted"] = (
                         stats.get("legs_withdrawn_book_refuted", 0) + withdrawn
@@ -6376,6 +6378,42 @@ async def _withdraw_book_refuted_legs(session, futures_market_id: int, books) ->
             )
         )
         withdrawn += int(result.rowcount or 0)
+    return withdrawn
+
+
+async def _withdraw_refused_member_prices(session, event) -> int:
+    """#9399's question, asked of the leg's OWN market. Returns the count. (#13871)
+
+    A leg of a grouped event is stored twice: as an option of the group, and as a
+    market of its own with a Yes and a No row. When the poll refused the leg's price
+    it asked only the group's copy whether its number survives the live book. The
+    leg's own page went on printing a number from weeks before that the venue was
+    quoting far away from. The No row reads the same book from its own side. A stored
+    number inside the live book stays, with its date (198: B).
+    """
+    books = _refused_leg_books(event)
+    if not books:
+        return 0
+    from app.models import FuturesMarket
+
+    members = (
+        await session.execute(
+            select(FuturesMarket.id, FuturesMarket.external_id).where(
+                FuturesMarket.source == "polymarket",
+                FuturesMarket.external_id.in_(list(books)),
+                FuturesMarket.status == "open",
+            )
+        )
+    ).fetchall()
+    withdrawn = 0
+    for market_id, condition_id in members:
+        bid, ask = books[condition_id]
+        no_bid, no_ask, _ = complementary_book(bid, ask, None)
+        withdrawn += await _withdraw_book_refuted_legs(
+            session,
+            market_id,
+            {f"{condition_id}_yes": (bid, ask), f"{condition_id}_no": (no_bid, no_ask)},
+        )
     return withdrawn
 
 
