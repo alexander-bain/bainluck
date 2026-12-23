@@ -68,6 +68,7 @@ jest.mock("@/hooks/useDiscoverPriceStream", () => ({
 }));
 
 import SportsPage from "@/app/sports/page";
+import SportsDayRow from "@/components/sports/SportsDayRow";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -172,6 +173,26 @@ describe("the days, the leagues and the words", () => {
     const row = fs.readFileSync(path.join(swift, "SportsDayRow14515.swift"), "utf8");
     expect(row).toContain(`"${SPORTS_DAY_SEARCH_ROW}"`);
     expect(row).toContain(String.raw`"That's all for \(pill.closingDayName) · \(count) \(noun)"`);
+  });
+});
+
+describe("midnight", () => {
+  it("starts the new day on a page nobody touches", async () => {
+    jest.useFakeTimers({ now: new Date(2020, 1, 15, 23, 59) });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const labels = () => [...host.querySelectorAll("button")].map((b) => b.textContent);
+    try {
+      act(() => root.render(<SportsDayRow leaguePills={null}>Today&apos;s page</SportsDayRow>));
+      expect(labels()).toEqual(["Yesterday", "Today", "Tomorrow"]);
+      act(() => void jest.advanceTimersByTime(59_000));
+      expect(labels()).toHaveLength(3);
+      act(() => void jest.advanceTimersByTime(1_000));
+      expect(labels()).toHaveLength(9);
+    } finally {
+      act(() => root.unmount());
+      jest.useRealTimers();
+    }
   });
 });
 
@@ -304,6 +325,79 @@ describe("the page", () => {
     expect(dayCards()).toHaveLength(0);
     expect(seen()).not.toContain("Bears");
     expect(host.querySelector("[aria-label='Loading games']")).not.toBeNull();
+  });
+
+  it("a slow answer never replaces the day chosen after it", async () => {
+    let answerYesterday: (value: SportsDayResponse) => void = () => undefined;
+    const sunday = [game(41, "americanfootball_nfl", "NFL", "Hill Goats", "Bay Herons", { commence_time: "2020-02-16T18:00:00Z" })];
+    mockFetchSportsDay.mockImplementation((iso: string) =>
+      iso === "2020-02-13"
+        ? new Promise((resolve) => (answerYesterday = resolve))
+        : Promise.resolve(day(iso, sunday, { day_kind: "future" })),
+    );
+    await open();
+    await press("Yesterday");
+    expect(dayCards()).toHaveLength(0);
+    await press("Sun");
+    expect(seen()).toContain("That's all for Sunday · 1 game");
+
+    // Yesterday's answer arrives now, after the reader has moved on.
+    await act(async () => answerYesterday(day("2020-02-13", YESTERDAY)));
+    await settle();
+    expect(chosen()).toBe("Sun");
+    expect(dayCards()).toHaveLength(1);
+    expect(seen()).toContain("That's all for Sunday · 1 game");
+    expect(seen()).not.toContain("Bears");
+
+    // It was not lost: going back shows it, under its own day.
+    await press("Yesterday");
+    expect(seen()).toContain("That's all for Yesterday · 3 finals");
+    expect(seen()).not.toContain("Goats");
+  });
+
+  it("keeps the chosen date from Saturday to Sunday to Monday", async () => {
+    const sundays = (kind: "future" | "past") =>
+      day("2020-02-16", [game(41, "americanfootball_nfl", "NFL", "Hill Goats", "Bay Herons", kind === "past" ? final(24, 17) : {})], { day_kind: kind });
+    const labels = () => [...host.querySelectorAll("[data-testid='sports-day-row'] button")].map((b) => b.textContent);
+    // The page is out of sight overnight and comes back into sight.
+    const comeBackAt = async (date: number) => {
+      jest.setSystemTime(new Date(2020, 1, date, 9));
+      await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+      await settle();
+    };
+
+    jest.setSystemTime(new Date(2020, 1, 15, 21));
+    mockFetchSportsDay.mockResolvedValue(sundays("future"));
+    await open();
+    expect(labels()).toEqual(["Yesterday", "Today", "Tomorrow"]);
+    await press("Tomorrow");
+    expect(seen()).toContain("That's all for Tomorrow · 1 game");
+
+    await comeBackAt(16);
+    expect(labels()).toEqual(["Yesterday", "Today", "Tomorrow", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+    expect(chosen()).toBe("Today");
+    expect(seen()).not.toContain("That's all for");
+    expect(mockFetchSportsDay).toHaveBeenCalledTimes(1);
+
+    // On Monday Sunday's games are finals: Saturday's copy of them is not used.
+    mockFetchSportsDay.mockReturnValue(new Promise(() => undefined));
+    await comeBackAt(17);
+    expect(labels()).toEqual(["Yesterday", "Today", "Tomorrow", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+    expect(chosen()).toBe("Yesterday");
+    expect(dayCards()).toHaveLength(0);
+    expect(seen()).not.toContain("That's all for");
+
+    await act(async () => root.unmount());
+    mockFetchSportsDay.mockClear().mockResolvedValue(sundays("past"));
+    root = createRoot(host);
+    await open();
+    expect(mockFetchSportsDay.mock.calls).toEqual([["2020-02-16"]]);
+    expect(seen()).toContain("Goats✓24");
+    expect(seen()).toContain("That's all for Yesterday · 1 final");
+
+    // The last pill of that week is the next Sunday, not the one just played.
+    await press("Sun");
+    expect(mockFetchSportsDay).toHaveBeenLastCalledWith("2020-02-23");
   });
 
   it("says a failed read failed, and tries again when asked", async () => {

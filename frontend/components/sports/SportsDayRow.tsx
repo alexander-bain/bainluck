@@ -60,20 +60,35 @@ export default function SportsDayRow({
   leaguePills: ReactNode;
   children: ReactNode;
 }) {
-  const [mounted, setMounted] = useState(false);
+  // Null until the browser has taken over.
+  const [now, setNow] = useState<Date | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
 
   useIsomorphicLayoutEffect(() => {
-    setMounted(true);
+    setNow(new Date());
     setChosen(new URLSearchParams(window.location.search).get(DAY_PARAM));
   }, []);
 
-  // Worked out on every draw, and the page draws every 30 seconds, so a page left
-  // open past midnight does not call the wrong day Yesterday. A day that is no
-  // longer in the row, or never was one, is Today.
-  const pills = mounted ? sportsDayPills(new Date()) : FIRST_PAINT_PILLS;
-  const other = mounted
+  // A page left open starts the new day by itself: at midnight, and when the
+  // reader comes back to it, because a phone stops the clock on a page out of sight.
+  useEffect(() => {
+    if (!now) return;
+    const tick = () => setNow(new Date());
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const timer = setTimeout(tick, midnight.getTime() - now.getTime());
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [now]);
+
+  // The reader chose a date, and it stays that date: Tomorrow on Saturday is
+  // Today on Sunday and Yesterday on Monday. A date that is not in the row, or is
+  // no longer in it, is Today.
+  const pills = now ? sportsDayPills(now) : FIRST_PAINT_PILLS;
+  const other = now
     ? pills.find((pill) => pill.day === chosen && pill.kind !== "today")
     : undefined;
   const selectedOffset = other?.offset ?? 0;
@@ -111,7 +126,7 @@ export default function SportsDayRow({
                 key={pill.offset}
                 type="button"
                 aria-pressed={selected}
-                aria-label={mounted ? pill.spokenLabel : undefined}
+                aria-label={now ? pill.spokenLabel : undefined}
                 onClick={() => choose(pill)}
                 className="group flex min-h-[44px] shrink-0 items-center"
               >
@@ -144,7 +159,9 @@ export default function SportsDayRow({
 
 function SportsDayGames({ pill }: { pill: SportsDayPill }) {
   const { data, error, isValidating, mutate } = useSWR(
-    `sports-day:${pill.day}`,
+    // One answer per date, so a slow one can only land under its own day. The kind
+    // is in it because Sunday's games, kept since Saturday, are not Sunday's finals.
+    `sports-day:${pill.kind}:${pill.day}`,
     () => fetchSportsDay(pill.day),
     { refreshInterval: REFRESH_MS },
   );
