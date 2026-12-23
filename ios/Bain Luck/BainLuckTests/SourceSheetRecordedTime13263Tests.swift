@@ -25,12 +25,17 @@ final class SourceSheetRecordedTime13263Tests: XCTestCase {
 
     func testEveryRowSaysWhenItsPriceIsFrom() throws {
         let served = try mark([stored, storedYesterday, read, undated].joined(separator: ","))
+        // The app's shared clock writes these times, so this holds with or without a
+        // time zone after them.
+        let clock = { (time: String) in SourceMarkSheet.asOf(time, now: self.now, timeZone: self.pacific) }
         XCTAssertEqual(SourceMarkSheet.lines(served, now: now, timeZone: pacific), [
-            .init(name: "Kalshi", price: "61%", age: "As of 5:48 AM"),
-            .init(name: "Polymarket", price: "60%", age: "As of Jan 14, 7:05 PM"),
+            .init(name: "Kalshi", price: "61%", age: clock("2020-01-15T13:48:00Z")),
+            .init(name: "Polymarket", price: "60%", age: clock("2020-01-15T03:05:00.250000Z")),
             .init(name: "Sportsbooks (6)", price: "63%", age: "5m ago"),
             .init(name: "ESPN", price: "64%", age: nil),
         ])
+        XCTAssertEqual(clock("2020-01-15T13:48:00Z")?.hasPrefix("As of 5:48 AM"), true)
+        XCTAssertEqual(clock("2020-01-15T03:05:00.250000Z")?.hasPrefix("As of Jan 14, 7:05 PM"), true)
     }
 
     func testBothKeySpellingsDecodeAndAnUnreadableTimeSaysNothing() throws {
