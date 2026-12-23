@@ -1572,7 +1572,12 @@ async def _find_recoverable_offer(
             continue
         if offer.get("client_request_id") != req_key:
             continue
-        if bool(offer.get("is_practice", False)) != bool(free_play):
+        offer_free_play = (
+            bool(offer["requested_free_play"])
+            if "requested_free_play" in offer
+            else bool(offer.get("is_practice", False))
+        )
+        if offer_free_play != bool(free_play):
             continue
         matched_id = did
         matched_offer = offer
@@ -1726,6 +1731,32 @@ async def _find_recoverable_offer(
                 for bid in staged_batch_to_keys:
                     if bid in archived_keys or not isinstance(batches.get(bid), list):
                         return None
+        else:
+            target_title_keys = {
+                tk
+                for tk in (
+                    _normalize_arena_title_key(card_a.get("title")),
+                    _normalize_arena_title_key(card_b.get("title")),
+                )
+                if tk
+            }
+            non_arena_res = await db.execute(
+                select(RankingGrade.item_key, RankingGrade.served_card_json).where(
+                    RankingGrade.surface != TASTE_ARENA_SURFACE,
+                    RankingGrade.grader == f"user:{uid}",
+                )
+            )
+            excluded_ids: set[int] = set()
+            excluded_venue_ext: set[tuple[str, str]] = set()
+            excluded_titles: set[str] = set()
+            for item_key, served in non_arena_res.all():
+                _extract_non_arena_grade_refs(
+                    item_key, served, excluded_ids, excluded_venue_ext, excluded_titles
+                )
+            if not target_cids.isdisjoint(excluded_ids):
+                return None
+            if target_title_keys and not target_title_keys.isdisjoint(excluded_titles):
+                return None
     except Exception:  # noqa: BLE001 — fail closed so saved/unverifiable offers never replay
         return None
 
@@ -1994,6 +2025,7 @@ async def build_next_duel(
         "is_check": bool(is_check),
         "deck_mode": deck_mode,
         "is_practice": is_practice,
+        "requested_free_play": bool(free_play),
         "deck": deepcopy(deck_meta),
     }
     if req_key:

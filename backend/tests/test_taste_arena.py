@@ -4674,5 +4674,269 @@ def test_offer_recovery_is_isolated_per_user():
         assert other_duel["card_a"]["id"] != owner_duel["card_a"]["id"]
 
 
+def _build_live_pool_recovery_db(card_count: int):
+    from types import SimpleNamespace
+
+    markets = [
+        SimpleNamespace(
+            id=5000 + i,
+            name=f"Will invented city {i} pass its spring transit vote?",
+            category="Economics",
+            llm_sport_category=None,
+            llm_league=None,
+            resolution_date=None,
+            commence_time=None,
+            close_time=None,
+            status="open",
+            event_id=None,
+            market_tier=2,
+            volume_24h=1000.0 - i,
+            source="kalshi",
+            external_id=f"INV-REC-{i}",
+            group_id=None,
+        )
+        for i in range(card_count)
+    ]
+    outcomes = [
+        SimpleNamespace(
+            market_id=5000 + i,
+            name="Yes",
+            current_probability=0.55,
+            id=9000 + i,
+        )
+        for i in range(card_count)
+    ] + [
+        SimpleNamespace(
+            market_id=5000 + i,
+            name="No",
+            current_probability=0.45,
+            id=9500 + i,
+        )
+        for i in range(card_count)
+    ]
+
+    class _LiveRecoveryDB:
+        def __init__(self):
+            self.arena_rows: list = []
+            self.non_arena_rows: list[tuple[str, dict]] = []
+
+        def add(self, row):
+            self.arena_rows.append(row)
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+        async def execute(self, stmt):
+            text = str(stmt)
+            res = MagicMock()
+            if "ranking_grades" in text:
+                if "ranking_grades.surface !=" in text:
+                    res.all.return_value = list(self.non_arena_rows)
+                    return res
+                if "ranking_grades.id" not in text and "served_card_json" in text:
+                    res.all.return_value = [
+                        (getattr(r, "item_key", ""), getattr(r, "served_card_json", {}))
+                        for r in self.arena_rows
+                    ]
+                    return res
+                params = stmt.compile().params if hasattr(stmt, "compile") else {}
+                target_slate = next(
+                    (v for k, v in params.items() if "slate_id" in k), None
+                )
+                matched = (
+                    [r for r in self.arena_rows if getattr(r, "slate_id", None) == target_slate]
+                    if target_slate is not None
+                    else list(self.arena_rows)
+                )
+                res.scalars.return_value.all.return_value = matched
+                res.all.return_value = []
+                return res
+            if "futures_outcomes" in text:
+                res.scalars.return_value.all.return_value = list(outcomes)
+                return res
+            if "futures_markets" in text:
+                if "SELECT futures_markets.name" in text:
+                    params = stmt.compile().params if hasattr(stmt, "compile") else {}
+                    wanted_ids: set[int] = set()
+                    for v in params.values():
+                        if isinstance(v, (list, tuple, set)):
+                            wanted_ids.update(int(x) for x in v if str(x).isdigit())
+                        elif isinstance(v, int):
+                            wanted_ids.add(v)
+                    res.all.return_value = [
+                        (m.name,) for m in markets if m.id in wanted_ids
+                    ]
+                    return res
+                if "SELECT futures_markets.id, futures_markets.name" in text:
+                    res.all.return_value = []
+                    return res
+                res.scalars.return_value.all.return_value = list(markets)
+                res.scalar_one_or_none.return_value = None
+                return res
+            res.scalars.return_value.all.return_value = []
+            res.all.return_value = []
+            return res
+
+    return _LiveRecoveryDB()
+
+
+def test_automatic_practice_retry_recovers_last_pair_and_preserves_classification_4_cards():
+    db = _build_live_pool_recovery_db(4)
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app, _ = _build_test_app(level="labeler", user_id=701, db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas), patch.object(
+        svc, "_is_disallowed_arena_market_title", return_value=False
+    ), patch.object(svc, "fun_reserved", return_value=False):
+        client = TestClient(app)
+        # Automatic entry (NO free_play=true): deal & save pair 1
+        d1 = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-auto-p1").json()
+        assert d1["deck"]["mode"] == "live_pool"
+        t1 = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": d1["duel_id"],
+                "card_a_id": d1["card_a"]["id"],
+                "card_b_id": d1["card_b"]["id"],
+                "guess_a": 50,
+                "guess_b": 50,
+                "verdict": "a_better",
+                "play_ms": 1000,
+                "enable_llm_quip": False,
+            },
+        )
+        assert t1.status_code == 200
+        assert db.arena_rows[0].served_card_json["is_practice"] is True
+        assert db.arena_rows[0].served_card_json["deck_mode"] == "live_pool"
+
+        # Automatic entry: register final pair 2, drop reply, clear worker cache
+        d2_registered = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-auto-p2"
+        ).json()
+        assert d2_registered["deck"]["mode"] == "live_pool"
+        svc._PENDING_DUELS.clear()
+
+        # Retry with SAME key and NO free_play=true -> MUST recover pair 2, NOT practice_exhausted!
+        d2_recovered = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-auto-p2"
+        ).json()
+        assert d2_recovered["duel_id"] == d2_registered["duel_id"]
+        assert d2_recovered["card_a"] == d2_registered["card_a"]
+        assert d2_recovered["card_b"] == d2_registered["card_b"]
+        assert d2_recovered["deck"]["mode"] == "live_pool"
+
+        # Save recovered pair 2 -> is_practice=True and deck_mode="live_pool" preserved, 2 rows total
+        t2 = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": d2_recovered["duel_id"],
+                "card_a_id": d2_recovered["card_a"]["id"],
+                "card_b_id": d2_recovered["card_b"]["id"],
+                "guess_a": 55,
+                "guess_b": 45,
+                "verdict": "b_better",
+                "play_ms": 1200,
+                "enable_llm_quip": False,
+            },
+        )
+        assert t2.status_code == 200
+        assert len(db.arena_rows) == 2
+        assert db.arena_rows[1].served_card_json["is_practice"] is True
+        assert db.arena_rows[1].served_card_json["deck_mode"] == "live_pool"
+
+        # Replaying the SAME key AFTER save MUST NOT replay pair 2 -> practice_exhausted
+        after_save = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-auto-p2"
+        ).json()
+        assert after_save["deck"]["mode"] == "practice_exhausted"
+
+
+def test_automatic_practice_retry_does_not_skip_to_third_pair_with_6_cards():
+    db = _build_live_pool_recovery_db(6)
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app, _ = _build_test_app(level="labeler", user_id=702, db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas), patch.object(
+        svc, "_is_disallowed_arena_market_title", return_value=False
+    ), patch.object(svc, "fun_reserved", return_value=False):
+        client = TestClient(app)
+        d1 = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-6-1").json()
+        assert client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": d1["duel_id"],
+                "card_a_id": d1["card_a"]["id"],
+                "card_b_id": d1["card_b"]["id"],
+                "guess_a": 50,
+                "guess_b": 50,
+                "verdict": "both_great",
+                "play_ms": 1000,
+                "enable_llm_quip": False,
+            },
+        ).status_code == 200
+
+        d2 = client.get("/api/admin/taste-arena/next-duel?client_request_id=req-auto-6").json()
+        assert d2["deck"]["mode"] == "live_pool"
+        served_before = set(store[svc.profile_identity(702)].payload["served_duels"].keys())
+        svc._PENDING_DUELS.clear()
+
+        d2_retry = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-auto-6"
+        ).json()
+        assert d2_retry["duel_id"] == d2["duel_id"]
+        assert d2_retry["card_a"] == d2["card_a"]
+        assert d2_retry["card_b"] == d2["card_b"]
+        assert set(store[svc.profile_identity(702)].payload["served_duels"].keys()) == served_before
+
+
+def test_practice_recovery_respects_requested_mode_and_non_arena_exclusions():
+    db = _build_live_pool_recovery_db(6)
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app, _ = _build_test_app(level="labeler", user_id=703, db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas), patch.object(
+        svc, "_is_disallowed_arena_market_title", return_value=False
+    ), patch.object(svc, "fun_reserved", return_value=False):
+        client = TestClient(app)
+        # Explicit free_play=true offer with key req-exp
+        d_exp = client.get(
+            "/api/admin/taste-arena/next-duel?free_play=true&client_request_id=req-exp"
+        ).json()
+        assert d_exp["deck"]["mode"] == "live_pool"
+        svc._PENDING_DUELS.clear()
+
+        # Retrying with free_play=false (mode switched!) MUST NOT recover the explicit offer
+        d_switched = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-exp"
+        ).json()
+        assert d_switched["duel_id"] != d_exp["duel_id"]
+
+        # Retrying with free_play=true STILL recovers d_exp while unanswered
+        d_exp_retry = client.get(
+            "/api/admin/taste-arena/next-duel?free_play=true&client_request_id=req-exp"
+        ).json()
+        assert d_exp_retry["duel_id"] == d_exp["duel_id"]
+
+        # Answering one card outside Arena blocks recovery even with matching key & mode
+        db.non_arena_rows.append((str(d_exp["card_a"]["id"]), {"title": d_exp["card_a"]["title"]}))
+        d_blocked = client.get(
+            "/api/admin/taste-arena/next-duel?free_play=true&client_request_id=req-exp"
+        ).json()
+        assert d_blocked["duel_id"] != d_exp["duel_id"]
+
+        # Automatic entry offer (free_play=false) MUST NOT be recovered by free_play=true
+        d_auto = client.get(
+            "/api/admin/taste-arena/next-duel?client_request_id=req-auto-iso"
+        ).json()
+        if d_auto["deck"]["mode"] == "live_pool":
+            d_auto_wrong_mode = client.get(
+                "/api/admin/taste-arena/next-duel?free_play=true&client_request_id=req-auto-iso"
+            ).json()
+            assert d_auto_wrong_mode["duel_id"] != d_auto["duel_id"]
+
+
 
 
