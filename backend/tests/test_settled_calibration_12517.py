@@ -192,3 +192,92 @@ async def test_optional_failure_cannot_block_publication(monkeypatch):
         assert result["status"] == "available"
         assert result["settled_readout"]["by_horizon"] == {"status": "unavailable"}
     assert len(calls) == 1
+
+
+def _published_pair(event_id, age, *, refused, bound):
+    from app.utils.aggregation import stamp_source_reading
+    from app.utils.probability_eligibility import ineligible_record
+    from app.utils.probability_publication import build_publication
+
+    game = row(event_id, age=age)
+    at = game["recorded_at"]
+    bag = stamp_source_reading({}, "betting", 0.6, now=at, price_read_at=at)
+    bag = stamp_source_reading(
+        bag,
+        "espn",
+        0.6,
+        now=at,
+        price_read_at=at if bound else None,
+        eligibility=ineligible_record(rule="invented") if refused else None,
+    )
+    publication = build_publication(
+        event_id=event_id,
+        sources=bag,
+        rev=1,
+        status="scheduled",
+        espn_win_prob_home=None,
+        opening_home_probability=None,
+        queued_frame=None,
+        observations=[
+            {
+                "source": "espn",
+                "value": 0.6,
+                "rev": 1,
+                "removed": False,
+                "stamped_at": at.isoformat(),
+                "returned_sources": bag,
+                "prior_txn_row_write": False,
+            }
+        ],
+    )
+    # Equal prices deliberately hide a change in contributors from a value-only check.
+    assert publication["blend_probability"] == 0.6
+    return {**game, **publication}
+
+
+@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize("refused", [False, True])
+def test_refusal_changes_only_the_affected_source(bound, refused):
+    valid = [row(i, age=45) for i in range(49)]
+    valid.append(_published_pair(49, 45, refused=refused, bound=bound))
+    out = settled.summarize(valid, NOW)
+    assert out["by_horizon"]["cells"]["<24h"]["n"] == 50
+    sources = out["blended_vs_sources"]["sources"]
+    assert sources["betting"]["n"] == 50
+    assert sources["espn"]["n"] == (49 if refused else 50)
+    assert sources["espn"]["status"] == ("withheld_low_n" if refused else "reported")
+    assert (sources["espn"]["brier"]["delta"] is None) == refused
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_refused_validation_quote_never_unlocks_shadow(bound):
+    train, valid, forward = [
+        [row(age * 100 + i, age=age) for i in range(50)] for age in (75, 45, 20)
+    ]
+    for refused in (False, True):
+        valid[-1] = _published_pair(
+            valid[-1]["event_id"], 45, refused=refused, bound=bound
+        )
+        out = settled.summarize(train + valid + forward, NOW)
+        shadow = out["blended_vs_sources"]["shadow"]
+        assert shadow["history_n"] == (99 if refused else 100)
+        assert shadow["n"] == (0 if refused else 50)
+        assert (shadow["log_loss"]["delta"] is None) == refused
+
+
+@pytest.mark.parametrize("source", settled.SOURCES)
+def test_earlier_revision_cannot_replace_a_refused_last_source(source):
+    from app.utils.probability_eligibility import ineligible_record
+
+    earlier = row(1, hours=30, keys=settled.SOURCES)
+    latest = row(1, rev=2, keys=settled.SOURCES)
+    latest["sources"][source]["eligibility"] = ineligible_record(
+        rule="invented"
+    ).to_entry()
+    out = settled.summarize([earlier, latest], NOW)
+    sources = out["blended_vs_sources"]["sources"]
+    assert {k: v["n"] for k, v in sources.items()} == {
+        k: int(k != source) for k in settled.SOURCES
+    }
+    assert out["by_horizon"]["cells"]["1–7d"]["n"] == 1
+    assert out["by_horizon"]["cells"]["<24h"]["n"] == 1

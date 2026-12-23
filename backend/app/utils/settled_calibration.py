@@ -10,6 +10,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from app.utils.aggregation import PRICE_READ_KEY, SOURCE_WEIGHTS, stored_price_read
+from app.utils.probability_eligibility import is_refused
 from app.utils.publication_reader import TIME_BASIS
 from scripts.evals.blend_replay_reliability import lookahead_violations
 
@@ -114,6 +115,10 @@ def _admit(row, as_of):
         observed = datetime.fromisoformat(bound["observed_at"]) if bound else stamp
         if _clock(observed) > _clock(stamp):
             raise ValueError("inverted reading")
+        # Apply the publisher's refusal before the optional price binding
+        # is stripped. Only these quotes feed BOTH matched losses and shadow.
+        if is_refused(entry):
+            continue
         books = bag.get("betting_book_count", 0) if key == "betting" else 0
         quotes.append(
             Quote(key, value, observed, at, books, entry=entry if bound else None)

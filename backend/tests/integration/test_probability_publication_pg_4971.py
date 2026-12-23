@@ -813,6 +813,7 @@ async def test_settled_publication_to_redis_and_cached_http(
 
     from app.tasks import base
     from app.tasks.calibration_paired_publication import _with_settled_fields
+    from app.utils.probability_eligibility import ineligible_record
 
     as_of = datetime.now(timezone.utc)
     engine = create_async_engine(DB_URL, poolclass=NullPool)
@@ -839,6 +840,19 @@ async def test_settled_publication_to_redis_and_cached_http(
             CROSS JOIN LATERAL (SELECT completed_at - lead_h * interval '1 hour' AS t) stamp""",
         ):
             await conn.execute(text(statement))
+        # All 50 games carry an ESPN quote. The latest one on game 50 was
+        # explicitly refused even though its optional price read is absent.
+        await conn.execute(
+            text("""
+                UPDATE pg_temp.probability_publications
+                   SET sources = sources || jsonb_build_object(
+                        'espn', jsonb_build_object('value', 0.55, 'updated_at', recorded_at,
+                                                   'eligibility', CAST(:refusal AS jsonb))),
+                       source_clocks = source_clocks || jsonb_build_object('espn', recorded_at)
+                 WHERE event_id = 50 AND rev = 5
+            """),
+            {"refusal": json.dumps(ineligible_record(rule="invented").to_entry())},
+        )
         await conn.commit()
 
         @asynccontextmanager
