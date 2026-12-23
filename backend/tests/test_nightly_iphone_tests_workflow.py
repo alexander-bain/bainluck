@@ -156,6 +156,30 @@ def test_a_whole_night_builds_once_runs_every_test_and_prints_the_slowest_classe
     assert proc.stdout.index("SlowTests") < proc.stdout.index("QuickTests")
 
 
+def test_a_red_night_names_every_failed_test_in_the_job_log(tmp_path):
+    """The first night that ended in time printed "8 failed" and no name: the names were
+    only in the uploaded file, which not every reader of the log can open (#14412)."""
+    log = (
+        "Test Case '-[BainLuckTests.QuickTests testOne]' started.\n"
+        "Test Case '-[BainLuckTests.QuickTests testOne]' passed (0.002 seconds).\n"
+        "Test Case '-[BainLuckTests.EarlyTests testTwo]' started.\n"
+        "Test Case '-[BainLuckTests.EarlyTests testTwo]' failed (0.300 seconds).\n"
+        + "Test Case '-[BainLuckTests.QuickTests testMany]' started.\n"
+        "Test Case '-[BainLuckTests.QuickTests testMany]' passed (0.001 seconds).\n" * 60
+        + "Test Case 'LateTests.testThree()' started.\n"
+        "Test Case 'LateTests.testThree()' failed (0.400 seconds).\n"
+        "Test Case '-[BainLuckTests.LastTests testFour]' started.\n"
+    )
+    proc, _, _ = _run_script(tmp_path, log, STUB_TEST_EXIT="65")
+    assert proc.returncode != 0
+    summary = proc.stdout.splitlines()
+    assert [x.split()[1] for x in summary if x.startswith("  failed  ")] == [
+        "EarlyTests.testTwo",
+        "LateTests.testThree",
+    ]
+    assert "Still running when the log ended: LastTests.testFour" in summary
+
+
 @pytest.mark.parametrize(
     "env,exit_code",
     [({"NIGHTLY_IPHONE_BUDGET_SECONDS": "0"}, 124), ({"STUB_BUILD_EXIT": "65"}, 65)],

@@ -42,14 +42,17 @@ def run_step(command, log, seconds, grace_seconds=15):
 
 
 def describe(log):
-    """How far the tests got, what was running at the end, and the slowest classes."""
+    """How far the tests got, which failed, what was running at the end, and the slowest classes."""
     counts, spent, running = defaultdict(int), defaultdict(lambda: [0, 0.0]), None
+    failed = []
     for owner, case, state, seconds in CASE.findall(log):
         if state == "started":
             running = f"{owner}.{case}"
             continue
         running = None
         counts[state] += 1
+        if state == "failed":
+            failed.append(f"{owner}.{case}")
         spent[owner][0] += 1
         spent[owner][1] += float(seconds or 0)
     total = sum(seconds for _, seconds in spent.values())
@@ -57,6 +60,7 @@ def describe(log):
         f"{sum(counts.values())} tests finished in {total / 60:.1f} minutes of test time: "
         + ", ".join(f"{counts[k]} {k}" for k in ("passed", "failed", "skipped")),
     ]
+    lines.extend(f"  failed  {name}" for name in dict.fromkeys(failed))
     if running:
         lines.append(f"Still running when the log ended: {running}")
     if spent:
