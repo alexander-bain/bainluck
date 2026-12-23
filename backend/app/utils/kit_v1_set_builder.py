@@ -419,8 +419,8 @@ def _scrub_card_copy(text: str) -> str:
 def _safe_pct(prob: Any, rendered: Any = None) -> int | None:
     if isinstance(rendered, int) and 0 <= rendered <= 100:
         return rendered
-    if isinstance(prob, (int, float)):
-        return max(0, min(100, round(float(prob) * 100)))
+    if type(prob) in (int, float) and 0 <= prob <= 1:
+        return round(prob * 100)
     return None
 
 
@@ -1908,6 +1908,8 @@ def _try_build_dated_tiles(
                     by_col[col_key] = (sort_k, col_lbl, pct)
 
         for o in outs:
+            if not isinstance(o, dict):
+                return None, "Cannot verify incomplete market outcomes", []
             nm = str(o.get("name") or "").strip()
             parsed = _parse_outcome_deadline(
                 nm,
@@ -2311,27 +2313,58 @@ def _try_build_countdown(
     return card, None
 
 
-def _parse_numeric_bucket(label: str, unit: str) -> tuple[float, float] | None:
-    s = (label or "").strip().lower()
+def _parse_numeric_bucket(label: str, unit: str) -> tuple[float | None, float | None] | None:
+    """None on one side means the band extends to that edge of the shared axis."""
+    s = label.strip().lower()
     if unit == "$M":
-        m_rng = re.match(r"^(\d+(?:\.\d+)?)m\s*[-–]\s*(\d+(?:\.\d+)?)m$", s)
-        if m_rng:
-            lo, hi = float(m_rng.group(1)), float(m_rng.group(2))
+        amount = r"\$?(\d+(?:\.\d+)?)m"
+        if match := re.fullmatch(rf"{amount}\s*[-–]\s*{amount}", s):
+            lo, hi = map(float, match.groups())
             return (lo, hi) if lo < hi and math.isfinite(hi) else None
-        m_plus = re.match(r"^(\d+(?:\.\d+)?)m\+$", s)
-        if m_plus:
-            v = float(m_plus.group(1))
-            return v, v + 45.0
-        m_lt = re.match(r"^<(\d+(?:\.\d+)?)m$", s)
-        if m_lt:
-            v = float(m_lt.group(1))
-            return max(0.0, v - 35.0), v
-    elif unit == "°C":
-        m_deg = re.match(r"^(-?\d+(?:\.\d+)?)°c$", s)
-        if m_deg:
-            v = float(m_deg.group(1))
+        if match := re.fullmatch(rf"{amount}\+", s):
+            lo = float(match[1])
+            return (lo, None) if math.isfinite(lo) else None
+        if match := re.fullmatch(rf"<\s*{amount}", s):
+            hi = float(match[1])
+            return (0.0, hi) if 0 < hi < math.inf else None
+    if unit == "°C":
+        temp = re.fullmatch(r"(-?\d+(?:\.\d+)?)°c(?: or (below|lower|above|higher))?", s)
+        if temp and math.isfinite(v := float(temp[1])):
+            if temp[2] in {"below", "lower"}:
+                return None, v
+            if temp[2]:
+                return v, None
             return v - 0.8, v + 0.8
     return None
+
+
+def _scale_peak(
+    outcomes: list[dict[str, Any]], unit: str,
+) -> tuple[float | None, float | None, int, str] | None:
+    """Do not drop an unrecognized or unpriced winner and promote a runner-up."""
+    points = []
+    seen = set()
+    for outcome in outcomes:
+        name = str(outcome.get("name") or "").strip()
+        span = _parse_numeric_bucket(name, unit)
+        p = outcome.get("probability")
+        if span is None or span in seen or type(p) not in (int, float) or not 0 <= p <= 1:
+            return None
+        seen.add(span)
+        # Largest-remainder allocation can round a displayed share up or down.
+        pct = outcome.get("rendered_percent", round(p * 100))
+        if type(pct) is not int or not 0 <= pct <= 100 or abs(pct - p * 100) >= 1:
+            return None
+        points.append((p, pct, name, span))
+    _, pct, name, span = max(points, key=lambda point: point[:3])
+    if any(other > pct for _, other, _, _ in points):
+        return None
+    if unit == "$M":
+        if name.startswith("<"):
+            name = "<$" + name[1:].strip().removeprefix("$")
+        else:
+            name = "$" + name.removeprefix("$")
+    return span[0], span[1], pct, name
 
 
 def _try_build_shared_scale(
@@ -2347,58 +2380,73 @@ def _try_build_shared_scale(
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Build axis/shared_scale when >= 2 markets price ranges on one numeric unit ($M or °C)."""
     markets = _collect_market_entries(None, container)
-    detected_unit: str | None = None
-    series_candidates: list[tuple[str, float, float, int, str, dict[str, Any] | None]] = []
-
+    fields = []
     for m in markets:
         outs = m.get("top_outcomes") or []
         if len(outs) < 3:
             continue
         m_name = str(m.get("name") or "")
-        unit: str | None = None
-        if any("°c" in str(o.get("name") or "").lower() for o in outs):
+        labels = [str(o.get("name") or "").lower() for o in outs if isinstance(o, dict)]
+        if any("°c" in label for label in labels):
             unit = "°C"
-        elif any(re.search(r"\d+m(?:\+|$|[-–])", str(o.get("name") or "").lower()) for o in outs) and "box office" in m_name.lower():
+        elif "box office" in m_name.lower() and any(re.search(r"\d+m\b", label) for label in labels):
             unit = "$M"
-        if not unit:
-            continue
-        if detected_unit is None:
-            detected_unit = unit
-        elif unit != detected_unit:
-            continue
-
-        parsed_pts: list[tuple[float, float, int, str]] = []
-        for o in outs:
-            nm = str(o.get("name") or "").strip()
-            pct = _safe_pct(o.get("probability"), o.get("rendered_percent"))
-            span = _parse_numeric_bucket(nm, unit)
-            if span and pct is not None:
-                parsed_pts.append((span[0], span[1], pct, nm))
-        if not parsed_pts:
-            continue
-
-        top_lo, top_hi, top_pct, top_lbl = max(parsed_pts, key=lambda x: (x[2], x[0]))
-        if unit == "°C":
-            m_city = re.search(r"temperature in\s+(.+?)\s+on\s+", m_name, re.IGNORECASE)
-            label = m_city.group(1).strip() if m_city else _restate_source_question(m_name)
         else:
-            label = re.sub(r'^"(.+?)"\s+opening weekend box office$', r"\1", m_name, flags=re.IGNORECASE).strip()
+            continue
+        fields.append((m, unit))
 
-        pic_url, resolved_kind, _acc2, _herr2 = _resolve_row_picture(label, None, resolver)
-        pic_dict = {"url": pic_url, "kind": resolved_kind} if pic_url else None
-        series_candidates.append((label, top_lo, top_hi, top_pct, top_lbl, pic_dict))
-
-    if len(series_candidates) < 2 or detected_unit is None:
+    if len(fields) < 2:
         return None, None
+    detected_unit = fields[0][1]
+    series_candidates = []
+    days = set()
+    posters = set()
+    for m, unit in fields[:4]:
+        outs = m["top_outcomes"]
+        if (
+            unit != detected_unit
+            or not _is_open_grid_market({"card": m})
+            or not all(isinstance(o, dict) for o in outs)
+        ):
+            return None, "Shared scale requires open markets in one unit"
+        peak = _scale_peak(outs, unit)
+        if peak is None:
+            return None, "Cannot verify the leading range on this scale"
+        m_name = str(m["name"]).strip()
+        if unit == "°C":
+            forecast = re.fullmatch(r"highest temperature in\s+(.+?)\s+on\s+(.+)", m_name, re.IGNORECASE)
+            if not forecast:
+                return None, "Shared forecast requires daytime highs"
+            days.add(forecast[2].casefold())
+            if len(days) > 1:
+                return None, "Shared forecast requires one date"
+            label = forecast[1].strip()
+        else:
+            film = re.fullmatch(r'"(.+?)"\s+opening weekend box office', m_name, re.IGNORECASE)
+            if not film:
+                return None, "Shared box office requires opening weekends"
+            label = film[1].strip()
+
+        # A city name can also resolve to a film, person or franchise.
+        # Weather rows are text-only. Film rows require verified posters.
+        poster = None
+        if unit == "$M":
+            poster, kind, _, _ = _resolve_row_picture(label, None, resolver)
+            if not poster or kind != "film" or poster in posters:
+                return None, "Opening weekend comparisons need distinct verified posters"
+            posters.add(poster)
+        series_candidates.append((label, *peak, poster))
 
     if detected_unit == "$M":
-        step = max(115, math.ceil(max(row[2] for row in series_candidates) / 4))
+        # Pad the axis above an open range without inventing an upper price.
+        upper = max(hi if hi is not None else lo + 45 for _, lo, hi, *_ in series_candidates)
+        step = max(115, math.ceil(upper / 4))
         s_min, s_max = 0.0, float(step * 4)
         ticks = [{"x": i * step, "label": f"${i * step}M"} for i in range(5)]
         headline = "Opening weekend box office ($M)"
     else:
-        lo_vals = [c[1] for c in series_candidates]
-        hi_vals = [c[2] for c in series_candidates]
+        lo_vals = [lo if lo is not None else hi - 5 for _, lo, hi, *_ in series_candidates]
+        hi_vals = [hi if hi is not None else lo + 5 for _, lo, hi, *_ in series_candidates]
         s_min = float(int(min(lo_vals) // 5) * 5)
         s_max = float(int((max(hi_vals) + 6) // 5) * 5)
         step = max(5, math.ceil((s_max - s_min) / 4))
@@ -2406,39 +2454,20 @@ def _try_build_shared_scale(
         s_max = float(ticks[-1]["x"])
         headline = "Forecast high temperatures across global cities (°C)"
 
-    use_pics = any(c[5] is not None for c in series_candidates)
     span_len = max(1.0, s_max - s_min)
     series = []
     summary_parts = []
-    for idx, (label, lo_v, hi_v, pct, peak_lbl, pic) in enumerate(series_candidates[:4], 1):
+    for idx, (label, lo_v, hi_v, pct, display_lbl, poster) in enumerate(series_candidates, 1):
         leading = []
-        if use_pics and pic is not None:
-            sk = _subject_kind_from_art(pic, label)
+        if poster:
             leading.append(
-                _mark_picture(
-                    url=pic["url"],
-                    alt=label,
-                    subject_kind=sk,
-                    size="sm",
-                    contain=(sk not in {"person", "film"}),
-                )
-            )
-        elif use_pics:
-            inferred_sk = "film" if detected_unit == "$M" else "topic"
-            leading.append(
-                _mark_picture(
-                    url=None,
-                    initials=_initials_for_label(label),
-                    alt=label,
-                    subject_kind=inferred_sk,
-                    size="sm",
-                    contain=True,
-                )
+                _mark_picture(url=poster, alt=label, subject_kind="film", size="sm", contain=False)
             )
         leading.append(_mark_word(label, style="row", tone="primary", bold=True, width="flex"))
-        lo_norm = round(max(0.0, min(0.95, (lo_v - s_min) / span_len)), 3)
-        hi_norm = round(max(lo_norm + 0.05, min(1.0, (hi_v - s_min) / span_len)), 3)
-        display_lbl = peak_lbl if detected_unit == "°C" else f"${peak_lbl}"
+        lo_norm = 0.0 if lo_v is None else (lo_v - s_min) / span_len
+        hi_norm = 1.0 if hi_v is None else (hi_v - s_min) / span_len
+        if not 0 <= round(lo_norm, 4) < round(hi_norm, 4) <= 1:
+            return None, "Range cannot be represented on the shared scale"
         series.append(
             {
                 "id": f"ss-{idx}",

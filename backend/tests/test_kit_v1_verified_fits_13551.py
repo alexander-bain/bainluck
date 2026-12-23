@@ -118,6 +118,7 @@ def test_parent_stands_alone_independent_of_order(dated):
         {"probability": 0.62},
         {"probability": None},
         {"probability": float("nan")},
+        {"probability": float("inf")},
         {"probability": True},
         {"rendered_percent": 48},
         {"probability": -1},
@@ -195,25 +196,143 @@ def test_repeated_binary_sides_are_not_contenders():
     assert not render(None, c)["fits"]
 
 
-def test_shared_scale_expands_beyond_old_ceiling_without_inventing_a_year():
-    members = [
+class Posters:
+    def resolve(self, label):
+        if label not in NAMES:
+            return {}
+        return {
+            "kind": "film_poster",
+            "url": f"https://image.tmdb.org/t/p/w342/invented-{NAMES.index(label)}.jpg",
+        }
+
+
+def scale_members(bands, *, weather=False):
+    return [
         {
             "type": "market",
             "card": {
-                "name": f'"{name}" opening weekend box office',
+                "status": "open",
+                "name": (
+                    f"Highest temperature in {name} on Monday"
+                    if weather
+                    else f'"{name}" opening weekend box office'
+                ),
                 "top_outcomes": [
                     {"name": band, "probability": p}
-                    for band, p in (
-                        ("480M-530M", 0.55),
-                        ("530M+", 0.3),
-                        ("<480M", 0.15),
-                    )
+                    for band, p in zip(bands, (0.55, 0.30, 0.15), strict=True)
                 ],
             },
         }
         for name in NAMES[:2]
     ]
-    result = render(None, {"sections": [{"members": members}]})
+
+
+def scale_view(members, resolver=None):
+    return render(None, {"sections": [{"members": members}]}, resolver or Posters())
+
+
+@pytest.mark.parametrize(
+    "bands, weather, label, edge",
+    [
+        (("$500M+", "$430M–$500M", "<$430M"), False, "$500M+", "hi"),
+        (("<80M", "80M-100M", "100M+"), False, "<$80M", "lo"),
+        (("15°C or higher", "14°C", "13°C"), True, "15°C or higher", "hi"),
+        (("-7°C or below", "-6°C", "-5°C"), True, "-7°C or below", "lo"),
+    ],
+)
+def test_shared_scale_uses_the_actual_peak_in_every_order(bands, weather, label, edge):
+    members = scale_members(bands, weather=weather)
+    for order in permutations(members[0]["card"]["top_outcomes"]):
+        members[0]["card"]["top_outcomes"] = list(order)
+        result = scale_view(members)
+        assert result["variant"] == "shared_scale"
+        marks = result["kit_card"]["body"]["series"][0]["marks"]
+        assert marks[1]["text"] == label
+        assert marks[2]["value"] == 55
+        assert marks[0][edge] == (1 if edge == "hi" else 0)
+        assert f"{label}, 55%" in result["stat_caption"]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"name": "100M-90M"},
+        {"name": "Unknown band"},
+        {"name": "95°C"},
+        {"probability": 1.01},
+        {"probability": -0.1},
+        {"probability": float("nan")},
+        {"probability": float("inf")},
+        {"probability": None},
+        {"probability": True},
+        {"rendered_percent": 12},
+        {"rendered_percent": False},
+    ],
+)
+def test_shared_scale_refuses_invalid_evidence_instead_of_promoting_second(patch):
+    members = scale_members(("100M+", "80M-100M", "<80M"))
+    members[0]["card"]["top_outcomes"][0].update(patch)
+    assert not scale_view(members)["fits"]
+
+
+def test_narrow_band_is_not_widened_in_the_data_and_raw_price_breaks_display_tie():
+    members = scale_members(("10M-11M", "11M-15M", "15M+"))
+    for row, p in zip(
+        members[0]["card"]["top_outcomes"], (0.426, 0.4255, 0.1485), strict=True
+    ):
+        row["probability"] = p
+    body = scale_view(members)["kit_card"]["body"]
+    bar = body["series"][0]["marks"][0]
+    assert bar["lo"] == round(10 / body["scale"]["max"], 4)
+    assert bar["hi"] == round(11 / body["scale"]["max"], 4)
+
+
+def test_shared_scale_refuses_settled_field_and_missing_film_posters():
+    members = scale_members(("100M+", "80M-100M", "<80M"))
+    assert not scale_view(members, Pictures())["fits"]
+    members[0]["card"]["status"] = "settled"
+    assert not scale_view(members)["fits"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["Lowest temperature in Pine Harbor on Monday", "Highest temperature in Pine Harbor on Friday"],
+)
+def test_shared_scale_does_not_turn_different_forecasts_into_same_day_highs(other):
+    members = scale_members(("3°C", "4°C", "5°C"), weather=True)
+    members[0]["card"]["name"] = other
+    assert not scale_view(members)["fits"]
+
+
+def test_city_names_do_not_borrow_film_posters():
+    members = scale_members(("3°C", "4°C", "5°C"), weather=True)
+    rows = scale_view(members, Posters())["kit_card"]["body"]["series"]
+    assert all(m["mark"] == "word" for row in rows for m in row["leading"])
+
+
+def test_shared_scale_requires_distinct_posters_and_bands():
+    class Reused(Posters):
+        def resolve(self, label):
+            return super().resolve(NAMES[0])
+
+    members = scale_members(("100M+", "80M-100M", "<80M"))
+    assert not scale_view(members, Reused())["fits"]
+    members[0]["card"]["top_outcomes"][2]["name"] = "$100M+"
+    assert not scale_view(members)["fits"]
+
+
+def test_shared_scale_refuses_damaged_member_and_display_inversion():
+    members = scale_members(("100M+", "80M-100M", "<80M"))
+    outs = members[0]["card"]["top_outcomes"]
+    outs[0].update(probability=0.426, rendered_percent=42)
+    outs[1].update(probability=0.424, rendered_percent=43)
+    assert not scale_view(members)["fits"]
+    outs[0] = None
+    assert not scale_view(members)["fits"]
+
+
+def test_shared_scale_expands_beyond_old_ceiling_without_inventing_a_year():
+    result = scale_view(scale_members(("480M-530M", "530M+", "<480M")))
     assert result["variant"] == "shared_scale"
     assert "2026" not in result["common_headline"]
     scale = result["kit_card"]["body"]["scale"]
