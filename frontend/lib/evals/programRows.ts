@@ -154,7 +154,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   {
     id: "search-finds-it",
     promise: "Search finds what you typed, and finds it first",
-    bar: "Weighted by how often each search is typed, the right result is first at least 80% of the time",
+    bar: "No bar set yet",
     issue: 14073,
     expectedDate: null,
   },
@@ -222,7 +222,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   {
     id: "sets-hold-together",
     promise: "Sets and groups hold together without strays",
-    bar: "People keep at least 80 of 100 groups we show them",
+    bar: "No bar set yet",
     issue: 14077,
     expectedDate: null,
   },
@@ -826,7 +826,9 @@ function buildSpeedRow(
   };
 }
 
-/** A row with a number, a day, and met or missed. */
+const GRADE_TONE = { met: "good", missed: "danger", no_bar: "neutral" } as const;
+
+/** A row with a number, a day, and a verdict when its bar is set. */
 function measuredRow(
   spec: ProgramRowSpec,
   todayPt: string | null,
@@ -836,7 +838,7 @@ function measuredRow(
   return {
     ...unmeasuredRow(spec),
     todayText: reading.todayText,
-    status: reading.grade.met ? "met" : "missed",
+    status: reading.grade.status,
     statusLabel: reading.grade.verdict,
     lastMeasured: formatMeasuredStamp(reading.asOf),
     measuredDate,
@@ -869,7 +871,12 @@ function buildSearchRow(
   const { practice, held_back, as_of } = reading.data;
   const typed = practice.total_weight;
   const grade = gradeShare(practice.right_first, typed, SEARCH_RIGHT_FIRST_BAR_PCT);
-  const item = (label: string, value: number, tone: BreakdownItem["tone"], bar = 0): BreakdownItem => ({
+  const item = (
+    label: string,
+    value: number,
+    tone: BreakdownItem["tone"] = "neutral",
+    bar: number | null = null
+  ): BreakdownItem => ({
     label,
     value: `${gradeShare(value, typed, bar).share} (${count(value)} of ${count(typed)} searches typed)`,
     tone,
@@ -881,10 +888,10 @@ function buildSearchRow(
     breakdown: {
       summary: "A person's grade of the first result, each search counted as often as it is typed",
       items: [
-        item("Right result first", practice.right_first, grade.met ? "good" : "danger", SEARCH_RIGHT_FIRST_BAR_PCT),
-        item("Wrong result first", practice.wrong_first, "neutral"),
-        item("Could not tell what they wanted", practice.unclear, "neutral"),
-        item("Nothing shown", practice.nothing_shown, "neutral"),
+        item("Right result first", practice.right_first, GRADE_TONE[grade.status], SEARCH_RIGHT_FIRST_BAR_PCT),
+        item("Wrong result first", practice.wrong_first),
+        item("Could not tell what they wanted", practice.unclear),
+        item("Nothing shown", practice.nothing_shown),
         {
           label: "Kept apart for a later test",
           value: `${count(held_back.graded)} of ${count(held_back.searches)} graded`,
@@ -917,7 +924,7 @@ function buildGroupsRow(
     breakdown: {
       summary: "Keep or Kill, one answer for each group shown",
       items: [
-        { label: "Kept", value: count(keep), tone: grade.met ? "good" : "danger" },
+        { label: "Kept", value: count(keep), tone: GRADE_TONE[grade.status] },
         { label: "Killed", value: count(kill), tone: "neutral" },
         ...(exam && gate
           ? [

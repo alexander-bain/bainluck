@@ -16,6 +16,7 @@ import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { calibrationFixture } from "@/lib/evals/fixtures/calibration";
 import { forwardRecordView } from "@/lib/evals/forwardRecord";
 import type { EvalsGroupingsSummary, EvalsSearchSummary } from "@/lib/api";
+import { GROUPS_KEPT_BAR_PCT, SEARCH_RIGHT_FIRST_BAR_PCT, gradeShare } from "@/lib/evals/bars";
 import {
   buildAdminEvalRows,
   PROGRAM_ROWS,
@@ -223,10 +224,10 @@ describe("AdminEvalsStrip (#14082)", () => {
       return html.slice(start, html.indexOf("</tr>", start));
     };
     expect(rowHtml("search-finds-it")).toContain("Right result first 82% of the time, weighted by how often each search is typed (11 searches graded)");
-    expect(rowHtml("search-finds-it")).toContain(">Met<");
+    expect(rowHtml("search-finds-it")).toContain(">No bar set<");
     expect(rowHtml("search-finds-it")).toContain("Dec 20");
     expect(rowHtml("sets-hold-together")).toContain("9 of 12 groups kept (75%)");
-    expect(rowHtml("sets-hold-together")).toContain(">Missed<");
+    expect(rowHtml("sets-hold-together")).toContain(">No bar set<");
     expect(rowHtml("sets-hold-together")).toContain("Dec 21");
 
     const sampleHtml = renderToStaticMarkup(<AdminLatencySampleSection secret="test-secret" />);
@@ -372,16 +373,14 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(rows.find((r) => r.id === "numbers-fresh")?.todayText).toContain("not measured yet (source lag)");
   });
 
-  it("gives Search and groups a value, a day and a verdict from the live grades (#14073, #14077)", () => {
-    const build = (kept: EvalsGroupingsSummary) =>
-      buildAdminEvalRows({
-        forward: { status: "unavailable" },
-        searchGrades: { status: "ready", data: SEARCH_FIXTURE },
-        groupingGrades: { status: "ready", data: kept },
-        siblingExam: loadSiblingFamilyExam(),
-        now: NOW,
-      });
-    const rows = build(groupGrades(80, 100));
+  it("gives Search and groups a value and a day from the live grades, and no verdict (#14073, #14077)", () => {
+    const rows = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      searchGrades: { status: "ready", data: SEARCH_FIXTURE },
+      groupingGrades: { status: "ready", data: groupGrades(80, 100) },
+      siblingExam: loadSiblingFamilyExam(),
+      now: NOW,
+    });
     const seen = (id: string) => {
       const r = rows.find((x) => x.id === id)!;
       return [r.todayText, r.lastMeasured, r.statusLabel];
@@ -389,15 +388,19 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(seen("search-finds-it")).toEqual([
       "Right result first 82% of the time, weighted by how often each search is typed (11 searches graded)",
       "Dec 20",
-      "Met",
+      "No bar set",
     ]);
-    expect(seen("sets-hold-together")).toEqual(["80 of 100 groups kept (80%)", "Dec 21", "Met"]);
+    expect(seen("sets-hold-together")).toEqual(["80 of 100 groups kept (80%)", "Dec 21", "No bar set"]);
 
-    // The Search row names its measure in the bar too, and says what it does not look at.
+    // The owner sets both bars and has not yet: no words, no color and no count claims one.
+    expect([SEARCH_RIGHT_FIRST_BAR_PCT, GROUPS_KEPT_BAR_PCT]).toEqual([null, null]);
+    for (const id of ["search-finds-it", "sets-hold-together"]) {
+      const row = rows.find((r) => r.id === id)!;
+      expect([row.bar, row.status, row.breakdown!.items[0].tone]).toEqual(["No bar set yet", "no_bar", "neutral"]);
+    }
+
+    // The Search row says what it does not look at.
     const search = rows.find((r) => r.id === "search-finds-it")!;
-    expect(search.bar).toBe(
-      "Weighted by how often each search is typed, the right result is first at least 80% of the time"
-    );
     expect(search.breakdown!.footnote).toBe(
       "Only the first result is graded, so this does not say whether the right one was further down. The same live reading is on /evals."
     );
@@ -415,12 +418,9 @@ describe("AdminEvalsStrip (#14082)", () => {
       value: "20 of 20 rated better than a single market",
       note: "Nov 10",
     });
-
-    // The verdict follows the numbers.
-    expect(build(groupGrades(79, 100)).find((r) => r.id === "sets-hold-together")?.statusLabel).toBe("Missed");
   });
 
-  it("works met or missed out on the counts, never on the rounded share", () => {
+  it("works met or missed out on the counts, never on the rounded share, once there is a bar", () => {
     for (const [part, whole, share, verdict] of [
       [400, 500, "80%", "Met"],
       [39, 49, "79.6%", "Missed"],
@@ -429,41 +429,11 @@ describe("AdminEvalsStrip (#14082)", () => {
       [79999, 100000, "79.999%", "Missed"],
       [80001, 100000, "80%", "Met"],
     ] as const) {
-      const rows = buildAdminEvalRows({
-        forward: { status: "unavailable" },
-        searchGrades: {
-          status: "ready",
-          data: {
-            ...SEARCH_FIXTURE,
-            practice: {
-              searches: 60,
-              graded: 58,
-              total_weight: whole,
-              right_first: part,
-              wrong_first: whole - part,
-              unclear: 0,
-              nothing_shown: 0,
-            },
-          },
-        },
-        groupingGrades: { status: "ready", data: groupGrades(part, whole) },
-        now: NOW,
-      });
-      const search = rows.find((r) => r.id === "search-finds-it")!;
-      const groups = rows.find((r) => r.id === "sets-hold-together")!;
-      expect([search.todayText, search.statusLabel]).toEqual([
-        `Right result first ${share} of the time, weighted by how often each search is typed (58 searches graded)`,
-        verdict,
-      ]);
-      expect(search.breakdown!.items[0]).toMatchObject({
-        value: `${share} (${part.toLocaleString("en-US")} of ${whole.toLocaleString("en-US")} searches typed)`,
-        tone: verdict === "Met" ? "good" : "danger",
-      });
-      expect([groups.todayText, groups.statusLabel]).toEqual([
-        `${part.toLocaleString("en-US")} of ${whole.toLocaleString("en-US")} groups kept (${share})`,
-        verdict,
-      ]);
+      expect(gradeShare(part, whole, 80)).toEqual({ share, verdict, status: verdict.toLowerCase() });
     }
+    // Without a bar the share is one decimal and nothing is claimed.
+    expect(gradeShare(399, 499)).toEqual({ share: "80%", verdict: "No bar set", status: "no_bar" });
+    expect(gradeShare(39, 49)).toEqual({ share: "79.6%", verdict: "No bar set", status: "no_bar" });
   });
 
   it("leaves no date on a row and no issue number in a bar", () => {

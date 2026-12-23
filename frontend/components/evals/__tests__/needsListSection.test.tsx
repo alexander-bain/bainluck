@@ -265,7 +265,7 @@ describe("/evals eight needs list (#14083)", () => {
     );
     const readyRow = readyPage.querySelector('[data-evals-need="grouping-creativity"]');
     expect(readyRow?.textContent).toContain(
-      "18 of 42 groups kept (42.9%). Missed: the bar is at least eight in ten kept.",
+      "18 of 42 groups kept (42.9%). No pass mark is set for this yet.",
     );
     expect(readyRow?.querySelector('[data-truth-chip][data-truth="live"]')).not.toBeNull();
     expect(scanEvalsDom(readyPage).bareNumbers).toEqual([]);
@@ -286,25 +286,24 @@ describe("/evals eight needs list (#14083)", () => {
     expect(unavailRow?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
   });
 
-  it("prints the groups with the owner's page's own number, words and verdict, on both sides of the bar (#14077)", async () => {
-    expect(GROUPS_KEPT_BAR_PCT).toBe(80); // the bar's words say eight in ten
-    for (const [keep, total, words, verdict] of [
-      [39, 49, "39 of 49 groups kept (79.6%)", "Missed"],
-      [399, 499, "399 of 499 groups kept (79.96%)", "Missed"],
-      [400, 500, "400 of 500 groups kept (80%)", "Met"],
+  it("prints the groups with the owner's page's own number and words, and neither gives a verdict (#14077)", async () => {
+    expect(GROUPS_KEPT_BAR_PCT).toBeNull(); // the owner has not set it
+    for (const [keep, total, words] of [
+      [39, 49, "39 of 49 groups kept (79.6%)"],
+      [400, 500, "400 of 500 groups kept (80%)"],
     ] as const) {
       const data = { as_of: "2024-06-16T08:00:00Z", total, keep, kill: total - keep, keep_rate: keep / total };
       const owner = buildAdminEvalRows({
         forward: { status: "unavailable" },
         groupingGrades: { status: "ready", data },
       }).find((r) => r.id === "sets-hold-together")!;
-      expect([owner.todayText, owner.statusLabel]).toEqual([words, verdict]);
+      expect([owner.todayText, owner.statusLabel]).toEqual([words, "No bar set"]);
 
       const page = await mount(
         <NeedsListSection exam={null} siblingExam={null} board={null} groupingsState={{ status: "ready", data }} />,
       );
       expect(page.querySelector('[data-evals-need="grouping-creativity"]')?.textContent).toContain(
-        `${owner.todayText}. ${owner.statusLabel}: the bar is at least eight in ten kept.`,
+        `${owner.todayText}. No pass mark is set for this yet.`,
       );
       await act(async () => root?.unmount());
       host?.remove();

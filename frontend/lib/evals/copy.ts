@@ -211,8 +211,8 @@ export const NEEDS_LIST_COPY = {
   groupingsExamAfter: "better than a single market alone.",
   groupingsOf: "of",
   groupingsKept: "groups kept",
-  // The bar in words (GROUPS_KEPT_BAR_PCT): it is a rule, not a reading.
-  groupingsBar: ": the bar is at least eight in ten kept.",
+  // Shown until the owner has set GROUPS_KEPT_BAR_PCT; after that, the verdict.
+  groupingsNoBar: "No pass mark is set for this yet.",
   coverageBeforeShown: "NBA points, rebounds and assists ·",
   coverageShownMiddle: "of",
   coverageShownAfter: "shown before tip-off.",

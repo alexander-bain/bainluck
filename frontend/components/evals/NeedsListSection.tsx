@@ -268,8 +268,8 @@ function GroupingsStatus({
           <span>
             <N truth={liveTruth} value={groupingsState.data.keep} /> {COPY.groupingsOf}{" "}
             <N truth={liveTruth} value={groupingsState.data.total} /> {COPY.groupingsKept} (
-            <N truth={liveTruth} value={liveGrade.share} />). {liveGrade.verdict}
-            {COPY.groupingsBar}
+            <N truth={liveTruth} value={liveGrade.share} />).{" "}
+            {liveGrade.status === "no_bar" ? COPY.groupingsNoBar : `${liveGrade.verdict}.`}
           </span>
           <time dateTime={groupingsState.data.as_of} className="text-micro text-text-secondary">
             {liveDay}
