@@ -18,6 +18,7 @@ from decimal import Decimal
 from hashlib import sha256
 
 from .archetype_expansion import competitive_trial_pair
+from .blind_trial import verify_seven_draw
 from .exposure import choice_identity
 from .grade_checks import _utc
 from .schema import sha256_json
@@ -160,6 +161,10 @@ def seal_body(batch, blind, manifest, receipt, *, manifest_pin, receipt_pin, at)
                 for v in ("max_e1", "residual")
             )
         )
+    try:
+        verify_seven_draw(blind, manifest)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("incomplete or mismatched handoff evidence") from exc
     items = {}
     for token, k in sorted(mapping.items()):
         require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}", token))
