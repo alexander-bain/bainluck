@@ -12,10 +12,6 @@ final class UniversalLinkCollections13103Tests: XCTestCase {
             ("https://www.bainluck.com/collections/white-christmas-2026", "white-christmas-2026", ""),
             ("https://www.bainluck.com/collections/roundup-cfp-picture?name=CFP%20Picture", "roundup-cfp-picture", "CFP Picture"),
             ("bainluck://collections/midterms-2026", "midterms-2026", ""),
-            // #15382: the address as shared today, and the older one with the stored name in it.
-            ("https://bainluck.com/containers/nfl-week?utm_source=share", "nfl-week", ""),
-            ("https://www.bainluck.com/containers/oscars-2027?name=Oscars%202027", "oscars-2027", "Oscars 2027"),
-            ("https://bainluck.com/collections/machinery-nfl-week", "machinery-nfl-week", ""),
         ]
 
         for (raw, expectedSlug, expectedName) in validURLs {
@@ -35,9 +31,6 @@ final class UniversalLinkCollections13103Tests: XCTestCase {
             "https://www.bainluck.com/collections/oscars-2027/extra",
             "https://www.bainluck.com/collections/Not_A_Valid_Slug!",
             "https://example.com/collections/oscars-2027",
-            "https://www.bainluck.com/containers/",
-            "https://www.bainluck.com/containers/oscars-2027/extra",
-            "https://example.com/containers/oscars-2027",
         ]
 
         for raw in invalidURLs {

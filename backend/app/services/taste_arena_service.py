@@ -1589,35 +1589,6 @@ def _normalize_offer_request_key(value: Optional[str]) -> Optional[str]:
     return text[:80]
 
 
-async def _record_offer_first_shown(
-    db: AsyncSession, *, user_id: int, card_a: dict[str, Any], card_b: dict[str, Any]
-) -> None:
-    """Stamp the first time each staged draft in an offer is shown (#16355).
-
-    It is the inbox's own write-once record, so whichever place shows a card
-    first sets the time, and offering the same pair again never moves it. If the
-    record cannot be written the pair is not sent: a card shown with no time
-    could later look as if it had been sealed before its first look. The offer
-    is already saved, so asking again with the same key returns this pair.
-    """
-    keys_by_batch: dict[str, list[str]] = {}
-    for card in (card_a, card_b):
-        bid = str(card.get("draft_batch_id") or "").strip()
-        ik = str(card.get("draft_item_key") or "").strip()
-        if bid and ik:
-            keys_by_batch.setdefault(bid, []).append(ik)
-    if not keys_by_batch:
-        return
-    from app.services import private_card_drafts as drafts_svc
-
-    try:
-        for bid, keys in keys_by_batch.items():
-            await drafts_svc._record_first_shown(db, int(user_id), bid, keys)
-    except Exception as exc:  # noqa: BLE001 — private detail stays out of the reply
-        logger.warning("taste_arena first-shown write failed: %s", type(exc).__name__)
-        raise DurableWriteError("Could not save Taste Arena duel offer") from exc
-
-
 async def _find_recoverable_offer(
     db: AsyncSession,
     *,
@@ -1856,7 +1827,6 @@ async def _find_recoverable_offer(
     except Exception:  # noqa: BLE001 — fail closed so saved/unverifiable offers never replay
         return None
 
-    await _record_offer_first_shown(db, user_id=user_id, card_a=card_a, card_b=card_b)
     is_practice = bool(matched_offer.get("is_practice", False))
     _store_pending_duel(
         matched_id,
@@ -2192,7 +2162,6 @@ async def build_next_duel(
             break
     if not persisted:
         raise DurableWriteError("Concurrent conflict while dealing duel; please retry")
-    await _record_offer_first_shown(db, user_id=user_id, card_a=card_a, card_b=card_b)
 
     _store_pending_duel(
         duel_id,
@@ -2529,26 +2498,6 @@ async def _find_existing_grade_row(
     except Exception:  # noqa: BLE001
         return None
     return None
-
-
-def _first_answered_at(existing_row: Any, now: datetime) -> Optional[str]:
-    """When this turn was first answered; a revision keeps it (#16355).
-
-    ``graded_at`` moves with every revision. A turn saved before this was kept
-    gives its ``graded_at`` only if it was never revised, and ``None`` otherwise.
-    """
-    if existing_row is None:
-        return now.isoformat()
-    prior = getattr(existing_row, "served_card_json", None)
-    prior = prior if isinstance(prior, dict) else {}
-    if prior.get("first_answered_at"):
-        return str(prior["first_answered_at"])
-    graded_at = getattr(existing_row, "graded_at", None)
-    if prior.get("revised") or not isinstance(graded_at, datetime):
-        return None
-    if graded_at.tzinfo is None:
-        graded_at = graded_at.replace(tzinfo=timezone.utc)
-    return graded_at.isoformat()
 
 
 async def undo_last_duel_turn(
@@ -3003,7 +2952,6 @@ async def submit_duel_turn(
                 "is_practice": turn_is_practice,
                 "earned_cents": original_earned_cents,
                 "revised": is_revision,
-                "first_answered_at": _first_answered_at(existing_row, now_dt),
             }
             if card_a.get("draft_batch_id"):
                 served_card_payload["draft_batch_a"] = str(card_a["draft_batch_id"])

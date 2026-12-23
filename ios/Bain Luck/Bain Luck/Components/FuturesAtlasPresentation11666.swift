@@ -174,8 +174,6 @@ enum FuturesAtlasPresentation11666 {
         let allRows: [ContenderRow]
         let remainingCount: Int
         var isResolved: Bool = false
-        /// #15366: the row that is a finished number market's result, for the first screen.
-        var resultRowId: Int? = nil
 
         var hasAnyLiveNumber: Bool {
             isResolved || allRows.contains { row in
@@ -228,7 +226,7 @@ enum FuturesAtlasPresentation11666 {
     // MARK: - Public Builder
 
     /// Decision 170-A & Ruling 188: readings older than 30 minutes keep their number
-    /// and display `"As of 1:29 PM PT"` (`"As of Nov 12, 4:52 PM PT"` across calendar days);
+    /// and display `"As of 1:29 PM"` (`"As of Nov 12, 4:52 PM"` across calendar days);
     /// there is no hard hiding limit for old priced numbers.
     nonisolated static let staleThresholdSeconds: TimeInterval = 30 * 60
 
@@ -260,7 +258,7 @@ enum FuturesAtlasPresentation11666 {
         } else {
             formatter.dateFormat = "MMM d, yyyy, h:mm a"
         }
-        return "As of \(formatter.string(from: date)) \(clockZoneLabel(for: date, in: timeZone))"
+        return "As of \(formatter.string(from: date))"
     }
 
     nonisolated static func outcomeAsOfText(
@@ -305,12 +303,10 @@ enum FuturesAtlasPresentation11666 {
             lockedOutcomeOrder: lockedOutcomeOrder
         )
 
-        let ladderResult = finishedLadderResult15366(market, shape: shape)
         let selectedOutcome = resolveSelectedOutcome(
             market: market,
             selectedOutcomeId: selectedOutcomeId,
-            allRows: allRows,
-            ladderResult: ladderResult
+            allRows: allRows
         )
         let selectedRow = selectedOutcome.flatMap { outcome in
             allRows.first(where: { $0.id == outcome.id })
@@ -321,12 +317,7 @@ enum FuturesAtlasPresentation11666 {
             selectedOutcome: selectedOutcome,
             selectedRow: selectedRow
         )
-        let body = buildBody(
-            market: market,
-            shape: shape,
-            allRows: allRows,
-            ladderResultId: ladderResult?.id
-        )
+        let body = buildBody(market: market, shape: shape, allRows: allRows)
         let detailsSheet = buildDetailsSheet(
             market: market,
             selectedOutcome: selectedOutcome,
@@ -377,68 +368,8 @@ enum FuturesAtlasPresentation11666 {
 
     nonisolated static func isQuantityLadder(outcomes: [FuturesOutcome], marketName: String) -> Bool {
         guard outcomes.count >= 3 else { return false }
-        let leadIn = sharedLeadIn15366(outcomes.map(\.name))
-        let parsedCount = outcomes.filter {
-            parseThresholdValue(from: rungText15366($0.name, leadIn: leadIn)) != nil
-        }.count
+        let parsedCount = outcomes.filter { parseThresholdValue(from: $0.name) != nil }.count
         return Double(parsedCount) / Double(outcomes.count) >= 0.6
-    }
-
-    /// #15366: the words every row opens with, up to its last comma ("Quill, " in "Quill, 26+ pts").
-    /// Nil unless all rows share them, so rows for different players are never read as one ladder.
-    nonisolated static func sharedLeadIn15366(_ names: [String]) -> String? {
-        let trimmed = names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard let first = trimmed.first,
-              let comma = first.range(of: ", ", options: .backwards) else { return nil }
-        let leadIn = String(first[..<comma.upperBound])
-        return trimmed.allSatisfy { $0.hasPrefix(leadIn) } ? leadIn : nil
-    }
-
-    /// One row's own words after the shared lead-in: "26+ pts".
-    nonisolated static func rungText15366(_ name: String, leadIn: String?) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let leadIn, trimmed.hasPrefix(leadIn) else { return trimmed }
-        return String(trimmed.dropFirst(leadIn.count))
-    }
-
-    /// #15366: the result of a finished ladder is the hardest cutoff that came true: the highest won
-    /// row for "44+" or "above", the lowest for "under". Nil for every other market, and when the won
-    /// rows differ in more than their number. The website's rule is `pickTightestLadderWinner`.
-    nonisolated static func finishedLadderResult15366(
-        _ market: FuturesMarketDetail,
-        shape: MarketShape
-    ) -> FuturesOutcome? {
-        guard market.status == "resolved", shape == .quantityLadder else { return nil }
-        let leadIn = sharedLeadIn15366(market.outcomes.map(\.name))
-        var stems: Set<String> = []
-        var best: (outcome: FuturesOutcome, cutoff: Double)? = nil
-        for outcome in market.outcomes {
-            let value = FuturesDetailRowValue.of(outcome, marketStatus: market.status, marketSource: market.source)
-            guard case .verdict(.won) = value else { continue }
-            let text = rungText15366(outcome.name, leadIn: leadIn)
-            guard let cutoff = thresholdValue15366(text) else { return nil }
-            let stem = text.lowercased().replacingOccurrences(
-                of: ladderNumberPattern15366, with: "#", options: .regularExpression
-            )
-            stems.insert(stem)
-            let isCap = stem.range(of: ladderCapPattern15366, options: .regularExpression) != nil
-            guard let current = best else {
-                best = (outcome, cutoff)
-                continue
-            }
-            let isHarder = isCap ? (cutoff < current.cutoff) : (cutoff > current.cutoff)
-            if isHarder { best = (outcome, cutoff) }
-        }
-        return stems.count == 1 ? best?.outcome : nil
-    }
-
-    nonisolated private static let ladderNumberPattern15366 = #"-?\d[\d,]*(?:\.\d+)?"#
-    /// A cutoff the result must stay under, where the lowest won row is the hardest one.
-    nonisolated private static let ladderCapPattern15366 =
-        #"<|≤|\b(?:under|below|at\s+most|no\s+more\s+than|up\s+to|(?<!no )(?:less|fewer|lower))\b"#
-
-    nonisolated private static func thresholdValue15366(_ rungText: String) -> Double? {
-        parseThresholdValue(from: rungText) ?? NumericalMarketScaleOrder228.parseLabelKey(rungText)?.primary
     }
 
     nonisolated static func parseThresholdValue(from outcomeName: String) -> Double? {
@@ -513,12 +444,11 @@ enum FuturesAtlasPresentation11666 {
         let orderedOutcomes: [FuturesOutcome]
         let leaderOutcomeId: Int?
         let isResolved = market.status == "resolved"
-        let leadIn = sharedLeadIn15366(market.outcomes.map(\.name))
         switch shape {
         case .quantityLadder, .numericalScale:
             if let ordered = NumericalMarketScaleOrder228.orderedAll(
                 market.outcomes,
-                label: { rungText15366($0.name, leadIn: leadIn) },
+                label: \.name,
                 probability: \.probability,
                 explicitSortKey: \.sortKey,
                 marketType: market.marketType,
@@ -528,8 +458,8 @@ enum FuturesAtlasPresentation11666 {
                 leaderOutcomeId = ordered.first(where: \.isLeader)?.element.id
             } else {
                 orderedOutcomes = market.outcomes.enumerated().sorted { lhs, rhs in
-                    let lVal = parseThresholdValue(from: rungText15366(lhs.element.name, leadIn: leadIn))
-                    let rVal = parseThresholdValue(from: rungText15366(rhs.element.name, leadIn: leadIn))
+                    let lVal = parseThresholdValue(from: lhs.element.name)
+                    let rVal = parseThresholdValue(from: rhs.element.name)
                     switch (lVal, rVal) {
                     case let (l?, r?) where l != r:
                         return l < r
@@ -589,7 +519,8 @@ enum FuturesAtlasPresentation11666 {
             let openingText = FuturesReadableOpening8313.of(outcome).map { opening in
                 "Opening chance \(DiscoverRoundupCardModel.probabilityText(probability: opening, renderedPercent: nil))"
             }
-            let threshold = thresholdValue15366(rungText15366(outcome.name, leadIn: leadIn))
+            let threshold = parseThresholdValue(from: outcome.name)
+                ?? NumericalMarketScaleOrder228.parseLabelKey(outcome.name)?.primary
             let displayValue = resolveRowDisplayValue(
                 outcome: outcome,
                 market: market,
@@ -679,14 +610,12 @@ enum FuturesAtlasPresentation11666 {
     nonisolated private static func resolveSelectedOutcome(
         market: FuturesMarketDetail,
         selectedOutcomeId: Int?,
-        allRows: [ContenderRow],
-        ladderResult: FuturesOutcome?
+        allRows: [ContenderRow]
     ) -> FuturesOutcome? {
         if let selectedOutcomeId,
            let matched = market.outcomes.first(where: { $0.id == selectedOutcomeId }) {
             return matched
         }
-        if let ladderResult { return ladderResult }
         // For settled markets, prefer the authoritative winner if present.
         if market.status == "resolved",
            let winnerRow = allRows.first(where: { $0.displayValue.isWon }),
@@ -787,8 +716,7 @@ enum FuturesAtlasPresentation11666 {
     nonisolated private static func buildBody(
         market: FuturesMarketDetail,
         shape: MarketShape,
-        allRows: [ContenderRow],
-        ladderResultId: Int?
+        allRows: [ContenderRow]
     ) -> BodyModel {
         let domainContext = domainContextLabel(for: market)
         let isResolved = market.status == "resolved"
@@ -846,8 +774,7 @@ enum FuturesAtlasPresentation11666 {
                 primaryRows: allRows,
                 allRows: allRows,
                 remainingCount: 0,
-                isResolved: isResolved,
-                resultRowId: ladderResultId
+                isResolved: isResolved
             )
         case .numericalScale:
             return BodyModel(
@@ -859,8 +786,7 @@ enum FuturesAtlasPresentation11666 {
                 primaryRows: allRows,
                 allRows: allRows,
                 remainingCount: 0,
-                isResolved: isResolved,
-                resultRowId: isResolved ? allRows.first(where: { $0.displayValue.isWon })?.id : nil
+                isResolved: isResolved
             )
         case .singleLegPredicate:
             return BodyModel(
@@ -1018,18 +944,8 @@ enum FuturesAtlasPresentation11666 {
         return propWords.contains { hay.contains($0) }
     }
 
-    /// #15366: a finished number market has no prices left to choose its four rows by, so it shows
-    /// the result with its neighbours: one more cutoff that was reached and two that were not.
-    nonisolated private static func rowsAroundResult15366(_ rows: [ContenderRow], resultRowId: Int?) -> [ContenderRow]? {
-        guard let resultRowId, let index = rows.firstIndex(where: { $0.id == resultRowId }) else { return nil }
-        let wonRowFollows = index + 1 < rows.count && rows[index + 1].displayValue.isWon
-        let start = max(0, min(index - (wonRowFollows ? 2 : 1), rows.count - firstScreenHeadlineLimit192A))
-        return Array(rows.dropFirst(start).prefix(firstScreenHeadlineLimit192A))
-    }
-
     nonisolated static func firstScreenHeadlineRows192A(for body: BodyModel) -> [ContenderRow] {
         let listedRows = body.listedRows
-        if let around = rowsAroundResult15366(listedRows, resultRowId: body.resultRowId) { return around }
         switch body.shape {
         case .twoWayDuel:
             return Array(listedRows.prefix(2))
@@ -1072,21 +988,6 @@ enum FuturesAtlasPresentation11666 {
                 .map(\.element.id)
             )
             return listedRows.filter { pickedIds.contains($0.id) }
-        }
-    }
-
-    /// `#15378` Fault 4: the names the chart draws. While a market is open, an option that is
-    /// out has no line; a settled market keeps the lines of its result.
-    nonisolated static func chartContenderNames15378(for body: BodyModel) -> [String] {
-        let rows = firstScreenHeadlineRows192A(for: body)
-        guard !body.isResolved else { return rows.map(\.name) }
-        return rows.compactMap { row -> String? in
-            switch row.displayValue {
-            case .out, .lost:
-                return nil
-            default:
-                return row.name
-            }
         }
     }
 
@@ -1192,23 +1093,20 @@ enum FuturesAtlasPresentation11666 {
         return "Chance over time"
     }
 
-    /// What the card says under the chart about how its lines go together, or nil when there is
-    /// nothing to say. The range on screen is the chart's own caption (#14007): only the chart
-    /// knows what came back.
     nonisolated static func chartFooterCaption192A(
         market: FuturesMarketDetail,
         shape: MarketShape
-    ) -> String? {
+    ) -> String {
         if isPropMarket192A(market) && shape == .participationField {
             return "Each player graded independently"
         }
         switch shape {
         case .participationField:
-            return "Independent chances"
+            return "Independent chances · Tap Full chart for more"
         case .quantityLadder:
             return "Each threshold has its own probability"
         case .twoWayDuel, .mutuallyExclusiveField, .numericalScale, .singleLegPredicate:
-            return nil
+            return "Past 7 days · Tap Full chart for more"
         }
     }
 
@@ -1298,14 +1196,7 @@ struct FuturesAtlasPageView11666: View {
                 )
             }
 
-            if presentation.body.leadsWithUnpricedInPlay {
-                NoRecentProbabilityChartCard15378(
-                    title: FuturesAtlasPresentation11666.chartCardTitle192A(
-                        market: market,
-                        shape: presentation.body.shape
-                    )
-                )
-            } else if !market.outcomes.isEmpty {
+            if !market.outcomes.isEmpty {
                 EvolutionChartView(
                     marketId: marketId,
                     hours: 168,
@@ -1327,9 +1218,7 @@ struct FuturesAtlasPageView11666: View {
                         market: market,
                         shape: presentation.body.shape
                     ),
-                    headlineContenderNames: FuturesAtlasPresentation11666.chartContenderNames15378(
-                        for: presentation.body
-                    ),
+                    headlineContenderNames: headlineRows.map(\.name),
                     footerCaption192A: FuturesAtlasPresentation11666.chartFooterCaption192A(
                         market: market,
                         shape: presentation.body.shape
@@ -1405,7 +1294,6 @@ struct FuturesAtlasHeadlineCard192A: View {
     var unpricedInPlayRows: [FuturesAtlasPresentation11666.ContenderRow] = []
     var outNames: [String] = []
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var cleanEyebrow: String {
@@ -1426,16 +1314,9 @@ struct FuturesAtlasHeadlineCard192A: View {
             hex: EvolutionOutcomeColour.markHex(
                 name: row.name,
                 outcomes: timelineOutcomes,
-                index: index,
-                colorScheme: colorScheme
+                index: index
             )
         )
-    }
-
-    /// The letters printed on a contender's colour. White on the deep light-mode colours; the
-    /// lighter dark-mode ones take black or white, whichever reads better (#13764).
-    private func badgeLetterInk(on color: Color) -> Color {
-        colorScheme == .dark ? TeamLogoView.initialsBackdropFill(for: color, isDarkAppearance: true) : .white
     }
 
     nonisolated static func matchingTimelineOutcome(
@@ -1721,7 +1602,7 @@ struct FuturesAtlasHeadlineCard192A: View {
         } else {
             Text(badgeInitials(for: name, outcomeId: outcomeId))
                 .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(badgeLetterInk(on: color))
+                .foregroundStyle(Color.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
                 .frame(width: 22, height: 22)
@@ -2727,34 +2608,5 @@ struct OutOutcomesDisclosure15378: View {
             }
             .accessibilityIdentifier("futures-out-outcomes")
         }
-    }
-}
-
-/// `#15378` Fault 4: what stands where the chart would be while no option still in play has a
-/// recent probability. No line is drawn, least of all for an option that is out.
-struct NoRecentProbabilityChartCard15378: View {
-    let title: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(EventAtlasStates11666.noRecentPrice)
-                .font(.subheadline)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(DS.cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(DS.border, lineWidth: 0.75)
-        )
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("futures-no-recent-probability-chart")
     }
 }

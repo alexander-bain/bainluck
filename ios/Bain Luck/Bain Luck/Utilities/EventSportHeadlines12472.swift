@@ -2443,14 +2443,14 @@ enum EventSportHeadlines12472 {
             return "In \(mins)m"
         }
         if Calendar.current.isDate(date, inSameDayAs: now) && delta > 0 {
-            return "Today \(date.formatted(.dateTime.hour().minute())) \(clockZoneLabel(for: date))"
+            return "Today \(date.formatted(.dateTime.hour().minute()))"
         }
         if delta > 0 && delta < 6 * 86_400 {
             let weekday = date.formatted(.dateTime.weekday(.abbreviated))
             let clock = date.formatted(.dateTime.hour().minute())
-            return "\(weekday) \(clock) \(clockZoneLabel(for: date))"
+            return "\(weekday) \(clock)"
         }
-        return "\(date.formatted(.dateTime.month(.abbreviated).day().hour().minute())) \(clockZoneLabel(for: date))"
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 
     nonisolated static func nbaPregameTexts(

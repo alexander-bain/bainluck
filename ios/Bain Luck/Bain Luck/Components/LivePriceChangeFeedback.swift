@@ -223,7 +223,7 @@ struct FreshnessRevealView: View {
                 // still reads the full date.
                 Text("Received on this device at \(Self.receiptClock(lastReceivedAt)).")
                     .foregroundStyle(DS.textSecondaryReadable)
-                    .accessibilityLabel("Received on this device at \(lastReceivedAt.formatted(date: .abbreviated, time: .standard)) \(clockZoneLabel(for: lastReceivedAt)).")
+                    .accessibilityLabel("Received on this device at \(lastReceivedAt.formatted(date: .abbreviated, time: .standard)).")
             } else {
                 Text("No newer probability update received since opening this page.")
             }
@@ -257,10 +257,9 @@ struct FreshnessRevealView: View {
     /// The receipt's clock time, with its date only when it arrived on an earlier day.
     static func receiptClock(_ receivedAt: Date, now: Date = .now,
                              calendar: Calendar = .current) -> String {
-        let clock = calendar.isDate(receivedAt, inSameDayAs: now)
+        calendar.isDate(receivedAt, inSameDayAs: now)
             ? receivedAt.formatted(date: .omitted, time: .standard)
             : receivedAt.formatted(date: .abbreviated, time: .standard)
-        return "\(clock) \(clockZoneLabel(for: receivedAt))"
     }
 
     private func receipt(_ receivedAt: Date, now: Date) -> some View {

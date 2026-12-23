@@ -224,8 +224,7 @@ final class RodeoAndShowdownRules14919Tests: XCTestCase {
         ]
         XCTAssertEqual(
             RodeoRules14919.yardstickLine(plays),
-            // Pure Luck says 62 and 92 on these two: off by 10 and 43, against 30 and 37.
-            "Pure Luck, picking at random, missed the same cards by 26.5 on average. You are behind by 7.0."
+            "Pure Luck, who always says 50%, missed the same cards by 1.5 on average. You are behind by 32.0."
         )
     }
 

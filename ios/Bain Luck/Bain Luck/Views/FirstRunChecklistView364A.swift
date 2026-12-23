@@ -1475,6 +1475,8 @@ struct FirstRunExploreSetsStepView364A: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("\(selected ? "Unfollow" : "Follow") \(choice.machineryCard.title)")
+                                .accessibilityAddTraits(selected ? .isSelected : [])
 
                                 MachineryDiscoverEntryCardView(
                                     card: choice.machineryCard,
@@ -1487,13 +1489,6 @@ struct FirstRunExploreSetsStepView364A: View {
                                         .stroke(selected ? DS.blueReadable : Color.clear, lineWidth: 2.5)
                                 )
                             }
-                            // #13724: the pill and the card do the same thing, so VoiceOver gets one
-                            // stop per set: what the set is first, then whether it is followed.
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(choice.spokenSummary13724)
-                            .accessibilityValue(selected ? "Following" : "Not following")
-                            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-                            .accessibilityAction { toggle(choice.slug) }
                             .accessibilityIdentifier("checklist364A.set.\(choice.slug)")
                         }
                     }

@@ -58,7 +58,6 @@ final class TasteArenaViewModel: ObservableObject {
     private var duelStartedAt: Date = Date()
     private var elapsedMsSoFar = 0
     private static let pendingPayoutDefaultsKey = "taste_arena_pending_payout_keys"
-    private static let pendingDealDefaultsKey = "taste_arena_pending_deal_keys"
     private var currentUserId: Int?
     private var pendingPayoutKeys: [String: String] = [:]
     private var nextDuelGeneration = 0
@@ -76,10 +75,8 @@ final class TasteArenaViewModel: ObservableObject {
         defer { loading = false }
         do {
             async let stateTask = APIClient.shared.fetchTasteArenaState()
-            let dealKey = keepDealKey(freePlay: false)
-            async let duelTask = APIClient.shared.fetchTasteArenaNextDuel(clientRequestId: dealKey)
+            async let duelTask = APIClient.shared.fetchTasteArenaNextDuel()
             let (state, duel) = try await (stateTask, duelTask)
-            dropDealKey(freePlay: false)
             currentUserId = state.userId
             clover = state.clover
             wallet = state.wallet
@@ -136,14 +133,9 @@ final class TasteArenaViewModel: ObservableObject {
             if let fetchNextDuelOverride {
                 next = try await fetchNextDuelOverride(useFreePlay)
             } else {
-                next = try await APIClient.shared.fetchTasteArenaNextDuel(
-                    freePlay: useFreePlay,
-                    clientRequestId: keepDealKey(freePlay: useFreePlay)
-                )
+                next = try await APIClient.shared.fetchTasteArenaNextDuel(freePlay: useFreePlay)
             }
-            // A reply that arrives after Back keeps its key, so Next brings the same pair.
             guard nextDuelGeneration == targetNextGen else { return }
-            dropDealKey(freePlay: useFreePlay)
             let isStopResponse =
                 next.duelId.hasPrefix("stop_")
                 || next.deck?.mode == "wave_complete"
@@ -382,32 +374,6 @@ final class TasteArenaViewModel: ObservableObject {
         } catch {
             overviewError = "Could not update that rate."
         }
-    }
-
-    private func dealKeySlot(freePlay: Bool) -> String {
-        "\(APIClient.persistedLastKnownUserId() ?? "unknown"):\(freePlay ? "practice" : "wave")"
-    }
-
-    private func readStoredDealKeys() -> [String: String] {
-        UserDefaults.standard.dictionary(forKey: Self.pendingDealDefaultsKey) as? [String: String] ?? [:]
-    }
-
-    /// The key a pair is asked for with, kept until that pair is on screen. A lost
-    /// reply, a retry and a fresh launch then all bring back the same pair (#16313).
-    private func keepDealKey(freePlay: Bool) -> String {
-        let slot = dealKeySlot(freePlay: freePlay)
-        var stored = readStoredDealKeys()
-        if let kept = stored[slot] { return kept }
-        let fresh = "next-\(UUID().uuidString)"
-        stored[slot] = fresh
-        UserDefaults.standard.set(stored, forKey: Self.pendingDealDefaultsKey)
-        return fresh
-    }
-
-    private func dropDealKey(freePlay: Bool) {
-        var stored = readStoredDealKeys()
-        stored.removeValue(forKey: dealKeySlot(freePlay: freePlay))
-        UserDefaults.standard.set(stored, forKey: Self.pendingDealDefaultsKey)
     }
 
     private func readStoredPayoutKeys() -> [String: String] {

@@ -153,7 +153,7 @@ final class ReadableCompactEventMarkets10830Tests: XCTestCase {
         XCTAssertTrue(copy.contains("after halftime"))
         XCTAssertTrue(copy.contains("no injury"))
         XCTAssertTrue(copy.contains("passing touchdowns"))
-        XCTAssertTrue(copy.contains("team defense and special-teams markets settle on actual touchdowns"))
+        XCTAssertTrue(copy.contains("team defense and special-teams picks settle on actual touchdowns"))
         XCTAssertFalse(copy.contains("refund"))
         XCTAssertFalse(copy.contains("void"))
         XCTAssertEqual(PlayerPropsFamily.participationRuleTermsURL.host, "assets.kalshi.com")

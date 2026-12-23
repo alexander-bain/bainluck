@@ -422,27 +422,6 @@ nonisolated struct FirstRunSetChoice364A: Identifiable, Sendable {
 
     var id: String { slug }
 
-    /// #13724: the whole set as one VoiceOver line. Its name comes first, then the rows the card draws.
-    var spokenSummary13724: String {
-        var parts = [machineryCard.title, machineryCard.subtitle]
-        if machineryCard.formId == .pairedStageBars, let paired = pairedMetricSet, !paired.entries.isEmpty {
-            parts = [paired.title, PairedMetricPresentation.formatCardFaceSubtitle(paired.subtitle)]
-            for entry in PairedMetricPresentation.sortPairedEntries(paired.entries).prefix(3) {
-                let chance = PairedMetricPresentation.formatStage2Display(entry: entry, set: paired)
-                parts.append("\(entry.subject), \(paired.stage2Label): \(spokenProbabilityText(chance.label))")
-            }
-        } else if machineryCard.isEventCard {
-            for row in machineryCard.eventRows {
-                parts.append("\(row.awayShort) at \(row.homeShort), \(row.awayPct) percent to \(row.homePct) percent")
-            }
-        } else {
-            for row in machineryCard.displayOutcomeRows {
-                parts.append("\(row.name) \(spokenProbabilityText(row.probabilityLabel))")
-            }
-        }
-        return parts.filter { !$0.isEmpty }.joined(separator: ". ")
-    }
-
     /// Converts a first-run selected set into a My Stuff `FollowedSubject295A` so chosen sets
     /// appear on My Stuff's first screen beside followed teams (`#14488`).
     var followedSubject295A: FollowedSubject295A {
@@ -824,7 +803,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
             }
             let startLabel: String? = (statusLower == "live" || statusLower == "in_progress")
                 ? nil
-                : "\(startTimeFormatter.string(from: start)) \(clockZoneLabel(for: start))"
+                : startTimeFormatter.string(from: start)
             let timing = timingLabels(for: ev, now: now, calendar: calendar)
             list.append((
                 isMajorLeague: prio <= 3,
@@ -1324,7 +1303,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
                     percent: pct,
                     deltaText: FirstRunCard212A.shiftText(points: diff, window: baseline.window),
                     deltaPoints: diff,
-                    startTimeText: parseDate(ev.commenceTime).map { "\(startTimeFormatter.string(from: $0)) \(clockZoneLabel(for: $0))" },
+                    startTimeText: parseDate(ev.commenceTime).map { startTimeFormatter.string(from: $0) },
                     imageUrl: FirstRunSubjectArt364A.cleanHTTPS(ev.homeTeamData?.logoSmall ?? ev.homeTeamData?.logoLarge ?? ev.homeImageUrl),
                     sfSymbol: FirstRunCard212A.sfSymbol(forCategory: DiscoverCategory.token(forSport: ev.sport), isSports: true),
                     accentHex: "#D97706",

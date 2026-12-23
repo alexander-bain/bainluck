@@ -9,13 +9,11 @@ final class ContainerHubServiceTests: XCTestCase {
         nonisolated(unsafe) private static var body = Data()
         nonisolated(unsafe) private static var status = 200
         nonisolated(unsafe) private static var captured: [URLRequest] = []
-        nonisolated(unsafe) private static var missing: Set<String> = []
 
-        static func reset(body: Data, status: Int = 200, missing: Set<String> = []) {
+        static func reset(body: Data, status: Int = 200) {
             lock.lock(); defer { lock.unlock() }
             self.body = body
             self.status = status
-            self.missing = missing
             captured = []
         }
 
@@ -35,7 +33,7 @@ final class ContainerHubServiceTests: XCTestCase {
         override func startLoading() {
             Self.lock.lock()
             Self.captured.append(request)
-            let data = Self.body, status = Self.missing.contains(request.url?.path ?? "") ? 404 : Self.status
+            let data = Self.body, status = Self.status
             Self.lock.unlock()
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
                 headerFields: ["Content-Type": "application/json", "Cache-Control": "max-age=3600"])!
@@ -78,35 +76,8 @@ final class ContainerHubServiceTests: XCTestCase {
         } catch let error as APIError {
             guard case .httpError(statusCode: 404, body: _) = error else { return XCTFail("Wrong error") }
         }
-        XCTAssertEqual(
-            Origin.requests.map { $0.url?.path },
-            ["/api/containers/mlb-2026-postseason", "/api/containers/machinery-mlb-2026-postseason"]
-        )
+        XCTAssertEqual(Origin.requests.first?.url?.path, "/api/containers/mlb-2026-postseason")
     }
-
-    /// #15382: a shared address leaves out the stored name's internal start; the set still opens, under its stored name.
-    func testSharedNameOpensTheSetStoredWithTheInternalStart() async throws {
-        Origin.reset(body: Data(#"""
-        {"state": "published", "slug": "machinery-harbor-week", "revision": 1, "member_count": 0,
-         "children": [], "sections": [],
-         "container": {"id": 7, "kind": "roundup", "name": "Harbor Week", "slug": "machinery-harbor-week"}}
-        """#.utf8), missing: ["/api/containers/harbor-week"])
-        let vm = ContainerHubViewModel(slug: "harbor-week", service: service())
-        await vm.load()
-        guard case .loaded(let shown) = vm.state else { return XCTFail("A shared address must open its set") }
-        XCTAssertEqual(shown.response.slug, "machinery-harbor-week")
-        XCTAssertEqual(
-            Origin.requests.map { $0.url?.path },
-            ["/api/containers/harbor-week", "/api/containers/machinery-harbor-week"]
-        )
-    }
-
-    func testStoredNameIsAskedForOnlyOnce15382() async throws {
-        Origin.reset(body: Data("{}".utf8), status: 404)
-        _ = try? await service().load(slug: "machinery-harbor-week")
-        XCTAssertEqual(Origin.requests.map { $0.url?.path }, ["/api/containers/machinery-harbor-week"])
-    }
-
     func testThemePageCarriesBothCursorAndRevisionThroughFreshSharedTransport() async throws {
         Origin.reset(body: try ContainerHubFixture.responseData("representative_ai_page_2"))
         let response = try await service().loadPage(slug: "ai", cursor: "WzIsOTIwMV0", revision: 7, limit: 1)

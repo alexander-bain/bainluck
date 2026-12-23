@@ -98,7 +98,14 @@ nonisolated enum EventAtlasChartMarks11666 {
     /// (e.g. `"EST"` / `"EDT"` in `America/New_York`, `"GMT"` / `"BST"` in `Europe/London`)
     /// so x-axis ticks and tapped-reading readouts always share one clock.
     static func timeZoneShortLabel(for date: Date, in timeZone: TimeZone) -> String {
-        clockZoneLabel(for: date, in: timeZone)
+        if timeZone.identifier == "America/Los_Angeles" {
+            return "PT"
+        }
+        let abbr = timeZone.abbreviation(for: date) ?? timeZone.identifier
+        if abbr == "GMT+0" || abbr == "GMT-0" {
+            return "GMT"
+        }
+        return abbr
     }
 
     /// Formats a date with exact seconds in `timeZone` (defaults to the reader's local timezone, `#12628`).
