@@ -9,8 +9,9 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+let mockQuery = "";
 jest.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(""),
+  useSearchParams: () => new URLSearchParams(mockQuery),
   useRouter: () => ({ replace: () => {}, push: () => {} }),
 }));
 
@@ -102,6 +103,16 @@ function draw(home: Leg, away: Leg): string {
   return renderToStaticMarkup(<FuturesDetailPage params={{ id: "12656" }} />);
 }
 
+/** The page's second layout, opened with `?atlas=1`. */
+function drawTheSecondLayout(home: Leg, away: Leg): string {
+  mockQuery = "atlas=1";
+  try {
+    return draw(home, away);
+  } finally {
+    mockQuery = "";
+  }
+}
+
 /** The same market as a card in a reader's pinned list, which is fed the same answer. */
 function drawInTheList(home: Leg, away: Leg): string {
   draw(home, away);
@@ -151,6 +162,34 @@ describe("a voided market", () => {
     expect(h).not.toContain('data-testid="hero-resolved-name"');
     expect(words(h, "hero-result-unknown")).toBe(VOIDED_LABEL);
     expect(outcomeRowVerdict({ is_winner: true, resolution_source: "game_score", settlement_display: VOID }, true)).toBeNull();
+  });
+});
+
+describe("a voided market in the page's second layout", () => {
+  const body = (html: string, id: string) =>
+    html.includes(`data-testid="${id}"`) ? html.split(`data-testid="${id}"`)[1].split("</section>")[0] : null;
+
+  it("says the ruled words in the header, beside both names and under the chart", () => {
+    const h = drawTheSecondLayout({ chance: null, says: VOID }, { chance: null, says: VOID });
+    expect(words(h, "hero-result-unknown")).toBe(VOIDED_LABEL);
+    const list = body(h, "atlas-voided-body") ?? "";
+    expect(list.split('data-testid="atlas-voided-row"')).toHaveLength(3);
+    expect(list.split(VOIDED_LABEL)).toHaveLength(3);
+    for (const name of ["Harbor Gulls", "Pine Owls"]) expect(list).toContain(name);
+    expect(list).not.toMatch(/\d%/);
+    expect(body(h, "atlas-duel-body")).toBeNull();
+    expect(words(h, "futures-settled-caption")).toContain(VOIDED_LABEL);
+  });
+
+  it("still draws a graded market, and one nobody can call, as it did", () => {
+    const graded = drawTheSecondLayout(
+      { chance: 1, won: true, source: "api_settlement" },
+      { chance: 0, won: false, source: "api_settlement" },
+    );
+    expect(body(graded, "atlas-duel-body")).toContain("✓ Won");
+    const unknown = drawTheSecondLayout({ chance: 0.47, says: UNKNOWN }, { chance: 0.53, says: UNKNOWN });
+    expect(body(unknown, "atlas-duel-body")).toContain("No recent probability");
+    for (const h of [graded, unknown]) expect(h).not.toContain("Voided");
   });
 });
 
