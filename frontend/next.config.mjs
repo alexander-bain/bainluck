@@ -72,6 +72,17 @@ const nextConfig = {
         destination: "/event/golf/:slug",
         permanent: true,
       },
+      // #14704: the second old golf tournament page, /sport/golf/<tour>/<slug>.
+      // Once a tournament was over it still listed the last win chances under
+      // "Odds" and never said who won. The event page is the one page for a
+      // tournament and shows the result, so this address goes there too. Same
+      // slug, same reason as the entry above. The tour page's own share picture
+      // lives one level down at the same depth, so it is left alone.
+      {
+        source: "/sport/golf/:tour/:slug((?!opengraph-image|twitter-image)[^/]+)",
+        destination: "/event/golf/:slug",
+        permanent: true,
+      },
       // #1763 decision 1 (Alex, 2026-08-11): retire the orphaned /futures index.
       // It showed wrong counts through legacy filters, leaked raw taxonomy keys,
       // and said "betting markets" — the one framing this product is defined

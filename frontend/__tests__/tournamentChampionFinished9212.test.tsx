@@ -121,10 +121,10 @@ describe("#9212 — the card leads with the champion", () => {
 
   it("the hero is the CHAMPION's row, not the price leader's", () => {
     const t = text(card(frenchOpen("Jayden Schaper")));
-    expect(t).toMatch(/0\.4 % Jayden Schaper Won/);
-    // …and the price leader drops to the chasers strip (last name only).
-    expect(t).toContain("Fitzpatrick 100.0%");
-    expect(t).not.toMatch(/Schaper 0\.4%/);
+    expect(t).toMatch(/Jayden Schaper Won/);
+    // #14704: …and no last chance is left on the card, the winner's included.
+    expect(t).not.toContain("Fitzpatrick");
+    expect(t).not.toContain("%");
   });
 
   it("a champion with no row of its own is named without a borrowed number", () => {

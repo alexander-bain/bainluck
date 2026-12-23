@@ -2391,6 +2391,8 @@ export type FeedRoundupRow = {
   secondary_bar_label?: string | null;
   /** The OLDEST contributing price behind this row. */
   observed_at?: string | null;
+  /** The row's source and settlement record; "settled" carries the result (#14704). */
+  source_mark?: SourceMark | null;
   /** Vetted TMDB poster art attached by server (#15079, #15083). */
   art?: import("@/lib/discover/filmPosterArt").FilmPosterArt | null;
   /** Film box-office card payload when present on a roundup row (#15079). */

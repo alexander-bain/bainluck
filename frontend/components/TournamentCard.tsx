@@ -42,6 +42,12 @@ interface TournamentCardProps {
    * pulse is suppressed, settled-means-settled grammar ("cards show results").
    */
   whatHit?: boolean;
+  /**
+   * #14704: the caller lists this tournament with the finished ones. The card
+   * then never prints a last chance: it names the winner, or says it is waiting
+   * for the result.
+   */
+  finished?: boolean;
   pin?: TournamentCardPin;
 }
 
@@ -49,7 +55,7 @@ interface TournamentCardProps {
 // Main Component — Feed-Native Hero (Variant 3)
 // ============================================================================
 
-export default function TournamentCard({ tournament, leaderboard, href: hrefOverride, whatHit = false, pin }: TournamentCardProps) {
+export default function TournamentCard({ tournament, leaderboard, href: hrefOverride, whatHit = false, finished = false, pin }: TournamentCardProps) {
   const slug = tournament.slug || tournament.key.replace(/_/g, "-");
   // Golf tournament rows land on the bespoke golf tournament detail surface
   // (/categories/golf/tournaments/[slug]) — it carries the live DataGolf
@@ -70,7 +76,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
   const isCupH2H = _isCupEvent(tournament) && tournament.golfers.length === 2;
 
   if (isCupH2H) {
-    return <CupCard tournament={tournament} href={href} pin={pin} />;
+    return <CupCard tournament={tournament} href={href} finished={finished} pin={pin} />;
   }
 
   // Determine live status. A just-settled WHAT-HIT card is never "live" (even if
@@ -79,7 +85,10 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
   // this, only calendar marquees had a finished state, so the FedEx Open de
   // France read "● LIVE · 100.0% Matthew Fitzpatrick · Leader" hours after he won.
   const decided = whatHit || !!tournament.champion;
-  const isLive = !decided && _isLive(tournament);
+  // #14704: over, whether or not we know who won. Settled means settled: from
+  // here on the card prints a result or says it has none yet, never a chance.
+  const over = decided || finished || tournament.schedule_status === "completed";
+  const isLive = !over && _isLive(tournament);
   // #9378 — before the first day the rank-1 row is the price favourite, not the
   // top of a leaderboard that does not exist yet.
   const heroCaption = decided ? "Champion" : !isLive && isTournamentBeforeStart(tournament) ? "Favorite" : "Leader";
@@ -87,10 +96,11 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
   const eyebrowDate = _eyebrowDate(tournament);
 
   // Build leader + chasers from leaderboard (preferred) or golfers (fallback)
-  const leader = _buildLeader(tournament, leaderboard);
-  const chasers = _buildChasers(tournament, leaderboard);
+  // Over: only a known winner is named. The price leader is not a result.
+  const leader = over && !decided ? null : _buildLeader(tournament, over ? undefined : leaderboard);
+  const chasers = over ? [] : _buildChasers(tournament, leaderboard);
   const leaderDisplay = leader?.winProb != null && leader.renderedPercent != null
-    ? probabilityParts(leader.winProb / 100, { rendered: leader.renderedPercent, open: !decided })
+    ? probabilityParts(leader.winProb / 100, { rendered: leader.renderedPercent, open: true })
     : null;
   // #9750 — surnames, unless two chasers share one ("A. Kim" / "H. Kim"), or a
   // chaser shares the hero's ("Matt Fitzpatrick" above "A. Fitzpatrick").
@@ -105,8 +115,8 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
             <div>
               <div className="text-[11px] font-medium text-text-secondary flex items-center gap-1.5">
                 <span>⛳ {tourLabel}</span>
-                {decided && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent-brand uppercase tracking-wide">
+                {over && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-kit-accent uppercase tracking-wide">
                     <span aria-hidden>🏁</span>
                     Final
                   </span>
@@ -119,7 +129,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
                       : "LIVE"}
                   </span>
                 )}
-                {!isLive && !decided && eyebrowDate && (
+                {!isLive && !over && eyebrowDate && (
                   <span className="text-text-tertiary">
                     {eyebrowDate}
                   </span>
@@ -142,13 +152,14 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
             )}
           </div>
 
-          {/* Hero probability — leader */}
+          {over && !leader && <AwaitingResult />}
+
+          {/* Hero: the leader and the chance, or the winner and no chance */}
           {leader && (
             <div className="flex items-center gap-3 py-2.5 px-3 bg-surface-secondary rounded-lg mb-2.5">
-              {/* #9212 — null when the champion has no row of its own: the card
-                  names the winner rather than print the price leader's number
-                  beside someone else's name. */}
-              {leader.winProb != null && (
+              {/* #14704: a chance only while there is one. A winner's row used to
+                  keep its last price ("100.0% Matthew Fitzpatrick · Won"). */}
+              {!over && leader.winProb != null && (
                 <div className="text-[28px] font-extrabold tabular-nums tracking-tight">
                   {leaderDisplay
                     ? `${leaderDisplay.marker ?? ""}${leaderDisplay.digits}`
@@ -160,7 +171,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
                 <div className="flex items-center gap-1.5">
                   <span className="text-sm font-semibold">{leader.name}</span>
                   {decided && (
-                    <span className="bg-accent-brand/15 text-accent-brand px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide flex-shrink-0">
+                    <span className="bg-accent-brand/15 text-kit-accent px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide flex-shrink-0">
                       Won
                     </span>
                   )}
@@ -218,7 +229,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
                   </div>
                   <div className="text-[15px] font-bold tabular-nums">
                     {c.renderedPercent != null
-                      ? formatProbability(c.winProb / 100, { rendered: c.renderedPercent, open: !decided })
+                      ? formatProbability(c.winProb / 100, { rendered: c.renderedPercent, open: true })
                       : `${c.winProb.toFixed(1)}%`}
                   </div>
                   {(c.score || c.hole) && (
@@ -231,8 +242,9 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
             </div>
           )}
 
-          {/* Prop markets — captain picks, "will they play", etc. */}
-          {tournament.prop_markets && tournament.prop_markets.length > 0 && (
+          {/* Prop markets — captain picks, "will they play", etc. Their last
+              prices are not results, so they leave with the chances (#14704). */}
+          {!over && tournament.prop_markets && tournament.prop_markets.length > 0 && (
             <div className="border-t border-border-light pt-2 mt-1 space-y-1.5">
               {tournament.prop_markets.slice(0, 3).map((pm) => (
                 <div key={pm.name} className="px-0.5">
@@ -244,7 +256,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
                       <span key={o.name} className="text-[11px] text-text-primary">
                         {o.name}{" "}
                         <span className="font-semibold tabular-nums">
-                          {formatProbability(o.probability, { open: !decided })}
+                          {formatProbability(o.probability, { open: true })}
                         </span>
                       </span>
                     ))}
@@ -263,8 +275,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
 // Cup / Head-to-Head Card (Ryder Cup, Presidents Cup, etc.)
 // ============================================================================
 
-function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: string; pin?: TournamentCardPin }) {
-  const isLive = _isLive(tournament);
+function CupCard({ tournament, href, finished = false, pin }: { tournament: GolfTournament; href: string; finished?: boolean; pin?: TournamentCardPin }) {
   const [teamA, teamB] = tournament.golfers;
   // #9212 — the winning side, once ESPN calls the cup final. ESPN writes the side
   // as "USA" where the rows say "Team USA", so sides are compared in the folded
@@ -272,12 +283,16 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
   // side crowned, rather than a guess.
   const champion = normalizeCupSideName(tournament.champion);
   const decided = !!tournament.champion;
+  // #14704: over, whether or not a side is named. The two last chances and the
+  // bar between them are for a cup still being played.
+  const over = decided || finished || tournament.schedule_status === "completed";
+  const isLive = !over && _isLive(tournament);
   const wonA = !!champion && normalizeCupSideName(teamA.name) === champion;
   const wonB = !!champion && normalizeCupSideName(teamB.name) === champion;
   const probA = teamA.probability * 100;
   const probB = teamB.probability * 100;
-  const partsA = teamA.rendered_percent != null ? probabilityParts(teamA.probability, { rendered: teamA.rendered_percent, open: !decided }) : null;
-  const partsB = teamB.rendered_percent != null ? probabilityParts(teamB.probability, { rendered: teamB.rendered_percent, open: !decided }) : null;
+  const partsA = teamA.rendered_percent != null ? probabilityParts(teamA.probability, { rendered: teamA.rendered_percent, open: true }) : null;
+  const partsB = teamB.rendered_percent != null ? probabilityParts(teamB.probability, { rendered: teamB.rendered_percent, open: true }) : null;
 
   // #8028 — the two sides' colours, resolved TOGETHER so the bar's two segments
   // can never paint the same value. The map used to be keyed on the raw
@@ -297,8 +312,8 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
             <div className="min-w-0 flex-1">
               <div className="text-[11px] font-medium text-text-secondary flex items-center gap-1.5">
                 <span>⛳ Cup</span>
-                {decided && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent-brand uppercase tracking-wide">
+                {over && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-kit-accent uppercase tracking-wide">
                     <span aria-hidden>🏁</span>
                     Final
                   </span>
@@ -309,7 +324,7 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
                     LIVE
                   </span>
                 )}
-                {!isLive && !decided && eyebrowDate && (
+                {!isLive && !over && eyebrowDate && (
                   <span className="text-text-tertiary">
                     {eyebrowDate}
                   </span>
@@ -338,11 +353,13 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
             <div className="flex-1 text-left">
               <div className={`text-xs font-semibold ${colorA.text}`}>
                 {teamA.name}
-                {wonA && <span className="ml-1.5 bg-accent-brand/15 text-accent-brand px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide">Won</span>}
+                {wonA && <span className="ml-1.5 bg-accent-brand/15 text-kit-accent px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide">Won</span>}
               </div>
-              <div className="text-[22px] font-extrabold tabular-nums tracking-tight">
-                {partsA?.marker}{partsA?.digits ?? probA.toFixed(1)}<span className="text-sm font-semibold">%</span>
-              </div>
+              {!over && (
+                <div className="text-[22px] font-extrabold tabular-nums tracking-tight">
+                  {partsA?.marker}{partsA?.digits ?? probA.toFixed(1)}<span className="text-sm font-semibold">%</span>
+                </div>
+              )}
             </div>
 
             {/* VS divider */}
@@ -351,28 +368,34 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
             {/* Team B (right) */}
             <div className="flex-1 text-right">
               <div className={`text-xs font-semibold ${colorB.text}`}>
-                {wonB && <span className="mr-1.5 bg-accent-brand/15 text-accent-brand px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide">Won</span>}
+                {wonB && <span className="mr-1.5 bg-accent-brand/15 text-kit-accent px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide">Won</span>}
                 {teamB.name}
               </div>
-              <div className="text-[22px] font-extrabold tabular-nums tracking-tight">
-                {partsB?.marker}{partsB?.digits ?? probB.toFixed(1)}<span className="text-sm font-semibold">%</span>
-              </div>
+              {!over && (
+                <div className="text-[22px] font-extrabold tabular-nums tracking-tight">
+                  {partsB?.marker}{partsB?.digits ?? probB.toFixed(1)}<span className="text-sm font-semibold">%</span>
+                </div>
+              )}
             </div>
           </div>
 
+          {over && !decided && <AwaitingResult />}
+
           {/* Bar widths follow the server allocation or the printed decimal fallback. */}
-          <div className="flex h-2 rounded-full overflow-hidden">
-            <div className={`${colorA.bar} transition-all`} style={{ width: `${teamA.rendered_percent ?? probA.toFixed(1)}%` }} />
-            <div className={`${colorB.bar} transition-all`} style={{ width: `${teamB.rendered_percent ?? probB.toFixed(1)}%` }} />
-            {!decided && tournament.overflow_outcomes?.map(outcome => (
-              <div
-                key={outcome.name}
-                className="bg-surface-border transition-all"
-                style={{ width: `${outcome.rendered_percent ?? (outcome.probability * 100).toFixed(1)}%` }}
-              />
-            ))}
-          </div>
-          {tournament.overflow_outcomes?.map(outcome => (
+          {!over && (
+            <div className="flex h-2 rounded-full overflow-hidden">
+              <div className={`${colorA.bar} transition-all`} style={{ width: `${teamA.rendered_percent ?? probA.toFixed(1)}%` }} />
+              <div className={`${colorB.bar} transition-all`} style={{ width: `${teamB.rendered_percent ?? probB.toFixed(1)}%` }} />
+              {tournament.overflow_outcomes?.map(outcome => (
+                <div
+                  key={outcome.name}
+                  className="bg-surface-border transition-all"
+                  style={{ width: `${outcome.rendered_percent ?? (outcome.probability * 100).toFixed(1)}%` }}
+                />
+              ))}
+            </div>
+          )}
+          {(decided || !over) && tournament.overflow_outcomes?.map(outcome => (
             <div key={outcome.name} className="flex justify-between mt-1.5 text-xs text-text-secondary">
               <span>{outcome.name}</span>
               <span className="font-semibold tabular-nums">
@@ -383,8 +406,8 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
             </div>
           ))}
 
-          {/* Prop markets below */}
-          {tournament.prop_markets && tournament.prop_markets.length > 0 && (
+          {/* Prop markets below, while they are still open */}
+          {!over && tournament.prop_markets && tournament.prop_markets.length > 0 && (
             <div className="border-t border-border-light pt-2 mt-3 space-y-1.5">
               {tournament.prop_markets.slice(0, 3).map((pm) => (
                 <div key={pm.name} className="px-0.5">
@@ -396,7 +419,7 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
                       <span key={o.name} className="text-[11px] text-text-primary">
                         {o.name}{" "}
                         <span className="font-semibold tabular-nums">
-                          {formatProbability(o.probability, { open: !decided })}
+                          {formatProbability(o.probability, { open: true })}
                         </span>
                       </span>
                     ))}
@@ -414,6 +437,18 @@ function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: 
 // ============================================================================
 // Internal helpers
 // ============================================================================
+
+/**
+ * #14704: a finished tournament with no winner on record yet. The same sentence
+ * the tournament's own page prints, so a reader gets one answer in both places.
+ */
+function AwaitingResult() {
+  return (
+    <p className="rounded-lg bg-surface-secondary px-3 py-2.5 text-sm text-text-secondary">
+      Awaiting the final result.
+    </p>
+  );
+}
 
 interface CardGolfer {
   renderedPercent?: number | null;

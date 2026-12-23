@@ -1,7 +1,26 @@
 import { PriceAgeMark } from "@/components/event/PriceAgeMark";
 import { FilmPosterThumb } from "@/components/discover/FilmPosterThumb";
 import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
-import type { RoundupRowModel } from "@/lib/discover/roundupCard";
+import type { RoundupRowModel, RoundupSettledModel } from "@/lib/discover/roundupCard";
+
+/**
+ * #14704: a finished row's result, where its number was. The words are the
+ * server's own ("Yes", "Won", "Did not happen"), and they can be longer than a
+ * number, so they wrap inside the column.
+ */
+export function RoundupResult({ settled, className = "" }: { settled: RoundupSettledModel; className?: string }) {
+  const ink =
+    settled.tone === "positive"
+      ? "text-kit-accent"
+      : settled.tone === "negative"
+        ? "text-text-secondary"
+        : "text-text-primary";
+  return (
+    <span className={`break-words text-[14px] font-semibold leading-[1.3] ${ink} ${className}`} data-testid="roundup-row-result">
+      {settled.result}
+    </span>
+  );
+}
 
 /**
  * #10357 — one round-up row: the number on the left with a small percent sign,
@@ -35,7 +54,7 @@ export function RoundupRow({
       {row.rowMark ? <PriceAgeMark observedAt={row.observedAt} nowMs={nowMs} cadence={row.cadence} scope="row" /> : null}
     </span>
   );
-  const primaryBar = (
+  const primaryBar = row.settled ? null : (
     <span
       className={`${showPosterSlot ? "" : "col-start-2 "}mt-[7px] block h-[6px] overflow-hidden rounded-[3px] bg-surface-elevated`}
       aria-hidden="true"
@@ -76,11 +95,15 @@ export function RoundupRow({
       data-testid="roundup-row"
       data-market-id={row.marketId}
     >
-      <span className="text-right font-mono text-[20px] font-bold leading-[1.15] tracking-[-0.03em] text-text-primary tabular-nums">
-        {row.marker}
-        {row.digits}
-        <small className="ml-px text-[0.6em] font-medium tracking-normal text-text-secondary">%</small>
-      </span>
+      {row.settled ? (
+        <RoundupResult settled={row.settled} className="text-right" />
+      ) : (
+        <span className="text-right font-mono text-[20px] font-bold leading-[1.15] tracking-[-0.03em] text-text-primary tabular-nums">
+          {row.marker}
+          {row.digits}
+          <small className="ml-px text-[0.6em] font-medium tracking-normal text-text-secondary">%</small>
+        </span>
+      )}
       {showPosterSlot ? (
         <div className="flex min-w-0 items-start gap-2.5">
           <FilmPosterThumb

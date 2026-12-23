@@ -18,7 +18,7 @@
 import { probabilityParts, type ProbabilityParts } from "@/lib/probabilityDisplay";
 import { verifiedFilmPosterUrl, type FilmPosterArt } from "@/lib/discover/filmPosterArt";
 import { FUTURES_STALE_AFTER_MS, SOURCE_STALE_AFTER_MS, oldestSourceStamp, sourceIsStale } from "@/lib/sourceAge";
-import type { FeedRoundupContract } from "@/lib/types";
+import type { FeedRoundupContract, SourceMark } from "@/lib/types";
 
 /** Over this many characters the headline drops to its long size (R4). */
 export const ROUNDUP_LONG_HEADLINE_CHARS = 44;
@@ -31,6 +31,29 @@ export interface RoundupSecondaryBarModel {
   fill: number;
   primaryLabel: string;
   secondaryLabel: string;
+}
+
+/** #14704: a row whose market is over prints its result, in the result's colour. */
+export interface RoundupSettledModel {
+  result: string;
+  tone: "positive" | "negative" | "neutral";
+}
+
+const SETTLED_POSITIVE = new Set(["yes", "won", "hit", "happened", "✓ happened"]);
+const SETTLED_NEGATIVE = new Set(["no", "lost", "missed", "did not happen", "✗ did not happen"]);
+
+/**
+ * The served settlement on a round-up row, or null while the row is open. The
+ * same rule the iPhone app's round-up reads (`DiscoverRoundupModels.swift`): the
+ * server's own mark decides, never a price near 0 or 1, and a result with no
+ * words says "Settled" instead of going back to the last chance.
+ */
+export function roundupSettled(mark: SourceMark | null | undefined): RoundupSettledModel | null {
+  if (mark?.state !== "settled") return null;
+  const result = text(mark.settled?.result) || "Settled";
+  const key = result.toLowerCase();
+  const tone = SETTLED_POSITIVE.has(key) ? "positive" : SETTLED_NEGATIVE.has(key) ? "negative" : "neutral";
+  return { result, tone };
 }
 
 export interface RoundupRowModel {
@@ -52,6 +75,8 @@ export interface RoundupRowModel {
   rowMark: boolean;
   /** Vetted TMDB poster art attached by server (#15079, #15083). */
   posterArt?: FilmPosterArt | null;
+  /** #14704: the result, once this row's market is over. Null while it is open. */
+  settled?: RoundupSettledModel | null;
 }
 
 export interface RoundupCardModel {
@@ -182,18 +207,24 @@ export function buildRoundupCardModel(
   const stale = readable.map(({ cadence }, i) =>
     sourceIsStale(stamps[i], nowMs, cadence === "live" ? SOURCE_STALE_AFTER_MS : FUTURES_STALE_AFTER_MS),
   );
-  const allOld = stale.every(Boolean);
+  // Age is about chances. A finished row has a result, not an old price, so the
+  // "every row old" mark asks only the rows that are still open (#14704).
+  const settledRows = readable.map(({ row }) => roundupSettled(row.source_mark));
+  const openRows = readable.map((_, i) => i).filter((i) => settledRows[i] === null);
+  const allOld = openRows.length > 0 && openRows.every((i) => stale[i]);
   const cardCadence: "live" | "futures" = readable.some((r) => r.cadence === "live") ? "live" : "futures";
 
   const rows: RoundupRowModel[] = readable.map(({ row, rowId, kind, cadence, label }, i) => {
+    const settled = settledRows[i];
     const parts = probabilityParts(row.probability, {
       rendered: row.unfloored_percent ?? row.rendered_percent,
-      open: true,
+      open: settled === null,
     });
     let secondary: RoundupSecondaryBarModel | null = null;
-    if (typeof row.secondary_probability === "number") {
+    if (settled === null && typeof row.secondary_probability === "number") {
       const secParts = probabilityParts(row.secondary_probability, {
         rendered: row.secondary_unfloored_percent ?? row.secondary_rendered_percent,
+        open: true,
       });
       secondary = {
         marker: secParts.marker,
@@ -217,11 +248,13 @@ export function buildRoundupCardModel(
       dateLabel,
       marker: parts.marker,
       digits: parts.digits,
-      fill: row.probability,
+      fill: settled ? 0 : row.probability,
       secondary,
       observedAt: stamps[i],
-      rowMark: !allOld && stale[i],
+      // A result does not get old, so it carries no age mark.
+      rowMark: !settled && !allOld && stale[i],
       posterArt,
+      settled,
     };
   });
 
@@ -238,7 +271,7 @@ export function buildRoundupCardModel(
       order: isSequenceOrder ? "sequence" : "probability",
       rows,
       cadence: cardCadence,
-      cardMarkObservedAt: allOld ? oldestSourceStamp(stamps) : null,
+      cardMarkObservedAt: allOld ? oldestSourceStamp(openRows.map((i) => stamps[i])) : null,
     },
     refusal: null,
   };
