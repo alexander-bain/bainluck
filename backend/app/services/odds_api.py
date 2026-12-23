@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 from app.log_redaction import _redact_exception_chain
 from app.services.base_api import BaseAPIClient
+from app.utils.odds_listing_names import drop_misnamed_listings
 from pydantic import BaseModel
 
 
@@ -152,7 +153,8 @@ class OddsAPIService(BaseAPIClient):
             odds_format: "american" or "decimal"
 
         Returns:
-            List of events with odds from various bookmakers.
+            List of events with odds from various bookmakers, without a second
+            copy of a game listed under another school's name (#14596).
         """
         sport_key = _safe_path_segment("sport_key", sport_key)
         response = await self.client.get(
@@ -166,7 +168,7 @@ class OddsAPIService(BaseAPIClient):
         )
         _raise_for_status_redacted(response)
         self._capture_quota(response)
-        return response.json()
+        return drop_misnamed_listings(response.json())
 
     async def get_events(self, sport_key: str) -> list[dict]:
         """
