@@ -521,3 +521,22 @@ async def test_the_seed_actually_tags_the_twin():
     tag = duplicate_tag(15294237)
     assert tag.startswith(DUPLICATE_TAG_PREFIX)
     assert str(15294237) in tag
+
+
+@needs_postgres
+async def test_instant_answer_twin_clutter_and_staleness_14073():
+    """Run both orderings on identical PostgreSQL full-text candidate pages."""
+    import asyncio
+    from contextlib import closing
+
+    import psycopg2
+    from tests.test_instant_answer_14073 import check, evaluate
+
+    def compare():
+        url = DB_URL.replace("postgresql+asyncpg:", "postgresql:")
+        with closing(psycopg2.connect(url)) as db:
+            db.set_session(readonly=True)
+            with db.cursor() as cursor:
+                check(evaluate(cursor))
+
+    await asyncio.to_thread(compare)
