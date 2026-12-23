@@ -226,7 +226,7 @@ enum FuturesAtlasPresentation11666 {
     // MARK: - Public Builder
 
     /// Decision 170-A & Ruling 188: readings older than 30 minutes keep their number
-    /// and display `"As of 1:29 PM"` (`"As of Nov 12, 4:52 PM"` across calendar days);
+    /// and display `"As of 1:29 PM PT"` (`"As of Nov 12, 4:52 PM PT"` across calendar days);
     /// there is no hard hiding limit for old priced numbers.
     nonisolated static let staleThresholdSeconds: TimeInterval = 30 * 60
 
@@ -258,7 +258,7 @@ enum FuturesAtlasPresentation11666 {
         } else {
             formatter.dateFormat = "MMM d, yyyy, h:mm a"
         }
-        return "As of \(formatter.string(from: date))"
+        return "As of \(formatter.string(from: date)) \(clockZoneLabel(for: date, in: timeZone))"
     }
 
     nonisolated static func outcomeAsOfText(
