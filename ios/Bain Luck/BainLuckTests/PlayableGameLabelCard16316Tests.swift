@@ -88,9 +88,11 @@ final class PlayableGameLabelCard16316Tests: XCTestCase {
 
     // MARK: - On screen
 
-    private func show(_ card: UnifiedCardPayload14562) -> (host: UIViewController, window: UIWindow) {
+    private func show(
+        _ card: UnifiedCardPayload14562, kind: String = "keep_fix_drop"
+    ) -> (host: UIViewController, window: UIWindow) {
         DailyGameAXTreeCall227.ensureAutomationEnabled()
-        let view = UnifiedLabelCard14562(kind: "keep_fix_drop", prompt: "Great, keep, fix, or drop?", card: card)
+        let view = UnifiedLabelCard14562(kind: kind, prompt: "Great, keep, fix, or drop?", card: card)
             .padding(16)
         let host = hostForMeasurement(view)
         let frame = CGRect(x: 0, y: 0, width: 390, height: 844)
@@ -110,7 +112,11 @@ final class PlayableGameLabelCard16316Tests: XCTestCase {
     }
 
     func testNoChanceIsOnScreenUntilAGuessAndEveryChoiceCanBeReached() throws {
-        let shown = show(try card(rows: fourTeams, footer: "Birch won it last time."))
+        for kind in ["keep_fix_drop", "assigned_card"] { try playFourTeams(kind: kind) }
+    }
+
+    private func playFourTeams(kind: String) throws {
+        let shown = show(try card(rows: fourTeams, footer: "Birch won it last time."), kind: kind)
         defer { shown.window.isHidden = true }
 
         let before = DailyGameAXTreeCall227.text(in: shown.host)
@@ -157,12 +163,23 @@ final class PlayableGameLabelCard16316Tests: XCTestCase {
     }
 
     func testASavedDiscoverCardShowsItsOwnChancesAtOnce() throws {
-        let shown = show(try card(rows: fourTeams, source: "discover"))
-        defer { shown.window.isHidden = true }
-        let words = DailyGameAXTreeCall227.text(in: shown.host)
-        for expected in ["Who wins the made-up cup?", "Resolves Jul 26, 2020", "Birch", "37%"] {
-            XCTAssertTrue(words.contains(expected), "missing \(expected): \(words)")
+        for kind in ["keep_fix_drop", "assigned_card"] {
+            let shown = show(try card(rows: fourTeams, source: "discover"), kind: kind)
+            defer { shown.window.isHidden = true }
+            let words = DailyGameAXTreeCall227.text(in: shown.host)
+            for expected in ["Who wins the made-up cup?", "Resolves Jul 26, 2020", "Birch", "37%"] {
+                XCTAssertTrue(words.contains(expected), "\(kind) is missing \(expected): \(words)")
+            }
+            XCTAssertFalse(words.contains("Peek reveal"), words)
         }
-        XCTAssertFalse(words.contains("Peek reveal"), words)
+    }
+
+    /// Another kind of task keeps its own layout, whatever the card is called.
+    func testAComparisonOrAClaimIsNotTurnedIntoAGame() throws {
+        for kind in ["compare_pair", "claim_truth"] {
+            let shown = show(try card(rows: fourTeams), kind: kind)
+            defer { shown.window.isHidden = true }
+            XCTAssertNil(DailyGameAXTreeCall227.element(identifiedBy: "label-game-choice-0-16316", in: shown.host), kind)
+        }
     }
 }

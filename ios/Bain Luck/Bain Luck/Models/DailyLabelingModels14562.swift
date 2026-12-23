@@ -68,6 +68,12 @@ nonisolated enum DailyLabelFixReasons14562 {
         return String(text.unicodeScalars.prefix(maxScalars))
     }
 
+    /// The preset a saved note starts with, if it has one.
+    static func tag(in note: String?) -> String? {
+        guard let note else { return nil }
+        return options.map(\.tag).first { note.hasPrefix($0) }
+    }
+
     static func formatFixReasonNote(
         reasonTag: String?,
         fixText: String?,

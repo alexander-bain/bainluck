@@ -93,18 +93,67 @@ final class DailyLabelingViewModel14562: ObservableObject {
 
     // MARK: - Back (#16314)
 
-    /// The last answer saved in this sitting, with what was typed beside it.
-    nonisolated struct AnsweredCard: Equatable, Sendable {
-        let item: UnifiedLabelItem14562
+    /// One answer as it was sent, with what was typed and tapped beside it.
+    nonisolated struct SentAnswer: Equatable, Sendable {
         let answer: String
         let note: String
         let fixNote: String
+        /// The preset Fix reason that went with it, such as "[name]".
+        let reasonTag: String?
+        /// The note exactly as the server got it.
+        let sentNote: String?
+
+        /// The server keeps an answer and its note. Two that match in both are one to it.
+        func isSameOnServer(as other: SentAnswer) -> Bool {
+            answer == other.answer && sentNote == other.sentNote
+        }
+    }
+
+    /// The last card answered in this sitting, and what the server holds for it.
+    nonisolated struct AnsweredCard: Equatable, Sendable {
+        enum Saved: Equatable, Sendable {
+            /// The server said it holds this answer.
+            case known(SentAnswer)
+            /// A change went out and no reply came back. The server holds one of these, newest first.
+            case unsure([SentAnswer])
+        }
+
+        let item: UnifiedLabelItem14562
+        let saved: Saved
+
+        /// The choice to mark Current. Nil while nobody knows which answer was kept.
+        var answer: String? {
+            if case .known(let sent) = saved { return sent.answer }
+            return nil
+        }
+
+        /// What goes back into the fields: the newest answer the reader sent.
+        var newest: SentAnswer? {
+            switch saved {
+            case .known(let sent): return sent
+            case .unsure(let sent): return sent.first
+            }
+        }
+
+        /// The same card with a change on its way. Until the server answers, it may hold either.
+        func sending(_ change: SentAnswer) -> AnsweredCard {
+            let earlier: [SentAnswer]
+            switch saved {
+            case .known(let sent):
+                if sent.isSameOnServer(as: change) { return AnsweredCard(item: item, saved: .known(change)) }
+                earlier = [sent]
+            case .unsure(let sent):
+                earlier = sent.filter { !$0.isSameOnServer(as: change) }
+            }
+            return AnsweredCard(item: item, saved: .unsure([change] + earlier))
+        }
     }
 
     /// What was typed on the open card, and its clock, while an earlier card is reopened.
     private struct OpenCardDraft {
         var note = ""
         var fixNote = ""
+        var reasonTag: String? = nil
         var clock = LabelAnswerClock()
     }
 
@@ -114,6 +163,19 @@ final class DailyLabelingViewModel14562: ObservableObject {
     @Published private(set) var lastAnswered: AnsweredCard?
     /// The saved card Back reopened, or nil while the open card is on screen.
     @Published private(set) var revising: AnsweredCard?
+    /// The preset reason that goes with Save Fix, until the reader picks another or clears it.
+    @Published private(set) var fixReasonTag: String?
+    /// True while the app asks the server which answer it kept.
+    @Published private(set) var isCheckingSaved = false
+    /// True when that could not be found out. Nothing is marked Current then.
+    @Published private(set) var savedAnswerUnread = false
+    static let savedAnswerUnknown =
+        "We can’t tell which answer is saved, so none is marked Current. Tap a choice to save it."
+    static let changeNotSaved = "Your last change was not saved. Go Back to try again."
+    static let changeUnknown = "We can’t tell if your last change was saved. Go Back to check."
+    /// The running question to the server, so a test can wait for it.
+    private(set) var savedCheck: Task<Void, Never>?
+    private var savedCheckGeneration: UInt64 = 0
     private var openCardDraft = OpenCardDraft()
 
     var canGoBack: Bool {
@@ -125,14 +187,23 @@ final class DailyLabelingViewModel14562: ObservableObject {
     func goBack() {
         guard canGoBack, let lastAnswered else { return }
         answerClock.setActive(false, at: uptime())
-        openCardDraft = OpenCardDraft(note: noteText, fixNote: fixNoteText, clock: answerClock)
+        openCardDraft = OpenCardDraft(
+            note: noteText, fixNote: fixNoteText, reasonTag: fixReasonTag, clock: answerClock
+        )
         revising = lastAnswered
-        noteText = lastAnswered.note
-        fixNoteText = lastAnswered.fixNote
+        restoreFields(lastAnswered.newest)
         lastFeedbackLine = nil
         lastFeedbackCaught = nil
         errorMessage = nil
         restartClock()
+        dropSavedCheck()
+        checkSavedAnswer()
+    }
+
+    private func restoreFields(_ sent: SentAnswer?) {
+        noteText = sent?.note ?? ""
+        fixNoteText = sent?.fixNote ?? ""
+        fixReasonTag = sent?.reasonTag
     }
 
     /// Returns to the open card as it was left. The saved answer stays as the server has it.
@@ -142,6 +213,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
         pendingFixChoice = nil
         noteText = openCardDraft.note
         fixNoteText = openCardDraft.fixNote
+        fixReasonTag = openCardDraft.reasonTag
         answerClock = openCardDraft.clock
         openCardDraft = OpenCardDraft()
         answerClock.setActive(isActive && currentItem != nil && !isSubmitting, at: uptime())
@@ -150,6 +222,118 @@ final class DailyLabelingViewModel14562: ObservableObject {
     private var allowsBack: Bool {
         guard let batchId = detail?.batchId else { return false }
         return !isInbox && !isLocalInbox && !Self.setsWithoutBack.contains(batchId)
+    }
+
+    // MARK: - After a lost reply (#16314)
+
+    /// Asks the server which of the sent answers it kept. `change` is the one the reader has just
+    /// sent and is waiting on. Until there is an answer, nothing is called Current.
+    func checkSavedAnswer(after change: SentAnswer? = nil) {
+        guard let card = lastAnswered, case .unsure(let sent) = card.saved, let batchId = detail?.batchId else { return }
+        savedCheckGeneration &+= 1
+        let generation = savedCheckGeneration
+        let session = DailyLabelingStore14562.shared.sessionGeneration
+        isCheckingSaved = true
+        savedAnswerUnread = false
+        savedCheck = Task {
+            var kept: SentAnswer?
+            for one in sent {
+                let reply = await serverKeeps(one, for: card.item, in: batchId)
+                guard generation == savedCheckGeneration else { return }
+                if reply == true { kept = one }
+                if reply != false { break }
+            }
+            isCheckingSaved = false
+            guard session == DailyLabelingStore14562.shared.sessionGeneration, detail?.batchId == batchId else { return }
+            finishSavedCheck(of: card, kept: kept, after: change)
+        }
+    }
+
+    /// No good reply came back for a change. A resave of what was already saved risked nothing, so
+    /// the reader goes on. Anything else is asked about first.
+    private func replyWasLost(for changing: AnsweredCard, change: SentAnswer) {
+        if case .known = changing.saved {
+            if revising == changing { leaveRevision() }
+        } else {
+            checkSavedAnswer(after: change)
+        }
+    }
+
+    /// Does the server hold exactly this answer? It is sent without `revise`, and then a saved
+    /// answer can only match or be refused as "already graded": it is never changed. The set's own
+    /// reader (`/label/batch/{id}`) lists cards without their answers, so it cannot say. Nil means
+    /// no usable reply.
+    private func serverKeeps(_ sent: SentAnswer, for item: UnifiedLabelItem14562, in batchId: String) async -> Bool? {
+        let ask = UnifiedLabelAnswerRequest14562(
+            batchId: batchId, grader: nil, expert: false, position: item.position,
+            itemKey: item.itemKey, answer: sent.answer, note: sent.sentNote
+        )
+        do {
+            let reply = try await submitAnswerHandler(ask)
+            let matches = reply.status == "ok" && reply.batchId == batchId && reply.itemKey == item.itemKey
+                && reply.position == item.position && reply.answer == sent.answer
+            return matches ? true : nil
+        } catch APIError.httpError(let code, let body) {
+            return code == 409 && body?.contains("already graded") == true ? false : nil
+        } catch {
+            return nil
+        }
+    }
+
+    private func finishSavedCheck(of card: AnsweredCard, kept: SentAnswer?, after change: SentAnswer?) {
+        savedAnswerUnread = kept == nil
+        let settled = kept.map { AnsweredCard(item: card.item, saved: .known($0)) }
+        // An older answer is only what the server holds right now: a slow change may still arrive.
+        // Then the card stays unsure, and the next Back asks again.
+        let isNewest = kept.map { $0 == card.newest } ?? false
+        if isNewest, lastAnswered == card { lastAnswered = settled }
+
+        guard revising == card else {
+            // The reader has gone on. A change that was not kept must not pass unnoticed.
+            if change != nil, !isNewest { errorMessage = kept == nil ? Self.changeUnknown : Self.changeNotSaved }
+            return
+        }
+        guard let kept else { return }
+        if change != nil, isNewest {
+            // The change was saved. Only its reply was lost.
+            leaveRevision()
+            return
+        }
+        let newest = card.newest
+        let untouched = noteText == (newest?.note ?? "") && fixNoteText == (newest?.fixNote ?? "")
+            && fixReasonTag == newest?.reasonTag && pendingFixChoice == nil
+        revising = settled
+        if change != nil {
+            errorMessage = "Could not save that answer. Try again."
+        } else if untouched {
+            restoreFields(kept)
+        }
+    }
+
+    private func dropSavedCheck() {
+        savedCheckGeneration &+= 1
+        isCheckingSaved = false
+        savedAnswerUnread = false
+    }
+
+    /// Could the server have kept a change although no good reply came back? A refusal says no, and
+    /// so does a request that never left the phone. Anything else is unknown.
+    static func mayHaveSaved(_ error: Error) -> Bool {
+        var cause = error
+        if let known = error as? APIError {
+            switch known {
+            case .invalidURL: return false
+            case .httpError(let code, _): return code == 408 || !(400...499).contains(code)
+            case .decodingError: return true
+            case .networkError(let underlying): cause = underlying
+            }
+        }
+        guard let code = (cause as? URLError)?.code else { return true }
+        let neverSent: [URLError.Code] = [
+            .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+            .dataNotAllowed, .internationalRoamingOff,
+        ]
+        return !neverSent.contains(code)
     }
 
     var isPlayedTask: Bool {
@@ -431,6 +615,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
             guard let targetId else {
                 leaveRevision()
                 lastAnswered = nil
+                dropSavedCheck()
+                fixReasonTag = nil
                 detail = nil
                 selectedBatchId = nil
                 noteText = ""
@@ -514,12 +700,16 @@ final class DailyLabelingViewModel14562: ObservableObject {
             return
         }
         leaveRevision()
-        if detail?.batchId != loaded.batchId { lastAnswered = nil }
+        if detail?.batchId != loaded.batchId {
+            lastAnswered = nil
+            dropSavedCheck()
+        }
         // Retain an unsaved draft only if a refresh returns the very same prompt.
         let changed = detail?.batchId != loaded.batchId || currentItem != loaded.items.first
         if changed {
             noteText = ""
             fixNoteText = ""
+            fixReasonTag = nil
             pendingFixChoice = nil
             clearSearch()
         }
@@ -575,7 +765,19 @@ final class DailyLabelingViewModel14562: ObservableObject {
         pendingFixChoice = nil
     }
 
-    func submit(choice: LabelChoiceSpec14562, playedReason: String? = nil, noteOverride: String? = nil) async {
+    /// Save Fix, or a tap on a preset reason. The reason stays with the card until the reader picks
+    /// another or clears it, so adding a detail never drops it (#16314).
+    func saveFix(_ choice: LabelChoiceSpec14562, reason: FixReasonOption14562? = nil) async {
+        guard canSubmit(choice) else { return }
+        if let reason { fixReasonTag = reason.tag }
+        await submit(choice: choice)
+    }
+
+    func clearFixReason() {
+        if !isSubmitting { fixReasonTag = nil }
+    }
+
+    func submit(choice: LabelChoiceSpec14562, playedReason: String? = nil) async {
         guard let detail, let item = currentItem, canSubmit(choice) else { return }
         let session = DailyLabelingStore14562.shared.sessionGeneration
         if let playedReason {
@@ -584,7 +786,6 @@ final class DailyLabelingViewModel14562: ObservableObject {
         }
         let isSearch = isSearchTask
         let revision = revising
-        let typed = (note: noteText, fixNote: fixNoteText)
         if isSearch && choice.value == "skip" { clearSearch() }
         isSubmitting = true
         answerClock.setActive(false, at: uptime())
@@ -597,15 +798,9 @@ final class DailyLabelingViewModel14562: ObservableObject {
         let submittedBatchId = detail.batchId
         let submittedItemKey = item.itemKey
         let outgoingNote: String = {
-            if let noteOverride {
-                return DailyLabelFixReasons14562.truncateToMaxScalars(
-                    noteOverride.trimmingCharacters(in: .whitespacesAndNewlines),
-                    maxScalars: DailyLabelFixReasons14562.maxNoteLength
-                )
-            }
             if choice.value.lowercased() == "fix" {
                 return DailyLabelFixReasons14562.formatFixReasonNote(
-                    reasonTag: nil,
+                    reasonTag: fixReasonTag,
                     fixText: fixNoteText,
                     optionalText: noteText
                 )
@@ -615,6 +810,23 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 maxScalars: DailyLabelFixReasons14562.maxNoteLength
             )
         }()
+        let sentNote: String? = isInbox || choice.value == "skip" || outgoingNote.isEmpty ? nil : outgoingNote
+        let isFix = choice.value.lowercased() == "fix"
+        let sent = SentAnswer(
+            answer: choice.value,
+            note: noteText,
+            fixNote: isFix ? fixNoteText : "",
+            reasonTag: isFix ? DailyLabelFixReasons14562.tag(in: sentNote) : nil,
+            sentNote: sentNote
+        )
+        let changing = revision?.sending(sent)
+        let earlier = lastAnswered
+        if changing != nil {
+            // From here until the server answers, nobody knows which answer it holds.
+            dropSavedCheck()
+            revising = changing
+            lastAnswered = changing
+        }
         let req = UnifiedLabelAnswerRequest14562(
             batchId: submittedBatchId,
             grader: nil,
@@ -622,7 +834,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
             position: item.position,
             itemKey: submittedItemKey,
             answer: choice.value,
-            note: isInbox || choice.value == "skip" || outgoingNote.isEmpty ? nil : outgoingNote,
+            note: sentNote,
             elapsedMs: answerClock.milliseconds(at: uptime()),
             previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
             playedReason: playedReason,
@@ -640,16 +852,18 @@ final class DailyLabelingViewModel14562: ObservableObject {
             guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration else { return }
             guard res.status == "ok", res.batchId == submittedBatchId, res.itemKey == submittedItemKey,
                   res.position == item.position, res.answer == req.answer else {
-                errorMessage = "Could not verify the saved answer. Pull to refresh."
+                if let changing {
+                    replyWasLost(for: changing, change: sent)
+                } else {
+                    errorMessage = "Could not verify the saved answer. Pull to refresh."
+                }
                 return
             }
-            let answered = AnsweredCard(item: item, answer: req.answer, note: typed.note, fixNote: typed.fixNote)
-            if revision != nil {
+            let answered = AnsweredCard(item: item, saved: .known(sent))
+            if changing != nil {
                 // A changed answer is the same card: no count, badge or pay moves.
-                if selectedBatchId == submittedBatchId, revising == revision {
-                    leaveRevision()
-                    lastAnswered = answered
-                }
+                if lastAnswered == changing { lastAnswered = answered }
+                if revising == changing { leaveRevision() }
                 if let streak = res.dailyStreak { dailyStreak = streak }
                 return
             }
@@ -669,6 +883,7 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 restartClock()
                 noteText = ""
                 fixNoteText = ""
+                fixReasonTag = nil
                 pendingFixChoice = nil
                 if let score = res.checkScore {
                     checkScore = score
@@ -715,6 +930,15 @@ final class DailyLabelingViewModel14562: ObservableObject {
         } catch {
             guard !Task.isCancelled, session == DailyLabelingStore14562.shared.sessionGeneration,
                   selectedBatchId == submittedBatchId, currentItem == item else { return }
+            if let changing, Self.mayHaveSaved(error) {
+                replyWasLost(for: changing, change: sent)
+                return
+            }
+            if changing != nil {
+                // Nothing reached the server, or it said no. It still holds what it held.
+                revising = revision
+                lastAnswered = earlier
+            }
             errorMessage = "Could not save that answer. Try again."
         }
     }
@@ -1550,6 +1774,8 @@ private struct DailyLabelingSession: View {
                 }
             }
 
+            keptReasonRow
+
             TextField(
                 #"e.g., name the team instead of "both sides""#,
                 text: $vm.fixNoteText,
@@ -1571,12 +1797,7 @@ private struct DailyLabelingSession: View {
             .onSubmit {
                 guard !vm.isSubmitting else { return }
                 dismissNoteKeyboard()
-                let noteBody = DailyLabelFixReasons14562.formatFixReasonNote(
-                    reasonTag: nil,
-                    fixText: vm.fixNoteText,
-                    optionalText: vm.noteText
-                )
-                Task { await vm.submit(choice: pendingFix, noteOverride: noteBody) }
+                Task { await vm.saveFix(pendingFix) }
             }
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1612,12 +1833,7 @@ private struct DailyLabelingSession: View {
 
                 Button {
                     dismissNoteKeyboard()
-                    let noteBody = DailyLabelFixReasons14562.formatFixReasonNote(
-                        reasonTag: nil,
-                        fixText: vm.fixNoteText,
-                        optionalText: vm.noteText
-                    )
-                    Task { await vm.submit(choice: pendingFix, noteOverride: noteBody) }
+                    Task { await vm.saveFix(pendingFix) }
                 } label: {
                     Text(vm.isSubmitting ? "Saving..." : "Save Fix")
                         .font(.subheadline.weight(.bold))
@@ -1648,14 +1864,11 @@ private struct DailyLabelingSession: View {
         _ reason: FixReasonOption14562,
         pendingFix: LabelChoiceSpec14562
     ) -> some View {
-        Button {
+        let isKept = vm.fixReasonTag == reason.tag
+        let borderWidth: CGFloat = isKept ? 2.5 : 1
+        return Button {
             dismissNoteKeyboard()
-            let noteBody = DailyLabelFixReasons14562.formatFixReasonNote(
-                reasonTag: reason.tag,
-                fixText: vm.fixNoteText,
-                optionalText: vm.noteText
-            )
-            Task { await vm.submit(choice: pendingFix, noteOverride: noteBody) }
+            Task { await vm.saveFix(pendingFix, reason: reason) }
         } label: {
             Text(reason.label)
                 .font(.caption.weight(.semibold))
@@ -1671,12 +1884,55 @@ private struct DailyLabelingSession: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.barTrack.opacity(0.55), lineWidth: 1)
+                        .stroke(isKept ? Color.orange : Color.barTrack.opacity(0.55), lineWidth: borderWidth)
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isKept ? .isSelected : [])
         .disabled(vm.isSubmitting)
         .accessibilityIdentifier("daily-labeling-fix-reason-\(reason.id)-14562")
+    }
+
+    /// The reason that goes with Save Fix, and the way to take it off (#16314).
+    @ViewBuilder
+    private var keptReasonRow: some View {
+        if let reason = DailyLabelFixReasons14562.options.first(where: { $0.tag == vm.fixReasonTag }) {
+            HStack(spacing: 8) {
+                Text("Reason kept: \(reason.label)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                turnButton("Clear", icon: "xmark", id: "daily-labeling-clear-reason-16314") { vm.clearFixReason() }
+            }
+        }
+    }
+
+    /// After a lost reply: the app is asking which answer was kept, or could not find out (#16314).
+    @ViewBuilder
+    private var savedAnswerStatus: some View {
+        if vm.isCheckingSaved {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Checking which answer is saved…")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("daily-labeling-checking-saved-16314")
+        } else if vm.savedAnswerUnread {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(DailyLabelingViewModel14562.savedAnswerUnknown)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("daily-labeling-saved-unknown-16314")
+                turnButton("Check again", icon: "arrow.clockwise", id: "daily-labeling-check-again-16314") {
+                    vm.checkSavedAnswer()
+                }
+            }
+        }
     }
 
     private func choiceColor(for value: String) -> Color {
@@ -1685,7 +1941,9 @@ private struct DailyLabelingSession: View {
 
     @ViewBuilder
     private func savedAnswerBadge(for item: UnifiedLabelItem14562, choices: [LabelChoiceSpec14562]) -> some View {
-        if let savedRaw = vm.revising?.answer ?? item.effectiveSavedAnswer {
+        // On a reopened card only the server's own word counts. With no word, there is no badge.
+        let savedAnswer = vm.revising == nil ? item.effectiveSavedAnswer : vm.revising?.answer
+        if let savedRaw = savedAnswer {
             let label = UnifiedLabelItem14562.formatSavedAnswerLabel(savedRaw, choices: choices)
             let tint = choiceColor(for: savedRaw)
             let pill = Text(label)
@@ -1996,6 +2254,7 @@ private struct DailyLabelingSession: View {
                 if !vm.isInbox {
                     savedAnswerBadge(for: item, choices: vm.activeChoices)
                 }
+                if vm.revising != nil { savedAnswerStatus }
 
                 if vm.availablePlay, let pick = vm.pendingRating {
                     playedReasonButtons(pick)
