@@ -69,6 +69,7 @@ from app.utils.kalshi_resolution_window import (
     derive_resolution_window,
     derive_venue_settlement,
     derive_venue_void,
+    venue_backstop,
 )
 from app.utils.kalshi_retention import PROVABLY_PURGED_AGE_DAYS
 
@@ -1585,7 +1586,7 @@ async def run_backfill(
             [
                 _Leg(
                     _parse(m.get("close_time")),
-                    _parse(m.get("expiration_time")),
+                    _parse(venue_backstop(m)),
                     _parse(m.get("expected_expiration_time")),
                 )
                 for m in markets

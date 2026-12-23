@@ -166,12 +166,19 @@ from app.utils.cricket_test_days import (
     is_same_multiday_test_day,
     squash_multiday_team,
 )
+from app.utils.duplicate_finished_events_guard import (
+    FINISHED_DUPLICATE_WINDOW_SECONDS,
+)
 from app.utils.kalshi_occurrence_start import (
     _is_orm_instance,
     loaded_sport_key,
     recover_kalshi_occurrence_starts,
 )
-from app.utils.name_normalization import nation_spelling, strip_diacritics
+from app.utils.name_normalization import (
+    names_a_different_club,
+    nation_spelling,
+    strip_diacritics,
+)
 from app.utils.proven_duplicates import (
     apply_scheduled_stale_betting_override,
     flip_probability_sources,
@@ -181,7 +188,9 @@ from app.utils.proven_duplicates import (
 from app.utils.search_fixture_dedup import FIXTURE_TIME_WINDOW_HOURS
 from app.utils.soccer_team_matching import club_alias_tokens, soccer_pair_matches
 from app.utils.sport_keys import is_season_variant, league_identity
+from app.utils.team_short_name import school_label
 from app.utils.venue_club_spellings import (
+    COLLEGE_SCHOOL_SPELLINGS,
     LEAGUE_CLUB_SPELLINGS,
     VENUE_CLUB_SPELLINGS,
 )
@@ -435,6 +444,43 @@ def _is_ncaa_college_league(league: Any) -> bool:
         return False
     low = league.lower()
     return "ncaa" in low or "college-" in low
+
+
+def _school_squash(name: Optional[str]) -> str:
+    """A college name with its nickname cut, then squashed. ``""`` for no name."""
+    return _college_squash(school_label(name))
+
+
+#: #13142: squashed school spelling -> the one this pass compares. The school half
+#: of every whole-name entry whose two sides both carry a college nickname
+#: (`Sam Houston State Bearkats` / `Sam Houston Bearkats`), then the school table.
+_SCHOOL_SQUASHED: dict[str, str] = {
+    **{
+        _school_squash(venue): _school_squash(ours)
+        for venue, ours in VENUE_CLUB_SPELLINGS.items()
+        if school_label(venue) != venue and school_label(ours) != ours
+    },
+    **{
+        _college_squash(left): _college_squash(right)
+        for left, right in COLLEGE_SCHOOL_SPELLINGS.items()
+    },
+}
+
+
+def college_school_key(name: Optional[str]) -> str:
+    """The school a college row names, whether or not it prints the nickname (#13142).
+
+    ``Eastern Illinois Panthers`` and ``Eastern Illinois`` -> ``easternillinois``;
+    ``Fort Wayne Mastodons`` and ``Purdue Fort Wayne`` -> ``purduefortwayne``. Only a
+    nickname ESPN lists for a college team is cut, so the answer is a WHOLE school
+    name or the whole string: ``Miami (OH) RedHawks`` never reads as ``miami`` and
+    ``Southern Indiana`` never as ``indiana``.
+    """
+    whole = _college_squash(name)
+    if whole in _SCHOOL_SQUASHED:
+        return _SCHOOL_SQUASHED[whole]
+    school = _school_squash(name)
+    return _SCHOOL_SQUASHED.get(school, school)
 
 
 #: #13238: sport-scoped squashed spellings (e.g. EuroLeague "FC Barcelona
@@ -1057,6 +1103,27 @@ def fold_twin_events(events: Iterable[Any]) -> FoldResult:
         logger.exception(
             "twin fold: same-orientation disjoint anchor merge failed; serving groups"
         )
+
+    # #13142 — a college row that names only the schools (`Eastern Illinois @
+    # Northwestern`) beside the row with the full names, one minute, one league.
+    try:
+        grouped = _merge_college_school_twins(
+            grouped,
+            row_identities,
+            reversed_ids=reversed_ids,
+            forced_loser_ids=forced_loser_ids,
+        )
+    except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
+        logger.exception("twin fold: college school merge failed; serving groups")
+
+    # #15604 — two rows bound to the same two teams and minutes apart are one game,
+    # however each feed spells them.
+    try:
+        grouped = _merge_same_teams_twins(
+            grouped, corner_flips, reversed_ids, forced_loser_ids
+        )
+    except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
+        logger.exception("twin fold: same-teams merge failed; serving groups")
 
     # #7993 — last, on whole clusters, for the same reason the catch-all pass is:
     # it only ever UNIONS what the passes above built, so an `mma_other` claim the
@@ -3347,6 +3414,11 @@ def _name_clusters(bucket_keys: list[tuple], groups: dict[tuple, list]) -> list[
                 groups[left], groups[right]
             ):
                 return False
+        # #12275 — elements 1 and 2 are the names after this league's own spelling
+        # table, so equal means one fixture. The token rule below reads the raw
+        # names and cannot see that "Inter" is "Internazionale".
+        if left[1:3] == right[1:3]:
+            return True
         return _pair_matches(pairs[left], pairs[right])
 
     parent = {key: key for key in bucket_keys}
@@ -4145,6 +4217,258 @@ def _merge_same_orientation_disjoint_anchor_twins(
     for index, members in enumerate(clusters):
         target = merged_into.get(index, index)
         out.setdefault(target, []).extend(members)
+    return list(out.values())
+
+
+def _college_league(members: list) -> Optional[str]:
+    """The one college league a cluster's rows name (catch-all rows aside), or ``None``."""
+    leagues = {
+        league_identity(key)
+        for key in (loaded_sport_key(member) for member in members)
+        if _catchall_sport_prefix(key) is None
+    }
+    if len(leagues) != 1:
+        return None
+    league = leagues.pop()
+    return league if _is_ncaa_college_league(league) else None
+
+
+def _is_final(member: Any) -> bool:
+    return str(getattr(member, "status", "") or "").lower() in ("completed", "closed")
+
+
+def _one_game_survivor(members: list, turned: frozenset = frozenset()) -> Optional[Any]:
+    """The row that stays of one game's rows, or ``None`` when they are not one game.
+
+    A provider gives a game one id, and a game has one final score: two of either is
+    two games. (Two `external_id`s on one agreed final are the feed listing the game
+    again, #15604.) Otherwise a final beats a game still running, and then
+    :func:`twin_identity_rank` decides as it does everywhere else, so the row with
+    ESPN's id stays. While a game runs two feeds may be a basket apart; the score
+    shown is then ESPN's or the final's, and with neither the rows stay two cards.
+
+    ``turned`` holds the ``id()`` of rows listed the other way round. Such a pair is
+    one game only when every row is final on the one score, read its own way.
+    """
+
+    def score(member: Any) -> Optional[tuple]:
+        pair = (getattr(member, "home_score", None), getattr(member, "away_score", None))
+        if pair == (None, None):
+            return None
+        return pair[::-1] if id(member) in turned else pair
+
+    finals = {score(m) for m in members if _is_final(m) and score(m)}
+    settled = len(finals) == 1 and all(_is_final(m) and score(m) for m in members)
+    if len(finals) > 1 or len(_cluster_provider_ids(members, "espn_id")) > 1:
+        return None
+    if not settled and (turned or len(_cluster_provider_ids(members, "external_id")) > 1):
+        return None
+    survivor = max(members, key=lambda m: (_is_final(m), twin_identity_rank(m)))
+    if len({score(m) for m in members if score(m)}) > 1 and not (
+        score(survivor)
+        and (_is_final(survivor) or getattr(survivor, "espn_id", None) is not None)
+    ):
+        return None
+    return survivor
+
+
+def _names_schools_only_beside_one_full_name(members: list) -> bool:
+    """Does one row name just the two schools, and do the others agree on nicknames?
+
+    #13142's shape. Without such a row there is nothing here to join, and two
+    nicknames for one school in one league (`Minutemen`, `Minutewomen`) are two teams.
+    """
+    league = _college_league(members)
+    schools_only = False
+    away_nicknames, home_nicknames = set(), set()
+    for member in members:
+        nicknames = []
+        for name in (member.away_team_name or "", member.home_team_name or ""):
+            nickname = name[len(school_label(name) or "") :]
+            nicknames.append(_college_squash(nickname, league=league))
+        schools_only = schools_only or not any(nicknames)
+        away_nicknames.add(nicknames[0])
+        home_nicknames.add(nicknames[1])
+    return (
+        schools_only
+        and len(away_nicknames - {""}) <= 1
+        and len(home_nicknames - {""}) <= 1
+    )
+
+
+def _merge_college_school_twins(
+    clusters: list[list],
+    identities: dict,
+    reversed_ids: Optional[set[int]] = None,
+    forced_loser_ids: Optional[set[int]] = None,
+) -> list[list]:
+    """Fold a college game listed by full names and again by school names. #13142.
+
+    THE SHIP. The women's college basketball list, Dec 23 2026: 16 finished games
+    were on it twice, `Eastern Illinois Panthers @ Northwestern Wildcats` above
+    `Eastern Illinois @ Northwestern`, same minute, same final score. The
+    sportsbook feed's row carries `external_id`, the other one ESPN's id, so both
+    are anchored and the passes that need ONE anchored side leave them alone.
+
+    THE LICENCE is the strict key's with the nickname cut: one college league, one
+    minute, orientation kept, and BOTH sides the same whole school
+    (:func:`college_school_key`, exact equality, never containment). One school has
+    one team in a league, so two games cannot share all four. `Georgia v Florida`
+    beside `West Georgia v North Florida` differs on both sides and stays apart, and
+    so does every school whose name is only part of another's.
+
+    ONLY A ROW THAT NAMES THE SCHOOLS AND NOTHING ELSE JOINS. Two rows that both
+    print a nickname are the older passes' business: in the men's league `Oklahoma
+    State Cowboys` and `Oklahoma State Cowgirls` are two games, and a row that names
+    only the schools cannot say which of the two it is, so it joins neither.
+    """
+    fixtures: dict[tuple, int] = {}
+    parent = list(range(len(clusters)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for index, members in enumerate(clusters):
+        league = _college_league(members)
+        if league is None or not _anchored_claim_group_status_is_known(members):
+            continue
+        for member in members:
+            identity = identities.get(id(member))
+            if identity is None or id(member) in (reversed_ids or ()):
+                continue
+            away = college_school_key(getattr(member, "away_team_name", None))
+            home = college_school_key(getattr(member, "home_team_name", None))
+            if not away or not home or away == home:
+                continue
+            first = fixtures.setdefault((league, identity[2], away, home), index)
+            parent[find(index)] = find(first)
+
+    joined: dict[int, list[int]] = {}
+    for index in range(len(clusters)):
+        joined.setdefault(find(index), []).append(index)
+
+    out: list[list] = []
+    for indexes in joined.values():
+        if len(indexes) == 1:
+            out.append(clusters[indexes[0]])
+            continue
+        members = [member for index in indexes for member in clusters[index]]
+        listed = [m for m in members if id(m) not in (reversed_ids or ())]
+        if not _names_schools_only_beside_one_full_name(listed):
+            out.extend(clusters[index] for index in indexes)
+            continue
+        survivor = _one_game_survivor(listed)
+        if survivor is None:
+            logger.info(
+                "twin fold: college school twins left apart, two ids or two finals: %s",
+                [getattr(m, "id", "?") for m in members],
+            )
+            out.extend(clusters[index] for index in indexes)
+            continue
+        out.append(members)
+        if forced_loser_ids is not None:
+            forced_loser_ids.update(id(m) for m in members if m is not survivor)
+    return out
+
+
+def _stored_team_ids(member: Any) -> Optional[tuple]:
+    """``(home_team_id, away_team_id)`` as already loaded, or ``None``. No lazy load."""
+    loaded = getattr(member, "__dict__", {})
+    pair = (loaded.get("home_team_id"), loaded.get("away_team_id"))
+    return pair if None not in pair and pair[0] != pair[1] else None
+
+
+def _names_two_clubs(row: Any, other: Any, turned: bool) -> bool:
+    """Do two rows' names contradict each other on either side? ``turned`` swaps ``other``."""
+    away, home = other.away_team_name, other.home_team_name
+    if turned:
+        away, home = home, away
+    return names_a_different_club(row.away_team_name, away) or names_a_different_club(
+        row.home_team_name, home
+    )
+
+
+def _merge_same_teams_twins(
+    clusters: list[list],
+    corner_flips: dict,
+    reversed_ids: set,
+    forced_loser_ids: set,
+) -> list[list]:
+    """Fold two rows bound to the same two teams, five minutes apart or less. #15604.
+
+    THE SHIP. Six finished games were stored twice and each was on the list twice:
+    "App State" and "Appalachian St" are one team, and no spelling rule here knew it.
+    Both rows already pointed at the same two `teams` rows. This asks that question,
+    the one :mod:`app.utils.duplicate_finished_events_guard` counts by: one league,
+    the same two team ids, a start within its window. A team plays one game at a time,
+    so no pair the guard counts is served twice while its names can be one team's.
+
+    THE NAMES STILL HAVE A VETO. Two team ids can agree because one row is bound to the
+    wrong team, so rows whose names read as two clubs (`Kansas City Royals`, `New York
+    Yankees`) stay two cards (:func:`~app.utils.name_normalization.names_a_different_club`).
+
+    Listed the other way round, a pair folds only when both rows are final on the one
+    score, and the dropped row's numbers are turned with it. Two final scores that
+    disagree stay two cards: one is wrong and this cannot say which.
+    """
+    listed: dict[tuple, list[tuple]] = {}
+    for index, members in enumerate(clusters):
+        own = [m for m in members if id(m) not in reversed_ids]
+        teams = {_stored_team_ids(m) for m in own}
+        leagues = {league_identity(loaded_sport_key(m)) or m.sport_id for m in own}
+        if len(teams) != 1 or None in teams or len(leagues) != 1:
+            continue
+        if _anchored_claim_group_status_is_known(members):
+            home_away = teams.pop()
+            start = min(m.commence_time for m in own)
+            listed.setdefault((leagues.pop(), frozenset(home_away)), []).append(
+                (start, index, home_away)
+            )
+
+    window = timedelta(seconds=FINISHED_DUPLICATE_WINDOW_SECONDS)
+    merged_into: dict[int, int] = {}
+    for games in listed.values():
+        games.sort(key=lambda game: game[:2])
+        while games:
+            near = [game for game in games if game[0] - games[0][0] <= window]
+            games = games[len(near):]
+            if len(near) < 2:
+                continue
+            rows = [m for _, i, _ in near for m in clusters[i] if id(m) not in reversed_ids]
+            best = max(rows, key=lambda m: (_is_final(m), twin_identity_rank(m)))
+            turned = [
+                m for _, i, home_away in near
+                if home_away != _stored_team_ids(best)
+                for m in clusters[i]
+            ]
+            turned_ids = frozenset(id(m) for m in turned)
+            if any(_names_two_clubs(best, m, id(m) in turned_ids) for m in rows):
+                continue
+            survivor = _one_game_survivor(rows, turned_ids)
+            flips = {
+                id(m): _corner_flip(m) for m in turned if _group_carries_oriented_readings([m])
+            }
+            if (
+                survivor is None
+                or None in flips.values()
+                or any(id(m) in reversed_ids for m in turned)
+            ):
+                continue
+            corner_flips.update(flips)
+            reversed_ids.update(id(m) for m in turned)
+            forced_loser_ids.update(
+                id(m) for _, i, _ in near for m in clusters[i] if m is not survivor
+            )
+            merged_into.update((i, near[0][1]) for _, i, _ in near)
+
+    if not merged_into:
+        return clusters
+    out: dict[int, list] = {}
+    for index, members in enumerate(clusters):
+        out.setdefault(merged_into.get(index, index), []).extend(members)
     return list(out.values())
 
 

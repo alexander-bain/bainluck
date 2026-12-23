@@ -114,11 +114,14 @@ describe("/evals eight needs list (#14083)", () => {
     }
 
     const speed = section?.querySelector('[data-evals-need="speed"]');
-    expect(speed?.textContent).toContain("8.8% (222 of 2,526)");
-    expect(speed?.textContent).toContain("0.3% (1 of 325)");
+    expect(speed?.textContent).toContain("3.6% (7,233 of 202,521, highest day 4.7%)");
+    expect(speed?.textContent).toContain("clears the five-percent first-step bar");
+    expect(speed?.textContent).toContain("3.1% (96 of 3,072)");
+    expect(speed?.textContent).toContain("0.7% (6 of 877)");
     expect(speed?.textContent).not.toContain("Sports list");
     expect(speed?.textContent).not.toContain("14 of 174");
-    expect(speed?.textContent).toContain("Game page related markets 50.0% (226 of 452)");
+    expect(speed?.textContent).toContain("Game page related markets 22.6% (182 of 807) (misses the five-percent bar)");
+    expect(speed?.textContent).toContain("leave out streams");
     expect(speed?.textContent).not.toContain("My teams' markets");
     expect(speed?.querySelector('[data-truth-chip][data-truth="last_run"]')?.getAttribute("data-as-of")).toBe(
       SPEED_LOG_SAMPLE.truth.asOf,

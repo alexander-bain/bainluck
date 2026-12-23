@@ -6,6 +6,7 @@ import math
 from collections import Counter
 from decimal import Decimal
 
+from .contract_keys import contract_keys
 from .eval_harness import (
     _roc_auc,
     judged_prefixes,
@@ -64,8 +65,8 @@ def identities(row):
     ):
         if row.get(field) is not None and str(row[field]).strip():
             yield field, str(row[field])
-    if row.get("source") and row.get("external_id"):
-        yield "venue", (row["source"], row["external_id"])
+    for key in contract_keys(row.get("source") or row.get("venue"), row.get("external_id")):
+        yield "venue", key
 
 
 def fresh_components(

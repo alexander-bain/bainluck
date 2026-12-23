@@ -2166,3 +2166,268 @@ describe("Call 576: Back during pending Next preserves final pair and saved prog
     expect(afterText).not.toContain("pairable");
   });
 });
+
+describe("TasteArenaPage lost-offer recovery client_request_id and copy", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    mockSecret = "tok-labeler";
+    mockEmail = "helper@example.com";
+    mockUserId = 101;
+    mockAccessLevel = "labeler";
+    window.sessionStorage.clear();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    jest.restoreAllMocks();
+  });
+
+  const makeTurn = () => ({
+    actual_a: 60,
+    actual_b: 40,
+    options_a: [{ label: "Yes", pct: 60 }, { label: "No", pct: 40 }],
+    options_b: [{ label: "Yes", pct: 40 }, { label: "No", pct: 60 }],
+    reveal_line_a: "60% Yes",
+    reveal_line_b: "40% Yes",
+    accuracy_a_pts: 10,
+    accuracy_b_pts: 10,
+    earned_cents: 25,
+    xp_gained: 30,
+    stage_up: false,
+    revised: false,
+    clover_state: cloverState,
+    wallet: walletState,
+    quip: "Saved.",
+  });
+
+  it("reuses client_request_id on Retry after a dropped reply, then generates a fresh id after success", async () => {
+    const reqIds: Array<string | null> = [];
+    let duelCalls = 0;
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: 101, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        duelCalls += 1;
+        const parsed = new URL(url, "http://localhost");
+        reqIds.push(parsed.searchParams.get("client_request_id"));
+        if (duelCalls === 1) return Promise.resolve(jsonRes(pairOne));
+        if (duelCalls === 2) return Promise.reject(new Error("Connection dropped"));
+        return Promise.resolve(jsonRes(pairTwo));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        return Promise.resolve(jsonRes(makeTurn()));
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    expect(duelCalls).toBe(1);
+
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+
+    // First Next drops -> request id R1 sent
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(duelCalls).toBe(2);
+    expect(reqIds[1]).toBeTruthy();
+
+    // Retry sends EXACT same client_request_id R1 and succeeds
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(duelCalls).toBe(3);
+    expect(reqIds[2]).toBe(reqIds[1]);
+    expect(container.textContent).toContain("Pair Two Card A");
+
+    // Save Pair Two and press Next -> MUST generate a FRESH client_request_id R2
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-b_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(duelCalls).toBe(4);
+    expect(reqIds[3]).toBeTruthy();
+    expect(reqIds[3]).not.toBe(reqIds[1]);
+  });
+
+  it("keeps client_request_id across Back + keep/revise after a dropped /next-duel reply", async () => {
+    const reqIds: Array<string | null> = [];
+    let duelCalls = 0;
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: 101, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        duelCalls += 1;
+        reqIds.push(new URL(url, "http://localhost").searchParams.get("client_request_id"));
+        if (duelCalls === 1) return Promise.resolve(jsonRes(pairOne));
+        if (duelCalls === 2) return Promise.reject(new Error("Connection dropped"));
+        return Promise.resolve(jsonRes(pairTwo));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        return Promise.resolve(jsonRes(makeTurn()));
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(reqIds[1]).toBeTruthy();
+
+    // Back -> revise -> Next MUST still send the same client_request_id
+    await act(async () => {
+      (container.querySelector('[data-testid="back-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-b_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(reqIds[2]).toBe(reqIds[1]);
+    expect(container.textContent).toContain("Pair Two Card A");
+  });
+
+  it("clears pending client_request_id on account switch so account B gets a fresh id", async () => {
+    const reqIds: Array<string | null> = [];
+    let duelCalls = 0;
+
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: mockUserId, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        duelCalls += 1;
+        reqIds.push(new URL(url, "http://localhost").searchParams.get("client_request_id"));
+        if (duelCalls === 2) return Promise.reject(new Error("Dropped for A"));
+        return Promise.resolve(jsonRes(pairOne));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        return Promise.resolve(jsonRes(makeTurn()));
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(reqIds[1]).toBeTruthy();
+
+    // Switch to account B
+    mockUserId = 202;
+    mockEmail = "helper-b@example.com";
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(reqIds[3]).toBeTruthy();
+    expect(reqIds[3]).not.toBe(reqIds[1]);
+  });
+
+  it("distinguishes offered from opened in the no_pairs_left message", async () => {
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ user_id: 101, clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        return Promise.resolve(
+          jsonRes({
+            duel_id: "stop_no_pairs",
+            card_a: pairOne.card_a,
+            card_b: pairOne.card_b,
+            deck: {
+              mode: "no_pairs_left",
+              wave_label: "Wave Test",
+              batch_id: "wave_test_50",
+              batch_label: "Wave Test · No pairs left",
+              completed_cards: 48,
+              answered_cards: 48,
+              offered_unanswered_cards: 2,
+              unpaired_cards: 0,
+              total_cards: 50,
+              remaining_cards: 0,
+              all_answered: false,
+              no_pairs_available: true,
+              wave_complete: false,
+            },
+          }),
+        );
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    const text = container.querySelector('[data-testid="arena-no-pairs-left"]')?.textContent ?? "";
+    expect(text).toContain("2 cards previously offered without a saved answer (may not have reached your screen).");
+    expect(text).not.toContain("previously opened");
+  });
+});

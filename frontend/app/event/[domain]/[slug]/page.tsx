@@ -24,6 +24,7 @@ import {
   headlinerMatchup,
   settledChampion,
   raceChartHasHistory,
+  headerEdition,
 } from "@/lib/eventConceptDisplay";
 import {
   CONCEPT_LOADING_CEILING_MS,
@@ -445,7 +446,7 @@ export default function EventConceptPage() {
         marketsTracked={marketsTracked(conceptData)}
         nav={nav}
         fallbackName={decodedKey}
-        nextEdition={conceptData.competition?.next_edition}
+        nextEdition={headerEdition(conceptData.competition)}
       />
 
       {/* Same-day live feature (2026-07-19): AI live-commentary box — TOP of page,

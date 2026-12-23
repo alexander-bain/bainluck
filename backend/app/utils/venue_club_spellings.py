@@ -126,6 +126,7 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
     },
     "soccer_uefa_champs_league": {
         "Internazionale": "Inter Milan",
+        "Inter": "Inter Milan",
         "Olympique de Marseille": "Marseille",
         "Ferencvarosi": "Ferencváros TC",
         "AS Monaco": "Monaco",
@@ -133,6 +134,9 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
     },
     "soccer_italy_serie_a": {
         "Internazionale": "Inter Milan",
+        # #12275: Kalshi's "Cagliari vs Inter" (15298708) beside the schedule's
+        # "Cagliari v Internazionale" (15291115), Aug 30 2026, 0-1.
+        "Inter": "Inter Milan",
     },
     "soccer_uefa_europa_league": {
         "AZ": "AZ Alkmaar",
@@ -173,13 +177,69 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
 }
 
 
+#: One school, written with and without its nickname by two feeds that also spell
+#: the school two ways. #13142: `Fort Wayne Mastodons` (the sportsbook feed) and
+#: `Purdue Fort Wayne` (ESPN and Kalshi). SCHOOL names, the nickname already cut,
+#: read by the college pass of ``event_twin_fold`` and by nothing else. A whole name
+#: is listed where its nickname is not one ESPN uses (`UMKC Kangaroos`).
+#:
+#: Every entry is a spelling production has served (the 2026-09-03 name corpus, or a
+#: pair named on #13142), and the right-hand side is the sportsbook feed's or the
+#: shorter one. Schools whose names only LOOK alike are never here: Miami (OH),
+#: Southern Indiana and North Carolina Central are their own schools.
+COLLEGE_SCHOOL_SPELLINGS: dict[str, str] = {
+    "Army West Point": "Army",
+    "Boston Terriers": "Boston University",
+    "Boston Univ.": "Boston University",
+    "Cal Baptist": "California Baptist",
+    "Cal State Bakersfield": "Bakersfield",
+    "CSU Fullerton": "Cal State Fullerton",
+    "CSU Northridge": "Cal State Northridge",
+    "Central Connecticut State": "Central Connecticut",
+    "FDU": "Fairleigh Dickinson",
+    "FIU": "Florida International",
+    "Fort Wayne": "Purdue Fort Wayne",
+    "Grand Canyon Antelopes": "Grand Canyon",
+    "IU Indy": "IU Indianapolis",
+    "IUPUI": "IU Indianapolis",
+    "Louisiana-Lafayette": "Louisiana",
+    "Louisiana-Monroe": "UL Monroe",
+    "Loyola (MD)": "Loyola Maryland",
+    "Massachusetts": "UMass",
+    "Merrimack College": "Merrimack",
+    "Miami (FL)": "Miami",
+    "Miss Valley State": "Mississippi Valley State",
+    "Miss Valley State Delta": "Mississippi Valley State",
+    "N Colorado": "Northern Colorado",
+    "Nicholls State": "Nicholls",
+    "Pennsylvania": "Penn",
+    "Pitt": "Pittsburgh",
+    "Prairie View A&M": "Prairie View",
+    "Queens (NC)": "Queens University",
+    "SE Louisiana": "Southeastern Louisiana",
+    "Seattle U": "Seattle",
+    "South Carolina Upstate": "USC Upstate",
+    "Southeast Missouri": "Southeast Missouri State",
+    "Southern University": "Southern",
+    "St. Thomas (MN)": "St. Thomas",
+    "Tennessee-Martin": "Tenn-Martin",
+    "Texas A&M-CC": "Texas A&M-Corpus Christi",
+    "UMKC": "Kansas City",
+    "UMKC Kangaroos": "Kansas City",
+    "UTRGV": "UT Rio Grande Valley",
+    "University at Albany": "Albany",
+}
+
+
 def venue_spellings_of(
     stored_name: object, *, sport_key: str | None = None
 ) -> frozenset[str]:
     """The lower-cased venue spellings of a club stored as ``stored_name``.
 
     For the exact-name resolvers, which compare ``lower()`` strings. Empty when
-    the table names no spelling for it.
+    the table names no spelling for it. Two spellings of one club reach each other
+    (#12275): a club stored as "Internazionale" answers to "Inter" as well as to
+    "Inter Milan", the name both entries point at.
     """
     if not isinstance(stored_name, str) or not stored_name.strip():
         return frozenset()
@@ -190,10 +250,12 @@ def venue_spellings_of(
         if stored.lower() == ours
     }
     if sport_key:
-        league_map = LEAGUE_CLUB_SPELLINGS.get(sport_key, {})
-        for left, right in league_map.items():
-            if left.lower() == ours:
-                spellings.add(right.lower())
-            elif right.lower() == ours:
-                spellings.add(left.lower())
-    return frozenset(spellings)
+        league_map = {
+            left.lower(): right.lower()
+            for left, right in LEAGUE_CLUB_SPELLINGS.get(sport_key, {}).items()
+        }
+        club = league_map.get(ours, ours)
+        spellings |= {left for left, right in league_map.items() if right == club}
+        if ours in league_map:
+            spellings.add(club)
+    return frozenset(spellings - {ours})

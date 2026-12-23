@@ -16,6 +16,7 @@ from statistics import median
 
 from tools.ranking.arena import read_turn
 
+from .contract_keys import comparison_keys, contract_keys, shown_keys
 from .exposure import choice_identity
 from .grade_checks import _unique_keys, _utc
 from .reconcile import _FUN_CHOICE_RAW_TO_CANON
@@ -352,13 +353,10 @@ class Closure:
             ("entailment_group_id", "entailment"),
         ):
             keys.append((kind, norm(t.get(key))))
-        if t.get("external_id") and (t.get("source") or t.get("venue")):
-            keys.append(
-                (
-                    "external",
-                    norm(t.get("source") or t["venue"]) + ":" + str(t["external_id"]),
-                )
-            )
+        for source, external in contract_keys(
+            norm(t.get("source") or t.get("venue")), t.get("external_id")
+        ):
+            keys.append(("external", f"{source}:{external}"))
         for col in ("raw_title", "title", "normalized_title_key"):
             keys.append(("text", norm(t.get(col))))
         self.join(keys)
@@ -427,14 +425,13 @@ class Exclusions(set):
         if not self.choices:
             return set()
         for a in atoms:
-            if a.get("atom_kind") not in ("binary_market", "field_market"):
+            if a.get("atom_kind") not in ("binary_market", "field_market", "field_outcome_leg"):
                 continue
-            if not a.get("source") or not a.get("external_id"):
-                continue
-            key = choice_identity(f"fun:{a['source']}:{a['external_id']}")
-            if key in self.choices:
-                self.add(a["atom_id"])
-                self.resolved.add(key)
+            for raw in comparison_keys(a.get("source") or a.get("venue"), a.get("external_id")):
+                key = choice_identity(raw)
+                if key in self.choices:
+                    self.add(a["atom_id"])
+                    self.resolved.add(key)
         return self.choices - self.resolved
 
 
@@ -448,7 +445,7 @@ def _shown_bindings(row):
             and all(isinstance(key, str) and key.startswith("fun:") for key in side),
             "invalid choice history",
         )
-        yield {choice_identity(key) for key in side}
+        yield {choice_identity(alias) for key in side for alias in shown_keys(key)}
 
 
 def warehouse(rows, *, atoms=(), comparison_keys=None, comparison_exposure=None):
