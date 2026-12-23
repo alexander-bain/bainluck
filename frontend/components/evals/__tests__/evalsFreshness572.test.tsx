@@ -50,11 +50,11 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
     );
     try {
       const p = top.el.querySelector("[data-watchers-working]");
-      expect(p?.getAttribute("data-watchers-working")).toBe("5"); // watchdog, matching, anchor, tournament, horizon
-      expect(p?.getAttribute("data-watchers-overdue")).toBe("4");
-      expect(p?.textContent).toContain("4 overdue");
-      expect(top.el.querySelectorAll('[data-watcher-dot="problems"]')).toHaveLength(5);
-      expect(top.el.querySelectorAll('[data-watcher-dot="overdue"]')).toHaveLength(4);
+      expect(p?.getAttribute("data-watchers-working")).toBe("8"); // watchdog, matching, anchor, flow, tournament, horizon, board, schedule
+      expect(p?.getAttribute("data-watchers-overdue")).toBe("1");
+      expect(p?.textContent).toContain("1 overdue");
+      expect(top.el.querySelectorAll('[data-watcher-dot="problems"]')).toHaveLength(8);
+      expect(top.el.querySelectorAll('[data-watcher-dot="overdue"]')).toHaveLength(1);
       expect(top.el.querySelectorAll('[data-watcher-dot="unknown"]')).toHaveLength(3);
     } finally {
       top.unmount();
@@ -62,8 +62,8 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
 
     const table = mount(<Watchers list={list} />);
     try {
-      expect(table.el.querySelectorAll('[data-watcher-overdue="true"]')).toHaveLength(4);
-      expect(table.el.querySelectorAll("[data-watcher-overdue-chip]")).toHaveLength(4);
+      expect(table.el.querySelectorAll('[data-watcher-overdue="true"]')).toHaveLength(1);
+      expect(table.el.querySelectorAll("[data-watcher-overdue-chip]")).toHaveLength(1);
       // Original review date stays preserved.
       expect(table.el.querySelector("[data-watchers-refreshed]")?.getAttribute("data-watchers-refreshed")).toBe(
         list.reviewedAt

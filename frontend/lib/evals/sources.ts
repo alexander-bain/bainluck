@@ -205,7 +205,7 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     id: "matching-reconciliation-newest-run",
     label: "Matching check, newest run on GitHub",
     date: "2026-12-22",
-    href: `${REPO}/issues/10523#issuecomment-7962242421`,
+    href: `${REPO}/issues/10523#issuecomment-7972967398`,
     usedBy: ["watchers"],
   },
   {
@@ -218,8 +218,8 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
   {
     id: "flow-sentinel-daily-newest-run",
     label: "Reader-flow check, newest run on GitHub",
-    date: "2026-11-16",
-    href: `${REPO}/issues/12635#issuecomment-6941564131`,
+    date: "2026-12-21",
+    href: `${REPO}/issues/12749#issuecomment-7940905620`,
     usedBy: ["watchers"],
   },
   {
@@ -246,15 +246,15 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
   {
     id: "board-sentinel-daily-newest-run",
     label: "Work-list check, newest run on GitHub",
-    date: "2026-11-16",
-    href: `${REPO}/issues/1449#issuecomment-6942244191`,
+    date: "2026-12-21",
+    href: `${REPO}/issues/1449#issuecomment-7942370723`,
     usedBy: ["watchers"],
   },
   {
     id: "schedule-sentinel-daily-newest-run",
     label: "Schedule check, newest run on GitHub",
-    date: "2026-11-17",
-    href: `${REPO}/issues/12083#issuecomment-6942263296`,
+    date: "2026-12-22",
+    href: `${REPO}/issues/15983#issuecomment-7942379928`,
     usedBy: ["watchers"],
   },
   // End of the watchers' newest runs.
