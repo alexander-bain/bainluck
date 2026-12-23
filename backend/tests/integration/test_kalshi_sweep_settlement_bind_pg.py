@@ -283,3 +283,50 @@ class TestTheArchiveWalkSelectPrepares:
             )
         ).all()
         assert [r[0] for r in after] == [second]
+
+
+class TestTheForgottenRowStatementsPrepare:
+    """#12512: the three statements that withdraw a long-closed row, on asyncpg."""
+
+    async def test_a_long_closed_row_is_selected_and_withdrawn(self, pg_session):
+        from app.tasks import kalshi_resolution_sweep as sweep
+
+        gone = await _seed(pg_session, ext="KXGONE-26")
+        offered = await _seed(pg_session, ext="KXOFFERED-26")
+        await pg_session.execute(
+            text("""
+                UPDATE futures_markets
+                SET commence_time = :closed, updated_at = :closed WHERE id = :id
+                """),
+            {"id": gone, "closed": NOW - timedelta(days=200)},
+        )
+        await pg_session.execute(
+            text("""
+                UPDATE futures_markets
+                SET commence_time = :ahead, updated_at = :now, volume_updated_at = :now
+                WHERE id = :id
+                """),
+            {"id": offered, "ahead": FUTURE, "now": NOW},
+        )
+        await pg_session.commit()
+
+        async def _tickers(sql, **binds):
+            rows = await pg_session.execute(text(sql), binds)
+            return [r.external_id for r in rows]
+
+        assert await _tickers(
+            sweep.FORGOTTEN_SELECT_SQL,
+            purge_floor=NOW - timedelta(days=86),
+            quiet_floor=NOW - timedelta(days=30),
+            limit=10,
+        ) == ["KXGONE-26"]
+        assert await _tickers(
+            sweep.FORGOTTEN_CONTROL_SQL, seen_since=NOW - timedelta(days=1)
+        ) == ["KXOFFERED-26"]
+
+        await pg_session.execute(
+            text(sweep.FORGOTTEN_UPDATE_SQL), {"id": gone, "updated_at": NOW}
+        )
+        await pg_session.commit()
+        status, settled_at, _rd, _exp = await _read(pg_session, gone)
+        assert (status, settled_at) == ("withdrawn", None)

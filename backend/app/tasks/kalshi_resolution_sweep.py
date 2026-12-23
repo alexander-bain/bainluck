@@ -1953,6 +1953,7 @@ async def run_sweep(
     session_maker: Optional[Callable] = None,
     client_factory: Optional[Callable[[], object]] = None,
     archive_walk: bool = False,
+    withdraw_forgotten: bool = False,
 ) -> dict:
     """One bounded beat run, with terminal truth attached.
 
@@ -1986,6 +1987,10 @@ async def run_sweep(
     reviewed row by row. Deploying this code therefore activates nothing.
     Turning it on is its own reviewed change — see the ACTIVATION note above
     :func:`run_archive_settlements`.
+
+    ``withdraw_forgotten`` (#12512) is passed by the beat: after the batch, rows
+    behind the retention floor that the venue has no market for are withdrawn
+    (:func:`run_forgotten_rows`).
     """
     if offset is None:
         start, scanned = await _read_cursor()
@@ -2089,6 +2094,28 @@ async def run_sweep(
             report["terminal_reason"] = (
                 f"population batch complete; archive walk {walk_terminal}: "
                 f"{walk.get('terminal_reason')}"
+            )
+
+    # #12512, isolated for the walk's reason: its failure is reported, and costs
+    # the batch neither its writes nor its report.
+    if withdraw_forgotten and apply:
+        try:
+            forgotten = await run_forgotten_rows(
+                session_maker=session_maker or default_session_maker(),
+                client_factory=client_factory or KalshiAPIService,
+                concurrency=concurrency,
+            )
+        except Exception as exc:  # noqa: BLE001 — reported, never swallowed
+            forgotten = {
+                "terminal": "failed",
+                "terminal_reason": f"{type(exc).__name__}: {str(exc)[:200]}",
+            }
+        report["forgotten_rows"] = forgotten
+        if forgotten["terminal"] != "complete" and report["terminal"] == "complete":
+            report["terminal"] = "partial"
+            report["terminal_reason"] = (
+                f"population batch complete; forgotten rows "
+                f"{forgotten['terminal']}: {forgotten['terminal_reason']}"
             )
     return report
 
@@ -2266,6 +2293,160 @@ async def run_archive_settlements(
     else:
         report["terminal"] = "complete"
     return report
+
+
+# ---------------------------------------------------------------------------
+# The rows the venue no longer knows — #12512
+# ---------------------------------------------------------------------------
+#
+# "Most viewed series on Tubi (April 17 - 23, 2026)?" closed on Apr 25 and still
+# read as open in December. Nothing could close it: `SELECT_SQL` skips every row
+# behind the retention floor, the poll lists open events only, and a stored date
+# is not a Kalshi result (#11947).
+#
+# Behind that floor the venue can still say one thing: it has no market for this
+# event. Beside a close date that old and a month without the poll seeing it, that
+# proves the market is no longer offered. It does not prove who won. So the row
+# becomes `withdrawn` (#1541: "This market is no longer offered."), never
+# `resolved`: no result, no grade, no settlement time, nothing on the accuracy page.
+#
+# A BLOCKED VENUE ALSO ANSWERS 200 WITH NO MARKETS (#8022, Sep 22: 727 of 727, a
+# listed control among them). So markets the poll has just seen offered are read
+# before and after the batch, and if none of them comes back with a market nothing
+# is withdrawn. A wrong withdrawal also undoes itself: the poll writes `open` on
+# every event the venue offers.
+
+#: Days the open-market poll must not have seen a row. It rotates through every
+#: listed event, oldest first (#9543), so a month of silence is not a slow beat.
+FORGOTTEN_QUIET_DAYS = 30
+
+#: Venue reads one night may spend here.
+FORGOTTEN_BATCH_LIMIT = 300
+
+FORGOTTEN_SELECT_SQL = """
+    SELECT id, external_id, resolution_date, commence_time, market_tier
+    FROM futures_markets
+    WHERE source = 'kalshi'
+      AND status = 'open'
+      AND external_id IS NOT NULL
+      AND event_id IS NULL
+      AND commence_time < :purge_floor
+      AND updated_at < :quiet_floor
+      AND NOT EXISTS (
+          SELECT 1 FROM futures_outcomes fo
+           WHERE fo.market_id = futures_markets.id AND fo.is_winner)
+    ORDER BY updated_at, id
+    LIMIT :limit
+"""
+
+#: `volume_updated_at` on a Kalshi row is the open-market poll's own stamp: it saw
+#: the venue offering this event within the day.
+FORGOTTEN_CONTROL_SQL = """
+    SELECT external_id
+    FROM futures_markets
+    WHERE source = 'kalshi'
+      AND status = 'open'
+      AND external_id IS NOT NULL
+      AND volume_updated_at >= :seen_since
+    ORDER BY volume_updated_at DESC
+    LIMIT 3
+"""
+
+FORGOTTEN_UPDATE_SQL = """
+    UPDATE futures_markets
+    SET status = 'withdrawn', updated_at = :updated_at
+    WHERE id = :id AND status = 'open'
+"""
+
+
+async def _venue_lists_any(client_factory: Callable[[], object], tickers: list) -> bool:
+    """Does the venue return a market for at least one event it is offering?"""
+    client = client_factory()
+    try:
+        events = await asyncio.gather(
+            *(client.get_event(t, with_nested_markets=True) for t in tickers),
+            return_exceptions=True,  # an unanswered control proves nothing
+        )
+    finally:
+        await client.close()
+    return any(isinstance(event, dict) and event.get("markets") for event in events)
+
+
+async def run_forgotten_rows(
+    *,
+    session_maker: Callable,
+    client_factory: Callable[[], object],
+    limit: int = FORGOTTEN_BATCH_LIMIT,
+    concurrency: int = SWEEP_CONCURRENCY,
+    now: datetime | None = None,
+) -> dict:
+    """Withdraw open rows long past their close that the venue has no market for.
+
+    The reads and every other write are :func:`run_backfill`'s: a row the venue
+    still has legs for gets its dates and status there, which also moves it out of
+    this selection for a month. An event read that errored is left as it was.
+    """
+    now = now or datetime.now(timezone.utc)
+    async with session_maker() as session:
+        rows = [
+            tuple(r)
+            for r in (
+                await session.execute(
+                    text(FORGOTTEN_SELECT_SQL),
+                    {
+                        "purge_floor": now - timedelta(days=PROVABLY_PURGED_AGE_DAYS),
+                        "quiet_floor": now - timedelta(days=FORGOTTEN_QUIET_DAYS),
+                        "limit": limit,
+                    },
+                )
+            ).all()
+        ]
+        controls = [
+            r[0]
+            for r in (
+                await session.execute(
+                    text(FORGOTTEN_CONTROL_SQL),
+                    {"seen_since": now - timedelta(days=1)},
+                )
+            ).all()
+        ]
+    if not rows:
+        return {"terminal": "complete", "candidates": 0, "withdrawn": []}
+
+    answering = await _venue_lists_any(client_factory, controls)
+    if answering:
+        report = await run_backfill(
+            session_maker=session_maker,
+            client_factory=client_factory,
+            apply=True,
+            concurrency=concurrency,
+            now=now,
+            rows=rows,
+        )
+        answering = await _venue_lists_any(client_factory, controls)
+    if not answering:
+        return {
+            "terminal": "partial",
+            "terminal_reason": "the venue returned no market for any offered control",
+            "candidates": len(rows),
+            "withdrawn": [],
+        }
+
+    unlisted = set(report["unconfirmed_tickers"])
+    gone = [r for r in rows if r[1] in unlisted]
+    if gone:
+        async with session_maker() as session:
+            for row in gone:
+                await session.execute(
+                    text(FORGOTTEN_UPDATE_SQL), {"id": row[0], "updated_at": now}
+                )
+            await session.commit()
+    return {
+        "terminal": "complete",
+        "candidates": len(rows),
+        "withdrawn": [r[1] for r in gone],
+        "errors": report["stats"]["errors"],
+    }
 
 
 async def run_recent_finals(
