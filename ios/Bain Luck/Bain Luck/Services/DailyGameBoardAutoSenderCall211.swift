@@ -153,6 +153,17 @@ final class DailyGameBoardAutoSenderCall211 {
                 ) else {
                     return .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
                 }
+                let isOwned = DailyGameGroupBoardViewModel12619.isOwnedSubmissionReceipt555(
+                    board: board,
+                    submittedNickname: candidateNickname
+                )
+                guard isOwned else {
+                    return .sent(
+                        groupCode: code,
+                        nickname: candidateNickname,
+                        entryId: nil
+                    )
+                }
                 let matched = board.entries.first {
                     $0.nickname.caseInsensitiveCompare(candidateNickname) == .orderedSame
                 }
