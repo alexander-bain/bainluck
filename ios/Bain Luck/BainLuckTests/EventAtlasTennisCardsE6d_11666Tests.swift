@@ -463,7 +463,7 @@ final class EventAtlasTennisCardsE6d_11666Tests: XCTestCase {
         XCTAssertNil(agedCard.outcomes[0].quotedChance)
         XCTAssertEqual(agedCard.outcomes[0].pregameChance ?? -1, 0.40, accuracy: 1e-6)
 
-        // 2. Two distinct unblended sources ("kalshi" + "polymarket") withhold probabilities and report "2 sources, not combined"
+        // 2. Two distinct unblended sources ("kalshi" + "polymarket") withhold probabilities and report "2 sources, not blended"
         let multiUnblendedTotalsJSON = """
         [
             {
@@ -516,7 +516,7 @@ final class EventAtlasTennisCardsE6d_11666Tests: XCTestCase {
         XCTAssertNil(pt225.detail.source)
 
         let sheet225 = EventAtlasStoryCards11666.detailsModel(for: pt225.detail, card: totalCard, point: pt225)
-        XCTAssertEqual(sheet225.sourceLabel, "2 sources, not combined")
+        XCTAssertEqual(sheet225.sourceLabel, "2 sources, not blended")
         XCTAssertEqual(sheet225.primaryReadingValue, "No recent probability")
     }
 

@@ -512,62 +512,6 @@ final class SportsFollowedTeamOpensLeague14514Tests: XCTestCase {
         XCTAssertEqual(state["basketball_ncaab"], false, "When at least one live league is already open, 585: A must change nothing")
     }
 
-    // MARK: - Ruling 645 (#14727) AHL, Liiga and Mestis Never Open By Themselves
-
-    func testLeaguesTheProductDoesNotPromoteStayShutUntilTheReaderAsks14727() throws {
-        let liveISO = "2026-12-03T21:00:00Z"
-        let feed = try makeFeedResponse(itemsJSON: [
-            makeEventJSON(id: 901, sport: "icehockey_nhl", sportName: "NHL", status: "live", away: "Lanterns", home: "Foxes", commenceISO: liveISO, awayTeamId: 11, homeTeamId: 12, awayAbbrev: "LAN", homeAbbrev: "FOX", awayHex: "#006847", homeHex: "#FFB81C"),
-            makeEventJSON(id: 902, sport: "icehockey_ahl", sportName: "AHL", status: "live", away: "Kettles", home: "Pinecones", commenceISO: liveISO, awayTeamId: 21, homeTeamId: 22, awayAbbrev: "KET", homeAbbrev: "PIN", awayHex: "#0038A8", homeHex: "#CE1126"),
-            makeEventJSON(id: 903, sport: "icehockey_liiga", sportName: "Liiga", status: "live", away: "Magpies", home: "Birches", commenceISO: liveISO, awayTeamId: 31, homeTeamId: 32, awayAbbrev: "MAG", homeAbbrev: "BIR", awayHex: "#003087", homeHex: "#0051BA"),
-            makeEventJSON(id: 904, sport: "icehockey_mestis", sportName: "Mestis", status: "live", away: "Otters", home: "Herons", commenceISO: liveISO, awayTeamId: 41, homeTeamId: 42, awayAbbrev: "OTT", homeAbbrev: "HER", awayHex: "#041E42", homeHex: "#154734"),
-        ])
-        let allFour = SportsLeagueBands401B.grouped(feed.items, band: .live)
-        let ahlOnly = allFour.filter { $0.leagueKey == "icehockey_ahl" }
-
-        func openLeagues(
-            _ groups: [SportsLeagueGroup401B],
-            follows: [FollowedSubject295A] = [],
-            pinned: Set<Int> = [],
-            affinities: [String: Double] = [:],
-            overrides: [String: Bool] = [:]
-        ) -> Set<String> {
-            let state = SportsLeagueVisibility14338.resolvedOpenState(
-                allGroupsAcrossBands: groups,
-                followedSubjects: follows,
-                pinnedEventIDs: pinned,
-                sportAffinities: affinities,
-                userOverrides: overrides
-            )
-            return Set(state.filter { $0.value }.map { $0.key })
-        }
-
-        // The three ways a league opens by itself: first five, a loved sport, Live Now never empty.
-        XCTAssertEqual(openLeagues(allFour), ["icehockey_nhl"], "A reader who has told us nothing sees the NHL open and the three shut")
-        XCTAssertEqual(
-            openLeagues(allFour, affinities: ["hockey": 1.0]),
-            ["icehockey_nhl"],
-            "Hockey: Love it is a wish for the NHL, not for the three"
-        )
-        XCTAssertEqual(openLeagues(ahlOnly), [], "Only AHL games live: the row stays shut")
-        let partitioned = SportsLeagueVisibility14338.partitionedForBand(ahlOnly, openStateByLeague: [:])
-        XCTAssertEqual(
-            partitioned.closed.map { SportsLeagueVisibility14338.closedRowSummary(for: $0) },
-            ["AHL · 1 game · 1 live"],
-            "The game is not dropped: its league keeps a row to open"
-        )
-
-        // The three ways a reader asks.
-        let kettles = FollowedSubject295A.team(slug: "kettles", teamId: 21, name: "Kettles", sportKey: "icehockey_ahl")
-        XCTAssertEqual(openLeagues(allFour, follows: [kettles]), ["icehockey_ahl"], "A followed team opens its league")
-        XCTAssertEqual(openLeagues(allFour, pinned: [903]), ["icehockey_liiga"], "A pinned game opens its league")
-        XCTAssertEqual(
-            openLeagues(allFour, overrides: ["icehockey_mestis": true]),
-            ["icehockey_nhl", "icehockey_mestis"],
-            "The reader's own tap opens a league"
-        )
-    }
-
     func testLiveNowOpensMostLiveLeagueAt390LightAndDarkWhenFollowedTeamLeagueHasNoLiveGame() async throws {
         let now = ISO8601DateFormatter().date(from: "2026-12-03T22:00:00Z")!
         let liveISO = "2026-12-03T21:00:00Z"

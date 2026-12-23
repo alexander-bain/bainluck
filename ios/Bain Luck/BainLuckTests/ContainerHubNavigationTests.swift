@@ -36,6 +36,20 @@ final class ContainerHubNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testNoNonexistentWebHubPageIsClaimed() async throws {
+        let coordinator = NavigationCoordinator()
+        let notPublished = expectation(description: "Unsupported web URL never publishes a route")
+        notPublished.isInverted = true
+        let subscription = coordinator.$pendingRoute.compactMap { $0 }.sink { _ in notPublished.fulfill() }
+        defer { subscription.cancel() }
+        XCTAssertFalse(coordinator.handleURL(try XCTUnwrap(URL(string: "https://bainluck.com/containers/nfl-2026-week-5"))))
+        // Also covers the router's delayed path, so an accidental deferred push
+        // cannot make this negative assertion pass before publication occurs.
+        await fulfillment(of: [notPublished], timeout: 0.25)
+        XCTAssertNil(coordinator.pendingRoute)
+    }
+
+    @MainActor
     func testMemberDestinationsKeepTheExistingEventAndFuturesRoutes() async throws {
         let coordinator = NavigationCoordinator()
         await assertPublishes(.eventDetail(id: 501), from: coordinator, opening: try XCTUnwrap(URL(string: "bainluck://events/501")))

@@ -136,11 +136,6 @@ nonisolated enum LiveCollectionSlugMatcher16165 {
         return slug
     }
 
-    /// The address a reader sees and shares for a set (#15382): no internal word in it.
-    static func publicContainerPath(_ slug: String) -> String {
-        "/containers/\(publicContainerSlug(slug))"
-    }
-
     static func normalizeQuestionKindSlug(_ kind: String?) -> String? {
         guard let raw = kind?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil

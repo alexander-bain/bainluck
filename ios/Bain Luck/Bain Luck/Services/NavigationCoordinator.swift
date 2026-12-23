@@ -236,18 +236,19 @@ final class NavigationCoordinator: ObservableObject {
             }
             return true
 
-        case "containers" where url.scheme == "bainluck":
+        case "containers":
             // #9652: a native entry while surface owners place #9653 cards.
-            // Edition/membership come from API.
-            guard pathComponents.count == 2,
+            // The producer deliberately serves `web: null`; do not claim an
+            // HTTPS page that does not exist. Edition/membership come from API.
+            guard url.scheme == "bainluck", pathComponents.count == 2,
                   (try? ContainerHubService.path(for: pathComponents[1])) != nil else { return false }
             let name = queryItems?.first(where: { $0.name == "name" })?.value
             navigate(to: .containerHub(slug: pathComponents[1], name: name ?? "Collection"), tab: .leagues)
             return true
 
-        case "containers", "collections":
-            // #13103: shared set URLs (`https://bainluck.com/containers/<name>`, the older
-            // `https://bainluck.com/collections/<slug>` (#15382), or `bainluck://collections/<slug>`)
+        case "collections":
+            // #13103: shared set URLs (`https://bainluck.com/collections/<slug>`,
+            // `https://www.bainluck.com/collections/<slug>`, or `bainluck://collections/<slug>`)
             // open `ContainerHubView` directly on Discover so Back lands on the front page.
             guard pathComponents.count == 2 else { return false }
             let slug = pathComponents[1]
