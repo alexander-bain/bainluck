@@ -132,8 +132,8 @@ describe("#14703: a block that outlives its game", () => {
       axisLabels: { left: "Lakeside by 18+", mid: "0", right: "Riverton by 18+" },
       markers: [],
       ladder: [
-        { label: "Riverton by 3+", probability: 100 },
-        { label: "Riverton by 9+", probability: 0 },
+        { label: "Riverton by 3+", probability: 100, side: "right" },
+        { label: "Riverton by 9+", probability: 0, side: "right" },
       ],
       status: "live",
     };
