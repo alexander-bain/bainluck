@@ -38,13 +38,16 @@ final class ChartReadoutNamesPhaseAndTime9483Tests: XCTestCase {
         s.replacingOccurrences(of: "\u{202F}", with: " ").replacingOccurrences(of: "\u{00A0}", with: " ")
     }
 
+    /// Every clock ends with its zone (#14669).
+    private var zone: String { clockZoneLabel(for: t0, in: utc) }
+
     // MARK: - Spoken, legacy series
 
     func testAPregameReadingIsSpokenAsPregameWithItsTime() {
         let ctx = context(playStart: at(3600))
         let spoken = OddsChartView.selectionReadout(for: point(0, 0.61), homeShort: "SEA",
                                                     awayShort: "LAR", context: ctx)
-        XCTAssertEqual(plain(spoken), "SEA 61%, LAR 39%, Pregame, 8:15 PM")
+        XCTAssertEqual(plain(spoken), "SEA 61%, LAR 39%, Pregame, 8:15 PM \(zone)")
         // BEFORE — no phase, no time: indistinguishable from a stateless in-play point.
         XCTAssertEqual(OddsChartView.selectionReadout(for: point(0, 0.61), homeShort: "SEA",
                                                       awayShort: "LAR"), "SEA 61%, LAR 39%")
@@ -58,7 +61,7 @@ final class ChartReadoutNamesPhaseAndTime9483Tests: XCTestCase {
         live.clock = "13:31"
         let spoken = OddsChartView.selectionReadout(for: live, homeShort: "PHI", awayShort: "JAX",
                                                     context: context(playStart: at(3600)))
-        XCTAssertEqual(plain(spoken), "PHI 54%, JAX 46%, score 14–7, Q3, 13:31, 9:30 PM")
+        XCTAssertEqual(plain(spoken), "PHI 54%, JAX 46%, score 14–7, Q3, 13:31, 9:30 PM \(zone)")
         XCTAssertFalse(spoken.contains("Pregame"))
         XCTAssertEqual(OddsChartView.selectionReadout(for: live, homeShort: "PHI", awayShort: "JAX"),
                        "PHI 54%, JAX 46%, score 14–7, Q3, 13:31", "before: no time")
@@ -71,7 +74,7 @@ final class ChartReadoutNamesPhaseAndTime9483Tests: XCTestCase {
         early.clock = "15:00"
         let spoken = OddsChartView.selectionReadout(for: early, homeShort: "SEA", awayShort: "LAR",
                                                     context: context(playStart: at(3600)))
-        XCTAssertEqual(plain(spoken), "SEA 61%, LAR 39%, Pregame, 8:15 PM")
+        XCTAssertEqual(plain(spoken), "SEA 61%, LAR 39%, Pregame, 8:15 PM \(zone)")
     }
 
     /// No start the page trusts (the stored start is not a kickoff) ⇒ nothing is
@@ -79,14 +82,14 @@ final class ChartReadoutNamesPhaseAndTime9483Tests: XCTestCase {
     func testNoPlayStartMeansNoPregameWord() {
         let spoken = OddsChartView.selectionReadout(for: point(0, 0.61), homeShort: "SEA",
                                                     awayShort: "LAR", context: context())
-        XCTAssertEqual(plain(spoken), "SEA 61%, LAR 39%, 8:15 PM")
+        XCTAssertEqual(plain(spoken), "SEA 61%, LAR 39%, 8:15 PM \(zone)")
     }
 
     func testAnEarlierDaysReadingCarriesItsWeekday() {
         let spoken = OddsChartView.selectionReadout(
             for: point(0, 0.61), homeShort: "SEA", awayShort: "LAR",
             context: context(playStart: at(3600), now: at(2 * 86_400)))
-        XCTAssertEqual(plain(spoken), "SEA 61%, LAR 39%, Pregame, Sun 8:15 PM")
+        XCTAssertEqual(plain(spoken), "SEA 61%, LAR 39%, Pregame, Sun 8:15 PM \(zone)")
     }
 
     /// The end falls after UTC midnight, so it is dated (Monday) against Sunday.
@@ -95,7 +98,7 @@ final class ChartReadoutNamesPhaseAndTime9483Tests: XCTestCase {
         let ctx = context(playStart: at(3600), terminal: end.date)
         let spoken = OddsChartView.selectionReadout(for: end, homeShort: "LAC", awayShort: "GSW",
                                                     gameFinished: true, context: ctx)
-        XCTAssertEqual(plain(spoken), "LAC 100%, GSW 0%, Final, Mon 12:15 AM")
+        XCTAssertEqual(plain(spoken), "LAC 100%, GSW 0%, Final, Mon 12:15 AM \(zone)")
         XCTAssertEqual(OddsChartView.selectionReadout(for: end, homeShort: "LAC", awayShort: "GSW",
                                                       gameFinished: true),
                        "LAC 100%, GSW 0%", "before: no phase")
@@ -120,7 +123,7 @@ final class ChartReadoutNamesPhaseAndTime9483Tests: XCTestCase {
         let spoken = OddsChartView.selectionReadout(
             for: end, homeShort: "LAC", awayShort: "GSW", gameFinished: true,
             context: context(playStart: at(3600), terminal: end.date))
-        XCTAssertEqual(plain(spoken), "LAC 0%, GSW 100%, score 101–104, Final, Mon 12:15 AM")
+        XCTAssertEqual(plain(spoken), "LAC 0%, GSW 100%, score 101–104, Final, Mon 12:15 AM \(zone)")
     }
 
     func testTheChartsAccessibilityValuePassesTheContextThrough() {
@@ -129,11 +132,11 @@ final class ChartReadoutNamesPhaseAndTime9483Tests: XCTestCase {
         let resting = OddsChartView.accessibilityValue(dataPoints: points, selectedDate: nil,
                                                        homeShort: "H", awayShort: "A",
                                                        gameFinished: true, context: ctx)
-        XCTAssertEqual(plain(resting), "H 100%, A 0%, Final, Mon 12:15 AM")
+        XCTAssertEqual(plain(resting), "H 100%, A 0%, Final, Mon 12:15 AM \(zone)")
         let scrubbed = OddsChartView.accessibilityValue(dataPoints: points, selectedDate: at(60),
                                                         homeShort: "H", awayShort: "A",
                                                         gameFinished: true, context: ctx)
-        XCTAssertEqual(plain(scrubbed), "H 40%, A 60%, Pregame, 8:15 PM")
+        XCTAssertEqual(plain(scrubbed), "H 40%, A 60%, Pregame, 8:15 PM \(zone)")
     }
 
     // MARK: - Visible card badge

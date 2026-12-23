@@ -150,7 +150,7 @@ nonisolated enum EventAtlasMlbCards11666 {
         let rawVenue = fieldValue("Venue")
         let sourceLabel: String?
         if original.rawSource == nil && rawVenue == nil && original.sourceCount > 1 {
-            sourceLabel = "\(original.sourceCount) sources, not blended"
+            sourceLabel = "\(original.sourceCount) sources, not combined"
         } else if let rawVenue {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(
                 source: rawVenue,

@@ -26,6 +26,7 @@ from app.utils.ranking_grade_card import build_ranking_grade
 logger = logging.getLogger(__name__)
 
 SURFACE = "label_private_draft"
+ARENA_SURFACE = "taste_arena_duel"
 VERSION = "private-drafts/v1"
 ARCHIVE_VERSION = "private-drafts-archive/v1"
 SEALED_MANIFEST_VERSION = "private-drafts-sealed-manifest/v1"
@@ -83,12 +84,6 @@ class Draft(_Input):
     card: Card
 
 
-class Batch(_Input):
-    model_config = ConfigDict(str_strip_whitespace=False)
-    batch_id: str = Field(pattern=r"^label-drafts-[a-z0-9][a-z0-9_-]{0,49}$")
-    drafts: list[Draft] = Field(min_length=1, max_length=500)
-
-
 class SealedManifestItem(_Input):
     item_key: str = Field(min_length=1, max_length=120)
     arm: str = Field(min_length=1, max_length=80)
@@ -105,6 +100,23 @@ class SealManifestRequest(_Input):
     is_historical_backfill: bool = False
     frozen_at: str | None = Field(None, max_length=64)
     items: dict[str, SealedManifestItem] = Field(min_length=1, max_length=500)
+
+
+class Batch(_Input):
+    model_config = ConfigDict(str_strip_whitespace=False)
+    batch_id: str = Field(pattern=r"^label-drafts-[a-z0-9][a-z0-9_-]{0,49}$")
+    drafts: list[Draft] = Field(min_length=1, max_length=500)
+    # #16355: a research set brings its seal with it, so no card can be shown first.
+    research: bool = False
+    sealed_manifest: SealManifestRequest | None = None
+
+    @model_validator(mode="after")
+    def live_seal_only(self):
+        # A historical upload says nothing about what was known before the first
+        # look. It keeps its own route.
+        if self.sealed_manifest is not None and self.sealed_manifest.is_historical_backfill:
+            raise ValueError("An import carries a live seal only.")
+        return self
 
 
 def anonymized_grader_hash(grader: str | None) -> str:
@@ -345,7 +357,25 @@ async def seal_manifest(
         raise HTTPException(422, "Invalid batch_id.", headers=PRIVATE)
     uid = _owner()
     await _lock(db, uid)
+    receipt = await _seal_in_txn(db, uid, batch_id, body)
+    if not receipt["already_sealed"]:
+        await inbox.commit_answer(db)
+    return receipt
 
+
+async def _seal_in_txn(
+    db: AsyncSession,
+    uid: int,
+    batch_id: str,
+    body: SealManifestRequest,
+    *,
+    importing: list[dict] | None = None,
+) -> dict[str, Any]:
+    """Check and write one seal in the caller's open transaction. Never commits.
+
+    ``importing`` is the set an import is about to save, so its cards and their
+    seal are committed together or not at all (#16355).
+    """
     items_map: dict[str, dict[str, Any]] = {
         draft_id: item.model_dump() for draft_id, item in body.items.items()
     }
@@ -398,9 +428,11 @@ async def seal_manifest(
     manifest_sha256 = expected_sha256
 
     if not body.is_historical_backfill:
-        batches, _ = await _load(db, uid)
-        if batch_id in batches:
-            spec = _spec(batch_id, batches[batch_id])
+        batch_items = importing
+        if batch_items is None:
+            batch_items = (await _load(db, uid))[0].get(batch_id)
+        if batch_items is not None:
+            spec = _spec(batch_id, batch_items)
             batch_keys = {str(d["item_key"]) for d in spec["real_items"]}
             if set(items_map.keys()) != batch_keys:
                 raise HTTPException(
@@ -436,8 +468,8 @@ async def seal_manifest(
         )
 
     if not body.is_historical_backfill:
-        saved_answers = await _any_saved_grade_count(db, batch_id)
-        if saved_answers > 0:
+        answered = await _any_saved_grade_count(db, batch_id) > 0
+        if answered or await _arena_answers(db, batch_id):
             raise HTTPException(
                 409,
                 "Cannot seal a live manifest after answers exist.",
@@ -472,7 +504,6 @@ async def seal_manifest(
             "Sealed manifest already exists." if saved["status"] == "cas-miss" else "Sealed manifest not saved.",
             headers=PRIVATE,
         )
-    await inbox.commit_answer(db)
     return {
         "batch_id": batch_id,
         "snapshot_id": body.snapshot_id,
@@ -531,7 +562,7 @@ def _unique(pairs):
     return result
 
 
-async def _read_import(request: Request) -> tuple[str, list[dict]]:
+async def _read_import(request: Request) -> tuple[Batch, list[dict]]:
     # Authenticate before reading. Never echo validation inputs, even on 422.
     raw = bytearray()
     async for part in request.stream():
@@ -576,23 +607,50 @@ async def _read_import(request: Request) -> tuple[str, list[dict]]:
             raise ValueError
     except (ValueError, RecursionError):
         raise HTTPException(422, "Invalid draft batch.", headers=PRIVATE) from None
-    return batch.batch_id, items
+    return batch, items
+
+
+def _require_live_seal(manifest: Mapping[str, Any] | None) -> None:
+    if manifest is None or manifest.get("is_historical_backfill") is not False:
+        raise HTTPException(
+            422, "A research set must be sealed when it is imported.", headers=PRIVATE
+        )
+
+
+def _seal_receipt(seal: dict[str, Any]) -> dict[str, Any]:
+    return {k: seal[k] for k in ("manifest_sha256", "frozen_at", "item_count", "already_sealed")}
 
 
 async def import_batch(db: AsyncSession, request: Request) -> dict:
-    batch, items = await _read_import(request)
+    """Save one draft set and, when it brings one, its seal, in one transaction."""
+    body, items = await _read_import(request)
+    batch = body.batch_id
     uid = _owner()
     await _lock(db, uid)
     batches, version = await _load(db, uid)
-    receipt = {"batch_id": batch, "count": len(items)}
+    receipt: dict[str, Any] = {"batch_id": batch, "count": len(items)}
     if batch in batches:
-        if batches[batch] == items:
-            return receipt
-        raise HTTPException(409, "Batch already imported.", headers=PRIVATE)
+        if batches[batch] != items:
+            raise HTTPException(409, "Batch already imported.", headers=PRIVATE)
+        if body.sealed_manifest is not None:
+            seal = await _seal_in_txn(db, uid, batch, body.sealed_manifest, importing=items)
+            if not seal["already_sealed"]:
+                await inbox.commit_answer(db)
+            receipt["sealed_manifest"] = _seal_receipt(seal)
+        elif body.research:
+            _require_live_seal(await _load_sealed_manifest(db, uid, batch))
+        return receipt
     prior = {item["item_key"] for group in batches.values() for item in group}
     if any(item["item_key"] in prior for item in items):
         raise HTTPException(409, "Draft already imported.", headers=PRIVATE)
-    existing_manifest = await _load_sealed_manifest(db, uid, batch)
+    if body.sealed_manifest is not None:
+        seal = await _seal_in_txn(db, uid, batch, body.sealed_manifest, importing=items)
+        receipt["sealed_manifest"] = _seal_receipt(seal)
+        existing_manifest = None
+    else:
+        existing_manifest = await _load_sealed_manifest(db, uid, batch)
+        if body.research:
+            _require_live_seal(existing_manifest)
     if (
         existing_manifest is not None
         and existing_manifest.get("is_historical_backfill") is False
@@ -725,6 +783,49 @@ async def _any_saved_grade_count(db: AsyncSession, batch: str) -> int:
         )
     ).all()
     return len(rows)
+
+
+async def _arena_answers(db: AsyncSession, batch: str) -> list[dict[str, Any]]:
+    """Taste Arena turns that showed a draft of this batch, one entry per draft (#16355).
+
+    ``graded_at`` moves when a turn is revised, so the first answer is the time
+    the turn itself carries. A turn saved before it carried one has a known first
+    answer only while it was never revised.
+    """
+    rows = (
+        await db.execute(
+            select(
+                RankingGrade.slate_id,
+                RankingGrade.graded_at,
+                RankingGrade.served_card_json,
+            )
+            .where(RankingGrade.surface == ARENA_SURFACE)
+            .order_by(RankingGrade.id)
+        )
+    ).all()
+    out: list[dict[str, Any]] = []
+    for duel_id, graded_at, served in rows:
+        if not isinstance(served, Mapping):
+            continue
+        for side in ("a", "b"):
+            key = str(served.get(f"draft_key_{side}") or "")
+            if not key or str(served.get(f"draft_batch_{side}") or "") != batch:
+                continue
+            first = served.get("first_answered_at")
+            if not first and not served.get("revised"):
+                first = graded_at
+            out.append(
+                {
+                    "duel_id": duel_id,
+                    "item_key": key,
+                    "side": side,
+                    "verdict": served.get("verdict"),
+                    "user_id": served.get("user_id"),
+                    "first_answered_at": to_utc_iso(first),
+                    "answered_at": to_utc_iso(graded_at),
+                }
+            )
+    return out
 
 
 async def _distinct_answered_item_count(db: AsyncSession, batch: str) -> int:
@@ -975,6 +1076,24 @@ async def export(
         manifest_items = dict(manifest["items"])
     batch_item_keys = {str(it["item_key"]) for it in spec["real_items"]}
 
+    def _first_shown(key: str) -> str | None:
+        return to_utc_iso(shown_map.get(key)) if tracked_from_import else None
+
+    def _verified(key: str, first_answered_iso: str | None) -> bool:
+        if manifest is None or not tracked_from_import:
+            return False
+        sealed_entry = manifest_items.get(key)
+        return (
+            isinstance(sealed_entry, Mapping)
+            and sealed_entry.get("item_key") in (None, "", key)
+            and is_provenance_verified(
+                is_historical_backfill=bool(manifest.get("is_historical_backfill")),
+                frozen_at=manifest.get("frozen_at"),
+                first_shown_at=_first_shown(key),
+                first_answered_at=first_answered_iso,
+            )
+        )
+
     rows: list[dict[str, Any]] = []
     for item in spec["real_items"]:
         key = item["item_key"]
@@ -983,7 +1102,6 @@ async def export(
         grade_row = grades[key]
         first_answered_iso = to_utc_iso(grade_row.get("graded_at"))
         answered_iso = to_utc_iso(grade_row.get("answered_at")) or first_answered_iso
-        first_shown_iso = to_utc_iso(shown_map.get(key)) if tracked_from_import else None
         entry: dict[str, Any] = {
             "set": batch,
             "item_key": key,
@@ -991,41 +1109,50 @@ async def export(
             "answer": grade_row["grade"],
             "answered_at": answered_iso,
             "first_answered_at": first_answered_iso,
-            "first_shown_at": first_shown_iso,
+            "first_shown_at": _first_shown(key),
             "grader_hash": anonymized_grader_hash(grade_row.get("grader")),
         }
         if include_sealed_manifest:
-            sealed_entry = manifest_items.get(key)
-            item_in_manifest = (
-                isinstance(sealed_entry, Mapping)
-                and sealed_entry.get("item_key") in (None, "", key)
-            )
-            entry["provenance_verified"] = (
-                tracked_from_import
-                and item_in_manifest
-                and is_provenance_verified(
-                    is_historical_backfill=bool(manifest.get("is_historical_backfill")),
-                    frozen_at=manifest.get("frozen_at"),
-                    first_shown_at=first_shown_iso,
-                    first_answered_at=first_answered_iso,
-                )
-                if manifest is not None
-                else False
-            )
+            entry["provenance_verified"] = _verified(key, first_answered_iso)
         rows.append(entry)
-    out: dict[str, Any] = {"batch_id": batch, "count": len(rows), "rows": rows}
+    # #16355: the same drafts can be answered in pairs in the Taste Arena. Those
+    # answers are a verdict on two cards, so they are listed beside the single
+    # grades and never counted as one.
+    arena_rows: list[dict[str, Any]] = []
+    for turn in await _arena_answers(db, batch):
+        key = turn["item_key"]
+        if key not in batch_item_keys or str(turn.pop("user_id")) != str(uid):
+            continue
+        arena_entry: dict[str, Any] = {
+            "set": batch,
+            "draft_id": key,
+            **turn,
+            "first_shown_at": _first_shown(key),
+            "grader_hash": anonymized_grader_hash(f"user:{uid}"),
+        }
+        if include_sealed_manifest:
+            arena_entry["provenance_verified"] = _verified(key, turn["first_answered_at"])
+        arena_rows.append(arena_entry)
+    out: dict[str, Any] = {
+        "batch_id": batch,
+        "count": len(rows),
+        "rows": rows,
+        "arena_count": len(arena_rows),
+        "arena_rows": arena_rows,
+    }
     if include_sealed_manifest:
         sealed_manifests: dict[str, Any] = {}
         if manifest is not None:
             every_draft_covered = bool(batch_item_keys) and batch_item_keys.issubset(
                 manifest_items.keys()
             )
+            answered = [*rows, *arena_rows]
             batch_verified = (
                 tracked_from_import
-                and bool(rows)
+                and bool(answered)
                 and every_draft_covered
                 and manifest.get("is_historical_backfill") is False
-                and all(r.get("provenance_verified") is True for r in rows)
+                and all(r.get("provenance_verified") is True for r in answered)
             )
             sealed_manifests[batch] = {
                 "batch_id": batch,

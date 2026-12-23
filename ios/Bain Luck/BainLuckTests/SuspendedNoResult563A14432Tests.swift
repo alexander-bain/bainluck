@@ -347,7 +347,7 @@ final class SuspendedNoResult563A14432Tests: XCTestCase {
                 endedAt: ahlEnd,
                 timeZone: pt
             ),
-            "Americans 89% · 6:36 PM"
+            "Americans 89% · 6:36 PM PT"
         )
         XCTAssertEqual(
             OddsChartView.endLabelText9483(
@@ -358,7 +358,7 @@ final class SuspendedNoResult563A14432Tests: XCTestCase {
                 endedAt: mlsEnd,
                 timeZone: pt
             ),
-            "STL 92% · 7:52 PM"
+            "STL 92% · 7:52 PM PT"
         )
         XCTAssertEqual(
             OddsChartView.endLabelText9483(
