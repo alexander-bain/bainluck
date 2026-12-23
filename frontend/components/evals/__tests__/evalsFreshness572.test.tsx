@@ -226,7 +226,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
   });
 
   it("updates TopScreen, ChecksPicture, and Watchers in an open tab across the 48-hour boundary", () => {
-    jest.setSystemTime(new Date("2026-12-25T12:42:03Z")); // 1s before matching-reconciliation 48h expiry
+    jest.setSystemTime(new Date("2026-12-25T14:29:03Z")); // 1s before matching-reconciliation 48h expiry
     const list = loadWatchers()!;
     const view = mount(
       <div>
@@ -273,7 +273,7 @@ describe("TopScreen and Watchers overdue rendering (Call 572)", () => {
     const html = renderToString(node);
 
     // Hydrate 1 second past the last watcher's 48-hour boundary on Dec 25 UTC.
-    jest.setSystemTime(new Date("2026-12-25T12:42:05Z"));
+    jest.setSystemTime(new Date("2026-12-25T14:29:05Z"));
     const el = document.createElement("div");
     el.innerHTML = html;
     document.body.appendChild(el);
