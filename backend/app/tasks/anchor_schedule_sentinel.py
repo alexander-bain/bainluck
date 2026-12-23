@@ -1,4 +1,4 @@
-"""Nightly driver for the anchor-schedule rail. #2853; one write class since #3023.
+"""Nightly driver for the anchor-schedule rail. #2853; writes two classes (#3023, #2978).
 
 WHAT THIS IS FOR
 ════════════════
@@ -16,12 +16,19 @@ team page.
 system catches it the night it appears instead of a human catching it days
 before kickoff.** (Pillar: TRUTH.)
 
-WHAT IT WILL NOT DO — AND THE ONE CLASS IT DOES (#3023)
-═══════════════════════════════════════════════════════
+WHAT IT WILL NOT DO — AND THE TWO CLASSES IT DOES (#3023, #2978)
+═══════════════════════════════════════════════════════════════
 
-**It writes one class of move and no other.** ``apply`` is not a parameter of
+**It writes two classes of move and no other.** ``apply`` is not a parameter of
 this module, and the one call site to :func:`reconcile` can only ever pass the
-narrowed apply: ``apply_only=is_midnight_placeholder_move``. That class is a row
+narrowed apply, :func:`_automatic_moves`.
+
+*A changed time* (#2978, ``is_same_game_time_change``): an upcoming game whose own
+ESPN anchor now has another start that is clearly the same game. At most
+:data:`MAX_TIME_CHANGES_PER_RUN` a run, and never onto a time where another row of
+ours already holds the two teams (``no_other_row_at_the_new_time``).
+
+*An announced time* (#3023, ``is_midnight_placeholder_move``): a row
 standing at exactly midnight Eastern whose own ESPN anchor now publishes a later
 time on the same Eastern date — an announcement filling in a stand-in, never a
 re-date (the predicate's docstring lists every clause). The scheduled ESPN pass
@@ -36,7 +43,7 @@ undo record before the write, receipt co-committed with it — and each applied
 page's restore line is carried in ``applied_undo_commands``. Setting
 :data:`PLACEHOLDER_APPLY_DISABLED_ENV` returns the driver to read-only.
 
-Beside that one class, the only thing it writes is a GitHub issue, through the
+Beside those two classes, the only thing it writes is a GitHub issue, through the
 shared sentinel filing rail, which is what every other sentinel does and is not
 a data write.
 
@@ -135,26 +142,62 @@ import json
 import logging
 import os
 import time as _time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+
+from sqlalchemy import true
 
 from app.tasks.reconcile_anchor_schedule import (
     DEFAULT_HORIZON,
     DEFAULT_LOOKBACK,
     EXCLUDED_SPORT_KEYS,
+    no_other_row_at_the_new_time,
     reconcile,
 )
-from app.utils.anchor_schedule import SCHEDULE_VERDICTS, is_midnight_placeholder_move
+from app.utils.anchor_schedule import (
+    SCHEDULE_VERDICTS,
+    is_midnight_placeholder_move,
+    is_same_game_time_change,
+)
 
 logger = logging.getLogger(__name__)
 
-#: The stop switch for the one write this driver makes (#3023). Set to any
+#: The stop switch for both writes this driver makes (#3023, #2978). Set to any
 #: non-empty value and every page is read-only again, as before #3023.
 PLACEHOLDER_APPLY_DISABLED_ENV = "ANCHOR_PLACEHOLDER_APPLY_DISABLED"
+
+#: The most changed times one run may follow (#2978). A night has had one to five; a
+#: run that wants many more is a sign something is wrong upstream, so the rest stay on
+#: the report for a person.
+MAX_TIME_CHANGES_PER_RUN = 20
 
 
 def placeholder_apply_enabled() -> bool:
     return not os.getenv(PLACEHOLDER_APPLY_DISABLED_ENV, "").strip()
+
+
+def _automatic_moves() -> Callable[[Any], bool]:
+    """The moves ONE run may write by itself. Asked once per move by the rail."""
+    left = MAX_TIME_CHANGES_PER_RUN
+
+    def _admit(decision) -> bool:
+        nonlocal left
+        if is_midnight_placeholder_move(decision):
+            return True
+        if left <= 0 or not is_same_game_time_change(decision):
+            return False
+        left -= 1
+        return True
+
+    return _admit
+
+
+def _automatic_write_guard(decision) -> Any:
+    """An announced time joins its twin on purpose (#3023); a changed time never may."""
+    if is_midnight_placeholder_move(decision):
+        return true()
+    return no_other_row_at_the_new_time(decision)
 
 #: Stop paging after this much wall clock. 300s sits well inside the 840s soft
 #: limit the Celery wrapper carries, leaving the filing round-trip room even on
@@ -421,7 +464,7 @@ def _summarize(state: dict[str, Any]) -> str:
     return (
         f"{state['terminal']}:{where} examined={state['examined']}/{state['eligible']} "
         f"pages={state['pages']} drift={len(state['moves'])} "
-        f"placeholders_applied={len(state.get('applied_moves') or [])} · {counts}"
+        f"moved_by_this_run={len(state.get('applied_moves') or [])} · {counts}"
     )
 
 
@@ -438,8 +481,8 @@ async def _sweep(
 ) -> dict[str, Any]:
     """Page the rail until the window ends or a bound is hit.
 
-    Read-only except the #3023 placeholder class, which it writes unless
-    :data:`PLACEHOLDER_APPLY_DISABLED_ENV` is set.
+    Read-only except the two automatic classes (#3023, #2978), which it writes
+    unless :data:`PLACEHOLDER_APPLY_DISABLED_ENV` is set.
 
     ``reached_window_end`` is this SWEEP's word, not any one page's. The rail is
     explicit that whether a sweep finished is the driver's finding to report
@@ -468,13 +511,15 @@ async def _sweep(
     start = _time.monotonic()
     by_verdict: dict[str, int] = {name: 0 for name in SCHEDULE_VERDICTS}
     moves: list[dict] = []
-    # #3023: the placeholder moves this run WROTE. Kept out of `moves`, which is
+    # #3023/#2978: the moves this run WROTE. Kept out of `moves`, which is
     # the drift still on the page — a fixed row is not drift, and counting it
     # would file (and hold open) an issue for rows that are already right.
     applied_moves: list[dict] = []
     applied_undo_commands: list[str] = []
     apply_refusals: list[str] = []
     apply_placeholders = placeholder_apply_enabled()
+    # One predicate for the whole run: the cap counts across its pages.
+    automatic = _automatic_moves()
     examined = 0
     eligible = 0
     pages = 0
@@ -499,10 +544,11 @@ async def _sweep(
             session,
             # Not a default being relied on — the one call site states it. This
             # driver has no `apply` parameter to thread through, and the only
-            # write it can reach is the #3023 placeholder class: `apply_only`
+            # writes it can reach are the two automatic classes: `apply_only`
             # is fixed here, so no caller can widen it to the whole plan.
             apply=apply_placeholders,
-            apply_only=is_midnight_placeholder_move if apply_placeholders else None,
+            apply_only=automatic if apply_placeholders else None,
+            write_guard=_automatic_write_guard if apply_placeholders else None,
             limit=limit,
             sport=sport,
             lookback=lookback,
@@ -622,6 +668,25 @@ async def _sweep(
     }
 
 
+def _applied_note(state: dict[str, Any]) -> str:
+    """The start times this run wrote itself, with the line that puts them back.
+
+    In the issue body AND in the closing comment: a night that fixes the last row
+    closes the ticket, and the undo must not be something a reader has to go and find.
+    """
+    applied = state.get("applied_moves") or []
+    if not applied:
+        return ""
+    moved = "; ".join(f"{m['event_id']} {m['ours']} -> {m['theirs']}" for m in applied[:30])
+    return (
+        f"this run moved **{len(applied)} start time(s)** to ESPN's own (announced "
+        f"times #3023, changed times #2978): {moved}. Undo: set "
+        f"`{PLACEHOLDER_APPLY_DISABLED_ENV}`, then run "
+        + ", ".join(f"`{c}`" for c in state.get("applied_undo_commands") or [])
+        + "."
+    )
+
+
 def _issue_body(state: dict[str, Any], *, now: datetime) -> str:
     """The evidence pack: what drifted, by how much, and what to do about it."""
     lines = [
@@ -650,17 +715,7 @@ def _issue_body(state: dict[str, Any], *, now: datetime) -> str:
         "`apply=false` first.",
     ]
     if applied:
-        # #3023: the one class the sentinel fixes itself, named with its undo so
-        # a reader of the issue never has to go looking for how to reverse it.
-        lines += [
-            "",
-            f"Separately, this run filled in **{len(applied)} announced start time(s)** "
-            "that were standing at midnight Eastern (same Eastern date, own ESPN "
-            "anchor, teams agree — #3023). Undo: set "
-            f"`{PLACEHOLDER_APPLY_DISABLED_ENV}`, then run "
-            + ", ".join(f"`{c}`" for c in state.get("applied_undo_commands") or [])
-            + ".",
-        ]
+        lines += ["", f"Separately, {_applied_note(state)}"]
     lines += [
         "",
         _blind_spots_note(),
@@ -685,7 +740,7 @@ async def _run_anchor_schedule_sentinel(
 ) -> dict[str, Any]:
     """Sweep the anchored near-future window and report what drifted.
 
-    Writes only the #3023 midnight-placeholder class; every other move is reported.
+    Writes only the two automatic classes (#3023, #2978); every other move is reported.
 
     RED (file) when the sweep found drift. GREEN (close) **only from a COMPLETE
     window pass that found none, on any night of it** — a truncated,
@@ -863,6 +918,7 @@ async def _run_anchor_schedule_sentinel(
             green_comment=(
                 f"Resolved: a COMPLETE sweep at {now.isoformat()} found no anchored "
                 f"row whose kickoff disagrees with its authority — `{line}`"
+                + (f"\n\nBefore that, {note}" if (note := _applied_note(state)) else "")
             ),
             labels=["type:bug", "priority:p1", "area:backend", "matching-symptom"],
         )

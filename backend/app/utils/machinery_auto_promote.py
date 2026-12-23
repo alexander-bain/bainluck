@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from app.utils.card_surfaces import discover_refusal
 from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, find_lopsided_trait
 from app.utils.settled_hero import FINISHED_STATUSES
 
@@ -351,6 +352,11 @@ def evaluate_machinery_promotion_gate(
                             "check_5_killed",
                             f"killed_members:{k_label}({overlap}/{len(mids)})",
                         )
+
+        # Discover or the games (#16373): a group of strangers is never promoted.
+        strangers = discover_refusal(feed_item)
+        if strangers is not None:
+            return _refuse(resolved_slug, "game_only", strangers.reason.value)
 
         # Check 6: It composes cleanly (with error check and non-empty rows/paired metric).
         if compose_error:
