@@ -191,6 +191,7 @@ from app.utils.market_display_name import (
     fill_market_display_name_blank,
     futures_reader_name,
 )
+from app.utils.plain_total_title import plain_total_title, total_title_sport
 from app.utils.event_rails import live_scheduled_settled_order
 from app.utils.event_twin_fold import fold_twin_events
 from app.utils.lifecycle import served_event_status
@@ -9573,7 +9574,7 @@ async def get_probability_timeline(
                 market,
                 {
                     "market_id": market_id,
-                    "market_name": market.name,
+                    "market_name": plain_total_title(market.name, total_title_sport(market)),
                     "hours": hours,
                     "actual_hours": hours,
                     "top": top,
@@ -9876,7 +9877,7 @@ async def get_probability_timeline(
             db,
             lambda: _finish_verified_timeline(db, market, {
                 "market_id": market_id,
-                "market_name": market.name,
+                "market_name": plain_total_title(market.name, total_title_sport(market)),
                 "hours": requested_hours,
                 "actual_hours": actual_hours,
                 "top": top,
@@ -10206,7 +10207,7 @@ async def get_probability_timeline(
 
     payload = {
         "market_id": market_id,
-        "market_name": market.name,
+        "market_name": plain_total_title(market.name, total_title_sport(market)),
         "sport_category": correct_rate_decision_category(
             market.name, market.llm_sport_category
         ),
@@ -14356,14 +14357,19 @@ def _format_market_detail(
         # the clients that interpret this key (frontend `marketEventKey`,
         # `conceptDisplayLabel`) already receive the cleaned string from the feed
         # card payload, so the two surfaces now agree rather than diverge.
-        "name": (
-            fill_market_display_name_blank(
-                futures_reader_name(market),
-                leader_name,
-                outcome_count=len(outcomes),
-            )
-            if outcomes
-            else clean_market_display_name(futures_reader_name(market))
+        # #14642: a betting line is said in plain words, as on the card and in the
+        # dropdown that lead here.
+        "name": plain_total_title(
+            (
+                fill_market_display_name_blank(
+                    futures_reader_name(market),
+                    leader_name,
+                    outcome_count=len(outcomes),
+                )
+                if outcomes
+                else clean_market_display_name(futures_reader_name(market))
+            ),
+            total_title_sport(market),
         ),
         "description": market.description,
         "sport": resolved_sport_key,
