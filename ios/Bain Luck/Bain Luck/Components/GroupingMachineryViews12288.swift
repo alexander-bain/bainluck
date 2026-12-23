@@ -114,7 +114,7 @@ enum MachineryDateFormatting12288 {
 
     static func shortKickoff(_ iso: String) -> String {
         guard let d = parseISO(iso) else { return "" }
-        return "\(kickoffFormatter.string(from: d)) \(clockZoneLabel(for: d))"
+        return kickoffFormatter.string(from: d)
     }
 
     static func shortSpan(_ startIso: String, _ endIso: String) -> String {

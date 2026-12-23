@@ -365,12 +365,12 @@ struct ProjectedFinalPointsChartView: View {
         return runs
     }
 
-    /// #12578 — "Latest projection recorded Nov 10, 7:12 PM PT", with the score's
+    /// #12578 — "Latest projection recorded Nov 10, 7:12 PM", with the score's
     /// time after a dot when one is held. Behind "How to read this", not on the card.
     static func recordedLine(for series: ProjectedFinalPointsSeries) -> String {
-        let projection = "\(readingLabel(for: series)) recorded \(series.latest.at.formatted(date: .abbreviated, time: .shortened)) \(clockZoneLabel(for: series.latest.at))"
+        let projection = "\(readingLabel(for: series)) recorded \(series.latest.at.formatted(date: .abbreviated, time: .shortened))"
         guard let actual = series.latestActual else { return projection }
-        return projection + " · score \(actual.at.formatted(date: .omitted, time: .shortened)) \(clockZoneLabel(for: actual.at))"
+        return projection + " · score \(actual.at.formatted(date: .omitted, time: .shortened))"
     }
 
     /// Which projection the readout prints: the latest while it can still
@@ -492,7 +492,7 @@ struct ProjectedFinalPointsChartView: View {
         guard !markers.isEmpty else { return "" }
         return "Game state marked on the chart: " + markers.map { marker in
             "\(PeriodLabel.spoken(marker.label)) \(marker.boundaryObserved ? "began" : "first seen in progress") "
-                + "\(marker.at.formatted(date: .omitted, time: .shortened)) \(clockZoneLabel(for: marker.at))"
+                + marker.at.formatted(date: .omitted, time: .shortened)
         }.joined(separator: ", ") + "."
     }
 
@@ -669,7 +669,7 @@ struct ProjectedFinalPointsChartView: View {
         // element speaks the span and the game-state markers it draws.
         .accessibilityElement(children: .ignore)
         // #12578 (Builder C's review): the span spoken is the span drawn, from kickoff once started.
-        .accessibilityLabel("Projected final score chart, \(Self.windowStart(series).formatted(date: .omitted, time: .shortened)) to \(series.end.formatted(date: .omitted, time: .shortened)) \(clockZoneLabel(for: series.end))")
+        .accessibilityLabel("Projected final score chart, \(Self.windowStart(series).formatted(date: .omitted, time: .shortened)) to \(series.end.formatted(date: .omitted, time: .shortened))")
         .accessibilityValue(Self.markersSpoken(markers))
     }
 

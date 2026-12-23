@@ -693,7 +693,7 @@ nonisolated enum EventAtlasNhlCards11666 {
         let observedText = SourceAge.preciseStamp(entry.observedAt)
         let sourceLabel: String?
         if entry.source == nil && entry.sourceCount > 1 {
-            sourceLabel = "\(entry.sourceCount) sources, not combined"
+            sourceLabel = "\(entry.sourceCount) sources, not blended"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(
                 source: entry.source,

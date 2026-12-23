@@ -484,7 +484,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             .replacingOccurrences(of: "\u{202F}", with: " ")
             .replacingOccurrences(of: "\u{00A0}", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let expectedTimestamp = "Updated \(expectedTime) \(clockZoneLabel(for: fixedNow))"
+        let expectedTimestamp = "Updated \(expectedTime)"
 
         let boardVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in board }, nowProvider: { fixedNow })
         await boardVM.load(groupCode: "crew8f2a99")

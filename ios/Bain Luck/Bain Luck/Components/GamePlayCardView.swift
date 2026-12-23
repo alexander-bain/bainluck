@@ -408,7 +408,7 @@ struct GamePlayPoint {
         homeScore != nil && awayScore != nil
     }
 
-    /// The point's own wall-clock time — "7:44 PM PT" — the third thing #925 asks
+    /// The point's own wall-clock time — "7:44 PM" — the third thing #925 asks
     /// the readout to say beside the score and the game clock. Empty when the
     /// timestamp does not parse, which is the card's cue to draw nothing.
     var wallClockDisplay: String {
@@ -439,7 +439,7 @@ struct GamePlayPoint {
     private var periodIsCarried: Bool { periodApprox && !renderedBadgeParts.period.isEmpty }
     private var clockIsCarried: Bool { clockApprox && !renderedBadgeParts.clock.isEmpty }
 
-    /// "as of 7:41 PM PT" — the OLDEST observation among the components actually
+    /// "as of 7:41 PM" — the OLDEST observation among the components actually
     /// on screen that were carried here, printed only when at least one of
     /// them is a minute or more older than the point. Oldest, not per-field:
     /// it is the one choice that can never make a stale readout look fresher
@@ -467,20 +467,20 @@ struct GamePlayPoint {
         return "as of \(Self.asOfText(oldest, pointDate: timestamp.asDate, calendar: calendar, timeZone: timeZone))"
     }
 
-    /// One clock format for both lines, so "7:44 PM PT" and "as of 7:41 PM PT" read as
+    /// One clock format for both lines, so "7:44 PM" and "as of 7:41 PM" read as
     /// the same kind of time.
     static func clockText(_ date: Date, timeZone: TimeZone = .current) -> String {
-        "\(date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone))) \(clockZoneLabel(for: date, in: timeZone))"
+        date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: timeZone))
     }
 
-    /// `wallClockDisplay` with its weekday ("Sun 6:06 PM PT"), for the floating card.
+    /// `wallClockDisplay` with its weekday ("Sun 6:06 PM"), for the floating card.
     var datedWallClockDisplay: String {
         datedWallClockDisplay(in: .current)
     }
 
     func datedWallClockDisplay(in timeZone: TimeZone) -> String {
         guard let date = timestamp.asDate else { return "" }
-        return "\(date.formatted(Date.FormatStyle(timeZone: timeZone).weekday(.abbreviated).hour().minute())) \(clockZoneLabel(for: date, in: timeZone))"
+        return date.formatted(Date.FormatStyle(timeZone: timeZone).weekday(.abbreviated).hour().minute())
     }
 
     /// The `as of` time, carrying a day only when it needs one.
@@ -512,10 +512,9 @@ struct GamePlayPoint {
         guard let pointDate, !calendar.isDate(observed, inSameDayAs: pointDate) else {
             return clockText(observed, timeZone: resolvedZone)
         }
-        let dated = observed.formatted(
+        return observed.formatted(
             Date.FormatStyle(timeZone: resolvedZone).month(.abbreviated).day().hour().minute()
         )
-        return "\(dated) \(clockZoneLabel(for: observed, in: resolvedZone))"
     }
 
     /// The badge above the score: the period, and the clock when the clock says

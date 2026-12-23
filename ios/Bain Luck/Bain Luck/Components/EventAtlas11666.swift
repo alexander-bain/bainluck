@@ -158,7 +158,7 @@ nonisolated enum EventAtlasHeadline11666 {
     }
 
     /// Formats the source attribution line for `EventAtlasDetailsSheet11666`.
-    /// Never calls a single venue `"Combined probability"`; that is printed only when
+    /// Never calls a single venue `"Blended"`; `"Blended"` is printed only when
     /// `source == "blended"` or `sourceCount > 1`.
     static func sourceAttribution(
         source: String?,
@@ -172,9 +172,9 @@ nonisolated enum EventAtlasHeadline11666 {
         if let count = effectiveCount, count > 1 {
             let names = entries.map(\.label)
             if !names.isEmpty {
-                return "Combined probability (\(names.joined(separator: ", ")))"
+                return "Blended (\(names.joined(separator: ", ")))"
             }
-            return "Combined probability (\(count) sources)"
+            return "Blended (\(count) sources)"
         }
 
         if let singleEntry = entries.first, (effectiveCount == nil || effectiveCount == 1) {
@@ -189,7 +189,7 @@ nonisolated enum EventAtlasHeadline11666 {
             if let count = effectiveCount, count == 1, let singleEntry = entries.first {
                 return singleEntry.label
             }
-            return "Combined probability"
+            return "Blended"
         }
         if let marketLabel = SourceLabels.label(for: lowered) {
             return marketLabel

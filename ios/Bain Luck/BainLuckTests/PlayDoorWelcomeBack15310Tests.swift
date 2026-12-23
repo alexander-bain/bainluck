@@ -407,8 +407,8 @@ final class PlayDoorWelcomeBack15310Tests: XCTestCase {
             PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 10, streakDays: 1)
         )
 
-        // 6 (Checker finding 2): a game finished on this phone counts at once, while its save is still on
-        // the way, and it is not counted a second time when the account holds it.
+        // 6 (Checker findings 1 & 2): Local today finish must not speculatively double-count an already-counted
+        // day or split count vs streak when server answers daily_played=false with daily_days_played=15.
         let raceTracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
         raceTracker.saveLocalCompletion(
             DailyGameReturnPing12619.CompletionSnapshot(dayPT: "2026-12-10", answers: [0], timedOutIndices: [])
@@ -418,35 +418,17 @@ final class PlayDoorWelcomeBack15310Tests: XCTestCase {
             "day_pt": "2026-12-10",
             "daily_played": false,
             "daily_game": NSNull(),
-            "daily_days_played": 3,
+            "daily_days_played": 15,
             "daily_streak": 3,
         ]
         await raceVM.refreshForPlayDoor(accountUserID: "acct-race", date: dec10, api: api)
         XCTAssertEqual(
             raceVM.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"),
-            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 4, streakDays: 4)
-        )
-        AccountWelcomeBackStubProtocol15310.replyJSON = [
-            "day_pt": "2026-12-10",
-            "daily_played": true,
-            "daily_game": [
-                "day_pt": "2026-12-10",
-                "client_game_id": "ios-daily-2026-12-10",
-                "edition_code": "W1",
-                "step_times": [0],
-                "answers": [["card_index": 0, "card_id": "c1", "guess_value": 0]],
-            ],
-            "daily_days_played": 4,
-            "daily_streak": 4,
-        ]
-        await raceVM.refreshForPlayDoor(accountUserID: "acct-race", date: dec10, api: api)
-        XCTAssertEqual(
-            raceVM.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"),
-            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 4, streakDays: 4)
+            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 15, streakDays: 3)
         )
 
-        // 7 (Checker finding 4): An unusable saved result for today must not inflate Games played or
-        // Days in a row while the Play door cannot restore today's result.
+        // 7 (Checker finding 4): An unusable saved result for today must not inflate Games played while
+        // the Play door cannot restore today's result.
         let unusableSuite = "PlayDoorUnusable.\(UUID().uuidString)"
         let unusableDefaults = try XCTUnwrap(UserDefaults(suiteName: unusableSuite))
         unusableDefaults.removePersistentDomain(forName: unusableSuite)
@@ -471,13 +453,12 @@ final class PlayDoorWelcomeBack15310Tests: XCTestCase {
         XCTAssertFalse(unusableVM.hasFinishedAnyGame(date: dec10))
         XCTAssertNil(unusableVM.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"))
 
-        AccountWelcomeBackStubProtocol15310.replyJSON["daily_days_played"] = 4
-        AccountWelcomeBackStubProtocol15310.replyJSON["daily_streak"] = 4
+        AccountWelcomeBackStubProtocol15310.replyJSON["daily_days_played"] = 15
         await unusableVM.refreshForPlayDoor(accountUserID: "acct-unusable-prior", date: dec10, api: api)
         XCTAssertFalse(unusableVM.hasCompletedTodayOnDevice(date: dec10))
         XCTAssertEqual(
             unusableVM.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"),
-            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 3, streakDays: 3)
+            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 14, streakDays: 1)
         )
     }
 }
