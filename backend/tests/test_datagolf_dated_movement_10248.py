@@ -390,7 +390,8 @@ D5_SITES = [
     ("app.routes.events", "_build_search_top_outcomes", 2, 0),
     ("app.routes.events", "_mover_chips", 1, 0),
     ("app.routes.market_moves", "get_market_was_wrong", 1, 0),
-    ("app.tasks.daily_digest", "build_digest_content", 1, 0),
+    # The morning email prints the site's movers list (#12652), pinned just below.
+    ("app.tasks.daily_digest", "_biggest_movers", 0, 0),
     ("app.tasks.push_notifications", "_served_change", 1, 0),
     # Root's 07:42Z two-reader approval.
     ("app.routes.league_futures", "_serialize_outcomes", 1, 0),

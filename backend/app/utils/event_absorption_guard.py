@@ -43,10 +43,12 @@ from typing import Any
 
 from sqlalchemy import text as sa_text
 
+from app.utils.event_child_repoint import sided_child_tables
 from app.utils.event_merge_invariant import (
     PROVIDER_ID_COLUMNS,
     UnanchoredMergeRefused,
     assert_absorbable,
+    sides_are_swapped,
 )
 
 #: Everything the two arms need. Selected explicitly rather than ``SELECT *``
@@ -81,19 +83,31 @@ class AbsorptionRowVanished(UnanchoredMergeRefused):
     """
 
 
+class SwappedSidesRefused(UnanchoredMergeRefused):
+    """One game, listed the other way round, and the row to delete holds sided history.
+
+    #1798. Moving its prices and scores as they are would draw one club's numbers as
+    the other's on the surviving page. Both rows stay, each right on its own.
+    """
+
+
 async def assert_absorbable_now(
     session: Any,
     *,
     keep_id: int,
     orphan_id: int,
     context: str,
-) -> None:
+) -> bool:
     """Re-read both rows ``FOR UPDATE`` and assert ruling 048 on what is there.
 
     Call this in the same transaction as the DELETE, after the candidate SELECT
     and before any destructive statement. Raises a subclass of
     :class:`UnanchoredMergeRefused` on every refusal, so a caller that already
     handles the invariant's refusal handles this too.
+
+    Returns True when the two rows list the clubs the other way round (#1798): the
+    caller must then turn every home/away value it copies. Such a pair is only let
+    through while the orphan has no row in a :func:`sided_child_tables` table.
     """
     rows = (
         await session.execute(
@@ -118,3 +132,18 @@ async def assert_absorbable_now(
         )
 
     assert_absorbable(by_id[keep_id], by_id[orphan_id], context=context)
+
+    if not sides_are_swapped(by_id[keep_id], by_id[orphan_id]):
+        return False
+    for table in sided_child_tables():
+        held = await session.execute(
+            sa_text(f"SELECT 1 FROM {table} WHERE event_id = :orphan_id LIMIT 1"),
+            {"orphan_id": orphan_id},
+        )
+        if held.first() is not None:
+            raise SwappedSidesRefused(
+                f"{context}: refusing to absorb {orphan_id} into {keep_id} — the rows "
+                f"list the clubs the other way round and {table} holds the losing "
+                "row's own home/away values, which would land on the wrong club."
+            )
+    return True

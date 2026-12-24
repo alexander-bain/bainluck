@@ -66,6 +66,7 @@ from app.utils.game_pairing import Pairing, pair_verdict
 from app.utils.kalshi_occurrence_start import KALSHI_OCCURRENCE_TIMED_SOURCES
 from app.utils.name_normalization import names_match
 from app.utils.provider_anchor_keys import SCALAR_DERIVED_ID_COLUMNS
+from app.utils.venue_club_spellings import other_college_names
 
 logger = logging.getLogger(__name__)
 
@@ -994,6 +995,7 @@ async def _structured_matches(
     *,
     claim: EventClaim,
     same_game_only: bool = False,
+    _respelled: bool = False,
 ) -> list[Event]:
     """Step 3: Find events by sport + date + team names — ID-ANCHORED CLAIMS ONLY.
 
@@ -1086,6 +1088,18 @@ async def _structured_matches(
             matches.append((time_diff, candidate))
 
     matches.sort(key=lambda x: x[0])
+    if not matches and not _respelled:
+        # #15983: ESPN prints "Long Island University Sharks", the sportsbook feed "LIU
+        # Sharks", and the check above reads two schools. Only when the names as given
+        # found nothing, only for the listed colleges, and under every rule above: the
+        # claim's id, the clock, both teams.
+        for home, away in other_college_names(home_team, away_team):
+            found = await _structured_matches(
+                session, sport_id, home, away, commence_time,
+                claim=claim, same_game_only=same_game_only, _respelled=True,
+            )
+            if found:
+                return found
     return [candidate for _, candidate in matches]
 
 
