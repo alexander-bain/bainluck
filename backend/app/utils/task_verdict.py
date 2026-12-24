@@ -716,9 +716,6 @@ ENFORCED_TASKS = frozenset({
     # (`complete`/`partial`/`failed`) and slice/byte counters.
     "maintain_futures_chart_cache",
     "fill_futures_chart_cache_scope",
-    # #15963: the tournament chart fill. A venue whose points nobody can read must not
-    # look like a venue that holds none.
-    "futures_chart_series",            # terminal + errors
     # #12031: 90-day search_query_logs aggregation & purge (gated until owner line).
     "enforce_search_log_retention",
     # #14183: half-hourly Kalshi settlement fast lane (`grade_fresh_kalshi_settlements`).
@@ -756,6 +753,8 @@ ENFORCED_TASKS = frozenset({
     "discover_label_eval_snapshot",      # terminal + row_count (complete when > 0, no_work when 0)
     # #15871 / Call 392: a venue "gone" (410) or fetch failure in generic history fill must report failed/partial, never silent empty/complete.
     "generic_market_history",          # terminal + errors
+    # #15963: the same for the tournament charts. Points nobody can read are not "nothing there".
+    "futures_chart_series",            # terminal + errors
 })
 
 
