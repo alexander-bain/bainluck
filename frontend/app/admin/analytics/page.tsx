@@ -17,8 +17,6 @@ import MetricSection from "@/components/admin/MetricSection";
 import {
   LineChart,
   Line,
-  BarChart,
-  Bar,
   AreaChart,
   Area,
   XAxis,
@@ -28,8 +26,6 @@ import {
   CartesianGrid,
   Legend,
 } from "recharts";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 // --- Types ---
 

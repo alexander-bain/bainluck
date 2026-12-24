@@ -7,7 +7,6 @@ import PageHeader from "@/components/admin/PageHeader";
 import {
   fetchSourceIntelligence,
   SourceIntelligenceData,
-  SourceAccuracy,
   PairwiseDisagreement,
 } from "@/lib/api";
 import CalibrationChart from "@/components/CalibrationChart";

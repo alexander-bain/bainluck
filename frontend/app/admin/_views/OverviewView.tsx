@@ -4,14 +4,11 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import useSWR, { mutate } from "swr";
 import {
   AlertTriangle,
-  BarChart3,
   ChevronDown,
-  CheckCircle2,
   ExternalLink,
   Filter,
   Play,
   RefreshCw,
-  Search,
 } from "lucide-react";
 import AdminAuthNotice from "@/components/admin/AdminAuthNotice";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
@@ -20,40 +17,8 @@ import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
 import PageHeader from "@/components/admin/PageHeader";
 
 import type {
-  DebugSummary,
-  DebugItem,
-  PersonalizationTrace,
-  MissingGroundTruthItem,
-  MissingDbMatch,
-  MissingDbTrace,
-  MissingGroundTruthSummary,
-  EmailGroundTruthDiagnostics,
-  DiscoverDiagnosticRun,
-  DiscoverDiagnosticRunsResponse,
-  DiscoverDiagnosticTrendRun,
-  DiscoverDiagnosticTrendsResponse,
-  DiscoverDiagnosticRow,
-  DiscoverDiagnosticRowsResponse,
-  ExternalCuratorGroundTruthStatus,
-  GroundTruthHealthIssue,
-  GroundTruthHealthReport,
-  GroundTruthHealthResponse,
-  FeedDebugResponse,
   PersonalizationRollup,
-  CandidatePoolTrace,
   DiscoverMarketTrace,
-  HookCoverage,
-  DiscoverEngagementGroup,
-  DiscoverEngagementItem,
-  DiscoverEngagementOpportunity,
-  DiscoverEngagementReviewItem,
-  DiscoverScoreBucket,
-  DiscoverRuntimeConfig,
-  DiscoverLaunchHealthItem,
-  DiscoverReviewDecision,
-  DiscoverEngagementResponse,
-  DiscoverLaunchHealthTrend,
-  DiscoverLaunchHealthTrendsResponse,
 } from "@/components/admin/discover/types";
 import type { PersonalizationFilter, Top50QuickFilter } from "@/components/admin/discover/types";
 import {
@@ -73,27 +38,17 @@ import {
   fetchExternalCuratorGroundTruthStatus,
   fetchGroundTruthHealth,
   triggerExternalCuratorGroundTruthImport,
-  updateDiscoverRuntimeConfig,
-  submitDiscoverReviewDecision,
 } from "@/components/admin/discover/api";
-import { ratioText, formatTargetName, percentText, rateText, signedNumber, rankText, itemHref } from "@/components/admin/discover/utils";
-import { StatCard, DistributionBars, StatusPill, DeltaPill } from "@/components/admin/discover/ui";
+import { ratioText, formatTargetName, signedNumber } from "@/components/admin/discover/utils";
+import { StatCard, DistributionBars, StatusPill } from "@/components/admin/discover/ui";
 import PersonalizationPanel from "@/components/admin/discover/PersonalizationPanel";
 import DiagnosticTrendsPanel from "@/components/admin/discover/DiagnosticTrendsPanel";
 import TracePanel from "@/components/admin/discover/TracePanel";
 import ReviewPathNav from "@/components/admin/discover/ReviewPathNav";
-import ScoreBucketList from "@/components/admin/discover/ScoreBucketList";
-import LaunchHealthTrendPanel from "@/components/admin/discover/LaunchHealthTrendPanel";
-import DenominatorTooltip from "@/components/admin/DenominatorTooltip";
 import DiagnosticRunsPanel from "@/components/admin/discover/DiagnosticRunsPanel";
 import EngagementPanel from "@/components/admin/discover/EngagementPanel";
-import RuntimeActionButton from "@/components/admin/discover/RuntimeActionButton";
-import EngagementList from "@/components/admin/discover/EngagementList";
-import LaunchHealthList from "@/components/admin/discover/LaunchHealthList";
 import LabelEvalTrendPanel from "@/components/admin/discover/LabelEvalTrendPanel";
 import FixableInterestPanel, { issueNumberFromUrl } from "@/components/admin/discover/FixableInterestPanel";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export default function OverviewView() {
   const { secret: submittedSecret } = useAdminAuth();

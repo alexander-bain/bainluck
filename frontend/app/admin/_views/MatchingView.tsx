@@ -9,14 +9,6 @@ import PageHeader from "@/components/admin/PageHeader";
 import MetricSection from "@/components/admin/MetricSection";
 import { AlertTriangle, CheckCircle2, Database, Link2, Unlink } from "lucide-react";
 
-interface SourceCounts {
-  total: number;
-  odds_api: number;
-  espn: number;
-  statpal: number;
-  [key: string]: number;
-}
-
 interface SportAccuracy {
   total: number;
   // sources = TRUE source linkage counts (events carrying external_id / espn_id /

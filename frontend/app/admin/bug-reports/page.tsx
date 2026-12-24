@@ -10,7 +10,6 @@ import { adminFetch } from "@/lib/adminFetch";
 import { adminSection } from "@/lib/adminSections";
 import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
 import PageHeader from "@/components/admin/PageHeader";
-import MetricSection from "@/components/admin/MetricSection";
 
 interface BugReport {
   id: number;
