@@ -1117,7 +1117,9 @@ def test_d5a_digest_and_market_moves_state_the_dated_move(monkeypatch) -> None:
 
 def test_d5b_d5c_an_undated_poll_delta_is_not_served_but_kalshi_is_unchanged(monkeypatch) -> None:
     """A DataGolf leg with a stored 0.05 and nothing banked is not a mover on
-    either surface; the same stored 0.05 on a Kalshi market is served as before."""
+    either surface; the same stored 0.05 on a Kalshi market is served as before in
+    the market moves. The morning email prints the site's movers list (#12652),
+    where a move of any venue needs a dated reading."""
     dg = {
         "tour": "pga", "market_type": "win", "market_tier": 1,
         "deltas": {JORDAN: 0.05},
@@ -1128,9 +1130,7 @@ def test_d5b_d5c_an_undated_poll_delta_is_not_served_but_kalshi_is_unchanged(mon
     asyncio.run(_reset_and_seed([dg, kalshi]))
 
     digest = asyncio.run(_digest())
-    names = {m["outcome"]: m["change"] for m in digest["movers"]}
-    assert "Matthew Jordan" not in names, digest["movers"]
-    assert abs(names["Player 2001"] - 0.05) < 1e-6, digest["movers"]
+    assert digest["movers"] == []
 
     moves = {i["outcome_name"]: i["change_24h"] for i in _market_moves(monkeypatch)}
     assert "Matthew Jordan" not in moves, moves

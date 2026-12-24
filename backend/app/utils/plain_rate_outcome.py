@@ -77,6 +77,36 @@ _PLAIN_MAGNITUDE_BPS: dict[str, float] = {
     "full": 100.0,
 }
 
+# #11620: one answer that names several meetings in a row, one word a meeting:
+# "Pause-Hike-Hike" on "Fed decisions (Oct-Jan)". The venue writes a hyphen or a dash.
+_PATH_STEP_WORDS: dict[str, str] = {
+    "cut": "cut",
+    "hike": "hike",
+    "pause": "no change",
+    "hold": "no change",
+    "no change": "no change",
+}
+_PATH_STEP = "(?:cut|hike|pause|hold|no change)"
+_PATH_RE = re.compile(rf"^{_PATH_STEP}(?:\s*[-–—]\s*{_PATH_STEP})+$", re.IGNORECASE)
+_FED_TITLE_RE = re.compile(r"\b(?:fed|fomc|federal\s+reserve)\b", re.IGNORECASE)
+_MONTH_RE = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+    re.IGNORECASE,
+)
+# The Fed's eight yearly meetings, in order. The third is in April or May and the
+# seventh in October or November, by year (federalreserve.gov, FOMC calendars).
+_FED_MEETING_MONTHS: tuple[tuple[str, ...], ...] = (
+    ("Jan",),
+    ("Mar",),
+    ("Apr", "May"),
+    ("Jun",),
+    ("Jul",),
+    ("Sep",),
+    ("Oct", "Nov"),
+    ("Dec",),
+)
+
 _MARKET_CUT_RE = re.compile(r"\brate\s+cuts?\b|\bcuts?\b", re.IGNORECASE)
 _MARKET_HIKE_RE = re.compile(r"\brate\s+hikes?\b|\bhikes?\b|\bincreases?\b", re.IGNORECASE)
 
@@ -150,6 +180,53 @@ def _infer_count_noun(
     return default_count_noun
 
 
+def _path_meeting_months(
+    market_name: Optional[str], steps: int
+) -> Optional[list[Optional[str]]]:
+    """The month of each of ``steps`` Fed meetings a title spans, or ``None``.
+
+    "Fed decisions (Oct-Jan)" with three steps is October, December and January. A
+    month is printed only when it is certain: ``None`` in the list is a middle meeting
+    whose month changes from year to year. No list at all when the title is not the
+    Fed's, names no span, or spans another number of meetings.
+    """
+    if not market_name or not _FED_TITLE_RE.search(market_name):
+        return None
+    named = [m.group(1)[:3].capitalize() for m in _MONTH_RE.finditer(market_name)]
+    if len(named) != 2:
+        return list(named) if len(named) == steps else None
+    slots = [
+        next(
+            (i for i, months in enumerate(_FED_MEETING_MONTHS) if month in months), None
+        )
+        for month in named
+    ]
+    if None in slots or (slots[1] - slots[0]) % len(_FED_MEETING_MONTHS) + 1 != steps:
+        return None
+    middle = [
+        _FED_MEETING_MONTHS[(slots[0] + step) % len(_FED_MEETING_MONTHS)]
+        for step in range(1, steps - 1)
+    ]
+    return [named[0], *(m[0] if len(m) == 1 else None for m in middle), named[1]]
+
+
+def _plain_rate_path_label(trimmed: str, market_name: Optional[str]) -> Optional[str]:
+    """One answer over several meetings, in plain words (#11620), else ``None``."""
+    if not _PATH_RE.match(trimmed):
+        return None
+    words = [
+        _PATH_STEP_WORDS[step.lower()] for step in re.split(r"\s*[-–—]\s*", trimmed)
+    ]
+    if len(set(words)) == 1:
+        text = f"{words[0]} at {'both' if len(words) == 2 else f'all {len(words)}'} meetings"
+        return text[0].upper() + text[1:]
+    months = _path_meeting_months(market_name, len(words))
+    if months:
+        words = [f"{month or 'then'} {word}" for month, word in zip(months, words)]
+    text = ", ".join(words)
+    return text[0].upper() + text[1:]
+
+
 def plain_rate_outcome_label(
     label: Optional[str],
     *,
@@ -157,6 +234,8 @@ def plain_rate_outcome_label(
     default_count_noun: Optional[str] = None,
 ) -> Optional[str]:
     """Map a venue bps outcome label to plain English, or ``None`` if not a bps move.
+
+    Also a path of several meetings, "Pause-Hike-Hike" (#11620).
 
     Examples::
         "25 bps increase"  -> "Quarter-point increase"
@@ -170,6 +249,9 @@ def plain_rate_outcome_label(
         "1 (25 bps)"       -> "1 cut (quarter point)"  (on a rate-cuts market)
                               "1 hike (quarter point)" (on a rate-hikes market)
                               "1 (quarter point)"      (when market direction is unspecified)
+        "Pause-Hike-Hike"  -> "Oct no change, Dec hike, Jan hike" (on "Fed decisions (Oct-Jan)")
+                              "No change, hike, hike"  (when the title names no meetings)
+        "Cut-Cut-Cut"      -> "Cut at all 3 meetings"
     """
     if not label:
         return None
@@ -187,8 +269,10 @@ def _plain_rate_outcome_label_cached(
     default_count_noun: Optional[str],
 ) -> Optional[str]:
     trimmed = " ".join(label.split())
-    if not trimmed or not _BPS_TOKEN_RE.search(trimmed):
+    if not trimmed:
         return None
+    if not _BPS_TOKEN_RE.search(trimmed):
+        return _plain_rate_path_label(trimmed, market_name)
 
     m_cnt = _COUNT_BPS_PAREN_RE.match(trimmed)
     if m_cnt:

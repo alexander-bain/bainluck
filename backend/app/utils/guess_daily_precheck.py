@@ -26,6 +26,7 @@ from app.utils.guess_daily import (
     _collect_bank_resolution_report,
     _is_draft_edition,
     _recent_frozen_bank_fps,
+    _repair_auto_bank_entry,
     _schedule_market_ids,
     build_daily_pack,
     load_daily_schedule,
@@ -108,6 +109,33 @@ def _step_summary(
             "short_by": max(0, _STEP_PLAYABLE_FLOOR - total_ok),
         }
     return out
+
+
+def _why_midnight_cannot_serve(
+    day_pt: date,
+    entry: Mapping[str, Any],
+    market_details: Mapping[int, Mapping[str, Any]],
+    freeze_at: datetime,
+) -> Optional[str]:
+    """``None`` when midnight can serve ``entry`` as a backup set, else the builder's reason.
+
+    Midnight builds a backup set, swaps spares in when the set breaks a rule, and
+    builds it again (``_repair_or_raise_auto_bank_pack``, ``_try_freeze_written_draft``).
+    Without the swap this check called a set failing that players then got (#16579).
+    """
+    try:
+        build_daily_pack(day_pt, entry, market_details, freeze_at)
+        return None
+    except GuessEditionUnavailableError as exc:
+        first_error = str(exc)
+    repaired = _repair_auto_bank_entry(day_pt, entry, market_details, freeze_at)
+    if repaired is None:
+        return first_error
+    try:
+        build_daily_pack(day_pt, repaired, market_details, freeze_at)
+        return None
+    except GuessEditionUnavailableError as exc:
+        return str(exc)
 
 
 def _format_issue_body(
@@ -285,16 +313,16 @@ async def precheck_tomorrow_daily_pack(
     fallback_ready: Optional[bool] = None
     fallback_error: Optional[str] = None
     if source == "schedule" and kept_draft_entry is not None:
-        try:
-            draft_details = (
-                market_details
-                if market_details is not None
-                else await load_site_market_details(db, _schedule_market_ids(kept_draft_entry))
-            )
-            build_daily_pack(day, kept_draft_entry, draft_details, freeze_at)
+        draft_details = (
+            market_details
+            if market_details is not None
+            else await load_site_market_details(db, _schedule_market_ids(kept_draft_entry))
+        )
+        draft_error = _why_midnight_cannot_serve(day, kept_draft_entry, draft_details, freeze_at)
+        if draft_error is None:
             fallback_ready = True
-        except GuessEditionUnavailableError as draft_exc:
-            fallback_error = f"written_draft:{draft_exc}"
+        else:
+            fallback_error = f"written_draft:{draft_error}"
 
     if fallback_ready is None:
         try:
@@ -311,17 +339,15 @@ async def precheck_tomorrow_daily_pack(
             fallback_ready = False
             fallback_error = "stock_bank_insufficient"
         else:
-            try:
-                bank_details = (
-                    market_details
-                    if market_details is not None
-                    else await load_site_market_details(db, _schedule_market_ids(bank_entry))
-                )
-                build_daily_pack(day, bank_entry, bank_details, freeze_at)
-                fallback_ready = True
-            except GuessEditionUnavailableError as bank_exc:
-                fallback_ready = False
-                fallback_error = str(bank_exc)
+            bank_details = (
+                market_details
+                if market_details is not None
+                else await load_site_market_details(db, _schedule_market_ids(bank_entry))
+            )
+            bank_error = _why_midnight_cannot_serve(day, bank_entry, bank_details, freeze_at)
+            fallback_ready = bank_error is None
+            if bank_error is not None:
+                fallback_error = bank_error
 
     builder_step = _step_from_builder_error(error)
     short_steps = [s for s in _STEP_KEYS if (step_counts.get(s) or {}).get("short_by", 0) > 0]

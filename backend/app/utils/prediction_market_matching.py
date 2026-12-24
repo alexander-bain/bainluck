@@ -18,7 +18,7 @@ from app.utils.name_normalization import (
     expand_city_abbreviations,
     expand_trailing_state_abbrev as _expand_trailing_state_abbrev,
     normalize_name as _normalize_name,
-    normalize_team_name_for_matching as _normalize_for_matching,
+    normalize_team_name_for_matching,
 )
 from app.utils.sport_keys import (
     KALSHI_GAME_TICKER_PREFIXES as _KALSHI_GAME_TICKER_PREFIXES,
@@ -30,6 +30,26 @@ from app.utils.sport_keys import (
 )
 
 logger = logging.getLogger(__name__)
+
+# #13834: one school, two spellings of its state. Our rows print "Hawai'i Rainbow
+# Warriors" (ESPN and the sportsbook feed), Kalshi and Polymarket print "Hawaii",
+# and the two words share no token. So the two-team check refused both venues'
+# markets for every Hawai'i home game and its page said it had none.
+#
+# ONE WORD, not a rule about apostrophes: with every apostrophe dropped, "Queen's
+# Park" reads as the start of "Queens Park Rangers". Hawai'i Hilo and Hawai'i
+# Pacific are other schools and keep the mark, so "Hawaii" still does not reach them.
+_HAWAII_RE = re.compile(r"\bhawai'i\b(?![\s-]+(?:hilo|pacific)\b)")
+
+
+def _normalize_for_matching(name: str) -> str:
+    """The shared name form, with "Hawai'i" read as "Hawaii" (#13834).
+
+    HERE and not in ``name_normalization``, because this module only asks whether a
+    venue's market is about one of our games. The repair that writes a final score
+    reads the shared form, and a spelling list is not the proof it needs (#10599).
+    """
+    return _HAWAII_RE.sub("hawaii", normalize_team_name_for_matching(name))
 
 
 # ── Win-prob blend eligibility ───────────────────────────────────────────────
@@ -1584,6 +1604,12 @@ def _build_venue_spelling_pairs() -> frozenset[tuple[str, str]]:
         if a and b and a != b:
             pairs.add((a, b))
             pairs.add((b, a))
+    # #15983: two listed spellings of one club are that club to each other as well.
+    # "Cal State Bakersfield" and "CSU Bakersfield" are both our "Bakersfield".
+    for venue, ours in VENUE_CLUB_SPELLINGS.items():
+        for other, same in VENUE_CLUB_SPELLINGS.items():
+            if ours == same and venue != other:
+                pairs.add((_normalize_for_matching(venue), _normalize_for_matching(other)))
     return frozenset(pairs)
 
 
@@ -3908,6 +3934,12 @@ _VENUE_PARTNER_SEARCH_TERMS: dict[str, tuple[str, ...]] = (
     _build_venue_partner_search_terms()
 )
 
+#: The two spellings of one school's state, each with the other (#13834).
+_HAWAII_SPELLINGS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bHawaii\b", re.IGNORECASE), "Hawai'i"),
+    (re.compile(r"\bHawai['\u2018\u2019\u02bb]i\b", re.IGNORECASE), "Hawaii"),
+)
+
 
 def _expand_team_search_terms(team: str) -> list[str]:
     """Generate multiple ILIKE-friendly search terms from a team name.
@@ -3921,6 +3953,7 @@ def _expand_team_search_terms(team: str) -> list[str]:
     - City abbreviations ("MIN" → also search "Minnesota")
     - City-only names ("Pittsburgh" → already matches "Pittsburgh Pirates")
     - College "St." abbreviation ("Ball St." → also search "Ball State")
+    - Hawaii with and without its mark ("Hawaii" → also search "Hawai'i")
 
     Returns [original] plus expanded terms.
     """
@@ -3961,6 +3994,14 @@ def _expand_team_search_terms(team: str) -> list[str]:
         expanded = _CITY_ABBREV_TO_NAME.get(team.lower())
         if expanded:
             terms.append(expanded)
+
+    # #13834: our rows print "Hawai'i", Kalshi and Polymarket print "Hawaii", and
+    # neither ILIKE reaches the other. Both spellings, for the short name and the
+    # full one. Only what is LOOKED AT widens; the name gate decides as before.
+    for spelled, other in _HAWAII_SPELLINGS:
+        variant = spelled.sub(other, team)
+        if variant not in terms:
+            terms.append(variant)
 
     # College feeds write a trailing "State" as "St.", and "%Ball St.%" matches
     # no event row that has ever existed. Add the expansion as its own term.

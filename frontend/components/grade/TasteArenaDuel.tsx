@@ -128,25 +128,35 @@ function DuelCardView({
     >
       <div>
         {/* Discover/FuturesCard header grammar */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 rounded-md bg-surface-elevated px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-primary">
-              <span aria-hidden="true">{emoji}</span>
-              <span>{card.category}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-surface-elevated px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-primary">
+              <span aria-hidden="true" className="shrink-0">
+                {emoji}
+              </span>
+              <span className="break-words">{card.category}</span>
             </span>
-            <span className="rounded-md bg-surface-elevated px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-secondary">
+            <span className="shrink-0 rounded-md bg-surface-elevated px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-secondary">
               Card {side}
             </span>
           </div>
-          <span className="shrink-0 text-[11px] font-medium text-text-muted">
+          <span className="min-w-0 break-words text-[11px] font-medium text-text-muted">
             {card.date_line}
           </span>
         </div>
 
         {/* Crisp bold card headline */}
-        <h2 className="mt-3 text-base font-bold leading-snug tracking-tight text-text-primary">
+        <h2 className="mt-3 break-words text-base font-bold leading-snug tracking-tight text-text-primary">
           {card.title}
         </h2>
+        {card.subtitle ? (
+          <p
+            data-testid={`duel-card-${side.toLowerCase()}-subtitle`}
+            className="mt-1.5 break-words text-sm leading-snug text-text-secondary"
+          >
+            {card.subtitle}
+          </p>
+        ) : null}
 
         {card.kind === "binary" ? (
           <div className="mt-4">

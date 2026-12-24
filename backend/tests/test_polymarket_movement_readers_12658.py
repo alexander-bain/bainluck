@@ -145,19 +145,8 @@ class _DB:
         return _Result(next(self.replies))
 
 
-async def test_daily_email_uses_dated_moves_without_sending_an_email():
-    from app.tasks.daily_digest import build_digest_content
-
-    rows = [_outcome(), _outcome(0.15), _outcome(0.12), _outcome(source="kalshi")]
-    digest_rows = [SimpleNamespace(
-        name=row.name, current_probability=row.current_probability,
-        probability_change_24h=row.probability_change_24h, market_name=row.market.name,
-        source=row.market.source, outcome_id=row.id, market_metadata=row.market.market_metadata,
-    ) for row in rows]
-    db = _DB([digest_rows, []])
-    content = await build_digest_content(db)
-    assert [r["change"] for r in content["movers"]] == pytest.approx([0.03, -0.56])
-    assert len(db.calls) == 2
+# The morning email prints the movers list tested above (#12652); its own tests are in
+# test_daily_email_prints_what_is_true_12652.py.
 
 
 @pytest.mark.parametrize("basis,source,probability,expected", [
