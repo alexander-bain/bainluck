@@ -13,6 +13,7 @@ from app.utils import game_cards_label_batch as game
 from app.utils.exceptional_discover_cards import (
     ALLOWED_COMBINATION_GENERATORS,
     clean_reader_option_label,
+    compile_combination_card,
     compile_discover_combination_bundle,
     compile_playable_card_draft,
     compute_non_fresh_salience_boost,
@@ -422,8 +423,10 @@ class TestCompileDiscoverCombinationBundle:
                 },
             ],
         }
-        bundle = compile_discover_combination_bundle(combo)
-        assert bundle["type"] == "bundle"
+        # Which surface may show each one: tests/test_card_surfaces_16373.py.
+        bundle = compile_combination_card(combo)
+        on_discover = bundle["surface"] == "discover"
+        assert bundle["type"] == ("bundle" if on_discover else "game_card")
         assert bundle["story_key"] == "story:awards_season_2027"
         assert bundle["headline"] == "Two big awards calls side by side"
         assert bundle["category"] == "Culture"
@@ -495,7 +498,7 @@ class TestCompileDiscoverCombinationBundle:
         accepted = 0
         for gen in generators:
             for perm in perms:
-                bundle = compile_discover_combination_bundle(
+                bundle = compile_combination_card(
                     {
                         "source_generator": gen,
                         "story_key": "story:synthetic",

@@ -8,6 +8,8 @@
  * first emitted `page_view` after grant. Cleared on denial or consumption.
  */
 
+import type { OutgoingShareSurface } from "../types";
+
 export interface LandingCampaignParams {
   campaign_source?: string;
   campaign_medium?: string;
@@ -16,6 +18,15 @@ export interface LandingCampaignParams {
 
 const LANDING_UTM_SLOT = "bl_644_landing_utm";
 const UTM_VALUE_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
+/**
+ * Pages that only a shared link opens, and the surface that hands that link out
+ * (#14758). A link sent before the shared builder tagged it has no `utm_*`, and a
+ * sent link cannot be changed any more, so its page says where the visit came from.
+ */
+export const SHARE_ONLY_LANDINGS: Readonly<Record<string, OutgoingShareSurface>> = {
+  "/share/my-odds": "my_stuff",
+};
 
 let inMemoryLandingCampaign: LandingCampaignParams | null = null;
 
@@ -73,6 +84,17 @@ export function extractLandingCampaignFromSearch(search: string | undefined | nu
   }
 }
 
+/** The tags an untagged visit to a share-only page would have carried, else null. */
+export function untaggedShareLanding(pathname: string | undefined | null): LandingCampaignParams | null {
+  const path = (pathname ?? "").replace(/\/+$/, "");
+  if (!Object.prototype.hasOwnProperty.call(SHARE_ONLY_LANDINGS, path)) return null;
+  return {
+    campaign_source: "share",
+    campaign_medium: "web",
+    campaign_name: SHARE_ONLY_LANDINGS[path],
+  };
+}
+
 export function captureLandingCampaign(denied: boolean): void {
   if (denied) {
     clearLandingCampaign();
@@ -80,7 +102,9 @@ export function captureLandingCampaign(denied: boolean): void {
   }
   if (typeof window === "undefined") return;
   if (readStoredLandingCampaign() !== null) return;
-  const extracted = extractLandingCampaignFromSearch(window.location?.search);
+  const extracted =
+    extractLandingCampaignFromSearch(window.location?.search) ??
+    untaggedShareLanding(window.location?.pathname);
   if (!extracted) return;
   inMemoryLandingCampaign = extracted;
   try {

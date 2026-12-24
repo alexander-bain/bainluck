@@ -197,6 +197,22 @@ def _edition_block(entry: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def edition_of_page(
+    concept_key: str, competition: dict[str, Any], path: str | Path | None = None
+) -> dict[str, Any] | None:
+    """The calendar edition a DATED page is, or None for a standing page.
+
+    #12430: "The Oscars 2027" holds no date of its own, so its header borrows one
+    from this block. With only `next_edition` to borrow, it would read March 2028
+    from the day after the 2027 ceremony. A page at the competition's own standing
+    key is every edition's page, so it is none of them in particular.
+    """
+    key = _norm(concept_key)
+    if not key or key == _norm(competition.get("standing_concept_key")):
+        return None
+    return next((e for e in load_calendar(path) if _norm(e.get("concept_key")) == key), None)
+
+
 def competition_block(
     concept_key: str, now: datetime | None = None, path: str | Path | None = None
 ) -> dict[str, Any] | None:
@@ -221,6 +237,7 @@ def competition_block(
         "slug": slug,
         "name": row.get("name"),
         "domain": row.get("domain"),
+        "edition": _edition_block(edition_of_page(concept_key, row, path)),
         "next_edition": nxt,
         "last_edition": lst,
     }

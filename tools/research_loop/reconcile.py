@@ -18,6 +18,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .contract_keys import shown_keys
 from .schema import init_warehouse, sha256_json, sha256_text
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1302,11 +1303,16 @@ def reconcile_all_grades(
                         for key in keys:
                             if not isinstance(key, str) or not key.startswith("fun:"):
                                 continue
-                            comparison_keys.add(
-                                (_grader_key(_grader(row)), choice_identity(key))
-                            )
-                            if key in atom_by_key:
-                                exposures.add((_grader(row), atom_by_key[key][0]))
+                            # Record aliases before checking the display. A
+                            # rejected comparison may have no saved display
+                            # to expand when the next catalog arrives.
+                            grader = _grader(row)
+                            for alias in shown_keys(key):
+                                comparison_keys.add(
+                                    (_grader_key(grader), choice_identity(alias))
+                                )
+                                if alias in atom_by_key:
+                                    exposures.add((grader, atom_by_key[alias][0]))
             fields = _comparison_fields(row)
             if fields is None:
                 unverified_choices += 1

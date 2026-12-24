@@ -292,8 +292,142 @@ class TestFingerprintDedupAndDigest:
         import app.tasks as t
         src = inspect.getsource(t.create_github_issue_for_bug_report_task)
         assert "compute_fingerprint" in src
+        assert "same_report_words" in src
         assert "comment_on_issue" in src
         assert "deduped_onto" in src
+
+
+class TestOnlyTheSameReportSharesAnIssue15863:
+    """Two different reports from one screen each open their own issue."""
+
+    # Same screen, same category, and both get the default diagnosis, so the
+    # fingerprint alone cannot tell them apart.
+    _FIRST = "The wave button does nothing after a long press"
+    _DIFFERENT = "Please move the settings gear to the top corner"
+    _SAME_AGAIN = "Wave button does nothing after a long press!"
+
+    def _file_after(self, monkeypatch, *, prior_text, prior_status, new_text):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        import app.tasks as tasks_mod
+        from app.tasks import base as tasks_base
+        from app.tasks import bug_report_github as gh
+
+        def _row(report_id, text, status, ref):
+            return SimpleNamespace(
+                id=report_id,
+                user_id=None,
+                user_email=None,
+                session_id=None,
+                description=text,
+                screenshot_base64=None,
+                app_state={"current_page": "Made Up Tab", "platform": "iOS"},
+                category="ios",
+                status=status,
+                backlog_ref=ref,
+            )
+
+        prior = _row(701, prior_text, prior_status, "#4001")
+        report = _row(702, new_text, "new", None)
+
+        class _FakeDB:
+            async def get(self, _model, report_id):
+                return report if report_id == 702 else None
+
+            async def execute(self, stmt):
+                rows = [prior] if stmt.is_select else []
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+        @asynccontextmanager
+        async def _fake_session():
+            yield _FakeDB()
+
+        async def _no_mail(*_a, **_k):
+            return False
+
+        created, comments = [], []
+        monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+        monkeypatch.setattr(
+            gh, "create_github_issue", lambda *a, **k: created.append(a) or (4002, "I_node")
+        )
+        monkeypatch.setattr(gh, "add_to_project_board", lambda _node: None)
+        monkeypatch.setattr(
+            gh, "comment_on_issue", lambda number, body: comments.append((number, body))
+        )
+        monkeypatch.setattr("app.tasks.bug_report_owner_email.send_owner_bug_report_email", _no_mail)
+        monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+        # The two reports really do share the old fingerprint.
+        assert gh.compute_fingerprint(
+            prior.app_state, prior.category, prior.description
+        ) == gh.compute_fingerprint(report.app_state, report.category, report.description)
+        result = tasks_mod.create_github_issue_for_bug_report_task.run(702)
+        return result, created, comments
+
+    def test_different_words_file_their_own_issue(self, monkeypatch):
+        result, created, comments = self._file_after(
+            monkeypatch, prior_text=self._FIRST, prior_status="new", new_text=self._DIFFERENT
+        )
+        assert result == {"issue_number": 4002, "report_id": 702}
+        assert len(created) == 1
+        assert comments == []
+
+    def test_one_changed_word_that_names_another_thing_files_its_own_issue(self, monkeypatch):
+        result, created, comments = self._file_after(
+            monkeypatch,
+            prior_text="The save button does nothing when I tap it",
+            prior_status="new",
+            new_text="The share button does nothing when I tap it",
+        )
+        assert result == {"issue_number": 4002, "report_id": 702}
+        assert len(created) == 1
+        assert comments == []
+
+    def test_nearly_the_same_words_share_one_issue(self, monkeypatch):
+        result, created, comments = self._file_after(
+            monkeypatch, prior_text=self._FIRST, prior_status="new", new_text=self._SAME_AGAIN
+        )
+        assert result["deduped_onto"] == "#4001"
+        assert created == []
+        assert [number for number, _body in comments] == [4001]
+        # The issue is public: neither report's words are copied into the comment.
+        assert "button" not in comments[0][1].lower()
+
+    def test_a_fault_that_comes_back_opens_a_new_issue(self, monkeypatch):
+        for finished in ("fixed", "actioned"):
+            with monkeypatch.context() as patch:
+                result, created, comments = self._file_after(
+                    patch, prior_text=self._FIRST, prior_status=finished, new_text=self._SAME_AGAIN
+                )
+            assert result == {"issue_number": 4002, "report_id": 702}
+            assert len(created) == 1
+            assert comments == []
+
+    def test_same_report_words(self):
+        from app.tasks.bug_report_github import same_report_words
+
+        assert same_report_words(self._FIRST, self._SAME_AGAIN)
+        assert same_report_words(self._SAME_AGAIN, self._FIRST)
+        assert not same_report_words(self._FIRST, self._DIFFERENT)
+        # Sharing the screen's own words is not enough.
+        assert not same_report_words("chart wrong colours on tab", "chart missing labels on tab")
+        # The same words in another order, or with one more detail, are one report.
+        assert same_report_words(self._FIRST, "After a long press the wave button does nothing")
+        assert same_report_words(self._FIRST, self._FIRST + " on the home page")
+        # Each says something the other does not: another thing, number, moment or answer.
+        for one, other in (
+            ("The save button does nothing when I tap it", "The share button does nothing when I tap it"),
+            ("Question 3 shows the wrong answer", "Question 4 shows the wrong answer"),
+            ("The app closes before the final score", "The app closes after the final score"),
+            ("The chart loads on the game page", "The chart never loads on the game page"),
+            ("The save button works", "The save button doesn't work"),
+        ):
+            assert not same_report_words(one, other), (one, other)
+            assert not same_report_words(other, one), (other, one)
+        # Too short to compare, or no words at all: never folded together.
+        assert not same_report_words("Broken", "Broken")
+        assert not same_report_words(None, None)
+        assert not same_report_words("", self._FIRST)
 
 
 class TestAddToProjectBoard:

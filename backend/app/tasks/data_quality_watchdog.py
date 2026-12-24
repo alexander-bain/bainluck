@@ -84,6 +84,34 @@ WATCHDOG_CHECK_TIMEOUT_MS = 15_000
 #: 50 = 280 s stays inside the soft limit at the worst.
 WATCHDOG_COVERAGE_TIMEOUT_MS = 50_000
 
+#: #12833: the games `odds_api_sparsity` counts, read once by its count and once by
+#: the evidence it files, so the two can never mean different games.
+#:
+#: LISTED is the condition that was missing, for college games. One counts only when
+#: the sportsbook feed lists it: the event carries the feed's own id (32 hex
+#: characters, the shape `matching_reconciliation.anchor_provenance` accepts), or it
+#: has had a sportsbook reading at some time. A college game against a school outside
+#: Division I comes from ESPN's schedule alone and no sportsbook lists it, so nothing
+#: is missing; on 2026-12-23 one such game was the only one of 30 with no prices, and
+#: it rang. In the four big leagues sportsbooks list every game, so one without the
+#: feed's id is the fault itself (a second copy of the game, or one never joined to
+#: the feed) and counts as it always has.
+_SPARSE_LISTED_GAMES = (
+    "FROM events e "
+    "JOIN sports s ON s.id = e.sport_id "
+    "WHERE e.status IN ('live', 'scheduled') "
+    "AND s.key IN ('baseball_mlb', 'basketball_nba', "
+    "              'americanfootball_nfl', 'icehockey_nhl', 'basketball_ncaab') "
+    "AND e.commence_time < NOW() + INTERVAL '1 hour' "
+    "AND e.commence_time > NOW() - INTERVAL '12 hours' "
+    "AND (s.key <> 'basketball_ncaab' "
+    "     OR e.external_id ~ '^[0-9a-f]{32}$' "
+    "     OR EXISTS (SELECT 1 FROM odds_snapshots seen WHERE seen.event_id = e.id)) "
+    "AND (SELECT COUNT(*) FROM odds_snapshots os "
+    "     WHERE os.event_id = e.id "
+    "     AND os.captured_at > NOW() - INTERVAL '48 hours') < 10"
+)
+
 CHECKS: list[dict[str, Any]] = [
     # --- Ingestion freshness (P0) ---
     {
@@ -308,17 +336,16 @@ CHECKS: list[dict[str, Any]] = [
         # the actual Tier-1 leagues (CLAUDE.md SPORT_POLLING_TIERS) and to a
         # recently-active window (started within 12h or starting within 1h) so a
         # genuinely under-covered Tier-1 game is the only thing that fires.
-        "query": (
-            "SELECT COUNT(*) FROM events e "
-            "JOIN sports s ON s.id = e.sport_id "
-            "WHERE e.status IN ('live', 'scheduled') "
-            "AND s.key IN ('baseball_mlb', 'basketball_nba', "
-            "              'americanfootball_nfl', 'icehockey_nhl', 'basketball_ncaab') "
-            "AND e.commence_time < NOW() + INTERVAL '1 hour' "
-            "AND e.commence_time > NOW() - INTERVAL '12 hours' "
-            "AND (SELECT COUNT(*) FROM odds_snapshots os "
-            "     WHERE os.event_id = e.id "
-            "     AND os.captured_at > NOW() - INTERVAL '48 hours') < 10"
+        # #12833: and to college games the sportsbook feed lists (`_SPARSE_LISTED_GAMES`).
+        "query": f"SELECT COUNT(*) {_SPARSE_LISTED_GAMES}",
+        # Which games: a count alone could not be traced a day later (#12833).
+        "context_query": (
+            "SELECT e.id AS event_id, s.key AS league, "
+            "e.away_team_name || ' at ' || e.home_team_name AS game, "
+            "e.commence_time AS starts, "
+            "(SELECT COUNT(*) FROM odds_snapshots n WHERE n.event_id = e.id "
+            " AND n.captured_at > NOW() - INTERVAL '48 hours') AS readings_in_48h "
+            f"{_SPARSE_LISTED_GAMES} ORDER BY e.commence_time, e.id LIMIT 10"
         ),
         "threshold": 0,
         "comparison": "lte",  # value <= threshold means pass (0 sparse events = good)
@@ -341,6 +368,13 @@ CHECKS: list[dict[str, Any]] = [
     # real mid-game stop. This gate also strictly tightens the other sports.
     # status='live' self-gates against off-season false alarms (no live games =>
     # count 0 => pass).
+    #
+    # #1132 (Dec 2026): ESPN's number going quiet is not our reads stopping. On Dec 19
+    # it published no chance for 50 minutes of event 15363915 while we read the game
+    # about once a minute, and the check paged for it. The same pass writes our own
+    # `stat_model` reading, so a game counts only when NEITHER source has been read for
+    # 15 minutes. And "read" is `valid_until`: a value that holds still (halftime, a
+    # rout) keeps its first `captured_at` and only its `valid_until` moves (#7617).
     {
         "name": "espn_capture_gap",
         "query": (
@@ -353,15 +387,16 @@ CHECKS: list[dict[str, Any]] = [
             # ESPN was actively covering this game (>=1 espn snapshot ever) ...
             "AND EXISTS (SELECT 1 FROM win_prob_snapshots wp "
             "     WHERE wp.event_id = e.id AND wp.source = 'espn') "
-            # ... and has now gone silent for 15 min (a real mid-game stop).
-            "AND (SELECT COUNT(*) FROM win_prob_snapshots wp "
-            "     WHERE wp.event_id = e.id AND wp.source = 'espn' "
-            "     AND wp.captured_at > NOW() - INTERVAL '15 minutes') = 0"
+            # ... and our ESPN pass has read nothing for 15 min (a real mid-game stop).
+            "AND NOT EXISTS (SELECT 1 FROM win_prob_snapshots wp "
+            "     WHERE wp.event_id = e.id AND wp.source IN ('espn', 'stat_model') "
+            "     AND GREATEST(wp.captured_at, COALESCE(wp.valid_until, wp.captured_at)) "
+            "         > NOW() - INTERVAL '15 minutes')"
         ),
         "threshold": 0,
         "comparison": "lte",
         "severity": "P1",
-        "message": "A live NBA/NFL/NHL/MLB game ESPN was covering has no ESPN win-probability snapshot in 15 min — live capture gap; its chart will lose the curve (recoverable via backfill_espn_win_prob)",
+        "message": "A live NBA/NFL/NHL/MLB game ESPN was covering has had no reading from our ESPN pass in 15 min (neither ESPN's chance nor our model's) — live capture gap; its chart will lose the curve (recoverable via backfill_espn_win_prob)",
     },
     # --- Output freshness (P1) ---
     #
@@ -850,8 +885,14 @@ def reconcile_alert_issue(
     value: Any,
     diagnosis: str,
     open_issues: Any = None,
+    evidence: str = "",
 ) -> dict:
     """File-or-comment this condition's canonical issue via the shared rail.
+
+    ``evidence`` is the check's ``context_query`` block, already part of
+    ``diagnosis`` for a new issue. A repeat puts it in its comment, because a count
+    alone could not be traced a day later (#12833). It is never written over the
+    issue's own text: people keep status notes there (#4057, #6564).
 
     Returns the rail's result dict; ``action`` is one of ``filed`` /
     ``commented`` / ``dedup_unknown_no_op`` / ``filing_deferred`` /
@@ -883,7 +924,8 @@ def reconcile_alert_issue(
             f"({check.get('comparison', 'gte')}), severity {check['severity']} "
             f"(fingerprint `{fp}`).\n\n"
             f"{check['message']}\n\n"
-            f"Still open — recurrence recorded here rather than filed as a new issue."
+            + (f"{evidence}\n\n" if evidence else "")
+            + "Still open — recurrence recorded here rather than filed as a new issue."
         ),
         open_issues=open_issues,
     )
@@ -1115,7 +1157,9 @@ async def _run_data_quality_watchdog() -> dict[str, Any]:
                 # GitHub Issue — file OR comment on the canonical open issue.
                 issue_number = None
                 try:
-                    res = reconcile_alert_issue(check, value, diagnosis, open_issues=open_issues)
+                    res = reconcile_alert_issue(
+                        check, value, diagnosis, open_issues=open_issues, evidence=context,
+                    )
                     action = res.get("action")
                     issue_number = res.get("issue")
                     stats["results"][check_name]["filing_action"] = action

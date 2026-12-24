@@ -627,6 +627,8 @@ class TestEnforcementScope:
             # #15871 / Call 392: generic market history fills must fail loudly
             # (never silent empty fill on HTTP 410 / venue unavailability).
             "generic_market_history",
+            # #15963: the same for the tournament charts' job.
+            "futures_chart_series",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

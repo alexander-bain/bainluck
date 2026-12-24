@@ -37,6 +37,7 @@ from app.utils.kalshi_empty_book import lone_ask_on_empty_book_sql
 from app.utils.polymarket_empty_book import empty_polymarket_book_sql  # #9083
 from app.utils.prediction_market_matching import (
     COMBAT_FIGHT_WINNER_PREFIXES,
+    OTHER_MATCH_WINNER_PREFIXES,
     TENNIS_MATCH_WINNER_PREFIXES,
 )
 from app.utils.resolution_authority import (
@@ -50,6 +51,12 @@ from app.utils.resolution_authority import (
 from app.utils.kalshi_fabricated_loss import RETRACTION_SOURCE
 from app.utils.kalshi_retention import PROVABLY_PURGED_AGE_DAYS
 from app.utils.box_score_capture import box_is_live_capture
+from app.utils.datagolf_ids import (  # #13985
+    DataGolfId,
+    datagolf_id,
+    parse_datagolf_id,
+    pick_edition,
+)
 from app.utils.price_change_stamp import price_changed_at_value
 from app.utils.soccer_three_way import (  # #1011
     SOCCER_THREE_WAY_CONTRACT,
@@ -2821,6 +2828,10 @@ async def _resolve_kalshi_golf_from_datagolf():
     - _normalize_tournament() for tournament matching
     - _match_key() for player name matching
     - _datagolf_check_placement() for position → is_winner
+
+    #13985: a tournament has the same name every year and this pass writes over any
+    grade it finds, so a market is only read against the leaderboard of the year its own
+    dates name. One with no such year is left as it is, graded or not.
     """
     from app.routes.golf import _normalize_tournament, _match_key
 
@@ -2828,6 +2839,8 @@ async def _resolve_kalshi_golf_from_datagolf():
         "matched_tournaments": 0,
         "resolved_outcomes": 0,
         "no_tournament_match": 0,
+        # #13985: the name matched, but only a leaderboard from another year.
+        "other_year_refused": 0,
         "no_player_match": 0,
         "skipped_type": 0,
         # #8132: a leg already graded by an authority this pass may not
@@ -2842,16 +2855,18 @@ async def _resolve_kalshi_golf_from_datagolf():
             # 1. Build tournament → leaderboard lookup from DataGolf
             dg_result = await session.execute(
                 text("""
-                    SELECT name, market_metadata
+                    SELECT name, commence_time, market_metadata
                     FROM futures_markets
                     WHERE source = 'datagolf'
                       AND status = 'resolved'
                       AND market_metadata IS NOT NULL
+                      AND commence_time IS NOT NULL
                       AND external_id LIKE :pattern
                 """),
                 {"pattern": "%:win"},
             )
-            tournament_leaderboards: dict[str, list] = {}
+            # name → [(first day, leaderboard)], one per year it was played
+            tournament_leaderboards: dict[str, list[tuple]] = {}
             for row in dg_result.all():
                 metadata = row.market_metadata or {}
                 leaderboard = metadata.get("leaderboard")
@@ -2859,7 +2874,9 @@ async def _resolve_kalshi_golf_from_datagolf():
                     continue
                 key = _normalize_tournament(row.name)
                 if key != "other":
-                    tournament_leaderboards[key] = leaderboard
+                    tournament_leaderboards.setdefault(key, []).append(
+                        (row.commence_time, leaderboard)
+                    )
 
             if not tournament_leaderboards:
                 logger.info("Golf cross-ref: no DataGolf tournaments with leaderboards")
@@ -2873,7 +2890,8 @@ async def _resolve_kalshi_golf_from_datagolf():
             # 2. Find stuck Kalshi golf markets (including ones with WRONG is_winner
             # from Pass 2's arbitrary pick — use max(current_prob) < 0.90 as signal)
             kalshi_result = await session.execute(text("""
-                    SELECT fm.id, fm.name, fm.external_id
+                    SELECT fm.id, fm.name, fm.external_id,
+                           fm.commence_time, fm.resolution_date
                     FROM futures_markets fm
                     WHERE fm.source = 'kalshi'
                       AND fm.status = 'resolved'
@@ -2891,11 +2909,17 @@ async def _resolve_kalshi_golf_from_datagolf():
                     stats["skipped_type"] += 1
                     continue
 
-                # Match tournament
+                # Match tournament, then the year of it
                 tournament_key = _normalize_tournament(row.name)
-                leaderboard = tournament_leaderboards.get(tournament_key)
-                if not leaderboard:
+                played = tournament_leaderboards.get(tournament_key)
+                if not played:
                     stats["no_tournament_match"] += 1
+                    continue
+                leaderboard = pick_edition(
+                    played, row.commence_time, row.resolution_date
+                )
+                if leaderboard is None:
+                    stats["other_year_refused"] += 1
                     continue
 
                 stats["matched_tournaments"] += 1
@@ -2981,11 +3005,12 @@ async def _resolve_kalshi_golf_from_datagolf():
 
     logger.info(
         "Golf cross-ref: %d tournaments matched, %d outcomes resolved, "
-        "%d no_tournament, %d no_player, %d skipped_type, "
+        "%d no_tournament, %d other_year_refused, %d no_player, %d skipped_type, "
         "%d protected_legs_refused, %d errors",
         stats["matched_tournaments"],
         stats["resolved_outcomes"],
         stats["no_tournament_match"],
+        stats["other_year_refused"],
         stats["no_player_match"],
         stats["skipped_type"],
         stats["protected_legs_refused"],
@@ -3014,9 +3039,10 @@ async def _resolve_golf_matchups_from_datagolf():
 
     Pipeline:
     1. Find unresolved Kalshi golf markets with H2H or 3-ball in the name
-    2. Group them by tournament using _normalize_tournament()
-    3. For each tournament, find the DataGolf event_id from existing DataGolf markets
-    4. One API call per tournament per book to get matchup data
+    2. Find each tournament's DataGolf event_ids from existing DataGolf markets
+    3. Group them by tournament, using _normalize_tournament(), and by the year their
+       own dates name (#13985: the name and the event_id are the same every year)
+    4. One API call per tournament per book to get that year's matchup data
     5. Match Kalshi outcomes to DataGolf matchup rows using _match_key()
     6. Resolve is_winner from bet_outcome_numeric
 
@@ -3046,7 +3072,8 @@ async def _resolve_golf_matchups_from_datagolf():
         # Step 1: Find unresolved Kalshi golf H2H and 3-ball markets
         async with get_task_session() as session:
             result = await session.execute(text("""
-                    SELECT fm.id, fm.name, fm.external_id, fm.event_id
+                    SELECT fm.id, fm.name, fm.external_id, fm.event_id,
+                           fm.commence_time, fm.resolution_date
                     FROM futures_markets fm
                     WHERE fm.source = 'kalshi'
                       AND fm.status = 'resolved'
@@ -3079,11 +3106,41 @@ async def _resolve_golf_matchups_from_datagolf():
             "Golf matchup resolution: %d unresolved H2H/3-ball markets", len(markets)
         )
 
-        # Step 2: Group markets by tournament
-        tournament_markets: dict[str, list] = {}
+        # Step 2: Build tournament_key → [(first day, (DataGolf id, year))] lookup
+        # from existing resolved DataGolf winner markets in our DB
+        async with get_task_session() as session:
+            dg_result = await session.execute(
+                text("""
+                    SELECT fm.name, fm.external_id, fm.commence_time
+                    FROM futures_markets fm
+                    WHERE fm.source = 'datagolf'
+                      AND fm.status = 'resolved'
+                      AND fm.commence_time IS NOT NULL
+                      AND fm.external_id LIKE :pattern
+                """),
+                {"pattern": "datagolf:%:%:win"},
+            )
+            dg_markets = dg_result.all()
+
+        tourn_to_dg: dict[str, list[tuple[datetime, tuple[DataGolfId, int]]]] = {}
+        for dg_row in dg_markets:
+            dg_tourn_key = _normalize_tournament(dg_row.name or "")
+            if dg_tourn_key == "other":
+                continue
+            dg_event = parse_datagolf_id(dg_row.external_id)
+            if dg_event is not None:
+                tourn_to_dg.setdefault(dg_tourn_key, []).append(
+                    (dg_row.commence_time, (dg_event, dg_row.commence_time.year))
+                )
+
+        # Step 3: Group markets by tournament and the year their own dates name
+        tournament_markets: dict[tuple, list] = {}
         for row in markets:
             tourn_key = _normalize_tournament(row.name or "")
-            tournament_markets.setdefault(tourn_key, []).append(row)
+            dg_info = pick_edition(
+                tourn_to_dg.get(tourn_key, ()), row.commence_time, row.resolution_date
+            )
+            tournament_markets.setdefault((tourn_key, dg_info), []).append(row)
 
         stats["tournaments_grouped"] = len(tournament_markets)
         logger.info(
@@ -3091,52 +3148,27 @@ async def _resolve_golf_matchups_from_datagolf():
             len(tournament_markets),
         )
 
-        # Step 3: Build tournament_key → DataGolf (tour, event_id) lookup
-        # from existing resolved DataGolf winner markets in our DB
-        async with get_task_session() as session:
-            dg_result = await session.execute(
-                text("""
-                    SELECT fm.name, fm.external_id
-                    FROM futures_markets fm
-                    WHERE fm.source = 'datagolf'
-                      AND fm.status = 'resolved'
-                      AND fm.external_id LIKE :pattern
-                """),
-                {"pattern": "datagolf:%:%:win"},
-            )
-            dg_markets = dg_result.all()
-
-        # Map tournament_key → (tour, event_id)
-        tourn_to_dg: dict[str, tuple[str, str]] = {}
-        for dg_row in dg_markets:
-            dg_tourn_key = _normalize_tournament(dg_row.name or "")
-            if dg_tourn_key == "other":
-                continue
-            # Parse external_id: "datagolf:pga:123:win"
-            parts = dg_row.external_id.split(":")
-            if len(parts) >= 4:
-                tourn_to_dg[dg_tourn_key] = (parts[1], parts[2])  # (tour, event_id)
-
         # Step 4: For each tournament, fetch matchup data and resolve
         service = DataGolfAPIService()
         try:
             books_to_try = ["pinnacle", "bet365", "fanduel", "betmgm"]
 
-            for tourn_key, tourn_market_rows in tournament_markets.items():
-                dg_info = tourn_to_dg.get(tourn_key)
+            for (_, dg_info), tourn_market_rows in tournament_markets.items():
                 if not dg_info:
                     stats["no_dg_event"] += len(tourn_market_rows)
                     continue
 
-                tour, event_id = dg_info
+                dg_event, year = dg_info
                 stats["tournaments_with_dg"] += 1
 
                 # Fetch matchup data — try multiple books until we get data
                 matchup_rows = None
                 for book in books_to_try:
                     raw_rows = await service.get_historical_matchups(
-                        tour=tour,
-                        event_id=event_id,
+                        tour=dg_event.tour,
+                        event_id=dg_event.event_id,
+                        # Unasked, DataGolf answers for a year of its own choosing.
+                        year=year,
                         book=book,
                     )
                     stats["api_calls"] += 1
@@ -3388,7 +3420,7 @@ async def _resolve_golf_matchups_from_datagolf():
                               AND fm.event_id IS NOT NULL
                             LIMIT 1
                         """),
-                        {"prefix": f"datagolf:{tour}:{event_id}:%"},
+                        {"prefix": f"{dg_event.prefix}%"},
                     )
                     event_row = event_result.first()
                     if event_row and event_row.event_id:
@@ -3685,8 +3717,13 @@ _SCORE_UNGRADEABLE_FAMILY_RE = re.compile(r"exactmatch$", re.IGNORECASE)
 #:     The exposure is the ~100 rows the venue has NOT settled, against gotcha
 #:     #35's 74-86 day purge — which is precisely the cert's point, and why the
 #:     repair is worth making even though nothing changes today.
+#:
+#: #2460 added a third frozenset to that vocabulary (cricket and darts). It is
+#: read here too, for the reason above; every member ends in `match`, so the
+#: suffix rule already graded them and this changes no verdict.
 _CANONICAL_WINNER_FAMILIES = frozenset(
     COMBAT_FIGHT_WINNER_PREFIXES | TENNIS_MATCH_WINNER_PREFIXES
+    | OTHER_MATCH_WINNER_PREFIXES
 )
 
 
@@ -7242,6 +7279,14 @@ async def _resolve_kalshi_period_props():
     return stats
 
 
+#: #13985: the DataGolf rows (`fm`) whose tournament was played in one calendar year.
+#: The same three dates, in the same order, as `tasks/datagolf.py::edition_rows`.
+_DATAGOLF_PLAYED_IN_SQL = """
+    COALESCE(fm.commence_time, fm.resolution_date, fm.created_at) >= :year_start
+    AND COALESCE(fm.commence_time, fm.resolution_date, fm.created_at) < :year_end
+"""
+
+
 async def _resolve_golf_from_historical_outrights():
     """Resolve DataGolf golf outcomes using historical outrights settlement data.
 
@@ -7252,7 +7297,9 @@ async def _resolve_golf_from_historical_outrights():
     This is MORE authoritative than leaderboard inference because it uses
     the sportsbook's own settlement — no position parsing or cut-line guessing.
 
-    Processes all tours (pga, euro, kft, liv, opp, alt) and years 2025-2026.
+    Processes all tours (pga, euro, kft, liv, opp, alt), this calendar year and last.
+    DataGolf reuses an event id every year, so each year's results only ever grade the
+    rows that began in that year (#13985).
     """
     import asyncio
     from app.services.datagolf_api import DataGolfAPIService
@@ -7290,7 +7337,8 @@ async def _resolve_golf_from_historical_outrights():
         make_cut_codes = ["make_cut", "mc"]
         # Books to try for make_cut (not all books carry all markets)
         books_to_try = ["pinnacle", "bet365", "fanduel", "betmgm"]
-        years = [2026, 2025]
+        this_year = datetime.now(timezone.utc).year
+        years = [this_year, this_year - 1]
 
         for tour in tours:
             # Get event list for this tour
@@ -7315,17 +7363,27 @@ async def _resolve_golf_from_historical_outrights():
                     continue
 
                 stats["events_checked"] += 1
+                year = int(cal_year)
+                played_in = {
+                    "year_start": datetime(year, 1, 1, tzinfo=timezone.utc),
+                    "year_end": datetime(year + 1, 1, 1, tzinfo=timezone.utc),
+                }
 
-                # Check if we have DB markets for this event
+                # Check if we have DB markets for this event in this year
                 async with get_task_session() as session:
                     db_check = await session.execute(
-                        text("""
-                            SELECT COUNT(*) FROM futures_markets
-                            WHERE source = 'datagolf'
-                              AND external_id LIKE :prefix
-                              AND status = 'resolved'
+                        text(f"""
+                            SELECT COUNT(*) FROM futures_markets fm
+                            WHERE fm.source = 'datagolf'
+                              AND (fm.external_id LIKE :plain OR fm.external_id LIKE :dated)
+                              AND {_DATAGOLF_PLAYED_IN_SQL}
+                              AND fm.status = 'resolved'
                         """),
-                        {"prefix": f"datagolf:{tour}:{event_id}:%"},
+                        {
+                            "plain": f"{datagolf_id(tour, event_id, '')}%",
+                            "dated": f"{datagolf_id(tour, event_id, '', year)}%",
+                            **played_in,
+                        },
                     )
                     if db_check.scalar() == 0:
                         stats["skipped_no_db_markets"] += 1
@@ -7344,7 +7402,7 @@ async def _resolve_golf_from_historical_outrights():
                             rows = await service.get_historical_outrights(
                                 tour=tour,
                                 event_id=event_id,
-                                year=int(cal_year) if cal_year else None,
+                                year=year,
                                 market=code,
                                 book=book,
                             )
@@ -7390,21 +7448,25 @@ async def _resolve_golf_from_historical_outrights():
                         continue
 
                     # Match against DB outcomes
-                    market_ext = f"datagolf:{tour}:{event_id}:{market_type}"
                     async with get_task_session() as session:
                         # Load all outcomes for this market at once
                         outcomes_result = await session.execute(
-                            text("""
+                            text(f"""
                                 SELECT fo.id, fo.external_id
                                 FROM futures_outcomes fo
                                 JOIN futures_markets fm ON fm.id = fo.market_id
                                 WHERE fm.source = 'datagolf'
-                                  AND fm.external_id = :ext
+                                  AND fm.external_id IN (:plain, :dated)
+                                  AND {_DATAGOLF_PLAYED_IN_SQL}
                                   AND fm.status = 'resolved'
                                   AND COALESCE(fo.resolution_source, '') NOT IN
                                       ('datagolf_settlement', 'api_settlement')
                             """),
-                            {"ext": market_ext},
+                            {
+                                "plain": datagolf_id(tour, event_id, market_type),
+                                "dated": datagolf_id(tour, event_id, market_type, year),
+                                **played_in,
+                            },
                         )
                         db_outcomes = outcomes_result.all()
 
@@ -7532,13 +7594,10 @@ async def _backfill_datagolf_leaderboards():
                 ext_id = row.external_id  # "datagolf:pga:123:win"
 
                 # Extract tour and event_id from external_id
-                parts = ext_id.split(":")
-                if len(parts) < 4:
+                dg_event = parse_datagolf_id(ext_id)
+                if dg_event is None:
                     stats["errors"].append(f"Bad external_id: {ext_id}")
                     continue
-
-                tour = parts[1]
-                event_id = parts[2]
 
                 # Try to determine the year from commence_time or metadata
                 # DataGolf events use calendar year
@@ -7558,8 +7617,8 @@ async def _backfill_datagolf_leaderboards():
 
                 # Fetch full historical results from DataGolf API
                 historical = await service.get_historical_results(
-                    tour=tour,
-                    event_id=event_id,
+                    tour=dg_event.tour,
+                    event_id=dg_event.event_id,
                     year=year,
                 )
 
@@ -7587,7 +7646,6 @@ async def _backfill_datagolf_leaderboards():
                     full_leaderboard.append(entry)
 
                 # Update ALL market types for this event (win, top_5, top_10, top_20, make_cut)
-                event_prefix = f"datagolf:{tour}:{event_id}:"
                 async with get_task_session() as session:
                     sibling_result = await session.execute(
                         text("""
@@ -7597,7 +7655,7 @@ async def _backfill_datagolf_leaderboards():
                               AND external_id LIKE :prefix
                               AND market_metadata IS NOT NULL
                         """),
-                        {"prefix": f"{event_prefix}%"},
+                        {"prefix": f"{dg_event.prefix}%"},
                     )
                     siblings = sibling_result.all()
 
@@ -7970,10 +8028,11 @@ async def _recover_datagolf_participation(limit: int = 150, deadline: float | No
                 # gotcha #36) must NOT abort the batch or wedge the cursor on the
                 # first bad market forever. Skip + advance.
                 try:
-                    parts = ext_id.split(":")
-                    if len(parts) < 4:
+                    # #13985: DataGolf's own event id. Asked about our dated "14-2021" it
+                    # would answer "no such event", which this pass writes down for good.
+                    dg_event = parse_datagolf_id(ext_id)
+                    if dg_event is None:
                         continue
-                    tour, event_id = parts[1], parts[2]
 
                     # #994: pace BEFORE every request. DataGolf caps at 45 req/min;
                     # the pacing MUST wrap error paths too — invalid-tour (400) and
@@ -7983,7 +8042,7 @@ async def _recover_datagolf_participation(limit: int = 150, deadline: float | No
                     # 40/min, under the cap).
                     await asyncio.sleep(1.5)
                     historical = await service.get_historical_results(
-                        tour=tour, event_id=event_id, year=row.yr,
+                        tour=dg_event.tour, event_id=dg_event.event_id, year=row.yr,
                     )
 
                     if not historical:

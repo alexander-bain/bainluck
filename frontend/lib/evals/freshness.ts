@@ -12,6 +12,7 @@ import cuCoverageRaw from "@/lib/evals/data/cu-coverage.json";
 import cuRepeatabilityRaw from "@/lib/evals/data/cu-repeatability.json";
 import cuScorecardRaw from "@/lib/evals/data/cu-scorecard.json";
 import gapTargetsRaw from "@/lib/evals/data/gap-targets.json";
+import matchingAuditRaw from "@/lib/evals/data/matching-audit-2026-12-23.json";
 import newKindsExamRaw from "@/lib/evals/data/new-kinds-exam-2026-11.json";
 import reviewerResultsRaw from "@/lib/evals/data/reviewer-results-2026-11-06.json";
 import reviewerStudyRaw from "@/lib/evals/data/reviewer-study-2026-11-05.json";
@@ -21,6 +22,7 @@ import siblingExamRaw from "@/lib/evals/data/sibling-family-exam-2026-11.json";
 import watchersRaw from "@/lib/evals/data/watchers-2026-11-06.json";
 import fun852Raw from "@/lib/evals/fun852.json";
 import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
+import { CHANCE_FAILURES } from "@/lib/evals/chanceFailures";
 import { recordedDate } from "@/lib/evals/scoreboard";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
@@ -280,13 +282,35 @@ export function buildDefaultEvalSources(): EvalSourceRecord[] {
     },
     {
       id: "speed",
-      label: "Speed 24h GET log sample",
+      label: "Speed 7-day & 24h GET log read",
       file: "frontend/lib/evals/speed.ts",
       kind: "recurring",
       evidenceDate: asDateString(SPEED_LOG_SAMPLE.truth.asOf),
       producer: "production GET log sample",
       cadenceDays: 7,
       sourceIssue: 14074,
+      ownerLane: "Builder E",
+    },
+    {
+      id: "chance-failures",
+      label: "Main-branch chance failures",
+      file: "frontend/lib/evals/chanceFailures.ts",
+      kind: "recurring",
+      evidenceDate: asDateString(CHANCE_FAILURES.truth.asOf),
+      producer: "backend/scripts/measure_ci_flake_rate.py",
+      cadenceDays: 14,
+      sourceIssue: 12518,
+      ownerLane: "Builder E",
+    },
+    {
+      id: "matching-audit",
+      label: "Full matching check",
+      file: "frontend/lib/evals/data/matching-audit-2026-12-23.json",
+      kind: "recurring",
+      evidenceDate: asDateString((matchingAuditRaw as { measured_at?: unknown }).measured_at),
+      producer: "backend/scripts/audit_event_matching.py --self-check --json",
+      cadenceDays: 14,
+      sourceIssue: 12516,
       ownerLane: "Builder E",
     },
     {

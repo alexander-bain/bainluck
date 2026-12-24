@@ -754,6 +754,8 @@ ENFORCED_TASKS = frozenset({
     "discover_label_eval_snapshot",      # terminal + row_count (complete when > 0, no_work when 0)
     # #15871 / Call 392: a venue "gone" (410) or fetch failure in generic history fill must report failed/partial, never silent empty/complete.
     "generic_market_history",          # terminal + errors
+    # #15963: the same for the tournament charts. Points nobody can read are not "nothing there".
+    "futures_chart_series",            # terminal + errors
 })
 
 

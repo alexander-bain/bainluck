@@ -28,6 +28,7 @@ from app.utils.event_completion import (
     SETTLEABLE_STATUSES,
     UNSTARTED_SETTLEABLE_STATUSES,
     espn_board_date,
+    espn_board_days,
 )
 from app.utils.start_time_authority import provider_may_set_start
 from app.utils.team_binding_invariant import accept_team_binding
@@ -70,6 +71,19 @@ async def _get_dated_scoreboard_for_sport(espn, sport_key: str, board_day: str):
     if groups:
         return await espn.get_scoreboard(sport_key, date=board_day, groups=groups)
     return await espn.get_scoreboard(sport_key, date=board_day)
+
+
+async def _get_dated_boards_for_sport(espn, sport_key: str, board_days):
+    """Every game on ``board_days``: one day, or both a late start may be on (#1132).
+
+    ``None`` only when no board answered. A dark day beside an answered one hides
+    nothing: callers look rows up by ``espn_id``, and a row that is not found is left
+    as it is.
+    """
+    days = (board_days,) if isinstance(board_days, str) else board_days
+    boards = [await _get_dated_scoreboard_for_sport(espn, sport_key, day) for day in days]
+    answered = [board for board in boards if board is not None]
+    return [game for board in answered for game in board] if answered else None
 
 
 def espn_names_match(our_names: list[str], espn_team) -> bool:
@@ -2319,7 +2333,7 @@ async def _settle_authority_stragglers(session, espn, now, stats, update_fields_
     from app.utils.event_completion import (
         EVENT_SUSPENDED,
         authority_board_day_has_rolled,
-        espn_board_date,
+        espn_board_days,
     )
 
     stats["straggler_candidates"] = 0
@@ -2340,7 +2354,7 @@ async def _settle_authority_stragglers(session, espn, now, stats, update_fields_
         )
     )
 
-    groups: dict[tuple[str, str], list] = {}
+    groups: dict[tuple[str, tuple[str, ...]], list] = {}
     for event in result.scalars().all():
         # A row whose board day is still today is already reachable by the
         # ordinary pass; asking again would just spend a request to agree.
@@ -2350,7 +2364,7 @@ async def _settle_authority_stragglers(session, espn, now, stats, update_fields_
         if sport_key not in ESPN_SPORT_MAPPING:
             continue
         groups.setdefault(
-            (sport_key, espn_board_date(event.commence_time)), []
+            (sport_key, espn_board_days(event.commence_time)), []
         ).append(event)
 
     stats["straggler_candidates"] = sum(len(v) for v in groups.values())
@@ -2377,6 +2391,8 @@ async def _ask_boards_by_espn_id(
     place. ``ordered_groups`` is an already-ordered sequence of
     ``((sport_key, board_date), [event, ...])``; each arm decides its own
     candidates and its own order, and neither decides how a board is read.
+    ``board_date`` may be the two days a start just after Eastern midnight can be
+    filed under (#1132); both are read, and the rows are asked about once.
 
     ``allow_unstarted`` is forwarded verbatim to ``update_fields_fn`` and read
     by nobody here. It is part of that collaborator's CONTRACT, stated in this
@@ -2412,9 +2428,10 @@ async def _ask_boards_by_espn_id(
     ``fetch_live_box_scores`` did for #9049.
     """
     asked = []
-    for (sport_key, board_date), events in ordered_groups:
+    for (sport_key, board_days), events in ordered_groups:
+        board_date = board_days if isinstance(board_days, str) else "+".join(board_days)
         try:
-            board = await _get_dated_scoreboard_for_sport(espn, sport_key, board_date)
+            board = await _get_dated_boards_for_sport(espn, sport_key, board_days)
             # The observation clock for every score THIS board writes (#4571).
             # One value per payload, taken at the read, for the same reason the
             # ordinary pass takes one: every row settled below came off this
@@ -2565,8 +2582,6 @@ async def _settle_deep_authority_stragglers(
     """
     from sqlalchemy import update as sql_update
 
-    from app.utils.event_completion import espn_board_date
-
     stats["deep_straggler_candidates"] = 0
     stats["deep_straggler_eligible"] = 0
     stats["deep_straggler_groups"] = 0
@@ -2594,8 +2609,8 @@ async def _settle_deep_authority_stragglers(
     # keeps it testable without a database, which is how every other policy in
     # this module is tested.
     cooldown_floor = now - AUTHORITY_DEEP_STRAGGLER_REASK
-    groups: dict[tuple[str, str], list] = {}
-    asked_by_group: dict[tuple[str, str], datetime] = {}
+    groups: dict[tuple[str, tuple[str, ...]], list] = {}
+    asked_by_group: dict[tuple[str, tuple[str, ...]], datetime] = {}
     never = datetime.min.replace(tzinfo=timezone.utc)
 
     for event in candidates:
@@ -2605,7 +2620,7 @@ async def _settle_deep_authority_stragglers(
         asked = _deep_straggler_asked_at(event, now)
         if asked is not None and asked > cooldown_floor:
             continue
-        key = (sport_key, espn_board_date(event.commence_time))
+        key = (sport_key, espn_board_days(event.commence_time))
         groups.setdefault(key, []).append(event)
         # A group is as stale as its stalest row, so one never-asked row pulls
         # its whole board day forward — the board is fetched once either way.
@@ -2619,8 +2634,13 @@ async def _settle_deep_authority_stragglers(
         return
 
     # Stalest first, then a stable tiebreak so a pass is reproducible.
-    ordered = sorted(groups.items(), key=lambda kv: (asked_by_group[kv[0]], kv[0]))
-    ordered = ordered[:MAX_DEEP_STRAGGLER_BOARDS_PER_PASS]
+    ordered = []
+    boards_left = MAX_DEEP_STRAGGLER_BOARDS_PER_PASS
+    for group in sorted(groups.items(), key=lambda kv: (asked_by_group[kv[0]], kv[0])):
+        boards_left -= len(group[0][1])  # two for a late-night start (#1132)
+        if boards_left < 0:
+            break
+        ordered.append(group)
 
     async def _stamp_asked(events):
         """Advance the queue for every row this pass actually asked about.
@@ -3156,25 +3176,36 @@ async def _process_live_sport(
             commence = getattr(event, "commence_time", None)
             if commence is None:
                 continue
-            day = espn_board_date(commence)
-            if day in boards_by_day:
-                continue
-            try:
-                board = await dated_board_fetcher(sport_key, day)
-            except Exception as e:
-                stats["errors"].append(f"dated_board_{sport_key}_{day}: {str(e)}")
-                board = None
-            # AUTHORITY DARK (`None`) and a genuinely empty slate (`[]`) are
-            # different facts, and this pass acts on neither: it only ever ADDS
-            # candidates, so it has nothing to say when there are none. The
-            # empty list is cached so one dark board is not re-asked per event.
-            if board is None:
-                stats["dated_board_dark"] = stats.get("dated_board_dark", 0) + 1
-            else:
-                stats["dated_board_fetches"] = (
-                    stats.get("dated_board_fetches", 0) + 1
-                )
-            boards_by_day[day] = board or []
+            # One day for almost every game; a start just after Eastern midnight
+            # asks the evening before first and its own day only if the game is
+            # not there (#1132). Same ceiling: two boards a sport. The evening
+            # before is asked for a known ESPN id only, never by names.
+            held = getattr(event, "espn_id", None)
+            for day in espn_board_days(commence) if held else (espn_board_date(commence),):
+                if day not in boards_by_day:
+                    if len(boards_by_day) >= MAX_DATED_BOARDS_PER_SPORT:
+                        break
+                    try:
+                        board = await dated_board_fetcher(sport_key, day)
+                    except Exception as e:
+                        stats["errors"].append(
+                            f"dated_board_{sport_key}_{day}: {str(e)}"
+                        )
+                        board = None
+                    # AUTHORITY DARK (`None`) and a genuinely empty slate (`[]`)
+                    # are different facts, and this pass acts on neither: it only
+                    # ever ADDS candidates, so it has nothing to say when there
+                    # are none. The empty list is cached so one dark board is not
+                    # re-asked per event.
+                    if board is None:
+                        stats["dated_board_dark"] = stats.get("dated_board_dark", 0) + 1
+                    else:
+                        stats["dated_board_fetches"] = (
+                            stats.get("dated_board_fetches", 0) + 1
+                        )
+                    boards_by_day[day] = board or []
+                if any(held and ee.espn_id == held for ee in boards_by_day[day]):
+                    break
 
     def _widened_pool_for(event, *, record_skip=True):
         """(pool, by_id) for one event's own board day, or ``None``.
@@ -3191,26 +3222,31 @@ async def _process_live_sport(
         commence = getattr(event, "commence_time", None)
         if commence is None:
             return None
-        day = espn_board_date(commence)
-        if day not in boards_by_day:
+        days = [day for day in espn_board_days(commence) if day in boards_by_day]
+        if not days:
             if record_skip:
                 stats["dated_board_days_skipped"] = (
                     stats.get("dated_board_days_skipped", 0) + 1
                 )
             return None
 
-        extra = [
-            ee for ee in boards_by_day[day]
-            if not ee.espn_id or ee.espn_id not in espn_by_id
-        ]
+        extra = []
+        by_id = dict(espn_by_id)
+        own_day, held = espn_board_date(commence), getattr(event, "espn_id", None)
+        for day in days:
+            for ee in boards_by_day[day]:
+                # The evening before answers for this game's own id and nothing
+                # else: it may also hold an earlier game of the same two teams.
+                if day != own_day and not (held and ee.espn_id == held):
+                    continue
+                if ee.espn_id:
+                    if ee.espn_id in by_id:
+                        continue
+                    by_id[ee.espn_id] = ee
+                extra.append(ee)
         if not extra:
             return None
-        pool = list(espn_events) + extra
-        by_id = dict(espn_by_id)
-        for ee in extra:
-            if ee.espn_id:
-                by_id[ee.espn_id] = ee
-        return pool, by_id
+        return list(espn_events) + extra, by_id
 
     for event in our_events:
         # A row whose own day's board was fetched is matched against that FULLER
@@ -7726,10 +7762,12 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         bucketless_competitions,
         carried_start,
         generic_sport_keys,
+        kept_page_shows,
         pick_contest_canonical,
         ESPN_ID_RELEASED_TAG_PREFIX,
         released_espn_id,
         replaced_player,
+        same_kind_competitions,
         with_held_competitions,
         authority_write,
         games_line_write,
@@ -7737,6 +7775,7 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         sets_to_win,
         state_contradiction,
     )
+    from app.utils.authority_tennis_names import is_doubles_name
     from app.utils.espn_id_stamp import STAMPED, stamp_espn_id_if_unheld
     from app.utils.event_completion import EVENT_SUSPENDED
     from app.utils.live_state_write import write_row_if_unmoved
@@ -7820,14 +7859,18 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         logger.warning("Tennis ESPN sync: authority dark, both tours failed: %s", errors)
         return {"status": "authority_dark", **stats}
 
-    competitions = espn_tennis.scoreboard_competitions(payloads)
+    # Singles AND doubles (#12450). A doubles match both venues list was two
+    # rows for good, because no pass here ever read the draw it is in.
+    competitions = espn_tennis.scoreboard_competitions(
+        payloads, slugs=espn_tennis.SINGLES_SLUGS + espn_tennis.DOUBLES_SLUGS
+    )
     stats["competitions"] = len(competitions)
     by_id = {c["espn_competition_id"]: c for c in competitions}
 
     if not competitions:
-        # A 200 that mentions no singles competition is an empty answer wearing
-        # a 200 — no tournament today, or a scoreboard that has rolled over.
-        logger.info("Tennis ESPN sync: no singles competitions on the board")
+        # A 200 that mentions no competition is an empty answer wearing a 200
+        # — no tournament today, or a scoreboard that has rolled over.
+        logger.info("Tennis ESPN sync: no competitions on the board")
         return {"status": "no_competitions", **stats}
 
     now = datetime.now(timezone.utc)
@@ -7980,9 +8023,19 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                 # Without it, 58 competitions were claimed by more than one of
                 # our events and the authority write became a channel for
                 # copying the US Open's state onto a Cincinnati row.
+                #
+                # `same_kind_competitions` keeps a doubles row on the doubles
+                # draws and every other row on the singles ones (#12450): a pair
+                # written with full names holds every word of each player's own.
+                ours = [event.home_team_name, event.away_team_name]
                 receipt = anchor_receipt(
-                    [event.home_team_name, event.away_team_name],
-                    generic_competitions if event.id in generic_ids else competitions,
+                    ours,
+                    same_kind_competitions(
+                        ours,
+                        generic_competitions
+                        if event.id in generic_ids
+                        else competitions,
+                    ),
                     our_commence_time=event.commence_time,
                 )
             except Exception as exc:  # noqa: BLE001
@@ -8032,6 +8085,9 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
         # once the canonical holds the id — see `carried_start`.
         carried: dict[int, tuple] = {}
         stats["start_carried_from_ghost"] = 0
+        # Doubles rows left as a page of their own because the kept page could
+        # not show their chance (#12450).
+        stats["doubles_rows_kept_apart"] = 0
 
         def _start_view(row):
             return {
@@ -8071,6 +8127,20 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                     comp, ids, refusal,
                 )
                 continue
+            apart = [
+                g
+                for g in ghost_ids
+                if is_doubles_name(by_event[g].home_team_name)
+                and not kept_page_shows(by_event[canonical_id], by_event[g])
+            ]
+            if apart:
+                ghost_ids = [g for g in ghost_ids if g not in apart]
+                stats["doubles_rows_kept_apart"] += len(apart)
+                logger.info(
+                    "Tennis anchor KEPT APART: ESPN %s events %s — event %s "
+                    "could not show their chance",
+                    comp, apart, canonical_id,
+                )
             resolved[comp] = (canonical_id, ghost_ids)
             start = carried_start(
                 _start_view(by_event[canonical_id]),

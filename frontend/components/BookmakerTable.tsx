@@ -80,13 +80,14 @@ export default function BookmakerTable({
   const activeOdds = oddsWithProbability.filter(
     (b) => b.captured_at && !isStale(b.captured_at)
   );
-  const validHomeProbs = activeOdds
-    .map((b) => b.home_probability)
-    .filter((p): p is number => p !== null);
-  const avgHomeProb =
-    validHomeProbs.length > 0
-      ? validHomeProbs.reduce((a, b) => a + b, 0) / validHomeProbs.length
-      : null;
+  // Each side is averaged from its own column. In a sport with draws the two
+  // sides do not add up to 100%, so the away side is not what the home side leaves.
+  const average = (side: "home_probability" | "away_probability") => {
+    const values = activeOdds.map((b) => b[side]).filter((p): p is number => p !== null);
+    return values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : null;
+  };
+  const avgHomeProb = average("home_probability");
+  const avgAwayProb = average("away_probability");
 
   // #8617 — a sportsbook's projected score is solved from its spread point and
   // total. For baseball that point is the ±1.5 run line, a handicap and not a
@@ -247,7 +248,7 @@ export default function BookmakerTable({
             );
           })}
         </tbody>
-        {avgHomeProb !== null && (
+        {avgHomeProb !== null && avgAwayProb !== null && (
           <tfoot>
             <tr className="bg-charcoal/5 font-semibold">
               <td className="py-3 px-2 sm:px-4 text-graphite">
@@ -270,7 +271,7 @@ export default function BookmakerTable({
               </td>
               <td className="py-3 px-2 sm:px-4 text-center">
                 <div className="font-mono tabular-nums text-graphite">
-                  {((1 - avgHomeProb) * 100).toFixed(1)}%
+                  {(avgAwayProb * 100).toFixed(1)}%
                 </div>
                 {avgProjectedAwayScore !== null && (
                   <div className="text-xs text-text-muted font-normal mt-0.5" title="Projected score">

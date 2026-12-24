@@ -3520,8 +3520,9 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             create_github_issue, format_issue_body, format_issue_title,
             add_to_project_board, is_server_testflight_session_id,
             should_file_individual_issue, compute_fingerprint, comment_on_issue, FRONTEND_URL,
-            resolve_public_report_screen,
+            resolve_public_report_screen, same_report_words,
         )
+        from app.tasks.bug_notifications import BUG_FIXED_EMAIL_STATUSES
         from app.tasks.bug_report_owner_email import send_owner_bug_report_email
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.models.models import BugReport
@@ -3583,10 +3584,11 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 }
 
             # #975: cross-report dedup. If a DIFFERENT report with the same
-            # page+category+diagnosis fingerprint already filed an issue within
-            # the last 7 days, comment on it instead of filing a duplicate (a
-            # recurring bug accretes evidence on one issue, not N). The existing
-            # backlog_ref check only catches the SAME report re-submitted.
+            # page+category+diagnosis fingerprint AND nearly the same words
+            # (#15863) already filed an issue within the last 7 days, comment on
+            # it instead of filing a duplicate (a recurring bug accretes evidence
+            # on one issue, not N). The existing backlog_ref check only catches
+            # the SAME report re-submitted.
             fp = compute_fingerprint(report.app_state, report.category, report.description)
             cutoff = _dt.now(_tz.utc) - _td(days=7)
             recent = await db.execute(
@@ -3605,11 +3607,18 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     continue
                 if compute_fingerprint(prior.app_state, prior.category, prior.description) != fp:
                     continue
+                # #15863: a finished report's issue is closed, so a fault that
+                # comes back opens a new one.
+                if prior.status in BUG_FIXED_EMAIL_STATUSES:
+                    continue
+                if not same_report_words(prior.description, report.description):
+                    continue
                 try:
                     comment_on_issue(
                         int(ref),
                         f"Recurrence: rage-shake report #{report_id} matches this "
-                        f"issue's fingerprint (same page + category + diagnosis). "
+                        f"issue (same page + category + diagnosis, and nearly the "
+                        f"same words). "
                         f"[Admin detail]({FRONTEND_URL}/admin/bug-reports)",
                     )
                 except Exception:
@@ -8349,7 +8358,7 @@ def _run_sports_day_boot_prewarm() -> None:
         from app.tasks.precompute_category_pages import _prewarm_sports_day_upcoming
         from app.utils.task_verdict import FAILED, verdict_for
 
-        summary = asyncio.run(_prewarm_sports_day_upcoming(deadline_s=25.0))
+        summary = run_async(_prewarm_sports_day_upcoming(deadline_s=25.0))
         if isinstance(summary, dict):
             verdict = verdict_for(
                 "precompute_discover_candidate_base",
@@ -10975,13 +10984,15 @@ celery_app.conf.beat_schedule = {
     # #1586 (queue 355): the cliff drain. HOURLY, deliberately — unlike every
     # other backfill here, the work this one does not do today cannot be done
     # at all: ~7,800 Kalshi markets cross the 86-day retention horizon every
-    # week and their price history is deleted upstream. 400/run x 24 = ~9,600
-    # outcomes/day, comfortably ahead of the ~1,100/day expiry rate, so the
-    # at-risk band is reached before it dies rather than after.
+    # week and their price history is deleted upstream.
+    # #14296: 400 -> 1,600 a run. For 510 runs in a row it stopped at exactly 400,
+    # about 190 of its 780 seconds in, while the 25,000 or more still waiting stayed
+    # flat. Now the deadline is what ends a run that has more to do: it saves its
+    # place and the next hour goes on from there.
     "kalshi-cliff-drain": {
         "task": "app.tasks.kalshi_cliff_drain",
         "schedule": crontab(minute=20),  # hourly, off the :00/:15/:30/:45 crowd
-        "kwargs": {"limit": 400},
+        "kwargs": {"limit": 1600},
         "options": {"queue": "background"},
     },
     # live/035: the nightly chart-completeness sweep. 08:40 UTC = 01:40 PDT —

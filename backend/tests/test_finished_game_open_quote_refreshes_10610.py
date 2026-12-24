@@ -164,11 +164,14 @@ class TestThePrimaryWrite:
         ("since_final", "expected_ttl"),
         [
             (timedelta(minutes=10), 30),
-            (timedelta(hours=1), 3600),
+            (timedelta(minutes=59), 30),
+            (timedelta(hours=1), 300),
+            (timedelta(hours=23, minutes=59), 300),
+            (timedelta(hours=24), 3600),
             (timedelta(days=3), 3600),
         ],
     )
-    def test_pending_result_refresh_ends_after_the_first_hour(
+    def test_pending_result_refresh_slows_after_an_hour_and_ends_after_a_day(
         self, since_final, expected_ttl
     ):
         now = datetime(2026, 12, 3, 3, tzinfo=timezone.utc)
@@ -180,6 +183,14 @@ class TestThePrimaryWrite:
         assert gmc.write(7, payload, rc=rc)
         assert rc.ttls[gmc.keys_for(7).primary] == expected_ttl
         assert gmc.stale_serve_ceiling_seconds("completed", payload) == 5 * expected_ttl
+
+    def test_a_late_final_with_every_result_in_keeps_the_hour(self):
+        now = datetime(2026, 12, 3, 3, tzinfo=timezone.utc)
+        body = _body(None)
+        body["spreads"] = [{"resolution_source": "api_settlement", "is_winner": True}]
+        gmc.mark_pending_results_refresh(body, now - timedelta(hours=2), now=now)
+        assert gmc.PENDING_RESULTS_REFRESH_FIELD not in body
+        assert gmc.payload_fresh_ttl("completed", body) == gmc.FRESH_TTL_FINAL
 
     @pytest.mark.parametrize("status", ["live", "scheduled", "in_progress", ""])
     @pytest.mark.parametrize("quote", [_QUOTE, None, _ABSENT])
@@ -422,17 +433,28 @@ class TestTheWholeLadder:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pending_market_is_streamed", [True, False])
 @pytest.mark.parametrize("promoted_from_redis", [True, False])
+@pytest.mark.parametrize(
+    ("first_read_after_final", "expected_ttl"),
+    [(timedelta(seconds=8), 30), (timedelta(hours=2), 300)],
+    ids=["just-finished", "two-hours-later"],
+)
 async def test_ordinary_final_game_response_picks_up_official_grades(
-    monkeypatch, pending_market_is_streamed, promoted_from_redis
+    monkeypatch,
+    pending_market_is_streamed,
+    promoted_from_redis,
+    first_read_after_final,
+    expected_ttl,
 ):
-    """Official grades written after a final must reach ordinary HTTP reads (#14368)."""
+    """Official grades written after a final must reach ordinary HTTP reads (#14368).
+
+    Two hours after the final the page used to keep its old copy for up to an hour."""
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
             return clock.astimezone(tz) if tz else clock.replace(tzinfo=None)
 
     final = Clock(2026, 12, 3, 2, 44, 35, tzinfo=timezone.utc)
-    clock = final + timedelta(seconds=8)
+    clock = final + first_read_after_final
 
     monkeypatch.setattr("time.time", lambda: clock.timestamp())
     monkeypatch.setattr(gmc, "datetime", Clock)
@@ -485,21 +507,55 @@ async def test_ordinary_final_game_response_picks_up_official_grades(
     official = True
     # This fake Redis retains both old slots. The primary read and the mirror
     # must each decline the old bytes, even if written with the old hour TTL.
-    clock += timedelta(seconds=151)
+    clock += timedelta(seconds=5 * expected_ttl + 1)
     updated = await events_route.get_game_markets(7, _Session(), request=request)
     assert json.loads(updated.body)["spreads"] == [
         {"_market_id": 31, "resolution_source": "api_settlement", "is_winner": False}
     ]
     assert builds == 2
-    assert short_ttl == gmc.FRESH_TTL_LIVE
+    assert short_ttl == expected_ttl
     assert redis.ttls[gmc.keys_for(7).primary] == gmc.FRESH_TTL_FINAL
+
+
+@pytest.mark.asyncio
+async def test_a_late_result_is_fetched_behind_the_next_read(monkeypatch):
+    """Six minutes after a build made two hours past the final, an ordinary read is
+    answered at once from the old copy and exactly one new build starts behind it."""
+    now = datetime.now(timezone.utc)
+    body = _body(None)
+    body["spreads"] = [{"resolution_source": None, "is_winner": None}]
+    built_at = now - timedelta(minutes=6)
+    gmc.mark_pending_results_refresh(body, built_at - timedelta(hours=2), now=built_at)
+    rc = _FakeRedis()
+    payload = gmc.stamp(body, source_status="completed", created_at=built_at)
+    _write_both(rc, payload)
+    scheduled = []
+
+    async def _must_not_build(event_id, db):  # pragma: no cover - guard
+        raise AssertionError("the reader must not wait for the build")
+
+    monkeypatch.setattr(gmc, "get_client", lambda: rc)
+    monkeypatch.setattr(events_route, "_build_game_markets", _must_not_build)
+    monkeypatch.setattr(
+        events_route,
+        "_serve_stale_and_refresh",
+        lambda name, rebuild: scheduled.append(name) or True,
+    )
+    served = await events_route.get_game_markets(7, _Session())
+
+    assert served[concept_cache.ENVELOPE_FIELD]["availability"] == "stale_ok"
+    assert scheduled == ["game_markets:7"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("age", "expected_mark", "expected_ttl"),
-    [(timedelta(minutes=10), True, 30), (timedelta(days=3), None, 3600)],
-    ids=["recent-final", "old-final"],
+    [
+        (timedelta(minutes=10), True, 30),
+        (timedelta(hours=2), "late", 300),
+        (timedelta(days=3), None, 3600),
+    ],
+    ids=["recent-final", "late-final", "old-final"],
 )
 async def test_builder_marks_recent_finals_with_ungraded_results(
     monkeypatch, age, expected_mark, expected_ttl
@@ -538,5 +594,5 @@ async def test_builder_marks_recent_finals_with_ungraded_results(
     assert payload["stream_market_ids"] == []
     assert payload["open_winner_quote"] is None
     assert status == "completed"
-    assert payload.get(gmc.PENDING_RESULTS_REFRESH_FIELD) is expected_mark
+    assert payload.get(gmc.PENDING_RESULTS_REFRESH_FIELD) == expected_mark
     assert gmc.payload_fresh_ttl(status, payload) == expected_ttl

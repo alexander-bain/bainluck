@@ -2168,3 +2168,85 @@ class TestHistoricalCutoffRouting14296:
         assert res["run"]["historical_fallback_to_live"] == 0
         assert res["run"]["snapshots_created"] == 0
         assert fakes["service"].candle_calls == []
+
+
+class TestAnHourDoesAnHoursWork14296:
+    """The backlog stayed flat because every run stopped at 400 outcomes, about 190
+    of its 780 seconds in. The deadline should end a run that has more to do."""
+
+    @staticmethod
+    def _scheduled_limit() -> int:
+        from app.tasks import celery_app
+
+        return celery_app.conf.beat_schedule["kalshi-cliff-drain"]["kwargs"]["limit"]
+
+    def test_the_schedule_asks_for_1600_outcomes_an_hour(self):
+        assert self._scheduled_limit() >= 1_600
+
+    @pytest.mark.asyncio
+    async def test_a_full_run_that_meets_its_deadline_saves_its_place(self, monkeypatch):
+        """Each outcome costs its pause and a third of a second for the answer, so 780
+        seconds end the run part way. Nothing it did is lost: the next run starts at the
+        first outcome this one did not reach."""
+        clock = {"now": 0.0}
+
+        async def _pause(seconds, *_args):
+            clock["now"] += seconds + 0.35
+
+        monkeypatch.setattr(drain, "_monotonic", lambda: clock["now"])
+        monkeypatch.setattr(drain.asyncio, "sleep", _pause)
+        limit = self._scheduled_limit()
+        rows = _at_risk_cohort(
+            [(10_000 + i, f"KX-H{i}") for i in range(limit)], age_days=80
+        )
+        archive = {"historical_cutoff": datetime.now(timezone.utc)}
+        first = _install_fakes(
+            monkeypatch, rows=rows, candles_by_ticker={}, markets={}, **archive
+        )
+
+        result = await drain.run_cliff_drain(limit=limit, deadline=780.0)
+
+        seen = result["run"]["outcomes_seen"]
+        assert 400 < seen < limit
+        assert result["terminal"] == "partial"
+        assert result["saturation"]["cap_bound"] is False
+        assert result["saturation"]["at_risk_limit"] == limit * 3 // 4
+        assert first["state"]["cursor_id"] == rows[seen - 1].outcome_id
+
+        second = _install_fakes(
+            monkeypatch,
+            rows=[],
+            candles_by_ticker={},
+            markets={},
+            state=first["state"],
+            **archive,
+        )
+        await drain.run_cliff_drain(limit=limit)
+        (resumed,) = [
+            params
+            for params in second["session"].bound_params
+            if params.get("limit") == limit and "live_upper" not in params
+        ]
+        assert resumed["cursor_id"] == rows[seen - 1].outcome_id
+
+    @pytest.mark.asyncio
+    async def test_a_longer_run_does_not_hold_more_candles(self):
+        rows = _at_risk_cohort([(20_000 + i, f"KX-C{i}") for i in range(95)], age_days=20)
+        asked: list[int] = []
+
+        class _Service:
+            async def get_market_candlesticks_batch(self, tickers, **_kwargs):
+                asked.append(len(tickers))
+                return {t: [{"t": None, "yes_price": 0.4}] for t in tickers}
+
+        fetcher = drain._LiveBatchFetcher(rows, _Service(), None, None)
+        held = []
+        for idx, row in enumerate(rows):
+            batched, candles, error, _ = await fetcher.get(idx, row.resolution_date)
+            assert (batched, error) == (True, None)
+            assert candles == [{"t": None, "yes_price": 0.4}], "each row gets its own"
+            held.append(len(fetcher._prefetched))
+
+        assert sum(asked) == len(rows), "every row is fetched once"
+        assert max(held) < drain.LIVE_CANDLE_BATCH_SIZE
+        assert held[-1] == 0

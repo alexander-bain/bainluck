@@ -35,7 +35,12 @@ from app.utils.guess_rodeo_bank import (
     RodeoBankUnavailableError,
     load_served_rodeo_cards,
 )
-from app.utils.guess_rodeo_rules import resolve_card_cluster, spread_deal
+from app.utils.guess_rodeo_rules import (
+    RODEO_MAX_PER_TOPIC,
+    RODEO_TOPICS,
+    resolve_card_cluster,
+    spread_deal,
+)
 from app.utils.showdown_card_memory import clean_card_ids, split_by_memory
 
 logger = logging.getLogger(__name__)
@@ -48,11 +53,13 @@ SHOWDOWN_PLAY_WINDOW_DAYS = 7
 SHOWDOWN_RETENTION_DAYS = 30
 SHOWDOWN_DAILY_ROUND_CAP = 5_000
 SHOWDOWN_SWEEP_BATCH_SIZE = 6_000
-#: Earlier rounds of a rematch chain that count as seen. The bank serves at most
-#: 120 cards, so twelve rounds of ten cover all of it.
-SHOWDOWN_CHAIN_ROUNDS = 12
+#: A round is dealt from the whole bank, up to 50 cards in each topic. With 120, the
+#: least traded cards of a full bank were never dealt to anyone (#15481).
+SHOWDOWN_BANK_CARDS = RODEO_MAX_PER_TOPIC * len(RODEO_TOPICS)
+#: Earlier rounds of a rematch chain that count as seen: enough to cover the bank.
+SHOWDOWN_CHAIN_ROUNDS = SHOWDOWN_BANK_CARDS // SHOWDOWN_CARDS_PER_ROUND
 #: Cards kept per seat for the round's rematch, and for how long (#16428).
-SHOWDOWN_SEEN_KEPT = 120
+SHOWDOWN_SEEN_KEPT = SHOWDOWN_BANK_CARDS
 SHOWDOWN_SEEN_TTL_SECONDS = SHOWDOWN_PLAY_WINDOW_DAYS * 24 * 3600
 
 _SYSTEM_RNG = random.SystemRandom()
@@ -555,7 +562,9 @@ async def create_showdown_round(
         )
 
     try:
-        served = await load_served_rodeo_cards(db, now_utc=now, limit=120)
+        served = await load_served_rodeo_cards(
+            db, now_utc=now, limit=SHOWDOWN_BANK_CARDS
+        )
         cards_json = _select_round_cards(
             served["cards"],
             histories=[clean_card_ids(payload.seen_card_ids if payload else None)],
@@ -891,7 +900,9 @@ async def create_showdown_rematch(
         *await _kept_seen_cards(int(round_row.id)),
     ]
     try:
-        served = await load_served_rodeo_cards(db, now_utc=now, limit=120)
+        served = await load_served_rodeo_cards(
+            db, now_utc=now, limit=SHOWDOWN_BANK_CARDS
+        )
         cards_json = _select_round_cards(served["cards"], histories=histories)
     except RodeoBankUnavailableError:
         return _no_store_json(

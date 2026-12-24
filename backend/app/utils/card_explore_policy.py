@@ -12,6 +12,10 @@ Two arms, never mixed:
 
 A card is only as good as its weakest option. Every option must clear every
 check, so no average can hide a dull one. Missing facts refuse a card.
+
+Every allowed card also says which surface may show it (``card_surfaces``). Three-way
+and four-way cards are puzzles, for the games only. So is a pair of strangers.
+``discover_slots`` is the only way from here to Discover.
 """
 
 from __future__ import annotations
@@ -22,6 +26,12 @@ from decimal import ROUND_FLOOR, Context, Decimal
 from enum import Enum
 from itertools import pairwise
 
+from app.utils.card_surfaces import (
+    Bridge,
+    Decision,
+    decide,
+    one_claim_at_two_marks,
+)
 from app.utils.exceptional_discover_cards import is_discover_junk_v9
 
 # Hard bounds, inclusive. A policy cannot loosen them. A spread between
@@ -81,6 +91,7 @@ class Reason(str, Enum):
     REPEATED_MARKET = "repeated_market"
     SHARED_STORY = "shared_story"
     SHARED_ENTITY = "shared_entity"
+    MONOTONE_DEADLINE = "monotone_deadline"
     GAP_TOO_SMALL = "gap_too_small"
     BETWEEN_ARMS = "between_arms"
     SPREAD_TOO_WIDE = "spread_too_wide"
@@ -116,6 +127,8 @@ class CardLeg:
     unaided_prior: Decimal | None = None  # what a reader would guess, 0 to 1
     junk_flags: frozenset[str] = frozenset()
     outcome_labels: tuple[str, ...] = ()
+    predicate_family: str = ""
+    deadline_family: str = ""
 
     def __post_init__(self) -> None:
         _unit("probability", self.probability)
@@ -172,6 +185,8 @@ class CardVerdict:
     reasons: tuple[Reason, ...]
     min_gap: Decimal | None = None
     weakest_quality: Decimal | None = None
+    #: Discover or the games. None when the card is refused altogether.
+    surface: Decision | None = None
 
 
 @dataclass(frozen=True)
@@ -181,6 +196,7 @@ class CardSlot:
     tier: DifficultyTier
     min_gap: Decimal
     weakest_quality: Decimal
+    surface: Decision
 
 
 @dataclass(frozen=True)
@@ -235,6 +251,39 @@ def leg_reasons(leg: CardLeg, min_quality: Decimal) -> frozenset[Reason]:
 
 def _overlaps(sets: Sequence[frozenset[str]]) -> bool:
     return len(frozenset().union(*sets)) != sum(map(len, sets))
+
+
+def _is_monotone_deadline_pair(a: CardLeg, b: CardLeg) -> bool:
+    """True when two legs look like the same ladder/threshold/deadline question."""
+    da, db = _norm(a.deadline_family), _norm(b.deadline_family)
+    if da and db and da == db:
+        return True
+    return one_claim_at_two_marks(a.title, b.title)
+
+
+def _allows_fate_paradox(legs: Sequence[CardLeg]) -> bool:
+    """A 2-way pair sharing a subject is allowed only as contrasting fates."""
+    if len(legs) != 2:
+        return False
+    pa, pb = _norm(legs[0].predicate_family), _norm(legs[1].predicate_family)
+    return bool(pa and pb and pa != pb and not _is_monotone_deadline_pair(legs[0], legs[1]))
+
+
+def _surface(legs: Sequence[CardLeg]) -> Decision:
+    """Which surface may show an allowed card.
+
+    Entities are already checked: legs share one only as two fates of one subject.
+    """
+    if len(legs) != 2:
+        return decide("policy_multiway", len(legs))
+    shared = sorted(
+        frozenset(map(_norm, legs[0].entities)) & frozenset(map(_norm, legs[1].entities))
+    )
+    if not shared:
+        return decide("policy_pair", 2)
+    return decide(
+        "policy_pair", 2, bridge=Bridge.SAME_SUBJECT, bridge_name=shared[0]
+    )
 
 
 def _wide_pair_reasons(
@@ -294,7 +343,15 @@ def _evaluate(
     if _overlaps([frozenset({_norm(leg.story_key)}) for leg in legs]):
         reasons.add(Reason.SHARED_STORY)
     if _overlaps([frozenset(map(_norm, leg.entities)) for leg in legs]):
-        reasons.add(Reason.SHARED_ENTITY)
+        if not multiway and _is_monotone_deadline_pair(legs[0], legs[1]):
+            reasons.add(Reason.MONOTONE_DEADLINE)
+        elif not multiway and _allows_fate_paradox(legs):
+            # Contrasting-fate pair on the same subject (#16373, Wave 9's best type).
+            # Shared story, repeated market, cross-card entity overlap, and monotone
+            # deadline/strike ladders remain strictly rejected.
+            pass
+        else:
+            reasons.add(Reason.SHARED_ENTITY)
     if min_gap < MIN_GAP:
         reasons.add(Reason.GAP_TOO_SMALL)
     if not exposure_keys(card).isdisjoint(shown):
@@ -314,7 +371,9 @@ def _evaluate(
     qualities = [leg.quality for leg in legs if leg.quality is not None]
     weakest = min(qualities) if len(qualities) == len(legs) else None
     ordered = tuple(reason for reason in Reason if reason in reasons)
-    return CardVerdict(None if ordered else arm, tier, ordered, min_gap, weakest)
+    if ordered:
+        return CardVerdict(None, tier, ordered, min_gap, weakest)
+    return CardVerdict(arm, tier, (), min_gap, weakest, _surface(legs))
 
 
 def explore_quota(slots: int, policy: CardPolicy = DEFAULT_POLICY) -> int:
@@ -370,6 +429,7 @@ def allocate_slots(
     policy: CardPolicy = DEFAULT_POLICY,
     *,
     prior_slots: int = 0,
+    prior_explore_slots: int | None = None,
     exposed: Collection[str] = frozenset(),
 ) -> Allocation:
     """Fill up to ``total_slots``, with explore never above its share.
@@ -380,10 +440,19 @@ def allocate_slots(
     * No market, story or entity appears on two cards, in either arm.
     * ``prior_slots`` counts slots already given out in the same series, so
       small sets still reach the share over time (15% of a set of 5 is zero).
+    * ``prior_explore_slots`` carries the actual number of exploratory cards
+      already issued in the series. When omitted, prior use is conservatively
+      reserved at ``MAX_EXPLORE_SHARE`` so lowering the rate mid-series pauses
+      new exploration instead of exceeding the cap.
     """
     for name, count in (("total_slots", total_slots), ("prior_slots", prior_slots)):
         if type(count) is not int or count < 0:
             raise ValueError(f"{name} must be a whole number, zero or more")
+    if prior_explore_slots is not None:
+        if type(prior_explore_slots) is not int or prior_explore_slots < 0:
+            raise ValueError("prior_explore_slots must be a whole number, zero or more")
+        if prior_explore_slots > prior_slots:
+            raise ValueError("prior_explore_slots cannot exceed prior_slots")
 
     shown = _shown(exposed)
     allowed: list[CardSlot] = []
@@ -395,6 +464,7 @@ def allocate_slots(
             or verdict.tier is None
             or verdict.min_gap is None
             or verdict.weakest_quality is None
+            or verdict.surface is None
         ):
             rejected.append((card, verdict.reasons))
             continue
@@ -405,6 +475,7 @@ def allocate_slots(
                 verdict.tier,
                 verdict.min_gap,
                 verdict.weakest_quality,
+                verdict.surface,
             )
         )
     allowed.sort(key=_rank)
@@ -413,14 +484,22 @@ def allocate_slots(
         (slot for slot in allowed if slot.arm is Arm.EXPLOIT), total_slots, set()
     )
     explore = [slot for slot in allowed if slot.arm is not Arm.EXPLOIT]
-    turn = explore_quota(prior_slots, policy)
+    if prior_explore_slots is None:
+        prior_explore_used = explore_quota(prior_slots, DEFAULT_POLICY)
+    else:
+        prior_explore_used = prior_explore_slots
+    turn = prior_explore_used
 
     slots: tuple[CardSlot, ...] = ()
     for filled in range(total_slots, 0, -1):
-        wanted = explore_quota(prior_slots + filled, policy) - turn
+        window_allowance = explore_quota(prior_slots + filled, policy) - explore_quota(
+            prior_slots, policy
+        )
+        series_allowance = explore_quota(prior_slots + filled, policy) - prior_explore_used
+        wanted = max(0, min(filled, window_allowance, series_allowance))
         # Fewer explore cards need more exploit cards, which can block more
         # explore cards. `wanted` only falls, so this ends.
-        while filled - wanted <= len(exploit):
+        while 0 <= filled - wanted <= len(exploit):
             kept = exploit[: filled - wanted]
             used = {key for slot in kept for key in exposure_keys(slot.card)}
             found = _take_explore(explore, wanted, used, turn)
@@ -438,3 +517,8 @@ def exploit_pool(
 ) -> tuple[CardSlot, ...]:
     """Slots for the main 8 to 30 point comparison. Explore needs an explicit opt-in."""
     return tuple(slot for slot in slots if include_explore or slot.arm is Arm.EXPLOIT)
+
+
+def discover_slots(slots: Iterable[CardSlot]) -> tuple[CardSlot, ...]:
+    """The slots whose card Discover may show too. The games use every slot."""
+    return tuple(slot for slot in slots if slot.surface.on_discover)

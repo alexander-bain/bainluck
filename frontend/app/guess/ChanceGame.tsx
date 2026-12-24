@@ -6912,12 +6912,24 @@ export default function ChanceGame({
   const retrySave = useCallback(() => {
     if (!groupCode || saveInFlightRef.current || saveStatusRef.current === "pack_changed") return;
     if (isResultOwnerMismatchForCurrentAuth()) return;
+    if (activeRefusedBoardName) {
+      // #15642: a refused name is still waiting for the player's own replacement, so ask for
+      // it (as reopening the page does) and send nothing. A plain retry would save the score
+      // under an automatic "Player NNNN" name. The message on screen stays as it is: the save
+      // that just failed was not refused for its name.
+      setConflictOldName(activeRefusedBoardName.name);
+      setSaveError(
+        (shown) => shown || activeRefusedBoardName.error || "Pick another name to put this score on the board.",
+      );
+      setSaveStatus("conflict");
+      return;
+    }
     localInteractionGenRef.current += 1;
     autoSubmittedRef.current = null;
     setSaveStatus("idle");
     setSaveError(null);
     void submitFinishedPlayers(groupCode, game.here);
-  }, [groupCode, game.here, submitFinishedPlayers, isResultOwnerMismatchForCurrentAuth]);
+  }, [groupCode, game.here, submitFinishedPlayers, isResultOwnerMismatchForCurrentAuth, activeRefusedBoardName]);
 
   const voteFun = useCallback((which: number) => {
     setGame((g) => ({ ...g, here: g.here.map((p, i) => (i === 0 ? { ...p, fun: p.fun === which ? 0 : which } : p)) }));

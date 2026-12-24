@@ -25,7 +25,12 @@
 
 import type { ChampionshipPathEntry, TeamDecidedState, TeamFutureItem } from "@/lib/api";
 import { legendStateLabel } from "@/lib/contenderChart";
-import { decidedState, headlinePathEntry, pickJourneyFuture } from "@/lib/teamSeasonJourney";
+import {
+  decidedState,
+  headlinePathEntry,
+  pickJourneyFuture,
+  shownTier,
+} from "@/lib/teamSeasonJourney";
 
 export interface TeamHeadline {
   /** "Championship", "Conference", "Division", or the path entry's own label. */
@@ -70,9 +75,10 @@ function decidedFraction(state: TeamDecidedState): number {
 /**
  * The word for a season market's tier, on the fallback branch.
  *
- * Only the three tiers `pickJourneyFuture` prefers are named. Anything else
- * reaches this map only when the team has NOTHING in tiers 1/2/4, and then
- * "Championship" is the honest generic — the same default the page shipped.
+ * Only the three tiers `pickJourneyFuture` may answer with are named, and
+ * there is no word for anything else (#11634). "Championship" used to be the
+ * default here, and it printed over a player's award price on the page of a
+ * club that was already out. No word means no top number.
  */
 const TIER_LABEL: Record<number, string> = {
   1: "Championship",
@@ -122,10 +128,12 @@ export function teamHeadline(
   const item = (futures ?? []).find(
     (f) => f.market_id === pick.marketId && f.outcome_id === pick.outcomeId,
   );
+  const label = item ? TIER_LABEL[shownTier(item) ?? 0] : undefined;
+  if (!item || !label) return null;
   return {
-    label: TIER_LABEL[item?.market_tier ?? 1] ?? "Championship",
+    label,
     probability: pick.probability,
-    movement: pick.state ? null : item?.probability_change_24h ?? null,
+    movement: pick.state ? null : item.probability_change_24h ?? null,
     state: pick.state,
   };
 }

@@ -146,8 +146,21 @@ async def _event_cards(db, ids, now):
                 )
         # Opening-only/final-unresolved has no fresh quote, even if history has
         # a last value. The item can clear its price with an explicit disposition.
+        #
+        # #13608: neither has a game with a draw whose three chances the scorer held
+        # back (home, draw and away travel together or not at all). A LIVE one stays
+        # "updated": its score and clock are fresh, and the league and event lists
+        # drop a withheld card whole.
+        held_back = (
+            data.get("status") != "live"
+            and "hero_probability_draw" in data
+            and data["hero_probability_draw"] is None
+        )
         dispositions[f"event-{eid}"] = (
-            "updated" if hero is not None and hero.source in ("blend", "settled")
+            "updated"
+            if hero is not None
+            and hero.source in ("blend", "settled")
+            and not held_back
             else "withheld"
         )
     await enrich_event_team_data(db, items)

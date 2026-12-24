@@ -655,6 +655,23 @@ export async function fetchMyGuessGames(
   return (await resp.json()) as MyGuessGamesResponse;
 }
 
+/** The server takes this many answers per game (`GuessUserGameSaveIn` in guess_sync.py). */
+export const SAVED_ANSWERS_PER_GAME = 200;
+
+/**
+ * A Rodeo run can have more answers than are kept. It goes with its newest ones;
+ * its score, counts and average stay those of the whole run (#15396 row 36).
+ */
+function withNewestAnswers(payload: GuessUserGameSavePayload): GuessUserGameSavePayload {
+  if (payload.answers.length <= SAVED_ANSWERS_PER_GAME) return payload;
+  return {
+    ...payload,
+    answers: payload.answers
+      .slice(-SAVED_ANSWERS_PER_GAME)
+      .map((answer, index) => ({ ...answer, card_index: index })),
+  };
+}
+
 export async function saveMyGuessGame(
   payload: GuessUserGameSavePayload,
   options?: { getToken?: () => Promise<string | null> },
@@ -664,7 +681,7 @@ export async function saveMyGuessGame(
   const resp = await fetch(`${API_URL}/api/guess/me/games`, {
     method: "POST",
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify(withNewestAnswers(payload)),
   });
   if (!resp.ok) {
     return null;
@@ -682,7 +699,7 @@ export async function carryInMyGuessGames(
   const resp = await fetch(`${API_URL}/api/guess/me/games/carry-in`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ games }),
+    body: JSON.stringify({ games: games.map(withNewestAnswers) }),
   });
   if (!resp.ok) {
     return null;

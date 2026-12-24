@@ -12,7 +12,12 @@ import pytest
 
 from datetime import datetime, timezone, timedelta
 
-from app.utils.pulse import PulseDataPoint
+# #14741: before any `app` import, because a module reads the token once, as it loads.
+# A test run on a machine that holds a GitHub token filed a public alarm made of
+# invented numbers. Blank, not removed: a settings-file loader fills in a missing name.
+os.environ["GITHUB_TOKEN"] = ""
+
+from app.utils.pulse import PulseDataPoint  # noqa: E402
 
 
 def pytest_collection_finish(session):
@@ -291,6 +296,17 @@ def _reset_rate_limit_module_state():
     _restore_rate_limit_module_state()
     yield
     _restore_rate_limit_module_state()
+
+
+@pytest.fixture(autouse=True)
+def _no_test_can_file_a_github_issue(monkeypatch):
+    """#14741: every test starts with no GitHub token, whatever the machine holds or
+    an earlier test left behind. A test about filing sets a made-up token of its own
+    and a fake client."""
+    monkeypatch.setenv("GITHUB_TOKEN", "")
+    filing = sys.modules.get("app.tasks.bug_report_github")
+    if filing is not None:
+        monkeypatch.setattr(filing, "GITHUB_TOKEN", "")
 
 
 @pytest.fixture(autouse=True)
