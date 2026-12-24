@@ -35,6 +35,8 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
 from app.utils.live_taste_model import (  # noqa: E402
@@ -45,6 +47,11 @@ from app.utils.live_taste_model import (  # noqa: E402
     hashed_lexical_features,
     score_pair_taste,
 )
+
+try:
+    from .split_guard import story_components  # noqa: E402
+except ImportError:  # pragma: no cover - direct script execution fallback
+    from tools.research_loop.split_guard import story_components  # noqa: E402
 
 FEATURE_NAMES = (
     "familiarity",
@@ -134,6 +141,9 @@ def assign_connected_component_folds(
     for idx, r in enumerate(rows):
         row_node = f"row:{idx}"
         find(row_node)
+        split_cid = str(r.get("split_component_id") or "").strip()
+        if split_cid:
+            union(row_node, f"split_root:{split_cid}")
         cluster = str(r.get("story_cluster_id") or "").strip()
         if cluster:
             union(row_node, f"cluster:{cluster}")
@@ -170,6 +180,25 @@ def load_founder_single_examples(
     uid_expr = "j.judgment_uid" if "judgment_uid" in available_cols else "''"
     graded_at_expr = "j.graded_at" if "graded_at" in available_cols else "''"
     item_key_expr = "j.item_key" if "item_key" in available_cols else "''"
+    atom_cols = {
+        c[1] for c in con.execute("PRAGMA table_info(market_atoms)").fetchall()
+    }
+    enforce_story_components = {"story_cluster_id", "is_sealed_eval"} <= atom_cols
+    blocked_stories: frozenset[str] = frozenset()
+    story_roots: dict[str, str] = {}
+    if enforce_story_components:
+        blocked_stories, story_roots = story_components(con)
+        atom_select_extra = (
+            "a.atom_id AS joined_atom_id, "
+            "a.story_cluster_id AS atom_story_cluster_id, "
+            "a.is_sealed_eval AS atom_is_sealed_eval,"
+        )
+    else:
+        atom_select_extra = (
+            "a.atom_id AS joined_atom_id, "
+            "NULL AS atom_story_cluster_id, "
+            "0 AS atom_is_sealed_eval,"
+        )
     query = f"""
         SELECT
             {uid_expr} AS judgment_uid,
@@ -183,6 +212,7 @@ def load_founder_single_examples(
             j.shown_text_json,
             j.story_cluster_id,
             json_extract(j.atom_ids_json, '$[0]') AS atom_id,
+            {atom_select_extra}
             a.category,
             a.llm_sport_category,
             a.p_market,
@@ -204,6 +234,17 @@ def load_founder_single_examples(
         atom_id = str(r["atom_id"] or "").strip()
         if not atom_id:
             continue
+        split_component_id = ""
+        if enforce_story_components:
+            atom_sc = str(r["atom_story_cluster_id"] or "").strip()
+            if (
+                not r["joined_atom_id"]
+                or r["atom_is_sealed_eval"] != 0
+                or not atom_sc
+                or atom_sc in blocked_stories
+            ):
+                continue
+            split_component_id = str(story_roots.get(atom_sc, atom_sc))
         grade = str(r["canonical_grade"] or "").lower().strip()
         if grade not in VALID_GRADES:
             continue
@@ -224,6 +265,7 @@ def load_founder_single_examples(
                 "volume_24h": r["volume_24h"],
                 "source_count": 1,
                 "story_cluster_id": str(r["story_cluster_id"] or ""),
+                "split_component_id": split_component_id,
                 "atom_id": atom_id,
                 "canonical_grade": grade,
                 "y_playable": 1.0 if grade in PLAYABLE_GRADES else 0.0,
@@ -540,7 +582,6 @@ def main(argv: list[str] | None = None) -> None:
         "version": "live_taste_weights_v1",
         "hash_buckets": HASH_BUCKETS,
         "grader_scope": "founder_only",
-        "grader_id": args.grader_id,
         "text_source": "shown_text_json_only",
         "intercept": round(intercept, 4),
         "feature_weights": {k: round(v, 4) for k, v in w_dense.items()},
@@ -557,8 +598,7 @@ def main(argv: list[str] | None = None) -> None:
         },
         "validation": {
             "grader_scope": "founder_only",
-            "grader_id": args.grader_id,
-            "cv_grouping": "connected_components_cluster_atom_title",
+            "cv_grouping": "story_components_cluster_atom_title",
             "train_rows_single_atom_non_sealed": len(examples),
             "great_rows": n_great,
             "keep_rows": n_keep,

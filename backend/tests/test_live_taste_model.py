@@ -73,10 +73,12 @@ def test_weights_artifact_loads_with_validation_metadata() -> None:
     artifact = load_weights()
     assert artifact["version"] == "live_taste_weights_v1"
     assert artifact["grader_scope"] == "founder_only"
+    assert "grader_id" not in artifact
     assert artifact["text_source"] == "shown_text_json_only"
     val = artifact["validation"]
-    assert val["cv_grouping"] == "connected_components_cluster_atom_title"
-    assert val["train_rows_single_atom_non_sealed"] >= 200
+    assert "grader_id" not in val
+    assert val["cv_grouping"] == "story_components_cluster_atom_title"
+    assert val["train_rows_single_atom_non_sealed"] >= 100
     assert val["shown_text_json_rows"] == val["train_rows_single_atom_non_sealed"]
     assert 0.5 <= val["oof_playable_auc"] <= 1.0
     assert 0.0 <= val["oof_great_auc"] <= 1.0
@@ -342,3 +344,162 @@ def test_daily_opener_prefers_broad_marquee_card_over_nhl_player_prop() -> None:
     assert chosen is not None and len(chosen) == 5
     assert "fp_nhl" not in {fp for fp, _ in chosen}
     assert chosen[0][0] in {"fp_oscars", "fp_openai", "fp_sb"}
+
+
+def test_serialized_artifact_omits_private_grader_marker(tmp_path: Path) -> None:
+    """Coordinator #16551: private grader identifier must never enter serialized JSON."""
+    db_path = tmp_path / "privacy.sqlite"
+    marker = "synthetic_private_marker_88412"
+    t_stamp = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+    atoms = [(f"p{i}", f"Raw {i}", "tech", None, 0.5, 5000.0) for i in range(10)]
+    judgments = [
+        (
+            f"j{i}", t_stamp, f"j{i}", marker, 1, 0, "ordinal_5", "single_atom",
+            "keep" if i % 2 == 0 else "dull",
+            json.dumps({"title": f"Market {i}"}), f"sc{i}", json.dumps([f"p{i}"]), "label_triage",
+        )
+        for i in range(10)
+    ]
+    _make_synthetic_db(db_path, atoms, judgments)
+    out_path = tmp_path / "out.json"
+    trainer.main(["--sqlite", str(db_path), "--grader-id", marker, "--output", str(out_path)])
+    raw = out_path.read_text(encoding="utf-8")
+    parsed = json.loads(raw)
+    assert marker not in raw
+    assert "grader_id" not in parsed
+    assert "grader_id" not in parsed["validation"]
+
+
+def _build_checker_schema_db(
+    path: Path,
+    *,
+    reverse: bool,
+    link_first_entity: bool = True,
+    reserved_eligible: bool = False,
+) -> None:
+    from tools.research_loop.schema import SCHEMA_SQL
+
+    now_dt = datetime.now(UTC)
+    snap_at = (now_dt - timedelta(days=5)).isoformat()
+    graded_at = (now_dt - timedelta(days=2)).isoformat()
+    res_at = (now_dt + timedelta(days=30)).isoformat()
+    con = sqlite3.connect(path)
+    con.executescript(SCHEMA_SQL)
+    con.execute(
+        "INSERT INTO catalog_snapshots VALUES (?,?,?,?,?,?)",
+        ("snap-1", snap_at, "deadbeef", 11, 22, "synthetic"),
+    )
+
+    indices = list(range(10))
+    if reverse:
+        indices.reverse()
+
+    atom_rows = []
+    sem_rows = []
+    judg_rows = []
+    for i in indices:
+        aid = f"a{i}"
+        sc = f"story_{i}"
+        title = f"Synthetic binary proposition number {i}?"
+        atom_rows.append(
+            (
+                aid, "snap-1", 1000 + i, "kalshi", f"ext-{i}", None,
+                "binary_market", title, title, "Rules", "tech", None,
+                0.5, 0.02, 50000.0, 5000.0, 10000.0, 0, None,
+                2, 0.0, 0.5, res_at, 30.0, 0, 0, 1,
+                1, None, 1, None, 1.0, "standard", None, i + 1,
+                f"twin_{i}", f"ent_{i}", sc, None, i % 5, 0,
+            )
+        )
+        sec_ent = None
+        if i <= 2 and link_first_entity:
+            sec_ent = "SharedEntityOne"
+        elif 3 <= i <= 7:
+            sec_ent = "SharedEntityTwo"
+        sem_rows.append((aid, "v1", f"PrimaryEntity{i}", "org", sec_ent))
+        shown = json.dumps({"title": title})
+        judg_rows.append(
+            (
+                f"j_{i}", "synth_grader", 1, graded_at, "snap-1",
+                "label_triage", "synth-slate-1", "synthetic_dev",
+                "ordinal_5", "single_atom", aid,
+                json.dumps([aid]), "[]", json.dumps([1000 + i]),
+                shown, "market", "keep" if i % 2 == 0 else "dull",
+                "keep" if i % 2 == 0 else "dull", 1 if i % 2 == 0 else 0,
+                0, 0, None, 0, 1.0, 1.0, sc, i % 5, 0, 1, "synthetic.json",
+            )
+        )
+
+    # Ungraded reserved market whose primary entity links to a0..a2.
+    atom_rows.append(
+        (
+            "a_reserved", "snap-1", 1999, "kalshi", "ext-reserved", None,
+            "binary_market", "Ungraded reserved proposition?", "Ungraded reserved proposition?",
+            "Rules", "tech", None, 0.5, 0.02, 50000.0, 5000.0, 10000.0, 0, None,
+            2, 0.0, 0.5, res_at, 30.0, 0, 0, 1,
+            1, None, 1, None, 1.0, "standard", None, 11,
+            "twin_reserved", "ent_reserved", "story_reserved", None,
+            0 if reserved_eligible else None,
+            0 if reserved_eligible else 1,
+        )
+    )
+    sem_rows.append(("a_reserved", "v1", "SharedEntityOne", "org", None))
+
+    con.executemany(
+        "INSERT INTO market_atoms VALUES (" + ",".join("?" for _ in range(41)) + ")",
+        atom_rows,
+    )
+    con.executemany(
+        "INSERT INTO atom_semantics (atom_id, model_version, primary_entity, primary_entity_type, secondary_entity) VALUES (?,?,?,?,?)",
+        sem_rows,
+    )
+    con.executemany(
+        "INSERT INTO unified_judgments VALUES (" + ",".join("?" for _ in range(30)) + ")",
+        judg_rows,
+    )
+    con.commit()
+    con.close()
+
+
+def test_story_components_quarantine_and_fold_parity_with_single_engine(
+    tmp_path: Path,
+) -> None:
+    """Checker #16551: exact parity with single_engine admission and split_guard folds."""
+    from tools.research_loop import single_engine, split_guard
+
+    for reverse in (False, True):
+        db = tmp_path / f"quarantine_rev_{int(reverse)}.sqlite"
+        _build_checker_schema_db(db, reverse=reverse, link_first_entity=True, reserved_eligible=False)
+        con = sqlite3.connect(db)
+        se_ds = single_engine.load_training_dataset(con, include_sealed=False, grader_id="synth_grader")
+        _blocked, roots = split_guard.story_components(con)
+        con.close()
+        pr_rows = trainer.load_founder_single_examples(db, grader_id="synth_grader")
+        assert len(se_ds["items"]) == 7
+        assert len(pr_rows) == 7
+        assert {r["atom_id"] for r in pr_rows} == {f"a{i}" for i in range(3, 10)}
+        # a3..a7 share one connected component in split_guard AND receive one CV fold in trainer.
+        assert len({roots[f"story_{i}"] for i in range(3, 8)}) == 1
+        assert len({r["fold"] for r in pr_rows if r["atom_id"] in {f"a{i}" for i in range(3, 8)}}) == 1
+
+        # Fitted artifact also reports exactly 7 rows.
+        out_fit = tmp_path / f"fit_rev_{int(reverse)}.json"
+        trainer.main(["--sqlite", str(db), "--grader-id", "synth_grader", "--output", str(out_fit)])
+        fitted = json.loads(out_fit.read_text(encoding="utf-8"))
+        assert fitted["validation"]["train_rows_single_atom_non_sealed"] == 7
+
+    # Control 1: removing the entity link restores agreement at 10.
+    db_unlink = tmp_path / "unlinked.sqlite"
+    _build_checker_schema_db(db_unlink, reverse=False, link_first_entity=False, reserved_eligible=False)
+    con = sqlite3.connect(db_unlink)
+    assert len(single_engine.load_training_dataset(con, include_sealed=False, grader_id="synth_grader")["items"]) == 10
+    con.close()
+    assert len(trainer.load_founder_single_examples(db_unlink, grader_id="synth_grader")) == 10
+
+    # Control 2: making the ungraded market eligible restores agreement at 10.
+    db_elig = tmp_path / "eligible.sqlite"
+    _build_checker_schema_db(db_elig, reverse=False, link_first_entity=True, reserved_eligible=True)
+    con = sqlite3.connect(db_elig)
+    assert len(single_engine.load_training_dataset(con, include_sealed=False, grader_id="synth_grader")["items"]) == 10
+    con.close()
+    assert len(trainer.load_founder_single_examples(db_elig, grader_id="synth_grader")) == 10
