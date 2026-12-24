@@ -8,8 +8,9 @@
   (#14522 / #10230) strictly ahead of title cleanup, while applying two
   non-conflicting reader improvements:
   1. Stably demoting literal fill-in-the-blank template stems (``___``) only
-     within identical ``(sport_cohort, decided_band)`` slots in both
-     ``prioritize_window`` and ``promote_market``.
+     within consecutive runs sharing the same ``(sport_cohort, decided_band)``
+     on first-page ``promote_market`` after top-10 page selection (leaving
+     ``prioritize_window`` untouched for non-alias queries).
   2. Promoting exact major-league pro clubs ahead of college and other matched
      teams on every game page (``_order_teams``) without dropping any matched team.
 """
@@ -19,7 +20,6 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections import defaultdict
 from datetime import UTC, datetime
 
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
@@ -189,33 +189,29 @@ def _decided_band(item: object) -> int:
     return 0
 
 
-def _demote_template_stems_in_cohorts(items: list) -> list:
-    """Stably demote ``___`` template stems only within identical (sport, band) slots."""
-    if len(items) < 2:
+def _demote_template_stems_in_consecutive_runs(items: list) -> list:
+    """Stably demote ``___`` template stems inside consecutive (sport, band) runs."""
+    n = len(items)
+    if n < 2:
         return items
-    groups: dict[tuple[str, int], list[int]] = defaultdict(list)
-    for i, item in enumerate(items):
-        groups[(_sport_cohort(item), _decided_band(item))].append(i)
-
     out: list | None = None
-    for indices in groups.values():
-        if len(indices) < 2:
-            continue
-        clean_idx = [
-            i for i in indices if not _is_template_fragment(str(_item_field(items[i], "name") or ""))
-        ]
-        stem_idx = [
-            i for i in indices if _is_template_fragment(str(_item_field(items[i], "name") or ""))
-        ]
-        if not clean_idx or not stem_idx:
-            continue
-        reordered = clean_idx + stem_idx
-        if reordered == indices:
-            continue
-        if out is None:
-            out = list(items)
-        for slot, src in zip(indices, reordered):
-            out[slot] = items[src]
+    start = 0
+    while start < n:
+        cohort = (_sport_cohort(items[start]), _decided_band(items[start]))
+        end = start + 1
+        while end < n and (_sport_cohort(items[end]), _decided_band(items[end])) == cohort:
+            end += 1
+        if end - start >= 2:
+            run = items[start:end]
+            clean = [x for x in run if not _is_template_fragment(str(_item_field(x, "name") or ""))]
+            stems = [x for x in run if _is_template_fragment(str(_item_field(x, "name") or ""))]
+            if clean and stems:
+                reordered = clean + stems
+                if any(a is not b for a, b in zip(run, reordered)):
+                    if out is None:
+                        out = list(items)
+                    out[start:end] = reordered
+        start = end
     return items if out is None else out
 
 
@@ -286,33 +282,30 @@ def headline(query: str, cards: list[dict], *, dropdown: bool = False) -> dict |
 
 
 def prioritize_window(markets: list, expanded: list) -> list:
-    """Reorder alias headline or stably demote template stems within (sport, band) cohorts."""
+    """Reorder alias headline only; leave non-alias window selection intact."""
     query = _normalize_query(" ".join(term for term, _ in expanded))
-    if len(markets) < 2 or not query:
+    if len(markets) < 2 or not query or not _is_alias_query(query):
         return markets
 
-    if _is_alias_query(query):
-        cards = []
-        for m in markets:
-            expiry = getattr(m, "resolution_date", None)
-            cards.append(
-                {
-                    "id": getattr(m, "id", None),
-                    "name": getattr(m, "name", None),
-                    "status": getattr(m, "status", None),
-                    "market_tier": getattr(m, "market_tier", None),
-                    "resolution_date": expiry.isoformat()
-                    if isinstance(expiry, datetime)
-                    else expiry,
-                }
-            )
-        winner = headline(query, cards)
-        if winner is None or winner is cards[0]:
-            return markets
-        index = cards.index(winner)
-        return [markets[index], *markets[:index], *markets[index + 1 :]]
-
-    return _demote_template_stems_in_cohorts(markets)
+    cards = []
+    for m in markets:
+        expiry = getattr(m, "resolution_date", None)
+        cards.append(
+            {
+                "id": getattr(m, "id", None),
+                "name": getattr(m, "name", None),
+                "status": getattr(m, "status", None),
+                "market_tier": getattr(m, "market_tier", None),
+                "resolution_date": expiry.isoformat()
+                if isinstance(expiry, datetime)
+                else expiry,
+            }
+        )
+    winner = headline(query, cards)
+    if winner is None or winner is cards[0]:
+        return markets
+    index = cards.index(winner)
+    return [markets[index], *markets[:index], *markets[index + 1 :]]
 
 
 def _order_teams(query: str, teams: list) -> list:
@@ -377,7 +370,7 @@ def promote_market(payload: dict) -> dict:
         return out
 
     if not _is_alias_query(norm_query):
-        new_cards = _demote_template_stems_in_cohorts(cards)
+        new_cards = _demote_template_stems_in_consecutive_runs(cards)
         if new_cards is not cards:
             out = {**out, "futures": new_cards}
         return out

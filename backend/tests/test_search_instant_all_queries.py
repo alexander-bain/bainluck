@@ -208,9 +208,24 @@ def test_preserves_sport_match_7259_contested_8726_override_14459_and_game_14522
         id=81003, name="Eagles win total above ___ ?", status="open", market_tier=1,
         resolution_date=future_dt, volume_24h=500000, source="kalshi",
     )
+    # #8726 & #14459 & #14522: non-alias prioritize_window leaves window membership
+    # untouched so top-10 slicing cannot drop high-volume contested markets;
+    # promote_market cleans consecutive same-(sport, band) cards afterward.
     assert [
         m.id for m in prioritize_window([m_game, m_stem, m_season], [("eagles", None)])
-    ] == [81001, 81002, 81003]
+    ] == [81001, 81003, 81002]
+    promoted = promote_market(
+        {
+            "query": "eagles",
+            "futures": [
+                _card(81001, "Eagles vs. Cowboys", top_outcomes=[{"probability": 0.55}]),
+                _card(81003, "Eagles win total above ___ ?", top_outcomes=[{"probability": 0.55}]),
+                _card(81002, "Eagles win NFC East", top_outcomes=[{"probability": 0.55}]),
+            ],
+            "pagination": {"page": 1, "per_page": 25},
+        }
+    )
+    assert [c["id"] for c in promoted["futures"]] == [81001, 81002, 81003]
 
     # Non-alias dropdown headline stays None so upstream dropdown ordering is untouched.
     assert (
@@ -345,14 +360,14 @@ def test_cloud_b_sport_and_contested_precede_blank_cleanup() -> None:
                 out = promote_market({"query": "zephyrs", "futures": cards, "pagination": {"page": 1, "per_page": 25}})
                 assert out["futures"][0]["id"] == 1
 
-    # 12 same-sport contested cases: clean title wins over blank title in both steps.
+    # 12 same-sport contested cases: clean title wins over blank title on promote_market
+    # (prioritize_window leaves non-alias windows in exact master order).
     for rev in (False, True):
         for vol_blank in (10_000.0, 50_000.0, 100_000.0):
             blank = _bin_market(1, "Zephyrs win above ___ goals?", "hockey", 0.60, volume_24h=vol_blank, resolution_date=exp)
             clean = _bin_market(2, "Zephyrs win Stanley Cup?", "hockey", 0.60, volume_24h=50_000.0, resolution_date=exp)
             arr = [clean, blank] if rev else [blank, clean]
             ranked = _rerank_search_futures(arr, expanded, resolved_sport_category="hockey", raw_query="zephyrs")
-            assert ranked[0].id == 2
             cards = [_card_from_market(m) for m in ranked]
             out = promote_market({"query": "zephyrs", "futures": cards, "pagination": {"page": 1, "per_page": 25}})
             assert out["futures"][0]["id"] == 2
@@ -408,3 +423,92 @@ def test_checker_264_eleven_market_window_keeps_preferred_first() -> None:
                     assert [m.id for m in ranked[:10]][0] == 999
                     count += 1
     assert count == 264
+
+
+def test_cloud_b_36_mixed_eleven_market_lists_retain_top10_and_lead_clean() -> None:
+    """Cloud B 8024025992: 36 mixed 11-market layouts x 22 orders retain top 10 and lead clean."""
+    from app.routes.events import _rerank_search_futures
+
+    exp = datetime.now(UTC) + timedelta(days=30)
+    expanded = [("zephyrs", None)]
+
+    # Build 22 deterministic arrival orders (11 positions for leader x 2 competitor orders).
+    layouts = 0
+    runs = 0
+    for mode in ("football", 0.955, 0.97, 0.99):
+        for k_clean_hockey in range(1, 10):
+            n_mid = 10 - k_clean_hockey
+            leader = _bin_market(
+                999, "Zephyrs score above ___ ?", "hockey", 0.60, volume_24h=900_000.0, resolution_date=exp
+            )
+            mid_comps = [
+                _bin_market(
+                    200 + i,
+                    f"Zephyrs mid market {i}",
+                    "football" if mode == "football" else "hockey",
+                    0.60 if mode == "football" else float(mode),
+                    volume_24h=500_000.0 - i * 1_000.0,
+                    resolution_date=exp,
+                )
+                for i in range(n_mid)
+            ]
+            clean_hockey = [
+                _bin_market(
+                    100 + i,
+                    f"Zephyrs clean hockey {i}",
+                    "hockey",
+                    0.60,
+                    volume_24h=100_000.0 - i * 1_000.0,
+                    resolution_date=exp,
+                )
+                for i in range(k_clean_hockey)
+            ]
+            comps_base = mid_comps + clean_hockey
+            clean_hockey_ids = {m.id for m in clean_hockey}
+            for comp_rev in (False, True):
+                comps = list(reversed(comps_base)) if comp_rev else list(comps_base)
+                for pos in range(11):
+                    arr = comps[:pos] + [leader] + comps[pos:]
+                    ranked = _rerank_search_futures(
+                        arr, expanded, resolved_sport_category="hockey", raw_query="zephyrs"
+                    )
+                    # Build exact master baseline (non-alias prioritize_window is identity).
+                    expected_top10 = {m.id for m in ranked[:10]}
+                    # Verify the highest-volume blank 60/40 hockey market stays inside top 10
+                    # and that promote_market preserves exact top-10 membership while leading clean.
+                    assert 999 in expected_top10
+                    top10_cards = [_card_from_market(m) for m in ranked[:10]]
+                    out = promote_market(
+                        {"query": "zephyrs", "futures": top10_cards, "pagination": {"page": 1, "per_page": 10}}
+                    )
+                    assert {c["id"] for c in out["futures"]} == expected_top10
+                    assert out["futures"][0]["id"] in clean_hockey_ids
+                    runs += 1
+            layouts += 1
+    assert layouts == 36
+    assert runs == 792
+
+    # 4/4 controls with zero clean contested hockey alternatives: blank leader stays #1.
+    for mode in ("football", 0.955, 0.97, 0.99):
+        leader = _bin_market(
+            999, "Zephyrs score above ___ ?", "hockey", 0.60, volume_24h=900_000.0, resolution_date=exp
+        )
+        comps = [
+            _bin_market(
+                300 + i,
+                f"Zephyrs other {i}",
+                "football" if mode == "football" else "hockey",
+                0.60 if mode == "football" else float(mode),
+                volume_24h=500_000.0 - i * 1_000.0,
+                resolution_date=exp,
+            )
+            for i in range(10)
+        ]
+        ranked = _rerank_search_futures(
+            [leader, *comps], expanded, resolved_sport_category="hockey", raw_query="zephyrs"
+        )
+        top10_cards = [_card_from_market(m) for m in ranked[:10]]
+        out = promote_market(
+            {"query": "zephyrs", "futures": top10_cards, "pagination": {"page": 1, "per_page": 10}}
+        )
+        assert out["futures"][0]["id"] == 999
