@@ -1719,3 +1719,52 @@ def test_preview_field_placeholder_still_needs_open_quotes(fault):
     else:
         quote["probability"] = 0 if fault == "zero" else 1
     assert not render(bundle)["fits"]
+
+
+def test_sourced_portraits_require_the_full_name_and_keep_their_own_picture():
+    import json
+
+    from app.utils.container_machinery import (
+        _VERIFIED_ART_PATH,
+        SubjectArtResolver,
+        art_subject_mismatch_reason,
+    )
+
+    entries = json.loads(_VERIFIED_ART_PATH.read_text(encoding="utf-8"))["entries"]
+    portraits = [
+        entry
+        for entry in entries
+        if entry.get("tmdb_person_id") and entry.get("source_page")
+    ]
+    assert len(portraits) >= 4
+    resolver = SubjectArtResolver()
+    for entry in portraits:
+        assert entry["source_page"] == (
+            f"https://www.themoviedb.org/person/{entry['tmdb_person_id']}"
+        )
+        assert entry["credit"] == "TMDB"
+        assert entry["url"].startswith("https://image.tmdb.org/t/p/")
+        for alias in entry["aliases"]:
+            art = resolver.resolve(alias)
+            assert art["url"] == entry["url"]
+            assert art_subject_mismatch_reason([alias], art, resolver=resolver) is None
+            surname = alias.split()[-1]
+            for wrong in (surname, f"Inventedrelative {surname}"):
+                assert resolver.resolve(wrong).get("url") != art["url"]
+                assert art_subject_mismatch_reason([wrong], art, resolver=resolver)
+
+    bundle = grouped()
+    outcomes = bundle["data"]["items"][0]["data"]["top_outcomes"]
+    for row, entry in zip(outcomes, portraits[:3], strict=True):
+        row["name"] = entry["aliases"][0]
+    card = render(bundle, resolver=resolver)["kit_card"]
+    assert card["variant"] == "casting_sheet"
+    pictures = [
+        mark["url"]
+        for item in card["body"]["items"]
+        for mark in item["marks"]
+        if mark["mark"] == "picture"
+    ]
+    assert pictures == [entry["url"] for entry in reversed(portraits[:3])]
+    outcomes[0]["name"] = "Inventedrelative " + outcomes[0]["name"].split()[-1]
+    assert not render(bundle, resolver=resolver)["fits"]
