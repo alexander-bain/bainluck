@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from itertools import permutations, product
 
 import pytest
 from app.utils.discover_ladders import build_ladder_cards
@@ -353,4 +354,81 @@ def test_settled_outcome_overrides_open_parent(settlement):
     assert len(matrix(rows)[0]["rows"]) == 4
     rows = ladders()
     rows[1]["outcomes"][0].update(settlement)
+    assert not cards(rows)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Which song will top the Spotify US chart in week #{n} of May?",
+        "Spotify US song for day #{n} in May",
+        "Spotify US chart in round #{n}",
+        "Spotify US chart on May {ordinal}",
+        "Spotify US chart on the {ordinal} of May",
+        "Netflix Top 10 movie for the {ordinal} week",
+    ],
+)
+def test_calendar_ordinals_are_not_finish_positions(title):
+    rows = podium()
+    for i, row in enumerate(rows):
+        row["name"] = title.format(n=i + 1, ordinal=("1st", "2nd", "3rd")[i])
+    for order in permutations(rows):
+        for directions in product((1, -1), repeat=3):
+            trial = [
+                dict(row, outcomes=row["outcomes"][::step])
+                for row, step in zip(order, directions)
+            ]
+            assert build_podium_cards(trial, as_of=NOW) == {
+                "cards": [],
+                "ranked_fallbacks": [],
+            }
+
+
+@pytest.mark.parametrize(
+    "measure, suffix",
+    [
+        ("win total", " wins"),
+        ("Spotify streams", " streams"),
+        ("YouTube views", " views"),
+        ("album sales", " copies"),
+    ],
+)
+def test_integer_thresholds_match_inclusive_and_half_step_prices(measure, suffix):
+    rows = ladders(measure + " in 2019", [f"Above {n}{suffix}" for n in (8, 9, 10)])
+    for n, leg in enumerate(rows[1]["outcomes"], 9):
+        leg["name"] = f"{n}{suffix} or higher"
+    for n, leg in enumerate(rows[2]["outcomes"], 8):
+        leg["name"] = f"Above {n}.5{suffix}"
+    for subject in cards(rows)[0]["rows"]:
+        assert [subject[k] for k in ("low", "median", "high")] == pytest.approx(
+            [9.5, 10.2, 10.7]
+        )
+    rows[0]["outcomes"][1]["name"] = f"9{suffix} or higher"
+    assert not cards(rows)
+
+
+def test_an_unparsed_territory_cannot_become_part_of_a_subject():
+    rows = ladders("Netflix views in May 2019", ["10M+", "12M+", "14M+"])
+    for country, row in zip(("France", "Germany", "Spain"), rows):
+        row["name"] = row["name"].replace("Netflix", country + " Netflix")
+    assert not cards(rows)
+    for row in rows:
+        row["name"] = row["name"].replace(" · ", " ")
+    assert not cards(rows)
+
+
+def test_position_first_and_finish_ordinal_still_render():
+    assert matrix(podium("#{n} Spotify song in the US this week?"))
+    rows = podium()
+    for row, place in zip(rows, ["1st", "2nd", "3rd"]):
+        row["name"] = f"Who will finish {place} in the North Division?"
+    assert matrix(rows)
+
+
+def test_quoted_multiword_subjects_keep_their_boundary():
+    rows = ladders("Netflix views in May 2019", ["10M+", "12M+", "14M+"])
+    for i, row in enumerate(rows):
+        row["name"] = f'"Sample Movie {i}" Netflix views in May 2019'
+    assert cards(rows)
+    rows[0]["name"] = rows[0]["name"].replace("Netflix", "France Netflix")
     assert not cards(rows)

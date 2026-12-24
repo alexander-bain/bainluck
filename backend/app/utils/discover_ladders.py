@@ -5,7 +5,8 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import datetime
-from math import isfinite
+from decimal import Decimal
+from math import ceil, floor, isfinite
 
 from app.utils.discover_comparison_inputs import (
     Record,
@@ -36,13 +37,13 @@ _MEASURES = {
     "temperature (°f)": "°F",
     "temperature (°c)": "°C",
 }
-_TITLE = re.compile(
-    r"(.+?) (?:· )?("
-    + "|".join(map(re.escape, sorted(_MEASURES, key=len, reverse=True)))
-    + r")(?: (?:in|on|for) (.+))?\??$",
+# Anchor the entire descriptor after a separator, quoted title or single
+# token. Never slide an unknown territory or subcategory into the name.
+_TITLE = re.compile(r'(?:"([^"·]+)"(?: ·)?|([^"·]+) ·|([^\s"·]+)) (.+)')
+_MEASURE = re.compile(
+    r"(" + "|".join(map(re.escape, _MEASURES)) + r")(?: (?:in|on|for) (.+?))?\??",
     re.IGNORECASE,
 )
-_SCORE = re.compile(r"(.+?) (?:· )?rotten tomatoes score\??$", re.IGNORECASE)
 _RUNG = re.compile(
     r"(?P<above>above |>)?(?P<dollar>\$)?(?P<n>-?(?:0|[1-9]\d*)(?:\.\d+)?)"
     r"(?: ?(?P<suffix>million|billion|k|m|b|%|°f|°c|wins|streams|views|hours|copies))?"
@@ -52,30 +53,20 @@ _RUNG = re.compile(
 _FACTOR = {"": 1, "k": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "billion": 1e9}
 
 
-_QUALIFIER = re.compile(
-    r"\b(?:domestic|international|worldwide|global|us|u\.s|uk|u\.k|eu|north america|"
-    r"canada|europe|china|japan|india|weekly|daily|monthly|annual|lifetime|"
-    r"opening|first|trailing|q[1-4]|season|tomorrow|today|yesterday)\b",
-    re.IGNORECASE,
-)
-
-
 def _measure(row: Record) -> tuple[str, str, str, str] | None:
-    title = text(row.get("name"))
+    title = _TITLE.fullmatch(text(row.get("name")))
+    if not title:
+        return None
+    quoted, separated, single, descriptor = title.groups()
+    subject = quoted or separated or single
     month = instant(row["resolution_date"]).strftime("%Y-%m")
-    if score := _SCORE.fullmatch(title):
+    if key(descriptor).removesuffix("?") == "rotten tomatoes score":
         # Settlement cohort only. A deadline is not a theatrical release date.
-        return score[1].strip('"'), "rotten tomatoes score", "%", month
-    if not (match := _TITLE.fullmatch(title)):
+        return subject, "rotten tomatoes score", "%", month
+    if not (match := _MEASURE.fullmatch(descriptor)):
         return None
-    subject, measure, period = match.groups()
+    measure, period = match.groups()
     measure = key(measure)
-    # Refuse unparsed scope hidden in the subject slot, e.g. a US-only
-    # stream count beside a worldwide one. Quoted titles are literal names.
-    if not (subject.startswith('"') and subject.endswith('"')) and _QUALIFIER.search(
-        subject
-    ):
-        return None
     if "box office" in measure:
         period = (key(period) + " " + month).strip()
     elif not period and not (row.get("window") or row.get("window_end")):
@@ -83,7 +74,7 @@ def _measure(row: Record) -> tuple[str, str, str, str] | None:
     elif period and not re.search(r"\b20\d{2}\b", period):
         # Relative windows must also have exactly the same settlement clock.
         period = f'{period} {instant(row["resolution_date"]).isoformat()}'
-    return subject.strip('"'), measure, _MEASURES[measure], key(period)
+    return subject, measure, _MEASURES[measure], key(period)
 
 
 def _threshold(name: str, unit: str) -> tuple[float, str] | None:
@@ -110,6 +101,12 @@ def _threshold(name: str, unit: str) -> tuple[float, str] | None:
         return None
     if not isfinite(x) or (x < 0 and not unit.startswith("°")):
         return None
+    if unit in {"wins", "copies", "views", "streams"}:
+        # Count after unit conversion. Above 8.5 and 9+ are the same event.
+        exact = Decimal(match["n"]) * int(_FACTOR.get(suffix, 1))
+        if exact >= 2**53:
+            return None
+        return (floor(exact) + 1 if direction == ">" else ceil(exact)), ">="
     return x, direction
 
 

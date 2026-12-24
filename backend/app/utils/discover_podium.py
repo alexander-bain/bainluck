@@ -66,8 +66,28 @@ def _slot(name: object) -> tuple[str, int] | None:
     if len(hits) != 1 or not _LIST.search(name):
         return None
     hit = hits[0]
-    if hit[3] and not re.search(r"\b(?:finish(?:es)?|place|rank(?:ed)?)\b", name):
-        return None
+    # The differing token must occupy a ranking slot. A shared end date
+    # alone does not turn week numbers or dates into finishing positions.
+    left = name[: hit.start()].rstrip(" ·:-")
+    right = name[hit.end() :].lstrip(" ·:-")
+    finish = re.search(r"\b(?:finish(?:es)?|place|position|rank(?:ed)?)$", left)
+    placed = re.match(r"(?:place|position|seed|ranked|finish)\b", right)
+    if not (finish or placed):
+        if not hit[1]:
+            return None
+        if left and not re.search(
+            r"\b(?:chart|leaderboard|standings|top 10|hot 100|box office|"
+            r"song|single|album|show|movie|film|team|model|lab|division|"
+            r"spotify|netflix|billboard)(?: (?:us|uk|global))?$",
+            left,
+        ):
+            return None
+        if right and not re.match(
+            r"(?:spotify|netflix|billboard|song|single|album|show|movie|film|team|"
+            r"model|lab|ai|in|on|for|this|next|at|of|end|[?])(?:\b|$)",
+            right,
+        ):
+            return None
     rank = {"first": 1, "second": 2, "third": 3}.get(hit[3]) or int(
         (hit[1] or hit[2])[0]
     )
