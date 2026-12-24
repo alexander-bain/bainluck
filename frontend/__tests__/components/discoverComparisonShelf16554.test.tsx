@@ -1,0 +1,153 @@
+/** @jest-environment jsdom */
+
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { SWRConfig } from "swr";
+import DiscoverFeedIntro from "@/components/discover/FirstRunOrientation";
+import { comparisonId, type Comparison } from "@/components/discover/comparisons/ComparisonCard";
+
+let mockQuery = "";
+let mockOwner = true;
+jest.mock("@/lib/discover/kitPreview", () => ({
+  kitPreview: {
+    subscribe: () => () => {},
+    isOn: () => mockOwner && mockQuery === "kit=1",
+  },
+}));
+jest.mock("@/lib/firebase", () => ({ getIdTokenAfterAuthReady: async () => "fixture" }));
+jest.mock("@/lib/adminFetch", () => ({
+  adminFetchJSON: async (path: string) => {
+    const response = await fetch(path);
+    if (!response.ok) throw new Error("preview unavailable");
+    return response.json();
+  },
+}));
+jest.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(mockQuery),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, children }: { href: string; children: ReactNode }) => <a href={href}>{children}</a>,
+}));
+jest.mock("@/lib/api", () => ({ API_URL: "" }));
+
+const base = { source: "kalshi", expires_at: "2099-05-01T00:00:00Z", oldest_quote: null } as const;
+
+function revenue(offset: number): Comparison {
+  return {
+    ...base, kind: "shared_ladder", measure: "revenue", method: "linear_quartiles",
+    period: "q4 2028", axis: [1000, 3000],
+    rows: [1, 2, 3].map(i => ({
+      name: "Issuer " + (offset + i), market_id: String(offset + i),
+      low: 1000, median: 2000, high: 3000,
+    })),
+  };
+}
+
+const podium: Comparison = {
+  ...base, source: "polymarket", kind: "podium", title: "Best AI lab this month?",
+  market_ids: ["21", "22", "23"],
+  rows: ["Fir", "Oak", "Elm", "Pine"].map((name, i) => ({
+    name, outcome_ids: [1, 2, 3].map(n => String(n * 10 + i)), probabilities: [.25, .25, .25],
+  })),
+};
+
+const movies: Comparison = {
+  ...base, kind: "shared_ladder", measure: "rotten tomatoes score", method: "peak_quoted_bin",
+  axis: [0, 100], period: "2029-01",
+  rows: [1, 2, 3].map(i => ({
+    name: "Film " + i, market_id: String(30 + i), low: 76, high: 80, band_probability: .41,
+  })),
+};
+
+let root: Root;
+let host: HTMLDivElement;
+const originalFetch = global.fetch;
+const rollout = process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS;
+const flags = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+const originalAct = flags.IS_REACT_ACT_ENVIRONMENT;
+
+beforeEach(() => {
+  mockOwner = true;
+  flags.IS_REACT_ACT_ENVIRONMENT = true;
+  delete process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS;
+  host = document.createElement("div");
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  flags.IS_REACT_ACT_ENVIRONMENT = originalAct;
+  global.fetch = originalFetch;
+  if (rollout === undefined) delete process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS;
+  else process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS = rollout;
+});
+
+async function mount(query: string, cards: Comparison[], ok = true) {
+  mockQuery = query;
+  global.fetch = jest.fn().mockResolvedValue({ ok, json: async () => ({ cards }) });
+  await act(async () => {
+    root.render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <DiscoverFeedIntro visible={false} />
+      </SWRConfig>,
+    );
+  });
+}
+
+it("makes no default request for the returning reader", async () => {
+  await mount("", [podium]);
+  expect(global.fetch).not.toHaveBeenCalled();
+  expect(host.innerHTML).toBe("");
+});
+
+it("keeps the preview closed when the shared Kit check refuses the reader", async () => {
+  mockOwner = false;
+  await mount("kit=1", [podium]);
+  expect(global.fetch).not.toHaveBeenCalled();
+  expect(host.innerHTML).toBe("");
+});
+
+it("mounts all seven comparisons with separate links for all three placements and both Q4 groups", async () => {
+  const first = revenue(0), second = revenue(3);
+  expect(comparisonId(first)).not.toEqual(comparisonId(second));
+  await mount("kit=1", [
+    podium, movies, first, { ...movies, period: "2029-02", rows: movies.rows.map(
+      row => ({ ...row, market_id: "1" + row.market_id }),
+    ) }, second, revenue(6), revenue(9),
+  ]);
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1");
+  expect(host.querySelectorAll("article")).toHaveLength(7);
+  expect(Array.from(host.querySelectorAll("tbody tr:first-child a"), a => a.getAttribute("href")))
+    .toEqual(["/futures/21", "/futures/22", "/futures/23"]);
+  for (let i = 1; i <= 6; i++) expect(host.querySelectorAll(`a[href="/futures/${i}"]`)).toHaveLength(1);
+  expect(host.textContent).toContain("76–80%");
+  expect(host.textContent).toContain("41%");
+  expect(host.textContent).toContain("January 2029");
+  expect(host.textContent).toContain("$1B – $3B");
+  expect(host.textContent).toContain("$2B");
+});
+
+it("supports a build-time rollout without a query string", async () => {
+  process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS = "1";
+  await mount("", [podium]);
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1", { credentials: "omit" });
+  expect(host.querySelectorAll("article")).toHaveLength(1);
+});
+
+it("honors explicit kit=0 after rollout", async () => {
+  process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS = "1";
+  await mount("kit=0", [podium]);
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+it("leaves no empty rail on failure", async () => {
+  await mount("kit=1", [movies], false);
+  expect(host.innerHTML).toBe("");
+});
+
+it("withholds expired cards even from a cached response", async () => {
+  await mount("kit=1", [{ ...podium, expires_at: "2000-01-01T00:00:00Z" }, movies]);
+  expect(host.querySelector("table")).toBeNull();
+  expect(host.querySelectorAll("article")).toHaveLength(1);
+});
