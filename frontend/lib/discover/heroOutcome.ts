@@ -119,7 +119,7 @@ export function negates(negative: HeroCandidate, affirmative: HeroCandidate): bo
  */
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
 const PREPS = "on\\s+or\\s+before|prior\\s+to|before|by|through";
-const TITLE_LEAD = `(${PREPS})\\s+(?:(?:the\\s+)?end\\s+of\\s+)?`;
+const TITLE_LEAD = `(${PREPS})\\s+(?:(?:the\\s+)?end\\s+of\\s+|the\\s+)?`;
 const YEAR_TOKEN = "(?:19|20)\\d{2}";
 const EXPLICIT_YEAR_RE = /\b(?:19|20)\d{2}\b/;
 const MONTH_NUM_ABBR = ["", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -136,7 +136,7 @@ const TITLE_DEADLINE_YEAR = new RegExp(`\\b${TITLE_LEAD}(${YEAR_TOKEN})(?![-/]\\
 
 const OUTCOME_DATE_ISO = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${YEAR_TOKEN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\\d|3[01])(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_DAY = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
-const OUTCOME_DATE_DAY_FIRST = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTHS})\\.?(?:\\s*,?\\s*(${YEAR_TOKEN}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
+const OUTCOME_DATE_DAY_FIRST = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTHS})\\.?(?:\\s*,?\\s*(${YEAR_TOKEN}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_SLASH = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(\\d{1,2})/(\\d{1,2})(?:/(${YEAR_FLEX}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_NUM_HYPHEN = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(\\d{1,2})-(\\d{1,2})-(${YEAR_FLEX})(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_ISO_YM = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${YEAR_TOKEN})-(0?[1-9]|1[0-2])(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");

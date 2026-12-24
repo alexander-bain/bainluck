@@ -1800,3 +1800,71 @@ def test_end_of_parenthesized_year_and_full_year_evidence() -> None:
         _title_named_date_leg(open_top3, "Will Northern Clock premiere by March 20, 2031?", {"threshold_points": open_pts}, outcome_count=3)
         is _AMBIGUOUS_DATE_LEG
     )
+
+
+def test_the_15th_of_month_year_written_ordinal_date() -> None:
+    """Checker #8037044902 / #8037091929 & Coordinator #8037216392: 'by the 15th of <Month>, <Year>?'."""
+    base_dates = [
+        ("February 15, 2031", 20310215, 0.12),
+        ("March 15, 2031", 20310315, 0.25),
+        ("April 15, 2031", 20310415, 0.33),
+        ("May 15, 2031", 20310515, 0.50),
+        ("June 15, 2031", 20310615, 0.63),
+        ("July 15, 2031", 20310715, 0.80),
+    ]
+    for prep, out_prefix in (
+        ("by", "By"),
+        ("through", "By"),
+        ("on or before", "By"),
+        ("before", "Before"),
+        ("prior to", "Before"),
+    ):
+        for article in ("the ", ""):
+            pts = [{"label": f"{out_prefix} {d}", "value": v, "probability": p, "source": "date_bucket"} for d, v, p in base_dates]
+            top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(pts[-3:])]
+            title = f"Will Harbor open {prep} {article}15th of February, 2031?"
+            target_member = {
+                "type": "futures",
+                "data": {
+                    "id": 1090,
+                    "name": title,
+                    "outcome_count": 6,
+                    "top_outcomes": top3,
+                    "discover_card": {"suggested_format": "threshold_heatmap", "threshold_points": pts},
+                },
+            }
+            control_member = _yes_no_member(1091, "Beacon Street", 55, sort_desc=True, with_rendered=True)
+            for order in ([target_member, control_member], [control_member, target_member]):
+                cand = _bundle(order)
+                for path_cand in (
+                    json.loads(json.dumps(cand)),
+                    json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(cand))))),
+                ):
+                    out = feed_candidate_to_triage_card(path_cand)
+                    assert out is not None, (prep, article)
+                    rows = out["card"]["preview_rows"]
+                    hit = [r for r in rows if "Harbor open" in r["label"]]
+                    assert len(hit) == 1 and hit[0]["percent"] == 12, (prep, article, hit)
+
+            # Missing or null-priced February -> withhold (never 50% or 63%)
+            for bad_pts in (
+                pts[1:],
+                [{**pts[0], "probability": None}, *pts[1:]],
+            ):
+                bad_cand = _bundle([
+                    {
+                        "type": "futures",
+                        "data": {
+                            "id": 1090,
+                            "name": title,
+                            "outcome_count": 6,
+                            "top_outcomes": top3,
+                            "discover_card": {"suggested_format": "threshold_heatmap", "threshold_points": bad_pts},
+                        },
+                    },
+                    control_member,
+                ])
+                assert feed_candidate_to_triage_card(json.loads(json.dumps(bad_cand))) is None
+                assert feed_candidate_to_triage_card(
+                    json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(bad_cand)))))
+                ) is None

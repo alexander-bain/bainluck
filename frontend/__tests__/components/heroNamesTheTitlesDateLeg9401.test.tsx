@@ -920,4 +920,57 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     expect(renderCompact(openData)).not.toContain("25%");
     expect(renderCompact(openData)).not.toContain("75%");
   });
+
+  test("written ordinal with leading 'the' ('by the 15th of February, 2031?') matches or withholds", () => {
+    const baseDates = [
+      ["February 15, 2031", 20310215, 0.12],
+      ["March 15, 2031", 20310315, 0.25],
+      ["April 15, 2031", 20310415, 0.33],
+      ["May 15, 2031", 20310515, 0.50],
+      ["June 15, 2031", 20310615, 0.63],
+      ["July 15, 2031", 20310715, 0.80],
+    ] as const;
+    for (const [prep, outPrefix] of [
+      ["by", "By"],
+      ["through", "By"],
+      ["on or before", "By"],
+      ["before", "Before"],
+      ["prior to", "Before"],
+    ] as const) {
+      const pts = baseDates.map(([d, v, p]) => ({ label: `${outPrefix} ${d}`, value: v, probability: p, source: "date_bucket" }));
+      const top3 = pts.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability }));
+      for (const article of ["the ", ""]) {
+        const title = `Will Harbor open ${prep} ${article}15th of February, 2031?`;
+        const priced = {
+          id: 99080,
+          name: title,
+          category: "entertainment",
+          outcome_count: 6,
+          top_outcomes: top3,
+          discover_card: { suggested_format: "threshold_heatmap", threshold_points: pts },
+        } as unknown as FeedFuturesData;
+        const html = renderCompact(priced);
+        expect(html).toContain("12%");
+        expect(html).not.toContain("50%");
+        expect(html).not.toContain("63%");
+
+        const missing = {
+          ...priced,
+          discover_card: { suggested_format: "threshold_heatmap", threshold_points: pts.slice(1) },
+        } as unknown as FeedFuturesData;
+        expect(renderCompact(missing)).not.toContain("50%");
+        expect(renderCompact(missing)).not.toContain("63%");
+
+        const nullPriced = {
+          ...priced,
+          discover_card: {
+            suggested_format: "threshold_heatmap",
+            threshold_points: [{ ...pts[0], probability: null }, ...pts.slice(1)],
+          },
+        } as unknown as FeedFuturesData;
+        expect(renderCompact(nullPriced)).not.toContain("50%");
+        expect(renderCompact(nullPriced)).not.toContain("63%");
+      }
+    }
+  });
 });

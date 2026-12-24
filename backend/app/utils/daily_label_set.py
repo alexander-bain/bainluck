@@ -886,7 +886,7 @@ _MONTHS_PATTERN = (
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
 _PREPS_PATTERN = r"on\s+or\s+before|prior\s+to|before|by|through"
-_TITLE_LEAD_PATTERN = rf"({_PREPS_PATTERN})\s+(?:(?:the\s+)?end\s+of\s+)?"
+_TITLE_LEAD_PATTERN = rf"({_PREPS_PATTERN})\s+(?:(?:the\s+)?end\s+of\s+|the\s+)?"
 _YEAR_TOKEN_PATTERN = r"(?:19|20)\d{2}"
 _EXPLICIT_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 _MONTH_NUM_ABBR = ("", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
@@ -936,7 +936,7 @@ _OUTCOME_DATE_DAY_RE = re.compile(
     re.IGNORECASE,
 )
 _OUTCOME_DATE_DAY_FIRST_RE = re.compile(
-    rf"^\s*(?:({_PREPS_PATTERN})\s+)?(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTHS_PATTERN})\.?(?:\s*,?\s*({_YEAR_TOKEN_PATTERN}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTHS_PATTERN})\.?(?:\s*,?\s*({_YEAR_TOKEN_PATTERN}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
     re.IGNORECASE,
 )
 _OUTCOME_DATE_SLASH_RE = re.compile(
