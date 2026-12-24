@@ -177,10 +177,59 @@ GOLD_SET_TOP1: tuple[tuple[str, str, str], ...] = (
     ("niners", "team", "49ers"),
 )
 
+# ---------------------------------------------------------------------------
+# THE FIRST ROW OF THE DROPDOWN (#1206): the family's own queries, approved by the owner
+# (scripts/evals/search_gold_probes.json). The two sets above ask the results page; the
+# dropdown is what a person sees while typing, and it is one ranked list.
+#   (query, marker): "<type>:<start of the row's own key>", or "says:<word|other form>"
+#   for a market whose title holds one of those words.
+# Only queries whose right first row is the same in every season. A market's number is
+# never a marker, because markets end.
+# ---------------------------------------------------------------------------
+GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
+    ("red sox", "team:boston-red-sox"),
+    ("pats", "team:new-england-patriots"),
+    ("patriots", "team:new-england-patriots"),
+    ("celtics", "team:boston-celtics"),
+    ("bruins", "team:boston-bruins"),
+    ("revs", "team:new-england-revolution"),
+    ("yankees", "team:new-york-yankees"),
+    ("niners", "team:san-francisco-49ers"),
+    ("the open", "event_concept:event:golf:the-open-championship"),
+    ("british open", "event_concept:event:golf:the-open-championship"),
+    ("the open championship winner", "event_concept:event:golf:the-open-championship"),
+    ("masters", "event_concept:event:golf:the-masters"),
+    ("world cup", "event_concept:event:soccer:world-cup"),
+    ("oscars", "event_concept:event:awards:oscars"),
+    ("grammys", "event_concept:event:awards:grammys"),
+    ("emmys", "event_concept:event:awards:emmys"),
+    ("golf", "hub:golf"),
+    ("super bowl", "says:super bowl"),
+    ("world series", "says:world series"),
+    ("2026 nba champion", "says:nba"),
+    ("election", "says:election|elections"),
+    ("president", "says:president|presidential"),
+    ("rate cut", "says:rate cut|rate cuts"),
+    ("fed", "says:fed"),
+    ("recession", "says:recession"),
+    ("inflation", "says:inflation"),
+    ("best picture", "says:best picture"),
+    ("openai", "says:openai"),
+    ("iphone", "says:iphone"),
+    ("spacex", "says:spacex"),
+    ("ipo", "says:ipo|ipos"),
+    ("apple", "says:apple"),
+    ("ai", "says:ai"),
+    ("wwe", "says:wwe"),
+)
+# The field that holds each kind of row's own key.
+_DROPDOWN_KEY_FIELD = {"team": "team_slug", "event_concept": "event_key", "hub": "competition"}
+
 # Flow → GitHub area label routing.
 _FLOW_AREA_LABELS = {
     "search_gold_set": "area:search",
     "search_gold_top1": "area:search",
+    "search_gold_dropdown": "area:search",
     "duplicate_events": "area:event-details",
     "event_completeness": "area:event-details",
     "resolved_state": "area:calibration",
@@ -203,6 +252,7 @@ _FLOW_AREA_LABELS = {
 _FLOW_TITLES = {
     "search_gold_set": "search misses gold-set entities",
     "search_gold_top1": "search returns wrong top-1 for gold-set family queries",
+    "search_gold_dropdown": "the search dropdown leads with the wrong row for family queries",
     "duplicate_events": "duplicate unmerged events in results",
     "event_completeness": "live Tier-1 events missing game markets",
     "resolved_state": "settled/live event state incorrect",
@@ -296,6 +346,47 @@ def gold_top1_misses(results: list[dict]) -> list[dict]:
     """Top-1 entries whose expected leading surface is NOT top-1 — the fileable
     failures for the top-1 correctness flow."""
     return [r for r in results if not r["top1_ok"]]
+
+
+def dropdown_first_row(payload: Any) -> dict | None:
+    """The dropdown's first row, or ``None`` when it lists nothing."""
+    rows = payload.get("suggestions") if isinstance(payload, dict) else None
+    return rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+
+
+def dropdown_row_matches(row: dict | None, marker: str) -> bool:
+    """Is this row the one the marker names? See ``GOLD_DROPDOWN``. Pure."""
+    if not row:
+        return False
+    kind, _, wanted = marker.partition(":")
+    if kind == "says":
+        # A whole word: "ai" is not in "Kaiserslautern", nor "ipo" in "Tripolis", nor
+        # "president" in "Uni-President Lions" (the misses #1206 recorded).
+        words = "|".join(re.escape(w) for w in wanted.split("|"))
+        text = str(row.get("text") or "")
+        return row.get("type") == "futures" and bool(
+            re.search(rf"(?<![\w-])(?:{words})\b", text, re.IGNORECASE)
+        )
+    key = str(row.get(_DROPDOWN_KEY_FIELD.get(kind, "")) or "").lower()
+    return row.get("type") == kind and key.startswith(wanted)
+
+
+def dropdown_misses(results: list[dict]) -> list[dict]:
+    """The fileable rows: a wrong first row where an earlier run had the right one.
+
+    A query that was never right is reported in the evidence, not filed: the list was
+    written without a reading of the live dropdown, so the first right answer is what
+    turns its alarm on. An empty dropdown on a "says" query is a venue that lists
+    nothing today, not a wrong answer.
+    """
+    return [
+        r
+        for r in results
+        if r["was_right"]
+        and not r["right"]
+        and not r.get("error")
+        and not (r["first"] is None and r["marker"].startswith("says:"))
+    ]
 
 
 def gold_set_regressions(results: list[dict]) -> list[dict]:
@@ -1315,6 +1406,78 @@ async def _run_search_gold_top1(client: httpx.AsyncClient) -> dict:
             "total": len(results),
             "top1_rate": round(ok_n / len(results), 3) if results else 0,
             "misses": [r["query"] for r in misses],
+            "per_entity": results,
+        },
+    }
+
+
+def _dropdown_queries_right_before() -> set[str]:
+    """The queries whose first row was right in any earlier run, from the last run's
+    stored evidence. Unreadable or missing evidence means none, so nothing is filed."""
+    from app.utils.health_reads import read_json_key
+
+    read = read_json_key("bainluck:flow_sentinel:last")
+    flows = read.value.get("flows") if read.ok and isinstance(read.value, dict) else None
+    return {
+        str(row.get("query"))
+        for flow in flows or []
+        if isinstance(flow, dict) and flow.get("flow") == "search_gold_dropdown"
+        for row in (flow.get("evidence") or {}).get("per_entity") or []
+        if isinstance(row, dict) and (row.get("right") or row.get("was_right"))
+    }
+
+
+async def _run_search_gold_dropdown(client: httpx.AsyncClient) -> dict:
+    """#1206: does the dropdown still LEAD with the right row for the family's queries?"""
+    import asyncio
+
+    right_before = _dropdown_queries_right_before()
+    sem = asyncio.Semaphore(SEARCH_CONCURRENCY)
+
+    async def _one(query: str, marker: str) -> dict:
+        row = {"query": query, "marker": marker, "was_right": query in right_before}
+        async with sem:
+            try:
+                payload = await _get_json(
+                    client,
+                    "/api/events/typeahead",
+                    {"q": query},
+                    # A check is not a person: it must not vote in "trending" (LAT-P118).
+                    {"x-bainluck-origin": "flow-sentinel"},
+                )
+            except (httpx.HTTPError, ValueError) as exc:
+                return {**row, "right": False, "first": None, "error": _redact(exc)[:150]}
+        first = dropdown_first_row(payload)
+        return {
+            **row,
+            "right": dropdown_row_matches(first, marker),
+            "first": first and f"{first.get('type')}: {str(first.get('text') or '')[:80]}",
+        }
+
+    results = await asyncio.gather(*[_one(q, m) for q, m in GOLD_DROPDOWN])
+    answered = [r for r in results if not r.get("error")]
+    if not answered:
+        return _unknown_flow("search_gold_dropdown", "the dropdown answered no query")
+    misses = dropdown_misses(results)
+    return {
+        "flow": "search_gold_dropdown",
+        "checked": len(answered),
+        "passed": not misses,
+        "failures": [
+            {"query": r["query"],
+             "detail": f"typing '{r['query']}' now leads with "
+                       f"{r['first'] or 'nothing'}; expected {r['marker']}"}
+            for r in misses
+        ],
+        "evidence": {
+            "right": sum(1 for r in answered if r["right"]),
+            "total": len(results),
+            "never_right_yet": [
+                f"{r['query']} -> {r['first']}"
+                for r in answered
+                if not r["right"] and not r["was_right"]
+            ],
+            "errors": [r["query"] for r in results if r.get("error")],
             "per_entity": results,
         },
     }
@@ -2886,6 +3049,7 @@ async def _run_flow_sentinel(
     runners = (
         ("search_gold_set", lambda c: _run_search_gold_set(c, canary)),
         ("search_gold_top1", _run_search_gold_top1),
+        ("search_gold_dropdown", _run_search_gold_dropdown),
         ("duplicate_events", _run_duplicate_events),
         ("event_completeness", _run_event_completeness),
         ("sports_feed_events", _run_sports_feed_events),
