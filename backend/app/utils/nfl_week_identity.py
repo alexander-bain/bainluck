@@ -21,9 +21,20 @@ _STAGE_SLUGS = {
 #: `round_info` is `"<stage> / <week>"` (`StatPalAPIService._parse_nfl_season_schedule`).
 _ROUND_SEPARATOR = " / "
 
-#: Only numbered weeks have a week identity. `Hall of Fame Weekend` and the
-#: postseason rounds (`Wild Card`, …) are real stage names without a number, and
-#: they fall out as `no_week_identity` rather than being guessed a number.
+#: StatPal names the playoff rounds instead of numbering them, in this order
+#: (tests/fixtures/statpal_nfl_post_season_placeholders_20260909.json). A round's
+#: place in the order is its number, so it has one slug like any other week:
+#: ``nfl-2026-postseason-week-1`` is the Wild Card round (#12609).
+POSTSEASON_ROUNDS = (
+    "Wild Card",
+    "Divisional Round",
+    "Conference Championships",
+    "Pro Bowl",
+    "Super Bowl",
+)
+
+#: Every other week needs its number. `Hall of Fame Weekend` is a real stage name
+#: without one, and falls out as `no_week_identity` rather than being guessed one.
 _WEEK_RE = re.compile(r"^Week (\d{1,2})$")
 _WEEK_SLUG_RE = re.compile(r"^nfl-(\d{4})-(?:preseason-|postseason-)?week-(\d{1,2})$")
 
@@ -49,16 +60,24 @@ class NflWeek:
         return f"nfl-{self.season}-{_STAGE_SLUGS[self.stage]}week-{self.week}"
 
     @property
-    def display_name(self) -> str:
+    def week_name(self) -> str:
+        """``Week 16``, ``Pre Season Week 2``, or a playoff round's own name."""
+        if self.stage == STAGE_POSTSEASON and self.week <= len(POSTSEASON_ROUNDS):
+            return POSTSEASON_ROUNDS[self.week - 1]
         prefix = "" if self.stage == STAGE_REGULAR else f"{self.stage} "
-        return f"NFL {self.season} · {prefix}Week {self.week}"
+        return f"{prefix}Week {self.week}"
+
+    @property
+    def display_name(self) -> str:
+        return f"NFL {self.season} · {self.week_name}"
 
 
 def parse_round_identity(round_info: Optional[str]) -> Optional[tuple[str, int]]:
     """``"Regular Season / Week 1"`` → ``("Regular Season", 1)``; else None.
 
-    Exact, not fuzzy: an unknown stage or an unnumbered week is no identity, and
-    no identity is an exclusion the report names — never a nearest guess.
+    ``"Post Season / Wild Card"`` → ``("Post Season", 1)``. Exact, not fuzzy: an
+    unknown stage, an unnumbered week or an unknown round is no identity, and no
+    identity is an exclusion the report names — never a nearest guess.
     """
     if not isinstance(round_info, str):
         return None
@@ -68,6 +87,8 @@ def parse_round_identity(round_info: Optional[str]) -> Optional[tuple[str, int]]
     stage, week = (p.strip() for p in parts)
     if stage not in _STAGE_SLUGS:
         return None
+    if stage == STAGE_POSTSEASON and week in POSTSEASON_ROUNDS:
+        return stage, POSTSEASON_ROUNDS.index(week) + 1
     match = _WEEK_RE.match(week)
     if match is None:
         return None
