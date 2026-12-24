@@ -142,21 +142,6 @@ extension FeedFuturesData {
     }
 }
 
-// MARK: - The game page headline's composition
-
-extension EventSportHeadlines12472.Model {
-    /// #9470 — the age under the chance of a game that has NOT STARTED, once its
-    /// last reading is more than a day old. Nil once the game is on or over, nil
-    /// when the headline prints no chance, and nil for soccer chances read off the
-    /// win market: `observedAt` is the event's own number's clock, not theirs.
-    func scheduledPriceAgeMark(observedAt: String?, now: Date = Date()) -> PriceAgeMarkView? {
-        guard kind.phase == .before, !chancesFromWinMarket,
-              columns.contains(where: { $0.role == .chance })
-        else { return nil }
-        return PriceAgeMarkView(observedAt: observedAt, cadence: .scheduled, now: now)
-    }
-}
-
 #if DEBUG
 #Preview {
     struct Demo: View {

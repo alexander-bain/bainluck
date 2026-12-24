@@ -18,9 +18,6 @@ struct EventSportHeadlineCard12472: View {
     let priceStreamingEligible: Bool
     let lastReceivedAt: Date?
     let confirmedAt: Date?
-    /// #9470 — when the printed chance was last read; drawn only as an age, and
-    /// only before the game starts (`scheduledPriceAgeMark`).
-    var priceObservedAt: String? = nil
     let revealForecast: LivePregameComparison11296.Headline?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -278,13 +275,6 @@ struct EventSportHeadlineCard12472: View {
                 VStack(alignment: .leading, spacing: 10) {
                     cardStackBoundary12278 { topBar }
                     cardStackBoundary12278 { unifiedTableSection }
-                    if let age = model.scheduledPriceAgeMark(
-                        observedAt: priceObservedAt, now: displayAsOf ?? Date()
-                    ) {
-                        cardStackBoundary12278 {
-                            age.frame(maxWidth: .infinity, alignment: .trailing)
-                        }
-                    }
                     if let bottomBar = model.bottomBar {
                         cardStackBoundary12278 { bottomBarView(bottomBar) }
                     }
