@@ -24,15 +24,8 @@ def _format_short_date(run_date: str) -> str:
         return run_date
 
 
-def _in_this_half(name: str, part: dict[str, Any]) -> bool:
-    """Tonight's half is an alphabetical range of classes, open at its outer end."""
-    owner = name.split(".")[0]
-    return owner <= part["to"] if part["half"] == 1 else owner >= part["from"]
-
-
 def extract_prior_failures(
     issue_bodies: Sequence[str],
-    part: dict[str, Any] | None = None,
 ) -> tuple[set[str] | None, bool]:
     """Return the latest complete baseline failure set from prior issue text.
 
@@ -40,13 +33,7 @@ def extract_prior_failures(
     minimum test floor does not make the following full night look like a wall
     of new failures. Falls back to the newest legacy ``<details>`` list or
     incomplete marker if no complete baseline exists.
-
-    ``part`` names the half of the suite that ran tonight (#14412). The night
-    before ran the other half and says nothing about this one, so a half night is
-    held against the last night of the same half, or against this half of a whole
-    night. A whole night is never held against a half one.
     """
-    half = (part or {}).get("half")
     fallback: tuple[set[str], bool] | None = None
     for body in reversed(list(issue_bodies)):
         if not body:
@@ -58,15 +45,13 @@ def extract_prior_failures(
             except json.JSONDecodeError:
                 payload = None
             if isinstance(payload, dict):
-                if payload.get("half") and payload["half"] != half:
-                    continue
                 names = {
                     str(n).strip()
                     for n in (
                         list(payload.get("failed_tests") or [])
                         + list(payload.get("timed_out_tests") or [])
                     )
-                    if str(n).strip() and (not half or _in_this_half(str(n).strip(), part))
+                    if str(n).strip()
                 }
                 complete = bool(payload.get("complete", False))
                 if complete:
@@ -75,8 +60,6 @@ def extract_prior_failures(
                     fallback = (names, False)
                 continue
         legacy_names = {m.group(1).strip() for m in _DETAILS_ITEM_RE.finditer(body)}
-        if half:
-            legacy_names = {n for n in legacy_names if _in_this_half(n, part)}
         if legacy_names and fallback is None:
             fallback = (legacy_names, True)
     if fallback is not None:
@@ -98,16 +81,6 @@ def format_issue_comment(
 ) -> str:
     """Build the markdown body/comment for ``Failed check: nightly iPhone test suite``."""
     date_label = _format_short_date(run_date)
-    part = (receipt or {}).get("part") or {}
-    half = part.get("half")
-    if half:
-        # A half night must not read as a whole one with half of the tests gone (#14412).
-        date_label += (
-            f", {'first' if half == 1 else 'second'} half of the suite "
-            f"({int(part['classes']):,} of {int(part['of_classes']):,} classes)"
-        )
-    # The script's own limit stopped this night, so some tests never ran.
-    cut_short = (receipt or {}).get("exit_code") == 124
 
     if receipt is None:
         lead_line = f"{date_label}: 0 run (receipt.json missing), 0 failed, 0 timed out"
@@ -128,7 +101,7 @@ def format_issue_comment(
         below_min = bool(receipt.get("below_min_tests", False))
         min_tests = int(receipt.get("min_tests") or 0)
         min_tests_reason = receipt.get("min_tests_reason")
-        complete = not below_min and not cut_short
+        complete = not below_min
         if below_min and min_tests > 0:
             lead_line = (
                 f"{date_label}: {tests:,} run (below {min_tests:,} floor), "
@@ -142,20 +115,20 @@ def format_issue_comment(
 
     timed_out_set = set(timed_out_tests)
     current_set = set(failed_tests) | timed_out_set
-    prior_set, _ = extract_prior_failures(prior_bodies, part)
+    prior_set, _ = extract_prior_failures(prior_bodies)
 
     lines: list[str] = [lead_line]
     new_failures: list[str] = []
     now_passing: list[str] = []
     if prior_set is None:
-        lines.append("first night of this half" if half else "first night")
+        lines.append("first night")
     else:
         new_failures = sorted(current_set - prior_set)
         now_passing = sorted(prior_set - current_set)
-        if not complete:
+        if below_min:
             floor_note = (
                 f"incomplete run below {min_tests:,} floor"
-                if below_min and min_tests > 0
+                if min_tests > 0
                 else "incomplete run"
             )
             lines.append(
@@ -170,7 +143,7 @@ def format_issue_comment(
         for name in new_failures:
             lines.append(f"- {_format_name_with_status(name, timed_out_set)}")
 
-    if now_passing and complete:
+    if now_passing and not below_min:
         lines.append("")
         lines.append("**Now passing:**")
         for name in now_passing:
@@ -180,10 +153,6 @@ def format_issue_comment(
     lines.append(f"- Commit: `{sha}` · Run: {run_url}")
     if min_tests_reason:
         lines.append(f"- Floor check: {min_tests_reason}")
-    if cut_short:
-        lines.append("- Stopped at its own time limit, so not every test ran.")
-    if half:
-        lines.append("- The other half of the suite runs on the next night.")
 
     ordered_all = sorted(failed_tests) + [
         name for name in sorted(timed_out_tests) if name not in set(failed_tests)
@@ -212,7 +181,6 @@ def format_issue_comment(
     lines.append("</details>")
 
     marker_payload = {
-        **({"half": half} if half else {}),
         "complete": complete,
         "failed_tests": sorted(set(failed_tests)),
         "timed_out_tests": sorted(timed_out_set),

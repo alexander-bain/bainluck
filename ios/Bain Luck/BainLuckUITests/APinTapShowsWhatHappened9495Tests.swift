@@ -27,15 +27,6 @@ final class APinTapShowsWhatHappened9495Tests: XCTestCase {
         XCTAssertTrue(pinned.waitForExistence(timeout: 20), "a pin tap produced no confirmation")
         try shoot(app, "under-limit-pinned")
 
-        // #13084: the first pin of a new install also offers game alerts, in a
-        // sheet over the page. Until it is answered, the next tap never reaches
-        // the pin (#14412).
-        let notNow = app.buttons["gameAlertsPrompt.notNow"]
-        if notNow.waitForExistence(timeout: 5) {
-            notNow.tap()
-            XCTAssertTrue(notNow.waitForNonExistence(timeout: 5), "'Not now' did not close the game alerts offer")
-        }
-
         let unpin = toolbarPin(app, "Unpin")
         XCTAssertTrue(unpin.waitForExistence(timeout: 10))
         unpin.tap()
