@@ -166,7 +166,7 @@ final class PlayableGameLabelCard16316Tests: XCTestCase {
         XCTAssertTrue(pick.accessibilityActivate())
         settle(shown.host)
         let after = DailyGameAXTreeCall227.text(in: shown.host)
-        for expected in ["Right call", "37%", "21%", "5%", "Birch won it last time.", "Hide reveal"] {
+        for expected in ["Got it right", "37%", "21%", "5%", "Birch won it last time.", "Hide reveal"] {
             XCTAssertTrue(after.contains(expected), "missing \(expected): \(after)")
         }
     }
@@ -181,7 +181,7 @@ final class PlayableGameLabelCard16316Tests: XCTestCase {
         settle(shown.host)
         let after = DailyGameAXTreeCall227.text(in: shown.host)
         XCTAssertTrue(after.contains("37%"), after)
-        XCTAssertFalse(after.contains("Right call") || after.contains("Missed"), after)
+        XCTAssertFalse(after.contains("Got it right") || after.contains("Missed"), after)
     }
 
     func testACardSavedWithoutChancesStillDrawsItsWords() throws {

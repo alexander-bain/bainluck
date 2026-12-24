@@ -376,9 +376,9 @@ struct PlayableGameLabelCard16316: View {
     private func verdictLine(_ verdict: SavedGameCard16316.Verdict) -> some View {
         switch verdict {
         case .right:
-            verdictLabel("Right call", icon: "checkmark.circle.fill", tint: DS.greenReadable)
+            verdictLabel("Got it right", icon: "checkmark.circle.fill", tint: DS.greenReadable)
         case .missed:
-            verdictLabel("Missed", icon: "xmark.circle.fill", tint: DS.danger)
+            verdictLabel("Missed it", icon: "xmark.circle.fill", tint: DS.danger)
         case .off(let points):
             let distance = points == 0 ? "Exact!" : "\(RodeoCopy14973.points(points)) away"
             verdictLabel("\(distance) · Your guess: \(number)%", icon: "scope", tint: DS.blueReadable)
