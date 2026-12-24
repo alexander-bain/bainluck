@@ -213,6 +213,14 @@ async def test_the_evening_check_counts_the_set_that_will_be_served(
     broken = copy.deepcopy(day)
     _slot(broken, "h3").update(topic="Sports", prompt=secret)
     target = date(2027, 1, 15)
+    evening = datetime(2027, 1, 15, 3, 25, tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return evening.astimezone(tz)
+
+    monkeypatch.setattr(precheck, "datetime", Clock)
     filed: list[dict] = []
     monkeypatch.setattr(
         "app.tasks.sentinel_filing.reconcile_issue", lambda **kw: filed.append(kw) or {}
@@ -234,7 +242,7 @@ async def test_the_evening_check_counts_the_set_that_will_be_served(
         result = await precheck.precheck_tomorrow_daily_pack(
             db,
             target_day=target,
-            now_utc=datetime(2027, 1, 15, 3, 25, tzinfo=timezone.utc),
+            now_utc=evening,
             schedule={
                 "days": {target.isoformat(): broken} if source == "schedule" else {}
             },
