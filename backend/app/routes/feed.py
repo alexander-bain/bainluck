@@ -156,6 +156,7 @@ from app.utils.feed_event_candidates import (
 )
 from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 from app.utils.discover_card_archetypes import classify_discover_card_archetype
+from app.utils.ranked_row_team_art import ranked_row_team_art, team_art_by_id
 from app.utils.series_card_labels import reader_outcome_name
 from app.utils.graded_card import (
     card_sum_reason,
@@ -16046,6 +16047,8 @@ async def _score_sports_mode_futures(
         # for the same reason — the two serializers print the same card, so the verb
         # has to be answerable in both or the fix lands on one surface only.
         team_names = await _team_names_by_id(db, [o for m in markets for o in m.outcomes])
+        # #13776 / #14888: the logo and colour each ranked team row shows.
+        team_art = await team_art_by_id(db, team_names)
         _mark_sf_stage("team_names")
 
         # #7632 / CERT-3330: THE DETAIL PAGE'S WITHHELD SET FOR THIS POOL TOO.
@@ -16863,6 +16866,8 @@ async def _score_sports_mode_futures(
         # are sorted. Canonical membership does not make this source a blend.
         for outcome, row in zip(card_outcomes, all_outcomes_for_card, strict=True):
             row["source_mark"] = futures_card_source_mark(market, outcome, row)
+            if (art := ranked_row_team_art(outcome, team_art)) is not None:
+                row["art"] = art
         _effective_llm_category = correct_rate_decision_category(
             market.name, market.llm_sport_category
         )
@@ -17967,6 +17972,8 @@ async def _score_futures(
     # `market.outcomes` on rebuilt snapshot rows exactly as the scoring loop
     # below does, so the cached and direct paths answer identically.
     team_names = await _team_names_by_id(db, [o for m in markets for o in m.outcomes])
+    # #13776 / #14888: the logo and colour each ranked team row shows.
+    team_art = await team_art_by_id(db, team_names)
     mark_timing("team_names")
 
     # #11493: the division legs the playoff grid has put out of the title, read
@@ -19365,6 +19372,8 @@ async def _score_futures(
             ]
             for outcome, row in zip(card_outcomes, all_outcomes_for_card, strict=True):
                 row["source_mark"] = futures_card_source_mark(market, outcome, row)
+                if (art := ranked_row_team_art(outcome, team_art)) is not None:
+                    row["art"] = art
             is_effectively_resolved = market.status == "resolved"
             effective_llm_category = correct_rate_decision_category(
                 market.name, effective_sport_category
