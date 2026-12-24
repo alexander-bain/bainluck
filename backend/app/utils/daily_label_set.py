@@ -12,11 +12,13 @@ import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import re
 from typing import Any, Iterable, Mapping, Sequence
 import unicodedata
 from zoneinfo import ZoneInfo
 
+from app.utils.graded_card import rendered_percent as _shared_rendered_percent
 from app.utils.label_batch_mixing import (
     extract_bundle_key_market_ids,
     extract_item_market_keys,
@@ -846,12 +848,16 @@ def filter_batch_spec_by_categories(
 
 def _as_percent(raw_prob: Any, raw_percent: Any = None) -> int | None:
     if isinstance(raw_percent, (int, float)) and not isinstance(raw_percent, bool):
-        return max(0, min(100, int(round(float(raw_percent)))))
+        rp = float(raw_percent)
+        if math.isfinite(rp):
+            return max(0, min(100, int(math.floor(rp + 0.5))))
     if isinstance(raw_prob, (int, float)) and not isinstance(raw_prob, bool):
         val = float(raw_prob)
+        if not math.isfinite(val):
+            return None
         if val <= 1.0 + 1e-6:
-            return max(0, min(100, int(round(val * 100.0))))
-        return max(0, min(100, int(round(val))))
+            return _shared_rendered_percent(max(0.0, min(1.0, val)))
+        return max(0, min(100, int(math.floor(val + 0.5))))
     return None
 
 
@@ -864,7 +870,736 @@ def _short_date_line(raw: Any, fallback: str = "Discover") -> str:
     return text[:40]
 
 
-def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any] | None:
+# Matches frontend/components/discover/FuturesCard.tsx (`AT_LEAST_RUNG_RE` & `HEATMAP_MAX_RUNGS`).
+_AT_LEAST_RUNG_RE = re.compile(
+    r"^(?:above|over|at\s+least|more\s+than|≥|>)\s*\S|\+$|\bor\s+(?:more|higher|above)$",
+    re.IGNORECASE,
+)
+_HEATMAP_MAX_RUNGS = 8
+
+# Matches frontend/lib/discover/heroOutcome.ts (`NEGATION_PREFIX`, `MIN_RESTATEMENT_CHARS`,
+# `TITLE_DEADLINE`, `OUTCOME_DATE`).
+_NEGATION_PREFIX_RE = re.compile(r"^\s*(?:no|not)\s*[:\-–—]?\s+", re.IGNORECASE)
+_MIN_RESTATEMENT_CHARS = 4
+_MONTHS_PATTERN = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_PREPS_PATTERN = r"on\s+or\s+before|prior\s+to|before|by|through"
+_TITLE_LEAD_PATTERN = rf"({_PREPS_PATTERN})\s+(?:(?:the\s+)?end\s+of\s+|the\s+)?"
+_YEAR_TOKEN_PATTERN = r"(?:19|20)\d{2}"
+_EXPLICIT_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+_MONTH_NUM_ABBR = ("", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_MONTH_INDEX_MAP = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_TITLE_DEADLINE_ISO_RE = re.compile(
+    rf"\b{_TITLE_LEAD_PATTERN}({_YEAR_TOKEN_PATTERN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])\b",
+    re.IGNORECASE,
+)
+_TITLE_DEADLINE_DAY_RE = re.compile(
+    rf"\b{_TITLE_LEAD_PATTERN}({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
+    re.IGNORECASE,
+)
+_TITLE_DEADLINE_DAY_FIRST_RE = re.compile(
+    rf"\b{_TITLE_LEAD_PATTERN}(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTHS_PATTERN})\.?(?:,?\s*({_YEAR_TOKEN_PATTERN}))?\b",
+    re.IGNORECASE,
+)
+_YEAR_FLEX_PATTERN = r"(?:19|20)\d{2}|\d{2}"
+_TITLE_DEADLINE_SLASH_RE = re.compile(
+    rf"\b{_TITLE_LEAD_PATTERN}(\d{{1,2}})/(\d{{1,2}})(?:/({_YEAR_FLEX_PATTERN}))?(?!\s*%)(?![/\d])\b",
+    re.IGNORECASE,
+)
+_TITLE_DEADLINE_NUM_HYPHEN_RE = re.compile(
+    rf"\b{_TITLE_LEAD_PATTERN}(\d{{1,2}})-(\d{{1,2}})-({_YEAR_FLEX_PATTERN})(?![-\d])\b",
+    re.IGNORECASE,
+)
+_TITLE_DEADLINE_ISO_YM_RE = re.compile(
+    rf"\b{_TITLE_LEAD_PATTERN}({_YEAR_TOKEN_PATTERN})-(0?[1-9]|1[0-2])(?![-/]\d)\b",
+    re.IGNORECASE,
+)
+_TITLE_DEADLINE_MONTH_RE = re.compile(
+    rf"\b{_TITLE_LEAD_PATTERN}({_MONTHS_PATTERN})\.?(?:,?\s*({_YEAR_TOKEN_PATTERN}))?(?!\s+\d{{1,2}}\b)\b",
+    re.IGNORECASE,
+)
+_TITLE_DEADLINE_YEAR_RE = re.compile(
+    rf"\b{_TITLE_LEAD_PATTERN}({_YEAR_TOKEN_PATTERN})(?![-/]\d)\b",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_ISO_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?({_YEAR_TOKEN_PATTERN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_DAY_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{{4}}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_DAY_FIRST_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTHS_PATTERN})\.?(?:\s*,?\s*({_YEAR_TOKEN_PATTERN}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_SLASH_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?(\d{{1,2}})/(\d{{1,2}})(?:/({_YEAR_FLEX_PATTERN}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_NUM_HYPHEN_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?(\d{{1,2}})-(\d{{1,2}})-({_YEAR_FLEX_PATTERN})(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_ISO_YM_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?({_YEAR_TOKEN_PATTERN})-(0?[1-9]|1[0-2])(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_MONTH_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?({_MONTHS_PATTERN})\.?(?:\s*,?\s*({_YEAR_TOKEN_PATTERN}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_YEAR_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?({_YEAR_TOKEN_PATTERN})(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_INCLUSIVE_DEADLINE_QUALIFIERS = frozenset({"by", "on or before", "through", "or earlier", "or before"})
+_STRICT_DEADLINE_QUALIFIERS = frozenset({"before", "prior to"})
+_AMBIGUOUS_DATE_LEG: Mapping[str, Any] = {"__ambiguous_date_leg__": True}
+
+
+def _qualifiers_compatible(title_prep: str, outcome_prep: str | None, outcome_tail: str | None = None) -> bool:
+    quals = [q for q in (outcome_prep, outcome_tail) if q]
+    if not quals:
+        return True
+    for raw_q in quals:
+        norm_out = " ".join(raw_q.lower().split())
+        if title_prep in _INCLUSIVE_DEADLINE_QUALIFIERS:
+            if norm_out not in _INCLUSIVE_DEADLINE_QUALIFIERS:
+                return False
+        elif title_prep in _STRICT_DEADLINE_QUALIFIERS:
+            if norm_out not in _STRICT_DEADLINE_QUALIFIERS:
+                return False
+        elif norm_out != title_prep:
+            return False
+    return True
+
+
+def _normalize_outcome_name(name: Any) -> str:
+    return re.sub(r"\s*(?:\.{3}|…)\s*$", "", str(name or "")).strip().lower()
+
+
+def _negates_outcome(negative: Mapping[str, Any], affirmative: Mapping[str, Any]) -> bool:
+    neg = _normalize_outcome_name(negative.get("name") or negative.get("label"))
+    aff = _normalize_outcome_name(affirmative.get("name") or affirmative.get("label"))
+    if not neg or not aff:
+        return False
+    if neg == "no" and aff == "yes":
+        return True
+    marker = _NEGATION_PREFIX_RE.match(neg)
+    if not marker:
+        return False
+    restatement = neg[marker.end():].strip()
+    if len(restatement) < _MIN_RESTATEMENT_CHARS:
+        return False
+    return restatement.startswith(aff) or aff.startswith(restatement)
+
+
+def _month_day_key(month: str, day: str) -> str:
+    return f"{month[:3].lower()} {int(day)}"
+
+
+def _expand_year(raw: str) -> int:
+    n = int(raw)
+    if len(raw) == 2:
+        return 2000 + n if n <= 69 else 1900 + n
+    return n
+
+
+def _parse_slash_parts(raw_a: str, raw_b: str) -> tuple[int, int] | None:
+    a, b = int(raw_a), int(raw_b)
+    if 1 <= a <= 12 and 1 <= b <= 31:
+        return (a, b)
+    if 13 <= a <= 31 and 1 <= b <= 12:
+        return (b, a)
+    return None
+
+
+def _parse_title_deadline(title: str | None) -> dict[str, Any] | None:
+    s = re.sub(r"\s*\(\s*((?:19|20)\d{2})\s*\)", r" \1", str(title or ""))
+    m = _TITLE_DEADLINE_ISO_RE.search(s)
+    if m:
+        year, month, day = int(m.group(2)), int(m.group(3)), int(m.group(4))
+        return {"prep": m.group(1), "key": f"{_MONTH_NUM_ABBR[month]} {day}", "month": month, "day": day, "year": year}
+    m = _TITLE_DEADLINE_DAY_RE.search(s)
+    if m:
+        day = int(m.group(3))
+        if 1 <= day <= 31:
+            abbr = m.group(2)[:3].lower()
+            return {
+                "prep": m.group(1),
+                "key": _month_day_key(m.group(2), m.group(3)),
+                "month": _MONTH_INDEX_MAP.get(abbr, 0),
+                "day": day,
+                "year": int(m.group(4)) if m.group(4) else None,
+            }
+    m = _TITLE_DEADLINE_DAY_FIRST_RE.search(s)
+    if m:
+        day = int(m.group(2))
+        if 1 <= day <= 31:
+            abbr = m.group(3)[:3].lower()
+            return {
+                "prep": m.group(1),
+                "key": _month_day_key(m.group(3), m.group(2)),
+                "month": _MONTH_INDEX_MAP.get(abbr, 0),
+                "day": day,
+                "year": int(m.group(4)) if m.group(4) else None,
+            }
+    m = _TITLE_DEADLINE_SLASH_RE.search(s)
+    if m:
+        slash = _parse_slash_parts(m.group(2), m.group(3))
+        if slash is not None:
+            month, day = slash
+            return {
+                "prep": m.group(1),
+                "key": f"{_MONTH_NUM_ABBR[month]} {day}",
+                "month": month,
+                "day": day,
+                "year": _expand_year(m.group(4)) if m.group(4) else None,
+            }
+    m = _TITLE_DEADLINE_NUM_HYPHEN_RE.search(s)
+    if m:
+        slash = _parse_slash_parts(m.group(2), m.group(3))
+        if slash is not None:
+            month, day = slash
+            return {
+                "prep": m.group(1),
+                "key": f"{_MONTH_NUM_ABBR[month]} {day}",
+                "month": month,
+                "day": day,
+                "year": _expand_year(m.group(4)),
+            }
+    m = _TITLE_DEADLINE_ISO_YM_RE.search(s)
+    if m:
+        year, month = int(m.group(2)), int(m.group(3))
+        return {"prep": m.group(1), "key": f"month:{_MONTH_NUM_ABBR[month]}", "month": month, "day": 0, "year": year}
+    m = _TITLE_DEADLINE_MONTH_RE.search(s)
+    if m:
+        abbr = m.group(2)[:3].lower()
+        return {
+            "prep": m.group(1),
+            "key": f"month:{abbr}",
+            "month": _MONTH_INDEX_MAP.get(abbr, 0),
+            "day": 0,
+            "year": int(m.group(3)) if m.group(3) else None,
+        }
+    m = _TITLE_DEADLINE_YEAR_RE.search(s)
+    if m:
+        y = int(m.group(2))
+        return {"prep": m.group(1), "key": f"year:{y}", "month": 0, "day": 0, "year": y}
+    return None
+
+
+def _parse_outcome_date(name: Any) -> dict[str, Any] | None:
+    s = str(name or "")
+    m = _OUTCOME_DATE_ISO_RE.match(s)
+    if m:
+        year, month, day = int(m.group(2)), int(m.group(3)), int(m.group(4))
+        return {"prep": m.group(1), "tail": m.group(5), "key": f"{_MONTH_NUM_ABBR[month]} {day}", "month": month, "day": day, "year": year}
+    m = _OUTCOME_DATE_DAY_RE.match(s)
+    if m:
+        day = int(m.group(3))
+        if 1 <= day <= 31:
+            abbr = m.group(2)[:3].lower()
+            return {
+                "prep": m.group(1),
+                "tail": m.group(5),
+                "key": _month_day_key(m.group(2), m.group(3)),
+                "month": _MONTH_INDEX_MAP.get(abbr, 0),
+                "day": day,
+                "year": int(m.group(4)) if m.group(4) else None,
+            }
+    m = _OUTCOME_DATE_DAY_FIRST_RE.match(s)
+    if m:
+        day = int(m.group(2))
+        if 1 <= day <= 31:
+            abbr = m.group(3)[:3].lower()
+            return {
+                "prep": m.group(1),
+                "tail": m.group(5),
+                "key": _month_day_key(m.group(3), m.group(2)),
+                "month": _MONTH_INDEX_MAP.get(abbr, 0),
+                "day": day,
+                "year": int(m.group(4)) if m.group(4) else None,
+            }
+    m = _OUTCOME_DATE_SLASH_RE.match(s)
+    if m:
+        slash = _parse_slash_parts(m.group(2), m.group(3))
+        if slash is not None:
+            month, day = slash
+            return {
+                "prep": m.group(1),
+                "tail": m.group(5),
+                "key": f"{_MONTH_NUM_ABBR[month]} {day}",
+                "month": month,
+                "day": day,
+                "year": _expand_year(m.group(4)) if m.group(4) else None,
+            }
+    m = _OUTCOME_DATE_NUM_HYPHEN_RE.match(s)
+    if m:
+        slash = _parse_slash_parts(m.group(2), m.group(3))
+        if slash is not None:
+            month, day = slash
+            return {
+                "prep": m.group(1),
+                "tail": m.group(5),
+                "key": f"{_MONTH_NUM_ABBR[month]} {day}",
+                "month": month,
+                "day": day,
+                "year": _expand_year(m.group(4)),
+            }
+    m = _OUTCOME_DATE_ISO_YM_RE.match(s)
+    if m:
+        year, month = int(m.group(2)), int(m.group(3))
+        return {"prep": m.group(1), "tail": m.group(4), "key": f"month:{_MONTH_NUM_ABBR[month]}", "month": month, "day": 0, "year": year}
+    m = _OUTCOME_DATE_MONTH_RE.match(s)
+    if m:
+        abbr = m.group(2)[:3].lower()
+        return {
+            "prep": m.group(1),
+            "tail": m.group(4),
+            "key": f"month:{abbr}",
+            "month": _MONTH_INDEX_MAP.get(abbr, 0),
+            "day": 0,
+            "year": int(m.group(3)) if m.group(3) else None,
+        }
+    m = _OUTCOME_DATE_YEAR_RE.match(s)
+    if m:
+        y = int(m.group(2))
+        return {"prep": m.group(1), "tail": m.group(3), "key": f"year:{y}", "month": 0, "day": 0, "year": y}
+    return None
+
+
+def _extract_value_date_tuple(value: Any) -> tuple[int, int, int] | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    if not math.isfinite(float(value)) or int(value) != value:
+        return None
+    iv = int(value)
+    if iv < 19000000 or iv > 21999999:
+        return None
+    return (iv // 10000, (iv % 10000) // 100, iv % 100)
+
+
+def _yearless_placed_outside_year(
+    label: str,
+    parsed: Mapping[str, Any],
+    title_year: int,
+    threshold_points: Sequence[Mapping[str, Any]] | None,
+    has_any_explicit_year_in_ladder: bool,
+) -> bool:
+    if not threshold_points:
+        return False
+    norm = label.strip().lower()
+    ci = -1
+    for idx, pt in enumerate(threshold_points):
+        if isinstance(pt, Mapping) and str(pt.get("label") or "").strip().lower() == norm:
+            ci = idx
+            break
+    if ci < 0:
+        return has_any_explicit_year_in_ladder
+    pt_val = _extract_value_date_tuple(threshold_points[ci].get("value"))
+    if has_any_explicit_year_in_ladder and pt_val is not None and pt_val[0] != title_year:
+        return True
+    cand_tuple = (title_year, int(parsed["month"]), int(parsed["day"]))
+    for oi, other in enumerate(threshold_points):
+        if oi == ci or not isinstance(other, Mapping):
+            continue
+        other_parsed = _parse_outcome_date(other.get("label"))
+        other_tuple: tuple[int, int, int] | None = None
+        if other_parsed is not None and other_parsed["year"] is not None:
+            other_tuple = (int(other_parsed["year"]), int(other_parsed["month"]), int(other_parsed["day"]))
+        elif has_any_explicit_year_in_ladder:
+            other_tuple = _extract_value_date_tuple(other.get("value"))
+        if other_tuple is None:
+            continue
+        if oi < ci and other_tuple > cand_tuple:
+            return True
+        if oi > ci and other_tuple < cand_tuple:
+            return True
+    return False
+
+
+def _title_named_date_leg(
+    outcomes: Sequence[Mapping[str, Any]],
+    title: str | None,
+    discover_card: Mapping[str, Any] | None = None,
+    *,
+    outcome_count: int | None = None,
+) -> Mapping[str, Any] | None:
+    named = _parse_title_deadline(title)
+    if not named or not named.get("prep"):
+        return None
+    raw_pts = discover_card.get("threshold_points") if isinstance(discover_card, Mapping) else None
+    threshold_points: Sequence[Mapping[str, Any]] | None = (
+        raw_pts if isinstance(raw_pts, (list, tuple)) else None
+    )
+    candidates: list[Mapping[str, Any]] = []
+    seen_keys: set[str] = set()
+    for outcome in outcomes:
+        o_name = str(outcome.get("name") or outcome.get("label") or "").strip()
+        if o_name:
+            seen_keys.add(o_name.lower())
+        candidates.append(outcome)
+    if threshold_points:
+        for pt in threshold_points:
+            if not isinstance(pt, Mapping):
+                continue
+            p_label = str(pt.get("label") or "").strip()
+            if not p_label:
+                continue
+            p_key = p_label.lower()
+            if p_key in seen_keys:
+                continue
+            seen_keys.add(p_key)
+            candidates.append({"name": p_label, "probability": pt.get("probability")})
+    title_prep = " ".join(str(named["prep"]).lower().split())
+    key = str(named["key"])
+    title_year: int | None = named["year"]
+    dup_md_raw = discover_card.get("duplicate_date_month_days") if isinstance(discover_card, Mapping) else None
+    has_dup_md_meta = isinstance(dup_md_raw, (list, tuple))
+    if (
+        title_year is None
+        and has_dup_md_meta
+        and key in {str(x).strip().lower() for x in dup_md_raw}
+    ):
+        return _AMBIGUOUS_DATE_LEG
+    is_truncated = bool(
+        isinstance(discover_card, Mapping) and discover_card.get("threshold_points_truncated") is True
+    )
+    has_date_bucket_ladder = bool(
+        threshold_points
+        and sum(
+            1
+            for pt in threshold_points
+            if isinstance(pt, Mapping) and pt.get("source") == "date_bucket"
+        ) >= 2
+    )
+    # Older pre-fix captures lack duplicate_date_month_days even when outcome_count > served rungs;
+    # withhold yearless matches when coverage is incomplete instead of risking a hidden second year.
+    coverage_incomplete = (
+        isinstance(outcome_count, int)
+        and not isinstance(outcome_count, bool)
+        and outcome_count > len(candidates)
+    )
+    raw_dist = discover_card.get("distribution_outcomes") if isinstance(discover_card, Mapping) else None
+    has_any_explicit_year_in_ladder = any(
+        _EXPLICIT_YEAR_RE.search(str(c.get("name") or c.get("label") or ""))
+        for c in candidates
+    )
+    if not has_any_explicit_year_in_ladder and isinstance(raw_dist, (list, tuple)):
+        has_any_explicit_year_in_ladder = any(
+            isinstance(d, Mapping) and _EXPLICIT_YEAR_RE.search(str(d.get("name") or d.get("label") or ""))
+            for d in raw_dist
+        )
+    if not has_any_explicit_year_in_ladder and threshold_points:
+        for pt in threshold_points:
+            if not isinstance(pt, Mapping):
+                continue
+            if _EXPLICIT_YEAR_RE.search(str(pt.get("label") or "")):
+                has_any_explicit_year_in_ladder = True
+                break
+            if pt.get("source") == "date_bucket":
+                pt_tuple = _extract_value_date_tuple(pt.get("value"))
+                if pt_tuple is not None and pt_tuple[0] != 2000:
+                    has_any_explicit_year_in_ladder = True
+                    break
+    md_matches: list[tuple[Mapping[str, Any], int | None]] = []
+    parsed_date_legs = 0
+    incompatible_md_matches = 0
+    for candidate in candidates:
+        cand_label = str(candidate.get("name") or candidate.get("label") or "")
+        p = _parse_outcome_date(cand_label)
+        if not p:
+            continue
+        parsed_date_legs += 1
+        if p["key"] == key:
+            if not _qualifiers_compatible(title_prep, p["prep"], p["tail"]):
+                incompatible_md_matches += 1
+                continue
+            cand_year = p["year"]
+            if (
+                title_year is not None
+                and cand_year is None
+                and _yearless_placed_outside_year(
+                    cand_label, p, title_year, threshold_points, has_any_explicit_year_in_ladder
+                )
+            ):
+                continue
+            md_matches.append((candidate, cand_year))
+    is_date_ladder = parsed_date_legs >= 2 or has_date_bucket_ladder or (is_truncated and parsed_date_legs >= 1)
+    if title_year is None and coverage_incomplete and is_date_ladder:
+        return _AMBIGUOUS_DATE_LEG
+    if not md_matches and incompatible_md_matches > 0:
+        return _AMBIGUOUS_DATE_LEG
+    has_explicit_year = any(y is not None for _, y in md_matches)
+    if title_year is not None and has_explicit_year:
+        matches = [c for c, y in md_matches if y == title_year]
+        # Mismatched explicit year against date legs with explicit years -> withhold.
+        if not matches:
+            return _AMBIGUOUS_DATE_LEG
+    elif title_year is not None and not md_matches and is_date_ladder:
+        # Date-leg ladder whose legs don't match the requested explicit year -> withhold.
+        return _AMBIGUOUS_DATE_LEG
+    else:
+        matches = [c for c, _ in md_matches]
+    if len(matches) > 1:
+        return _AMBIGUOUS_DATE_LEG
+    if len(matches) == 0:
+        # Unmatched deadline against a date-leg ladder (truncated, price-filtered, or absent day/year)
+        # must withhold rather than falling through to a different deadline.
+        if is_date_ladder:
+            return _AMBIGUOUS_DATE_LEG
+        return None
+    leg = matches[0]
+    prob = leg.get("probability")
+    if not isinstance(prob, (int, float)) or isinstance(prob, bool) or not math.isfinite(float(prob)):
+        # Matched deadline whose quote is missing/non-finite must withhold rather than fall through.
+        return _AMBIGUOUS_DATE_LEG
+    return leg
+
+
+def _resolve_rung_date_iso(
+    label: str,
+    sort_val: float,
+    source: Any,
+    unit: Any,
+    now: datetime,
+) -> str | None:
+    """Match ``resolveRungDateIso`` in ``frontend/components/discover/FuturesCard.tsx``."""
+    if source != "date_bucket" and unit != "date":
+        return None
+    if not math.isfinite(sort_val) or int(sort_val) != sort_val:
+        return None
+    v = int(sort_val)
+    year = v // 10000
+    month = (v // 100) % 100
+    day = v % 100
+    if 2001 <= year <= 2999:
+        if month == 0:
+            return f"{year:04d}-01-01" if label.strip().lower().startswith("before") else f"{year:04d}-12-31"
+        if not (1 <= month <= 12):
+            return None
+        if day == 0:
+            next_m = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+            resolved_day = (next_m - timedelta(days=1)).day
+        elif 1 <= day <= 31:
+            resolved_day = day
+        else:
+            return None
+        try:
+            return date(year, month, resolved_day).isoformat()
+        except ValueError:
+            return None
+    if year == 2000 and 1 <= month <= 12 and 1 <= day <= 31:
+        now_year = now.astimezone(timezone.utc).year
+        now_ts = now.astimezone(timezone.utc).timestamp()
+        best_iso: str | None = None
+        best_diff: float | None = None
+        for cand_y in (now_year - 1, now_year, now_year + 1):
+            try:
+                cand_dt = datetime(cand_y, month, day, tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            diff = abs(cand_dt.timestamp() - now_ts)
+            if best_diff is None or diff < best_diff:
+                best_diff = diff
+                best_iso = cand_dt.date().isoformat()
+        return best_iso
+    return None
+
+
+def _prints_a_percent(raw_prob: Any) -> bool:
+    """Match ``printsAPercent`` in ``frontend/lib/discover/leaderOrder.ts``."""
+    return (
+        isinstance(raw_prob, (int, float))
+        and not isinstance(raw_prob, bool)
+        and math.isfinite(float(raw_prob))
+        and float(raw_prob) > 0
+    )
+
+
+def _select_threshold_ladder_rung(
+    outcomes: Sequence[Mapping[str, Any]],
+    discover_card: Mapping[str, Any] | None = None,
+    *,
+    now: datetime | None = None,
+) -> tuple[Mapping[str, Any], str] | None:
+    """Match Discover's ``FuturesCompactRow`` / ``ladderMarks`` ``ruleRung``.
+
+    Reads ``discover_card.threshold_points`` when ``suggested_format == 'threshold_heatmap'``
+    (preserving rungs beyond ``top_outcomes[:3]``), compares raw ``probability >= 0.5``
+    (never rounded integer percents), handles both at-least ladders (last rung >= 0.5) and
+    date ladders (earliest upcoming rung >= 0.5, matching ``compactLadderHeadlineRung``),
+    and returns ``None`` for non-heatmap, below, mixed, or sub-even ladders so callers keep
+    ``outcomes[0]``.
+    """
+    if not isinstance(discover_card, Mapping):
+        return None
+    if discover_card.get("suggested_format") != "threshold_heatmap":
+        return None
+    raw_points = discover_card.get("threshold_points")
+    if not isinstance(raw_points, (list, tuple)) or not raw_points:
+        return None
+
+    effective_now = now if now is not None else utc_now()
+    outcomes_by_key: dict[str, Mapping[str, Any]] = {}
+    for outcome in outcomes:
+        o_name = str(outcome.get("name") or outcome.get("label") or "").strip()
+        if o_name:
+            outcomes_by_key[o_name.lower()] = outcome
+
+    by_label: dict[str, dict[str, Any]] = {}
+    for point in raw_points:
+        if not isinstance(point, Mapping):
+            continue
+        label = str(point.get("label") or "").strip()
+        if not label:
+            continue
+        key = label.lower()
+        raw_val = point.get("value")
+        if not isinstance(raw_val, (int, float)) or isinstance(raw_val, bool):
+            continue
+        sort_val = float(raw_val)
+        matched = outcomes_by_key.get(key)
+        p_prob = point.get("probability")
+        if p_prob is None and matched is not None:
+            p_prob = matched.get("probability")
+        src = point.get("source")
+        date_iso = _resolve_rung_date_iso(label, sort_val, src, point.get("unit"), effective_now)
+        existing = by_label.get(key)
+        if existing is None:
+            by_label[key] = {
+                "key": key,
+                "label": label,
+                "probability": p_prob,
+                "sort_value": sort_val,
+                "source": src,
+                "date_iso": date_iso,
+            }
+        else:
+            existing["sort_value"] = min(existing["sort_value"], sort_val)
+            if existing["probability"] is None:
+                existing["probability"] = p_prob
+            if existing["source"] is None:
+                existing["source"] = src
+            if existing["date_iso"] is None:
+                existing["date_iso"] = date_iso
+
+    all_rows = sorted(by_label.values(), key=lambda r: r["sort_value"])
+    priced = [r for r in all_rows if _prints_a_percent(r["probability"])]
+    min_rows = 1 if (len(all_rows) >= 2 and len(priced) < 2) else 2
+    if len(priced) < min_rows:
+        return None
+
+    chosen: dict[str, Any] | None = None
+    if all(r["source"] == "date_bucket" for r in priced):
+        today_iso = effective_now.astimezone(timezone.utc).date().isoformat()
+        upcoming = [r for r in priced if not r["date_iso"] or r["date_iso"] >= today_iso]
+        if not upcoming:
+            above_50 = [r for r in priced if float(r["probability"]) >= 0.5]
+            chosen = above_50[0] if above_50 else None
+        else:
+            upcoming_above_50 = [r for r in upcoming if float(r["probability"]) >= 0.5]
+            if upcoming_above_50:
+                chosen = upcoming_above_50[0]
+            else:
+                hero_key = str(outcomes[0].get("name") or outcomes[0].get("label") or "").strip().lower() if outcomes else ""
+                past_controls = any(
+                    r["date_iso"] is not None
+                    and r["date_iso"] < today_iso
+                    and (float(r["probability"]) >= 0.5 or (hero_key != "" and r["key"] == hero_key))
+                    for r in priced
+                )
+                if past_controls:
+                    chosen = max(upcoming, key=lambda r: float(r["probability"]))
+    else:
+        shown = priced[:_HEATMAP_MAX_RUNGS]
+        if len(shown) < 2 or not all(
+            r["source"] != "date_bucket" and _AT_LEAST_RUNG_RE.search(r["label"].strip())
+            for r in shown
+        ):
+            return None
+        # Match FuturesCard.tsx:1422: raw probability >= 0.5, NOT rounded percent >= 50.
+        above_50 = [r for r in shown if float(r["probability"]) >= 0.5]
+        if above_50:
+            chosen = above_50[-1]
+
+    if chosen is None:
+        return None
+    matched_outcome = outcomes_by_key.get(chosen["key"])
+    if matched_outcome is not None:
+        m_name = str(matched_outcome.get("name") or matched_outcome.get("label") or chosen["label"]).strip()
+        return matched_outcome, m_name
+    return {"name": chosen["label"], "probability": chosen["probability"]}, chosen["label"]
+
+
+def _bundle_member_hero_outcome(
+    outcomes: Sequence[Mapping[str, Any]],
+    *,
+    title: str | None = None,
+    discover_card: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
+    outcome_count: int | None = None,
+) -> tuple[Mapping[str, Any] | None, str]:
+    """Select a roundup member's hero outcome and display qualifier.
+
+    - Binary Yes/No members always use the affirmative ``Yes`` side regardless of sort order
+      (no label suffix needed).
+    - Lone ``No`` (missing ``Yes``) or empty outcomes return ``(None, "")`` so the group is
+      withheld instead of showing an unlabeled opposite side or partial preview.
+    - Explicit deadline named in ``title`` (matching ``heroOutcome.ts`` ``titleNamedDateLeg``)
+      wins over the default ladder/headline pick.
+    - Two-outcome members whose first outcome explicitly negates its sibling
+      (e.g. ``"No: <restatement>"`` / ``"Not <restatement>"``) use the affirmative sibling.
+    - Threshold-heatmap at-least and date ladders match Discover's ``FuturesCompactRow`` /
+      ``ladderMarks`` ``ruleRung`` (raw ``probability >= 0.5``; missing heatmap, below ladders,
+      or sub-even ladders keep ``outcomes[0]``).
+    - Other non-Yes/No members keep ``outcomes[0]`` alongside its outcome name so leader swaps
+      remain distinguishable.
+    """
+    if not outcomes:
+        return None, ""
+    has_no = False
+    for outcome in outcomes:
+        label = str(outcome.get("name") or outcome.get("label") or "").strip().lower()
+        if label == "yes":
+            return outcome, ""
+        if label == "no":
+            has_no = True
+    if has_no:
+        return None, ""
+    dated = _title_named_date_leg(outcomes, title, discover_card=discover_card, outcome_count=outcome_count)
+    if dated is _AMBIGUOUS_DATE_LEG:
+        return None, ""
+    if dated is not None:
+        dated_name = str(dated.get("name") or dated.get("label") or "").strip()
+        return dated, dated_name
+    if len(outcomes) == 2 and _negates_outcome(outcomes[0], outcomes[1]):
+        other = outcomes[1]
+        other_prob = other.get("probability")
+        if isinstance(other_prob, (int, float)) and not isinstance(other_prob, bool) and math.isfinite(float(other_prob)):
+            other_name = str(other.get("name") or other.get("label") or "").strip()
+            return other, other_name
+    ladder_pick = _select_threshold_ladder_rung(outcomes, discover_card=discover_card, now=now)
+    if ladder_pick is not None:
+        return ladder_pick
+    first = outcomes[0]
+    first_name = str(first.get("name") or first.get("label") or "").strip()
+    return first, first_name
+
+
+def feed_candidate_to_triage_card(
+    candidate: Mapping[str, Any],
+    *,
+    reference_now: datetime | None = None,
+) -> dict[str, Any] | None:
     """Convert a ``RankingSlateSnapshot`` candidate (or served feed item) to a triage card."""
     card_payload = candidate.get("card") if isinstance(candidate.get("card"), Mapping) else candidate
     if not isinstance(card_payload, Mapping):
@@ -969,32 +1704,139 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                     break
         canonical_cat = normalize_label_category(raw_cat)
         display_cat = LABEL_CATEGORY_LABELS.get(canonical_cat, raw_cat or "Other") if canonical_cat else (raw_cat or "Other")
-        preview_rows = []
-        for member in members[:3]:
-            m_data = member.get("data") or {}
-            m_title = str(m_data.get("name") or "").strip()
-            m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
-            m_pct = _as_percent(m_outcomes[0].get("probability"), m_outcomes[0].get("rendered_percent")) if m_outcomes else None
-            if m_title and m_pct is not None:
-                preview_rows.append(_row(m_title, m_pct))
-        if not preview_rows:
+        roundup_obj = data.get("roundup")
+        if isinstance(roundup_obj, Mapping) and roundup_obj.get("paired_metric_set"):
             return None
+        raw_structured_rows = (
+            roundup_obj.get("rows")
+            if isinstance(roundup_obj, Mapping) and isinstance(roundup_obj.get("rows"), (list, tuple))
+            else data.get("rows")
+        )
+        structured_rows = [r for r in (raw_structured_rows or ()) if isinstance(r, Mapping)]
         member_market_key_set: set[str] = set(extract_bundle_key_market_ids(item_key))
+        row_market_ids: set[int] = set()
+        seen_row_identities: set[int] = set()
+        preview_rows = []
+        if structured_rows:
+            for row in structured_rows:
+                # Paired/two-stage rows (e.g. awards wins + nominations) carry secondary
+                # chances whose supporting nomination identities are not carried on the
+                # feed card's member list yet; withhold rather than drop half the card.
+                if (
+                    row.get("secondary_probability") is not None
+                    or row.get("secondary_rendered_percent") is not None
+                    or row.get("secondary_bar_label")
+                    or row.get("primary_bar_label")
+                ):
+                    return None
+                r_label = str(row.get("label") or "").strip()
+                raw_row_prob = row.get("probability")
+                # Match roundupCard.ts:153-156: structured rows require finite raw probability in [0, 1].
+                if (
+                    not isinstance(raw_row_prob, (int, float))
+                    or isinstance(raw_row_prob, bool)
+                    or not math.isfinite(float(raw_row_prob))
+                    or float(raw_row_prob) < 0.0
+                    or float(raw_row_prob) > 1.0
+                ):
+                    return None
+                rendered_hint = (
+                    row.get("unfloored_percent")
+                    if row.get("unfloored_percent") is not None
+                    else row.get("rendered_percent")
+                )
+                r_pct = _as_percent(raw_row_prob, rendered_hint)
+                if not r_label or r_pct is None:
+                    return None
+                preview_rows.append(_row(r_label, r_pct))
+                parsed_row_mid: int | None = None
+                if "market_id" in row and row["market_id"] is not None:
+                    parsed_row_mid = parse_positive_int_id(row["market_id"])
+                    if parsed_row_mid is not None:
+                        if parsed_row_mid in row_market_ids:
+                            return None
+                        row_market_ids.add(parsed_row_mid)
+                        member_market_key_set.add(f"mid:{parsed_row_mid}")
+                # Match roundupCard.ts:139-163: row identity is outcome_id when present, else market_id.
+                parsed_oid: int | None = None
+                if "outcome_id" in row and row["outcome_id"] is not None:
+                    parsed_oid = parse_positive_int_id(row["outcome_id"])
+                    if parsed_oid is None:
+                        return None
+                row_identity = parsed_oid if parsed_oid is not None else parsed_row_mid
+                if row_identity is not None:
+                    if row_identity in seen_row_identities:
+                        return None
+                    seen_row_identities.add(row_identity)
+            if members and len(preview_rows) != len(members):
+                return None
+        else:
+            if not members:
+                return None
+            for member in members:
+                m_data = member.get("data") or {}
+                m_title = str(m_data.get("name") or "").strip()
+                m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
+                m_dc = m_data.get("discover_card") if isinstance(m_data.get("discover_card"), Mapping) else None
+                m_count = m_data.get("outcome_count")
+                hero, hero_label = _bundle_member_hero_outcome(
+                    m_outcomes,
+                    title=m_title,
+                    discover_card=m_dc,
+                    now=reference_now,
+                    outcome_count=m_count if isinstance(m_count, int) and not isinstance(m_count, bool) else None,
+                )
+                m_pct = (
+                    _as_percent(hero.get("probability"), hero.get("rendered_percent"))
+                    if hero is not None
+                    else None
+                )
+                if not m_title or hero is None or m_pct is None:
+                    return None
+                row_label = (
+                    f"{m_title} · {hero_label}"
+                    if (hero_label and hero_label.lower() != m_title.lower())
+                    else m_title
+                )
+                preview_rows.append(_row(row_label, m_pct))
+            if len(preview_rows) != len(members):
+                return None
+        member_item_ids: set[int] = set()
         for member in members:
             m_data = member.get("data")
             if not isinstance(m_data, Mapping):
                 continue
             if str(member.get("type") or "futures").strip().lower() == "event":
                 continue
-            parsed_id = parse_positive_int_id(m_data.get("id"))
-            if parsed_id is not None:
-                member_market_key_set.add(f"mid:{parsed_id}")
+            if "id" in m_data and m_data["id"] is not None:
+                parsed_id = parse_positive_int_id(m_data["id"])
+                if parsed_id is not None:
+                    if parsed_id in member_item_ids:
+                        return None
+                    member_item_ids.add(parsed_id)
+                    member_market_key_set.add(f"mid:{parsed_id}")
         raw_member_ids = data.get("member_ids")
+        parsed_member_ids: set[int] = set()
         if isinstance(raw_member_ids, (list, tuple)):
             for raw_mid in raw_member_ids:
                 parsed_id = parse_positive_int_id(raw_mid)
                 if parsed_id is not None:
+                    if parsed_id in parsed_member_ids:
+                        return None
+                    parsed_member_ids.add(parsed_id)
                     member_market_key_set.add(f"mid:{parsed_id}")
+        if parsed_member_ids:
+            if member_item_ids and member_item_ids != parsed_member_ids:
+                return None
+            if structured_rows:
+                if row_market_ids and row_market_ids != parsed_member_ids:
+                    return None
+                if not row_market_ids and len(preview_rows) != len(parsed_member_ids):
+                    return None
+            elif len(preview_rows) != len(parsed_member_ids):
+                return None
+        if structured_rows and row_market_ids and member_item_ids and row_market_ids != member_item_ids:
+            return None
         member_market_keys = sorted(member_market_key_set)
         return _make_daily_triage_item(
             item_key=item_key,
@@ -1249,6 +2091,7 @@ def build_daily_triage_spec(
         if isinstance(cand, Mapping) and cand.get("item_key")
     }
     ordered_keys = [str(k) for k in (slate_map.get("served_order") or ()) if str(k)]
+    slate_ref_now = slate_captured_at(slate_map)
     seen_order: set[str] = set()
     all_eligible_cards: list[dict[str, Any]] = []
     real_items: list[dict[str, Any]] = []
@@ -1260,7 +2103,7 @@ def build_daily_triage_spec(
         cand = by_key.get(key)
         if cand is None:
             continue
-        card_item = feed_candidate_to_triage_card(cand)
+        card_item = feed_candidate_to_triage_card(cand, reference_now=slate_ref_now)
         if card_item is None or item_lacks_card_words(card_item):
             continue
         if not item_matches_allowed_categories(card_item, allowed):

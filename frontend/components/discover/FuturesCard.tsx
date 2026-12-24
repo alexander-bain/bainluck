@@ -14,7 +14,7 @@ import type { LadderKind } from "@/lib/share";
 import { marketEventKey, eventPath } from "@/lib/eventKey";
 import { printsAPercent } from "@/lib/discover/leaderOrder";
 import { boardRowRanks, futuresBoardRemainderLabel, futuresDistributionBoard, futuresDistributionDatesByLabel } from "@/lib/discover/futuresBoard";
-import { heroOutcome } from "@/lib/discover/heroOutcome";
+import { hasUnresolvedTitleDateLeg, heroOutcome, titleNamedDateLeg } from "@/lib/discover/heroOutcome";
 import type { HeroCandidate } from "@/lib/discover/heroOutcome";
 import { answerIsBareQuantity, answerIsNegative, captionIsAboutAnotherLeg, captionRepeatsAnswer, rowAnswerLabel } from "@/lib/discover/rowAnswerLabel";
 import { titleNamedChoices } from "@/lib/discover/titleNamedChoices";
@@ -1585,6 +1585,45 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   // served first outcome, gives way.
   const now = new Date();
   const hero = heroOutcome(data.top_outcomes, data.name);
+  const topOutcomeKeys = new Set(
+    data.top_outcomes.map((o) => o.name.trim().toLowerCase()),
+  );
+  const extraDateLegs: Array<{ name: string; probability: number | null; movement?: number | null }> = [];
+  const discoverCardMeta = (
+    data as FeedFuturesData & {
+      discover_card?: {
+        threshold_points?: Array<{ label?: string; value?: number | null; probability?: number | null; movement?: number | null; source?: string | null }> | null;
+        duplicate_date_month_days?: string[] | null;
+        threshold_points_truncated?: boolean | null;
+      } | null;
+    }
+  ).discover_card;
+  const thresholdPoints = discoverCardMeta?.threshold_points;
+  let dateBucketCount = 0;
+  for (const pt of thresholdPoints ?? []) {
+    if (pt.source === "date_bucket") dateBucketCount += 1;
+    const label = pt.label?.trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (topOutcomeKeys.has(key)) continue;
+    topOutcomeKeys.add(key);
+    extraDateLegs.push({
+      name: label,
+      probability: pt.probability ?? null,
+      movement: pt.movement ?? null,
+    });
+  }
+  const allDateLegs = [...data.top_outcomes, ...extraDateLegs];
+  const titleDateMeta = {
+    duplicateDateMonthDays: discoverCardMeta?.duplicate_date_month_days ?? null,
+    thresholdPointsTruncated: discoverCardMeta?.threshold_points_truncated ?? null,
+    outcomeCount: data.outcome_count ?? null,
+    hasDateBucketLadder: dateBucketCount >= 2,
+    thresholdPoints: thresholdPoints ?? null,
+    discoverCard: discoverCardMeta ?? null,
+  };
+  const unresolvedDateLeg = hasUnresolvedTitleDateLeg(allDateLegs, data.name, titleDateMeta);
+  const explicitDateLeg = unresolvedDateLeg ? undefined : titleNamedDateLeg(allDateLegs, data.name, titleDateMeta);
   const allHeatmapCells = heatmapPricedCells(data);
   const compactLadderCells =
     allHeatmapCells && ladderKind(allHeatmapCells) === "date"
@@ -1593,13 +1632,17 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   const ladderRung = compactLadderCells
     ? compactLadderHeadlineRung(compactLadderCells, hero?.name, now)
     : null;
-  const leader = ladderRung && hero === data.top_outcomes[0]
-    ? data.top_outcomes.find((o) => o.name.trim().toLowerCase() === ladderRung.key) ?? {
-        name: ladderRung.label,
-        probability: ladderRung.probability,
-        movement: ladderRung.movement,
-      }
-    : hero;
+  const leader = unresolvedDateLeg
+    ? undefined
+    : explicitDateLeg
+      ? explicitDateLeg
+      : ladderRung && hero === data.top_outcomes[0]
+        ? data.top_outcomes.find((o) => o.name.trim().toLowerCase() === ladderRung.key) ?? {
+            name: ladderRung.label,
+            probability: ladderRung.probability,
+            movement: ladderRung.movement,
+          }
+        : hero;
   // UX-P162 — the same market's headline, so a group row and the full card it
   // expands into cannot print two different numbers for one question. `GroupCard`
   // and `ThemeBundleCard` render this row for markets that ALSO appear as their
@@ -1621,12 +1664,14 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   // #9876 — a title that offers a choice ("Senate or President") prints the
   // other choice beside the answer, with its own number. The answer is then
   // always named, so the reader can tell which choice the column's number is.
-  const otherChoices = otherChoiceTexts(data, leader);
-  const answerLabel = otherChoices.length > 0 && leader?.name?.trim()
-    ? leader.name.trim()
-    : rowAnswerLabel(leader, context, data.name, {
-        titleStatesSingleAnswer: data.title_states_single_answer === true,
-      });
+  const otherChoices = leader ? otherChoiceTexts(data, leader) : [];
+  const answerLabel = !leader
+    ? null
+    : otherChoices.length > 0 && leader?.name?.trim()
+      ? leader.name.trim()
+      : rowAnswerLabel(leader, context, data.name, {
+          titleStatesSingleAnswer: data.title_states_single_answer === true,
+        });
   // #7331 — and the label #4396 added collapses when the answer is itself a
   // quantity: `Core CPI YoY - September 2026 · 2.4% · Resolves within a month`
   // with `41%` in this column printed two percentages and said which was which
