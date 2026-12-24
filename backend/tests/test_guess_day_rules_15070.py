@@ -263,6 +263,52 @@ async def test_the_evening_check_counts_the_set_that_will_be_served(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("the_writers_set_builds", "counted"),
+    [(True, "written_draft"), (False, "stock_bank")],
+)
+async def test_behind_a_day_that_fails_the_set_midnight_takes_is_counted(
+    day, monkeypatch, the_writers_set_builds, counted
+):
+    by_hand, by_the_writer, stock = (copy.deepcopy(day) for _ in range(3))
+    _slot(by_the_writer, "h3").update(topic="Sports", prompt="The Packers win at home")
+    _slot(stock, "h2")["prompt"] = "Vera Finch wins an Emmy"
+    names = {"written_draft": by_the_writer, "stock_bank": stock}
+
+    def build(_day, entry, *_a):
+        if entry == by_hand or (entry == by_the_writer and not the_writers_set_builds):
+            raise precheck.GuessEditionUnavailableError("made-up")
+        return {"cards": []}
+
+    monkeypatch.setattr(precheck, "build_daily_pack", build)
+    monkeypatch.setattr(precheck, "_step_summary", lambda *a, **k: {})
+    monkeypatch.setattr(
+        precheck, "_collect_bank_resolution_report", lambda *a, **k: ([], {})
+    )
+    monkeypatch.setattr(
+        precheck, "synthesize_daily_schedule_day", lambda *a, **k: stock
+    )
+    monkeypatch.setattr(
+        precheck, "_recent_frozen_bank_fps", AsyncMock(return_value=set())
+    )
+    if hasattr(
+        precheck, "_repair_auto_bank_entry"
+    ):  # #16579 repairs before it gives up
+        monkeypatch.setattr(precheck, "_repair_auto_bank_entry", lambda *a, **k: None)
+    draft = MagicMock(pack_json={"status": "draft", "draft_day_entry": by_the_writer})
+    result = await precheck.precheck_tomorrow_daily_pack(
+        MagicMock(scalar=AsyncMock(return_value=draft)),
+        target_day=date(2027, 1, 15),
+        now_utc=datetime(2027, 1, 15, 3, 25, tzinfo=timezone.utc),
+        schedule={"days": {"2027-01-15": by_hand}},
+        market_details={},
+        file_issues=False,
+    )
+    assert result["red"] is True and result["fallback_ready"] is True
+    assert result["rule_faults"] == day_rule_faults(names[counted]) != []
+
+
+@pytest.mark.asyncio
 async def test_a_count_that_fails_never_costs_the_live_market_check(day, monkeypatch):
     def _boom(*_a, **_k):
         raise ValueError("made-up")
