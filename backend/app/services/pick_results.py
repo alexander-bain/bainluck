@@ -24,7 +24,7 @@ from app.routes.admin_utils import effective_access_level
 from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.utils.fun_flag import _parse_real_arena_market_id
 
-VIEWS = (("alex", "Alex"), ("friends", "Friends and family"), ("everyone", "Everyone"))
+VIEWS = (("owner", "Alex"), ("friends", "Friends and family"), ("everyone", "Everyone"))
 
 #: The newest picks that are read. ``cut`` in the answer says when there were more.
 MAX_ROWS = 20_000
@@ -87,10 +87,10 @@ async def load_owners(db: AsyncSession, picks: Iterable[Pick]) -> set[str]:
 
 
 def whose(pick: Pick, owners: Collection[str]) -> str | None:
-    """``alex``, ``friends`` or ``helpers``, or None when that is not known."""
+    """``owner``, ``friends`` or ``helpers``, or None when that is not known."""
     if pick["audience"]:
         return str(pick["audience"])
-    return "alex" if pick["expert"] and pick["user_id"] in owners else None
+    return "owner" if pick["expert"] and pick["user_id"] in owners else None
 
 
 def _fun_points(verdict: str | None) -> tuple[int, int]:

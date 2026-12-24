@@ -737,7 +737,7 @@ def _saved_pick(
         "duel_id": pair["id"],
         "user_id": user_id,
         "grader_id": user_id,
-        "audience": "alex" if level == "owner" else "friends",
+        "audience": "owner" if level == "owner" else "friends",
         "invite_id": state["invite_id"],
         "round_id": current["id"],
         "round_number": current["number"],

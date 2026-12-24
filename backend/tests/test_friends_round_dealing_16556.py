@@ -525,7 +525,7 @@ def pick(person, audience, verdict, *, a="1", b="2", expert=False, days=0, **ext
 
 def test_the_three_views_are_the_same_picks_and_add_up():
     picks = [
-        pick("1", "alex", "a_better", expert=True),
+        pick("1", "owner", "a_better", expert=True),
         pick("7", "friends", "a_better"),
         pick("7", "friends", "both_great", days=9),
         pick("8", "friends", "both_dull", arm="explore_wide_spread"),
@@ -540,13 +540,10 @@ def test_the_three_views_are_the_same_picks_and_add_up():
     ]
     out = pick_results.results(picks, owners={"1"}, now=NOW)
     views = {view["id"]: view for view in out["views"]}
-    assert [v["label"] for v in out["views"]] == [
-        "Alex",
-        "Friends and family",
-        "Everyone",
-    ]
+    assert list(views) == ["owner", "friends", "everyone"]
+    assert views["friends"]["label"] == "Friends and family"
     assert {name: view["pairs"] for name, view in views.items()} == {
-        "alex": 2,
+        "owner": 2,
         "friends": 3,
         # The two of Alex's, the three friends', a paid helper's and two unclear ones.
         "everyone": 8,
@@ -619,9 +616,9 @@ async def test_an_admins_older_picks_are_never_the_owners(monkeypatch):
         out = await pick_results.load_results(db)
         return {view["id"]: view["pairs"] for view in out["views"]}
 
-    assert await pairs(boss, helper) == {"alex": 0, "friends": 0, "everyone": 2}
+    assert await pairs(boss, helper) == {"owner": 0, "friends": 0, "everyone": 2}
     assert await pairs(boss, helper, alex, gone) == {
-        "alex": 1,
+        "owner": 1,
         "friends": 0,
         "everyone": 4,
     }
@@ -629,6 +626,6 @@ async def test_an_admins_older_picks_are_never_the_owners(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_new_picks_need_no_second_look_at_who_made_them():
-    db = OlderRows([pick("1", "alex", "a_better", expert=True)], [])
+    db = OlderRows([pick("1", "owner", "a_better", expert=True)], [])
     assert (await pick_results.load_results(db))["views"][0]["pairs"] == 1
     assert len(db.asked) == 1

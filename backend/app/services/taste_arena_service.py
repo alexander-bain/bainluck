@@ -3087,7 +3087,7 @@ async def submit_duel_turn(
                 "duel_id": duel_id,
                 "user_id": int(user_id),
                 "grader_id": int(user_id),
-                "audience": "alex" if level == "owner" else "helpers",
+                "audience": "owner" if level == "owner" else "helpers",
                 "card_a_id": int(card_a_id),
                 "card_b_id": int(card_b_id),
                 "card_a_title": str(card_a["title"])[:160],

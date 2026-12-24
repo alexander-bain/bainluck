@@ -17,7 +17,7 @@ interface CardLine {
 }
 
 interface PickView {
-  id: "alex" | "friends" | "everyone";
+  id: "owner" | "friends" | "everyone";
   label: string;
   people: number;
   pairs: number;

@@ -490,7 +490,7 @@ async def test_every_pick_is_saved_under_the_person_who_made_it(client, world):
             saved = row.served_card_json
             assert saved["grader_id"] == saved["user_id"] == IDS[who]
             assert saved["invite_id"] == invite_id
-            assert saved["audience"] == ("alex" if who == "owner" else "friends")
+            assert saved["audience"] == ("owner" if who == "owner" else "friends")
             assert row.expert is (who == "owner")
             assert saved["arm"] in ("exploit", "explore_wide_spread")
     assert [row.served_card_json["verdict"] for row in rows[:6]] == list(VERDICTS)

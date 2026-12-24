@@ -56,7 +56,7 @@ beforeEach(() => {
   reply = {
     json: {
       views: [
-        view("alex", "Alex", 0),
+        view("owner", "Alex", 0),
         view("friends", "Friends and family", 40, {
           arms: [
             { arm: "exploit", pairs: 36, neither: 9 },
