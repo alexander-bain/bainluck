@@ -380,7 +380,7 @@ final class MyStuffTeamFuturesFailure13552Tests: XCTestCase {
         vm: MyStuffViewModel,
         scheme: ColorScheme
     ) async -> UIImage {
-        let auth = AuthManager()
+        let auth = AuthManager(restoreOnInit: false)
         auth.user = AuthUser(
             id: 902,
             email: "reader@example.com",
@@ -391,9 +391,13 @@ final class MyStuffTeamFuturesFailure13552Tests: XCTestCase {
         )
         auth.isLoading = false
         let nav = NavigationCoordinator()
-        let pins = PinManager(defaults: UserDefaults(suiteName: "RenderFallback13552.\(UUID().uuidString)")!, allowLegacyGuestPins: false)
+        let defaults = UserDefaults(suiteName: "RenderFallback13552.\(UUID().uuidString)")!
+        let pins = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+        let checklist = FirstRunChecklistStore364A(defaults: defaults)
+        checklist.dismissFromMyStuff()
 
         let root = MyStuffView(viewModelForTest: vm)
+            .environment(\.firstRunChecklistStore364A, checklist)
             .environmentObject(auth)
             .environmentObject(nav)
             .environmentObject(pins)
@@ -401,7 +405,10 @@ final class MyStuffTeamFuturesFailure13552Tests: XCTestCase {
             .environment(\.colorScheme, scheme)
             .environment(\.horizontalSizeClass, .compact)
 
-        return await rasterize(root, width: 390, height: 844, scheme: scheme, waitSeconds: 0.45)
+        // The screen loads by itself when it appears. The picture is about the state after the failure.
+        return await rasterize(root, width: 390, height: 844, scheme: scheme, waitSeconds: 0.45) {
+            vm.teamFuturesFailed && !vm.teamFuturesLoading && !vm.loading
+        }
     }
 
     private func rasterize<V: View>(
@@ -409,7 +416,8 @@ final class MyStuffTeamFuturesFailure13552Tests: XCTestCase {
         width: CGFloat,
         height: CGFloat,
         scheme: ColorScheme,
-        waitSeconds: TimeInterval = 0.25
+        waitSeconds: TimeInterval = 0.25,
+        isReady: () -> Bool = { true }
     ) async -> UIImage {
         let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
         let host = hostForMeasurement(root, at: .large)
@@ -427,6 +435,12 @@ final class MyStuffTeamFuturesFailure13552Tests: XCTestCase {
             window.isHidden = true
             window.rootViewController = nil
         }
+
+        let ready = await waitUntil12982(isReady, each: {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        })
+        XCTAssertTrue(ready, "The page never reached the state this picture is about")
 
         let until = Date().addingTimeInterval(waitSeconds)
         repeat {
