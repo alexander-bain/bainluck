@@ -36,6 +36,12 @@ module.exports = {
   // the CI command are the same command.
   watchman: false,
 
+  // #14722: jest's own limit is 5 seconds of the MACHINE's time. A hosted runner that
+  // draws two thousand suites at once needed longer than that for a test that takes
+  // one second alone, and a red check then says nothing about the change. A test that
+  // hangs still fails; it takes 30 seconds to say so.
+  testTimeout: 30_000,
+
   // #2462: the timezone pin runs FIRST. Three suites assert rendered wall-clock
   // copy and were green only in UTC, so `npx jest` was red for any developer
   // outside it. Both files explain themselves; neither is optional.
