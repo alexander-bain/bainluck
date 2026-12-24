@@ -243,3 +243,168 @@ def test_promote_market_is_idempotent_and_preserves_cache() -> None:
     assert promote_market(out) is out
     assert out["results"] is payload["results"]
     assert out["pagination"] is payload["pagination"]
+
+
+def _bin_market(
+    market_id: int,
+    name: str,
+    sport_cat: str,
+    p_yes: float,
+    *,
+    volume_24h: float = 50_000.0,
+    tier: int = 1,
+    resolution_date: datetime | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=market_id,
+        name=name,
+        status="open",
+        market_tier=tier,
+        market_type="duel",
+        category=sport_cat,
+        llm_sport_category=sport_cat,
+        sport=SimpleNamespace(key=sport_cat, name=sport_cat),
+        resolution_date=resolution_date or (datetime.now(UTC) + timedelta(days=30)),
+        volume=volume_24h,
+        volume_24h=volume_24h,
+        total_volume=volume_24h,
+        source="kalshi",
+        external_id=f"KXTEST-{market_id}",
+        outcomes=[
+            SimpleNamespace(id=market_id * 10 + 1, name="Yes", current_probability=p_yes, is_winner=None, resolution_source=None),
+            SimpleNamespace(id=market_id * 10 + 2, name="No", current_probability=round(1.0 - p_yes, 6), is_winner=None, resolution_source=None),
+        ],
+    )
+
+
+def _card_from_market(m: SimpleNamespace) -> dict:
+    return {
+        "id": m.id,
+        "name": m.name,
+        "status": m.status,
+        "market_tier": m.market_tier,
+        "llm_sport_category": m.llm_sport_category,
+        "category": m.category,
+        "sport": m.sport.key,
+        "resolution_date": m.resolution_date.isoformat(),
+        "top_outcomes": [
+            {"name": o.name, "probability": o.current_probability} for o in m.outcomes
+        ],
+    }
+
+
+def test_alias_queries_preserve_upstream_order_when_second_row_volume_rises() -> None:
+    """claude[bot] / Coordinator #16550: alias tie-break keeps upstream order (volume=0)."""
+    exp = datetime.now(UTC) + timedelta(days=45)
+    for query, first_name, second_name in (
+        ("oscars", "Oscars Best Picture winner", "Oscars Best Director winner"),
+        ("gta vi", "GTA VI released by June", "GTA VI released by December"),
+        ("fed cut", "Fed cut in January", "Fed cut in March"),
+    ):
+        m1 = _bin_market(1, first_name, "other", 0.50, volume_24h=1_000.0, resolution_date=exp)
+        m2 = _bin_market(2, second_name, "other", 0.50, volume_24h=9_000_000.0, resolution_date=exp)
+        expanded = [(t, None) for t in query.split()]
+        assert [m.id for m in prioritize_window([m1, m2], expanded)] == [1, 2]
+
+        c1 = {**_card_from_market(m1), "volume_24h": 1_000.0, "contributing_sources": ["kalshi"]}
+        c2 = {**_card_from_market(m2), "volume_24h": 9_000_000.0, "contributing_sources": ["kalshi"]}
+        assert headline(query, [c1, c2]) is c1
+        out = promote_market({"query": query, "futures": [c1, c2], "pagination": {"page": 1, "per_page": 25}})
+        assert [c["id"] for c in out["futures"]] == [1, 2]
+
+
+def test_cloud_b_sport_and_contested_precede_blank_cleanup() -> None:
+    """Cloud B 8023405216: 6 wrong-sport + 18 contested-vs-decided + 12 same-sport + 72 controls."""
+    from app.routes.events import _rerank_search_futures
+
+    exp = datetime.now(UTC) + timedelta(days=30)
+    expanded = [("zephyrs", None)]
+
+    # 6 wrong-sport cases: preferred hockey 60/40 with ___ vs football 60/40 clean.
+    for rev in (False, True):
+        for vol_other in (10_000.0, 50_000.0, 100_000.0):
+            pref = _bin_market(1, "Zephyrs win above ___ goals?", "hockey", 0.60, volume_24h=50_000.0, resolution_date=exp)
+            other = _bin_market(2, "Zephyrs win the championship?", "football", 0.60, volume_24h=vol_other, resolution_date=exp)
+            arr = [other, pref] if rev else [pref, other]
+            ranked = _rerank_search_futures(arr, expanded, resolved_sport_category="hockey", raw_query="zephyrs")
+            assert ranked[0].id == 1
+            cards = [_card_from_market(m) for m in ranked]
+            out = promote_market({"query": "zephyrs", "futures": cards, "pagination": {"page": 1, "per_page": 25}})
+            assert out["futures"][0]["id"] == 1
+
+    # 18 contested-vs-decided cases: hockey 60/40 with ___ vs hockey in 3 decided bands.
+    for p_dec in (0.955, 0.97, 0.99):
+        for rev in (False, True):
+            for vol_other in (10_000.0, 50_000.0, 100_000.0):
+                pref = _bin_market(1, "Zephyrs win above ___ goals?", "hockey", 0.60, volume_24h=50_000.0, resolution_date=exp)
+                dec = _bin_market(2, "Zephyrs make the playoffs?", "hockey", p_dec, volume_24h=vol_other, resolution_date=exp)
+                arr = [dec, pref] if rev else [pref, dec]
+                ranked = _rerank_search_futures(arr, expanded, resolved_sport_category="hockey", raw_query="zephyrs")
+                assert ranked[0].id == 1
+                cards = [_card_from_market(m) for m in ranked]
+                out = promote_market({"query": "zephyrs", "futures": cards, "pagination": {"page": 1, "per_page": 25}})
+                assert out["futures"][0]["id"] == 1
+
+    # 12 same-sport contested cases: clean title wins over blank title in both steps.
+    for rev in (False, True):
+        for vol_blank in (10_000.0, 50_000.0, 100_000.0):
+            blank = _bin_market(1, "Zephyrs win above ___ goals?", "hockey", 0.60, volume_24h=vol_blank, resolution_date=exp)
+            clean = _bin_market(2, "Zephyrs win Stanley Cup?", "hockey", 0.60, volume_24h=50_000.0, resolution_date=exp)
+            arr = [clean, blank] if rev else [blank, clean]
+            ranked = _rerank_search_futures(arr, expanded, resolved_sport_category="hockey", raw_query="zephyrs")
+            assert ranked[0].id == 2
+            cards = [_card_from_market(m) for m in ranked]
+            out = promote_market({"query": "zephyrs", "futures": cards, "pagination": {"page": 1, "per_page": 25}})
+            assert out["futures"][0]["id"] == 2
+
+    # 72 controls: blank on other, both, or neither keeps preferred market first.
+    for blank_mode in ("other", "both", "neither"):
+        for case_kind in ("football", 0.955, 0.97, 0.99):
+            for rev in (False, True):
+                for vol_other in (10_000.0, 50_000.0, 100_000.0):
+                    p_name = "Zephyrs win above ___ goals?" if blank_mode == "both" else "Zephyrs win the title?"
+                    o_name = "Zephyrs win above ___ games?" if blank_mode in ("other", "both") else "Zephyrs win the cup?"
+                    pref = _bin_market(1, p_name, "hockey", 0.60, volume_24h=50_000.0, resolution_date=exp)
+                    other = _bin_market(
+                        2,
+                        o_name,
+                        "football" if case_kind == "football" else "hockey",
+                        0.60 if case_kind == "football" else float(case_kind),
+                        volume_24h=vol_other,
+                        resolution_date=exp,
+                    )
+                    arr = [other, pref] if rev else [pref, other]
+                    ranked = _rerank_search_futures(arr, expanded, resolved_sport_category="hockey", raw_query="zephyrs")
+                    assert ranked[0].id == 1
+
+
+def test_checker_264_eleven_market_window_keeps_preferred_first() -> None:
+    """Checker 8023603209: preferred hockey 60/40 with ___ stays #1 across all 264 cases."""
+    from app.routes.events import _rerank_search_futures
+
+    exp = datetime.now(UTC) + timedelta(days=30)
+    expanded = [("zephyrs", None)]
+    count = 0
+    for mode in ("football", 0.955, 0.97, 0.99):
+        for comp_rev in (False, True):
+            for vol_other in (10_000.0, 50_000.0, 100_000.0):
+                for pos in range(11):
+                    pref = _bin_market(999, "Zephyrs score above ___ ?", "hockey", 0.60, volume_24h=50_000.0, resolution_date=exp)
+                    comps = [
+                        _bin_market(
+                            100 + i,
+                            f"Zephyrs market {i}",
+                            "football" if mode == "football" else "hockey",
+                            0.60 if mode == "football" else float(mode),
+                            volume_24h=vol_other,
+                            resolution_date=exp,
+                        )
+                        for i in range(10)
+                    ]
+                    if comp_rev:
+                        comps.reverse()
+                    arr = comps[:pos] + [pref] + comps[pos:]
+                    ranked = _rerank_search_futures(arr, expanded, resolved_sport_category="hockey", raw_query="zephyrs")
+                    assert [m.id for m in ranked[:10]][0] == 999
+                    count += 1
+    assert count == 264

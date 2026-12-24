@@ -1,16 +1,17 @@
 """Recall and promote clean headline answers within existing Search inventory (#14073).
 
 - For ``oscars`` and ``_ALTERNATIVES``: preserves exact ``rank_instant_answers``
-  headline promotion and ownership guards.
-- For all other queries: strictly preserves upstream ordering among clean markets
-  (protecting #7259 sport-match-first, #8726 contested-before-decided, #14459 name
-  overrides, #14522 outcome/game-line ordering, and #10230), while applying two
+  headline promotion, upstream volume tie-order (``volume=0``), and original
+  source count expression.
+- For all other queries: keeps sport-match-first (#7259), contested-before-decided
+  (#8726 / #14522), name overrides (#14459), and outcome/game-line ordering
+  (#14522 / #10230) strictly ahead of title cleanup, while applying two
   non-conflicting reader improvements:
-  1. Demoting raw venue fill-in-the-blank template stems (``by...?``,
-     ``above ___ ?``, trailing ``...``) behind clean human-readable markets.
-  2. Disambiguating exact major-league team nickname searches (e.g., ``lakers``)
-     by promoting the pro club and dropping college namesake mascots whose school
-     prefix was not typed (full college queries like ``mercyhurst lakers`` stay intact).
+  1. Stably demoting literal fill-in-the-blank template stems (``___``) only
+     within identical ``(sport_cohort, decided_band)`` slots in both
+     ``prioritize_window`` and ``promote_market``.
+  2. Promoting exact major-league pro clubs ahead of college and other matched
+     teams on every game page (``_order_teams``) without dropping any matched team.
 """
 
 from __future__ import annotations
@@ -18,10 +19,13 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections import defaultdict
 from datetime import UTC, datetime
 
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
+from app.utils.futures_market_snapshot import outcome_prints_a_price
 from app.utils.instant_answer_ranking import _SHORT, Candidate, rank_instant_answers
+from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
 
 # Whole-query only. Preserve literal recall alongside each alternative. Short forms
 # here must also reach titles that omit the city, given name or official subtitle.
@@ -102,26 +106,117 @@ def _owned(text: str, query: str) -> bool:
     return False
 
 
-def _numeric_volume(card: dict) -> float:
-    for field in ("volume_24h", "volume"):
-        val = card.get(field)
-        if val is None or isinstance(val, bool):
-            continue
-        try:
-            f = float(val)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(f) and f >= 0.0:
-            return f
-    return 0.0
+def _item_field(item: object, key: str) -> object:
+    """Read a field from dicts, namespaces, or ORM rows without lazy loading."""
+    if isinstance(item, dict):
+        return item.get(key)
+    d = getattr(item, "__dict__", None)
+    if isinstance(d, dict):
+        if key in d:
+            return d[key]
+        if "_sa_instance_state" in d:
+            return None
+    return getattr(item, key, None)
 
 
-def _source_count(card: dict) -> int:
-    contrib = card.get("contributing_sources")
-    if isinstance(contrib, (list, tuple, set)):
-        return len([s for s in contrib if s])
-    src = card.get("source")
-    return 1 if src else 0
+def _sport_cohort(item: object) -> str:
+    """Return a normalized sport/category cohort key for safe template demotion."""
+    llm_cat = str(_item_field(item, "llm_sport_category") or "").strip().casefold()
+    if llm_cat and llm_cat not in {"other", "unknown", "none"}:
+        return llm_cat
+    sp = _item_field(item, "sport")
+    if sp is not None and not isinstance(sp, str):
+        sp = _item_field(sp, "key")
+    sp_str = str(sp or _item_field(item, "sport_key") or "").strip().casefold()
+    if sp_str:
+        return SPORT_PREFIX_TO_LLM_CATEGORY.get(sp_str.split("_", 1)[0], sp_str)
+    cat = str(_item_field(item, "category") or "").strip().casefold()
+    if cat and cat not in {"other", "unknown", "none"}:
+        return cat
+    return ""
+
+
+def _decided_band(item: object) -> int:
+    """Match events.py::_search_board_decided_band (0=contested, 1/2/3=decided)."""
+    printed: list[float] = []
+    if isinstance(item, dict):
+        outcomes = (
+            item.get("top_outcomes")
+            if item.get("top_outcomes") is not None
+            else item.get("outcomes")
+        )
+        for o in outcomes or []:
+            if not isinstance(o, dict):
+                continue
+            raw_p = o.get("probability") if "probability" in o else o.get("current_probability")
+            if raw_p is None or isinstance(raw_p, bool):
+                continue
+            try:
+                p = float(raw_p)
+            except (TypeError, ValueError):
+                return 0
+            if not math.isfinite(p):
+                return 0
+            printed.append(p)
+    else:
+        for o in _item_field(item, "outcomes") or []:
+            if isinstance(o, dict):
+                raw_p = o.get("probability") if "probability" in o else o.get("current_probability")
+                if raw_p is None or isinstance(raw_p, bool):
+                    continue
+                try:
+                    p = float(raw_p)
+                except (TypeError, ValueError):
+                    return 0
+            else:
+                if not outcome_prints_a_price(o):
+                    continue
+                try:
+                    p = float(_item_field(o, "current_probability"))
+                except (TypeError, ValueError):
+                    return 0
+            if not math.isfinite(p):
+                return 0
+            printed.append(p)
+    if not printed:
+        return 0
+    if all(p >= 0.98 or p <= 0.02 for p in printed):
+        return 3
+    if all(p >= 0.96 or p <= 0.04 for p in printed):
+        return 2
+    if all(p >= 0.95 or p <= 0.05 for p in printed):
+        return 1
+    return 0
+
+
+def _demote_template_stems_in_cohorts(items: list) -> list:
+    """Stably demote ``___`` template stems only within identical (sport, band) slots."""
+    if len(items) < 2:
+        return items
+    groups: dict[tuple[str, int], list[int]] = defaultdict(list)
+    for i, item in enumerate(items):
+        groups[(_sport_cohort(item), _decided_band(item))].append(i)
+
+    out: list | None = None
+    for indices in groups.values():
+        if len(indices) < 2:
+            continue
+        clean_idx = [
+            i for i in indices if not _is_template_fragment(str(_item_field(items[i], "name") or ""))
+        ]
+        stem_idx = [
+            i for i in indices if _is_template_fragment(str(_item_field(items[i], "name") or ""))
+        ]
+        if not clean_idx or not stem_idx:
+            continue
+        reordered = clean_idx + stem_idx
+        if reordered == indices:
+            continue
+        if out is None:
+            out = list(items)
+        for slot, src in zip(indices, reordered):
+            out[slot] = items[src]
+    return items if out is None else out
 
 
 def headline(query: str, cards: list[dict], *, dropdown: bool = False) -> dict | None:
@@ -166,6 +261,8 @@ def headline(query: str, cards: list[dict], *, dropdown: bool = False) -> dict |
             for o in (card.get("top_outcomes") or [])
         ):
             continue
+        # Preserve the upstream volume order within a tier. The serialized
+        # result intentionally omits trade volume, so do not invent a price.
         tier = card.get("market_tier")
         priority = (0 if tier in (1, 2, 3) else 2 if tier in (4, 5) else 1, not owns)
         seen.add(str(key))
@@ -175,8 +272,8 @@ def headline(query: str, cards: list[dict], *, dropdown: bool = False) -> dict |
                 key=order,
                 name=title,
                 status="open",
-                volume=_numeric_volume(card),
-                sources=_source_count(card),
+                volume=0,
+                sources=len(card.get("contributing_sources") or (card.get("source"),)),
                 entities=(canonical,),
                 expires=expiry,
             )
@@ -189,7 +286,7 @@ def headline(query: str, cards: list[dict], *, dropdown: bool = False) -> dict |
 
 
 def prioritize_window(markets: list, expanded: list) -> list:
-    """Reorder alias headline or stably demote raw template stems only."""
+    """Reorder alias headline or stably demote template stems within (sport, band) cohorts."""
     query = _normalize_query(" ".join(term for term, _ in expanded))
     if len(markets) < 2 or not query:
         return markets
@@ -198,7 +295,6 @@ def prioritize_window(markets: list, expanded: list) -> list:
         cards = []
         for m in markets:
             expiry = getattr(m, "resolution_date", None)
-            d = getattr(m, "__dict__", {})
             cards.append(
                 {
                     "id": getattr(m, "id", None),
@@ -208,8 +304,6 @@ def prioritize_window(markets: list, expanded: list) -> list:
                     "resolution_date": expiry.isoformat()
                     if isinstance(expiry, datetime)
                     else expiry,
-                    "volume_24h": d.get("volume_24h"),
-                    "source": d.get("source"),
                 }
             )
         winner = headline(query, cards)
@@ -218,16 +312,7 @@ def prioritize_window(markets: list, expanded: list) -> list:
         index = cards.index(winner)
         return [markets[index], *markets[:index], *markets[index + 1 :]]
 
-    # 2-bucket stable partition: clean titles (0) keep EXACT upstream order ahead
-    # of raw fill-in-the-blank template stems (1).
-    buckets = [
-        1 if _is_template_fragment(str(getattr(m, "name", "") or "")) else 0
-        for m in markets
-    ]
-    if all(b == buckets[0] for b in buckets) or buckets == sorted(buckets):
-        return markets
-    order = sorted(range(len(markets)), key=lambda i: buckets[i])
-    return [markets[i] for i in order]
+    return _demote_template_stems_in_cohorts(markets)
 
 
 def _order_teams(query: str, teams: list) -> list:
@@ -292,15 +377,9 @@ def promote_market(payload: dict) -> dict:
         return out
 
     if not _is_alias_query(norm_query):
-        # 2-bucket stable partition: clean titles (0) keep exact upstream order
-        # ahead of raw venue template stems (1).
-        buckets = [
-            1 if (isinstance(c, dict) and _is_template_fragment(str(c.get("name") or ""))) else 0
-            for c in cards
-        ]
-        if buckets != sorted(buckets):
-            order = sorted(range(len(cards)), key=lambda i: buckets[i])
-            out = {**out, "futures": [cards[i] for i in order]}
+        new_cards = _demote_template_stems_in_cohorts(cards)
+        if new_cards is not cards:
+            out = {**out, "futures": new_cards}
         return out
 
     leader = headline(norm_query, cards)
