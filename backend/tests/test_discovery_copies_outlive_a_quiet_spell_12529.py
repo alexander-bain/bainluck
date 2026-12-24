@@ -4,18 +4,21 @@ A game's related markets start from two sport-level scans: "which season markets
 does this sport have" and "does it have any series market". Their answers are kept
 in Redis with a second, older copy that is served while a refresh runs behind it.
 That copy lived 10 to 60 minutes, so the first reader of a sport after a quiet hour
-ran the scan himself (2 to 5 seconds, 85% of the builds over 2 seconds on Dec 23).
+waited for the scan (2 to 5 seconds, 85% of the builds over 2 seconds on Dec 23).
 
-The Redis here has a clock and drops keys when their time is up, so these tests see
-what a reader sees after N hours of silence and not only which number was stored.
+A copy that old can name a market that has settled since, so its ids are looked up
+again before a reader gets them. The Redis here has a clock and drops keys when their
+time is up, and the made-up league answers each statement by that statement's own
+conditions, so these tests see the list a reader sees after N hours of silence.
 """
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import literal
@@ -26,18 +29,14 @@ from app.routes import events as events_route
 from app.tasks import related_futures_warm as warmer
 from app.utils import related_futures_cache as rfc
 from app.utils import season_market_discovery as smd
-from tests.test_season_market_discovery_lat_p144 import (
-    _event,
-    _RecordingSession,
-    _tier_rows,
-)
 
 HOUR = 3600
 START = 1_900_000_000.0
+FAR_END = datetime(2099, 6, 1, tzinfo=timezone.utc)
 
 
 class _ClockRedis:
-    """get / setex over a dict, with keys that end when the clock passes them."""
+    """A dict whose keys end when the clock passes them, with the lease commands."""
 
     def __init__(self):
         self.now = START
@@ -51,9 +50,117 @@ class _ClockRedis:
         self.store[key] = (self.now + ttl, value)
         return True
 
+    def set(self, key, value, nx=False, ex=None):
+        if nx and self.get(key) is not None:
+            return None
+        return self.setex(key, ex, value)
+
+    def exists(self, key):
+        return int(self.get(key) is not None)
+
+    def eval(self, _script, _count, key, token):
+        return int(self.get(key) == token and self.store.pop(key, None) is not None)
+
     def pttl(self, key):
         entry = self.store.get(key)
         return int((entry[0] - self.now) * 1000) if entry and self.now < entry[0] else -2
+
+
+class _Rows(list):
+    """The few result methods the build uses."""
+
+    def all(self):
+        return list(self)
+
+    def scalars(self):
+        return self
+
+    def first(self):
+        return self[0] if self else None
+
+    def scalar_one_or_none(self):
+        return self[0] if self else None
+
+
+def _statuses(binds: dict) -> list[str]:
+    """The statuses a statement lets through, bound as one word or as a list."""
+    bound = binds["status_1"]
+    return [bound] if isinstance(bound, str) else sorted(bound)
+
+
+class _League:
+    """A made-up league: one game and two season markets.
+
+    Whoever asks, a statement is answered from the same rows by its own conditions
+    (ids, tier, status), so a list shows only what that statement lets through.
+    """
+
+    def __init__(self, game: str = "coming"):
+        status, starts_in = {
+            "coming": ("scheduled", timedelta(days=2)),
+            "live": ("live", timedelta(hours=-1)),
+            "finished": ("completed", timedelta(days=-2)),
+        }[game]
+        self.event = SimpleNamespace(
+            id=101, sport_id=7, sport=SimpleNamespace(id=7, key="icehockey_nhl", name="NHL"),
+            home_team_name="Harbor Gulls", away_team_name="Summit Foxes",
+            commence_time=datetime.now(timezone.utc) + starts_in, status=status,
+            box_score_data=None, win_probability_sources=None, period=None, game_clock=None,
+        )
+        self.asked: list[tuple[str, str]] = []
+        self.markets = [
+            self._market(11, "Stanley Cup Champion"),
+            self._market(12, "Eastern Conference Champion"),
+        ]
+
+    @staticmethod
+    def _market(mid: int, name: str):
+        market = SimpleNamespace(
+            id=mid, name=name, market_tier=mid - 10, status="open", resolution_date=FAR_END,
+            source="odds_api", external_id=f"made-up-{mid}", event_id=None, group_id=None,
+            category="championship", mutually_exclusive=None, market_metadata=None,
+        )
+        market.outcome = SimpleNamespace(
+            id=mid * 100, market_id=mid, market=market, name="Harbor Gulls", team_id=None,
+            external_id=None, rank=1, current_probability=0.3, opening_probability=0.25,
+            probability_change_24h=None, last_updated=datetime.now(timezone.utc),
+            current_yes_bid=None, current_yes_ask=None, is_winner=None, resolution_source=None,
+        )
+        return market
+
+    def door(self, who: str):
+        """A session opener whose statements are written down under `who`."""
+
+        @asynccontextmanager
+        async def _open(**_budgets):
+            yield SimpleNamespace(execute=lambda stmt, *_a: self._answer(who, stmt))
+
+        return _open
+
+    async def _answer(self, who: str, stmt):
+        sql, binds = " ".join(str(stmt).split()), stmt.compile().params
+        if "FROM events" in sql:
+            return _Rows([self.event])
+        if sql.startswith("SELECT sports.id"):
+            return _Rows([SimpleNamespace(id=7)])
+        if sql.startswith("SELECT futures_outcomes.id"):
+            return _Rows(m.outcome for m in self.markets if m.id in binds["market_id_1"])
+        if "futures_markets.market_tier IN" not in sql:
+            return _Rows()
+        ids = binds.get("id_1")
+        self.asked.append((who, "scan" if ids is None else "look-up"))
+        return _Rows(
+            m for m in self.markets
+            if (ids is None or m.id in ids)
+            and m.market_tier in binds["market_tier_1"]
+            and (m.status is None or m.status in _statuses(binds))
+        )
+
+    async def read(self) -> set[str]:
+        """The names of the season markets one reader of the game gets."""
+        async with self.door("reader")() as session:
+            body, *_ = await events_route._build_related_futures(101, session)
+        return {row["market_name"] for row in body["home_team_futures"]}
 
 
 @pytest.fixture
@@ -61,9 +168,34 @@ def rc(monkeypatch):
     client = _ClockRedis()
     monkeypatch.setattr(smd, "_client", lambda: client)
     monkeypatch.setattr(smd.time, "time", lambda: client.now)
+    for name, answer in (("_related_futures_withheld_ids", set()), ("_count_bookmakers_per_outcome", {})):
+        monkeypatch.setattr(events_route, name, AsyncMock(return_value=answer))
+    monkeypatch.setattr(
+        "app.services.league_context.enrich_event_with_context", AsyncMock(return_value=None)
+    )
     _another_process()
     yield client
     _another_process()
+
+
+@pytest.fixture
+def league(monkeypatch, request):
+    made_up = _League(getattr(request, "param", "coming"))
+    monkeypatch.setattr("app.tasks.base.get_task_session", made_up.door("look-up"))
+    monkeypatch.setattr("app.services.database.async_session_maker", made_up.door("behind"))
+    return made_up
+
+
+@pytest.fixture
+def behind(monkeypatch):
+    """The refreshes a reader started, to be run when the test says so."""
+    started: dict[str, object] = {}
+    monkeypatch.setattr(
+        events_route,
+        "_serve_stale_and_refresh",
+        lambda name, rebuild: started.setdefault(name, rebuild) is not None,
+    )
+    return started
 
 
 def _another_process() -> None:
@@ -83,7 +215,9 @@ def _another_process() -> None:
         (False, [], 12, 25),
     ],
 )
-def test_the_list_is_still_there_after_a_quiet_spell(rc, finished, ids, quiet_hours, gone_after):
+def test_the_list_is_still_there_after_a_quiet_spell(
+    rc, league, finished, ids, quiet_hours, gone_after
+):
     smd.write("soccer_harbor_league", finished, ids)
 
     rc.now = START + quiet_hours * HOUR
@@ -108,36 +242,111 @@ def test_the_series_answer_is_still_there_after_a_quiet_spell(rc, has_series):
     assert smd.read_series_stale("soccer_harbor_league", True, (7,)) is None
 
 
+BOTH = {"Stanley Cup Champion", "Eastern Conference Champion"}
+WITHOUT_IT = {"Stanley Cup Champion"}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("status", "finished", "rows"),
+    ("league", "became", "end", "shown"),
     [
-        ("completed", True, _tier_rows()),
-        ("scheduled", False, _tier_rows()),
-        ("completed", True, []),
-        ("scheduled", False, []),
+        ("coming", "open", FAR_END, BOTH),
+        ("coming", "resolved", FAR_END, WITHOUT_IT),
+        ("coming", "closed", None, WITHOUT_IT),
+        ("coming", "withdrawn", FAR_END, WITHOUT_IT),
+        ("live", "open", FAR_END, BOTH),
+        ("live", "resolved", FAR_END, WITHOUT_IT),
+        ("live", "closed", None, WITHOUT_IT),
+        # A finished game keeps the markets that settled, but not one its provider withdrew.
+        ("finished", "resolved", FAR_END, BOTH),
+        ("finished", "closed", None, BOTH),
+        ("finished", "withdrawn", FAR_END, WITHOUT_IT),
     ],
+    indirect=["league"],
 )
-async def test_the_first_reader_after_five_quiet_hours_runs_no_scan(rc, status, finished, rows):
-    """The real build of a game page's related markets, with its statements recorded."""
-    smd.write("icehockey_nhl", finished, [r.id for r in rows])
+async def test_the_first_and_the_next_reader_after_five_quiet_hours(
+    rc, league, behind, became, end, shown
+):
+    """No scan for either of them, and the list a scan would give them right now."""
+    assert await league.read() == BOTH  # somebody opens a game of this sport...
+    rc.now = START + 5 * HOUR  # ...and then nobody does
+    league.markets[1].status, league.markets[1].resolution_date = became, end
+    league.asked.clear()
+
+    _another_process()
+    assert await league.read() == shown
+    assert ("reader", "scan") not in league.asked
+
+    await behind.pop(f"season_disc:icehockey_nhl:{int(league.event.status == 'completed')}")()
+    assert ("behind", "scan") in league.asked
+    league.asked.clear()
+
+    _another_process()
+    assert await league.read() == shown
+    assert league.asked == []
+
+    rc.store.clear()
+    _another_process()
+    assert await league.read() == shown  # the reader who has to wait for the scan
+    assert league.asked == [("reader", "scan")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", ["the database refuses", "the look-up hangs"])
+async def test_an_old_copy_that_cannot_be_looked_up_is_not_used(
+    rc, league, behind, monkeypatch, trouble
+):
+    await league.read()
+    rc.now = START + 5 * HOUR
+    league.markets[1].status = "resolved"
+    league.asked.clear()
+
+    async def _execute(_stmt):
+        if trouble == "the look-up hangs":
+            await asyncio.Event().wait()
+        raise ConnectionError("made up")
+
+    @asynccontextmanager
+    async def _session(**_budgets):
+        yield SimpleNamespace(execute=_execute)
+
+    monkeypatch.setattr("app.tasks.base.get_task_session", _session)
+    monkeypatch.setattr(smd, "RECHECK_TIMEOUT_SECONDS", 0.05)
+    _another_process()
+    assert await league.read() == WITHOUT_IT
+    assert league.asked == [("reader", "scan")]
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_a_copy_younger_than_an_hour_is_served_without_a_look_up(rc, league, finished):
+    smd.write("icehockey_nhl", finished, [11, 12])
+    rc.now = START + 50 * 60
+    _another_process()
+    assert smd.read_stale("icehockey_nhl", finished) == [11, 12]
+    assert league.asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("league", ["coming", "finished"], indirect=True)
+async def test_the_look_up_has_the_conditions_of_the_scan(rc, league, behind, monkeypatch):
+    """Two statements that drift apart would show one reader another list than the next."""
+    conditions: dict[str, tuple] = {}
+    answer = league._answer
+
+    async def _noted(who, stmt):
+        sql, binds = str(stmt), stmt.compile().params
+        if "futures_markets.market_tier IN" in sql:
+            conditions["look-up" if "id_1" in binds else "scan"] = (
+                _statuses(binds), binds["market_tier_1"], "futures_markets.status IS NULL" in sql
+            )
+        return await answer(who, stmt)
+
+    monkeypatch.setattr(league, "_answer", _noted)
+    await league.read()
     rc.now = START + 5 * HOUR
     _another_process()
-
-    session = _RecordingSession(_event("icehockey_nhl", status=status), rows)
-    days = -2 if finished else 2
-    session.event.commence_time = datetime.now(timezone.utc) + timedelta(days=days)
-    refreshed: list[str] = []
-    with patch.object(
-        events_route,
-        "_serve_stale_and_refresh",
-        side_effect=lambda name, _rebuild: refreshed.append(name) or True,
-    ):
-        await events_route._build_related_futures(session.event.id, session, debug=False)
-
-    assert session.discovery_calls == 0
-    # ...and the old list is replaced behind that reader.
-    assert f"season_disc:icehockey_nhl:{int(finished)}" in refreshed
+    await league.read()
+    assert conditions["look-up"] == conditions["scan"]
 
 
 @pytest.mark.asyncio

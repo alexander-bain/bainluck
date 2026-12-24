@@ -189,19 +189,27 @@ TTL_SERIES_EMPTY = 180
 #: two discovery scans. The warm-up job cannot be what keeps the copies alive:
 #: it shares the background queue, and two of its three runs expire unstarted.
 #:
-#: What an old copy can do to a page is bounded by the refresh every serve
-#: starts: the next build has the new list. Prices are never in it, only ids.
-#:   * finished game: settled markets belong on the page, so a day-old list
-#:     lacks only what was listed that day.
-#:   * coming or live game: a market that settled since is still on the list
-#:     until the next build, so this copy is the shorter one.
-#:   * "none" and the series yes/no: one reader misses a market type that is
-#:     new to the sport today.
+#: What an old copy can do to a page is bounded twice. Its ids are looked up again
+#: before it is served (`RECHECK_AFTER_SECONDS`), and every serve starts a refresh,
+#: so the next build has the new list. What one reader can miss is a market that
+#: was listed in the quiet hours; a coming or live game's copy is the shorter one
+#: for that reason. "None" and the series yes/no name no market.
 STALE_FOUND_FINAL_TTL = 24 * 3600
 STALE_FOUND_TTL = 6 * 3600
 STALE_EMPTY_TTL = 24 * 3600
 STALE_SERIES_FOUND_TTL = 24 * 3600
 STALE_SERIES_EMPTY_TTL = 24 * 3600
+
+#: A copy older than this has its ids looked up again before a reader gets it
+#: (#12529). The route trusts a kept list: it does not ask again whether a market
+#: is still open, so one that settled in the quiet hours would come back on a
+#: coming game at its result, and one its provider withdrew at its last price.
+#: An hour is how long a copy was trusted before it could live longer.
+RECHECK_AFTER_SECONDS = 3600
+
+#: The most that look-up may take. After that there is no copy and the reader
+#: runs the scan, as before.
+RECHECK_TIMEOUT_SECONDS = 2.0
 
 #: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
 #: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY` (and inside
@@ -522,8 +530,60 @@ def decode_stale(raw, *, now: float | None = None) -> list[int] | None:
     return _coerce_int_list(parsed.get("ids"))
 
 
+def _still_listed_statement(market_ids: list[int], event_is_finished: bool):
+    """Which of these ids the scan would still return, by its own status and tier rule.
+
+    The route's `rf_status_filter`, for ids that are already known: a primary-key
+    look-up of at most 400 rows where the scan reads the table.
+    """
+    from sqlalchemy import or_, select
+
+    from app.models.models import FuturesMarket
+
+    statuses = ["open", "resolved", "closed"] if event_is_finished else ["open"]
+    return select(FuturesMarket.id).where(
+        FuturesMarket.id.in_(market_ids),
+        FuturesMarket.market_tier.in_([1, 2, 3, 4]),
+        or_(FuturesMarket.status.in_(statuses), FuturesMarket.status.is_(None)),
+    )
+
+
+def _recheck(market_ids: list[int], event_is_finished: bool) -> list[int] | None:
+    """The ids of an old copy that still belong on the list, or None if we cannot tell.
+
+    `read_stale` is sync and runs in a worker thread (`asyncio.to_thread`), so this
+    has a loop of its own. That is safe because `get_task_session` opens a new
+    connection for it and never touches the web pool, which belongs to another loop.
+    """
+
+    async def _look_up() -> set[int]:
+        from app.tasks.base import get_task_session
+
+        budget_ms = int(RECHECK_TIMEOUT_SECONDS * 1000)
+        async with asyncio.timeout(RECHECK_TIMEOUT_SECONDS):
+            async with get_task_session(statement_timeout_ms=budget_ms) as session:
+                rows = await session.execute(
+                    _still_listed_statement(market_ids, event_is_finished)
+                )
+                return {row.id for row in rows.all()}
+
+    try:
+        still_listed = asyncio.run(_look_up())
+    except Exception as exc:
+        logger.warning(
+            "season-market discovery: an old copy could not be looked up again (%s) — reader will rebuild",
+            type(exc).__name__,
+        )
+        return None
+    return [market_id for market_id in market_ids if market_id in still_listed]
+
+
 def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
-    """Read the bounded stale SWR mirror once the primary freshness window has elapsed."""
+    """Read the bounded stale SWR mirror once the primary freshness window has elapsed.
+
+    A copy older than `RECHECK_AFTER_SECONDS` comes back without the markets that
+    have left the list since, or not at all when that cannot be looked up.
+    """
     client = rc if rc is not None else _client()
     if client is None:
         return None
@@ -536,15 +596,21 @@ def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | 
     except Exception:
         return None
     decoded = decode_stale(raw)
+    if decoded and _age_seconds(raw, decoded) > RECHECK_AFTER_SECONDS:
+        decoded = _recheck(decoded, event_is_finished)
     if decoded is not None:
         stale_ttl = stale_ttl_for(decoded, event_is_finished)
         _l1_write(client, key, decoded, _read_l1_ttl_s(client, key, stale_ttl))
     return decoded
 
 
-def copy_age_seconds(
-    sport_key: str, event_is_finished: bool, rc=None, *, now: float | None = None
-) -> float | None:
+def _age_seconds(raw, ids: list[int]) -> float:
+    """Seconds since the scan behind a stored copy that decoded to `ids`."""
+    written_at = float(json.loads(raw)["stale_after"]) - ttl_for(ids)
+    return max(0.0, time.time() - written_at)
+
+
+def copy_age_seconds(sport_key: str, event_is_finished: bool, rc=None) -> float | None:
     """Seconds since this slot was last discovered, or None when no copy is held.
 
     For the warm-up job, so that a run spends its time on the sports that have
@@ -556,12 +622,9 @@ def copy_age_seconds(
     try:
         raw = client.get(stale_cache_key(sport_key, event_is_finished))
         ids = decode_stale(raw, now=float("inf"))
-        if ids is None:
-            return None
-        written_at = float(json.loads(raw)["stale_after"]) - ttl_for(ids)
+        return None if ids is None else _age_seconds(raw, ids)
     except Exception:
         return None
-    return max(0.0, (time.time() if now is None else float(now)) - written_at)
 
 
 def _write_redis(
