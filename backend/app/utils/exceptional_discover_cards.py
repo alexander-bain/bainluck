@@ -28,6 +28,11 @@ from app.utils.graded_card import (
     rendered_card_percents,
     rendered_percent,
 )
+from app.utils.live_taste_model import (
+    has_reciprocal_cross_mention,
+    score_pair_taste,
+    score_standalone_taste,
+)
 
 PLAYABLE_CARD_MODES: frozenset[str] = frozenset(
     {"game_hidden_odds", "game_with_reveal", "discover"}
@@ -1828,17 +1833,34 @@ def compute_non_fresh_salience_boost(
         score += 2.5
 
     # Positive volume boost (0..3.0).
+    vol_for_taste: float | None = None
     if volume_24h is not None and not isinstance(volume_24h, (bool, _VolumeNotGiven)):
         try:
             vol_f = float(volume_24h)
         except (TypeError, ValueError):
             vol_f = 0.0
         if math.isfinite(vol_f) and vol_f > 0.0:
+            vol_for_taste = vol_f
             score += min(3.0, math.log10(1.0 + vol_f) * 0.6)
 
     # Explicit fun-flagged lift (0..4.0).
     if is_fun_flagged is True:
         score += 4.0
+
+    # Continuous learned taste modulation (soft downrank of obscure jargon / sub-craft
+    # awards; soft lift for recognizable cultural/headline stories — zero hard bans).
+    taste_prob = score_standalone_taste(
+        title,
+        category,
+        top_prob=top_prob,
+        volume_24h=vol_for_taste,
+        outcome_labels=outcome_labels,
+        include_lexical=False,
+    )
+    # Multiplier ranges smoothly from 0.25 (very low taste) to 1.25 (high taste),
+    # preserving phrasing invariance and the [0.0, 18.0] contract.
+    taste_multiplier = 0.25 + 1.00 * taste_prob
+    score = score * taste_multiplier
 
     return round(min(18.0, max(0.0, score)), 4)
 
@@ -2179,10 +2201,18 @@ def _rank_relational_pairs(
             shared_entities = sorted(a["entities"] & b["entities"])
             shared_arenas = sorted(a["arenas"] & b["arenas"])
             shared_places = sorted(a["places"] & b["places"])
+            is_reciprocal_mention = has_reciprocal_cross_mention(a["title"], b["title"])
 
             # A true bridge first. A pair that shares a city and a stage is a pair
             # about the city, so Discover does not lose it to the stage (#16373).
-            if shared_entities:
+            if is_reciprocal_mention:
+                bridge_names = sorted(a["entities"] | b["entities"])[:2]
+                bridge = " & ".join(bridge_names) if bridge_names else "cross-mention"
+                generator = "G1_same_entity_fate"
+                story_key = f"story:entity_{_slugify_bridge_key(bridge)}"
+                headline = f"{bridge.title()}: who mentions whom?"
+                base_priority = 3.2
+            elif shared_entities:
                 bridge = shared_entities[0]
                 generator = "G1_same_entity_fate"
                 story_key = f"story:entity_{_slugify_bridge_key(bridge)}"
@@ -2214,7 +2244,27 @@ def _rank_relational_pairs(
                 1.0, abs(float(spread) - target_spread) / max(1.0, target_spread)
             )
             vol_score = min(1.0, math.log10(1.0 + a["vol"] + b["vol"]) / 6.0)
-            pair_score = base_priority + cross_cat_bonus + spread_score + vol_score
+            pair_taste = score_pair_taste(
+                {
+                    "title": a["title"],
+                    "category": a["category"],
+                    "probability": a["prob"],
+                    "volume_24h": a["vol"],
+                },
+                {
+                    "title": b["title"],
+                    "category": b["category"],
+                    "probability": b["prob"],
+                    "volume_24h": b["vol"],
+                },
+            )
+            pair_score = (
+                base_priority
+                + cross_cat_bonus
+                + spread_score
+                + vol_score
+                + 2.0 * float(pair_taste["score"])
+            )
 
             id_pair = sorted([a["canonical_id"], b["canonical_id"]])
             canon_pair_key = (id_pair[0], id_pair[1])
