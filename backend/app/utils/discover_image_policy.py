@@ -33,7 +33,6 @@ from app.utils.music_image_guard import (
     is_music_market_ineligible_for_tmdb,
     sanitize_market_image_fields,
 )
-
 from app.utils.nation_flags import flag_url as nation_flag_url
 
 logger = logging.getLogger(__name__)
@@ -1144,6 +1143,10 @@ def _named_person(subject: VisualSubject, name: str | None) -> str | None:
     return _fold_ascii(label)
 
 
+def _is_nba_headshot(url: str | None) -> bool:
+    return bool(url and url.startswith("https://a.espncdn.com/i/headshots/nba/players/full/"))
+
+
 def _lookup_verified_entry(
     name: str | None,
     subject: VisualSubject,
@@ -1154,7 +1157,8 @@ def _lookup_verified_entry(
     _append_candidate_with_song_parts(candidates, subject.label)
     # Only the leader lends its picture (#14080). The card's big number is the
     # leader's: "Nscale 28%" under the logo of the firm in second place misleads.
-    _append_candidate_with_song_parts(candidates, _first_meaningful_outcome_name((top_outcomes or [])[:4]))
+    leader = _first_meaningful_outcome_name(top_outcomes)
+    _append_candidate_with_song_parts(candidates, leader)
     if name:
         _append_candidate_with_song_parts(candidates, name)
 
@@ -1165,6 +1169,11 @@ def _lookup_verified_entry(
     for cand in candidates:
         norm = _fold_ascii(cand)
         if norm in reg:
+            # Do not treat a fragment split off a song label as a player.
+            if _is_nba_headshot(reg[norm]["url"]) and norm not in (
+                person, _fold_ascii(leader), _fold_ascii(name)
+            ):
+                continue
             if person and reg[norm]["kind"] == "person" and norm != person:
                 continue
             return reg[norm]
@@ -1175,6 +1184,10 @@ def _lookup_verified_entry(
         for alias_norm, entry in reg.items():
             if len(alias_norm) >= 8 and f" {alias_norm} " in norm_title:
                 if entry["kind"] == "person":
+                    # A longer headline can mention a different player.
+                    # Complete player names were checked above.
+                    if _is_nba_headshot(entry["url"]):
+                        continue
                     if person and alias_norm != person:
                         continue
                     # A bare title can mention a relative without matching a
@@ -1225,7 +1238,12 @@ def resolve_discover_market_image(
 
     # A cached registered portrait has to pass the same name check on replay.
     # Otherwise a previous leader or a shorter family name can bypass it.
-    if existing and f"portrait:{existing}" in _load_verified_register():
+    cached = _load_verified_register().get(f"portrait:{existing}") if existing else None
+    if cached and _is_nba_headshot(existing):
+        # A field can change leaders to a surname, a bucket or a team.
+        # Re-select the portrait and its credit from the current field below.
+        existing = None
+    elif cached:
         if (
             _named_person(subject, name)
             or _PERSON_SUFFIX.search(name or "")
@@ -1559,7 +1577,10 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
             allow_domain_fallback=True,
         )
         new_data = {**raw_data, **resolved}
-        if resolved["image_url"] != raw_data.get("image_url"):
+        if (
+            resolved["image_url"] != raw_data.get("image_url")
+            or (_is_nba_headshot(resolved["image_url"]) and resolved.get("image_source_page"))
+        ):
             for credit in ("image_credit", "image_author", "image_license", "image_source_page"):
                 if credit not in resolved:
                     new_data.pop(credit, None)

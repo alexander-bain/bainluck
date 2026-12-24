@@ -590,6 +590,85 @@
       "source_page": "https://www.themoviedb.org/person/2206"
     },
     {
+      "entity_key": "victor-wembanyama-nba",
+      "aliases": [
+        "Victor Wembanyama"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 5104157,
+      "verified_subject": "Victor Wembanyama, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/5104157.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/5104157"
+    },
+    {
+      "entity_key": "luka-doncic-nba",
+      "aliases": [
+        "Luka Doncic",
+        "Luka Dončić"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 3945274,
+      "verified_subject": "Luka Doncic, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/3945274.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/3945274"
+    },
+    {
+      "entity_key": "shai-gilgeous-alexander-nba",
+      "aliases": [
+        "Shai Gilgeous-Alexander"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4278073,
+      "verified_subject": "Shai Gilgeous-Alexander, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4278073.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4278073"
+    },
+    {
+      "entity_key": "jayson-tatum-nba",
+      "aliases": [
+        "Jayson Tatum"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4065648,
+      "verified_subject": "Jayson Tatum, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4065648.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4065648"
+    },
+    {
+      "entity_key": "dyson-daniels-nba",
+      "aliases": [
+        "Dyson Daniels"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4869342,
+      "verified_subject": "Dyson Daniels, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4869342.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4869342"
+    },
+    {
+      "entity_key": "karl-anthony-towns-nba",
+      "aliases": [
+        "Karl-Anthony Towns"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 3136195,
+      "verified_subject": "Karl-Anthony Towns, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/3136195.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/3136195"
+    },
+    {
       "entity_key": "adama-barrow",
       "aliases": [
         "Adama Barrow"
