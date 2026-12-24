@@ -35,7 +35,7 @@ TITLE = f"UFC 401: {MATCHUP} (Lightweight, Early Prelims)"
 MARKET_ID = "0x" + "a" * 64
 EVENT_ID = "1487001"
 
-SEEN = datetime(2099, 1, 10, tzinfo=timezone.utc)
+SEEN = datetime.now(timezone.utc)
 
 WEIGHTS = [
     "Flyweight",
