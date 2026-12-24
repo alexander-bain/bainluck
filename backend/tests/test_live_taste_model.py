@@ -28,9 +28,99 @@ from app.utils.live_taste_model import (
 def test_weights_artifact_loads_with_validation_metadata() -> None:
     artifact = load_weights()
     assert artifact["version"] == "live_taste_weights_v1"
+    assert artifact["grader_scope"] == "founder_only"
+    assert artifact["text_source"] == "shown_text_json_first"
     val = artifact["validation"]
-    assert val["train_rows_non_sealed"] >= 500
-    assert 0.5 < val["oof_5fold_auc"] <= 1.0
+    assert val["cv_grouping"] == "connected_components_cluster_atom_title"
+    assert val["train_rows_single_atom_non_sealed"] >= 200
+    assert 0.5 <= val["oof_playable_auc"] <= 1.0
+    assert 0.0 <= val["oof_great_auc"] <= 1.0
+    assert 0.0 <= val["oof_great_vs_keep_auc"] <= 1.0
+
+
+def test_trainer_hygiene_separates_graders_preserves_shown_text_and_groups_components(
+    tmp_path,
+) -> None:
+    import json
+    import sqlite3
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(repo_root / "tools" / "research_loop"))
+    import train_live_taste_model as trainer
+
+    db = tmp_path / "synthetic.sqlite"
+    con = sqlite3.connect(db)
+    con.execute(
+        """CREATE TABLE market_atoms (
+            atom_id TEXT, raw_title TEXT, category TEXT, llm_sport_category TEXT,
+            p_market REAL, volume_24h REAL
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE unified_judgments (
+            grader_id TEXT, is_founder INTEGER, is_sealed_eval INTEGER,
+            judgment_type TEXT, target_kind TEXT, canonical_grade TEXT,
+            shown_text_json TEXT, story_cluster_id TEXT, atom_ids_json TEXT,
+            surface TEXT
+        )"""
+    )
+    con.executemany(
+        "INSERT INTO market_atoms VALUES (?,?,?,?,?,?)",
+        [
+            ("a1", "Raw Catalog Title A", "tech", None, 0.5, 1000.0),
+            ("a2", "Raw Catalog Title B", "tech", None, 0.4, 2000.0),
+            ("a3", "Raw Catalog Title C", "sports", None, 0.6, 3000.0),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO unified_judgments VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [
+            # Founder single: must be kept, using shown_text_json
+            ("u1", 1, 0, "ordinal_5", "single_atom", "great",
+             json.dumps({"title": "Displayed Title A"}), "cl_1", json.dumps(["a1"]), "label_triage"),
+            # Founder single sharing story_cluster_id with a1: MUST share CV fold
+            ("u1", 1, 0, "ordinal_5", "single_atom", "keep",
+             json.dumps({"title": "Displayed Title B"}), "cl_1", json.dumps(["a2"]), "label_triage"),
+            # Non-founder grader: MUST be excluded
+            ("u2", 0, 0, "ordinal_5", "single_atom", "dull",
+             json.dumps({"title": "Non Founder Title"}), "cl_2", json.dumps(["a3"]), "label_triage"),
+            # Combination / pair row: MUST NOT be exploded into standalone rows
+            ("u1", 1, 0, "ordinal_5", "combination", "keep",
+             json.dumps({"title": "Pair Title"}), "cl_3", json.dumps(["a1", "a2"]), "label_triage"),
+            # Sealed row: MUST be excluded
+            ("u1", 1, 1, "ordinal_5", "single_atom", "dull",
+             json.dumps({"title": "Sealed Title"}), "cl_4", json.dumps(["a3"]), "label_triage"),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    rows = trainer.load_founder_single_examples(db)
+    assert len(rows) == 2
+    assert {r["title"] for r in rows} == {"Displayed Title A", "Displayed Title B"}
+    assert all(r["text_source"] == "shown_text_json" for r in rows)
+    assert rows[0]["fold"] == rows[1]["fold"]
+    by_grade = {r["canonical_grade"]: r for r in rows}
+    assert by_grade["great"]["y_great"] == 1.0 and by_grade["great"]["y_playable"] == 1.0
+    assert by_grade["keep"]["y_great"] == 0.0 and by_grade["keep"]["y_playable"] == 1.0
+
+
+def test_promote_best_easy_opener_respects_ours_non_adjacency() -> None:
+    from app.utils.guess_daily import _promote_best_easy_opener
+
+    chosen = [
+        ("fp0", {"kind": "side", "topic": "Sports", "prompt": "Auston Matthews 50+ goals this NHL season", "ours": False}),
+        ("fp1", {"kind": "versus", "topic": "Stars", "prompt": "Which is more likely?", "ours": True}),
+        ("fp2", {"kind": "side", "topic": "Stars", "prompt": "Oscars Best Picture Winner", "ours": True}),
+        ("fp3", {"kind": "versus", "topic": "Money", "prompt": "Which is more likely?", "ours": False}),
+        ("fp4", {"kind": "side", "topic": "Money", "prompt": "OpenAI completes an IPO this year", "ours": False}),
+    ]
+    reordered = _promote_best_easy_opener(chosen)
+    # fp2 has ours=True and slot 1 has ours=True, so slot 0 must pick fp4 instead!
+    assert reordered[0][0] == "fp4"
+    assert not (reordered[0][1]["ours"] and reordered[1][1]["ours"])
 
 
 def test_standalone_soft_scores_separate_marquee_from_obscure_without_bans() -> None:
