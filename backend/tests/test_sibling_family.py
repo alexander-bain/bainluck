@@ -567,7 +567,11 @@ class TestLiveDefinitionsAndDecisionA:
         rows = []
         for market in (kodak, don, weeknd):
             outcomes = [
-                SimpleNamespace(**outcome, current_probability=outcome["probability"])
+                SimpleNamespace(
+                    **outcome,
+                    current_probability=outcome["probability"],
+                    last_updated=datetime.fromisoformat(OBS.replace("Z", "+00:00")),
+                )
                 for outcome in market["outcomes"]
             ]
             stored = {**market, "outcomes": outcomes}
@@ -602,6 +606,26 @@ class TestLiveDefinitionsAndDecisionA:
         for outcome in cards[weeknd["id"]]["top_outcomes"]:
             assert outcome["source_mark"]["state"] == "none"
             assert outcome["source_mark"]["reason"] == "source_evidence_incomplete"
+
+    async def test_a_stored_price_without_its_own_time_is_not_shown_as_fresh(self) -> None:
+        """#12562: the market's stamp moves with a text edit, so it never dates a price."""
+        rows = []
+        for i, market in enumerate(_live_gta_pool()[1:4]):
+            outcomes = [
+                SimpleNamespace(
+                    **outcome,
+                    current_probability=outcome["probability"],
+                    last_updated=None if i == 0 else datetime.fromisoformat(OBS.replace("Z", "+00:00")),
+                )
+                for outcome in market["outcomes"]
+            ]
+            rows.append(SimpleNamespace(**{**market, "outcomes": outcomes}))
+        result = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+        db = SimpleNamespace(execute=AsyncMock(return_value=result))
+
+        refusal = await gta_vi_album_features(db, now=NOW_NOV_3)
+        assert isinstance(refusal, RoundupRefusal)
+        assert dict(refusal.reasons)["stale_quotes_withheld"] == ("Kodak Black",)
 
     def test_graded_settled_member_renders_only_graded_result(self) -> None:
         """A settled member with a graded winner carries its verdict and never an open probability."""
