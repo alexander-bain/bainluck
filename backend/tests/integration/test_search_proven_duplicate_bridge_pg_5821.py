@@ -245,9 +245,9 @@ def _event_ids(payload) -> list[int]:
     nothing" for a route that served the row. Asserted rather than assumed:
     a missing `results` key is a contract change, not an empty answer.
     """
-    assert "results" in payload, (
-        f"search response has no `results` key; got {sorted(payload)}"
-    )
+    assert (
+        "results" in payload
+    ), f"search response has no `results` key; got {sorted(payload)}"
     return [event["id"] for event in payload["results"]]
 
 
@@ -268,9 +268,9 @@ async def test_the_unaccented_spelling_reaches_the_accented_canonical(maker, sea
         f"the bridge did not walk {UNACCENTED_QUERY!r} to the canonical; "
         f"served {served}"
     )
-    assert ghost_id not in served, (
-        "the folded duplicate was printed — the fold itself has regressed"
-    )
+    assert (
+        ghost_id not in served
+    ), "the folded duplicate was printed — the fold itself has regressed"
 
 
 async def test_without_the_tag_the_same_text_never_reaches_the_canonical(maker, search):
@@ -394,25 +394,28 @@ def _explain(element, compiler, **kw):
 
 async def _a_table_of_games(session) -> list[int]:
     """Many games, every 40th one a tagged second copy of the game before it."""
-    from sqlalchemy import text
+    from sqlalchemy import insert, text
 
+    from app.models.models import Event, Sport
+
+    league = insert(Sport).values(key="soccer_x", name="Invented League", active=True)
+    sport_id = (await session.execute(league.returning(Sport.id))).scalar_one()
+    start = datetime.now(timezone.utc)
     await session.execute(
-        text(
-            "INSERT INTO sports (key, name, active) "
-            "VALUES ('soccer_x', 'Invented League', true)"
-        )
-    )
-    await session.execute(
-        text(
-            "INSERT INTO events (external_id, sport_id, home_team_name, away_team_name, "
-            "commence_time, status, win_probability_sources, event_tags) "
-            "SELECT 'x' || g, (SELECT id FROM sports WHERE key = 'soccer_x'), "
-            "'Cedar Hawks', 'Pine Foxes', now() + g * interval '1 minute', 'scheduled', "
-            "jsonb_build_object('espn', jsonb_build_object('pad', repeat(md5(g::text), 20))), "
-            "jsonb_build_array('sport:soccer', 'week:' || (g % 50), 'round:' || (g % 9)) "
-            "FROM generate_series(1, :n) g"
-        ),
-        {"n": _TABLE_GAMES},
+        insert(Event),
+        [
+            {
+                "external_id": f"x{g}",
+                "sport_id": sport_id,
+                "home_team_name": "Cedar Hawks",
+                "away_team_name": "Pine Foxes",
+                "commence_time": start + timedelta(minutes=g),
+                "status": "scheduled",
+                "win_probability_sources": {"espn": {"pad": f"{g:08d}" * 80}},
+                "event_tags": ["sport:soccer", f"week:{g % 50}", f"round:{g % 9}"],
+            }
+            for g in range(1, _TABLE_GAMES + 1)
+        ],
     )
     await session.execute(
         text(
