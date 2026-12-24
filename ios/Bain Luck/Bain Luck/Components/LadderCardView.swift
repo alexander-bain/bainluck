@@ -78,14 +78,8 @@ nonisolated struct LadderRung: Identifiable, Sendable {
 enum LadderCardTeamColour {
     static let fallbackHex = "#059669"
 
-    /// The badge's letters are white, so the white-card floor comes first in both appearances. In
-    /// dark appearance the fill is then lifted off the dark card as well (#13764).
-    static func badgeHex(_ storedHex: String?, colorScheme: ColorScheme = .light) -> String {
-        TeamTextContrast.textHexOnSurface(
-            TeamTextContrast.usableForText(storedHex),
-            fallback: fallbackHex,
-            colorScheme: colorScheme
-        )
+    static func badgeHex(_ storedHex: String?) -> String {
+        TeamTextContrast.textHexOnCard(storedHex, fallback: fallbackHex)
     }
 }
 
@@ -99,9 +93,6 @@ struct LadderCardView: View {
     var abbr: String? = nil
     var logoUrl: String? = nil
     var teamColor: Color = DS.emeraldDark
-    /// The stored hex behind `teamColor`, when there is one, so the badge can be resolved for the
-    /// appearance the card is drawn in (#13764).
-    var teamStoredHex: String? = nil
     var rank: Int? = nil
     var subtitle: String? = nil        // e.g. record "51-40"
     let rungs: [LadderRung]
@@ -117,13 +108,6 @@ struct LadderCardView: View {
     /// use the default; short prop thresholds ("50+") can pass a narrower width.
     var labelWidth: CGFloat = 82
     var onRungTap: ((LadderRung) -> Void)? = nil
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var badgeColor: Color {
-        guard let teamStoredHex else { return teamColor }
-        return Color(hex: LadderCardTeamColour.badgeHex(teamStoredHex, colorScheme: colorScheme))
-    }
 
     // Design tokens (match the handoff palette exactly)
     private let heat = DS.emeraldDark          // #059669 live fill
@@ -192,13 +176,13 @@ struct LadderCardView: View {
     @ViewBuilder
     private var badge: some View {
         if let logoUrl, !logoUrl.isEmpty {
-            TeamLogoView(url: logoUrl, teamName: title, color: badgeColor, size: 24)
+            TeamLogoView(url: logoUrl, teamName: title, color: teamColor, size: 24)
         } else if let abbr {
             Text(abbr)
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 24, height: 24)
-                .background(Circle().fill(badgeColor))
+                .background(Circle().fill(teamColor))
         }
     }
 
@@ -389,7 +373,6 @@ extension LadderCardView {
             abbr: team.shortName,
             logoUrl: team.logoUrl,
             teamColor: Color(hex: LadderCardTeamColour.badgeHex(team.primaryColor)),
-            teamStoredHex: team.primaryColor,
             rank: rank ?? team.seed,
             subtitle: team.record,
             rungs: rungs,
