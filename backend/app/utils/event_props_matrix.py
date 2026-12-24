@@ -387,7 +387,13 @@ def live_prop_movements(
     commence_time: datetime | None,
     is_pregame: Callable[[Any, Any], bool],
 ) -> dict[int, bool]:
-    """Mark an outcome as moved or held when its pin and clocks are known."""
+    """Mark an outcome as moved or held, as far as its pin and clocks prove it.
+
+    A price that changed in the game is moving, whatever it was before: a rung the
+    venue listed after the tip has no pin at all, and it used to be averaged with
+    the other venue's number from before the game (#14120). "Held" still needs both
+    the pin and a change clock from before the tip.
+    """
     tip = _parse_stamp(commence_time)
     if tip is None:
         return {}
@@ -399,7 +405,11 @@ def live_prop_movements(
             continue
         observed = _parse_stamp(row.get("observed_at"))
         changed = _parse_stamp(price_changed_at_by_outcome.get(outcome_id))
-        if observed is None or changed is None or changed > observed:
+        current = _finite_probability(row.get("over_probability"))
+        if observed is None or changed is None or changed > observed or current is None:
+            continue
+        if changed >= tip:
+            movements[outcome_id] = True
             continue
         pin = pin_evidence(
             pregame_mark_by_market_id.get(row.get("_market_id")),
@@ -409,21 +419,13 @@ def live_prop_movements(
         )
         pinned_at = _parse_stamp(pin.get("observed_at"))
         baseline = pin.get("probability")
-        current = _finite_probability(row.get("over_probability"))
-        if (
-            pinned_at is None
-            or pinned_at > observed
-            or baseline is None
-            or current is None
-        ):
+        if pinned_at is None or pinned_at > observed or baseline is None:
             continue
         if row.get("_inverted"):
             baseline = 1.0 - baseline
-        changed_since_tip = changed >= tip
-        at_pin = round(abs(current - round(baseline, 4)), 4) == 0.0
         # A pre-tip change clock and a different price give conflicting evidence.
-        if changed_since_tip or at_pin:
-            movements[outcome_id] = changed_since_tip
+        if round(abs(current - round(baseline, 4)), 4) == 0.0:
+            movements[outcome_id] = False
     return movements
 
 
