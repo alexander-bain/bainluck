@@ -336,42 +336,64 @@ def test_incomplete_and_lone_no_roundups_are_withheld_140_each() -> None:
 
 
 def test_structured_range_roundup_preserves_selected_rows_18_swaps() -> None:
-    """Checker #16628#issuecomment-8027499589: 18/18 range swaps keep 65% and selected range."""
-    subjects = ["Harbor Cup", "Beacon Prize", "Cedar Trophy"]
-    ranges = ("0-10", "11-25", "26+")
+    """Checker #16628 & Cloud B #14077#8027912283: real compose_roundup_feed_item nested data.roundup.rows."""
+    from datetime import datetime, timezone
+    from app.utils.field_leaders import select_field_leaders
+    from app.utils.roundup_containers import RoundupMembers, RoundupProducer, compose_roundup_feed_item
+
+    now_utc = datetime(2026, 12, 24, 9, 0, 0, tzinfo=timezone.utc)
+    res_iso = "2026-12-25T16:00:00Z"
+    obs_iso = "2026-12-24T08:30:00Z"
+    subjects = ["Harbor Bay", "Beacon Port", "Cedar Cove"]
+    ranges = ("50°–51°", "52°–53°", "54°–55°")
+    producer = RoundupProducer(
+        slug="roundup-test-ranges",
+        name="Invented Range Leaders",
+        kind="field_leaders",
+        category="weather",
+        section_title="Invented ranges",
+        footer="Invented footer.",
+        produce=lambda _db: None,
+    )
     swaps = 0
     total_rows = 0
 
     for target_idx in range(3):
         for order in permutations(range(3)):
             def _make(swapped: bool) -> dict[str, Any]:
-                items: list[dict[str, Any]] = []
-                rows: list[dict[str, Any]] = []
+                markets: list[dict[str, Any]] = []
                 for idx in order:
                     mid = 900 + idx
                     probs = [0.15, 0.20, 0.65] if (swapped and idx == target_idx) else [0.15, 0.65, 0.20]
-                    leader_i = probs.index(0.65)
-                    items.append({
-                        "type": "futures",
-                        "data": {
-                            "id": mid,
-                            "name": subjects[idx],
-                            "llm_sport_category": "entertainment",
-                            "top_outcomes": [
-                                {"name": ranges[i], "probability": probs[i], "rendered_percent": round(probs[i] * 100)}
-                                for i in range(3)
-                            ],
-                        },
+                    markets.append({
+                        "id": mid,
+                        "name": f"Highest temperature in {subjects[idx]} on Dec 25?",
+                        "subject": subjects[idx],
+                        "status": "open",
+                        "source": "kalshi",
+                        "category": "weather",
+                        "mutually_exclusive": True,
+                        "resolution_date": res_iso,
+                        "prices_updated_at": obs_iso,
+                        "outcomes": [
+                            {"id": mid * 100 + i + 1, "name": ranges[i], "probability": probs[i], "observed_at": obs_iso}
+                            for i in range(3)
+                        ],
                     })
-                    rows.append({
-                        "market_id": mid,
-                        "label": f"{subjects[idx]} · {ranges[leader_i]}",
-                        "probability": probs[leader_i],
-                        "rendered_percent": 65,
-                    })
-                cand = _bundle(items, bundle_id="bundle:ranges:900-902")
-                cand["card"]["data"]["rows"] = rows
-                return cand
+                members = select_field_leaders(markets, now=now_utc)
+                assert isinstance(members, RoundupMembers)
+                feed_item = compose_roundup_feed_item(producer, members)
+                assert feed_item is not None
+                # Confirm producer really nests rows at data.roundup.rows (not flat data.rows).
+                assert "rows" not in feed_item["data"]
+                assert len(feed_item["data"]["roundup"]["rows"]) == 3
+                return {
+                    "type": "bundle",
+                    "item_key": feed_item["data"]["id"],
+                    "category": "weather",
+                    "title": feed_item["data"]["title"],
+                    "card": feed_item,
+                }
 
             full_a, cached_a = _convert_full_and_cached(_make(False))
             full_b, cached_b = _convert_full_and_cached(_make(True))
@@ -381,8 +403,8 @@ def test_structured_range_roundup_preserves_selected_rows_18_swaps() -> None:
                 assert ra != rb
                 assert all(pct == 65 for _, pct in ra)
                 assert all(pct == 65 for _, pct in rb)
-                assert any(lbl == f"{subjects[target_idx]} · 11-25" for lbl, _ in ra)
-                assert any(lbl == f"{subjects[target_idx]} · 26+" for lbl, _ in rb)
+                assert any(lbl == f"{subjects[target_idx]} · 52°–53°" for lbl, _ in ra)
+                assert any(lbl == f"{subjects[target_idx]} · 54°–55°" for lbl, _ in rb)
                 assert item_a["_market_keys"] == ["mid:900", "mid:901", "mid:902"]
             total_rows += 6
             swaps += 1
@@ -391,22 +413,116 @@ def test_structured_range_roundup_preserves_selected_rows_18_swaps() -> None:
     assert total_rows == 108
 
 
-def test_threshold_ladder_matches_discover_rule_rung() -> None:
-    """Checker #16628#issuecomment-8027499589: Above 60/70/80 picks Above 70 at 64%->55%, else Above 60."""
-    def _film(mid: int, name: str, p60: int, p70: int, p80: int) -> dict[str, Any]:
-        return {
-            "type": "futures",
-            "data": {
-                "id": mid,
-                "name": name,
-                "llm_sport_category": "entertainment",
-                "top_outcomes": [
-                    {"name": "Above 60", "probability": p60 / 100.0, "rendered_percent": p60},
-                    {"name": "Above 70", "probability": p70 / 100.0, "rendered_percent": p70},
-                    {"name": "Above 80", "probability": p80 / 100.0, "rendered_percent": p80},
-                ],
-            },
+def test_paired_awards_roundup_is_withheld_from_grading() -> None:
+    """Checker #16316#8028096200 & Cloud B #14077#8027869989: withhold paired awards lacking verified bindings."""
+    from app.utils.awards_category_roundup import select_awards_category_roundup
+    from app.utils.roundup_containers import RoundupMembers, RoundupProducer, compose_roundup_feed_item
+
+    obs_iso = "2026-12-24T08:30:00Z"
+    res_iso = "2027-01-10T23:00:00Z"
+    films = [("Harbor Song", 0.45, 0.80), ("Beacon Waltz", 0.35, 0.64), ("Cedar Lantern", 0.20, 0.55)]
+    winner_market = {
+        "id": 9100,
+        "name": "Harbor Awards: Best Drama Winner",
+        "status": "open",
+        "source": "kalshi",
+        "category": "entertainment",
+        "mutually_exclusive": True,
+        "resolution_date": res_iso,
+        "prices_updated_at": obs_iso,
+        "outcomes": [
+            {"id": 910001 + i, "name": name, "probability": win_p, "observed_at": obs_iso}
+            for i, (name, win_p, _) in enumerate(films)
+        ],
+    }
+    nom_markets = [
+        {
+            "id": 9101 + i,
+            "name": f"Will {name} be nominated for Harbor Awards Best Drama?",
+            "subject": name,
+            "status": "open",
+            "source": "kalshi",
+            "category": "entertainment",
+            "resolution_date": res_iso,
+            "prices_updated_at": obs_iso,
+            "outcomes": [
+                {"id": (9101 + i) * 100 + 1, "name": "Yes", "probability": nom_p, "observed_at": obs_iso},
+                {"id": (9101 + i) * 100 + 2, "name": "No", "probability": round(1.0 - nom_p, 4), "observed_at": obs_iso},
+            ],
         }
+        for i, (name, _, nom_p) in enumerate(films)
+    ]
+    members = select_awards_category_roundup(
+        [winner_market, *nom_markets],
+        ceremony="Harbor Awards",
+        category_name="Best Drama",
+        winner_market_ids=[9100],
+        nomination_market_ids=[9101, 9102, 9103],
+    )
+    assert isinstance(members, RoundupMembers)
+    producer = RoundupProducer(
+        slug="roundup-test-paired-awards",
+        name="Harbor Awards Best Drama",
+        kind="awards_category_roundup",
+        category="entertainment",
+        section_title="Best Drama",
+        footer="Invented footer.",
+        produce=lambda _db: None,
+    )
+    feed_item = compose_roundup_feed_item(producer, members)
+    assert feed_item is not None
+    assert feed_item["data"]["roundup"]["rows"][0]["secondary_probability"] is not None
+    cand = {
+        "type": "bundle",
+        "item_key": feed_item["data"]["id"],
+        "category": "entertainment",
+        "title": feed_item["data"]["title"],
+        "card": feed_item,
+    }
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(cand))) is None
+    slimmed = _slim_slate_candidate_for_label(json.loads(json.dumps(cand)))
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(slimmed))) is None
+
+
+def _threshold_film(
+    mid: int,
+    name: str,
+    rungs: list[tuple[str, float, float, int | None]],
+    *,
+    top_limit: int = 3,
+    with_heatmap: bool = True,
+) -> dict[str, Any]:
+    top_outcomes: list[dict[str, Any]] = []
+    for label, _, prob, rendered in rungs[:top_limit]:
+        row: dict[str, Any] = {"name": label, "probability": prob}
+        if rendered is not None:
+            row["rendered_percent"] = rendered
+        top_outcomes.append(row)
+    data: dict[str, Any] = {
+        "id": mid,
+        "name": name,
+        "llm_sport_category": "entertainment",
+        "top_outcomes": top_outcomes,
+    }
+    if with_heatmap:
+        data["discover_card"] = {
+            "suggested_format": "threshold_heatmap",
+            "threshold_points": [
+                {"label": label, "value": val, "probability": prob, "source": "outcome"}
+                for label, val, prob, _ in rungs
+            ],
+        }
+    return {"type": "futures", "data": data}
+
+
+def test_threshold_ladder_matches_discover_rule_rung() -> None:
+    """Checker #16628: Above 60/70/80 picks Above 70 at 64%->55%, else Above 60."""
+    def _film(mid: int, name: str, p60: int, p70: int, p80: int) -> dict[str, Any]:
+        return _threshold_film(mid, name, [
+            ("Above 60", 60, p60 / 100.0, p60),
+            ("Above 70", 70, p70 / 100.0, p70),
+            ("Above 80", 80, p80 / 100.0, p80),
+        ])
 
     full_64, cached_64 = _convert_full_and_cached(_bundle([
         _film(950, "Harbor Film", 81, 64, 24),
@@ -438,13 +554,166 @@ def test_threshold_ladder_matches_discover_rule_rung() -> None:
     assert cached_49["card"]["preview_rows"] == full_49["card"]["preview_rows"]
 
 
-def test_member_id_mismatch_is_withheld() -> None:
-    cand = _bundle([
+def test_five_level_threshold_ladder_tracks_fourth_rung_beyond_top_outcomes() -> None:
+    """Checker #16628#8028040088: 23 distinct values for 4th rung 50..72 and switch at 49."""
+    beacon = _threshold_film(961, "Beacon Film", [
+        ("Above 60", 60, 0.81, 81),
+        ("Above 70", 70, 0.42, 42),
+        ("Above 80", 80, 0.24, 24),
+    ])
+    seen_values: list[int] = []
+    for p70 in range(50, 73):
+        harbor = _threshold_film(960, "Harbor Film", [
+            ("Above 40", 40, 0.92, 92),
+            ("Above 50", 50, 0.81, 81),
+            ("Above 60", 60, 0.73, 73),
+            ("Above 70", 70, p70 / 100.0, p70),
+            ("Above 80", 80, 0.24, 24),
+        ], top_limit=3)
+        full, cached = _convert_full_and_cached(_bundle([harbor, beacon], bundle_id="bundle:films5:960-961"))
+        assert [(r["label"], r["percent"]) for r in full["card"]["preview_rows"]] == [
+            ("Harbor Film · Above 70", p70),
+            ("Beacon Film · Above 60", 81),
+        ]
+        assert cached["card"]["preview_rows"] == full["card"]["preview_rows"]
+        seen_values.append(full["card"]["preview_rows"][0]["percent"])
+    assert len(set(seen_values)) == 23
+
+    harbor_49 = _threshold_film(960, "Harbor Film", [
+        ("Above 40", 40, 0.92, 92),
+        ("Above 50", 50, 0.81, 81),
+        ("Above 60", 60, 0.73, 73),
+        ("Above 70", 70, 0.49, 49),
+        ("Above 80", 80, 0.24, 24),
+    ], top_limit=3)
+    full_49, cached_49 = _convert_full_and_cached(_bundle([harbor_49, beacon], bundle_id="bundle:films5:960-961"))
+    assert [(r["label"], r["percent"]) for r in full_49["card"]["preview_rows"]] == [
+        ("Harbor Film · Above 60", 73),
+        ("Beacon Film · Above 60", 81),
+    ]
+    assert cached_49["card"]["preview_rows"] == full_49["card"]["preview_rows"]
+
+
+def test_threshold_raw_rounding_and_comparator_parity() -> None:
+    """Cloud B #14077#8027912283: raw 0.499 (< 0.5), More than, trailing +, Below, and missing heatmap."""
+    beacon = _threshold_film(971, "Beacon Film", [
+        ("Above 60", 60, 0.81, 81),
+        ("Above 70", 70, 0.42, 42),
+        ("Above 80", 80, 0.24, 24),
+    ])
+    # Raw 0.499 printing 50 must NOT clear raw >= 0.5 threshold rule.
+    raw_499 = _threshold_film(970, "Harbor Film", [
+        ("Above 60", 60, 0.81, 81),
+        ("Above 70", 70, 0.499, 50),
+        ("Above 80", 80, 0.24, 24),
+    ])
+    f, c = _convert_full_and_cached(_bundle([raw_499, beacon], bundle_id="bundle:raw499:970-971"))
+    assert f["card"]["preview_rows"][0] == {"label": "Harbor Film · Above 60", "percent": 81}
+    assert c["card"]["preview_rows"] == f["card"]["preview_rows"]
+
+    # "More than" and trailing "+" match FuturesCard AT_LEAST_RUNG_RE.
+    more_than = _threshold_film(972, "Cedar Film", [
+        ("More than 60", 60, 0.80, 80),
+        ("More than 70", 70, 0.56, 56),
+        ("More than 80", 80, 0.22, 22),
+    ])
+    trailing_plus = _threshold_film(973, "Maple Film", [
+        ("60+", 60, 0.82, 82),
+        ("70+", 70, 0.61, 61),
+        ("80+", 80, 0.25, 25),
+    ])
+    f2, c2 = _convert_full_and_cached(_bundle([more_than, trailing_plus], bundle_id="bundle:atleast:972-973"))
+    assert [(r["label"], r["percent"]) for r in f2["card"]["preview_rows"]] == [
+        ("Cedar Film · More than 70", 56),
+        ("Maple Film · 70+", 61),
+    ]
+    assert c2["card"]["preview_rows"] == f2["card"]["preview_rows"]
+
+    # "Below" is NOT an at-least ladder; FuturesCompactRow keeps top_outcomes[0].
+    below = _threshold_film(974, "Alder Film", [
+        ("Below 80", 80, 0.78, 78),
+        ("Below 70", 70, 0.58, 58),
+        ("Below 60", 60, 0.20, 20),
+    ])
+    # Missing threshold_heatmap also keeps top_outcomes[0].
+    no_heatmap = _threshold_film(975, "Juniper Film", [
+        ("Above 60", 60, 0.81, 81),
+        ("Above 70", 70, 0.64, 64),
+        ("Above 80", 80, 0.24, 24),
+    ], with_heatmap=False)
+    f3, c3 = _convert_full_and_cached(_bundle([below, no_heatmap], bundle_id="bundle:fallback:974-975"))
+    assert [(r["label"], r["percent"]) for r in f3["card"]["preview_rows"]] == [
+        ("Alder Film · Below 80", 78),
+        ("Juniper Film · Above 60", 81),
+    ]
+    assert c3["card"]["preview_rows"] == f3["card"]["preview_rows"]
+
+
+def test_member_id_mismatch_substitution_and_duplicate_controls() -> None:
+    def _check_both(cand: dict[str, Any], *, expected_none: bool) -> None:
+        full = feed_candidate_to_triage_card(json.loads(json.dumps(cand)))
+        cached = feed_candidate_to_triage_card(
+            json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(cand)))))
+        )
+        if expected_none:
+            assert full is None
+            assert cached is None
+        else:
+            assert full is not None
+            assert cached is not None
+
+    # Missing member
+    missing = _bundle([
         _yes_no_member(981, "Harbor Lights", 61, sort_desc=True, with_rendered=True),
         _yes_no_member(982, "Beacon Street", 39, sort_desc=True, with_rendered=True),
     ], bundle_id="bundle:mismatch:981-983")
-    cand["card"]["data"]["member_ids"] = [981, 982, 983]
-    assert feed_candidate_to_triage_card(json.loads(json.dumps(cand))) is None
-    assert feed_candidate_to_triage_card(
-        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(cand)))))
-    ) is None
+    missing["card"]["data"]["member_ids"] = [981, 982, 983]
+    _check_both(missing, expected_none=True)
+
+    # Same-size substitution (items 981/982/983 vs member_ids 981/982/984)
+    substituted = _bundle([
+        _yes_no_member(981, "Harbor Lights", 61, sort_desc=True, with_rendered=True),
+        _yes_no_member(982, "Beacon Street", 52, sort_desc=True, with_rendered=True),
+        _yes_no_member(983, "Cedar Waltz", 44, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:sub:981-984")
+    substituted["card"]["data"]["member_ids"] = [981, 982, 984]
+    _check_both(substituted, expected_none=True)
+
+    # Duplicated member in items
+    dup_items = _bundle([
+        _yes_no_member(981, "Harbor Lights", 61, sort_desc=True, with_rendered=True),
+        _yes_no_member(981, "Harbor Lights", 61, sort_desc=True, with_rendered=True),
+        _yes_no_member(982, "Beacon Street", 52, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:dupi:981-982")
+    dup_items["card"]["data"]["member_ids"] = [981, 982]
+    _check_both(dup_items, expected_none=True)
+
+    # Duplicated member_ids entry
+    dup_ids = _bundle([
+        _yes_no_member(981, "Harbor Lights", 61, sort_desc=True, with_rendered=True),
+        _yes_no_member(982, "Beacon Street", 52, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:dupm:981-982")
+    dup_ids["card"]["data"]["member_ids"] = [981, 981, 982]
+    _check_both(dup_ids, expected_none=True)
+
+    # Duplicated row market_id in nested roundup.rows
+    dup_rows = _bundle([
+        _yes_no_member(981, "Harbor Lights", 61, sort_desc=True, with_rendered=True),
+        _yes_no_member(982, "Beacon Street", 52, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:dupr:981-982")
+    dup_rows["card"]["data"]["roundup"] = {
+        "rows": [
+            {"market_id": 981, "label": "Harbor Lights", "probability": 0.61, "rendered_percent": 61},
+            {"market_id": 981, "label": "Beacon Street", "probability": 0.52, "rendered_percent": 52},
+        ]
+    }
+    _check_both(dup_rows, expected_none=True)
+
+    # Complete reordered member_ids control is RETAINED.
+    reordered = _bundle([
+        _yes_no_member(981, "Harbor Lights", 61, sort_desc=True, with_rendered=True),
+        _yes_no_member(982, "Beacon Street", 52, sort_desc=True, with_rendered=True),
+        _yes_no_member(983, "Cedar Waltz", 44, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:reord:981-983")
+    reordered["card"]["data"]["member_ids"] = [983, 981, 982]
+    _check_both(reordered, expected_none=False)

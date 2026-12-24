@@ -3461,22 +3461,42 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
         elif kind == "bundle":
-            for key in ("title", "category", "member_ids"):
+            for key in ("title", "category", "kind", "member_ids"):
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
-            raw_rows = data.get("rows")
-            if isinstance(raw_rows, list) and raw_rows:
-                slim_rows = [
-                    {
-                        rk: row[rk]
-                        for rk in ("market_id", "label", "probability", "rendered_percent", "unfloored_percent")
-                        if rk in row
-                    }
-                    for row in raw_rows
+            _row_keep_keys = (
+                "market_id",
+                "label",
+                "probability",
+                "rendered_percent",
+                "unfloored_percent",
+                "secondary_probability",
+                "secondary_rendered_percent",
+                "secondary_source_mark",
+                "primary_bar_label",
+                "secondary_bar_label",
+            )
+            def _slim_rows(raw_list: Any) -> list[dict[str, Any]]:
+                if not isinstance(raw_list, list) or not raw_list:
+                    return []
+                return [
+                    {rk: row[rk] for rk in _row_keep_keys if rk in row}
+                    for row in raw_list
                     if isinstance(row, dict)
                 ]
-                if slim_rows:
-                    d_out["rows"] = slim_rows
+            raw_roundup = data.get("roundup")
+            if isinstance(raw_roundup, dict):
+                s_roundup: dict[str, Any] = {}
+                slim_nested = _slim_rows(raw_roundup.get("rows"))
+                if slim_nested:
+                    s_roundup["rows"] = slim_nested
+                if raw_roundup.get("paired_metric_set") is not None:
+                    s_roundup["paired_metric_set"] = True
+                if s_roundup:
+                    d_out["roundup"] = s_roundup
+            slim_flat = _slim_rows(data.get("rows"))
+            if slim_flat:
+                d_out["rows"] = slim_flat
             members = data.get("items") or ()
             slim_members: list[dict[str, Any]] = []
             for member in members:
@@ -3503,6 +3523,24 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                     ]
                     if slim_outcomes:
                         s_md["top_outcomes"] = slim_outcomes
+                dc = md.get("discover_card")
+                if isinstance(dc, dict) and dc.get("suggested_format") == "threshold_heatmap":
+                    raw_pts = dc.get("threshold_points")
+                    if isinstance(raw_pts, list) and raw_pts:
+                        slim_pts = [
+                            {
+                                pk: pt[pk]
+                                for pk in ("label", "value", "probability", "source", "unit")
+                                if pk in pt
+                            }
+                            for pt in raw_pts
+                            if isinstance(pt, dict)
+                        ]
+                        if slim_pts:
+                            s_md["discover_card"] = {
+                                "suggested_format": "threshold_heatmap",
+                                "threshold_points": slim_pts,
+                            }
                 slim_member: dict[str, Any] = {"data": s_md}
                 if "type" in member and member["type"] is not None:
                     slim_member["type"] = member["type"]

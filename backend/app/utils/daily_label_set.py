@@ -12,6 +12,7 @@ import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import re
 from typing import Any, Iterable, Mapping, Sequence
 import unicodedata
@@ -864,55 +865,110 @@ def _short_date_line(raw: Any, fallback: str = "Discover") -> str:
     return text[:40]
 
 
-_THRESHOLD_ABOVE_RE = re.compile(
-    r"^(?:above|over|at\s+least|>=|>)\s*\$?(-?\d+(?:\.\d+)?)",
+# Matches frontend/components/discover/FuturesCard.tsx (`AT_LEAST_RUNG_RE` & `HEATMAP_MAX_RUNGS`).
+_AT_LEAST_RUNG_RE = re.compile(
+    r"^(?:above|over|at\s+least|more\s+than|≥|>)\s*\S|\+$|\bor\s+(?:more|higher|above)$",
     re.IGNORECASE,
 )
-_THRESHOLD_BELOW_RE = re.compile(
-    r"^(?:below|under|at\s+most|<=|<)\s*\$?(-?\d+(?:\.\d+)?)",
-    re.IGNORECASE,
-)
+_HEATMAP_MAX_RUNGS = 8
+
+
+def _prints_a_percent(raw_prob: Any) -> bool:
+    """Match ``printsAPercent`` in ``frontend/lib/discover/leaderOrder.ts``."""
+    return (
+        isinstance(raw_prob, (int, float))
+        and not isinstance(raw_prob, bool)
+        and math.isfinite(float(raw_prob))
+        and float(raw_prob) > 0
+    )
 
 
 def _select_threshold_ladder_rung(
     outcomes: Sequence[Mapping[str, Any]],
-) -> tuple[Mapping[str, Any] | None, str] | None:
-    """Match Discover's ``ladderMarks`` ``ruleRung`` on uniform comparator threshold ladders.
+    discover_card: Mapping[str, Any] | None = None,
+) -> tuple[Mapping[str, Any], str] | None:
+    """Match Discover's ``FuturesCompactRow`` / ``ladderMarks`` ``ruleRung``.
 
-    Returns ``None`` when ``outcomes`` is not a uniform above/below numeric ladder.
+    Reads ``discover_card.threshold_points`` when ``suggested_format == 'threshold_heatmap'``
+    (preserving rungs beyond ``top_outcomes[:3]``), compares raw ``probability >= 0.5``
+    (never rounded integer percents), and returns ``None`` for non-heatmap, date, below,
+    mixed, or sub-even ladders so callers keep ``outcomes[0]``.
     """
-    if len(outcomes) < 2:
+    if not isinstance(discover_card, Mapping):
         return None
-    parsed: list[tuple[str, float, Mapping[str, Any], str]] = []
+    if discover_card.get("suggested_format") != "threshold_heatmap":
+        return None
+    raw_points = discover_card.get("threshold_points")
+    if not isinstance(raw_points, (list, tuple)) or not raw_points:
+        return None
+
+    outcomes_by_key: dict[str, Mapping[str, Any]] = {}
     for outcome in outcomes:
-        name = str(outcome.get("name") or outcome.get("label") or "").strip()
-        m_above = _THRESHOLD_ABOVE_RE.match(name)
-        m_below = _THRESHOLD_BELOW_RE.match(name)
-        if m_above:
-            parsed.append(("above", float(m_above.group(1)), outcome, name))
-        elif m_below:
-            parsed.append(("below", float(m_below.group(1)), outcome, name))
+        o_name = str(outcome.get("name") or outcome.get("label") or "").strip()
+        if o_name:
+            outcomes_by_key[o_name.lower()] = outcome
+
+    by_label: dict[str, dict[str, Any]] = {}
+    for point in raw_points:
+        if not isinstance(point, Mapping):
+            continue
+        label = str(point.get("label") or "").strip()
+        if not label:
+            continue
+        key = label.lower()
+        raw_val = point.get("value")
+        if not isinstance(raw_val, (int, float)) or isinstance(raw_val, bool):
+            continue
+        sort_val = float(raw_val)
+        matched = outcomes_by_key.get(key)
+        p_prob = point.get("probability")
+        if p_prob is None and matched is not None:
+            p_prob = matched.get("probability")
+        existing = by_label.get(key)
+        if existing is None:
+            by_label[key] = {
+                "key": key,
+                "label": label,
+                "probability": p_prob,
+                "sort_value": sort_val,
+                "source": point.get("source"),
+            }
         else:
-            return None
-    directions = {d for d, _, _, _ in parsed}
-    if len(directions) != 1:
+            existing["sort_value"] = min(existing["sort_value"], sort_val)
+            if existing["probability"] is None:
+                existing["probability"] = p_prob
+            if existing["source"] is None:
+                existing["source"] = point.get("source")
+
+    all_rows = sorted(by_label.values(), key=lambda r: r["sort_value"])
+    priced = [r for r in all_rows if _prints_a_percent(r["probability"])]
+    min_rows = 1 if (len(all_rows) >= 2 and len(priced) < 2) else 2
+    if len(priced) < min_rows:
         return None
-    direction = next(iter(directions))
-    # Order loosest -> most specific (ascending for above/over, descending for below/under).
-    parsed.sort(key=lambda item: item[1], reverse=(direction == "below"))
-    priced: list[tuple[int, Mapping[str, Any], str]] = []
-    for _, _, outcome, name in parsed:
-        pct = _as_percent(outcome.get("probability"), outcome.get("rendered_percent"))
-        if pct is None:
-            return None, ""
-        priced.append((pct, outcome, name))
-    above_50 = [entry for entry in priced if entry[0] >= 50]
-    chosen = above_50[-1] if above_50 else max(priced, key=lambda entry: entry[0])
-    return chosen[1], chosen[2]
+    if all(r["source"] == "date_bucket" for r in priced):
+        return None
+    shown = priced[:_HEATMAP_MAX_RUNGS]
+    if len(shown) < 2 or not all(
+        r["source"] != "date_bucket" and _AT_LEAST_RUNG_RE.search(r["label"].strip())
+        for r in shown
+    ):
+        return None
+    # Match FuturesCard.tsx:1422: raw probability >= 0.5, NOT rounded percent >= 50.
+    above_50 = [r for r in shown if float(r["probability"]) >= 0.5]
+    if not above_50:
+        return None
+    chosen = above_50[-1]
+    matched_outcome = outcomes_by_key.get(chosen["key"])
+    if matched_outcome is not None:
+        m_name = str(matched_outcome.get("name") or matched_outcome.get("label") or chosen["label"]).strip()
+        return matched_outcome, m_name
+    return {"name": chosen["label"], "probability": chosen["probability"]}, chosen["label"]
 
 
 def _bundle_member_hero_outcome(
     outcomes: Sequence[Mapping[str, Any]],
+    *,
+    discover_card: Mapping[str, Any] | None = None,
 ) -> tuple[Mapping[str, Any] | None, str]:
     """Select a roundup member's hero outcome and display qualifier.
 
@@ -920,8 +976,9 @@ def _bundle_member_hero_outcome(
       (no label suffix needed).
     - Lone ``No`` (missing ``Yes``) or empty outcomes return ``(None, "")`` so the group is
       withheld instead of showing an unlabeled opposite side or partial preview.
-    - Uniform comparator threshold ladders match Discover's ``ladderMarks`` ``ruleRung``
-      (most specific rung >= 50%, else highest-probability rung).
+    - Threshold-heatmap at-least ladders match Discover's ``FuturesCompactRow`` /
+      ``ladderMarks`` ``ruleRung`` (most specific rung with raw ``probability >= 0.5``;
+      missing heatmap, below ladders, or sub-even ladders keep ``outcomes[0]``).
     - Other non-Yes/No members keep ``outcomes[0]`` alongside its outcome name so leader swaps
       remain distinguishable.
     """
@@ -936,7 +993,7 @@ def _bundle_member_hero_outcome(
             has_no = True
     if has_no:
         return None, ""
-    ladder_pick = _select_threshold_ladder_rung(outcomes)
+    ladder_pick = _select_threshold_ladder_rung(outcomes, discover_card=discover_card)
     if ladder_pick is not None:
         return ladder_pick
     first = outcomes[0]
@@ -1049,11 +1106,30 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                     break
         canonical_cat = normalize_label_category(raw_cat)
         display_cat = LABEL_CATEGORY_LABELS.get(canonical_cat, raw_cat or "Other") if canonical_cat else (raw_cat or "Other")
-        structured_rows = [r for r in (data.get("rows") or ()) if isinstance(r, Mapping)]
+        roundup_obj = data.get("roundup")
+        if isinstance(roundup_obj, Mapping) and roundup_obj.get("paired_metric_set"):
+            return None
+        raw_structured_rows = (
+            roundup_obj.get("rows")
+            if isinstance(roundup_obj, Mapping) and isinstance(roundup_obj.get("rows"), (list, tuple))
+            else data.get("rows")
+        )
+        structured_rows = [r for r in (raw_structured_rows or ()) if isinstance(r, Mapping)]
         member_market_key_set: set[str] = set(extract_bundle_key_market_ids(item_key))
+        row_market_ids: set[int] = set()
         preview_rows = []
         if structured_rows:
             for row in structured_rows:
+                # Paired/two-stage rows (e.g. awards wins + nominations) carry secondary
+                # chances whose supporting nomination identities are not carried on the
+                # feed card's member list yet; withhold rather than drop half the card.
+                if (
+                    row.get("secondary_probability") is not None
+                    or row.get("secondary_rendered_percent") is not None
+                    or row.get("secondary_bar_label")
+                    or row.get("primary_bar_label")
+                ):
+                    return None
                 r_label = str(row.get("label") or "").strip()
                 rendered_hint = (
                     row.get("unfloored_percent")
@@ -1064,9 +1140,13 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                 if not r_label or r_pct is None:
                     return None
                 preview_rows.append(_row(r_label, r_pct))
-                parsed_row_mid = parse_positive_int_id(row.get("market_id"))
-                if parsed_row_mid is not None:
-                    member_market_key_set.add(f"mid:{parsed_row_mid}")
+                if "market_id" in row and row["market_id"] is not None:
+                    parsed_row_mid = parse_positive_int_id(row["market_id"])
+                    if parsed_row_mid is not None:
+                        if parsed_row_mid in row_market_ids:
+                            return None
+                        row_market_ids.add(parsed_row_mid)
+                        member_market_key_set.add(f"mid:{parsed_row_mid}")
             if members and len(preview_rows) != len(members):
                 return None
         else:
@@ -1076,7 +1156,8 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                 m_data = member.get("data") or {}
                 m_title = str(m_data.get("name") or "").strip()
                 m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
-                hero, hero_label = _bundle_member_hero_outcome(m_outcomes)
+                m_dc = m_data.get("discover_card") if isinstance(m_data.get("discover_card"), Mapping) else None
+                hero, hero_label = _bundle_member_hero_outcome(m_outcomes, discover_card=m_dc)
                 m_pct = (
                     _as_percent(hero.get("probability"), hero.get("rendered_percent"))
                     if hero is not None
@@ -1092,24 +1173,41 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                 preview_rows.append(_row(row_label, m_pct))
             if len(preview_rows) != len(members):
                 return None
+        member_item_ids: set[int] = set()
         for member in members:
             m_data = member.get("data")
             if not isinstance(m_data, Mapping):
                 continue
             if str(member.get("type") or "futures").strip().lower() == "event":
                 continue
-            parsed_id = parse_positive_int_id(m_data.get("id"))
-            if parsed_id is not None:
-                member_market_key_set.add(f"mid:{parsed_id}")
+            if "id" in m_data and m_data["id"] is not None:
+                parsed_id = parse_positive_int_id(m_data["id"])
+                if parsed_id is not None:
+                    if parsed_id in member_item_ids:
+                        return None
+                    member_item_ids.add(parsed_id)
+                    member_market_key_set.add(f"mid:{parsed_id}")
         raw_member_ids = data.get("member_ids")
         parsed_member_ids: set[int] = set()
         if isinstance(raw_member_ids, (list, tuple)):
             for raw_mid in raw_member_ids:
                 parsed_id = parse_positive_int_id(raw_mid)
                 if parsed_id is not None:
+                    if parsed_id in parsed_member_ids:
+                        return None
                     parsed_member_ids.add(parsed_id)
                     member_market_key_set.add(f"mid:{parsed_id}")
-        if parsed_member_ids and len(preview_rows) != len(parsed_member_ids):
+        if parsed_member_ids:
+            if member_item_ids and member_item_ids != parsed_member_ids:
+                return None
+            if structured_rows:
+                if row_market_ids and row_market_ids != parsed_member_ids:
+                    return None
+                if not row_market_ids and len(preview_rows) != len(parsed_member_ids):
+                    return None
+            elif len(preview_rows) != len(parsed_member_ids):
+                return None
+        if structured_rows and row_market_ids and member_item_ids and row_market_ids != member_item_ids:
             return None
         member_market_keys = sorted(member_market_key_set)
         return _make_daily_triage_item(
