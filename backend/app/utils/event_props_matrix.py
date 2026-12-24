@@ -44,6 +44,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional
 
@@ -220,19 +221,149 @@ def live_player_book_is_untradeable(bid: Any, ask: Any) -> bool:
     return round(ask_f - bid_f, 10) >= FEED_PHANTOM_MIN_SPREAD
 
 
+_LIVE_NBA_VERIFIED_PROP_CACHE_MAX = 4096
+_LIVE_NBA_VERIFIED_PROP_CACHE: dict[tuple, dict] = {}
+
+
+def clear_live_nba_verified_prop_cache() -> None:
+    """Clear the process-local live NBA verified prop cache (tests)."""
+    _LIVE_NBA_VERIFIED_PROP_CACHE.clear()
+
+
+def _live_nba_verified_cache_put(key: tuple, entry: dict) -> None:
+    if key not in _LIVE_NBA_VERIFIED_PROP_CACHE:
+        while len(_LIVE_NBA_VERIFIED_PROP_CACHE) >= _LIVE_NBA_VERIFIED_PROP_CACHE_MAX:
+            _LIVE_NBA_VERIFIED_PROP_CACHE.pop(next(iter(_LIVE_NBA_VERIFIED_PROP_CACHE)))
+    _LIVE_NBA_VERIFIED_PROP_CACHE[key] = entry
+
+
+def resolve_live_nba_prop_books(
+    player_props: list[dict],
+    *,
+    event_id: int,
+    commence_time: Any,
+    market_map: Mapping[int, Any],
+    source_legs: Mapping[int, Any],
+    group_key_fn: Callable[[dict, Mapping[int, Any]], Any],
+) -> None:
+    """Classify live NBA player-prop books and preserve last verified readings (#16549).
+
+    For each open, ungraded row:
+    - Records a verified reading (non-untradeable, non-None probability, both bid
+      and ask present) into ``_LIVE_NBA_VERIFIED_PROP_CACHE``.
+    - When a group currently has at least one non-untradeable row, evicts any
+      untradeable sibling's cached reading so a superseded pre-drop quote from a
+      dropped venue cannot later contaminate the active venue when it also drops
+      its book.
+    - When a row's current book is untradeable, restores its last verified
+      reading and original ``observed_at`` only if the current observation time
+      has not moved backward; otherwise marks it unverified so callers omit it
+      (list/script) or show ``unavailable`` (grid).
+    """
+    commence_iso = commence_time.isoformat() if hasattr(commence_time, "isoformat") else None
+    meta: list[tuple[dict, tuple | None, bool]] = []
+    groups: dict[Any, list[tuple[dict, tuple | None, bool]]] = {}
+
+    for row in player_props:
+        market = market_map.get(row.get("_market_id"))
+        if (
+            market is None
+            or market.status != "open"
+            or row.get("hit") is not None
+            or row.get("is_winner") is not None
+        ):
+            continue
+        oids = row.get("contributor_outcome_ids") or ()
+        leg = source_legs.get(oids[0]) if len(oids) == 1 else None
+        bid = getattr(leg, "current_yes_bid", None) if leg is not None else None
+        ask = getattr(leg, "current_yes_ask", None) if leg is not None else None
+        untradeable = bool(row.get("_empty_live_player_book")) or (
+            leg is not None and live_player_book_is_untradeable(bid, ask)
+        )
+        key = (
+            (
+                event_id,
+                leg.id,
+                market.id,
+                market.name,
+                row.get("outcome_name"),
+                commence_iso,
+            )
+            if leg is not None
+            else None
+        )
+        book_verified = (
+            (not untradeable)
+            and row.get("over_probability") is not None
+            and leg is not None
+            and bid is not None
+            and ask is not None
+        )
+        if book_verified and key is not None:
+            _live_nba_verified_cache_put(
+                key,
+                {
+                    "over_probability": row.get("over_probability"),
+                    "observed_at": row.get("observed_at"),
+                    "movement": row.get("movement"),
+                    "source_mark": deepcopy(row.get("source_mark")),
+                },
+            )
+        item = (row, key, untradeable)
+        meta.append(item)
+        gkey = group_key_fn(row, market_map)
+        if gkey is not None:
+            groups.setdefault(gkey, []).append(item)
+
+    for items in groups.values():
+        if any(not untradeable for _, _, untradeable in items):
+            for _, key, untradeable in items:
+                if untradeable and key is not None:
+                    _LIVE_NBA_VERIFIED_PROP_CACHE.pop(key, None)
+
+    for row, key, untradeable in meta:
+        row["_untradeable_live_player_book"] = untradeable
+        if not untradeable:
+            row["_verified_live_player_fallback"] = False
+            continue
+        cached = _LIVE_NBA_VERIFIED_PROP_CACHE.get(key) if key is not None else None
+        cur_obs = _parse_stamp(row.get("observed_at"))
+        cached_obs = _parse_stamp(cached.get("observed_at")) if cached is not None else None
+        if cached is not None and (
+            cur_obs is None or cached_obs is None or cur_obs >= cached_obs
+        ):
+            row["over_probability"] = cached["over_probability"]
+            row["observed_at"] = cached["observed_at"]
+            row["movement"] = cached["movement"]
+            row["source_mark"] = deepcopy(cached["source_mark"])
+            row["_empty_live_player_book"] = False
+            row["_verified_live_player_fallback"] = True
+        else:
+            row["_verified_live_player_fallback"] = False
+
+
 def recent_live_prop_readings(
     first: dict,
     second: dict,
     *,
     movements: Mapping[int, bool] | None = None,
 ) -> tuple[dict, ...]:
-    """Use a tradeable live book first, then proved movement, then recency."""
-    first_untradeable = bool(first.get("_untradeable_live_player_book"))
-    second_untradeable = bool(second.get("_untradeable_live_player_book"))
-    if first_untradeable and not second_untradeable:
-        return (second,)
-    if second_untradeable and not first_untradeable:
+    """Use a tradeable live book first, then verified fallback, then proved movement/recency."""
+    first_live = not bool(first.get("_untradeable_live_player_book"))
+    second_live = not bool(second.get("_untradeable_live_player_book"))
+    if first_live and not second_live:
         return (first,)
+    if second_live and not first_live:
+        return (second,)
+    if not first_live and not second_live:
+        first_fb = bool(first.get("_verified_live_player_fallback"))
+        second_fb = bool(second.get("_verified_live_player_fallback"))
+        if first_fb and not second_fb:
+            return (first,)
+        if second_fb and not first_fb:
+            return (second,)
+        if not first_fb and not second_fb:
+            return ()
 
     if movements:
         first_move = movements.get(_prop_outcome_id(first))
@@ -599,6 +730,7 @@ def build_during_player_props(
                 current["reason"] = "no_recent_probability"
             result = None
         else:
+            unavailable_live = False
             if (
                 sport_key == "basketball_nba"
                 and len(contributors) == 2
@@ -608,19 +740,40 @@ def build_during_player_props(
                 recent = recent_live_prop_readings(
                     first, second, movements=live_movements
                 )
-                if len(recent) == 1:
+                if not recent:
+                    unavailable_live = True
+                elif len(recent) == 1:
                     index = 0 if recent[0] is first else 1
                     legs = [legs[index]]
                     contributors = [contributors[index]]
-            current = {
-                "state": "quoted",
-                "probability": blend_mean(l["own"] for l in legs),
-                "basis": "single_source" if len(legs) == 1 else "blend_mean",
-                # The blend's clock is its oldest contributor's, and one
-                # unknown clock makes it unknown (#4970). `last_updated` is
-                # never read.
-                "observed_at": blended_observed_at(c["observed_at"] for c in contributors),
-            }
+            elif sport_key == "basketball_nba" and all(
+                leg["row"].get("_untradeable_live_player_book")
+                and not leg["row"].get("_verified_live_player_fallback")
+                for leg in legs
+            ):
+                unavailable_live = True
+
+            if unavailable_live:
+                current = {
+                    "state": "unavailable",
+                    "probability": None,
+                    "basis": None,
+                    "observed_at": None,
+                    "reason": "no_recent_probability",
+                }
+                for contributor in contributors:
+                    contributor["probability"] = None
+                    contributor["observed_at"] = None
+            else:
+                current = {
+                    "state": "quoted",
+                    "probability": blend_mean(l["own"] for l in legs),
+                    "basis": "single_source" if len(legs) == 1 else "blend_mean",
+                    # The blend's clock is its oldest contributor's, and one
+                    # unknown clock makes it unknown (#4970). `last_updated` is
+                    # never read.
+                    "observed_at": blended_observed_at(c["observed_at"] for c in contributors),
+                }
             result = None
         if current["state"] == "quoted":
             source_mark = quote_source_mark({

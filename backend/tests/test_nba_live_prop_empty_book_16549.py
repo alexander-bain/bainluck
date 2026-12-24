@@ -3,18 +3,28 @@
 Covers:
 1. Unit rules for `live_player_book_is_untradeable(bid, ask)` — distinguishing
    an observed empty/one-sided/wide/crossed book from a missed read `(None, None)`.
-2. Full `_build_game_markets` replay comparing `player_props` (list),
+2. Unit rules for `recent_live_prop_readings(...)` — preferring live tight
+   books, then verified fallback readings, and returning `()` when both books
+   are untradeable and unverified (never falling through to movement/recency).
+3. Full `_build_game_markets` replay comparing `player_props` (list),
    `props_script`, `during_player_props` (grid), and `source_mark` /
    `contributors` (source sheet) on invented live NBA player lines:
    - one valid tight book beside an observed empty/missing-side/wide book
    - symmetric (Kalshi untradeable beside Polymarket tight)
    - missed read `(None, None)` not excluded
    - both valid tight books (combined blend)
-   - both untradeable with leftover moved prices (fallback kept with age)
-   - both missing `prob=None, bid=0, ask=1` (list omitted, grid unavailable)
-   - recovery when the tight book returns
+   - 1 valid + 1 empty -> both untradeable (preserves last verified value &
+     original clock, never blends leftovers) -> recovery (both directions)
+   - both valid -> 1 drops while other moves -> other also drops (superseded
+     dropped venue's earlier quote does not sneak back in)
+   - both valid -> both drop simultaneously (preserves verified blend & clock)
+   - never verified (both untradeable from start with leftover moved prices) ->
+     list/script omitted, grid unavailable -> recovery to valid source
+   - both missing `prob=None, bid=0, ask=1` -> list omitted, grid unavailable
+   - single-venue NBA prop: untradeable -> unavailable; valid -> drop ->
+     preserves verified value & clock -> recovery
    - non-live & non-player-prop controls untouched
-3. Stream (`_poly_book_is_untradeable` / `book_refutes_price`) and poll
+4. Stream (`_poly_book_is_untradeable` / `book_refutes_price`) and poll
    (`socket_book_price`) transitions across usable -> missing side / wide ->
    recovery, documenting the separate writer-side book-column persistence gap.
 """
@@ -26,7 +36,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.routes import events
-from app.utils.event_props_matrix import live_player_book_is_untradeable
+from app.utils.event_props_matrix import (
+    clear_live_nba_verified_prop_cache,
+    live_player_book_is_untradeable,
+    recent_live_prop_readings,
+)
 from app.utils.kalshi_empty_book import book_refutes_price
 from tests.test_event_props_matrix_10236 import _db, _event, _market, _outcome
 
@@ -52,6 +66,9 @@ def _at(minute: float) -> datetime:
 
 @pytest.fixture
 def replay(monkeypatch):
+    # Clear once per test — NEVER between sequential steps inside one test.
+    clear_live_nba_verified_prop_cache()
+
     async def page(player, count, stat, kalshi, polymarket, *, live=True, extra_markets=()):
         now = _at(75 if live else -1)
 
@@ -126,10 +143,11 @@ def replay(monkeypatch):
         )
         return payload
 
-    return page
+    yield page
+    clear_live_nba_verified_prop_cache()
 
 
-def _assert_all_surfaces(payload, chance, sources):
+def _assert_all_surfaces(payload, chance, sources, *, observed_at=None):
     (row,) = payload["player_props"]
     (script,) = payload["props_script"]
     assert row["over_probability"] == script["current"] == chance
@@ -147,9 +165,31 @@ def _assert_all_surfaces(payload, chance, sources):
         "single_source" if len(sources) == 1 else "blend_mean"
     )
     assert grid["contributor_outcome_ids"] == row["contributor_outcome_ids"]
+    if observed_at is not None:
+        assert row["observed_at"] == observed_at
+        assert grid["current"]["observed_at"] == observed_at
     assert "_untradeable_live_player_book" not in row
+    assert "_verified_live_player_fallback" not in row
     assert "_untradeable_live_player_book" not in grid
+    assert "_verified_live_player_fallback" not in grid
     return row, script, grid
+
+
+def _assert_unavailable_all_surfaces(payload):
+    assert payload["player_props"] == []
+    assert payload["props_script"] == []
+    assert payload["during_player_props"] is not None
+    (grid,) = payload["during_player_props"]["rows"]
+    assert grid["current"]["state"] == "unavailable"
+    assert grid["current"]["reason"] == "no_recent_probability"
+    assert grid["current"]["probability"] is None
+    assert grid["current"]["observed_at"] is None
+    assert all(c["probability"] is None for c in grid["contributors"])
+    assert all(c["observed_at"] is None for c in grid["contributors"])
+    assert grid["source_mark"]["state"] != "quote"
+    assert grid["source_mark"]["state"] != "blend"
+    assert grid["source_mark"]["state"] != "single"
+    return grid
 
 
 class TestLivePlayerBookPredicate:
@@ -182,6 +222,60 @@ class TestLivePlayerBookPredicate:
         assert live_player_book_is_untradeable(bid, ask) is True
 
 
+class TestRecentLivePropReadingsPrecedence:
+    def test_two_untradeable_unverified_returns_empty_not_movement_fallback(self):
+        first = {
+            "contributor_outcome_ids": [1],
+            "observed_at": _at(74).isoformat(),
+            "_untradeable_live_player_book": True,
+            "_verified_live_player_fallback": False,
+        }
+        second = {
+            "contributor_outcome_ids": [2],
+            "observed_at": _at(70).isoformat(),
+            "_untradeable_live_player_book": True,
+            "_verified_live_player_fallback": False,
+        }
+        # Even when movement and recency clearly favor `first`, return ().
+        assert (
+            recent_live_prop_readings(
+                first, second, movements={1: True, 2: False}
+            )
+            == ()
+        )
+
+    def test_one_verified_fallback_wins_over_unverified_untradeable(self):
+        unverified = {
+            "contributor_outcome_ids": [1],
+            "observed_at": _at(75).isoformat(),
+            "_untradeable_live_player_book": True,
+            "_verified_live_player_fallback": False,
+        }
+        verified = {
+            "contributor_outcome_ids": [2],
+            "observed_at": _at(70).isoformat(),
+            "_untradeable_live_player_book": True,
+            "_verified_live_player_fallback": True,
+        }
+        assert recent_live_prop_readings(unverified, verified) == (verified,)
+        assert recent_live_prop_readings(verified, unverified) == (verified,)
+
+    def test_two_verified_fallbacks_preserve_both_within_recency(self):
+        first = {
+            "contributor_outcome_ids": [1],
+            "observed_at": _at(74).isoformat(),
+            "_untradeable_live_player_book": True,
+            "_verified_live_player_fallback": True,
+        }
+        second = {
+            "contributor_outcome_ids": [2],
+            "observed_at": _at(73).isoformat(),
+            "_untradeable_live_player_book": True,
+            "_verified_live_player_fallback": True,
+        }
+        assert recent_live_prop_readings(first, second) == (first, second)
+
+
 class TestLivePlayerLineReplay:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -201,7 +295,7 @@ class TestLivePlayerLineReplay:
             kalshi=Quote(0.525, 0.40, 74, 70, book=(0.52, 0.53)),
             polymarket=Quote(0.036, 0.40, 73, 65, book=bad_book),
         )
-        _assert_all_surfaces(payload, 0.525, ["kalshi"])
+        _assert_all_surfaces(payload, 0.525, ["kalshi"], observed_at=_at(74).isoformat())
 
     @pytest.mark.asyncio
     async def test_symmetric_kalshi_untradeable_keeps_polymarket(self, replay):
@@ -212,7 +306,7 @@ class TestLivePlayerLineReplay:
             kalshi=Quote(0.10, 0.40, 74, 70, book=(0.05, 0.97)),
             polymarket=Quote(0.50, 0.40, 73, 65, book=(0.48, 0.52)),
         )
-        _assert_all_surfaces(payload, 0.50, ["polymarket"])
+        _assert_all_surfaces(payload, 0.50, ["polymarket"], observed_at=_at(73).isoformat())
 
     @pytest.mark.asyncio
     async def test_missed_read_none_none_is_not_excluded(self, replay):
@@ -237,17 +331,139 @@ class TestLivePlayerLineReplay:
         _assert_all_surfaces(payload, 0.5125, ["kalshi", "polymarket"])
 
     @pytest.mark.asyncio
-    async def test_both_untradeable_with_leftover_prices_keeps_fallback_with_age(self, replay):
-        payload = await replay(
+    async def test_last_valid_kalshi_drops_preserves_verified_value_and_original_time(self, replay):
+        # Step 1: Kalshi valid tight at t=74, Poly empty with leftover 0.036 at t=73.
+        s1 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.525, 0.40, 74, 70, book=(0.52, 0.53)),
+            polymarket=Quote(0.036, 0.40, 73, 65, book=(0.0, 0.74)),
+        )
+        _assert_all_surfaces(s1, 0.525, ["kalshi"], observed_at=_at(74).isoformat())
+
+        # Step 2: Kalshi also loses its book at t=75 (junk leftover 0.12); Poly still empty.
+        # Must preserve Kalshi's verified 0.525 at ORIGINAL t=74 (NOT blend 0.2805, NOT t=75).
+        s2 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.12, 0.40, 75, 75, book=(0.05, 0.97)),
+            polymarket=Quote(0.036, 0.40, 75, 65, book=(0.0, 0.74)),
+        )
+        _assert_all_surfaces(s2, 0.525, ["kalshi"], observed_at=_at(74).isoformat())
+
+        # Step 3: Both recover with tight books -> combines fresh values & clocks.
+        s3 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.525, 0.40, 76, 76, book=(0.52, 0.53)),
+            polymarket=Quote(0.52, 0.40, 76, 76, book=(0.50, 0.54)),
+        )
+        _assert_all_surfaces(s3, 0.5225, ["kalshi", "polymarket"], observed_at=_at(76).isoformat())
+
+    @pytest.mark.asyncio
+    async def test_symmetric_last_valid_polymarket_drops_preserves_verified_and_recovers(self, replay):
+        s1 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.10, 0.40, 74, 70, book=(0.05, 0.97)),
+            polymarket=Quote(0.50, 0.40, 73, 65, book=(0.48, 0.52)),
+        )
+        _assert_all_surfaces(s1, 0.50, ["polymarket"], observed_at=_at(73).isoformat())
+
+        s2 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.10, 0.40, 75, 70, book=(0.05, 0.97)),
+            polymarket=Quote(0.036, 0.40, 75, 75, book=(0.0, 0.74)),
+        )
+        _assert_all_surfaces(s2, 0.50, ["polymarket"], observed_at=_at(73).isoformat())
+
+        s3 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.54, 0.40, 76, 76, book=(0.52, 0.56)),
+            polymarket=Quote(0.52, 0.40, 76, 76, book=(0.50, 0.54)),
+        )
+        _assert_all_surfaces(s3, 0.53, ["kalshi", "polymarket"], observed_at=_at(76).isoformat())
+
+    @pytest.mark.asyncio
+    async def test_dropped_venue_earlier_verified_quote_does_not_sneak_back_in(self, replay):
+        # Step 1: Both valid tight (Kalshi 0.525 @ 74, Poly 0.50 @ 73).
+        s1 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.525, 0.40, 74, 70, book=(0.52, 0.53)),
+            polymarket=Quote(0.50, 0.40, 73, 65, book=(0.49, 0.51)),
+        )
+        _assert_all_surfaces(s1, 0.5125, ["kalshi", "polymarket"], observed_at=_at(73).isoformat())
+
+        # Step 2: Poly drops its book while Kalshi stays tight and moves to 0.53 @ 74.5.
+        # Poly's earlier verified quote (t=73) is evicted because Kalshi is active.
+        s2 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.53, 0.40, 74.5, 74.5, book=(0.52, 0.54)),
+            polymarket=Quote(0.036, 0.40, 74.5, 74.5, book=(0.0, 0.74)),
+        )
+        _assert_all_surfaces(s2, 0.53, ["kalshi"], observed_at=_at(74.5).isoformat())
+
+        # Step 3: Kalshi also drops at t=75 -> preserves Kalshi's 0.53 @ 74.5 ONLY.
+        s3 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.11, 0.40, 75, 75, book=(0.05, 0.97)),
+            polymarket=Quote(0.036, 0.40, 75, 74.5, book=(0.0, 0.74)),
+        )
+        _assert_all_surfaces(s3, 0.53, ["kalshi"], observed_at=_at(74.5).isoformat())
+
+    @pytest.mark.asyncio
+    async def test_both_valid_drop_simultaneously_preserves_verified_blend_and_clock(self, replay):
+        s1 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.525, 0.40, 74, 70, book=(0.52, 0.53)),
+            polymarket=Quote(0.50, 0.40, 73, 65, book=(0.49, 0.51)),
+        )
+        _assert_all_surfaces(s1, 0.5125, ["kalshi", "polymarket"], observed_at=_at(73).isoformat())
+
+        s2 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.01, 0.40, 75, 75, book=(0.0, 1.0)),
+            polymarket=Quote(0.99, 0.40, 75, 75, book=(0.05, 0.97)),
+        )
+        _assert_all_surfaces(s2, 0.5125, ["kalshi", "polymarket"], observed_at=_at(73).isoformat())
+
+    @pytest.mark.asyncio
+    async def test_both_untradeable_never_verified_shows_unavailable_then_recovers(self, replay):
+        s1 = await replay(
             "Test Guard",
             8,
             "Assists",
             kalshi=Quote(0.525, 0.40, 74, 70, book=(0.05, 0.97)),
             polymarket=Quote(0.036, 0.40, 73, 65, book=(0.0, 0.74)),
         )
-        row, _, grid = _assert_all_surfaces(payload, 0.2805, ["kalshi", "polymarket"])
-        assert row["observed_at"] is not None
-        assert grid["current"]["observed_at"] is not None
+        _assert_unavailable_all_surfaces(s1)
+
+        s2 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.525, 0.40, 75, 75, book=(0.52, 0.53)),
+            polymarket=Quote(0.036, 0.40, 75, 65, book=(0.0, 0.74)),
+        )
+        _assert_all_surfaces(s2, 0.525, ["kalshi"], observed_at=_at(75).isoformat())
 
     @pytest.mark.asyncio
     async def test_both_missing_empty_books_omit_list_and_mark_grid_unavailable(self, replay):
@@ -264,6 +480,48 @@ class TestLivePlayerLineReplay:
         assert grid["current"]["state"] == "unavailable"
         assert grid["current"]["reason"] == "no_recent_probability"
         assert [c["probability"] for c in grid["contributors"]] == [None]
+
+    @pytest.mark.asyncio
+    async def test_single_venue_untradeable_unavailable_then_verified_preserved(self, replay):
+        # Unverified single venue with wide book -> unavailable across all surfaces.
+        s1 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.525, 0.40, 74, 70, book=(0.05, 0.97)),
+            polymarket=None,
+        )
+        _assert_unavailable_all_surfaces(s1)
+
+        # Valid tight book arrives -> served fresh.
+        s2 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.54, 0.40, 75, 75, book=(0.52, 0.56)),
+            polymarket=None,
+        )
+        (row,) = s2["player_props"]
+        assert row["over_probability"] == 0.54
+        assert row["observed_at"] == _at(75).isoformat()
+        (grid,) = s2["during_player_props"]["rows"]
+        assert grid["current"]["probability"] == 0.54
+        assert grid["current"]["observed_at"] == _at(75).isoformat()
+
+        # Book drops at t=76 with leftover 0.12 -> preserves 0.54 @ t=75.
+        s3 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.12, 0.40, 76, 76, book=(0.05, 0.97)),
+            polymarket=None,
+        )
+        (row,) = s3["player_props"]
+        assert row["over_probability"] == 0.54
+        assert row["observed_at"] == _at(75).isoformat()
+        (grid,) = s3["during_player_props"]["rows"]
+        assert grid["current"]["probability"] == 0.54
+        assert grid["current"]["observed_at"] == _at(75).isoformat()
 
     @pytest.mark.asyncio
     async def test_recovery_recombines_both_sources(self, replay):
@@ -306,6 +564,7 @@ class TestLivePlayerLineReplay:
         assert pre_row["source_mark"]["state"] == "blend"
         assert pre_script["source_mark"]["state"] == "blend"
         assert "_untradeable_live_player_book" not in pre_row
+        assert "_verified_live_player_fallback" not in pre_row
 
         # Non-player-prop market (spread) with a wide book stays served untouched.
         spread_m = _market(

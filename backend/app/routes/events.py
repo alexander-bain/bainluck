@@ -156,8 +156,8 @@ from app.utils.score_source_availability import score_source_unavailable_fields
 from app.utils.event_props_matrix import (
     blend_mean,
     build_during_player_props,
-    live_player_book_is_untradeable,
     live_prop_movements,
+    resolve_live_nba_prop_books,
 )
 from app.utils.prop_expectation_actual import build_after_player_props
 from app.utils.event_question_matrix import (
@@ -31833,24 +31833,16 @@ async def _build_game_markets(
     _pregame_mark_by_market_id: dict = {}
     if event_is_live:
         if sport_key == "basketball_nba":
-            for _row in player_props:
-                _m = market_map.get(_row.get("_market_id"))
-                _oids = _row.get("contributor_outcome_ids") or ()
-                _leg = _source_legs.get(_oids[0]) if len(_oids) == 1 else None
-                _row["_untradeable_live_player_book"] = bool(
-                    _m is not None
-                    and _m.status == "open"
-                    and (
-                        _row.get("_empty_live_player_book")
-                        or (
-                            _leg is not None
-                            and live_player_book_is_untradeable(
-                                getattr(_leg, "current_yes_bid", None),
-                                getattr(_leg, "current_yes_ask", None),
-                            )
-                        )
-                    )
-                )
+            from app.utils.game_prop_sources import _nba_count_key
+
+            resolve_live_nba_prop_books(
+                player_props,
+                event_id=event.id,
+                commence_time=event.commence_time,
+                market_map=market_map,
+                source_legs=_source_legs,
+                group_key_fn=_nba_count_key,
+            )
         _during_prop_candidates = deepcopy(player_props)
     elif event_is_finished:
         _after_prop_candidates = deepcopy(player_props)
@@ -31887,8 +31879,17 @@ async def _build_game_markets(
         is_live=_during_prop_candidates is not None,
         live_movements=_live_prop_movements,
     )
+    player_props = [
+        row
+        for row in player_props
+        if not (
+            row.get("_untradeable_live_player_book")
+            and not row.get("_verified_live_player_fallback")
+        )
+    ]
     for _row in player_props:
         _row.pop("_untradeable_live_player_book", None)
+        _row.pop("_verified_live_player_fallback", None)
 
     # 9. Filter out boring player props where neither side is interesting
     # (e.g., "2+ home runs: 98%" — the "over" is a near-certainty)
