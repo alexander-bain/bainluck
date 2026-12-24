@@ -20,7 +20,9 @@ TWO THINGS NO LOOK MAY GET WRONG, whichever answers it draws:
   answers, and once more with them put back as if they were open. When the two
   differ, a result belonged on the card, and today's card stays;
 * "1 in 100" needs a true 1%. Each drawn row is looked up in its own market,
-  because a row can carry its rounded percent as its raw chance.
+  because a row can carry its rounded percent as its raw chance. A card without
+  rows of its own draws its parent market's answers: each is looked up by name,
+  and every copy of it on the card has to say the same.
 
 ``kit_v1_set_builder`` picks the look and ``kit_v1_spec`` validates it. Both are
 called as they are; what they cannot know about the page is settled here, before
@@ -97,6 +99,7 @@ _DATED = re.compile(
 _VENUE = re.compile(r"\b(kalshi|polymarket)\b", re.IGNORECASE)
 _JOINING_WORDS = frozenset("a an the in of for to at and or by on with from".split())
 _PERCENT = re.compile(r"(?<![\d.])(\d{1,3})%")
+_ONE_IN_N = re.compile(r"\b1 in \d")
 _CREST_CODE = re.compile(
     r"/teamlogos/(?:nba|nfl|nhl|mlb|wnba)/\d+/(?:scoreboard/)?([a-z]{2,4})\.png"
 )
@@ -170,6 +173,15 @@ def _norm(text: Any) -> str:
 
 def _dicts(value: Any) -> list[dict[str, Any]]:
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _answers_about(card: Mapping[str, Any], name: str) -> list[dict[str, Any]]:
+    """What a market says about ``name``: its own answer, or the Yes of a market that asks it."""
+    outcomes = _dicts(card.get("top_outcomes"))
+    if {_norm(o.get("name")) for o in outcomes} <= {"yes", "no"}:
+        named = re.search(rf"(?<!\w){re.escape(name)}(?!\w)", _norm(card.get("name")))
+        return [o for o in outcomes if named and _norm(o.get("name")) == "yes"]
+    return [o for o in outcomes if _norm(o.get("name")) == name]
 
 
 def _is_over(row: Mapping[str, Any]) -> bool:
@@ -346,6 +358,8 @@ class _PageCard:
         }
         self.codes: dict[str, str] = {}
         self.percents: set[int] = set()
+        #: Each open answer the set builder was given, with its chance as the page prints it.
+        self.given: list[tuple[dict[str, Any], _Chance]] = []
         self.sources: set[str] = set()
         self.sources_known = True
 
@@ -419,6 +433,39 @@ class _PageCard:
         ]
         prices = [_number(price) for price in [row.raw, *source]]
         return bool(source) and all(p is not None and 0.01 <= p < 1 for p in prices)
+
+    def holds_these_odds(self, name: str, percent: int | None) -> bool:
+        """Does an open answer of this name stand at this percent, 1% or more before rounding?
+
+        For a card without rows of its own, whose look draws its parent market's answers.
+        A yes-or-no market about the same name, or a second copy of the parent, has to
+        agree: with two numbers for one thing on the page, neither is drawn as odds.
+        """
+        wanted = _norm(name)
+        same = [
+            outcome
+            for kind, card in self.members
+            if kind != "event" and wanted
+            for outcome in _answers_about(card, wanted)
+        ]
+
+        def agrees(outcome: Mapping[str, Any]) -> bool:
+            # An answer with its result, or in an ended market, was never given.
+            chance = next((c for given, c in self.given if given is outcome), None)
+            prices = [
+                _number(outcome.get("probability")),
+                chance and _number(chance.raw),
+            ]
+            return (
+                chance is not None
+                and chance.percent == percent
+                and all(p is not None and 0.01 <= p < 1 for p in prices)
+            )
+
+        # A yes-or-no market alone is not the answer the look drew.
+        return any(_norm(o.get("name")) == wanted for o in same) and all(
+            map(agrees, same)
+        )
 
     def _shows_a_result(self, row: _PrintedRow) -> bool:
         """Has the very outcome this row prints its result, in any copy of its market?
@@ -499,6 +546,7 @@ class _PageCard:
             if chance is None:
                 continue
             self.percents.add(chance.percent)
+            self.given.append((outcome, chance))
             rows.append(chance.on(outcome))
         if not rows:
             return None
@@ -694,6 +742,14 @@ def _texts(node: Any) -> list[str]:
     ]
 
 
+def _name_and_percent(item: Mapping[str, Any]) -> tuple[str, int | None]:
+    """The name and the one percent a row of a card body prints."""
+    marks = _dicts(item.get("marks"))
+    name = next((str(m.get("text") or "") for m in marks if m["mark"] == "word"), "")
+    percents = _percents(_texts(marks))
+    return name, percents.pop() if len(percents) == 1 else None
+
+
 def _open_print(text: str) -> str:
     """An open chance never prints 0% or 100% (#14703)."""
     text = re.sub(r"(?<![\d.<>])0%", "<1%", text)
@@ -829,12 +885,18 @@ def _refuse_untrue(card: dict[str, Any], page: _PageCard, now: datetime) -> None
                 "no",
             }:
                 raise _KeepsToday("A countdown row has several answers and names none")
-    if any(re.search(r"\b1 in \d", text) for text in texts + around):
-        rows = _dicts(page.machinery.get("rows"))[: len(_dicts(body.get("items")))]
-        if not rows or not all(
-            map(page.is_a_true_1_percent, map(_PrintedRow.read, rows))
-        ):
-            raise _KeepsToday('A chance under 1% is not drawn as "1 in N"')
+    if any(_ONE_IN_N.search(text) for text in texts + around):
+        items = _dicts(body.get("items"))
+        rows = _dicts(page.machinery.get("rows"))
+        proven = (
+            [page.is_a_true_1_percent(_PrintedRow.read(r)) for r in rows[: len(items)]]
+            if rows
+            else [page.holds_these_odds(*_name_and_percent(item)) for item in items]
+        )
+        if not items or len(proven) < len(items) or not all(proven):
+            raise _KeepsToday(
+                'A "1 in N" needs an open answer of 1% or more, the same in every copy'
+            )
     for mark in _marks(body):
         deadline = mark.get("deadline_iso")
         if isinstance(deadline, str) and datetime.fromisoformat(deadline) <= now:

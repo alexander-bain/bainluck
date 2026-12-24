@@ -18,6 +18,7 @@ import copy
 import hashlib
 import itertools
 import json
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import app.utils.kit_discover_cards as kit
+from app.utils.graded_card import rendered_percent
 from app.utils.kit_v1_spec import validate_kit_v1_card
+from app.utils.roundup_containers import (
+    RoundupMembers,
+    RoundupProducer,
+    compose_roundup_feed_item,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "kit_discover_13551.json"
 SET = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -512,6 +519,160 @@ def test_one_in_n_is_drawn_for_open_chances_of_a_true_1_percent_and_no_others(
                 f"1 in {round(100 / trial['percent'])}",
                 f"{trial['percent']}%",
             ]
+
+
+RACERS = ("Amber Finch", "Birch Marlow", "Cedar Quill")
+
+
+def _regatta(
+    prices: Sequence[float], order: Sequence[int] = (0, 1, 2)
+) -> dict[str, Any]:
+    """A plain round-up of one parent market and the yes-or-no contracts of its first two
+    answers. It has printed rows, and no rows of a look (`machinery_card`)."""
+    group = {"source": "kalshi", "group_id": "regatta"}
+    cards = [
+        _market(
+            1,
+            "Who reaches the regatta final?",
+            dict(zip(RACERS, prices)),
+            market_type="field",
+            mutually_exclusive=False,
+            **group,
+        ),
+        *(
+            _market(
+                2 + n,
+                f"Will {RACERS[n]} reach the regatta final?",
+                {"Yes": prices[n], "No": round(1 - prices[n], 6)},
+                market_type="container_member",
+                mutually_exclusive=True,
+                **group,
+            )
+            for n in range(2)
+        ),
+    ]
+    producer = RoundupProducer(
+        slug="regatta", name="Regatta finalists", footer="", produce=lambda _: None
+    )
+    members = tuple(
+        {"type": "market", "id": cards[n]["id"], "card": cards[n], "destination": {}}
+        for n in order
+    )
+    item = compose_roundup_feed_item(producer, RoundupMembers(members=members))
+    assert item is not None and not item["data"]["roundup"].get("machinery_card")
+    return copy.deepcopy(item)
+
+
+@pytest.fixture
+def parents_leaders(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A set builder that draws a parent market's three leaders, as #16498 does. It gives
+    them to the present builder as rows, so the look and its numbers are the real ones.
+    """
+    real = kit.build_kit_card_for_real_set
+
+    def build(bundle: dict[str, Any], _collection: Any, **kwargs: Any) -> Any:
+        parent = next(m for m in _members(bundle) if m.get("market_type") == "field")
+        leaders = sorted(parent["top_outcomes"], key=lambda o: -o["probability"])[:3]
+        rows = [
+            {**o, "market_id": parent["id"], "outcome_id": o["id"]} for o in leaders
+        ]
+        look = {"form_id": "top_contenders", "title": parent["name"], "rows": rows}
+        roundup = {**bundle["data"]["roundup"], "machinery_card": look}
+        return real(
+            {**bundle, "data": {**bundle["data"], "roundup": roundup}}, None, **kwargs
+        )
+
+    monkeypatch.setattr(kit, "build_kit_card_for_real_set", build)
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+@pytest.mark.parametrize(
+    "prices",
+    [
+        (0.06, 0.08, 0.18),
+        *itertools.permutations((0.01, 0.06, 0.18)),
+        *itertools.permutations((0.0101, 0.06, 0.18)),
+        *itertools.permutations((0.25, 0.06, 0.18)),
+    ],
+)
+def test_a_card_without_rows_draws_the_odds_of_its_parents_open_answers(
+    parents_leaders: None, prices: tuple[float, ...], order: tuple[int, ...]
+) -> None:
+    answer = _build(_regatta(prices, order))
+    assert (answer["variant"], answer["reason"]) == ("one_in_n", None)
+    drawn = [
+        [
+            m.get("text") or m.get("display")
+            for m in row["marks"]
+            if m["mark"] != "picture"
+        ]
+        for row in answer["kit_card"]["body"]["items"]
+    ]
+    leaders = sorted(
+        zip(RACERS, map(rendered_percent, prices)), key=lambda racer: -racer[1]
+    )
+    assert drawn == [
+        [name, f"1 in {round(100 / percent)}", f"{percent}%"]
+        for name, percent in leaders
+    ]
+
+
+@pytest.mark.parametrize(
+    ("market", "answer", "change"),
+    [
+        # Under 1% before rounding, in the parent or in the contract about the same racer.
+        (0, 0, {"probability": 0.0099}),
+        (1, 0, {"probability": 0.0099}),
+        # The contract has another number for the same thing.
+        (1, 0, {"probability": 0.02}),
+        (2, 0, {"probability": 0.31}),
+        # No price at all.
+        (1, 0, {"probability": None}),
+        # A result, told by the parent or only by the contract.
+        (0, 1, {"is_winner": True}),
+        (0, 1, {"is_winner": False, "resolution_source": "api_settlement"}),
+        (2, 0, {"is_winner": False, "resolution_source": "api_settlement"}),
+        # The drawn name is on no answer of the page, or only in a contract about it.
+        (0, 2, {"name": "Cedar Quill Jr."}),
+        (0, 0, {"name": "Amber Finch Jr."}),
+    ],
+)
+def test_odds_without_rows_need_the_same_open_answer_in_every_copy(
+    parents_leaders: None,
+    monkeypatch: pytest.MonkeyPatch,
+    market: int,
+    answer: int,
+    change: dict[str, Any],
+) -> None:
+    prices = (0.01, 0.08, 0.18)
+    drawn = _build(_regatta(prices))
+    assert drawn["variant"] == "one_in_n"
+    built = {"fits": True, "kit_card": drawn["kit_card"]}
+
+    # The look is handed over finished, so only the page can refuse it.
+    monkeypatch.setattr(
+        kit, "build_kit_card_for_real_set", lambda *_a, **_k: copy.deepcopy(built)
+    )
+    for order in itertools.permutations(range(3)):
+        item = _regatta(prices, order)
+        assert _build(item)["fits"]
+        card = next(m for m in _members(item) if m["id"] == market + 1)
+        card["top_outcomes"][answer].update(change)
+        assert not _build(item)["fits"], order
+
+
+@pytest.mark.parametrize("closed", range(3))
+def test_odds_are_not_drawn_beside_a_market_that_has_closed(
+    parents_leaders: None, monkeypatch: pytest.MonkeyPatch, closed: int
+) -> None:
+    prices = (0.01, 0.08, 0.18)
+    built = {"fits": True, "kit_card": _build(_regatta(prices))["kit_card"]}
+    monkeypatch.setattr(
+        kit, "build_kit_card_for_real_set", lambda *_a, **_k: copy.deepcopy(built)
+    )
+    item = _regatta(prices)
+    next(m for m in _members(item) if m["id"] == closed + 1)["status"] = "closed"
+    assert not _build(item)["fits"]
 
 
 def test_the_trials_cover_what_was_asked() -> None:
