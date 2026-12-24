@@ -1,0 +1,16 @@
+.teams li a {
+  padding-block: 7px;
+}
+.ticks {
+  position: relative;
+  height: 16px;
+  margin-inline: 3px;
+}
+.ticks span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+}
+.ticks b {
+  color: var(--kit-primary);
+}
