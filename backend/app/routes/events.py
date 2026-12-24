@@ -40012,6 +40012,21 @@ async def get_event_odds_history(
             )
             wp_snapshots = wp_result.scalars().all()
 
+        # #13766 — a row the old writer filled with the result, at a time from
+        # before the start, is not drawn; the source's reading before it is. Not
+        # asked where the stored start is really the end the venue expects:
+        # there the last honest points of the game sit before it.
+        if is_finished and not _commence_time_is_venue_expiration(event):
+            from app.utils.backdated_results import result_written_before_start
+
+            wp_snapshots = [
+                s
+                for s in wp_snapshots
+                if not result_written_before_start(
+                    s, event.commence_time, event.completed_at
+                )
+            ]
+
         # Group by source, taking each source's series from ONE row (#3810).
         # Two rows' readings of one source are two partial recordings of the
         # same price history; concatenating them interleaves a stray point into

@@ -25,6 +25,7 @@ COLUMNS = [
     "name",
     "status",
     "market_metadata",
+    "llm_sport_category",
     "event_id",
     "event_commence_time",
     "home_team_name",
@@ -66,6 +67,7 @@ def _row(**over):
     base = dict(
         market_id=7, source="kalshi", external_id="KXNBAGAME-25JUN15LALATL-LAL", name="Lakers at Hawks",
         status="open", market_metadata={"content_understanding_v1": {"semantic_type": "game_winner"}},
+        llm_sport_category="basketball",
         event_id=15344868, event_commence_time=NOW, home_team_name="Atlanta Hawks",
         away_team_name="Los Angeles Lakers", event_completed_at=None,
     )
@@ -82,6 +84,8 @@ def test_a_row_becomes_the_same_scalar_copy():
         15344868, NOW, "Atlanta Hawks", "Los Angeles Lakers")
     # #9348: the venue's own label still reaches the blend gate.
     assert ref.market_metadata is row.market_metadata
+    # #8814: and the sport, which says whether the game can end in a draw.
+    assert ref.llm_sport_category == "basketball"
     assert ref.id == 7
 
 
