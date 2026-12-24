@@ -291,6 +291,7 @@ function ReviewerCard({ results, study }: { results: ReviewerResults; study: Rev
   );
   const bugs = caseMarks(results, study, "defect");
   const decoys = caseMarks(results, study, "control");
+  const noResult = results.planned - results.results.length;
   return (
     <Card id="reviewer" title={COPY.reviewerTitle} scope={truth.kind} footer={<TruthChip truth={truth} showClock />}>
       <p className="text-caption text-text-secondary" data-review-kind="mistakes">
@@ -308,6 +309,12 @@ function ReviewerCard({ results, study }: { results: ReviewerResults; study: Rev
       <p className="text-caption text-text-primary" data-review-kind="harmless">
         {COPY.reviewerHidBefore} {n(bugs.length, caseTruth)} {COPY.reviewerHidMiddle} {n(decoys.length, caseTruth)}{" "}
         {COPY.reviewerHidAfter}
+        {noResult > 0 && (
+          <>
+            {" "}
+            {n(noResult)} {COPY.reviewerNoResultOf} {n(results.planned)} {COPY.reviewerNoResultAfter}
+          </>
+        )}
       </p>
     </Card>
   );
@@ -409,11 +416,7 @@ function WatchersCard({ list }: { list: WatcherList }) {
   );
 }
 
-export const PROGRAM_TOP_PLANNED_KEYS = [
-  "pages-open-fast",
-  "search-finds-it",
-] as const;
-
+/** The rows the owner asked this page to name (511: A) that still have no reading. */
 export const PROGRAM_PLANNED_KEYS = [
   "matching-audit",
   "biggest-first",

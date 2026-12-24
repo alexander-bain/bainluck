@@ -54,6 +54,7 @@ from app.routes.futures import (
 )
 from app.utils.futures_price_screen import MarketPriceScreen, project_dated_trade_market
 from app.utils.outcome_display import (
+    chance_order_key,
     display_probability_divisor,
     normalize_display_probs,
 )
@@ -343,9 +344,8 @@ def _market_row(
     market = project_dated_trade_market(market, withheld_ids)
     raw_cleaned = _clean_outcomes(market.outcomes)
     outcomes = [o for o in raw_cleaned if (o.name or "").strip()]
-    outcomes = sorted(
-        outcomes, key=lambda o: float(o.current_probability or 0), reverse=True
-    )
+    # #16369: tied options in id order, the order the hook writer reads them in.
+    outcomes = sorted(outcomes, key=chance_order_key)
     if not outcomes:
         return None
     # #6235 — A MARKET NOBODY HAS PRICED IS NOT A MARKET AT 0%.

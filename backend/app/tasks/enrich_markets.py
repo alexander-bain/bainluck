@@ -922,7 +922,7 @@ async def enrich_market_hooks(limit: int = 50):
                     FuturesOutcome.id,  # #10248 D5: `reader_change_24h` keys on it
                 )
                 .where(FuturesOutcome.market_id == market.id)
-                .order_by(FuturesOutcome.rank.asc().nullslast())
+                .order_by(FuturesOutcome.rank.asc().nullslast(), FuturesOutcome.id.asc())
                 .limit(5)
             )
             outcomes = outcome_result.all()

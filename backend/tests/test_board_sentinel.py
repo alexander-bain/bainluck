@@ -1099,7 +1099,15 @@ def test_repo_gap_targets_json_loads_cleanly_and_backend_mirror_matches():
     assert isinstance(loaded, dict)
     assert loaded.get("project_id") == "PVT_kwHOC0ai9c4Bp5gq"
     entries = bs._iter_gap_target_entries(loaded)
-    assert len(entries) == 17
+    assert len(entries) == 12
+    # The order of the feed, and the AI that reviews it, have owners of their own.
+    by_id = {e["id"]: e["issue"] for e in entries}
+    assert (by_id["biggest-first"], by_id["feed-reviewer"]) == (12095, 13906)
+    # With every owner open and the board on the same dates, nothing to report;
+    # with every owner closed, every row.
+    owners = {e["issue"]: e["target"] for e in entries}
+    assert bs.check_evals_gap_targets(loaded, [_iss(n) for n in owners], owners) == []
+    assert len(bs.check_evals_gap_targets(loaded, [], owners)) == len(entries)
 
     backend_dir = Path(bs.__file__).resolve().parents[2]
     repo_root = Path(bs.__file__).resolve().parents[3]

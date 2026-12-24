@@ -435,7 +435,7 @@ def proposal(pop, keys, family, evidence):
 
 def _compile(pop, keys, family, evidence, digest):
     from app.utils.exceptional_discover_cards import (
-        compile_discover_combination_bundle,
+        compile_combination_card,
         compile_playable_card_draft,
     )
     from app.utils.graded_card import rendered_percent
@@ -458,7 +458,8 @@ def _compile(pop, keys, family, evidence, digest):
     }
     draft = compile_playable_card_draft(item, mode="game_hidden_odds")
     reveal = compile_playable_card_draft(item, mode="discover")["card"]
-    bundle = compile_discover_combination_bundle(
+    # Every family feeds the games. The card itself says whether Discover may show it.
+    bundle = compile_combination_card(
         {
             "story_key": digest,
             "tier2_verified": True,

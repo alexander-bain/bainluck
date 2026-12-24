@@ -3343,6 +3343,35 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+_SCOUT_SET_START_RE = re.compile(r'\{\s*"slug"\s*:')
+
+
+def _read_proposed_sets(raw_text: str) -> tuple[list[Any], bool, int]:
+    """Read a set-writing reply as `(sets, whole, broken)`.
+
+    A reply that is not one whole JSON object (cut off at the length limit, or with one
+    bad set in it) used to cost the whole night: 8 of the 9 nights to Dec 23 staged
+    nothing (#14644). Each set is now read by itself. Complete ones are kept, a broken or
+    unfinished one is skipped and counted, and `whole` is False so the report says so.
+    """
+    sets = _parse_json_object(raw_text).get("sets")
+    if isinstance(sets, list):
+        return sets, True, 0
+    text = str(raw_text or "")
+    decoder = json.JSONDecoder()
+    kept: list[Any] = []
+    broken = pos = 0
+    while (match := _SCOUT_SET_START_RE.search(text, pos)) is not None:
+        try:
+            found, pos = decoder.raw_decode(text, match.start())
+        except json.JSONDecodeError:
+            broken += 1
+            pos = match.end()
+        else:
+            kept.append(found)
+    return kept, False, broken
+
+
 def _approved_examples_summary(
     seed_entries: Sequence[FunMarketEntry],
     sub_tag_descriptions: Optional[Mapping[str, str]] = None,
@@ -3658,21 +3687,24 @@ def run_scout_set_writing_pass(
             result.model,
         )
     raw_text = _extract_response_text(result.response)
-    payload = _parse_json_object(raw_text)
-    parse_failed = not isinstance(payload.get("sets"), list)
-    if parse_failed:
+    raw_sets, whole, broken = _read_proposed_sets(raw_text)
+    if not whole:
         logger.warning(
-            "[discover-fun-scout] set-writing pass returned unparseable JSON on model %s (%d chars, stop_reason=%s)",
+            "[discover-fun-scout] set-writing reply was not whole JSON on model %s "
+            "(%d chars, stop_reason=%s): kept %d complete sets, skipped %d",
             result.model,
             len(raw_text),
             stop_reason,
+            len(raw_sets),
+            broken,
         )
     if parse_status is not None:
-        parse_status["parse_failed"] = parse_failed
+        parse_status["parse_failed"] = not whole
         parse_status["stop_reason"] = stop_reason
         parse_status["raw_chars"] = len(raw_text)
+        parse_status["broken_sets"] = broken
     proposals: list[ScoutProposedSet] = []
-    for raw_set in payload.get("sets") or []:
+    for raw_set in raw_sets:
         if not isinstance(raw_set, Mapping):
             continue
         raw_ids = raw_set.get("member_ids") or []
@@ -3917,6 +3949,8 @@ def run_nightly_fun_scout(
         "proposed_set_count": len(proposals),
         "set_writing_parse_failed": bool(set_parse_status.get("parse_failed", False)),
         "set_writing_stop_reason": set_parse_status.get("stop_reason"),
+        "set_writing_raw_chars": set_parse_status.get("raw_chars"),
+        "set_writing_broken_sets": int(set_parse_status.get("broken_sets") or 0),
         "validated_sets": validated,
         "rejected_sets": rejected,
         "carried_grades": carried_grades,

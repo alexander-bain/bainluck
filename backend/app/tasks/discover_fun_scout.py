@@ -356,6 +356,8 @@ def build_scout_nightly_artifact(
         "rejected_set_count": len(rejected_sets),
         "set_writing_parse_failed": bool(result.get("set_writing_parse_failed", False)),
         "set_writing_stop_reason": result.get("set_writing_stop_reason"),
+        "set_writing_raw_chars": result.get("set_writing_raw_chars"),
+        "set_writing_broken_sets": int(result.get("set_writing_broken_sets") or 0),
         "max_new_sets_per_day": cap,
         "auto_promote_to_public": SCOUT_AUTO_PROMOTE_TO_PUBLIC,
         "public_promotion_gate": SCOUT_PUBLIC_PROMOTION_GATE,
@@ -451,16 +453,28 @@ def format_scout_nightly_comment_markdown(
         if artifact.get("validated_set_count") is not None
         else len(staged)
     )
-    if artifact.get("set_writing_parse_failed"):
-        sets_line = (
-            f"- **Sets:** answer unreadable (parse failed) · "
-            f"passed `{validated_count}` · refused `{rejected_count}` · staged `{len(staged)}`"
+    parse_failed = bool(artifact.get("set_writing_parse_failed"))
+    if parse_failed and proposed_count:
+        reply = (
+            f"answer partly unreadable · read `{proposed_count}` complete sets · "
+            f"skipped `{int(artifact.get('set_writing_broken_sets') or 0)}` broken"
         )
+    elif parse_failed:
+        reply = "answer unreadable (parse failed)"
     else:
-        sets_line = (
-            f"- **Sets:** proposed `{proposed_count}` · "
-            f"passed `{validated_count}` · refused `{rejected_count}` · staged `{len(staged)}`"
-        )
+        reply = f"proposed `{proposed_count}`"
+    sets_line = (
+        f"- **Sets:** {reply} · "
+        f"passed `{validated_count}` · refused `{rejected_count}` · staged `{len(staged)}`"
+    )
+    # #14644: why the reply ended, so an empty night says what emptied it.
+    stop_reason = artifact.get("set_writing_stop_reason")
+    if stop_reason:
+        sets_line += f" · stop reason {_md_code_span(stop_reason)}"
+        if stop_reason == "max_tokens":
+            sets_line += " (cut off at the length limit)"
+    if parse_failed and artifact.get("set_writing_raw_chars") is not None:
+        sets_line += f" · reply length `{int(artifact['set_writing_raw_chars'])}` characters"
     header_lines: list[str] = [
         f"## Nightly Fun Scout Report — {_md_code_span(run_date)}",
         "",
