@@ -124,3 +124,37 @@ test("when the sign-in has ended, the page promises only what it keeps", async (
   await tap("Done");
   expect(saved()).toEqual({ ...MINE, hockey: 1 });
 });
+
+describe("the account's levels could not be read when the page opened", () => {
+  async function openAfterAFailedRead() {
+    load.mockReset().mockRejectedValueOnce(new Error("made-up"));
+    await act(async () => root.render(<OnboardingPage />));
+  }
+  const account = (sport_affinities: Record<string, number>, onboarding_completed: boolean) =>
+    load.mockResolvedValueOnce({
+      home_location: null, favorites: [], sport_affinities, onboarding_completed,
+    } as unknown as UserPreferencesResponse);
+
+  test.each([
+    ["has levels", () => account(MINE, true)],
+    ["finished before and set none", () => account({}, true)],
+    ["cannot be read the second time either", () => load.mockRejectedValueOnce(new Error("made-up"))],
+  ])("an account that %s only gets the likes tapped here", async (_what, second) => {
+    await openAfterAFailedRead();
+    second();
+    await walk("Hockey", "Weather", "Weather");
+    await tap("Done");
+    expect(save.mock.calls[0][0].replace).toBe(false);
+    expect(saved()).toEqual({ hockey: 1 });
+  });
+
+  test("a new account still gets the five sports the page shows as picked", async () => {
+    await openAfterAFailedRead();
+    account({}, false);
+    await walk("Hockey");
+    await tap("Done");
+    expect(saved()).toMatchObject({
+      nfl: 1, nba: 1, baseball: 1, college_football: 1, college_basketball: 1, hockey: 1, tennis: 0.3,
+    });
+  });
+});

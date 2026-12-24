@@ -26,3 +26,8 @@ export function levelsAfterChecklist(stored: Levels, shown: Levels, tapped: Iter
   for (const key of tapped) kept[key] = shown[key];
   return kept;
 }
+
+/** Only the categories somebody tapped and left liked: what may be added to levels nobody could read. */
+export function likesTapped(shown: Levels, tapped: Iterable<string>): Levels {
+  return Object.fromEntries(Array.from(tapped).filter((key) => isLikedLevel(shown[key])).map((key) => [key, shown[key]]));
+}

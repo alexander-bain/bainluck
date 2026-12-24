@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useAuthContext } from "@/components/AuthProvider";
 import { searchTeamsByLocation, searchTeams, submitOnboarding, fetchUserPreferences, addFavorite, removeFavorite } from "@/lib/api";
 import { SPORT_CATEGORIES, getLeagueDisplay, getEmojiForLeague } from "@/lib/sportCategories";
-import { isLikedLevel, levelAfterTap, levelsAfterChecklist, NORMAL_LEVEL, type Levels } from "@/lib/onboardingLevels";
+import { isLikedLevel, levelAfterTap, levelsAfterChecklist, likesTapped, NORMAL_LEVEL, type Levels } from "@/lib/onboardingLevels";
 import type { TeamSearchResult, OnboardingSubmission, UserFavoriteItem } from "@/lib/types";
 import { usePageTracking, useScrollDepth, useEngagementTime, useAnalytics } from "@/hooks";
 import { trackFollowTeam } from "@/lib/analytics/followPin";
@@ -560,6 +560,18 @@ export default function OnboardingPage() {
         setSubmitting(false);
         return;
       }
+    }
+
+    // The account's levels were not there when the page opened (one failed read), so the page
+    // showed the first run's suggestions. Those are only for a new account: ask once more, and
+    // for anybody else, or without an answer, add only what was liked here. This save adds, and
+    // an untouched suggestion would lift a Hide or a Less that the page never saw.
+    if (!preferencesLoaded) {
+      const isNewAccount = await fetchUserPreferences().then(
+        (prefs) => !prefs.onboarding_completed && Object.keys(prefs.sport_affinities ?? {}).length === 0,
+        () => false
+      );
+      if (!isNewAccount) data.sport_affinities = likesTapped(sportAffinities, tappedSports);
     }
 
     // Submit with retry — pass the token directly to bypass the global getter.
