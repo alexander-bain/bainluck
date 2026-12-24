@@ -46,7 +46,7 @@ def served(title: str, section: str | None, first: str = "Yes") -> dict:
     [
         ("Will Example Aerospace land anything on Mars before 2090?", "tech", SPACE),
         ("Will a private lander reach the moon first?", "science", SPACE),
-        ("Will Artemis IX launch by September 30, 2097?", "tech", SPACE),
+        ("Will Artemis IX launch before 2097?", "tech", SPACE),
         ("Will it snow in Harbor City on Christmas 2097?", "weather", SNOW),
         ("Harbor City snowfall in January?", None, SNOW),
         ("Will North Example crude oil production rise YoY?", "economics", OIL),
