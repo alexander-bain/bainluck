@@ -39,7 +39,7 @@ from sqlalchemy import select, update, or_, func
 from app.tasks.base import get_task_session
 from app.tasks.config import STATPAL_SPORT_MAPPING
 from app.utils.sport_keys import STATPAL_LIVE_ANCHOR_FIELD
-from app.utils.team_binding_invariant import accept_team_binding
+from app.utils.team_binding_invariant import accept_team_binding, club_own_spelling
 from app.utils.game_pairing import Pairing, live_write_is_premature, pair_verdict
 from app.utils.game_state import (
     is_countdown_clock,
@@ -721,6 +721,19 @@ async def _sync_statpal_schedules(sport_key: Optional[str] = None) -> dict:
                     ):
                         event.away_team_id = away_team.id
                         updated = True
+
+                    # #7021: a row that carries StatPal's spelling of the club it is
+                    # bound to takes the club's own. Another feed's spelling is left.
+                    if event.home_team_name == fixture.home_team:
+                        own_name = club_own_spelling(fixture.home_team, home_team)
+                        if own_name and event.home_team_id == home_team.id:
+                            event.home_team_name = own_name
+                            updated = True
+                    if event.away_team_name == fixture.away_team:
+                        own_name = club_own_spelling(fixture.away_team, away_team)
+                        if own_name and event.away_team_id == away_team.id:
+                            event.away_team_name = own_name
+                            updated = True
 
                     # Correct commence_time from StatPal's schedule — but only where
                     # the registry's start-time ranking lets StatPal overwrite the
