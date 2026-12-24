@@ -7,7 +7,7 @@ import { API_URL } from "@/lib/api";
 import { ComparisonCard, comparisonId, type Comparison } from "./ComparisonCard";
 import styles from "./comparisons.module.css";
 
-const path = "/api/markets/comparisons?kit=1";
+const path = "/api/markets/comparisons?kit=1&extended=1";
 
 async function readCards(preview: boolean): Promise<Comparison[]> {
   if (preview) {
