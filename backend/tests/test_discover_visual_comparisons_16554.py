@@ -139,12 +139,12 @@ def test_only_first_place_can_fall_back_and_ambiguous_slots_never_win():
 
 def test_complete_contenders_only_no_imputation():
     rows = podium()
-    rows[2]["outcomes"][0]["status"] = "settled"
+    rows[2]["outcomes"][4]["status"] = "settled"
     assert len(matrix(rows)[0]["rows"]) == 4
     rows[0]["outcomes"][1]["current_probability"] = None
     assert not matrix(rows)
     rows = podium()
-    rows[0]["outcomes"][2]["current_probability"] = 0.99
+    rows[2]["outcomes"][4]["current_probability"] = 0.99
     assert len(matrix(rows)[0]["rows"]) == 4
     rows[0]["outcomes"][1]["expiration_time"] = NOW.isoformat()
     assert not matrix(rows)
@@ -352,7 +352,7 @@ def test_superlative_slots_are_exact_including_qualifiers():
 )
 def test_settled_outcome_overrides_open_parent(settlement):
     rows = podium()
-    rows[1]["outcomes"][0].update(settlement)
+    rows[1]["outcomes"][4].update(settlement)
     assert len(matrix(rows)[0]["rows"]) == 4
     rows = ladders()
     rows[1]["outcomes"][0].update(settlement)
@@ -463,7 +463,7 @@ def test_explicit_child_deadlines_must_agree_with_the_parent_in_utc():
     rows[0]["outcomes"][0]["resolution_date"] = later
     assert not cards(rows)
     fields = podium()
-    fields[1]["outcomes"][0]["resolution_date"] = later
+    fields[1]["outcomes"][4]["resolution_date"] = later
     assert len(matrix(fields)[0]["rows"]) == 4
     fields[1]["outcomes"][1]["resolution_date"] = later
     assert not matrix(fields)
@@ -475,3 +475,106 @@ def test_a_shared_identity_cannot_occupy_two_rank_rows():
         row["outcomes"][0]["entity_id"] = "shared"
         row["outcomes"][1]["entity_id"] = "shared"
     assert not matrix(fields)
+
+
+def test_overfull_favorite_never_promotes_runner_up():
+    fields = podium()
+    for row, quotes in zip(
+        fields,
+        [
+            [0.55, 0.22, 0.11, 0.11, 0.11],
+            [0.30, 0.20, 0.20, 0.20, 0.10],
+            [0.18, 0.20, 0.22, 0.20, 0.20],
+        ],
+    ):
+        for leg, price in zip(row["outcomes"], quotes):
+            leg["current_probability"] = price
+    original = deepcopy(fields)
+    for order in permutations(fields):
+        for signs in product((1, -1), repeat=3):
+            sample = [
+                dict(r, outcomes=r["outcomes"][::step]) for r, step in zip(order, signs)
+            ]
+            assert build_podium_cards(sample, as_of=NOW) == {
+                "cards": [],
+                "ranked_fallbacks": [{"source": "mock", "market_id": "1"}],
+            }
+            # Control with a complete, coherent first-place field.
+            control = deepcopy(sample)
+            first = next(r for r in control if r["id"] == 1)
+            for leg in first["outcomes"]:
+                leg["current_probability"] = [0.50, 0.20, 0.10, 0.10, 0.10][
+                    leg["id"] - 100
+                ]
+            result = matrix(control)[0]["rows"]
+            assert len(result) == 5
+            assert result[0]["outcome_ids"] == ["100", "200", "300"]
+            assert result[0]["probabilities"] == [0.50, 0.30, 0.18]
+    assert fields == original
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "settled"},
+        {"current_probability": None},
+        {"is_winner": False},
+        {"artist": "unrelated"},
+        {"expiration_time": NOW.isoformat()},
+        {"resolution_date": (NOW + timedelta(days=8)).isoformat()},
+    ],
+)
+def test_missing_favorite_sibling_returns_standard_first_place(change):
+    fields = podium()
+    fields[2]["outcomes"][0].update(change)
+    assert build_podium_cards(fields, as_of=NOW) == {
+        "cards": [],
+        "ranked_fallbacks": [{"source": "mock", "market_id": "1"}],
+    }
+
+
+def test_missing_tied_favorite_is_not_a_tiebreak():
+    fields = podium()
+    for leg, price in zip(fields[0]["outcomes"], [0.3, 0.3, 0.2, 0.1, 0.1]):
+        leg["current_probability"] = price
+    assert len(matrix(fields)[0]["rows"]) == 5
+    fields[1]["outcomes"].pop(0)
+    assert not matrix(fields)
+
+
+def test_stop_at_gap_in_first_place_order_or_fall_back():
+    fields = podium()
+    for row in fields:
+        row["outcomes"].append(
+            {"id": row["id"] * 100 + 5, "name": "Firth", "current_probability": 0.02}
+        )
+    for leg, price in zip(fields[0]["outcomes"], [0.35, 0.25, 0.18, 0.12, 0.08, 0.02]):
+        leg["current_probability"] = price
+    assert len(matrix(fields)[0]["rows"]) == 6
+    fields[1]["outcomes"][4]["status"] = "settled"
+    assert [r["probabilities"][0] for r in matrix(fields)[0]["rows"]] == [
+        0.35,
+        0.25,
+        0.18,
+        0.12,
+    ]
+    fields[1]["outcomes"][4]["status"] = "open"
+    fields[1]["outcomes"].pop(3)
+    assert not matrix(fields)
+
+
+def test_an_unshowable_field_leader_cannot_be_skipped():
+    fields = podium()
+    for row in fields:
+        row["outcomes"][0]["name"] = "Other"
+    assert not matrix(fields)
+    fields[0]["outcomes"][0]["status"] = "settled"
+    assert len(matrix(fields)[0]["rows"]) == 4
+
+
+def test_relative_opening_gross_cannot_pool_three_different_weeks():
+    rows = ladders("opening weekend box office in the next week")
+    assert cards(rows)
+    for i, row in enumerate(rows):
+        row["resolution_date"] = (NOW + timedelta(days=7 + 7 * i)).isoformat()
+    assert not cards(rows)

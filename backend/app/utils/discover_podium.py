@@ -29,6 +29,7 @@ _BIG = re.compile(
     r"^(which movie has )?(?:(2nd|3rd) )?(biggest opening weekend in .+|largest company end of .+)$"
 )
 _OTHER = {
+    "",
     "other",
     "others",
     "the field",
@@ -107,12 +108,7 @@ def _contenders(field: Record, now: datetime) -> dict[str, Record]:
     identities = set()
     for leg in field["outcomes"]:
         label = key(leg.get("name"))
-        if (
-            not label
-            or label in _OTHER
-            or not live(leg, now, parent=field)
-            or probability(leg) is None
-        ):
+        if not live(leg, now, parent=field) or probability(leg) is None:
             continue
         identity = leg.get("entity_id")
         if label in result or (identity is not None and str(identity) in identities):
@@ -134,6 +130,7 @@ def build_podium_cards(
     Keys for trusted registry references are (source, #1 market ID, outcome ID).
     No image or claimed verification from the catalog is forwarded. Each cell
     keeps the original quote. Expected rank is conditional on placing 1–3.
+    Never jump over an unshowable higher #1 quote to fill the table.
     """
     families = defaultdict(lambda: defaultdict(list))
     for row, now, scope in markets(rows, as_of):
@@ -150,7 +147,7 @@ def build_podium_cards(
 
     cards, fallbacks = [], []
     for (scope, end, template), slots in sorted(families.items()):
-        if len(slots[1]) != 1 or not slots[1][0][1]:
+        if len(slots[1]) != 1 or not (slots[1][0][1].keys() - _OTHER):
             continue
         first = identifier(slots[1][0][0])
         fallback = {"source": scope.source, "market_id": first}
@@ -158,8 +155,13 @@ def build_podium_cards(
             fallbacks.append(fallback)
             continue
         fields, pools = zip(*(slots[i][0] for i in (1, 2, 3)))
+        # Start with the full priced, open first-place field, before joining.
+        # A missing sibling, identity conflict or impossible row must not
+        # silently promote a lower quote. Never rescale a subset of a field.
+        unmatched = dict(pools[0])
         contenders = []
-        for label in set.intersection(*(set(pool) for pool in pools)):
+        shared = pools[0].keys() & pools[1].keys() & pools[2].keys()
+        for label in shared - _OTHER:
             legs = [pool[label] for pool in pools]
             # A visible name alone cannot override conflicting artist or entity evidence.
             if any(
@@ -175,6 +177,7 @@ def build_podium_cards(
             mass = sum(quotes)
             if mass <= 0 or mass > 1 + 1e-12:
                 continue
+            del unmatched[label]
             ids = [identifier(leg) for leg in legs]
             expected = sum(i * p for i, p in enumerate(quotes, 1)) / mass
             contenders.append(
@@ -186,6 +189,13 @@ def build_podium_cards(
                     "art_key": (verified_art or {}).get((scope.source, first, ids[0])),
                 }
             )
+        if unmatched and contenders:
+            cutoff = max(probability(leg) for leg in unmatched.values())
+            # A tie at the last seat may be filled by a complete row. A
+            # missing co-favorite, however, cannot be broken on expected rank.
+            contenders = [r for r in contenders if r["probabilities"][0] >= cutoff]
+            if not any(r["probabilities"][0] > cutoff for r in contenders):
+                contenders = []
         if len(contenders) < 4:
             fallbacks.append(fallback)
             continue

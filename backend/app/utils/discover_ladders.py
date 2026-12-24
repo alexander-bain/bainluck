@@ -75,6 +75,10 @@ def _measure(row: Record) -> tuple[str, str, str, str] | None:
     measure, period = match.groups()
     measure = key(measure)
     if "box office" in measure:
+        # A relative title qualifier can refer to different weekends even
+        # within one month. Preserve the full clock in that case as well.
+        if period and not re.search(r"\b20\d{2}\b", period):
+            cohort = deadline.isoformat()
         period = (key(period) + " " + cohort).strip()
     elif not period and not (row.get("window") or row.get("window_end")):
         return None
