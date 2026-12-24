@@ -196,7 +196,7 @@ describe("the rules reject the copy Alex read on production", () => {
       "Kalshi · 10 cities",
       "Both Kalshi and Polymarket",
       // A provenance caption fenced by the design system's separators.
-      "Polymarket · atp-alcaraz-zverev-2026-01-30 · real price series",
+      "Polymarket · atp-alcaraz-zverev-2026-01-30 · real probability series",
       // Two venues attributing two numbers on one row.
       "Polymarket 27% · Kalshi 22%",
       // The descriptive caption that needs ATTRIBUTION_LITERALS to be seen.
@@ -1041,9 +1041,14 @@ const EXEMPT: Record<string, string[]> = {
   // ruling 141 restates: `/calibration` exists to publish how well each source
   // predicts, and "a source-accuracy table with the sources anonymised is not
   // a stronger version of itself". The methodology prose is the table's
-  // argument, so it names them too. Ruling 138's `price` debt on this surface
-  // is NOT exempt and stays in OWED.
-  "app/calibration": ["venue-kalshi", "venue-polymarket"],
+  // argument, so it names them too.
+  //
+  // `price-family` was debt until #14670 paid it: the page says "probability".
+  // Two titles of the corrections list are left, held word for word with the
+  // iPhone's by `correctionsLogCopyParity7759`, and they change with it in
+  // #14669's pull request. `readerWords14670` allows those two lines and no
+  // other here, so this hides nothing. Delete the id when that has merged.
+  "app/calibration": ["venue-kalshi", "venue-polymarket", "price-family"],
   // Decision 630 (owner-approved verbatim /privacy copy): carries
   // the same verbatim explainer sentence as `/about` ("thoughtfully blended
   // from"), with venue names removed.
@@ -1185,17 +1190,10 @@ const EXEMPT: Record<string, string[]> = {
  * on one surface and still shipping on another.
  */
 const OWED: Record<string, string[]> = {
-  // The methodology page still says "price" throughout, for the reason in
-  // ruling 138. Its venue names are EXEMPT, not owed.
-  //
-  // #7472 PAID OFF `blend`. The surface's only hit was the price-basis note's
-  // "we publish both figures rather than one blended number", and that clause
-  // went with the two figures it introduced — they were the `price_moved`
-  // cohorts, not the closing-line and opening-price bases the sentence named,
-  // so there was nothing left to decline to blend. Deleted rather than left in
-  // place, which is this map's own discipline: a debt entry that no longer
-  // fires is dead, and the `no dead entries` test below is what enforces it.
-  "app/calibration": ["price-family"],
+  // #14670 paid off `price-family` on `app/calibration`, `app/events` and
+  // `app/futures`, and `blend` on the event page's own labels. What is left of
+  // it is one sentence nobody has ruled a replacement for ("prediction-market
+  // prices", below), prices of goods, and the venue's own trades (`shared`).
   "app/politics": ["price-family"],
   // "the price at the pump", "Gas price", "Inflation & Consumer Prices" —
   // ruling 138 explicitly SPARES these: they are prices of goods in the world,
@@ -1204,20 +1202,21 @@ const OWED: Record<string, string[]> = {
   // `app/about` sat here until UX-P155. It held only the two venue names in
   // "Kalshi + Polymarket, unified"; with that line rewritten the surface ships
   // clean, so the key is deleted rather than left as an empty array.
-  "app/futures": ["price-family"],
-  // #2442's `moneyline` rule was paid down by #14212 part 2 ("Moneyline / Win
-  // Probability Model" removed from `/events/{id}`), leaving only
-  // `price-family` and `blend` owed here.
-  "app/events": ["price-family", "blend"],
+  //
+  // The owner's own sentence (579), cut to one line on the page a shared link
+  // opens (Call 394): "One clean number, blended from algorithms, …".
+  "app/events": ["blend"],
   // `app/categories`, `app/search`, `app/hub`, `app/my-stuff`, `app/sports` and
   // `app/playoffs` sat here until UX-P220. Each held ruling-142 entries only, so
   // with the last promise rewritten the keys are deleted rather than emptied —
   // the same treatment `app/about` got in UX-P155, and what makes any future
   // promise on those surfaces an UNLISTED pair rather than a forgiven one.
   //
-  // Components shared across routes: the marketing blurbs on the landing shell
-  // and `lib/priceCadenceCopy.ts`. The live-game chart caption was the third
-  // and is gone; `check-back`, `once-the` and `will-populate` went with it.
+  // Components shared across routes: the owner's founder story
+  // (`lib/story-content.ts`: "sharpest prices", "thoughtfully blended") and the
+  // chart's "quoted prices (no trades)" (`lib/archiveHistory.ts`). The
+  // live-game chart caption is gone; `check-back`, `once-the` and
+  // `will-populate` went with it.
   // `app/admin` is NOT listed for #2442's `moneyline` rule even though the
   // console describes what it ingests as "Moneyline, spreads, totals from 10+
   // sportsbooks". It is already in `EXEMPT_SURFACES` above — an operator

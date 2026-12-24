@@ -310,7 +310,7 @@ describe("default cohort: every 'N sources' is the cohort's provider count", () 
     // the card alone: the page still SAYS DataGolf has no outcomes here, and the
     // card above it no longer counts it.
     const html = render();
-    expect(visibleText(html)).toContain("No outcomes in this cohort");
+    expect(visibleText(html)).toContain("No outcomes in this group");
     expect(cardDetail(html)).not.toContain("DataGolf");
   });
 

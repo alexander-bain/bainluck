@@ -187,7 +187,7 @@ export function CollectionMemberCard({ member, relatedGame, presentation }: { me
           </div>;
         })}
         {!resolved && moreCount > 0 && <p data-unpriced-outcomes={unpriced.length} className="text-text-secondary">
-          {shownOutcomes?.length ? `${moreCount} more` : `${moreCount} ${moreCount === 1 ? "outcome" : "outcomes"} without a price yet`}
+          {shownOutcomes?.length ? `${moreCount} more` : `${moreCount} ${moreCount === 1 ? "outcome" : "outcomes"} without a probability yet`}
         </p>}
         {!outcomes?.length && <p className="text-text-secondary">{resolved ? "Result unavailable" : "Probabilities aren't available right now."}</p>}
       </div>}

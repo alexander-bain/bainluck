@@ -170,7 +170,7 @@ export function settledChartCaption(
   certainty: "all" | "some" | null,
   championLabel: string | null,
 ): string {
-  if (certainty === "all") return "Result unknown; chart shows recorded prices.";
+  if (certainty === "all") return "Result unknown; chart shows recorded probabilities.";
   const settled = championLabel ? `Settled — ${championLabel} won.` : "Settled.";
   return certainty === "some" ? `${settled} Some results unknown.` : settled;
 }

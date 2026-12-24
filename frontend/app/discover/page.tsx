@@ -470,7 +470,7 @@ export function ChallengeModal({
               key={getItemId(currentItem)}
               item={currentItem}
               onGuessCompleted={onGuessCompleted}
-              nextButtonLabel={isLastQuestion ? "Finish challenge" : "Next question"}
+              nextButtonLabel={isLastQuestion ? "Finish challenge" : "Next card"}
               onNextQuestion={onNextQuestion}
             />
           ) : (
@@ -482,7 +482,7 @@ export function ChallengeModal({
               {/* Ruling 142: say where the challenge gets its questions, not
                   when more will arrive. */}
               <p className="mt-2 text-sm text-text-secondary">
-                The daily challenge draws its questions from the live feed.
+                The daily challenge draws its cards from the live feed.
               </p>
               <Button
                 type="button"

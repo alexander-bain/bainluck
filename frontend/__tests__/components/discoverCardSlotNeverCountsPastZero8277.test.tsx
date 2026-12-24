@@ -33,7 +33,7 @@ jest.mock("@/components/Analytics", () => ({
 }));
 
 const NOW = Date.parse("2026-09-23T19:40:00Z");
-const TIME_OF_DAY = /^\d{1,2}:\d{2}\s?[AP]M$/;
+const TIME_OF_DAY = /^\d{1,2}:\d{2}\s?[AP]M UTC$/;
 const MIN = 60_000;
 
 const __prevGameCard183AFlag = process.env.NEXT_PUBLIC_GAME_CARD_183A;

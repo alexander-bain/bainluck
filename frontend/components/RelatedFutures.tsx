@@ -2337,7 +2337,7 @@ function TradeWatchPair({
         );
       })}
       <p className="text-[9px] text-text-muted px-3 pt-1">
-        Probabilities from prediction markets. Not betting advice.
+        Probabilities from prediction markets. No betting.
       </p>
     </div>
   );

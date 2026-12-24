@@ -24,6 +24,7 @@ import {
 import { BOOKS_SOURCE } from "@/lib/prematchReading";
 import { renderedDuelMovePoints, renderedDuelPercents } from "@/lib/renderedPercent";
 import { matchupEventHref, type MatchupEventIds } from "@/lib/tournamentEventLink";
+import { withReaderZone } from "@/lib/readerClock";
 import {
   dayHeading,
   formatMovePoints,
@@ -653,7 +654,7 @@ function formatMatchTime(
     now
   );
   if (startIsTbd) return day === "Today" ? "Time TBD" : `${day} · TBD`;
-  const clock = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const clock = withReaderZone(at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), at);
   return day === "Today" ? clock : `${day} ${clock}`;
 }
 

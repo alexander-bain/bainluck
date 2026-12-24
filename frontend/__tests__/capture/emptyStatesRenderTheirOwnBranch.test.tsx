@@ -434,7 +434,7 @@ const CASES: PageCase[] = [
   {
     site: "app/discover · ChallengeModal has no cards",
     emptyState: "challenge-no-cards",
-    states: "The daily challenge draws its questions from the live feed.",
+    states: "The daily challenge draws its cards from the live feed.",
     retired: "Check back after the feed refreshes.",
     render: () =>
       renderInIsolation(

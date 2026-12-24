@@ -8,6 +8,7 @@ import type { TournamentPayload } from "@/lib/tournament";
 import type { ClosedPeriodRow } from "@/lib/marketMapUtils";
 import type { HistoryRangeRequest } from "@/lib/historyRange";
 import type { GameNuggetItem, KindCountEntry } from "@/lib/ranking/gameNuggetsSession";
+import { withReaderZone } from "@/lib/readerClock";
 import type {
   SettledBatchResult,
   SourceMark,
@@ -1071,13 +1072,13 @@ export function getBestProbability(event: {
  */
 export function formatGameTime(isoString: string): string {
   const date = new Date(isoString);
-  return date.toLocaleString("en-US", {
+  return withReaderZone(date.toLocaleString("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), date);
 }
 
 /**
