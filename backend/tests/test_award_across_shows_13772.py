@@ -11,6 +11,7 @@ Every film, title and number here is made up.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -29,7 +30,7 @@ CRITICS = "award-shows-2027-best-picture-critics"
 OSCARS = "oscars-2027-best-picture"
 OSCARS_ID, NOMINEES_ID = 6173044, 5165726
 DRAMA_ID, COMEDY_ID, CRITICS_ID = 70160308, 70160312, 65536307
-OBSERVED = "2026-12-20T20:15:00Z"
+OBSERVED = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
 
 LIGHTS, MILL, COMPASS = "Harbor Lights", "The Quiet Mill", "The Velvet Compass"
 LADDERS, UMBRELLA = "Nine Blue Ladders", "The Tin Umbrella"
