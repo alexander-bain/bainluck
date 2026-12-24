@@ -489,6 +489,88 @@ class TestLivePlayerLineReplay:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("stat,line", [("Assists", 8), ("Points", 25)])
+    @pytest.mark.parametrize(
+        "sibling_book", [(0.0, 0.74), (0.05, 0.97), (None, 1.0)]
+    )
+    async def test_kalshi_null_empty_book_repeated_preserves_verified_and_original_time(
+        self, replay, stat, line, sibling_book
+    ):
+        # Coordinator 8021565797: Kalshi tight beside empty Polymarket sibling,
+        # then 3 consecutive reads with Quote(None, pin, m, m, book=(0.0, 1.0))
+        # (matching `record_kalshi_ask_ceilings` clearing a withdrawn price).
+        s1 = await replay(
+            "Test Guard",
+            line,
+            stat,
+            kalshi=Quote(0.525, 0.40, 74, 70, book=(0.52, 0.53)),
+            polymarket=Quote(0.036, 0.40, 73, 65, book=sibling_book),
+        )
+        _assert_all_surfaces(s1, 0.525, ["kalshi"], observed_at=_at(74).isoformat())
+
+        for minute in (75, 76, 77):
+            null_read = await replay(
+                "Test Guard",
+                line,
+                stat,
+                kalshi=Quote(None, 0.40, minute, minute, book=(0.0, 1.0)),
+                polymarket=Quote(0.036, 0.40, minute, 65, book=sibling_book),
+            )
+            _assert_all_surfaces(
+                null_read, 0.525, ["kalshi"], observed_at=_at(74).isoformat()
+            )
+
+        recovered = await replay(
+            "Test Guard",
+            line,
+            stat,
+            kalshi=Quote(0.54, 0.40, 78, 78, book=(0.52, 0.56)),
+            polymarket=Quote(0.52, 0.40, 78, 78, book=(0.50, 0.54)),
+        )
+        _assert_all_surfaces(
+            recovered, 0.53, ["kalshi", "polymarket"], observed_at=_at(78).isoformat()
+        )
+
+    @pytest.mark.asyncio
+    async def test_kalshi_null_empty_first_visit_unavailable_and_real_team_total_excluded(
+        self, replay
+    ):
+        # First visit: Kalshi null empty book with no verified quote stays unavailable.
+        first_visit = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(None, 0.40, 75, 75, book=(0.0, 1.0)),
+            polymarket=None,
+        )
+        _assert_unavailable_all_surfaces(first_visit)
+
+        # Real team total with prob=None, bid=0, ask=1 must stay out of player grid.
+        tt_m = _market(
+            id=88,
+            name="Test Away vs Test Home: Team Total Points",
+            source="kalshi",
+            commence=TIP,
+            pin=None,
+        )
+        tt_m.llm_sport_category = "basketball"
+        tt_m.external_id = "KXNBATEAMTOTAL-26DEC23TST"
+        tt_o = _outcome(id=881, market_id=88, name="Test Home over 110.5", prob=None)
+        tt_o.current_yes_bid, tt_o.current_yes_ask = 0.0, 1.0
+        with_tt = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.525, 0.40, 74, 70, book=(0.52, 0.53)),
+            polymarket=Quote(0.036, 0.40, 73, 65, book=(0.0, 0.74)),
+            extra_markets=[(tt_m, [tt_o], {881: _at(74)})],
+        )
+        _assert_all_surfaces(
+            with_tt, 0.525, ["kalshi"], observed_at=_at(74).isoformat()
+        )
+        assert len(with_tt["during_player_props"]["rows"]) == 1
+
+    @pytest.mark.asyncio
     async def test_first_visit_empty_midpoint_without_verified_quote_is_unavailable(
         self, replay
     ):
@@ -559,11 +641,12 @@ class TestLivePlayerLineReplay:
             polymarket=Quote(None, None, 73, 65, book=(0.0, 1.0)),
         )
         assert payload["player_props"] == []
-        # Grid only carries the Polymarket empty_live_player_ids leg as unavailable.
+        # Grid carries both Kalshi and Polymarket empty_live_player_ids legs as unavailable.
         (grid,) = payload["during_player_props"]["rows"]
         assert grid["current"]["state"] == "unavailable"
         assert grid["current"]["reason"] == "no_recent_probability"
-        assert [c["probability"] for c in grid["contributors"]] == [None]
+        assert [c["source"] for c in grid["contributors"]] == ["kalshi", "polymarket"]
+        assert [c["probability"] for c in grid["contributors"]] == [None, None]
 
     @pytest.mark.asyncio
     async def test_single_venue_untradeable_unavailable_then_verified_preserved(self, replay):

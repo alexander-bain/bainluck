@@ -30523,11 +30523,20 @@ async def _build_game_markets(
         empty_live_player_ids: set[int] = set()
         if (
             event_is_live
-            and market_type == "player_prop"
-            and market.source == "polymarket"
             and market.status == "open"
             and market.event_id in market_event_ids
+            and (
+                (market_type == "player_prop" and market.source == "polymarket")
+                or (sport_key == "basketball_nba" and market_type == "team_total")
+            )
         ):
+            # #16549: include live open ungraded NBA Kalshi player-named legs
+            # under `team_total` when stored as `prob=None, bid=0, ask=1` (e.g.
+            # after `record_kalshi_ask_ceilings` clears a withdrawn value), so
+            # `resolve_live_nba_prop_books` can preserve the last verified quote
+            # with its original clock (or emit `unavailable` on first visit).
+            # Real team totals are excluded by `_leg_names_its_own_subject` and
+            # `not _is_team_stat_line`.
             empty_live_player_ids = {
                 o.id for o in market_outcomes
                 if o.current_probability is None
@@ -30535,6 +30544,13 @@ async def _build_game_markets(
                 and o.resolution_source is None
                 and getattr(o, "current_yes_bid", None) == 0
                 and getattr(o, "current_yes_ask", None) == 1
+                and (
+                    market_type == "player_prop"
+                    or (
+                        _leg_names_its_own_subject(o.name)
+                        and not _is_team_stat_line(market.name, o.name)
+                    )
+                )
             }
         if _live_nba_empty_midpoint_ids:
             empty_live_player_ids |= _live_nba_empty_midpoint_ids
