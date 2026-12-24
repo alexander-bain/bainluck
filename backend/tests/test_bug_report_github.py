@@ -162,9 +162,9 @@ class TestFormatIssueBody:
         assert "WiFi" in body
 
     def test_body_contains_user(self):
-        body = format_issue_body(42, "bug", "ui", {"user_name": "alex"}, False)
+        body = format_issue_body(42, "bug", "ui", {"user_name": "casey"}, False)
         assert "| User | signed in |" in body
-        assert "alex" not in body
+        assert "casey" not in body
 
     def test_body_anonymous_user(self):
         body = format_issue_body(42, "bug", "ui", {"platform": "web"}, False)
@@ -202,10 +202,10 @@ class TestReporterProvenanceAndRouting:
     """#885: provenance labels + grain-of-salt routing."""
 
     def test_is_owner_email(self, monkeypatch):
-        monkeypatch.setenv("ADMIN_USER_EMAILS", "alex@bainluck.com, owner@x.com")
+        monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@example.com, owner@x.com")
         from app.tasks import bug_report_github as g
-        assert g.is_owner_email("alex@bainluck.com") is True
-        assert g.is_owner_email("ALEX@bainluck.com") is True   # case-insensitive
+        assert g.is_owner_email("owner@example.com") is True
+        assert g.is_owner_email("Owner@Example.com") is True   # case-insensitive
         assert g.is_owner_email("  owner@x.com ") is True       # trimmed
         assert g.is_owner_email("rando@gmail.com") is False
         assert g.is_owner_email(None) is False
@@ -546,7 +546,7 @@ class TestPrivateOnlyBoardNameReports15010:
             backlog_ref=None,
             description="Reported board name",
             screenshot_base64=None,
-            user_email="alex@bainluck.com",
+            user_email="owner@example.com",
             category="other",
             app_state={
                 "kind": "guess_board_name_report",
