@@ -1235,6 +1235,39 @@ def test_explicit_year_matching_and_ambiguous_yearless_withheld() -> None:
             json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(null_cand)))))
         ) is None
 
+    # Month-only date_bucket choices (0 or 1 explicit day) with requested day filtered out -> withheld.
+    for month_title in ("Will Harbor premiere before April 15, 2030?", "Will Harbor premiere before April 15?"):
+        month_only = _bundle([
+            {
+                "type": "futures",
+                "data": {
+                    "id": 1048,
+                    "name": month_title,
+                    "llm_sport_category": "entertainment",
+                    "top_outcomes": [
+                        {"name": "Before October 2030", "probability": 0.82},
+                        {"name": "Before July 2030", "probability": 0.55},
+                        {"name": "Before June 2030", "probability": 0.40},
+                    ],
+                    "discover_card": {
+                        "suggested_format": "threshold_heatmap",
+                        "threshold_points": [
+                            {"label": "Before January 2030", "value": 20300100, "probability": 0.15, "source": "date_bucket"},
+                            {"label": "Before April 2030", "value": 20300400, "probability": 0.25, "source": "date_bucket"},
+                            {"label": "Before June 2030", "value": 20300600, "probability": 0.40, "source": "date_bucket"},
+                            {"label": "Before July 2030", "value": 20300700, "probability": 0.55, "source": "date_bucket"},
+                            {"label": "Before October 2030", "value": 20301000, "probability": 0.82, "source": "date_bucket"},
+                        ],
+                    },
+                },
+            },
+            _yes_no_member(1049, "Beacon Street", 55, sort_desc=True, with_rendered=True),
+        ], bundle_id="bundle:monthonly:1048-1049")
+        assert feed_candidate_to_triage_card(json.loads(json.dumps(month_only))) is None
+        assert feed_candidate_to_triage_card(
+            json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(month_only)))))
+        ) is None
+
 
 def test_slate_captured_at_pins_date_ladder_across_utc_midnight(monkeypatch: Any) -> None:
     """Checker #16628#8029684473 & Cloud B #14077#8029372905: UTC midnight never changes displayed card."""

@@ -435,5 +435,31 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     expect(heroOutcome(nullDates.map((r) => ({ name: r.label, probability: r.probability })), nullQuoted.name)).toBeUndefined();
     expect(renderCompact(nullQuoted)).not.toContain("50%");
     expect(renderCompact({ ...nullQuoted, name: "Will Harbor open by June 30?" } as unknown as FeedFuturesData)).not.toContain("50%");
+
+    // Month-only date_bucket ladder (0 explicit days) with requested day filtered out -> withhold.
+    const monthOnly = {
+      ...absentDay,
+      id: 99012,
+      name: "Will Ashfern premiere before April 15, 2030?",
+      outcome_count: 5,
+      top_outcomes: [
+        { name: "Before October 2030", probability: 0.82 },
+        { name: "Before July 2030", probability: 0.55 },
+        { name: "Before June 2030", probability: 0.40 },
+      ],
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: [
+          { label: "Before January 2030", value: 20300100, probability: 0.15, source: "date_bucket" },
+          { label: "Before April 2030", value: 20300400, probability: 0.25, source: "date_bucket" },
+          { label: "Before June 2030", value: 20300600, probability: 0.40, source: "date_bucket" },
+          { label: "Before July 2030", value: 20300700, probability: 0.55, source: "date_bucket" },
+          { label: "Before October 2030", value: 20301000, probability: 0.82, source: "date_bucket" },
+        ],
+      },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(monthOnly)).not.toContain("55%");
+    expect(renderCompact(monthOnly)).not.toContain("82%");
+    expect(renderCompact({ ...monthOnly, name: "Will Ashfern premiere before April 15?" } as unknown as FeedFuturesData)).not.toContain("55%");
   });
 });

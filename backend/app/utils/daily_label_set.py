@@ -984,6 +984,15 @@ def _title_named_date_leg(
     is_truncated = bool(
         isinstance(discover_card, Mapping) and discover_card.get("threshold_points_truncated") is True
     )
+    has_date_bucket_ladder = bool(
+        isinstance(discover_card, Mapping)
+        and isinstance(discover_card.get("threshold_points"), (list, tuple))
+        and sum(
+            1
+            for pt in discover_card["threshold_points"]
+            if isinstance(pt, Mapping) and pt.get("source") == "date_bucket"
+        ) >= 2
+    )
     # Older pre-fix captures lack duplicate_date_month_days even when outcome_count > served rungs;
     # withhold yearless matches when coverage is incomplete instead of risking a hidden second year.
     coverage_incomplete = (
@@ -1006,7 +1015,8 @@ def _title_named_date_leg(
                 continue
             cand_year = int(m.group(4)) if m.group(4) else None
             md_matches.append((candidate, cand_year))
-    if title_year is None and coverage_incomplete and parsed_date_legs >= 2:
+    is_date_ladder = parsed_date_legs >= 2 or is_truncated or has_date_bucket_ladder
+    if title_year is None and coverage_incomplete and is_date_ladder:
         return _AMBIGUOUS_DATE_LEG
     if not md_matches and incompatible_md_matches > 0:
         return _AMBIGUOUS_DATE_LEG
@@ -1016,7 +1026,7 @@ def _title_named_date_leg(
         # Mismatched explicit year against date legs with explicit years -> withhold.
         if not matches:
             return _AMBIGUOUS_DATE_LEG
-    elif title_year is not None and not md_matches and (parsed_date_legs >= 2 or is_truncated):
+    elif title_year is not None and not md_matches and is_date_ladder:
         # Date-leg ladder whose legs don't match the requested explicit year -> withhold.
         return _AMBIGUOUS_DATE_LEG
     else:
@@ -1026,7 +1036,7 @@ def _title_named_date_leg(
     if len(matches) == 0:
         # Unmatched deadline against a date-leg ladder (truncated, price-filtered, or absent day/year)
         # must withhold rather than falling through to a different deadline.
-        if parsed_date_legs >= 2 or is_truncated:
+        if is_date_ladder:
             return _AMBIGUOUS_DATE_LEG
         return None
     leg = matches[0]

@@ -127,6 +127,7 @@ export interface TitleDateMeta {
   duplicateDateMonthDays?: readonly string[] | null;
   thresholdPointsTruncated?: boolean | null;
   outcomeCount?: number | null;
+  hasDateBucketLadder?: boolean | null;
 }
 
 function qualifiersCompatible(
@@ -191,7 +192,11 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
       mdMatches.push({ leg: o, year: m[4] ? Number(m[4]) : null });
     }
   }
-  if (titleYear === null && coverageIncomplete && parsedDateLegs >= 2) {
+  const isDateLadder =
+    parsedDateLegs >= 2 ||
+    meta?.thresholdPointsTruncated === true ||
+    meta?.hasDateBucketLadder === true;
+  if (titleYear === null && coverageIncomplete && isDateLadder) {
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
   if (mdMatches.length === 0 && incompatibleMdMatches > 0) {
@@ -204,11 +209,7 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     if (matches.length === 0) {
       return { leg: undefined, unresolvedExplicitYear: true, ambiguous: true };
     }
-  } else if (
-    titleYear !== null &&
-    mdMatches.length === 0 &&
-    (parsedDateLegs >= 2 || meta?.thresholdPointsTruncated === true)
-  ) {
+  } else if (titleYear !== null && mdMatches.length === 0 && isDateLadder) {
     return { leg: undefined, unresolvedExplicitYear: true, ambiguous: true };
   } else {
     matches = mdMatches.map((x) => x.leg);
@@ -217,7 +218,7 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
   if (matches.length !== 1) {
-    if (parsedDateLegs >= 2 || meta?.thresholdPointsTruncated === true) {
+    if (isDateLadder) {
       return { leg: undefined, unresolvedExplicitYear: titleYear !== null, ambiguous: true };
     }
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
