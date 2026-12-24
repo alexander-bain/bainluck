@@ -164,6 +164,7 @@ export interface TitleDateMeta {
   hasDateBucketLadder?: boolean | null;
   thresholdPoints?: readonly TitleDateThresholdPoint[] | null;
   distributionOutcomes?: ReadonlyArray<{ name?: string | null; label?: string | null }> | null;
+  discoverCard?: object | null;
 }
 
 interface ParsedDeadline {
@@ -469,7 +470,9 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     Number.isFinite(meta.outcomeCount) &&
     meta.outcomeCount > outcomes.length;
   const thresholdPoints = meta?.thresholdPoints;
-  const distributionOutcomes = meta?.distributionOutcomes;
+  const distributionOutcomes =
+    meta?.distributionOutcomes ??
+    (meta?.discoverCard as { distribution_outcomes?: ReadonlyArray<{ name?: string | null; label?: string | null }> | null } | null)?.distribution_outcomes;
   let hasAnyExplicitYearInLadder = false;
   for (const o of outcomes) {
     if (EXPLICIT_YEAR_RE.test(o.name ?? "")) {
