@@ -728,6 +728,105 @@ def _order_teams(query: str, teams: list) -> list:
     return new_teams
 
 
+def _has_dominant_top_outcome_match(card: object, ctx: dict) -> bool:
+    """Return True if card's #1 leading outcome matches the query at >= 35%."""
+    if not isinstance(card, dict):
+        return False
+    top_outcomes = card.get("top_outcomes") or []
+    if not top_outcomes or not isinstance(top_outcomes[0], dict):
+        return False
+    lead = top_outcomes[0]
+    lead_name = str(lead.get("name") or "")
+    if not lead_name or not _text_matches_low(lead_name, ctx["low"]):
+        return False
+    prob = lead.get("probability")
+    if isinstance(prob, (int, float)) and not isinstance(prob, bool) and prob >= 0.35:
+        return True
+    pct = lead.get("pct")
+    if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct >= 35:
+        return True
+    return False
+
+
+def _promote_entity_title_over_minor_outcome(
+    cards: list, raw_query: str
+) -> tuple[list, dict | None]:
+    """Promote the first open, contested title-owned market over a non-title outcome hit."""
+    if len(cards) < 2:
+        return cards, None
+    norm_query = _normalize_query(raw_query)
+    if not norm_query or _is_alias_query(norm_query) or norm_query in _MAJOR_ALIAS_LOOKUP:
+        return cards, None
+    ctx = _build_query_context(raw_query)
+    if not ctx["low"] or ctx["is_weather"]:
+        return cards, None
+    if any(t in _LEAGUE_TOKENS for t, _ in ctx["low"]):
+        return cards, None
+    words = raw_query.split()
+    if any(
+        w.casefold() in _MATCHUP_CONNECTORS or w.casefold() == "at"
+        for w in words[1:-1]
+    ):
+        return cards, None
+
+    top = cards[0]
+    top_cohort = _sport_cohort(top)
+    top_name = str(_item_field(top, "name") or "")
+    if _item_title_matches_query(top, top_name, ctx):
+        return cards, None
+    if _has_dominant_top_outcome_match(top, ctx):
+        return cards, None
+
+    for idx in range(1, len(cards)):
+        card = cards[idx]
+        if not isinstance(card, dict):
+            continue
+        if (
+            card.get("status") != "open"
+            or card.get("no_recent_probability")
+            or card.get("related_game_listing")
+        ):
+            continue
+        if _decided_band(card) != 0 or _sport_cohort(card) != top_cohort:
+            continue
+        name = str(card.get("name") or "")
+        if _is_template_fragment(name) or _item_is_wrong_league(card, name, ctx):
+            continue
+        if not _item_title_matches_query(card, name, ctx):
+            continue
+        if len(ctx["choices"]) >= 2 and not any(
+            _name_holds_terms_tightly(form, ctx["choices"])
+            for form in _title_candidate_forms(name)
+        ):
+            continue
+        return [card, *cards[:idx], *cards[idx + 1 :]], card
+    return cards, None
+
+
+def _sync_winner_family(payload: dict, leader: dict) -> dict:
+    """Keep grouped ``futures_families`` aligned when a leader market moves to #1."""
+    out = payload
+    for i, family in enumerate(payload.get("futures_families") or []):
+        old = family.get("headline") or {}
+        members = family.get("members") or []
+        if old.get("id") != leader["id"]:
+            if not any(r.get("id") == leader["id"] for r in members):
+                continue
+            family = {
+                **family,
+                "headline": leader,
+                "members": [old if r.get("id") == leader["id"] else r for r in members],
+            }
+        if i or old.get("id") != leader["id"]:
+            families = payload["futures_families"]
+            out = {
+                **out,
+                "futures_families": [family, *families[:i], *families[i + 1 :]],
+            }
+        break
+    return out
+
+
 def promote_market(payload: dict) -> dict:
     """Copy on write. Keep teams consistent across pages and pagination intact."""
     query = payload.get("query")
@@ -752,8 +851,13 @@ def promote_market(payload: dict) -> dict:
 
     if not _is_alias_query(norm_query):
         new_cards = _demote_template_stems_in_consecutive_runs(cards, query)
-        if new_cards is not cards:
-            out = {**out, "futures": new_cards}
+        promoted_cards, promoted_leader = _promote_entity_title_over_minor_outcome(
+            new_cards, query
+        )
+        if promoted_cards is not cards:
+            out = {**out, "futures": promoted_cards}
+        if promoted_leader is not None:
+            out = _sync_winner_family(out, promoted_leader)
         return out
 
     leader = headline(norm_query, cards)
@@ -761,22 +865,4 @@ def promote_market(payload: dict) -> dict:
         return out
     if cards[0] is not leader:
         out = {**out, "futures": [leader, *(r for r in cards if r is not leader)]}
-    for i, family in enumerate(payload.get("futures_families") or []):
-        old = family.get("headline") or {}
-        members = family.get("members") or []
-        if old.get("id") != leader["id"]:
-            if not any(r.get("id") == leader["id"] for r in members):
-                continue
-            family = {
-                **family,
-                "headline": leader,
-                "members": [old if r.get("id") == leader["id"] else r for r in members],
-            }
-        if i or old.get("id") != leader["id"]:
-            families = payload["futures_families"]
-            out = {
-                **out,
-                "futures_families": [family, *families[:i], *families[i + 1 :]],
-            }
-        break
-    return out
+    return _sync_winner_family(out, leader)
