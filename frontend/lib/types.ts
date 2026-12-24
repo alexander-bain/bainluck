@@ -958,7 +958,8 @@ export interface LiveOddsResponse {
 // Futures/Outrights types
 /** #698 — `app/utils/settlement_display.py`; `basis` names stored evidence, never a venue conclusion. */
 export interface SettlementDisplay {
-  verdict: "won" | "lost" | "unknown";
+  /** `void` (#12656): the venue settled the whole market and named no winner. */
+  verdict: "won" | "lost" | "unknown" | "void";
   basis: string;
 }
 

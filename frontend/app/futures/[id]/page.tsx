@@ -142,7 +142,9 @@ import { independentOutcomesNote } from "@/lib/outcomeExclusivity";
 import {
   boardResultCertainty,
   isResultUnknown,
+  isVoided,
   settledChartCaption,
+  VOIDED_CHART_CAPTION,
   withSettledResultCertainty,
 } from "@/lib/settledResultDisplay";
 
@@ -1312,6 +1314,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // keeps every definite row and says so in the caption. A field whose rows all
   // definitely LOST is not unknown (an independent field may have no winner).
   const resultCertainty = boardResultCertainty(market.outcomes, isResolved);
+  // #12656 — a void is the venue's word about the whole market, so every row has it.
+  const marketVoided = isResolved && market.outcomes.length > 0 && market.outcomes.every(isVoided);
   // #883 Step F1: on a settled one-leg market where the single supplied side
   // explicitly lost (`outcomeRowVerdict === "lost"`), lead with "✗ Lost" and that
   // side's name under `?atlas=1`. Multi-outcome fields with no graded winner keep
@@ -1509,6 +1513,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         resolvedWon={gradedChampion !== null}
         resolvedLost={settledSingleLostOutcome !== null}
         resultUnknown={resultCertainty === "all"}
+        voided={marketVoided}
         atlas={atlasEnabled}
         showMissingProbability={!openFieldNoLivePrices && (pricedOutcomes.length > 0 || foldedOutcomes.length === 0)}
         openingProbability={atlasOpeningProbability}
@@ -1951,7 +1956,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
               {/* #698 — and from the same effective verdicts as the rows: a board
                   with no stated result says so instead of a bare "Settled.". */}
               <span data-testid="futures-settled-caption">
-                {settledChartCaption(
+                {marketVoided ? VOIDED_CHART_CAPTION : settledChartCaption(
                   resultCertainty,
                   gradedChampion ? boardOutcomeLabel(gradedChampion.name, market?.name) : null,
                 )}
