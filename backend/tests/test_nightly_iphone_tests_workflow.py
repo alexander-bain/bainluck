@@ -210,6 +210,27 @@ def test_a_step_past_its_time_is_stopped_and_its_log_names_the_running_test(tmp_
     assert "Still running when the log ended: StuckTests.testForever" in said
 
 
+def test_a_night_stopped_by_its_own_limit_calls_nothing_mended():
+    """Past the floor and still cut short: the tests it never reached are not mended (#14412)."""
+
+    def night(day, failed, exit_code, *earlier):
+        receipt = {
+            "exit_code": exit_code, "tests": 9000, "failed": len(failed), "timed_out": 0,
+            "min_tests": 7800, "below_min_tests": False, "failed_tests": failed, "timed_out_tests": [],
+        }
+        return ISSUE_FORMATTER.format_issue_comment(
+            receipt, run_date=f"2026-06-{day}", sha="abc1234", run_url="https://example.invalid/runs/1", prior_bodies=earlier
+        )
+
+    first = night(14, ["WinTests.testLate"], 65)
+    cut = night(15, ["AppleTests.testNew"], 124, first)
+    assert cut.splitlines()[1] == "1 new (incomplete run; unexecuted tests not counted as now passing)"
+    assert "Now passing" not in cut
+    assert "Stopped at its own time limit, so not every test ran." in cut
+    after = night(16, ["WinTests.testLate"], 65, first, cut)
+    assert after.splitlines()[1] == "0 new, 0 now pass", "a cut night is no measure for the next one"
+
+
 def test_nightly_iphone_issue_formatter_tracks_first_night_diffs_and_incomplete_runs():
     night1_receipt = {
         "sha": "aaa1111",

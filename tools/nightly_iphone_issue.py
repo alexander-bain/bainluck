@@ -81,6 +81,8 @@ def format_issue_comment(
 ) -> str:
     """Build the markdown body/comment for ``Failed check: nightly iPhone test suite``."""
     date_label = _format_short_date(run_date)
+    # The script's own limit stopped this night, so some tests never ran.
+    cut_short = (receipt or {}).get("exit_code") == 124
 
     if receipt is None:
         lead_line = f"{date_label}: 0 run (receipt.json missing), 0 failed, 0 timed out"
@@ -101,7 +103,7 @@ def format_issue_comment(
         below_min = bool(receipt.get("below_min_tests", False))
         min_tests = int(receipt.get("min_tests") or 0)
         min_tests_reason = receipt.get("min_tests_reason")
-        complete = not below_min
+        complete = not below_min and not cut_short
         if below_min and min_tests > 0:
             lead_line = (
                 f"{date_label}: {tests:,} run (below {min_tests:,} floor), "
@@ -125,10 +127,10 @@ def format_issue_comment(
     else:
         new_failures = sorted(current_set - prior_set)
         now_passing = sorted(prior_set - current_set)
-        if below_min:
+        if not complete:
             floor_note = (
                 f"incomplete run below {min_tests:,} floor"
-                if min_tests > 0
+                if below_min and min_tests > 0
                 else "incomplete run"
             )
             lines.append(
@@ -143,7 +145,7 @@ def format_issue_comment(
         for name in new_failures:
             lines.append(f"- {_format_name_with_status(name, timed_out_set)}")
 
-    if now_passing and not below_min:
+    if now_passing and complete:
         lines.append("")
         lines.append("**Now passing:**")
         for name in now_passing:
@@ -153,6 +155,8 @@ def format_issue_comment(
     lines.append(f"- Commit: `{sha}` · Run: {run_url}")
     if min_tests_reason:
         lines.append(f"- Floor check: {min_tests_reason}")
+    if cut_short:
+        lines.append("- Stopped at its own time limit, so not every test ran.")
 
     ordered_all = sorted(failed_tests) + [
         name for name in sorted(timed_out_tests) if name not in set(failed_tests)
