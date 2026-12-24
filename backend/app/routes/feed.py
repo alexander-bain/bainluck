@@ -280,6 +280,7 @@ from app.utils.discover_image_policy import (
 from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.feed_cache import (
     FEED_LAST_GOOD_MAX_AGE_LIVE_SECONDS,
+    FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
     FEED_PREWARM_KEY_SCOPE_KEY,
     FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY,
     FEED_PREWARM_OPENING_SCOPE_KEY,
@@ -5185,16 +5186,36 @@ async def get_feed(
         ):
             return None
         _read_at = time.perf_counter()
-        try:
-            raw = await _rc.bounded_redis_call(
-                lambda: _shared_redis.get(feed_page_base_last_good_key(base_key))
+        # #16613: a reader who gets the week's groupings gets the spare that holds
+        # them, while it is minutes old; then the plain page's spare, as before.
+        _spares = [(base_key, None)]
+        if _include_machinery_feed and not _include_machinery_preview:
+            _spares.insert(
+                0,
+                (
+                    feed_machinery_page_base_key(base_key),
+                    FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
+                ),
             )
-        except Exception:
-            return None
-        if not getattr(raw, "is_ok", False):
-            return None
-        _now = time.time()
-        base, origin = base_from_last_good(raw.value, now=_now)
+        base = origin = None
+        for _spare_key, _spare_max_age_s in _spares:
+            try:
+                raw = await _rc.bounded_redis_call(
+                    lambda _key=_spare_key: _shared_redis.get(
+                        feed_page_base_last_good_key(_key)
+                    )
+                )
+            except Exception:
+                continue
+            if not getattr(raw, "is_ok", False):
+                continue
+            _now = time.time()
+            base, origin = base_from_last_good(raw.value, now=_now)
+            if base is None:
+                continue
+            if _spare_max_age_s is None or _now - origin <= _spare_max_age_s:
+                break
+            base = None
         if base is None:
             return None
         if _opening_seating:

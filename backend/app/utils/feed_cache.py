@@ -472,6 +472,11 @@ FEED_PAGE_BASE_LAST_GOOD_SUFFIX = ":last_good"
 # ceiling so overnight or mid-game budget misses never serve an empty page
 # and never serve a stale live score.
 FEED_PAGE_BASE_LAST_GOOD_MAX_AGE_SECONDS = 21600
+#: #16613: the oldest spare of the page WITH the week's groupings that a reader gets.
+#: Past it the plain page's spare is served, as before. Shorter than the bound above,
+#: because a grouping the owner takes off Discover has to leave it within minutes and
+#: nobody filters a stored page for that. The pre-warm writes this spare every minute.
+FEED_MACHINERY_SPARE_MAX_AGE_SECONDS = 900
 
 #: #5105. Folded into BOTH cache keys when a build opted into opening seating
 #: (``discover_opening_seating.seat_opening``). A seated deck and an unseated
