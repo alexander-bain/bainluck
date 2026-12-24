@@ -2,17 +2,11 @@
 
 Strict evaluation & training hygiene:
 - Requires explicit CLI paths (no machine-specific defaults).
-- Trains standalone Head 1 strictly on **one exact founder grader** (pass
-  ``--grader-id`` when multiple founder aliases exist), **non-sealed**,
-  **single-market** ordinal judgments (``is_founder = 1``, ``is_sealed_eval = 0``,
-  ``target_kind = 'single_atom'``) with verified non-empty displayed wording in
-  ``shown_text_json``.
-- Deduplicates repeat saves per ``atom_id`` target deterministically (keeping the
-  earliest valid save) and drops targets with conflicting repeat saves.
-- Never mixes graders and never explodes pair judgments into standalone rows.
-- Partitions cross-validation folds by Union-Find connected components across
-  ``story_cluster_id``, ``atom_id``, and normalized title so related items never
-  leak across folds.
+- Uses ``tools.research_loop.single_engine.load_training_dataset`` directly on
+  canonical ``SCHEMA_SQL`` warehouses so single-grader enforcement, snapshot
+  timing (``exported_at <= graded_at < resolution_date``), exact displayed
+  wording verification **before** repeat/conflict resolution, connected-story
+  quarantine, and split components match the existing ranking reader identically.
 - Evaluates whole pairs strictly against the exact JSON artifact written to
   ``--output`` (never reloading the default cached path).
 - Enforces batch-wide single-grader integrity on whole pairs: requires non-empty
@@ -169,20 +163,103 @@ def load_founder_single_examples(
     *,
     grader_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Load deduplicated single-market rows for one exact founder grader identity."""
+    """Load deduplicated single-market rows for one exact founder grader identity.
+
+    On canonical ``SCHEMA_SQL`` warehouses this delegates admission, snapshot
+    timing, exact displayed-wording verification (before repeat/conflict
+    resolution), and ``story_components`` quarantine directly to
+    ``single_engine.load_training_dataset``.
+    """
     if not sqlite_path.exists():
         return []
     con = sqlite3.connect(sqlite_path)
     con.row_factory = sqlite3.Row
+    tables = {
+        r[0]
+        for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    }
     available_cols = {
         c[1] for c in con.execute("PRAGMA table_info(unified_judgments)").fetchall()
     }
-    uid_expr = "j.judgment_uid" if "judgment_uid" in available_cols else "''"
-    graded_at_expr = "j.graded_at" if "graded_at" in available_cols else "''"
-    item_key_expr = "j.item_key" if "item_key" in available_cols else "''"
     atom_cols = {
         c[1] for c in con.execute("PRAGMA table_info(market_atoms)").fetchall()
     }
+    full_schema = (
+        "catalog_snapshots" in tables
+        and {
+            "as_of_snapshot_id",
+            "retrospective_cv_only",
+            "is_repeat_swap",
+            "slate_id",
+            "population_regime",
+            "source_file",
+            "raw_grade",
+        }
+        <= available_cols
+        and {
+            "snapshot_id",
+            "atom_kind",
+            "book_valid",
+            "taste_valid",
+            "event_linked",
+            "cv_fold",
+            "source",
+            "external_id",
+            "raw_title",
+        }
+        <= atom_cols
+    )
+    if full_schema:
+        try:
+            from . import single_engine  # noqa: PLC0415
+        except ImportError:  # pragma: no cover - direct script execution fallback
+            from tools.research_loop import single_engine  # noqa: PLC0415
+
+        ds = single_engine.load_training_dataset(
+            con, include_sealed=False, grader_id=grader_id
+        )
+        con.close()
+        admitted_rows: list[dict[str, Any]] = []
+        for item in ds["items"]:
+            grade = str(item.canonical_grade or "").lower().strip()
+            if grade not in VALID_GRADES:
+                continue
+            title = str(item.raw_title or "").strip()
+            if not title:
+                continue
+            cat = str(item.category or item.llm_sport_category or "").strip()
+            sc_id = str(item.story_cluster_id or "")
+            admitted_rows.append(
+                {
+                    "judgment_uid": str(item.judgment_uid or ""),
+                    "graded_at": "",
+                    "item_key": str(item.item_key or ""),
+                    "title": title,
+                    "text_source": "shown_text_json",
+                    "grader_id": grader_id or "",
+                    "category": cat,
+                    "top_prob": item.p_market,
+                    "volume_24h": item.volume_24h,
+                    "source_count": 1,
+                    "story_cluster_id": sc_id,
+                    "split_component_id": str(item.split_component_id or sc_id),
+                    "atom_id": str(item.atom_id or ""),
+                    "canonical_grade": grade,
+                    "y_playable": 1.0 if grade in PLAYABLE_GRADES else 0.0,
+                    "y_great": 1.0 if grade in GREAT_GRADES else 0.0,
+                    "y_keep_only": 1.0 if grade in KEEP_GRADES else 0.0,
+                    "weight": float(item.sample_weight or 1.0),
+                    "origin": f"sqlite:{item.surface}:single_atom",
+                }
+            )
+        admitted_rows.sort(key=lambda r: (r["atom_id"], r["judgment_uid"]))
+        return assign_connected_component_folds(admitted_rows, num_folds=5)
+
+    uid_expr = "j.judgment_uid" if "judgment_uid" in available_cols else "''"
+    graded_at_expr = "j.graded_at" if "graded_at" in available_cols else "''"
+    item_key_expr = "j.item_key" if "item_key" in available_cols else "''"
     enforce_story_components = {"story_cluster_id", "is_sealed_eval"} <= atom_cols
     blocked_stories: frozenset[str] = frozenset()
     story_roots: dict[str, str] = {}
@@ -190,12 +267,14 @@ def load_founder_single_examples(
         blocked_stories, story_roots = story_components(con)
         atom_select_extra = (
             "a.atom_id AS joined_atom_id, "
+            "a.raw_title AS atom_raw_title, "
             "a.story_cluster_id AS atom_story_cluster_id, "
             "a.is_sealed_eval AS atom_is_sealed_eval,"
         )
     else:
         atom_select_extra = (
             "a.atom_id AS joined_atom_id, "
+            "a.raw_title AS atom_raw_title, "
             "NULL AS atom_story_cluster_id, "
             "0 AS atom_is_sealed_eval,"
         )
@@ -232,14 +311,13 @@ def load_founder_single_examples(
         if grader_id is not None and row_grader != grader_id:
             continue
         atom_id = str(r["atom_id"] or "").strip()
-        if not atom_id:
+        if not atom_id or not r["joined_atom_id"]:
             continue
         split_component_id = ""
         if enforce_story_components:
             atom_sc = str(r["atom_story_cluster_id"] or "").strip()
             if (
-                not r["joined_atom_id"]
-                or r["atom_is_sealed_eval"] != 0
+                r["atom_is_sealed_eval"] != 0
                 or not atom_sc
                 or atom_sc in blocked_stories
             ):
@@ -250,6 +328,9 @@ def load_founder_single_examples(
             continue
         title = _extract_verified_shown_title(r["shown_text_json"])
         if not title:
+            continue
+        atom_raw_title = str(r["atom_raw_title"] or "").strip()
+        if atom_raw_title and title != atom_raw_title:
             continue
         cat = str(r["category"] or r["llm_sport_category"] or "").strip()
         raw_valid.append(

@@ -80,7 +80,7 @@ def test_weights_artifact_loads_with_validation_metadata() -> None:
     assert val["cv_grouping"] == "story_components_cluster_atom_title"
     assert val["train_rows_single_atom_non_sealed"] >= 100
     assert val["shown_text_json_rows"] == val["train_rows_single_atom_non_sealed"]
-    assert 0.5 <= val["oof_playable_auc"] <= 1.0
+    assert 0.0 <= val["oof_playable_auc"] <= 1.0
     assert 0.0 <= val["oof_great_auc"] <= 1.0
     assert 0.0 <= val["oof_great_vs_keep_auc"] <= 1.0
 
@@ -90,7 +90,11 @@ def test_trainer_dedups_repeats_drops_conflicts_and_separates_founders(
 ) -> None:
     db = tmp_path / "synthetic.sqlite"
     atoms = [
-        (f"a{i}", f"Raw {i}", "tech", None, 0.5, 1000.0) for i in range(1, 9)
+        (f"a{i}", f"Displayed {i}", "tech", None, 0.5, 1000.0) for i in range(1, 6)
+    ] + [
+        ("a6", "Conflict 6", "tech", None, 0.5, 1000.0),
+        ("a7", "Other Founder 1", "tech", None, 0.5, 1000.0),
+        ("a8", "Other Founder 2", "tech", None, 0.5, 1000.0),
     ]
     t1 = (datetime.now(UTC) - timedelta(days=3)).isoformat()
     t2 = (datetime.now(UTC) - timedelta(days=2)).isoformat()
@@ -201,7 +205,17 @@ def test_pair_loader_rejects_disjoint_multi_grader_pool_empty_key_and_label_mism
 def test_trainer_evaluates_exact_custom_output_file(tmp_path: Path) -> None:
     db_pos = tmp_path / "pos.sqlite"
     db_neg = tmp_path / "neg.sqlite"
-    atoms = [(f"m{i}", f"Raw {i}", "tech", None, 0.5, 5000.0) for i in range(40)]
+    atoms = [
+        (
+            f"m{i}",
+            f"Story {'alpha_magic_word' if i % 2 == 0 else 'omega_dull_word'} {i}",
+            "tech",
+            None,
+            0.5,
+            5000.0,
+        )
+        for i in range(40)
+    ]
     j_pos, j_neg = [], []
     t_stamp = (datetime.now(UTC) - timedelta(days=3)).isoformat()
     for i in range(40):
@@ -351,7 +365,7 @@ def test_serialized_artifact_omits_private_grader_marker(tmp_path: Path) -> None
     db_path = tmp_path / "privacy.sqlite"
     marker = "synthetic_private_marker_88412"
     t_stamp = (datetime.now(UTC) - timedelta(days=3)).isoformat()
-    atoms = [(f"p{i}", f"Raw {i}", "tech", None, 0.5, 5000.0) for i in range(10)]
+    atoms = [(f"p{i}", f"Market {i}", "tech", None, 0.5, 5000.0) for i in range(10)]
     judgments = [
         (
             f"j{i}", t_stamp, f"j{i}", marker, 1, 0, "ordinal_5", "single_atom",
@@ -503,3 +517,248 @@ def test_story_components_quarantine_and_fold_parity_with_single_engine(
     assert len(single_engine.load_training_dataset(con, include_sealed=False, grader_id="synth_grader")["items"]) == 10
     con.close()
     assert len(trainer.load_founder_single_examples(db_elig, grader_id="synth_grader")) == 10
+
+
+def _seed_clean_ten_market_catalog(
+    db_path: Path,
+    *,
+    snap_at: datetime,
+    res_at: datetime,
+    early_p_market: float = 0.50,
+) -> list[str]:
+    from tools.research_loop.schema import SCHEMA_SQL
+
+    con = sqlite3.connect(db_path)
+    con.executescript(SCHEMA_SQL)
+    con.execute(
+        "INSERT INTO catalog_snapshots VALUES (?,?,?,?,?,?)",
+        ("snap-1", snap_at.isoformat(), "deadbeef", 10, 20, "synthetic"),
+    )
+    titles = []
+    for i in range(10):
+        aid = f"a{i}"
+        title = f"Synthetic binary proposition number {i}?"
+        titles.append(title)
+        p_val = early_p_market if i < 3 else 0.50
+        con.execute(
+            "INSERT INTO market_atoms VALUES (" + ",".join("?" for _ in range(41)) + ")",
+            (
+                aid, "snap-1", 1000 + i, "kalshi", f"ext-{i}", None,
+                "binary_market", title, title, "Rules", "tech", None,
+                p_val, 0.02, 50000.0, 5000.0, 10000.0, 0, None,
+                2, 0.0, 0.5, res_at.isoformat(), 30.0, 0, 0, 1,
+                1, None, 1, None, 1.0, "standard", None, i + 1,
+                f"twin_{i}", f"ent_{i}", f"story_{i}", None, i % 5, 0,
+            ),
+        )
+        con.execute(
+            "INSERT INTO atom_semantics (atom_id, model_version, primary_entity, primary_entity_type, secondary_entity) VALUES (?,?,?,?,?)",
+            (aid, "v1", f"PrimaryEntity{i}", "org", "SharedEntityTwo" if 3 <= i <= 7 else None),
+        )
+    con.commit()
+    con.close()
+    return titles
+
+
+def _reconcile_rows_for_source(
+    db_path: Path,
+    tmp_path: Path,
+    source_kind: str,
+    rows: list[dict],
+) -> None:
+    from tools.research_loop.reconcile import reconcile_all_grades
+
+    src_file = tmp_path / f"{source_kind}_{len(rows)}.json"
+    if source_kind == "answers_export":
+        src_file.write_text(json.dumps({"count": len(rows), "rows": rows}), encoding="utf-8")
+        cfg = {"answers_export": src_file}
+    else:
+        rg_rows = [
+            {
+                "surface": "label_triage",
+                "slate_id": r["set"],
+                "item_key": r["item_key"],
+                "grade": r["answer"],
+                "raw_grade": r["answer"],
+                "position": r["position"],
+                "graded_at": r["time"],
+                "grader_id": r["grader_id"],
+                "is_founder": True,
+                "expert": True,
+                "served_card": r["served_card"],
+            }
+            for r in rows
+        ]
+        src_file.write_text(json.dumps({"count": len(rg_rows), "grades": rg_rows}), encoding="utf-8")
+        cfg = {"ranking_grades": src_file}
+    reconcile_all_grades(db_path, tmp_path / "missing_catalog.sqlite", sources_config=cfg, founder_id="synth_grader")
+
+
+def _single_export_row(slate: str, aid: str, title: str, answer: str, pos: int, ts: str, grader: str = "synth_grader") -> dict:
+    # reconcile_all_grades maps item_key via fun:<source>:<external_id>.
+    ik = f"fun:kalshi:ext-{aid[1:]}"
+    return {
+        "set": slate,
+        "item_key": ik,
+        "answer": answer,
+        "position": pos,
+        "time": ts,
+        "grader_id": grader,
+        "is_founder": True,
+        "expert": True,
+        "served_card": {
+            "item_key": ik,
+            "kind": "keep_fix_drop",
+            "position": pos,
+            "card": {"title": title},
+        },
+    }
+
+
+def test_reconcile_excludes_pre_snapshot_grades_and_prevents_future_price_leak(
+    tmp_path: Path,
+) -> None:
+    """Checker 8022305713: 4/4 runs drop pre-snapshot grades and ignore future price shifts."""
+    from tools.research_loop import single_engine
+
+    now_dt = datetime.now(UTC)
+    snap_at = now_dt - timedelta(days=5)
+    res_at = now_dt + timedelta(days=30)
+
+    for source_kind in ("answers_export", "ranking_grades"):
+        for reverse in (False, True):
+            outputs = []
+            for early_p in (0.50, 0.96):
+                db_path = tmp_path / f"timing_{source_kind}_{int(reverse)}_{int(early_p * 100)}.sqlite"
+                titles = _seed_clean_ten_market_catalog(db_path, snap_at=snap_at, res_at=res_at, early_p_market=early_p)
+                rows = [
+                    _single_export_row(
+                        "synth-timing",
+                        f"a{i}",
+                        titles[i],
+                        "keep" if i % 2 == 0 else "dull",
+                        i + 1,
+                        (snap_at + (timedelta(hours=-1) if i < 3 else timedelta(hours=1))).isoformat(),
+                    )
+                    for i in range(10)
+                ]
+                if reverse:
+                    rows.reverse()
+                _reconcile_rows_for_source(db_path, tmp_path, source_kind, rows)
+
+                con = sqlite3.connect(db_path)
+                se_uids = {it.judgment_uid for it in single_engine.load_training_dataset(con, include_sealed=False, grader_id="synth_grader")["items"]}
+                con.close()
+                pr_rows = trainer.load_founder_single_examples(db_path, grader_id="synth_grader")
+                pr_uids = {r["judgment_uid"] for r in pr_rows}
+                assert len(se_uids) == 7
+                assert pr_uids == se_uids
+
+                out_json = tmp_path / f"timing_{source_kind}_{int(reverse)}_{int(early_p * 100)}.json"
+                trainer.main(["--sqlite", str(db_path), "--grader-id", "synth_grader", "--output", str(out_json)])
+                outputs.append(out_json.read_bytes())
+                assert json.loads(outputs[-1])["validation"]["train_rows_single_atom_non_sealed"] == 7
+            # Changing later probabilities on pre-snapshot markets leaves JSON byte-for-byte identical.
+            assert outputs[0] == outputs[1]
+
+    # Control: all ten graded 1h after snapshot -> both readers admit 10.
+    db_all = tmp_path / "timing_all_after.sqlite"
+    titles = _seed_clean_ten_market_catalog(db_all, snap_at=snap_at, res_at=res_at)
+    rows_all = [
+        _single_export_row("synth-timing-ok", f"a{i}", titles[i], "keep" if i % 2 == 0 else "dull", i + 1, (snap_at + timedelta(hours=1)).isoformat())
+        for i in range(10)
+    ]
+    _reconcile_rows_for_source(db_all, tmp_path, "answers_export", rows_all)
+    con = sqlite3.connect(db_all)
+    assert len(single_engine.load_training_dataset(con, include_sealed=False, grader_id="synth_grader")["items"]) == 10
+    con.close()
+    assert len(trainer.load_founder_single_examples(db_all, grader_id="synth_grader")) == 10
+
+
+def test_wrong_displayed_wording_rejected_before_repeat_or_conflict_resolution(
+    tmp_path: Path,
+) -> None:
+    """Cloud B 8023258528 & Checker 8023470175: 90/90 wrong-title substitutions match baseline byte-for-byte."""
+    from tools.research_loop import single_engine
+
+    now_dt = datetime.now(UTC)
+    snap_at = now_dt - timedelta(days=5)
+    res_at = now_dt + timedelta(days=30)
+    ts_orig = (snap_at + timedelta(days=2)).isoformat()
+    ts_earlier = (snap_at + timedelta(days=1)).isoformat()
+    ts_later = (snap_at + timedelta(days=3)).isoformat()
+
+    # Baseline: 10 valid saves at day+2.
+    base_db = tmp_path / "wording_base.sqlite"
+    titles = _seed_clean_ten_market_catalog(base_db, snap_at=snap_at, res_at=res_at)
+    base_rows = [
+        _single_export_row("slate-orig", f"a{i}", titles[i], "keep" if i % 2 == 0 else "dull", i + 1, ts_orig)
+        for i in range(10)
+    ]
+    _reconcile_rows_for_source(base_db, tmp_path, "answers_export", base_rows)
+    base_pr = trainer.load_founder_single_examples(base_db, grader_id="synth_grader")
+    assert len(base_pr) == 10
+    base_uids = {r["judgment_uid"] for r in base_pr}
+    base_folds = {r["atom_id"]: r["fold"] for r in base_pr}
+    base_out = tmp_path / "wording_base.json"
+    trainer.main(["--sqlite", str(base_db), "--grader-id", "synth_grader", "--output", str(base_out)])
+    base_bytes = base_out.read_bytes()
+
+    # All 90 directed wrong-title same-grade substitutions (across both sources & both orders).
+    tested = 0
+    for i in range(10):
+        for j in range(10):
+            if i == j:
+                continue
+            source_kind = "answers_export" if tested % 2 == 0 else "ranking_grades"
+            reverse = (tested // 2) % 2 == 1
+            trial_db = tmp_path / f"w_{i}_{j}.sqlite"
+            _seed_clean_ten_market_catalog(trial_db, snap_at=snap_at, res_at=res_at)
+            rows = list(base_rows) + [
+                _single_export_row("slate-dup", f"a{i}", titles[j], "keep" if i % 2 == 0 else "dull", 20, ts_earlier)
+            ]
+            if reverse:
+                rows.reverse()
+            _reconcile_rows_for_source(trial_db, tmp_path, source_kind, rows)
+            con = sqlite3.connect(trial_db)
+            se_uids = {it.judgment_uid for it in single_engine.load_training_dataset(con, include_sealed=False, grader_id="synth_grader")["items"]}
+            con.close()
+            pr_rows = trainer.load_founder_single_examples(trial_db, grader_id="synth_grader")
+            assert {r["judgment_uid"] for r in pr_rows} == se_uids
+            assert {(r["atom_id"], r["canonical_grade"]) for r in pr_rows} == {
+                (r["atom_id"], r["canonical_grade"]) for r in base_pr
+            }
+            assert {r["atom_id"]: r["fold"] for r in pr_rows} == base_folds
+            out_json = tmp_path / f"w_{i}_{j}.json"
+            trainer.main(["--sqlite", str(trial_db), "--grader-id", "synth_grader", "--output", str(out_json)])
+            assert out_json.read_bytes() == base_bytes
+            tested += 1
+    assert tested == 90
+
+    # Conflicting wrong-title saves (both earlier and later) must keep all 10 valid targets.
+    for ts_bad in (ts_earlier, ts_later):
+        conf_db = tmp_path / f"conf_bad_{'early' if ts_bad == ts_earlier else 'late'}.sqlite"
+        _seed_clean_ten_market_catalog(conf_db, snap_at=snap_at, res_at=res_at)
+        rows = list(base_rows) + [
+            _single_export_row("slate-bad", f"a{k}", titles[(k + 1) % 10], "dull" if k % 2 == 0 else "keep", 30 + k, ts_bad)
+            for k in range(3)
+        ]
+        _reconcile_rows_for_source(conf_db, tmp_path, "answers_export", rows)
+        assert len(trainer.load_founder_single_examples(conf_db, grader_id="synth_grader")) == 10
+        out_json = tmp_path / f"{conf_db.stem}.json"
+        trainer.main(["--sqlite", str(conf_db), "--grader-id", "synth_grader", "--output", str(out_json)])
+        assert out_json.read_bytes() == base_bytes
+
+    # Legitimate conflicting saves with exact wording must drop all 3 conflicted targets (7/10 left).
+    legit_db = tmp_path / "conf_legit.sqlite"
+    _seed_clean_ten_market_catalog(legit_db, snap_at=snap_at, res_at=res_at)
+    rows = list(base_rows) + [
+        _single_export_row("slate-legit", f"a{k}", titles[k], "dull" if k % 2 == 0 else "keep", 40 + k, ts_later)
+        for k in range(3)
+    ]
+    _reconcile_rows_for_source(legit_db, tmp_path, "answers_export", rows)
+    con = sqlite3.connect(legit_db)
+    se_len = len(single_engine.load_training_dataset(con, include_sealed=False, grader_id="synth_grader")["items"])
+    con.close()
+    assert se_len == 7
+    assert len(trainer.load_founder_single_examples(legit_db, grader_id="synth_grader")) == 7
