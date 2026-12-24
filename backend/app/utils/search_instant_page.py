@@ -23,7 +23,6 @@ import unicodedata
 from datetime import UTC, datetime
 
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
-from app.utils.futures_market_snapshot import outcome_prints_a_price
 from app.utils.instant_answer_ranking import _SHORT, Candidate, rank_instant_answers
 from app.utils.market_label_normalization import rewrite_venue_league_vocabulary
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
@@ -211,6 +210,22 @@ def _sport_cohort(item: object) -> str:
     return ""
 
 
+def _orm_outcome_prints_a_price(outcome: object) -> bool:
+    """Mirror ``futures_market_snapshot.outcome_prints_a_price`` without cyclic import."""
+    try:
+        inst_dict = outcome.__dict__
+    except AttributeError:
+        return False
+    value = inst_dict.get("current_probability")
+    if value is None:
+        return False
+    try:
+        float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def _decided_band(item: object) -> int:
     """Match events.py::_search_board_decided_band (0=contested, 1/2/3=decided)."""
     printed: list[float] = []
@@ -244,7 +259,7 @@ def _decided_band(item: object) -> int:
                 except (TypeError, ValueError):
                     return 0
             else:
-                if not outcome_prints_a_price(o):
+                if not _orm_outcome_prints_a_price(o):
                     continue
                 try:
                     p = float(_item_field(o, "current_probability"))
