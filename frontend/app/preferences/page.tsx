@@ -1,11 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import Link from "next/link";
 import useSWR from "swr";
 import { useAuthContext } from "@/components/AuthProvider";
 import { useRouter } from "next/navigation";
+import {
+  accessLevelMeets,
+  hasStoredAccountSession,
+  probeAccessSession,
+  type AdminAccessLevel,
+} from "@/lib/adminAccountSession";
+import { adminFetchJSON } from "@/lib/adminFetch";
+import { BACKEND_AUTH_KEY } from "@/lib/firebase";
+import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import {
   fetchEventsByIdsSettled,
   fetchFuturesByIdsSettled,
@@ -115,6 +124,31 @@ export default function PreferencesPage() {
   } = useCategoryInterests();
   const [showFineTune, setShowFineTune] = useState(false);
   const [showSignInModal, setShowSignInModal] = useState(false);
+  const [accessLevel, setAccessLevel] = useState<AdminAccessLevel | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setAccessLevel(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const session = await probeAccessSession({
+        hasStoredSession: () =>
+          Boolean(user?.uid) ||
+          hasStoredAccountSession(SIGNED_IN_MARKER, BACKEND_AUTH_KEY),
+        getToken: async () =>
+          (await import("@/lib/firebase")).getIdTokenAfterAuthReady(),
+        whoami: (token) => adminFetchJSON("/api/admin/access-levels/me", token),
+      });
+      if (!cancelled) {
+        setAccessLevel(session?.accessLevel ?? null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, user?.uid]);
 
   // Pinned events
   const { pinnedIds, isPinned, togglePin, isMaxReached } = usePinnedEvents();
@@ -482,6 +516,30 @@ export default function PreferencesPage() {
               <p className="text-xs text-text-secondary">{user.email}</p>
             </div>
           </div>
+
+          {(accessLevelMeets(accessLevel, "labeler") ||
+            accessLevelMeets(accessLevel, "admin")) && (
+            <div className="flex gap-2 mb-2" data-testid="preferences-role-shortcuts">
+              {accessLevelMeets(accessLevel, "labeler") && (
+                <Link
+                  href="/grade"
+                  data-testid="preferences-grade-link"
+                  className="flex-1 text-center py-2 text-xs font-semibold text-kit-accent bg-accent-brand/10 border border-surface-border rounded-lg hover:bg-surface-elevated transition-colors"
+                >
+                  Grade cards
+                </Link>
+              )}
+              {accessLevelMeets(accessLevel, "admin") && (
+                <Link
+                  href="/admin"
+                  data-testid="preferences-admin-link"
+                  className="flex-1 text-center py-2 text-xs font-semibold text-text-primary border border-surface-border rounded-lg hover:bg-surface-elevated transition-colors"
+                >
+                  Admin
+                </Link>
+              )}
+            </div>
+          )}
 
           <div className="flex gap-2">
             <Link

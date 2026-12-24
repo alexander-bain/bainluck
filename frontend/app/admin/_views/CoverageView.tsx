@@ -1,12 +1,132 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useMemo, useState } from "react";
+import Link from "next/link";
 import useSWR from "swr";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
 import PageHeader from "@/components/admin/PageHeader";
 import PickResults from "@/components/admin/PickResults";
+
+interface LabelBatchRow {
+  batch_id: string;
+  title?: string;
+  total_items?: number;
+  completed_count?: number;
+  record_only?: boolean;
+  unavailable_reason?: string | null;
+}
+
+interface LabelBatchesAnswer {
+  batches?: LabelBatchRow[];
+}
+
+function YourGradingQueue() {
+  const { secret } = useAdminAuth();
+  const { data, error, isLoading } = useSWR<LabelBatchesAnswer>(
+    secret ? ["your-grading-queue", secret] : null,
+    () =>
+      adminFetchJSON<LabelBatchesAnswer>(
+        "/api/admin/ranking/label/batches?cu_inbox=1&fun_compare=1",
+        secret,
+      ),
+  );
+
+  const waiting = (data?.batches ?? []).filter(
+    (b) =>
+      b &&
+      !b.record_only &&
+      !b.unavailable_reason &&
+      typeof b.total_items === "number" &&
+      b.total_items > 0 &&
+      (b.completed_count ?? 0) < b.total_items,
+  );
+
+  return (
+    <section
+      aria-label="Your grading queue"
+      data-testid="your-grading-queue"
+      className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-bold text-text-primary">Your grading queue</h2>
+        {!isLoading && !error && (
+          <span className="text-xs font-medium text-text-secondary">
+            {waiting.length === 0
+              ? "All caught up"
+              : `${waiting.length} ${waiting.length === 1 ? "batch" : "batches"} waiting`}
+          </span>
+        )}
+      </div>
+
+      {isLoading && <p className="text-sm text-text-muted">Checking your assigned batches…</p>}
+      {error && !data && (
+        <p role="alert" className="text-sm text-accent-danger">
+          Could not check your grading queue. {adminErrorSummary(error)}
+        </p>
+      )}
+
+      {data && waiting.length === 0 && (
+        <p className="text-sm text-text-secondary-strong">
+          You’re all caught up — no assigned batches waiting on you.
+        </p>
+      )}
+
+      {waiting.length > 0 && (
+        <ul className="divide-y divide-surface-border rounded-lg border border-surface-border bg-surface-elevated">
+          {waiting.map((batch) => {
+            const total = batch.total_items ?? 0;
+            const done = batch.completed_count ?? 0;
+            const left = Math.max(0, total - done);
+            return (
+              <li
+                key={batch.batch_id}
+                className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-text-primary truncate">
+                    {batch.title || batch.batch_id}
+                  </p>
+                  <p className="text-xs text-text-secondary">
+                    {left} left ({done} of {total} done)
+                  </p>
+                </div>
+                <Link
+                  href={`/grade/label?batch=${encodeURIComponent(batch.batch_id)}`}
+                  className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg bg-accent-brand/10 px-3 text-xs font-semibold text-kit-accent hover:bg-surface-card transition-colors"
+                >
+                  Grade now
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <div className="flex flex-wrap gap-2 pt-1">
+        <Link
+          href="/grade"
+          className="inline-flex min-h-[36px] items-center rounded-lg border border-surface-border bg-surface-elevated px-3 text-xs font-medium text-text-primary hover:bg-surface-card transition-colors"
+        >
+          Play a live pair round
+        </Link>
+        <Link
+          href="/admin/access"
+          className="inline-flex min-h-[36px] items-center rounded-lg border border-surface-border bg-surface-elevated px-3 text-xs font-medium text-text-primary hover:bg-surface-card transition-colors"
+        >
+          Invite Friends &amp; Family
+        </Link>
+        <Link
+          href="/grade/label"
+          className="inline-flex min-h-[36px] items-center rounded-lg border border-surface-border px-3 text-xs font-medium text-text-secondary hover:bg-surface-elevated transition-colors"
+        >
+          Grading inbox
+        </Link>
+      </div>
+    </section>
+  );
+}
 
 const VERDICT_COLORS: Record<string, string> = {
   love: "bg-accent-live",
@@ -381,73 +501,97 @@ export default function CoverageView() {
 
   return (
     <div className="space-y-6 max-w-5xl">
+      <YourGradingQueue />
+
       <PickResults />
 
-      <div className="flex items-center justify-between flex-wrap gap-2 border-t border-surface-border pt-6">
-        <PageHeader
-          as="h2"
-          question="Have we graded enough of everything?"
-          status={status}
-          summary={
-            isLoading
-              ? "Loading..."
-              : error
-                ? adminErrorSummary(error)
-                : `${data?.total_reviewed ?? 0} grades`
-          }
-          ideal="At least 50 grades in every queue, and every queue still has cards to grade."
-        />
-        <div className="flex items-center gap-1">
-          {WINDOW_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              aria-pressed={window === opt.value}
-              onClick={() => setWindow(opt.value)}
-              className={`min-h-[36px] text-xs px-3 rounded-full border transition-colors ${
-                window === opt.value
-                  ? "bg-accent-brand/10 border-kit-accent text-kit-accent"
-                  : "bg-surface-card border-surface-border text-text-secondary-strong hover:bg-surface-elevated"
-              }`}
+      <details
+        data-testid="retired-feed-diagnostics"
+        className="rounded-xl border border-surface-border bg-surface-card p-4"
+      >
+        <summary className="cursor-pointer text-sm font-medium text-text-secondary">
+          Archived single-card feed diagnostics (retired tool — no grading needed)
+        </summary>
+        <div className="mt-4 space-y-6 border-t border-surface-border pt-4">
+          <p className="text-xs text-text-secondary-strong">
+            These rolling 200-card feed samples belong to the retired single-card labeling tool and
+            always show ~200 ungraded cards. Nothing here is assigned to you.{" "}
+            <Link
+              href="/admin/discover-quality?tab=review"
+              className="font-medium text-kit-accent hover:underline"
             >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
+              Open live Review tab
+            </Link>
+            .
+          </p>
 
-      {isLoading && (
-        <div className="text-sm text-text-muted animate-pulse">
-          Loading coverage data...
-        </div>
-      )}
-
-      {data && (
-        <>
-          {/* Verdict summary cards */}
-          <VerdictSummary verdicts={data.by_verdict} />
-
-          {/* Insufficient strata warning */}
-          <InsufficientWarning strata={data.insufficient_strata} />
-
-          {/* Stratum heatmap */}
-          <StratumHeatmap data={data.by_stratum} />
-
-          {/* Queue health + reviewer progress side by side */}
-          <div className="grid md:grid-cols-2 gap-4">
-            <QueueHealth data={data.queue_health} />
-            <ReviewerProgress data={data.reviewer_progress} />
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <PageHeader
+              as="h2"
+              question="Have we graded enough of everything?"
+              status={status}
+              summary={
+                isLoading
+                  ? "Loading..."
+                  : error
+                    ? adminErrorSummary(error)
+                    : `${data?.total_reviewed ?? 0} grades`
+              }
+              ideal="At least 50 grades in every queue, and every queue still has cards to grade."
+            />
+            <div className="flex items-center gap-1">
+              {WINDOW_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={window === opt.value}
+                  onClick={() => setWindow(opt.value)}
+                  className={`min-h-[36px] text-xs px-3 rounded-full border transition-colors ${
+                    window === opt.value
+                      ? "bg-accent-brand/10 border-kit-accent text-kit-accent"
+                      : "bg-surface-card border-surface-border text-text-secondary-strong hover:bg-surface-elevated"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {/* Category heatmap */}
-          <CategoryHeatmap data={data.by_category} />
+          {isLoading && (
+            <div className="text-sm text-text-muted animate-pulse">
+              Loading coverage data...
+            </div>
+          )}
 
-          <div className="text-xs text-text-muted text-right">
-            Generated{" "}
-            {new Date(data.generated_at).toLocaleTimeString()}
-          </div>
-        </>
-      )}
+          {data && (
+            <>
+              {/* Verdict summary cards */}
+              <VerdictSummary verdicts={data.by_verdict} />
+
+              {/* Insufficient strata warning */}
+              <InsufficientWarning strata={data.insufficient_strata} />
+
+              {/* Stratum heatmap */}
+              <StratumHeatmap data={data.by_stratum} />
+
+              {/* Queue health + reviewer progress side by side */}
+              <div className="grid md:grid-cols-2 gap-4">
+                <QueueHealth data={data.queue_health} />
+                <ReviewerProgress data={data.reviewer_progress} />
+              </div>
+
+              {/* Category heatmap */}
+              <CategoryHeatmap data={data.by_category} />
+
+              <div className="text-xs text-text-muted text-right">
+                Generated{" "}
+                {new Date(data.generated_at).toLocaleTimeString()}
+              </div>
+            </>
+          )}
+        </div>
+      </details>
     </div>
   );
 }
