@@ -145,16 +145,21 @@ final class FuturesDetailLargerText12312Tests: XCTestCase {
         .environment(\.horizontalSizeClass, .compact)
         .environment(\.colorScheme, .light)
 
-        // The picture holds the top of a page that scrolls. #14887 put a title, the range in words and
-        // three choices over an empty chart, so the second row starts lower at this text size.
-        let sectionsImg = try await renderAX5(root: sectionsRoot, width: 390, height: 3400) {
+        // Two pictures of a page that scrolls: its top, and the page scrolled down. #14887 put a title,
+        // the range in words and three choices over an empty chart, so at this text size the second row
+        // starts below the first picture. One taller picture stays blank: the simulator draws nothing
+        // over 8,192 px, about 2,700 pt at 3x.
+        let sectionsImg = try await renderAX5(root: sectionsRoot, width: 390, height: 2600) {
+            viewModel.setVisible(false)
+        }
+        let lowerImg = try await renderAX5(root: sectionsRoot, width: 390, height: 2600, scrolledDown: 2000) {
             viewModel.setVisible(false)
         }
         if FileManager.default.fileExists(atPath: "/tmp/bf-12312-futures-renders/.capture"),
            let png = sectionsImg.pngData() {
             try png.write(to: URL(fileURLWithPath: "/tmp/bf-12312-futures-renders/futures-detail-sections-ax5-390.png"))
         }
-        let sectionsOCR = try ocrText(in: sectionsImg)
+        let sectionsOCR = try ocrText(in: sectionsImg) + " " + ocrText(in: lowerImg)
         for expected in ["SPORTS", "62%", "chance", "Harbor Falcons", "All Outcomes", "Bay Pelicans", "30%"] {
             XCTAssertTrue(sectionsOCR.contains(expected), "AX5 FuturesDetailView sections missing '\(expected)' in OCR: \(sectionsOCR)")
         }
@@ -165,6 +170,7 @@ final class FuturesDetailLargerText12312Tests: XCTestCase {
         root: V,
         width: CGFloat,
         height: CGFloat,
+        scrolledDown: CGFloat = 0,
         cleanup: () -> Void
     ) async throws -> UIImage {
         let size = CGSize(width: width, height: height)
@@ -181,6 +187,14 @@ final class FuturesDetailLargerText12312Tests: XCTestCase {
         host.view.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(75))
         host.view.layoutIfNeeded()
+        if scrolledDown > 0 {
+            let page = try XCTUnwrap(DailyGameAXTreeCall227.firstScrollView(in: host.view))
+            let end = max(0, page.contentSize.height + page.adjustedContentInset.bottom - page.bounds.height)
+            page.setContentOffset(CGPoint(x: 0, y: min(scrolledDown, end)), animated: false)
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(300))
+            host.view.layoutIfNeeded()
+        }
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2.0
