@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import useSWR from "swr";
 import { API_URL } from "@/lib/api";
@@ -28,8 +28,25 @@ export default function ComparisonShelf({ preview }: { preview: boolean }) {
   const { data, error } = useSWR([path, preview], () => readCards(preview), {
     refreshInterval: 60_000, shouldRetryOnError: false,
   });
-  const cards = data?.filter(card => card && Date.parse(card.expires_at) > Date.now());
-  if (error || !cards?.length) return null;
+  // SWR can reuse an unchanged response without rendering. The earliest
+  // contract close must still retire its card, even while a refresh is offline.
+  const [revision, recheck] = useReducer((value: number) => value + 1, 0);
+  const now = Date.now();
+  const cards = error ? [] : (data ?? []).filter(card => card && Date.parse(card.expires_at) > now);
+  const close = Math.min(...cards.map(card => Date.parse(card.expires_at)));
+  useEffect(() => {
+    if (!Number.isFinite(close)) return;
+    // Recheck distant deadlines in pieces to stay below the browser's delay limit.
+    const delay = Math.min(Math.max(0, close - Date.now()), 2_147_483_647);
+    const wake = window.setTimeout(recheck, delay);
+    document.addEventListener("visibilitychange", recheck);
+    return () => {
+      window.clearTimeout(wake);
+      document.removeEventListener("visibilitychange", recheck);
+    };
+  }, [close, revision]);
+
+  if (!cards.length) return null;
   return <Rail cards={cards} />;
 }
 

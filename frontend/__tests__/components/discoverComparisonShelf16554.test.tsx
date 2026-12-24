@@ -159,3 +159,22 @@ it("rounds a half step up even after floating point interpolation in USD million
   await mount("kit=1", [card]);
   expect(host.textContent).toContain("$45.68B – $51B");
 });
+
+it("retires a visible comparison when its first contract closes between price reads", async () => {
+  jest.useFakeTimers({ now: new Date("2028-01-01T00:00:00Z") });
+  try {
+    await mount("kit=1", [
+      { ...podium, expires_at: "2028-01-01T00:00:03Z" },
+      { ...movies, expires_at: "2028-01-01T00:00:08Z" },
+    ]);
+    expect(host.querySelectorAll("article")).toHaveLength(2);
+    await act(async () => { await jest.advanceTimersByTimeAsync(3_000); });
+    expect(host.querySelector("table")).toBeNull();
+    expect(host.querySelectorAll("article")).toHaveLength(1);
+    await act(async () => { await jest.advanceTimersByTimeAsync(5_000); });
+    expect(host.innerHTML).toBe("");
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
