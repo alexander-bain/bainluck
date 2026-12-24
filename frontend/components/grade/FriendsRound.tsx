@@ -134,7 +134,7 @@ function CurrentScreen({ round }: { round: Round }) {
       return (
         <Message title="That is the whole game" face>
           <p>
-            A round is six pairs, about two minutes. Sign in to save your picks and start a streak.
+            A round is up to six pairs, about two minutes. Sign in to save your picks and start a streak.
           </p>
           <SignIn round={round} />
         </Message>

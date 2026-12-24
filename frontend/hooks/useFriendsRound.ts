@@ -26,7 +26,7 @@ import { forgetLinkCode, takeLinkCode } from "@/lib/roundLink";
 /**
  * One friend's visit to `/grade` (#16556), from the link to the end of a round.
  *
- *   link → warm-up pair (never saved) → sign in → six pairs → the result
+ *   link → warm-up pair (never saved) → sign in → up to six pairs → the result
  *
  * Every screen is one value of `screen`, so two can never show at once.
  */

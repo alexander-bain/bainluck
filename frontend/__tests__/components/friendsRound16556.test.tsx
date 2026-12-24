@@ -222,6 +222,7 @@ it("goes from a link to a finished round, and saves only what belongs to an acco
   expect(paths()).toEqual(["open", "warm-up"]);
   expect(calls.every((c) => c.token === null)).toBe(true);
   expect(text()).toContain("Sign in to save your picks");
+  expect(text()).toContain("up to six pairs"); // a round can be as short as three
   await press("Continue with Google");
   expect(mockProviders).toEqual(["google"]);
   expect(calls[2]).toEqual({ path: "join", body: { token: CODE, seen: [91, 92] }, token: "token-of-someone" });

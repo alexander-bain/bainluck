@@ -1,7 +1,7 @@
 """The rules of a friends-and-family round (#16556): what is dealt and how it is scored.
 
-A round is six pairs. For each pair a person taps a guess on both cards, sees the
-answers, then says which card was more fun.
+A round is six pairs, or as few as three when good cards run short. For each pair a
+person taps a guess on both cards, sees the answers, then says which was more fun.
 
 Every card is one live public market. ``card_explore_policy`` treats a pair as a
 two-option card and has the last word on it, so this module holds no screen of its
