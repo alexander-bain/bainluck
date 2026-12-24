@@ -1,7 +1,9 @@
+import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight, Trophy } from "lucide-react";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { readerStamp } from "@/lib/readerClock";
+import { seasonClub } from "./seasonClubs";
 import styles from "./comparisons.module.css";
 import season from "./seasonTotals.module.css";
 
@@ -53,19 +55,36 @@ export function SeasonTotalsCard({ card }: { card: SeasonTotal }) {
       </div>
       <ul className={styles.rows + " " + season.teams}>
         {card.rows.map(row => {
+          const club = seasonClub(card.measure, row.name);
+          const label = club?.name ?? row.name;
           const band = formatProbabilityPercent(row.band_probability);
           const chance = formatProbabilityPercent(row.probability);
           return (
             <li key={row.market_id}>
               <Link
+                className={club ? season.withLogo : undefined}
                 prefetch={false}
                 href={`/futures/${row.market_id}`}
-                aria-label={`${row.name}, ${band} chance of ${row.low} to ${row.high} ${unit}, ` +
+                aria-label={`${label}, ${band} chance of ${row.low} to ${row.high} ${unit}, ` +
                   `${chance} chance of ${card.threshold} or more ${unit}`}
               >
-                <span className={styles.subject}>{row.name} <ArrowUpRight size={13} aria-hidden /></span>
-                <span className={styles.range}>{row.low}–{row.high} {unit} · {band}</span>
+                <span className={styles.subject + " " + season.label}>{label} <ArrowUpRight size={13} aria-hidden /></span>
+                <span className={styles.range + " " + season.label}>{row.low}–{row.high} {unit} · {band}</span>
                 <strong>{chance}</strong>
+                {club && (
+                  <Image
+                    unoptimized
+                    key={club.logo}
+                    className={season.crest}
+                    src={club.logo}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    width={30}
+                    height={30}
+                    onError={event => { event.currentTarget.hidden = true; }}
+                  />
+                )}
                 <span className={styles.track} aria-hidden>
                   <span className={styles.band}
                     style={{ left: position(row.low) + "%", right: 100 - position(row.high + 1) + "%" }} />
