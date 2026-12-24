@@ -151,6 +151,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import contextvars
 import json
 import logging
 import threading
@@ -210,6 +211,13 @@ RECHECK_AFTER_SECONDS = 3600
 #: The most that look-up may take. After that there is no copy and the reader
 #: runs the scan, as before.
 RECHECK_TIMEOUT_SECONDS = 2.0
+
+#: Set where a page is built behind its reader. Nobody waits there, and the page is
+#: saved for up to an hour, so a copy older than `RECHECK_AFTER_SECONDS` is not used:
+#: the search runs, as it did when no copy lived that long.
+NOBODY_WAITS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "season_market_discovery_nobody_waits", default=False
+)
 
 #: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
 #: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY` (and inside
@@ -380,6 +388,11 @@ def read_series_stale(
         return None
     key = stale_series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
     try:
+        if NOBODY_WAITS.get():
+            # The flag carries no date; what is left of its life tells its age.
+            age = STALE_SERIES_FOUND_TTL - client.pttl(key) / 1000
+            if age > RECHECK_AFTER_SECONDS:
+                return None
         raw = client.get(key)
     except Exception:
         return None
@@ -588,7 +601,7 @@ def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | 
     if client is None:
         return None
     key = stale_cache_key(sport_key, event_is_finished)
-    cached = _l1_read(client, key)
+    cached = None if NOBODY_WAITS.get() else _l1_read(client, key)
     if cached is not None:
         return cached
     try:
@@ -596,8 +609,10 @@ def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | 
     except Exception:
         return None
     decoded = decode_stale(raw)
-    if decoded and _age_seconds(raw, decoded) > RECHECK_AFTER_SECONDS:
-        decoded = _recheck(decoded, event_is_finished)
+    if decoded is not None and _age_seconds(raw, decoded) > RECHECK_AFTER_SECONDS:
+        if NOBODY_WAITS.get():
+            return None
+        decoded = _recheck(decoded, event_is_finished) if decoded else decoded
     if decoded is not None:
         stale_ttl = stale_ttl_for(decoded, event_is_finished)
         _l1_write(client, key, decoded, _read_l1_ttl_s(client, key, stale_ttl))

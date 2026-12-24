@@ -78,7 +78,9 @@ async def _warm_related_futures(
     from app.routes import events as events_route
     from app.tasks.base import get_task_session
     from app.utils import related_futures_cache as rfc
+    from app.utils import season_market_discovery as smd
 
+    smd.NOBODY_WAITS.set(True)  # no list older than an hour for the pages built here
     started = time.monotonic()
     now = datetime.now(timezone.utc)
     sync_rc = rc if rc is not None else await asyncio.to_thread(rfc.get_client)
@@ -189,7 +191,6 @@ async def _warm_related_futures(
         if remaining >= 3.0:
             try:
                 from app.models.models import Sport
-                from app.utils import season_market_discovery as smd
 
                 async with get_task_session() as sport_db:
                     sport_rows = (

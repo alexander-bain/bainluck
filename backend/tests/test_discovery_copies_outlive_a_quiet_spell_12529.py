@@ -156,11 +156,14 @@ class _League:
             and (m.status is None or m.status in _statuses(binds))
         )
 
-    async def read(self) -> set[str]:
-        """The names of the season markets one reader of the game gets."""
+    async def page(self) -> tuple[set[str], bool]:
+        """The names of the season markets one reader gets, and whether that page is saved."""
         async with self.door("reader")() as session:
-            body, *_ = await events_route._build_related_futures(101, session)
-        return {row["market_name"] for row in body["home_team_futures"]}
+            body, *_, saved = await events_route._build_related_futures(101, session)
+        return {row["market_name"] for row in body["home_team_futures"]}, saved
+
+    async def read(self) -> set[str]:
+        return (await self.page())[0]
 
 
 @pytest.fixture
@@ -289,6 +292,60 @@ async def test_the_first_and_the_next_reader_after_five_quiet_hours(
     _another_process()
     assert await league.read() == shown  # the reader who has to wait for the scan
     assert league.asked == [("reader", "scan")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("league", ["coming", "live", "finished"], indirect=True)
+@pytest.mark.parametrize(("quiet_hours", "saved"), [(0.5, True), (5, False)])
+async def test_a_page_with_a_list_from_before_the_quiet_hours_is_not_saved(
+    rc, league, behind, quiet_hours, saved
+):
+    """Saved, it would keep a market listed in those hours from every reader of this
+    game for as long as its page lives: an hour for a finished one."""
+    league.markets, listed_later = league.markets[:1], league.markets[1]
+    assert await league.page() == (WITHOUT_IT, True)
+    rc.now = START + quiet_hours * HOUR
+    league.markets.append(listed_later)
+
+    _another_process()
+    assert await league.page() == (WITHOUT_IT, saved)
+    await behind.pop(f"season_disc:icehockey_nhl:{int(league.event.status == 'completed')}")()
+
+    _another_process()
+    assert await league.page() == (BOTH, True)
+
+
+@pytest.mark.asyncio
+async def test_a_page_built_behind_its_reader_takes_todays_lists(rc, league, monkeypatch):
+    """Nobody waits for it, so it runs the search instead of using an old copy."""
+    league.markets, listed_later = league.markets[:1], league.markets[1]
+    await league.read()
+    rc.now = START + 5 * HOUR
+    league.markets.append(listed_later)
+    _another_process()
+
+    saved = AsyncMock()
+    monkeypatch.setattr(events_route, "_publish_related_futures", saved)
+    await asyncio.create_task(events_route._rebuild_related_futures(101))
+    body = saved.await_args.args[2]
+    assert {row["market_name"] for row in body["home_team_futures"]} == BOTH
+    assert ("behind", "scan") in league.asked
+    assert smd.NOBODY_WAITS.get() is False  # only in the task that builds behind
+
+
+@pytest.mark.parametrize("ids", [[11, 12], []])
+@pytest.mark.parametrize(("quiet_hours", "used"), [(0.5, True), (5, False)])
+def test_where_nobody_waits_only_a_copy_younger_than_an_hour_is_used(rc, ids, quiet_hours, used):
+    smd.write("icehockey_nhl", True, ids)
+    smd.write_series("icehockey_nhl", True, False, (7,))
+    rc.now = START + quiet_hours * HOUR
+    _another_process()
+    reset = smd.NOBODY_WAITS.set(True)
+    try:
+        assert smd.read_stale("icehockey_nhl", True) == (ids if used else None)
+        assert smd.read_series_stale("icehockey_nhl", True, (7,)) is (False if used else None)
+    finally:
+        smd.NOBODY_WAITS.reset(reset)
 
 
 @pytest.mark.asyncio
