@@ -28,7 +28,9 @@ _PAIRED_REGISTER_PATH = _DATA_DIR / "groupings" / "paired_metric_register.json"
 _YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _TRAILING_YEAR_RE = re.compile(r"\s*\(((?:19|20)\d{2})\)\s*$")
 _ENTITY_KEY_YEAR_RE = re.compile(r"-((?:19|20)\d{2})$")
-_VERIFIED_SUBJECT_YEAR_RE = re.compile(r"\(((?:19|20)\d{2})(?:\s+film)?\)", re.IGNORECASE)
+_VERIFIED_SUBJECT_YEAR_RE = re.compile(
+    r"\(((?:19|20)\d{2})(?:\s+film)?\)", re.IGNORECASE
+)
 
 _FILM_MARKET_RE = re.compile(
     r"\b(movie|movies|film|films|box\s+office|highest[\s-]+grossing|"
@@ -192,6 +194,30 @@ def _load_film_poster_index() -> dict[str, tuple[FilmPosterCandidate, ...]]:
     return {key: tuple(by_url.values()) for key, by_url in buckets.items()}
 
 
+def lookup_award_poster_art(title: str, *, film_year: int) -> dict[str, str] | None:
+    """Only a full registered title and a uniquely dated, upright poster.
+
+    Award subjects have no explicit film year. Never shorten titles here.
+    A translated alias can inherit the date of the exact same poster file.
+    """
+    index = _load_film_poster_index()
+    # The general film lookup can discard punctuation and non-Latin words.
+    # A ceremony alone is too weak to disambiguate a shortened name.
+    matches = index.get(" ".join(title.lower().split()), ())
+    if len(matches) != 1:
+        return None
+    url = matches[0].url
+    years = {
+        candidate.year
+        for entries in index.values()
+        for candidate in entries
+        if candidate.url == url and candidate.year is not None
+    }
+    if years != {film_year}:
+        return None
+    return {"kind": "tmdb_poster", "url": url, "detail": str(film_year)}
+
+
 def lookup_film_poster_art(
     title: str | None,
     *,
@@ -225,9 +251,7 @@ def lookup_film_poster_art(
         return None
 
     if effective_year is not None:
-        filtered = [
-            c for c in candidates if c.year is None or c.year == effective_year
-        ]
+        filtered = [c for c in candidates if c.year is None or c.year == effective_year]
         if not filtered:
             return None
         exact_year = [c for c in filtered if c.year == effective_year]
