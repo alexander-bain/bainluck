@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +28,17 @@ WEIGHTS_PATH = (
     / "live_taste_weights_v1.json"
 )
 HASH_BUCKETS = 512
+LIVE_TASTE_SCORING_ENABLED_ENV = "LIVE_TASTE_SCORING_ENABLED"
+
+
+def is_live_taste_scoring_enabled() -> bool:
+    """Return True only when live taste reranking is explicitly enabled via env."""
+    return os.getenv(LIVE_TASTE_SCORING_ENABLED_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 # Broadly recognized household people, companies, franchises, leagues, awards, and topics.
 # Used as a continuous familiarity feature (NOT a filter or allowlist).
@@ -95,8 +107,6 @@ _HOUSEHOLD_ENTITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("free_trial", re.compile(r"\bfree trial\b", re.IGNORECASE)),
     ("delivery", re.compile(r"\bdelivery\b", re.IGNORECASE)),
 )
-
-_HOUSEHOLD_ENTITY_MAP: dict[str, re.Pattern[str]] = dict(_HOUSEHOLD_ENTITY_PATTERNS)
 
 _HEADLINE_AWARD_RE = re.compile(
     r"\b(?:best picture|best film|best director|leading actor|leading actress|"
@@ -262,6 +272,7 @@ def load_weights() -> dict[str, Any]:
             if isinstance(data, dict) and isinstance(data.get("feature_weights"), dict):
                 return data
     except (OSError, ValueError, TypeError):
+        # Unreadable or malformed weights JSON; fall back safely to _DEFAULT_WEIGHTS.
         pass
     return _DEFAULT_WEIGHTS
 

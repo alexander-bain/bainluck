@@ -6,6 +6,7 @@ LLM calls so they are safe on request paths and in offline/cloud batch jobs.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from dataclasses import replace
@@ -29,10 +30,13 @@ from app.utils.graded_card import (
     rendered_percent,
 )
 from app.utils.live_taste_model import (
+    is_live_taste_scoring_enabled,
     reciprocal_mention_details,
     score_pair_taste,
     score_standalone_taste,
 )
+
+logger = logging.getLogger(__name__)
 
 PLAYABLE_CARD_MODES: frozenset[str] = frozenset(
     {"game_hidden_odds", "game_with_reveal", "discover"}
@@ -1849,18 +1853,19 @@ def compute_non_fresh_salience_boost(
 
     # Continuous learned taste modulation (soft downrank of obscure jargon / sub-craft
     # awards; soft lift for recognizable cultural/headline stories — zero hard bans).
-    taste_prob = score_standalone_taste(
-        title,
-        category,
-        top_prob=top_prob,
-        volume_24h=vol_for_taste,
-        outcome_labels=outcome_labels,
-        include_lexical=False,
-    )
-    # Multiplier ranges smoothly from 0.25 (very low taste) to 1.25 (high taste),
-    # preserving phrasing invariance and the [0.0, 18.0] contract.
-    taste_multiplier = 0.25 + 1.00 * taste_prob
-    score = score * taste_multiplier
+    if is_live_taste_scoring_enabled():
+        taste_prob = score_standalone_taste(
+            title,
+            category,
+            top_prob=top_prob,
+            volume_24h=vol_for_taste,
+            outcome_labels=outcome_labels,
+            include_lexical=False,
+        )
+        # Multiplier ranges smoothly from 0.25 (very low taste) to 1.25 (high taste),
+        # preserving phrasing invariance and the [0.0, 18.0] contract.
+        taste_multiplier = 0.25 + 1.00 * taste_prob
+        score = score * taste_multiplier
 
     return round(min(18.0, max(0.0, score)), 4)
 
@@ -2270,32 +2275,41 @@ def _rank_relational_pairs(
                 1.0, abs(float(spread) - target_spread) / max(1.0, target_spread)
             )
             vol_score = min(1.0, math.log10(1.0 + a["vol"] + b["vol"]) / 6.0)
-            try:
-                pair_taste = score_pair_taste(
-                    {
-                        "title": a["title"],
-                        "category": a["category"],
-                        "probability": a["prob"],
-                        "volume_24h": a["vol"],
-                        "entities": a["explicit_entities"],
-                    },
-                    {
-                        "title": b["title"],
-                        "category": b["category"],
-                        "probability": b["prob"],
-                        "volume_24h": b["vol"],
-                        "entities": b["explicit_entities"],
-                    },
-                    subject_aliases=subject_aliases,
-                )
-            except Exception:
-                pair_taste = {"score": 0.5}
+            taste_bonus = 0.0
+            if is_live_taste_scoring_enabled():
+                try:
+                    pair_taste = score_pair_taste(
+                        {
+                            "title": a["title"],
+                            "category": a["category"],
+                            "probability": a["prob"],
+                            "volume_24h": a["vol"],
+                            "entities": a["explicit_entities"],
+                        },
+                        {
+                            "title": b["title"],
+                            "category": b["category"],
+                            "probability": b["prob"],
+                            "volume_24h": b["vol"],
+                            "entities": b["explicit_entities"],
+                        },
+                        subject_aliases=subject_aliases,
+                    )
+                except Exception:
+                    logger.warning(
+                        "score_pair_taste failed for (%s, %s); falling back to neutral 0.5",
+                        a["canonical_id"],
+                        b["canonical_id"],
+                        exc_info=True,
+                    )
+                    pair_taste = {"score": 0.5}
+                taste_bonus = 2.0 * float(pair_taste["score"])
             pair_score = (
                 base_priority
                 + cross_cat_bonus
                 + spread_score
                 + vol_score
-                + 2.0 * float(pair_taste["score"])
+                + taste_bonus
             )
 
             id_pair = sorted([a["canonical_id"], b["canonical_id"]])

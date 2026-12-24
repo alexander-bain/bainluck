@@ -30,8 +30,16 @@ from app.utils.exceptional_discover_cards import (
     discover_relational_pair_bundles,
     relational_pair_cards,
 )
-from app.utils.guess_daily import _pick_step_primaries, _promote_best_easy_opener
+from app.utils.guess_daily import (
+    _daily_taste_bucket,
+    _pick_step_primaries,
+    _promote_best_easy_opener,
+    load_daily_schedule,
+    synthesize_daily_schedule_day,
+)
 from app.utils.live_taste_model import (
+    LIVE_TASTE_SCORING_ENABLED_ENV,
+    is_live_taste_scoring_enabled,
     load_weights,
     score_pair_taste,
     score_standalone_taste,
@@ -285,7 +293,10 @@ def test_trainer_evaluates_exact_custom_output_file(tmp_path: Path) -> None:
     assert w_neg["validation"]["wave11_retrospective_pairs"] == 0
 
 
-def test_reciprocal_pairs_with_shared_event_phrase_survive_all_24_orders() -> None:
+def test_reciprocal_pairs_with_shared_event_phrase_survive_all_24_orders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
     # Checker 8017807316: firms sort after "Annual Meeting"; ending appears on forward leg only.
     candidates = [
         {"market_id": 1, "group_id": "g1", "title": "Will Yankee Labs mention Zebra Corp at the Annual Meeting?", "category": "tech", "probability": 0.48, "volume_24h": 5000, "status": "open"},
@@ -302,17 +313,23 @@ def test_reciprocal_pairs_with_shared_event_phrase_survive_all_24_orders() -> No
         assert bundles[0]["story_key"] != bundles[1]["story_key"]
 
 
-def test_promote_best_easy_opener_respects_ours_non_adjacency() -> None:
+def test_promote_best_easy_opener_respects_ours_non_adjacency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
     chosen = [
         ("fp0", {"kind": "side", "topic": "Sports", "prompt": "Auston Matthews 50+ goals this NHL season", "ours": False}),
         ("fp1", {"kind": "versus", "topic": "Stars", "prompt": "Which is more likely?", "ours": True}),
-        ("fp2", {"kind": "side", "topic": "Stars", "prompt": "Oscars Best Picture Winner", "ours": True}),
+        ("fp2", {"kind": "side", "topic": "Money", "prompt": "OpenAI completes an IPO this year", "ours": False}),
         ("fp3", {"kind": "versus", "topic": "Money", "prompt": "Which is more likely?", "ours": False}),
-        ("fp4", {"kind": "side", "topic": "Money", "prompt": "OpenAI completes an IPO this year", "ours": False}),
+        ("fp4", {"kind": "side", "topic": "Stars", "prompt": "Oscars Best Picture Winner", "ours": True}),
     ]
     reordered = _promote_best_easy_opener(chosen)
-    assert reordered[0][0] == "fp4"
-    assert not (reordered[0][1]["ours"] and reordered[1][1]["ours"])
+    assert reordered[0][0] == "fp2"
+    assert not any(
+        bool(a[1].get("ours")) and bool(b[1].get("ours"))
+        for a, b in zip(reordered, reordered[1:])
+    )
 
 
 def test_standalone_soft_scores_separate_marquee_from_obscure_without_bans() -> None:
@@ -350,7 +367,10 @@ def test_mention_markets_rise_when_familiar_and_synergistic_not_banned() -> None
     assert lilly_mastercard["score"] < 0.35
 
 
-def test_discover_salience_boost_and_reciprocal_pair_bundle() -> None:
+def test_discover_salience_boost_and_reciprocal_pair_bundle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
     oscars_boost = compute_non_fresh_salience_boost("Oscars Best Picture Winner", "entertainment", top_prob=0.50, volume_24h=50000)
     makeup_boost = compute_non_fresh_salience_boost("BAFTA Film Awards: Best Make Up & Hair", "entertainment", top_prob=0.50, volume_24h=50000)
     esmo_boost = compute_non_fresh_salience_boost("Will Eli Lilly say 'ESMO' on its earnings call?", "economics", top_prob=0.50, volume_24h=50000)
@@ -370,7 +390,10 @@ def test_discover_salience_boost_and_reciprocal_pair_bundle() -> None:
     assert "Apple" in bundles[0]["headline"] and "Google" in bundles[0]["headline"]
 
 
-def test_daily_opener_prefers_broad_marquee_card_over_nhl_player_prop() -> None:
+def test_daily_opener_prefers_broad_marquee_card_over_nhl_player_prop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
     pool = [
         ("fp_nhl", {"id": "e1", "kind": "side", "topic": "Sports", "prompt": "Auston Matthews scores 50+ goals this NHL season", "short": "Matthews 50 goals", "context": "Regular season NHL goal total prop.", "ours": False}),
         ("fp_oscars", {"id": "e2", "kind": "side", "topic": "Stars", "prompt": "An upset wins Oscars Best Picture", "short": "Oscars Best Picture", "context": "Academy Awards flagship film prize.", "ours": False}),
@@ -1287,3 +1310,110 @@ def test_whole_pair_provenance_sha_tamper_and_grader_attribution(tmp_path: Path)
     exp_half.write_text(json.dumps({"batch_id": "b-sec", "rows": half_rows, "sealed_manifests": {"b-sec": m_orig}}))
     rep_half = trainer.evaluate_wave11_whole_pairs(z_orig, exp_half, target_grader_hash=g1_hash, target_batch_id="b-sec", expected_singles_grader="u1")
     assert len(rep_half["verified_pairs"]) == 5
+
+
+def test_default_off_switch_gates_all_three_call_sites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LIVE_TASTE_SCORING_ENABLED defaults off and neutralizes all three surfaces."""
+    monkeypatch.delenv(LIVE_TASTE_SCORING_ENABLED_ENV, raising=False)
+    assert is_live_taste_scoring_enabled() is False
+
+    marquee = {"kind": "side", "topic": "Stars", "prompt": "Oscars Best Picture Winner", "ours": False}
+    obscure = {"kind": "side", "topic": "Sports", "prompt": "Auston Matthews 50+ goals this NHL season", "ours": False}
+    assert _daily_taste_bucket(marquee) == 0
+    assert _daily_taste_bucket(obscure) == 0
+
+    chosen = [
+        ("fp0", obscure),
+        ("fp1", {"kind": "versus", "topic": "Money", "prompt": "Which is more likely?", "ours": False}),
+        ("fp2", marquee),
+        ("fp3", {"kind": "versus", "topic": "Stars", "prompt": "Which is more likely?", "ours": False}),
+        ("fp4", {"kind": "side", "topic": "Money", "prompt": "OpenAI IPO", "ours": False}),
+    ]
+    assert [fp for fp, _ in _promote_best_easy_opener(chosen)] == [fp for fp, _ in chosen]
+
+    b1_off = compute_non_fresh_salience_boost("Oscars Best Picture Winner", "entertainment", top_prob=0.50, volume_24h=50000)
+    b2_off = compute_non_fresh_salience_boost("BAFTA Film Awards: Best Make Up & Hair", "entertainment", top_prob=0.50, volume_24h=50000)
+
+    # When explicitly enabled, buckets, opener promotion, salience, and tie-breaks activate.
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
+    assert is_live_taste_scoring_enabled() is True
+    assert (_daily_taste_bucket(marquee), _daily_taste_bucket(obscure)) == (0, 2)
+    assert _promote_best_easy_opener(chosen)[0][0] == "fp2"
+    b1_on = compute_non_fresh_salience_boost("Oscars Best Picture Winner", "entertainment", top_prob=0.50, volume_24h=50000)
+    b2_on = compute_non_fresh_salience_boost("BAFTA Film Awards: Best Make Up & Hair", "entertainment", top_prob=0.50, volume_24h=50000)
+    assert b1_on > b2_on
+    # Taste modulation strongly downranks obscure sub-craft awards only when enabled.
+    assert b2_on < b2_off * 0.65
+    assert (b1_on / b2_on) > (b1_off / b2_off) * 2.0
+
+    # Verify synthesize_daily_schedule_day produces a valid 15-card day when enabled.
+    sched = load_daily_schedule()
+    last_day = max(datetime.fromisoformat(k).date() for k in sched["days"])
+    entry = synthesize_daily_schedule_day(last_day + timedelta(days=1), sched)
+    assert entry is not None and len(entry["step_cards"]["easy"]) == 5
+
+
+def test_promote_best_easy_opener_preserves_full_ours_non_adjacency_and_side_balance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Across all 32 ours bitmasks, valid inputs stay non-adjacent and keep side answers."""
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
+    base_cards = [
+        ("fp0", {"kind": "side", "topic": "Sports", "prompt": "Auston Matthews 50+ goals this NHL season", "answer": 28}),
+        ("fp1", {"kind": "versus", "topic": "Stars", "prompt": "Which is more likely?"}),
+        ("fp2", {"kind": "side", "topic": "Money", "prompt": "OpenAI completes an IPO this year", "answer": 74}),
+        ("fp3", {"kind": "versus", "topic": "Money", "prompt": "Which is more likely?"}),
+        ("fp4", {"kind": "side", "topic": "Stars", "prompt": "Oscars Best Picture Winner", "answer": 32}),
+    ]
+    for mask in range(32):
+        chosen = [
+            (fp, {**card, "ours": bool((mask >> idx) & 1)})
+            for idx, (fp, card) in enumerate(base_cards)
+        ]
+        in_adjacent = any(
+            bool(a[1].get("ours")) and bool(b[1].get("ours"))
+            for a, b in zip(chosen, chosen[1:])
+        )
+        out = _promote_best_easy_opener(chosen)
+        out_adjacent = any(
+            bool(a[1].get("ours")) and bool(b[1].get("ours"))
+            for a, b in zip(out, out[1:])
+        )
+        if not in_adjacent:
+            assert not out_adjacent, f"Adjacent ours created for mask={mask:05b}"
+        assert sorted(c["answer"] for _, c in out if c["kind"] == "side") == [28, 32, 74]
+
+
+def test_pair_taste_error_logs_warning_and_per_candidate_latency_is_sub_millisecond(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """pair_taste errors log a warning (never silent) and standalone scoring stays fast."""
+    import logging
+    import time
+    from app.utils import exceptional_discover_cards as edc
+
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
+    real_fn = edc.score_pair_taste
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(edc, "score_pair_taste", _boom)
+    candidates = [
+        {"market_id": 101, "group_id": "g-apple", "title": "Will Apple mention Google on its earnings call?", "category": "tech", "probability": 0.40, "volume_24h": 50000, "status": "open"},
+        {"market_id": 102, "group_id": "g-google", "title": "Will Google mention Apple on its earnings call?", "category": "tech", "probability": 0.58, "volume_24h": 50000, "status": "open"},
+    ]
+    with caplog.at_level(logging.WARNING):
+        bundles = discover_relational_pair_bundles(candidates, verified_pairs={("101", "102"): True}, max_bundles=5)
+    assert len(bundles) == 1
+    assert any("score_pair_taste failed" in rec.message for rec in caplog.records)
+
+    monkeypatch.setattr(edc, "score_pair_taste", real_fn)
+    start = time.perf_counter()
+    for _ in range(500):
+        score_standalone_taste("Oscars Best Picture Winner", "entertainment", top_prob=0.45, volume_24h=50000, include_lexical=False)
+    avg_ms = ((time.perf_counter() - start) * 1000.0) / 500.0
+    assert avg_ms < 0.5, f"Average per-candidate taste latency too high: {avg_ms:.3f} ms"

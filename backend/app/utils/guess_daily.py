@@ -42,7 +42,10 @@ from app.models.models import (
 )
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_sheet_v3_pairings import validate_daily_versus_reveal
-from app.utils.live_taste_model import score_daily_card_taste
+from app.utils.live_taste_model import (
+    is_live_taste_scoring_enabled,
+    score_daily_card_taste,
+)
 from app.utils.market_staleness import is_title_implied_stale
 
 PT_TZ = ZoneInfo("America/Los_Angeles")
@@ -1977,6 +1980,8 @@ def _daily_taste_bucket(tmpl: Mapping[str, Any]) -> int:
     variety high and Easy <50/>50 balance intact while pushing obscure props
     below broad-appeal storylines (without hard bans).
     """
+    if not is_live_taste_scoring_enabled():
+        return 0
     taste = score_daily_card_taste(tmpl)
     if taste >= 0.52:
         return 0
@@ -1993,21 +1998,22 @@ def _promote_best_easy_opener(
     Swaps only among ``side`` slots that preserve the ``ours`` non-adjacency rule
     and the ``(side, versus, side, versus, side)`` cadence.
     """
+    if not is_live_taste_scoring_enabled():
+        return chosen
     if len(chosen) < 3 or str(chosen[0][1].get("kind") or "") != "side":
         return chosen
-    slot1_ours = bool(chosen[1][1].get("ours"))
     best_idx = 0
     best_taste = score_daily_card_taste(chosen[0][1])
     for idx in range(1, len(chosen)):
         tmpl = chosen[idx][1]
         if str(tmpl.get("kind") or "") != "side":
             continue
-        # Respect non-adjacent `ours` constraint at both swapped neighbors.
-        if bool(tmpl.get("ours")) and slot1_ours:
-            continue
-        left_neighbor_ours = idx > 0 and bool(chosen[idx - 1][1].get("ours"))
-        right_neighbor_ours = idx + 1 < len(chosen) and bool(chosen[idx + 1][1].get("ours"))
-        if bool(chosen[0][1].get("ours")) and (left_neighbor_ours or right_neighbor_ours):
+        trial = list(chosen)
+        trial[0], trial[idx] = trial[idx], trial[0]
+        if any(
+            bool(a[1].get("ours")) and bool(b[1].get("ours"))
+            for a, b in zip(trial, trial[1:])
+        ):
             continue
         cand_taste = score_daily_card_taste(tmpl)
         if cand_taste > best_taste + 0.02:
@@ -2263,17 +2269,6 @@ def _repair_auto_bank_entry(
             out = resolve_card_from_markets(tmpl, market_details, frozen_at, day_seed=day_str)
             resolved_cache[cid] = out[0] if out is not None else None
         return resolved_cache[cid]
-
-    # Promote the first playable Easy `side` spare into any closed Easy `side`
-    # primary slot so the <50 / >50 Easy side-balance check sees the live sides.
-    for p_idx, p_tmpl in enumerate(step_cards["easy"]):
-        if p_tmpl.get("kind") != "side" or _preview(p_tmpl) is not None:
-            continue
-        for s_idx, s_tmpl in enumerate(spares["easy"]):
-            if s_tmpl.get("kind") != "side" or _preview(s_tmpl) is None:
-                continue
-            step_cards["easy"][p_idx], spares["easy"][s_idx] = s_tmpl, p_tmpl
-            break
 
     # Ensure Easy has both <50 and >50 playable `side` primaries when spares provide one.
     easy_sides = [
