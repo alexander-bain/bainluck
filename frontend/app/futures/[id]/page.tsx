@@ -25,6 +25,7 @@ import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPa
 import type { FuturesOutcome } from "@/lib/types";
 import { NoRecentProbabilityOutcomes } from "@/components/futures/NoRecentProbabilityOutcomes";
 import { ParentLadderNotice } from "@/components/futures/ParentLadderNotice";
+import { RelatedBoardLine } from "@/components/futures/RelatedBoardLine";
 import {
   marketEventKey,
   eventPath,
@@ -2337,6 +2338,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         />
       </div>
       )}
+
+      <RelatedBoardLine board={market.related_board} />
 
       {/* #14341 + #883 Step F4: late-arriving auxiliary sections sit AFTER All Outcomes
           (headline -> journey -> body -> all outcomes -> related games/markets -> attribution)

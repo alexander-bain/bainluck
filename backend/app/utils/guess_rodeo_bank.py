@@ -75,6 +75,8 @@ from app.utils.guess_rodeo_rules import (
 )
 from app.utils.guess_sheet_v3_rules import rodeo_writer_sheet_v3_faults
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
+from app.utils.league_classification import is_not_promoted_league
+from app.utils.market_team_sport import market_event_slug, market_league_sport_key
 from app.utils.owner_card_ratings import (
     OWNER_CARD_RATINGS_PATH,
     OWNER_POSITIVE_VERDICTS,
@@ -1450,6 +1452,23 @@ def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
     return is_owner_positive_verdict(owner_card_rating_for_statement(row.prompt))
 
 
+def _is_not_promoted_market(market: FuturesMarket) -> bool:
+    """True for a market about an AHL, Liiga or Mestis game (ruling 645, #14727).
+
+    A market linked to its game carries the game's league. One not linked yet
+    can still name its league in the venue's own id (``KXAHLGAME-...``).
+    """
+    if is_not_promoted_league(getattr(market.sport, "key", None)):
+        return True
+    return is_not_promoted_league(
+        market_league_sport_key(
+            market.source,
+            market.external_id,
+            market_event_slug(market.market_metadata),
+        )
+    )
+
+
 async def scan_rodeo_open_markets(
     db: AsyncSession,
     *,
@@ -1501,7 +1520,7 @@ async def scan_rodeo_open_markets(
             ).all()
             markets.extend(extra)
         markets.sort(key=lambda m: (0 if int(m.id) in fun_ids else 1))
-    return markets
+    return [m for m in markets if not _is_not_promoted_market(m)]
 
 
 async def refresh_guess_rodeo_cards_bank(
