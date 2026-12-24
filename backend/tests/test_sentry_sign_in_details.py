@@ -48,15 +48,21 @@ MADE_UP = {
 # Nothing leaves the machine: the transport is a list.
 CHILD = textwrap.dedent("""
     import asyncio, json, logging, os, sys, types
-    import httpx, sentry_sdk
+    import httpx, redis.asyncio, sentry_sdk
     from cryptography.fernet import Fernet
 
     ME = json.load(sys.stdin)
     os.environ["SENTRY_DSN"] = "https://public@example.invalid/1"
+    os.environ["REDIS_URL"] = "redis://redis.invalid:6379/0"
     os.environ["APPLE_SERVICES_ID"] = "ours"
     os.environ["APPLE_GRANT_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
 
     sent, settings, real_init = [], {}, sentry_sdk.init
+
+    async def one(*args, **kwargs):
+        return 1
+
+    redis.asyncio.Redis.execute_command = one  # answers, and the SDK records it
 
     class Keep(sentry_sdk.transport.Transport):
         def capture_envelope(self, envelope):
@@ -76,7 +82,7 @@ CHILD = textwrap.dedent("""
     from app.dependencies import auth as who
     from app.routes import auth
     from app.services import apple_account_grant, get_db, get_db_rw
-    from app.utils import sentry_filter
+    from app.utils import rate_limit, sentry_filter
 
     sentry_filter._SignatureThrottle.allow = lambda *a, **k: True  # repeats too
     logging.getLogger().setLevel(logging.INFO)  # as on the server
@@ -101,6 +107,7 @@ CHILD = textwrap.dedent("""
     auth.verify_id_token = who.verify_id_token = lambda *a, **k: dict(CLAIMS)
     auth.verify_apple_id_token = lambda *a, **k: dict(CLAIMS)
     auth._google_audience_ok = lambda *a: True
+    rate_limit._resolve_trusted_uid = lambda token: ME["uid"]
     apple_account_grant._client_secret = lambda *a: "made-up"
     browser = httpx.AsyncClient(
         transport=httpx.ASGITransport(web, raise_app_exceptions=False),
@@ -168,6 +175,7 @@ def reports():
         capture_output=True,
         text=True,
         timeout=180,
+        check=False,
     )
     assert done.returncode == 0, done.stderr[-3000:]
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -213,6 +221,8 @@ def test_a_report_still_says_what_broke_and_where(reports, process):
     assert kinds == {"IntegrityError": 4, "HTTPException": 4}
     timed = [r for r in reports[process] if r.get("type") == "transaction"]
     assert len(timed) == 6
+    counted = "INCRBY 'rl:***' [Filtered]"
+    assert all(counted in {s["description"] for s in t["spans"]} for t in timed)
 
 
 # PostgreSQL's and SQLAlchemy's own words, from refusing a made-up account.
@@ -225,28 +235,42 @@ ROW = (
     "text, kept",
     [
         (
-            'duplicate key value violates unique constraint "users_firebase_uid_key"\n'
-            f"DETAIL:  Key (firebase_uid)=({MADE_UP['uid']}) already exists.",
+            (
+                'duplicate key value violates unique constraint "users_firebase_uid_key"\n'
+                f"DETAIL:  Key (firebase_uid)=({MADE_UP['uid']}) already exists."
+            ),
             'duplicate key value violates unique constraint "users_firebase_uid_key"\n***',
         ),
         (
-            'null value in column "id" of relation "users" violates not-null constraint\n'
-            f"DETAIL:  Failing row contains {ROW}.\n"
-            "[SQL: UPDATE users SET id=$1::INTEGER WHERE users.firebase_uid = $2::VARCHAR]\n"
-            f"[parameters: (None, '{MADE_UP['uid']}')]\n"
-            "(Background on this error at: https://sqlalche.me/e/20/gkpj)",
-            'null value in column "id" of relation "users" violates not-null constraint\n'
-            "***\n"
-            "[SQL: UPDATE users SET id=$1::INTEGER WHERE users.firebase_uid = $2::VARCHAR]\n"
-            "***",
+            (
+                'null value in column "id" of relation "users" violates not-null constraint\n'
+                f"DETAIL:  Failing row contains {ROW}.\n"
+                "[SQL: UPDATE users SET id=$1::INTEGER WHERE users.firebase_uid = $2::VARCHAR]\n"
+                f"[parameters: (None, '{MADE_UP['uid']}')]\n"
+                "(Background on this error at: https://sqlalche.me/e/20/gkpj)"
+            ),
+            (
+                'null value in column "id" of relation "users" violates not-null constraint\n'
+                "***\n"
+                "[SQL: UPDATE users SET id=$1::INTEGER WHERE users.firebase_uid = $2::VARCHAR]\n"
+                "***"
+            ),
         ),
         (
-            "value out of int32 range\n[SQL: SELECT 1 FROM markets WHERE id = $1]\n"
-            "[parameters: (10000000000,)]",
-            "value out of int32 range\n[SQL: SELECT 1 FROM markets WHERE id = $1]\n"
-            "[parameters: (10000000000,)]",
+            (
+                "value out of int32 range\n[SQL: SELECT 1 FROM markets WHERE id = $1]\n"
+                "[parameters: (10000000000,)]"
+            ),
+            (
+                "value out of int32 range\n[SQL: SELECT 1 FROM markets WHERE id = $1]\n"
+                "[parameters: (10000000000,)]"
+            ),
         ),
         (f"refused {MADE_UP['own_token']}: expired", "refused ***: expired"),
+        (
+            "limit=5&user_email=zeb.quillfeather%40example.com&days=7",
+            "limit=5&user_email=***&days=7",
+        ),
         (
             "Timeout connecting to guid=77 at 12:04",
             "Timeout connecting to guid=77 at 12:04",
