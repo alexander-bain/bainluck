@@ -12,20 +12,28 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError, ProgrammingError
+
+from app.models.models import GuessDailyEdition
 from app.tasks.base import get_task_session
 from app.utils.fun_pairs import load_owner_great_pairings
 from app.utils.guess_daily import (
     GuessEditionUnavailableError,
+    _is_draft_edition,
     extract_edition_writer_meta,
     get_or_freeze_daily_edition,
+    load_daily_schedule,
     stage_written_daily_draft,
     stage_written_daily_failure,
     sweep_expired_guess_data,
     today_pt,
 )
+from app.utils.guess_daily_precheck import _freeze_moment_utc
 from app.utils.guess_daily_writer import (
     collect_all_played_fingerprints,
     collect_scheduled_main_market_ids_near_day,
@@ -62,6 +70,138 @@ except ImportError:  # pragma: no cover - slim test envs without celery
 
 logger = logging.getLogger(__name__)
 
+EVENING_WRITER_MAX_RECOVERY_DISPATCHES = 2
+EVENING_WRITER_RECOVERY_COUNTDOWN_S = 1800
+EVENING_WRITER_RECOVERY_COOLDOWN_S = 1200
+EVENING_WRITER_FREEZE_GUARD = timedelta(minutes=35)
+
+
+def _recovery_keys(target_day: date) -> tuple[str, str]:
+    day_key = target_day.isoformat()
+    return (
+        f"guess_daily:writer_recovery_count:{day_key}",
+        f"guess_daily:writer_recovery_inflight:{day_key}",
+    )
+
+
+def _clear_evening_recovery_inflight(target_day: date) -> None:
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        redis = get_redis_client()
+        if redis is not None:
+            _, inflight_key = _recovery_keys(target_day)
+            redis.delete(inflight_key)
+    except Exception as exc:  # noqa: BLE001 — best-effort lock cleanup
+        logger.debug("guess_daily recovery inflight clear skipped: %s", type(exc).__name__)
+
+
+def _maybe_enqueue_evening_writer_recovery(
+    target_day: date,
+    *,
+    now_utc: datetime,
+    trigger: str,
+    countdown_s: int = EVENING_WRITER_RECOVERY_COUNTDOWN_S,
+) -> bool:
+    """Enqueue a bounded evening retry for tomorrow's PT Daily writer run."""
+    now = now_utc if now_utc.tzinfo is not None else now_utc.replace(tzinfo=timezone.utc)
+    if target_day != today_pt(now) + timedelta(days=1):
+        return False
+    wait_s = max(0, int(countdown_s))
+    if now + timedelta(seconds=wait_s) >= _freeze_moment_utc(target_day) - EVENING_WRITER_FREEZE_GUARD:
+        return False
+
+    count_key, inflight_key = _recovery_keys(target_day)
+    redis = None
+    acquired = False
+    incremented = False
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        redis = get_redis_client()
+        if redis is None:
+            return False
+        if int(redis.get(count_key) or 0) >= EVENING_WRITER_MAX_RECOVERY_DISPATCHES:
+            return False
+        acquired = bool(
+            redis.set(
+                inflight_key,
+                trigger,
+                nx=True,
+                ex=max(EVENING_WRITER_RECOVERY_COOLDOWN_S, wait_s + 300),
+            )
+        )
+        if not acquired:
+            return False
+        new_count = int(redis.incr(count_key))
+        redis.expire(count_key, 86400)
+        incremented = True
+        if new_count > EVENING_WRITER_MAX_RECOVERY_DISPATCHES:
+            redis.delete(inflight_key)
+            return False
+
+        from app.tasks import celery_app
+
+        celery_app.send_task(
+            "app.tasks.write_guess_daily_cards",
+            queue="heavy",
+            countdown=wait_s,
+        )
+        logger.warning(
+            "Scheduled evening recovery #%d/%d for write_guess_daily_cards (%s PT, trigger=%s, countdown=%ds)",
+            new_count,
+            EVENING_WRITER_MAX_RECOVERY_DISPATCHES,
+            target_day.isoformat(),
+            trigger,
+            wait_s,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 — fail closed without crashing caller
+        if redis is not None:
+            try:
+                if acquired:
+                    redis.delete(inflight_key)
+                if incremented:
+                    redis.decr(count_key)
+            except Exception:  # noqa: BLE001
+                pass
+        logger.warning(
+            "Could not enqueue evening recovery for write_guess_daily_cards (%s PT, trigger=%s): %s",
+            target_day.isoformat(),
+            trigger,
+            type(exc).__name__,
+        )
+        return False
+
+
+async def _check_existing_daily_readiness(
+    db: Any, target_day: date
+) -> tuple[bool, str, int, int]:
+    """Return ``(ready, reason, cards_written, spares_written)`` if ``target_day`` is already covered."""
+    sched_day = (load_daily_schedule().get("days") or {}).get(target_day.isoformat())
+    if isinstance(sched_day, Mapping):
+        return True, "scheduled_in_code", 15, 0
+    if not callable(getattr(db, "scalar", None)):
+        return False, "", 0, 0
+    try:
+        existing = await db.scalar(
+            select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+        )
+    except (OperationalError, ProgrammingError):
+        return False, "", 0, 0
+    if existing is None:
+        return False, "", 0, 0
+    pack = existing.pack_json if isinstance(existing.pack_json, Mapping) else {}
+    if not _is_draft_edition(existing):
+        cards = pack.get("cards")
+        return True, "edition_already_frozen", len(cards) if isinstance(cards, Sequence) else 0, 0
+    if isinstance(pack.get("draft_day_entry"), Mapping):
+        w_meta = pack.get("writer_metrics") if isinstance(pack.get("writer_metrics"), Mapping) else {}
+        cards_w = int(w_meta.get("cards_written") or 15)
+        spares_w = int(w_meta.get("spares_written") or 0)
+        return True, "draft_already_staged", cards_w, spares_w
+    return False, "", 0, 0
+
 
 async def run_write_guess_daily_cards(
     *,
@@ -70,14 +210,57 @@ async def run_write_guess_daily_cards(
     client: Any = None,
     second_look_client: Any = None,
     candidate_load_max_attempts: int = 2,
-    candidate_load_retry_delay_s: float = 5.0,
+    candidate_load_retry_delay_s: float = 10.0,
     avoid_main_market_ids: Optional[Sequence[int] | set[int]] = None,
+    skip_if_ready: Optional[bool] = None,
+    schedule_recovery: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Write and stage tomorrow's PT /guess card draft under #14482 (574: A)."""
     now = now_utc or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     day = target_day or (today_pt(now) + timedelta(days=1))
+    effective_skip_if_ready = (target_day is None) if skip_if_ready is None else bool(skip_if_ready)
+    effective_schedule_recovery = (
+        (target_day is None) if schedule_recovery is None else bool(schedule_recovery)
+    )
+
+    if effective_skip_if_ready:
+        async with get_task_session() as db:
+            is_ready, ready_reason, cards_w, spares_w = await _check_existing_daily_readiness(db, day)
+        if is_ready:
+            _clear_evening_recovery_inflight(day)
+            logger.info(
+                "write_guess_daily_cards skipped for %s PT: %s",
+                day.isoformat(),
+                ready_reason,
+            )
+            return {
+                "terminal": "complete",
+                "reason": ready_reason,
+                "target_day": day.isoformat(),
+                "skipped": True,
+                "cards_written": cards_w,
+                "spares_written": spares_w,
+                "our_cards_count": 0,
+                "plain_restatement_share": 0.0,
+                "llm_calls": 0,
+                "writer_prompt_tokens": 0,
+                "writer_completion_tokens": 0,
+                "writer_total_tokens": 0,
+                "writer_cost_usd": 0.0,
+                "second_look_prompt_tokens": 0,
+                "second_look_completion_tokens": 0,
+                "second_look_total_tokens": 0,
+                "second_look_cost_usd": 0.0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            }
+
+    if effective_schedule_recovery:
+        _clear_evening_recovery_inflight(day)
 
     if client is None:
         from app.services.llm_models import MODELS, resolve_model
@@ -130,10 +313,21 @@ async def run_write_guess_daily_cards(
                 written_at=now,
                 writer_metrics=metrics,
             )
+        recovery_enqueued = (
+            _maybe_enqueue_evening_writer_recovery(
+                day,
+                now_utc=now,
+                trigger=f"writer_failed:{reason}",
+                countdown_s=EVENING_WRITER_RECOVERY_COUNTDOWN_S,
+            )
+            if effective_schedule_recovery
+            else False
+        )
         return {
             "terminal": "failed",
             "reason": reason,
             "target_day": day.isoformat(),
+            **({"recovery_enqueued": recovery_enqueued} if effective_schedule_recovery else {}),
             **metrics,
         }
 
@@ -230,10 +424,21 @@ async def run_write_guess_daily_cards(
                         day.isoformat(),
                         type(stage_exc).__name__,
                     )
+                recovery_enqueued = (
+                    _maybe_enqueue_evening_writer_recovery(
+                        day,
+                        now_utc=now,
+                        trigger=f"writer_failed:{reason}",
+                        countdown_s=EVENING_WRITER_RECOVERY_COUNTDOWN_S,
+                    )
+                    if effective_schedule_recovery
+                    else False
+                )
                 return {
                     "terminal": "failed",
                     "reason": reason,
                     "target_day": day.isoformat(),
+                    **({"recovery_enqueued": recovery_enqueued} if effective_schedule_recovery else {}),
                     **load_timeout_metrics,
                 }
 
@@ -301,10 +506,21 @@ async def run_write_guess_daily_cards(
                 written_at=now,
                 writer_metrics=timeout_metrics,
             )
+        recovery_enqueued = (
+            _maybe_enqueue_evening_writer_recovery(
+                day,
+                now_utc=now,
+                trigger=f"writer_failed:{reason}",
+                countdown_s=EVENING_WRITER_RECOVERY_COUNTDOWN_S,
+            )
+            if effective_schedule_recovery
+            else False
+        )
         return {
             "terminal": "failed",
             "reason": reason,
             "target_day": day.isoformat(),
+            **({"recovery_enqueued": recovery_enqueued} if effective_schedule_recovery else {}),
             **timeout_metrics,
         }
     if day_entry is None:
@@ -323,10 +539,21 @@ async def run_write_guess_daily_cards(
                 written_at=now,
                 writer_metrics=metrics,
             )
+        recovery_enqueued = (
+            _maybe_enqueue_evening_writer_recovery(
+                day,
+                now_utc=now,
+                trigger=f"writer_failed:{reason}",
+                countdown_s=EVENING_WRITER_RECOVERY_COUNTDOWN_S,
+            )
+            if effective_schedule_recovery
+            else False
+        )
         return {
             "terminal": "failed",
             "reason": reason,
             "target_day": day.isoformat(),
+            **({"recovery_enqueued": recovery_enqueued} if effective_schedule_recovery else {}),
             **metrics,
         }
 
@@ -463,6 +690,7 @@ async def run_precheck_tomorrow_guess_daily(
     now_utc: Optional[datetime] = None,
     target_day: Optional[date] = None,
     file_issues: bool = True,
+    enqueue_recovery: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Night-before live-market precheck for tomorrow's PT /guess set (c7737226608 item 3)."""
     from app.utils.guess_daily_precheck import precheck_tomorrow_daily_pack
@@ -471,14 +699,26 @@ async def run_precheck_tomorrow_guess_daily(
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     day = target_day or (today_pt(now) + timedelta(days=1))
+    effective_enqueue_recovery = (
+        (target_day is None) if enqueue_recovery is None else bool(enqueue_recovery)
+    )
 
     async with get_task_session() as db:
-        return await precheck_tomorrow_daily_pack(
+        res = await precheck_tomorrow_daily_pack(
             db,
             target_day=day,
             now_utc=now,
             file_issues=file_issues,
         )
+    if effective_enqueue_recovery and isinstance(res, Mapping) and res.get("source") == "none":
+        enqueued = _maybe_enqueue_evening_writer_recovery(
+            day,
+            now_utc=now,
+            trigger="precheck_missing_draft",
+            countdown_s=0,
+        )
+        res = {**res, "writer_recovery_enqueued": enqueued}
+    return res
 
 
 async def run_refresh_guess_rodeo_cards(
