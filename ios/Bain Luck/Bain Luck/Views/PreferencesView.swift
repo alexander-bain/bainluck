@@ -7,9 +7,9 @@ import UserNotifications
 /// The geometry of one Settings → Your Interests card, named in one place so the
 /// guard test measures the layout the view actually draws (#6681, #14221).
 ///
-/// The four choices are spelled out (Decision 530: A, #14221) and named for what they
-/// do ("More", "Normal", "Less", "Hide": Decision 548: A, #14346), so each card uses two
-/// rows: `[emoji | name]` on top, and `[four spelled-out capsules]` underneath
+/// Under Decision 530: A (#14221), the four choices are spelled out ("Love it",
+/// "Big moments", "If wild", "Nah"), so each card uses two rows:
+/// `[emoji | name]` on top, and `[four spelled-out capsules]` underneath
 /// (falling back to 2×2 via `ViewThatFits` when narrow or at AX sizes).
 enum AffinityRowMetrics {
     /// `VStack(spacing: 6) { … }.padding(.horizontal)` around the cards.
@@ -55,10 +55,10 @@ enum AffinityRowMetrics {
 // MARK: - Affinity button colors
 
 private let affinityColor: [AffinityLevel: Color] = [
-    .more: Color(red: 0.16, green: 0.65, blue: 0.32),       // green
-    .normal: Color(red: 0.20, green: 0.45, blue: 0.90),     // blue
-    .less: Color(red: 0.92, green: 0.55, blue: 0.15),       // orange
-    .hide: Color(red: 0.55, green: 0.55, blue: 0.58),       // gray
+    .loveIt: Color(red: 0.16, green: 0.65, blue: 0.32),    // green
+    .bigMoments: Color(red: 0.20, green: 0.45, blue: 0.90), // blue
+    .ifWild: Color(red: 0.92, green: 0.55, blue: 0.15),     // orange
+    .nah: Color(red: 0.55, green: 0.55, blue: 0.58),        // gray
 ]
 
 // MARK: - Relation type display
@@ -107,21 +107,13 @@ struct PreferencesView: View {
     }
 
     #if DEBUG
-    /// The page around a model a test has already driven (#15268).
-    init(viewModelForTest: PreferencesViewModel) {
-        _viewModel = StateObject(wrappedValue: viewModelForTest)
-        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
-    }
-
     init(
         loadedPrefsForTest: PreferencesResponse,
         scrollToActionsForTest: Bool = false,
-        deletionCoordinatorForTest: AccountDeletionCoordinator15370? = nil,
-        showEveryInterestForTest: Bool = false
+        deletionCoordinatorForTest: AccountDeletionCoordinator15370? = nil
     ) {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel(loadedPrefs: loadedPrefsForTest))
         _scrollToActionsForTest = State(initialValue: scrollToActionsForTest)
-        _showsEveryInterest14346 = State(initialValue: showEveryInterestForTest)
         _deletionCoordinator = StateObject(wrappedValue: deletionCoordinatorForTest ?? AccountDeletionCoordinator15370())
         self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
@@ -149,8 +141,6 @@ struct PreferencesView: View {
     #endif
     #endif
     @State private var activeOnboardingSheet: PreferencesOnboardingDestination14217? = nil
-    /// "Fine-tune each sport" is open: every sport and topic with its four choices (#14346).
-    @State private var showsEveryInterest14346 = false
     @State private var showSignInSheet = false
     @State private var showDeleteConfirmation = false
     @StateObject private var deletionCoordinator = AccountDeletionCoordinator15370()
@@ -224,7 +214,6 @@ struct PreferencesView: View {
             dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
         }
         .onChange(of: authManager.user?.id) { _, _ in
-            viewModel.forgetUnsavedInterests()
             refreshLabelerReminderState()
             dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
         }
@@ -489,7 +478,7 @@ struct PreferencesView: View {
                 .accessibilityIdentifier("preferences.teamsBadge")
                 statBadge(
                     icon: "sparkles",
-                    value: "\(viewModel.interests(at: .more).count)",
+                    value: "\(viewModel.sportAffinities.filter { $0.value > 0 }.count)",
                     label: "Interests"
                 )
                 if viewModel.prefs?.homeLocation != nil {
@@ -736,7 +725,7 @@ struct PreferencesView: View {
 
     // MARK: - Interests Section
 
-    static let interestsExplanationCopy14221 = "How much of each you see on Discover."
+    static let interestsExplanationCopy14221 = "More or less of each on Discover. Nothing is hidden."
     static let signedOutInterestsCopy14603 = "Sign in to choose More, Less, or Hide for each sport on Discover."
 
     private var signedOutInterestsSection: some View {
@@ -779,7 +768,7 @@ struct PreferencesView: View {
             sectionHeader(
                 emoji: "\u{2728}", // sparkles
                 title: "Your Interests",
-                count: nil
+                count: viewModel.sportAffinities.filter { $0.value > 0 }.count
             )
 
             Text(Self.interestsExplanationCopy14221)
@@ -788,139 +777,6 @@ struct PreferencesView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal)
 
-            if viewModel.interestsNotSaved {
-                interestsNotSavedNotice
-            }
-
-            if !showsEveryInterest14346 {
-                chosenInterestsCard
-            }
-            fineTuneRow
-            if showsEveryInterest14346 {
-                everyInterestList
-            }
-        }
-    }
-
-    // MARK: Interests: not saved (#15268, Call 259)
-
-    static let interestsNotSavedCopy15268 = "Not saved to your account."
-
-    /// Says so beside the choice, and offers to send it again. The choice stays on screen.
-    private var interestsNotSavedNotice: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(Self.interestsNotSavedCopy15268)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(DS.danger)
-                .fixedSize(horizontal: false, vertical: true)
-            Button {
-                Task { await viewModel.saveInterests() }
-            } label: {
-                Text(viewModel.savingInterests ? "Saving…" : "Try again")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(viewModel.savingInterests)
-            .accessibilityIdentifier("preferences-interests-try-again")
-        }
-        .padding(.horizontal)
-    }
-
-    // MARK: Interests: the short list, and everything behind one row (548: A)
-
-    static let noChosenInterestsCopy14346 = "Nothing is set to More or Hide yet."
-    static let fineTuneTitle14346 = "Fine-tune each sport"
-
-    private var chosenInterestsCard: some View {
-        let chosen = viewModel.chosenInterests14346
-        return VStack(alignment: .leading, spacing: 10) {
-            if chosen.isEmpty {
-                Text(Self.noChosenInterestsCopy14346)
-                    .font(.subheadline)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach(chosen) { item in
-                chosenInterestRow(item)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(Color.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
-        .padding(.horizontal)
-    }
-
-    /// The section's own cap at the largest text sizes, as on the cards below, so
-    /// "Basketball" is never broken in the middle beside its level.
-    private var interestRowFont: Font {
-        dynamicTypeSize.isAccessibilitySize ? .system(size: min(interestNameSizeAX, 27)) : .subheadline
-    }
-
-    private func chosenInterestRow(_ item: SportItem) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(item.emoji)
-                .font(interestRowFont)
-                .accessibilityHidden(true)
-            Text(verbatim: item.name)
-                .font(interestRowFont)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Text(viewModel.affinityLevel(for: item.key).label)
-                .font(interestRowFont.weight(.semibold))
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize()
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var fineTuneRow: some View {
-        Button {
-            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
-                showsEveryInterest14346.toggle()
-            }
-        } label: {
-            fineTuneLabel
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(showsEveryInterest14346 ? "Open" : "Closed")
-        .accessibilityIdentifier("preferences-fine-tune-interests")
-        .padding(.horizontal)
-    }
-
-    private var fineTuneLabel: some View {
-        HStack(spacing: 8) {
-            Text(Self.fineTuneTitle14346)
-                .font(interestRowFont.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Text(showsEveryInterest14346 ? "Close" : "All \(OnboardingSportsData.allItems.count)")
-                .font(interestRowFont)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize()
-            Image(systemName: showsEveryInterest14346 ? "chevron.up" : "chevron.down")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(DS.textSecondaryReadable)
-                .accessibilityHidden(true)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .background(Color.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
-        .contentShape(Rectangle())
-    }
-
-    private var everyInterestList: some View {
-        VStack(alignment: .leading, spacing: 12) {
             // Sports
             VStack(spacing: 6) {
                 ForEach(OnboardingSportsData.sports) { item in
@@ -953,7 +809,7 @@ struct PreferencesView: View {
 
     private func affinityCard(item: SportItem) -> some View {
         let currentLevel = viewModel.affinityLevel(for: item.key)
-        let isActive = currentLevel != .hide
+        let isActive = currentLevel != .nah
         let activeColor = affinityColor[currentLevel] ?? .gray
         let isAX = dynamicTypeSize.isAccessibilitySize
 

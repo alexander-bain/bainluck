@@ -79,7 +79,6 @@ enum FuturesAtlasPresentation11666 {
         case lost
         case out
         case resultUnconfirmed(lastRecordedText: String?)
-        case voided
 
         var primaryLabel: String {
             switch self {
@@ -95,8 +94,6 @@ enum FuturesAtlasPresentation11666 {
                 return "Out"
             case .resultUnconfirmed:
                 return EventAtlasStates11666.resultNotConfirmed
-            case .voided:
-                return SettledResultDisplay698.voidedWords
             }
         }
 
@@ -183,7 +180,7 @@ enum FuturesAtlasPresentation11666 {
                 switch row.displayValue {
                 case .chance, .probabilityBound, .won:
                     return true
-                case .noRecentProbability, .lost, .out, .resultUnconfirmed, .voided:
+                case .noRecentProbability, .lost, .out, .resultUnconfirmed:
                     return false
                 }
             }
@@ -573,8 +570,6 @@ enum FuturesAtlasPresentation11666 {
         case .resultUnknown(let lastRecorded):
             let lastText = lastRecorded.map { formatProbability($0, renderedPercent: renderedPercent) }
             return .resultUnconfirmed(lastRecordedText: lastText)
-        case .voided:
-            return .voided
         case .price(let prob):
             if isResolved {
                 let lastText = formatProbability(prob, renderedPercent: renderedPercent)
@@ -1650,7 +1645,7 @@ struct FuturesAtlasHeadlineCard192A: View {
             Text(row.displayValue.primaryLabel)
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(DS.emerald)
-        case .lost, .out, .noRecentProbability, .resultUnconfirmed, .voided:
+        case .lost, .out, .noRecentProbability, .resultUnconfirmed:
             Text(row.displayValue.primaryLabel)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(DS.textSecondary)
@@ -1949,7 +1944,7 @@ struct FuturesAtlasHeaderCardView11666: View {
             return .system(size: 38, weight: .black, design: .rounded)
         case .won, .lost:
             return .title.weight(.bold)
-        case .out, .noRecentProbability, .resultUnconfirmed, .voided:
+        case .out, .noRecentProbability, .resultUnconfirmed:
             return .headline.weight(.semibold)
         }
     }
@@ -1960,7 +1955,7 @@ struct FuturesAtlasHeaderCardView11666: View {
             return DS.textPrimary
         case .won:
             return DS.emerald
-        case .lost, .out, .noRecentProbability, .resultUnconfirmed, .voided:
+        case .lost, .out, .noRecentProbability, .resultUnconfirmed:
             return DS.textSecondary
         }
     }
@@ -2280,7 +2275,7 @@ struct FuturesAtlasBodyCardView11666: View {
         switch value {
         case .won:
             return DS.emerald
-        case .lost, .out, .noRecentProbability, .resultUnconfirmed, .voided:
+        case .lost, .out, .noRecentProbability, .resultUnconfirmed:
             return DS.textSecondary
         case .chance, .probabilityBound:
             return isLeading ? DS.emerald : DS.textPrimary
