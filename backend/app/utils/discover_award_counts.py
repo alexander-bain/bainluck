@@ -16,6 +16,7 @@ from app.utils.discover_comparison_inputs import (
     probability,
     text,
 )
+from app.utils.film_poster_art import lookup_award_poster_art
 
 _MONTHS = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
 _SERIES = re.compile(r"(KXOSCARNOMSCOUNT|KXGGCOUNT)-(\d{2})([A-Z]{3})(\d{2})[A-Z0-9]+")
@@ -133,6 +134,17 @@ def build_award_counts(rows: Iterable[Record], *, as_of: datetime) -> list[dict]
         target = 1 if common[0] == 1 else common[len(common) // 2]
         for s in subjects:
             s["probability"], s["outcome_id"] = s.pop("points")[target]
+        # Only January ceremonies have a supported prior-year film window.
+        # Don't illustrate two distinct subjects with the same poster.
+        if day.month == 1:
+            posters = [
+                lookup_award_poster_art(s["name"], film_year=day.year - 1)
+                for s in subjects
+            ]
+            uses = Counter(p["url"] for p in posters if p)
+            for s, poster in zip(subjects, posters, strict=True):
+                if poster and uses[poster["url"]] == 1:
+                    s["art"] = poster
         subjects.sort(key=lambda s: (-s["median"], -s["probability"], key(s["name"])))
         cards.append(
             {
