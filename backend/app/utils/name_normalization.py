@@ -52,9 +52,9 @@ _COLLEGE_ABBREVIATIONS: dict[str, str] = {
 }
 
 #: #2318: "St." is State only after a school's name. At the front ("St. Louis") and
-#: after these words ("Mount St. Mary's") it is Saint, so `St. Louis` no longer
-#: shares the word `state` with `Louisiana State`.
-_BEFORE_SAINT = frozenset({"mount", "mt", "mt.", "port", "fort"})
+#: after these words ("Mount St. Mary's", "FC St. Pauli") it is Saint, so `St. Louis`
+#: no longer shares the word `state` with `Louisiana State`.
+_BEFORE_SAINT = _MATCH_STOPWORDS | {"mount", "mt", "mt.", "port", "fort"}
 
 # Common city abbreviations used by ESPN and other sources.
 # Applied during token overlap scoring so "LA Clippers" matches "Los Angeles Clippers".
@@ -1070,6 +1070,7 @@ def _school_and_nickname(name: str) -> tuple[tuple[str, ...], str]:
     words = _SCHOOL_WORD_RE.findall(school)
     if len(words) > 1 and words[-1] == "st":
         words[-1] = "state"
+    words = ["saint" if w == "st" else w for w in words]
     return (
         tuple(
             _SCHOOL_WORD_FORMS.get(w, w)

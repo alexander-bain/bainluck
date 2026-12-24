@@ -126,6 +126,15 @@ class TestTheEspnPass:
         _ours, own, _other = WRONG_GAME["same cities"]
         assert _picked(_row(home, away), _game("own", *own)) == "own"
 
+    def test_a_club_named_after_a_saint_still_finds_its_own_game(self):
+        """The sportsbooks write "FC St. Pauli", ESPN "St. Pauli": one club."""
+        own = _game(
+            "own",
+            _full("St. Pauli", "St. Pauli", "St. Pauli"),
+            _full("Borussia Dortmund", "Borussia Dortmund", "Borussia Dortmund"),
+        )
+        assert _picked(_row("FC St. Pauli", "Borussia Dortmund"), own) == "own"
+
 
 class TestTheOtherRails:
     def test_the_sportsbook_listing_takes_no_start_from_a_stranger(self):
@@ -353,6 +362,8 @@ class TestStIsSaintAtTheFrontOfAName:
             ("St Louis Blues", "St. Louis Blues"),
             ("Saint Louis Billikens", "St. Louis Billikens"),
             ("Mt. St. Mary's", "Mount St. Mary's Mountaineers"),
+            ("FC St. Pauli", "St. Pauli"),
+            ("St Gallen", "FC St. Gallen"),
             ("Ohio St.", "Ohio State Buckeyes"),
             ("Kansas St Wildcats", "Kansas State"),
         ],

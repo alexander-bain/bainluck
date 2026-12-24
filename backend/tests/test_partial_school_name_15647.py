@@ -146,6 +146,14 @@ class TestTheDecember20Case:
         row = _row("Harbor", "Northfield State")
         assert _picked(row, MADE_UP_NAMESAKE) == "namesake"
 
+    def test_saint_written_out_is_the_same_word_as_st(self):
+        """ESPN writes "Saint Mary's", our row "Mount St. Mary's": two schools."""
+        gaels = _team("Saint Mary's Gaels", "Saint Mary's", "Gaels", "Saint Mary's")
+        lions = _team("Loyola Marymount Lions", "LMU", "Lions", "Loyola Marymount")
+        game = _game("namesake", lions, gaels)
+        assert _picked(_row("Loyola Maryland", "Mount St. Mary's"), game) is None
+        assert _picked(_row("Loyola Marymount", "St. Mary's"), game) == "namesake"
+
     def test_one_nickname_is_one_school_written_two_ways(self):
         """ "Northfield State Otters" is ESPN's Northfield Otters, as it was."""
         row = _row("Harbor", "Northfield State Otters")
@@ -303,11 +311,14 @@ TWO_SCHOOLS = [
     ("Tennessee St.", "East Tennessee State"),
     ("Mississippi State", "Mississippi Valley State"),
     ("St. Mary's", "Mount St. Mary's"),
+    ("Saint Mary's Gaels", "Mount St. Mary's"),
+    ("Saint Mary's", "Mt. St. Mary's Mountaineers"),
 ]
 
 #: One team written two ways, each with a word that could be mistaken for a school's.
 ONE_TEAM = [
     ("South Dakota St.", "South Dakota State Jackrabbits"),
+    ("Saint Mary's Gaels", "St. Mary's"),
     ("McNeese", "McNeese State"),
     ("Nicholls Colonels", "Nicholls St."),
     ("Sam Houston", "Sam Houston State Bearkats"),
