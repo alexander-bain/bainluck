@@ -29,6 +29,8 @@ interface GroupCardProps {
   positionIndex?: number;
   setId?: string | null;
   onDismiss?: () => void;
+  /** Draw every member at once (#13551: the kit card's "All N markets"). */
+  startOpen?: boolean;
 }
 
 /**
@@ -55,8 +57,8 @@ interface GroupCardProps {
  * cards side by side in one scroll are one card family (notice 35), and these
  * two differed in seat count, label, colour and border at once.
  */
-export function GroupCard({ items, title, sharedQuestion, imageUrl, imagePresentation, positionIndex, setId, onDismiss }: GroupCardProps) {
-  const [expanded, setExpanded] = useState(false);
+export function GroupCard({ items, title, sharedQuestion, imageUrl, imagePresentation, positionIndex, setId, onDismiss, startOpen = false }: GroupCardProps) {
+  const [expanded, setExpanded] = useState(startOpen);
   const primary = items[0];
   const peek = items.slice(0, bundleSeatCount(items.length));
   // Every row this card draws is a `FuturesCompactRow` in BOTH states — unlike
