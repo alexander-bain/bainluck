@@ -8,7 +8,9 @@ import FeedCard from "@/components/FeedCard";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { PriceAgeMark } from "@/components/event/PriceAgeMark";
 import { outcomeRowVerdict, type GradedRow } from "@/components/futures/OutcomeRow";
+import { heroOutcome } from "@/lib/discover/heroOutcome";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { renderedLeaderPercent } from "@/lib/renderedPercent";
 import type { FeedFuturesData, FeedFuturesOutcome } from "@/lib/types";
 import type { CollectionMember } from "@/lib/collections";
 import MidtermsMarketCard from "./MidtermsMarketCard";
@@ -45,6 +47,13 @@ function settledSourceLabel(source: string | null | undefined): string {
 
 function settledTimeLabel(at: string | null | undefined): string {
   return formatAtlasTimestampPT(at) ?? "Settlement time unavailable";
+}
+
+interface SourceMarkLine {
+  name: string;
+  value: string;
+  strong?: boolean;
+  note?: string;
 }
 
 export function CollectionMemberCard({ member, relatedGame, presentation }: { member: CollectionMember; relatedGame?: CollectionMember; presentation?: string }) {
@@ -108,18 +117,52 @@ export function CollectionMemberCard({ member, relatedGame, presentation }: { me
   const moreCount = Math.max(unpriced.length, (market?.outcome_count ?? 0) - (shownOutcomes?.length ?? 0));
   const missingPrices = !!market && (!outcomes?.length || (presentation && outcomes.length < market.outcome_count) || outcomes.some((outcome) => outcome.probability == null));
   const winner = (market as (FeedFuturesData & { settled_winner?: string }) | null)?.settled_winner;
-  if (presentation && market && !resolved && !hasVerdict && !missingPrices) {
-    return <MidtermsMarketCard market={market} presentation={fieldPreview ? "field" : presentation} />;
-  }
   const settledMark =
     resolved && market?.source_mark?.state === "settled" && market.source_mark.settled
       ? market.source_mark.settled
       : null;
+  // #11920: an open card's mark explains the number the card leads with, from
+  // the sources the server names on that outcome. No served sources, no mark.
+  const drawnElsewhere = !!market && !resolved && !hasVerdict && !missingPrices;
+  const isFeedCard = drawnElsewhere && !presentation;
+  const leader = !market || resolved ? undefined : isFeedCard
+    ? heroOutcome(outcomes, market.name)
+    : (outcomes ?? []).filter((outcome) => outcome.probability != null).sort((a, b) => b.probability! - a.probability!)[0];
+  const openMark =
+    leader?.source_mark && ["single", "blend"].includes(leader.source_mark.state) && leader.source_mark.sources.length > 0
+      ? leader.source_mark
+      : null;
+  const mark: { label: string; testId: string; lines: SourceMarkLine[] } | null = settledMark ? {
+    label: "Where this result comes from", testId: "settled-source-mark",
+    lines: [
+      { name: "Official result", value: settledMark.result, strong: true },
+      { name: "Source", value: settledSourceLabel(settledMark.source) },
+      { name: "Recorded", value: settledTimeLabel(settledMark.at) },
+    ],
+  } : leader && openMark ? {
+    label: "Where this number comes from", testId: "open-source-mark",
+    lines: [
+      {
+        name: leader.name, strong: true, note: openMark.method,
+        value: formatProbabilityPercent(leader.probability!, { rendered: renderedLeaderPercent(outcomes, leader) }),
+      },
+      ...openMark.sources.map((source) => {
+        const at = formatAtlasTimestampPT(source.observed_at);
+        return {
+          name: source.count ? `${source.name} (${source.count})` : source.name,
+          value: source.probability == null ? "" : formatProbabilityPercent(source.probability),
+          note: at ? `As of ${at}` : undefined,
+        };
+      }),
+    ],
+  } : null;
   // The existing sports card owns game lifecycle and probabilities. A missing
   // price or served result uses the existing verdict/format rule, never nil -> 0%.
-  const cardBody = market && (resolved || hasVerdict || missingPrices) ? (
+  const cardBody = market && drawnElsewhere && presentation ? (
+    <MidtermsMarketCard market={market} presentation={fieldPreview ? "field" : presentation} cornerRoom={mark !== null} />
+  ) : market && !drawnElsewhere ? (
     <Link href={member.href} className={`block rounded-card hover:bg-surface-elevated transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-brand ${settledMark ? "p-4 pr-12" : "border border-surface-border bg-surface-card p-4"}`}>
-      <h3 className="font-semibold text-text-primary mb-3">{market.name}</h3>
+      <h3 className={`font-semibold text-text-primary mb-3${mark && !settledMark ? " pr-8" : ""}`}>{market.name}</h3>
       {winner ? (
         <p className="flex items-center gap-2 font-semibold text-text-primary">
           {isPersonOutcomeName(winner) && (
@@ -150,16 +193,18 @@ export function CollectionMemberCard({ member, relatedGame, presentation }: { me
       </div>}
     </Link>
   ) : <FeedCard item={member.item} collectionCard />;
-  const card = settledMark && market ? (
-    <div className="relative rounded-card border border-surface-border bg-surface-card">
+  // The mark sits beside the card's link, never inside it. The settled card is
+  // boxed here; an open card brings its own box and leaves the corner free.
+  const card = mark && market ? (
+    <div className={settledMark ? "relative rounded-card border border-surface-border bg-surface-card" : isFeedCard ? "relative [&>a>div>div:first-child]:pr-6" : "relative"}>
       {cardBody}
       <button
         type="button"
-        aria-label="Where this result comes from"
+        aria-label={mark.label}
         aria-expanded={sheetOpen}
         onClick={() => setSheetOpen(true)}
-        data-testid="settled-source-mark-trigger"
-        className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-full text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-brand"
+        data-testid={`${mark.testId}-trigger`}
+        className={`absolute ${isFeedCard ? "right-1 top-0.5" : "right-2 top-2"} flex h-9 w-9 items-center justify-center rounded-full text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-brand`}
       >
         <svg viewBox="0 0 20 20" fill="none" className="h-4 w-4" aria-hidden="true">
           <circle cx="10" cy="10" r="8" stroke="currentColor" strokeWidth="1.5" />
@@ -168,9 +213,10 @@ export function CollectionMemberCard({ member, relatedGame, presentation }: { me
         </svg>
       </button>
       {sheetOpen && (
+        // z-[110]: one layer above the first-visit consent banner, as ChartFullscreenDialog is.
         <div
-          data-testid="settled-source-mark-backdrop"
-          className="fixed inset-0 z-[100] flex items-end justify-center bg-text-primary/30 p-3 sm:items-center"
+          data-testid={`${mark.testId}-backdrop`}
+          className="fixed inset-0 z-[110] flex items-end justify-center bg-text-primary/30 p-3 sm:items-center"
           onClick={(e) => { if (e.target === e.currentTarget) setSheetOpen(false); }}
         >
           <div
@@ -181,7 +227,7 @@ export function CollectionMemberCard({ member, relatedGame, presentation }: { me
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h4 id={sheetTitleId} className="text-base font-semibold text-text-primary">Where this result comes from</h4>
+                <h4 id={sheetTitleId} className="text-base font-semibold text-text-primary">{mark.label}</h4>
                 <p className="mt-1 text-sm text-text-secondary">{market.name}</p>
               </div>
               <button
@@ -195,24 +241,22 @@ export function CollectionMemberCard({ member, relatedGame, presentation }: { me
               </button>
             </div>
             <div className="mt-4 space-y-2 rounded-xl border border-surface-border bg-surface-elevated p-3 text-sm">
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="text-text-secondary">Official result</span>
-                <span className="font-semibold text-text-primary">{settledMark.result}</span>
-              </div>
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="text-text-secondary">Source</span>
-                <span className="font-medium text-text-primary">{settledSourceLabel(settledMark.source)}</span>
-              </div>
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="text-text-secondary">Recorded</span>
-                <span className="font-medium text-text-primary">{settledTimeLabel(settledMark.at)}</span>
-              </div>
+              {mark.lines.map((line, index) => (
+                <div key={`${index}:${line.name}`} data-source-mark-line>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="text-text-secondary">{line.name}</span>
+                    <span className={`${line.strong ? "font-semibold" : "font-medium"} text-text-primary`}>{line.value}</span>
+                  </div>
+                  {line.note && <p className="text-xs text-text-secondary">{line.note}</p>}
+                </div>
+              ))}
             </div>
           </div>
         </div>
       )}
     </div>
   ) : cardBody;
+  if (drawnElsewhere && presentation) return card;
   // #11040: the card a collection draws has no action bar, so its
   // existing age mark never shows. Say when an open market's number is old, with
   // the same mark and the same futures cadence (draws nothing when fresh).

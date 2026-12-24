@@ -24,6 +24,7 @@ import { matrixForStat, type DuringPlayerProps } from "@/lib/duringPlayerPropsMa
 import { withoutEventOwnMoneyline } from "@/lib/eventOwnMoneyline";
 import {
   eventPageProjectedPair,
+  eventPageProjectedValue,
   projectedPairConflictsWithChance,
 } from "@/lib/projectedFinalPair";
 import { finalForecastComparison, finalScorePeriod } from "@/lib/finalForecastComparison";
@@ -2190,8 +2191,8 @@ export default function EventPage({ params }: EventPageProps) {
     projectedFinalPair == null ||
     !projectedPairConflictsWithChance(
       {
-        home: Math.round(projectedFinalPair.home_score),
-        away: Math.round(projectedFinalPair.away_score),
+        home: eventPageProjectedValue(projectedFinalPair.home_score, event?.sport),
+        away: eventPageProjectedValue(projectedFinalPair.away_score, event?.sport),
       },
       heroChanceForProjection,
       event?.sport,
@@ -2252,11 +2253,11 @@ export default function EventPage({ params }: EventPageProps) {
     projectedPairIsReachableFromTheScore &&
     projectedFinalPair.home_score > 0 &&
     projectedFinalPair.away_score > 0
-      ? Math.round(projectedFinalPair.home_score)
+      ? eventPageProjectedValue(projectedFinalPair.home_score, event.sport)
       : null;
   const heroProjectedAway =
     heroProjectedHome != null && projectedFinalPair
-      ? Math.round(projectedFinalPair.away_score)
+      ? eventPageProjectedValue(projectedFinalPair.away_score, event?.sport)
       : null;
   const heroProjectedFinal = useMemo(
     () =>
