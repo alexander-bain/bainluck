@@ -33520,7 +33520,9 @@ async def _rebuild_related_futures(event_id: int) -> None:
     helper takes a zero-arg coroutine function rather than a coroutine).
     """
     from app.services.database import async_session_maker
+    from app.utils.background_build import NOBODY_WAITS
 
+    NOBODY_WAITS.set(True)  # so no list older than an hour goes into this page (#12529)
     async with async_session_maker() as session:
         response, source_status, market_ids, cacheable = (
             await _build_related_futures(event_id, session)
@@ -34311,12 +34313,17 @@ async def _build_related_futures(
     season_market_ids = (
         None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)
     )
-    _season_served_from_stale = False
+    _season_served_from_stale = _list_is_old = False
     if season_market_ids is None and not debug:
         season_market_ids = await asyncio.to_thread(
             _smd.read_stale, event_sport_key, event_is_finished
         )
         _season_served_from_stale = season_market_ids is not None
+        # #12529: a list older than an hour serves this one reader. The page is not saved
+        # with it, so the next reader's page has the list that is being fetched now.
+        _list_is_old = _season_served_from_stale and (
+            await asyncio.to_thread(_smd.copy_age_seconds, event_sport_key, event_is_finished) or 0
+        ) > _smd.RECHECK_AFTER_SECONDS
     # #2316: only a genuine MISS may wait for a peer's build. A slot rejected
     # by the competition-scope re-check below must rebuild here, because the
     # wait would re-read and return the same rejected ids.
@@ -34331,7 +34338,7 @@ async def _build_related_futures(
         )
         if {row.id for row in _scope_result.all()} != set(season_market_ids):
             season_market_ids = None
-            _season_served_from_stale = False
+            _season_served_from_stale = _list_is_old = False
     if _season_served_from_stale and season_market_ids is not None and not debug:
         _serve_stale_and_refresh(
             f"season_disc:{event_sport_key}:{1 if event_is_finished else 0}",
@@ -35961,6 +35968,8 @@ async def _build_related_futures(
             "away_patterns": away_team_patterns,
         }
 
+    if _list_is_old:
+        return resp, event.status or "", [], False  # shown to this reader, not saved
     # Caching is the caller's job now (`_publish_related_futures`), so that a
     # build reached through the stale-refresh path publishes through exactly the
     # same writer as one reached through a request. Two writers for one tier is
