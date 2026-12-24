@@ -1,8 +1,8 @@
 import Foundation
 
 /// Persists tile-keyed `Your Interests` affinities on-device (`#14338`, Decision 544: A)
-/// so the Sports tab knows whether the reader chose `"More"` (`1.0`) or
-/// `"Normal"` (`0.3`) on frame 1 without a late network jump.
+/// so the Sports tab knows whether the reader chose `"Love it"` (`1.0`) or
+/// `"Big moments"` (`0.3`) on frame 1 without a late network jump.
 final class SportsInterestsCache14338: @unchecked Sendable {
     static let shared = SportsInterestsCache14338()
     static let storageKey = "bainluck.sports_interests_affinities_v1"
@@ -100,16 +100,14 @@ final class SportsLeagueExpansionStore14338: @unchecked Sendable {
 /// 1. Every league heading is a button; closed renders one line with name + count
 ///    (and live count when live games are present).
 /// 2. Open by default when the reader follows a team or league in that league,
-///    has pinned a game in it, or set its sport to `"More"` or `"Normal"`.
+///    has pinned a game in it, or set its sport to `"Love it"` or `"Big moments"`.
 /// 3. A reader who has told us nothing sees the first 5 big-leagues with games open.
-///    So does one who only turned sports down (`"Less"` or `"Hide"`, `#14346`): the
-///    sports turned down stay closed, and hiding one never shuts all the others.
 /// 4. The reader's own taps persist per league and override defaults.
 /// 5. Within each band, open leagues come first in big-leagues order, then closed
 ///    leagues in big-leagues order.
 nonisolated enum SportsLeagueVisibility14338 {
     static let defaultOpenLeagueCapWhenNoSignal = 5
-    static let interestedThreshold = AffinityLevel.normal.rawValue - 0.0001
+    static let interestedThreshold = AffinityLevel.bigMoments.rawValue - 0.0001
 
     private static let sportsInterestKeys: Set<String> = Set(OnboardingSportsData.sports.map(\.key))
 
@@ -237,18 +235,6 @@ nonisolated enum SportsLeagueVisibility14338 {
         return weight >= interestedThreshold
     }
 
-    /// The reader set this league's sport to Less or Hide (#14346).
-    static func isTurnedDownSport(
-        leagueKey: String,
-        sportAffinities: [String: Double]
-    ) -> Bool {
-        guard let tileKey = interestKey(forLeagueKey: leagueKey),
-              let weight = sportAffinities[tileKey] else {
-            return false
-        }
-        return weight < interestedThreshold
-    }
-
     static func hasReaderSignal(
         followedSubjects: [FollowedSubject295A],
         pinnedEventIDs: Set<Int>,
@@ -260,7 +246,7 @@ nonisolated enum SportsLeagueVisibility14338 {
         if followedSubjects.contains(where: { $0.kind == .team || $0.kind == .league }) {
             return true
         }
-        if sportsInterestKeys.contains(where: { (sportAffinities[$0] ?? -1) >= interestedThreshold }) {
+        if sportsInterestKeys.contains(where: { sportAffinities[$0] != nil }) {
             return true
         }
         return false
@@ -286,7 +272,6 @@ nonisolated enum SportsLeagueVisibility14338 {
         ) {
             openKeys = Set(
                 uniqueOrderedGroups
-                    .filter { !isTurnedDownSport(leagueKey: $0.leagueKey, sportAffinities: sportAffinities) }
                     .prefix(defaultOpenLeagueCapWhenNoSignal)
                     .map { normalizedKey($0.leagueKey) }
             )

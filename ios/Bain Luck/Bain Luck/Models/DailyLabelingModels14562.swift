@@ -68,12 +68,6 @@ nonisolated enum DailyLabelFixReasons14562 {
         return String(text.unicodeScalars.prefix(maxScalars))
     }
 
-    /// The preset a saved note starts with, if it has one.
-    static func tag(in note: String?) -> String? {
-        guard let note else { return nil }
-        return options.map(\.tag).first { note.hasPrefix($0) }
-    }
-
     static func formatFixReasonNote(
         reasonTag: String?,
         fixText: String?,
@@ -593,9 +587,6 @@ nonisolated struct UnifiedLabelAnswerRequest14562: Codable, Sendable, Equatable 
     var elapsedMs: Int? = nil
     var previewReceipt: String? = nil
     var playedReason: String? = nil
-    /// True only when Back reopened a saved answer (#16314). Nil is left out of the body,
-    /// so a first answer is sent exactly as before.
-    var revise: Bool? = nil
 }
 
 nonisolated struct UnifiedLabelAnswerResponse14562: Codable, Sendable, Equatable {
