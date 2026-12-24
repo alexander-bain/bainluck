@@ -30,10 +30,14 @@ export function forgetAccountId(): void {
   }
 }
 
-async function askServer(getToken: () => Promise<string | null>): Promise<string | null> {
+async function askServer(
+  getToken: () => Promise<string | null>,
+  stillWanted: () => boolean,
+): Promise<string | null> {
   try {
     const token = await getToken();
-    if (!token) return null;
+    // The reader can say no to analytics while the token is on its way.
+    if (!token || !stillWanted()) return null;
     const res = await fetch(`${API_URL}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
     if (!res.ok) return null;
     const profile = (await res.json()) as { id?: unknown };
@@ -54,9 +58,9 @@ export async function loadAccountId(
   for (const wait of [0, ...RETRY_AFTER_MS]) {
     if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
     if (!stillWanted()) return null;
-    const id = await askServer(getToken);
-    if (!id) continue;
+    const id = await askServer(getToken, stillWanted);
     if (!stillWanted()) return null;
+    if (!id) continue;
     try {
       localStorage.setItem(ACCOUNT_ID_KEY, JSON.stringify({ uid, id }));
     } catch {

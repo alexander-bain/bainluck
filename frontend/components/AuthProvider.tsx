@@ -57,6 +57,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // send it to, so the server is not asked for it either.
   const analyticsAllowed = analytics.consent === "all" || analytics.consent === "analytics";
   const accountId = useAccountId(analyticsAllowed ? auth.user?.uid ?? null : null, auth.getToken);
+  // An explicit no forgets the number too. `null` is "not chosen yet" or "not read
+  // yet" at the start of a page, and forgets nothing.
+  useEffect(() => {
+    if (analytics.consent === "none") forgetAccountId();
+  }, [analytics.consent]);
 
   // Sync auth state with analytics and track login/logout
   const prevUserRef = useRef<string | null>(null);

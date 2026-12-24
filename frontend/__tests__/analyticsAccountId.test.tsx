@@ -139,6 +139,47 @@ describe("#12029: the website names a reader as the iPhone app does", () => {
     expect(accountIds()).toEqual(["4021"]);
   });
 
+  it("asks nothing when the no comes while the sign-in token is still on its way", async () => {
+    let giveToken: (token: string) => void = () => {};
+    mockGetToken.mockImplementationOnce(() => new Promise<string>((resolve) => { giveToken = resolve; }));
+    await show();
+    mockConsent = "none";
+    updateConsent("none");
+    await show();
+    await act(async () => {
+      giveToken("token-1");
+      await jest.advanceTimersByTimeAsync(30_000);
+    });
+    expect(mockGetToken).toHaveBeenCalledTimes(1);
+    expect(asked).toHaveLength(0);
+    expect(accountIds().filter(Boolean)).toEqual([]);
+    expect(localStorage.getItem("bainluck_accountId")).toBeNull();
+  });
+
+  it("forgets the kept number at a later no, at once and without a reload", async () => {
+    await show();
+    expect(localStorage.getItem("bainluck_accountId")).toContain("4021");
+    mockConsent = "none";
+    updateConsent("none");
+    await show();
+    expect(localStorage.getItem("bainluck_accountId")).toBeNull();
+    await newPage();
+    await show();
+    expect(localStorage.getItem("bainluck_accountId")).toBeNull();
+    expect(asked).toHaveLength(1);
+  });
+
+  it("keeps the number while a page has not read the choice yet", async () => {
+    await show();
+    await newPage();
+    mockConsent = null;
+    await show();
+    expect(localStorage.getItem("bainluck_accountId")).toContain("4021");
+    mockConsent = "all";
+    await show();
+    expect(asked).toHaveLength(1);
+  });
+
   it("sends no id at all while the server does not know the account yet, then the number", async () => {
     answers = [{ status: 401 }, { status: 200, body: { id: 77 } }];
     await show();
