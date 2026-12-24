@@ -25,6 +25,7 @@ import sqlite3
 import sys
 import zipfile
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ from app.utils.live_taste_model import (  # noqa: E402
     extract_standalone_features,
     hashed_lexical_features,
     score_pair_taste,
+    score_standalone_taste,
 )
 
 try:
@@ -66,6 +68,63 @@ KEEP_GRADES = frozenset({"keep", "interesting"})
 VALID_GRADES = PLAYABLE_GRADES | frozenset({"dull", "fix", "drop", "neither"})
 
 
+def _anonymized_grader_hash(grader: str | None) -> str:
+    raw = str(grader or "").strip().lower()
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return f"grader:{digest}"
+
+
+_EMPTY_GRADER_HASH = _anonymized_grader_hash("")
+
+
+def _sha256_json(obj: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _parse_utc_dt(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return (
+            value.astimezone(timezone.utc)
+            if value.tzinfo is not None
+            else value.replace(tzinfo=timezone.utc)
+        )
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return (
+        parsed.astimezone(timezone.utc)
+        if parsed.tzinfo is not None
+        else parsed.replace(tzinfo=timezone.utc)
+    )
+
+
+def _is_provenance_verified(
+    *,
+    is_historical_backfill: Any,
+    frozen_at: Any,
+    first_shown_at: Any,
+    first_answered_at: Any,
+) -> bool:
+    if type(is_historical_backfill) is not bool or is_historical_backfill is not False:
+        return False
+    f_dt = _parse_utc_dt(frozen_at)
+    s_dt = _parse_utc_dt(first_shown_at)
+    a_dt = _parse_utc_dt(first_answered_at)
+    if f_dt is None or s_dt is None or a_dt is None:
+        return False
+    return f_dt < s_dt <= a_dt
+
+
 def _extract_verified_shown_title(shown_text_json: str | None) -> str | None:
     """Return exact wording shown to the grader, or None if missing/malformed."""
     if not shown_text_json or not isinstance(shown_text_json, str):
@@ -74,14 +133,13 @@ def _extract_verified_shown_title(shown_text_json: str | None) -> str | None:
         st = json.loads(shown_text_json)
     except (ValueError, TypeError):
         return None
-    if not isinstance(st, dict):
+    if not isinstance(st, dict) or set(st.keys()) - {"title", "note"}:
         return None
-    for key in ("title", "headline", "prompt_text", "label"):
-        raw = st.get(key)
-        if isinstance(raw, str):
-            val = raw.strip()
-            if val:
-                return val
+    raw = st.get("title")
+    if isinstance(raw, str):
+        val = raw.strip()
+        if val:
+            return val
     return None
 
 
@@ -174,21 +232,30 @@ def load_founder_single_examples(
         return []
     con = sqlite3.connect(sqlite_path)
     con.row_factory = sqlite3.Row
-    tables = {
-        r[0]
-        for r in con.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()
-    }
-    available_cols = {
-        c[1] for c in con.execute("PRAGMA table_info(unified_judgments)").fetchall()
-    }
-    atom_cols = {
-        c[1] for c in con.execute("PRAGMA table_info(market_atoms)").fetchall()
-    }
-    full_schema = (
-        "catalog_snapshots" in tables
-        and {
+    try:
+        relations = {
+            r[0]
+            for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"
+            ).fetchall()
+        }
+        if not {"unified_judgments", "market_atoms"} <= relations:
+            raise ValueError(
+                "Incomplete SQLite schema: unified_judgments and market_atoms are required."
+            )
+        available_cols = {
+            c[1] for c in con.execute("PRAGMA table_info(unified_judgments)").fetchall()
+        }
+        atom_cols = {
+            c[1] for c in con.execute("PRAGMA table_info(market_atoms)").fetchall()
+        }
+        snap_cols = (
+            {c[1] for c in con.execute("PRAGMA table_info(catalog_snapshots)").fetchall()}
+            if "catalog_snapshots" in relations
+            else set()
+        )
+        required_snap_cols = {"snapshot_id", "exported_at"}
+        required_judgment_cols = {
             "as_of_snapshot_id",
             "retrospective_cv_only",
             "is_repeat_swap",
@@ -196,9 +263,14 @@ def load_founder_single_examples(
             "population_regime",
             "source_file",
             "raw_grade",
+            "ordinal_target",
+            "shown_text_json",
+            "graded_at",
+            "item_key",
+            "atom_ids_json",
+            "right_atom_ids_json",
         }
-        <= available_cols
-        and {
+        required_atom_cols = {
             "snapshot_id",
             "atom_kind",
             "book_valid",
@@ -208,9 +280,70 @@ def load_founder_single_examples(
             "source",
             "external_id",
             "raw_title",
+            "resolution_date",
+            "p_market",
+            "volume_24h",
+            "twin_equivalence_id",
+            "entailment_group_id",
+            "story_cluster_id",
+            "is_sealed_eval",
         }
-        <= atom_cols
-    )
+        warehouse_markers_j = {
+            "as_of_snapshot_id",
+            "retrospective_cv_only",
+            "is_repeat_swap",
+            "slate_id",
+            "population_regime",
+            "source_file",
+            "raw_grade",
+            "ordinal_target",
+        }
+        warehouse_markers_a = {
+            "snapshot_id",
+            "atom_kind",
+            "book_valid",
+            "taste_valid",
+            "source",
+            "external_id",
+            "twin_equivalence_id",
+            "entailment_group_id",
+            "cv_fold",
+        }
+        is_warehouse = (
+            "catalog_snapshots" in relations
+            or "atom_semantics" in relations
+            or bool(available_cols & warehouse_markers_j)
+            or bool(atom_cols & warehouse_markers_a)
+        )
+        full_schema = (
+            "catalog_snapshots" in relations
+            and required_snap_cols <= snap_cols
+            and required_judgment_cols <= available_cols
+            and required_atom_cols <= atom_cols
+        )
+        if is_warehouse and not full_schema:
+            missing_parts: list[str] = []
+            if "catalog_snapshots" not in relations:
+                missing_parts.append("relation:catalog_snapshots")
+            elif not (required_snap_cols <= snap_cols):
+                missing_parts.append(
+                    f"catalog_snapshots:{sorted(required_snap_cols - snap_cols)}"
+                )
+            if not (required_judgment_cols <= available_cols):
+                missing_parts.append(
+                    f"unified_judgments:{sorted(required_judgment_cols - available_cols)}"
+                )
+            if not (required_atom_cols <= atom_cols):
+                missing_parts.append(
+                    f"market_atoms:{sorted(required_atom_cols - atom_cols)}"
+                )
+            raise ValueError(
+                "Incomplete warehouse schema; refusing unverified fallback reader: "
+                + ", ".join(missing_parts)
+            )
+    except Exception:
+        con.close()
+        raise
     if full_schema:
         try:
             from . import single_engine  # noqa: PLC0415
@@ -323,6 +456,9 @@ def load_founder_single_examples(
             ):
                 continue
             split_component_id = str(story_roots.get(atom_sc, atom_sc))
+        row_item_key = str(r["item_key"] or "").strip()
+        if row_item_key.startswith("bundle:"):
+            continue
         grade = str(r["canonical_grade"] or "").lower().strip()
         if grade not in VALID_GRADES:
             continue
@@ -382,6 +518,219 @@ def load_founder_single_examples(
     return assign_connected_component_folds(deduped, num_folds=5)
 
 
+def evaluate_wave11_whole_pairs(
+    w11_zip: Path,
+    w11_export: Path,
+    *,
+    target_grader_hash: str | None = None,
+    target_batch_id: str | None = None,
+    expected_singles_grader: str | None = None,
+    require_singles_grader_match: bool = True,
+) -> dict[str, Any]:
+    """Evaluate whole pairs with strict grader binding, provenance, and card-hash checks.
+
+    Returns separate verified vs. retrospective summaries so unverified, missing-display,
+    or tampered cards can never contribute to a verified whole-pair metric.
+    """
+    empty_report: dict[str, Any] = {
+        "batch_verified": False,
+        "grader_attributed": False,
+        "verified_pairs": [],
+        "retrospective_pairs": [],
+    }
+    if not w11_zip.exists() or not w11_export.exists():
+        return empty_report
+    exp = json.loads(w11_export.read_text(encoding="utf-8"))
+    with zipfile.ZipFile(w11_zip) as zf:
+        batch = json.loads(zf.read("blind/batch.json").decode("utf-8"))
+
+    batch_id = str(batch.get("batch_id") or "").strip()
+    expected_batch = str(target_batch_id).strip() if target_batch_id else batch_id
+    if not expected_batch or (batch_id and batch_id != expected_batch):
+        return empty_report
+
+    export_batch = str(exp.get("batch_id") or "").strip()
+    if export_batch and export_batch != expected_batch:
+        return empty_report
+
+    allowed_graders: set[str] | None = None
+    if expected_singles_grader:
+        sg = str(expected_singles_grader).strip()
+        if sg:
+            allowed_graders = {sg, _anonymized_grader_hash(sg)}
+
+    if target_grader_hash is not None:
+        tgh = str(target_grader_hash).strip()
+        if not tgh or tgh == _EMPTY_GRADER_HASH:
+            return empty_report
+        if require_singles_grader_match and allowed_graders is not None and tgh not in allowed_graders:
+            return empty_report
+        effective_filter: set[str] = {tgh}
+    elif require_singles_grader_match:
+        if not allowed_graders:
+            return empty_report
+        effective_filter = allowed_graders
+    else:
+        effective_filter = set()
+
+    batch_cards_by_id: dict[str, dict[str, Any]] = {}
+    batch_labels_by_id: dict[str, tuple[str, str]] = {}
+    batch_cat_by_id: dict[str, str] = {}
+    for d in batch.get("drafts") or []:
+        if not isinstance(d, dict):
+            continue
+        did = str(d.get("draft_id") or "").strip()
+        card = d.get("card")
+        if not did or not isinstance(card, dict):
+            continue
+        preview_rows = card.get("preview_rows") or []
+        if len(preview_rows) != 2:
+            continue
+        left_lbl = str(preview_rows[0].get("label") or "").strip()
+        right_lbl = str(preview_rows[1].get("label") or "").strip()
+        if not left_lbl or not right_lbl:
+            continue
+        batch_cards_by_id[did] = card
+        batch_labels_by_id[did] = (left_lbl, right_lbl)
+        batch_cat_by_id[did] = (
+            str(card.get("category") or "").replace("Daily ·", "").strip().lower()
+        )
+
+    sealed_manifests = exp.get("sealed_manifests")
+    manifest: dict[str, Any] | None = None
+    if isinstance(sealed_manifests, dict):
+        cand = sealed_manifests.get(expected_batch)
+        if isinstance(cand, dict):
+            manifest = cand
+    manifest_items: dict[str, Any] = {}
+    manifest_ok = False
+    if manifest is not None:
+        raw_items = manifest.get("items")
+        if isinstance(raw_items, dict):
+            manifest_items = raw_items
+        frozen_dt = _parse_utc_dt(manifest.get("frozen_at"))
+        all_drafts_covered = (
+            bool(batch_cards_by_id)
+            and set(batch_cards_by_id.keys()) == set(manifest_items.keys())
+        )
+        manifest_ok = (
+            manifest.get("is_historical_backfill") is False
+            and frozen_dt is not None
+            and all_drafts_covered
+        )
+
+    candidates_by_draft: dict[str, list[tuple[str, str, bool]]] = defaultdict(list)
+    seen_graders_all_rows: set[str] = set()
+    for r in exp.get("rows") or []:
+        if not isinstance(r, dict):
+            continue
+        row_set = str(r.get("set") or "").strip()
+        if expected_batch and row_set and row_set != expected_batch:
+            continue
+        did = str(r.get("draft_id") or "").strip()
+        item_key = str(r.get("item_key") or "").strip()
+        if not did or not item_key or item_key != did:
+            continue
+        if did not in batch_labels_by_id:
+            continue
+        export_labels = _extract_export_labels(r)
+        if export_labels is not None and export_labels != batch_labels_by_id[did]:
+            continue
+        grader = str(r.get("grader_hash") or r.get("grader_id") or "").strip()
+        if not grader or grader == _EMPTY_GRADER_HASH:
+            continue
+        seen_graders_all_rows.add(grader)
+        if effective_filter and grader not in effective_filter:
+            continue
+        ans = str(r.get("answer") or "").lower().strip()
+        if ans not in VALID_GRADES:
+            continue
+
+        row_verified = False
+        if manifest is not None and manifest_ok:
+            m_entry = manifest_items.get(did)
+            if isinstance(m_entry, dict):
+                f_scores = m_entry.get("frozen_scores") or {}
+                expected_sha = f_scores.get("display_sha256")
+                card_dict = batch_cards_by_id[did]
+                actual_sha = _sha256_json(card_dict)
+                prompt_text = str(card_dict.get("prompt_text") or "")
+                prompt_ok = "less likely" not in prompt_text.casefold()
+                sha_ok = (
+                    isinstance(expected_sha, str)
+                    and len(expected_sha) == 64
+                    and actual_sha == expected_sha
+                )
+                row_item_key_ok = m_entry.get("item_key") in (None, "", did)
+                timing_ok = (
+                    r.get("provenance_verified") is True
+                    and _is_provenance_verified(
+                        is_historical_backfill=manifest.get("is_historical_backfill"),
+                        frozen_at=manifest.get("frozen_at"),
+                        first_shown_at=r.get("first_shown_at"),
+                        first_answered_at=r.get("first_answered_at") or r.get("answered_at"),
+                    )
+                )
+                row_verified = sha_ok and prompt_ok and row_item_key_ok and timing_ok
+        candidates_by_draft[did].append((grader, ans, row_verified))
+
+    # Reject unattributed multi-grader pools when no explicit grader filter is given.
+    if target_grader_hash is None and len(seen_graders_all_rows) > 1:
+        return empty_report
+    all_selected_graders = {
+        g for entries in candidates_by_draft.values() for g, _, _ in entries
+    }
+    if target_grader_hash is None and len(all_selected_graders) > 1:
+        return empty_report
+
+    verified_pairs: list[dict[str, Any]] = []
+    retrospective_pairs: list[dict[str, Any]] = []
+    for did in sorted(candidates_by_draft.keys()):
+        entries = candidates_by_draft[did]
+        answers = {a for _, a, _ in entries}
+        if len(answers) != 1:
+            continue
+        left_lbl, right_lbl = batch_labels_by_id[did]
+        cat = batch_cat_by_id[did]
+        ans = next(iter(answers))
+        all_row_verified = all(v for _, _, v in entries)
+        pair_rec = {
+            "draft_id": did,
+            "answer": ans,
+            "y_playable": 1.0 if ans in PLAYABLE_GRADES else 0.0,
+            "y_great": 1.0 if ans in GREAT_GRADES else 0.0,
+            "y_keep_only": 1.0 if ans in KEEP_GRADES else 0.0,
+            "left": {"title": left_lbl, "category": cat},
+            "right": {"title": right_lbl, "category": cat},
+            "provenance_verified": all_row_verified,
+        }
+        if all_row_verified:
+            verified_pairs.append(pair_rec)
+        else:
+            retrospective_pairs.append(pair_rec)
+
+    arena_rows = exp.get("arena_rows") or []
+    arena_ok = all(
+        not isinstance(ar, dict) or ar.get("provenance_verified") is True
+        for ar in arena_rows
+    )
+    batch_verified = (
+        manifest is not None
+        and manifest_ok
+        and manifest.get("provenance_verified") is True
+        and bool(verified_pairs)
+        and not retrospective_pairs
+        and arena_ok
+    )
+    grader_attributed = bool(verified_pairs or retrospective_pairs)
+    return {
+        "batch_verified": batch_verified,
+        "grader_attributed": grader_attributed,
+        "verified_pairs": verified_pairs,
+        "retrospective_pairs": retrospective_pairs,
+    }
+
+
 def load_wave11_whole_pairs(
     w11_zip: Path,
     w11_export: Path,
@@ -393,94 +742,17 @@ def load_wave11_whole_pairs(
 
     Reversing input row order in ``w11_export`` can never change the output.
     """
-    if not w11_zip.exists() or not w11_export.exists():
-        return []
-    exp = json.loads(w11_export.read_text(encoding="utf-8"))
-    with zipfile.ZipFile(w11_zip) as zf:
-        batch = json.loads(zf.read("blind/batch.json").decode("utf-8"))
-
-    batch_id = str(batch.get("batch_id") or "").strip()
-    expected_batch = str(target_batch_id).strip() if target_batch_id else batch_id
-    if expected_batch and batch_id and batch_id != expected_batch:
-        return []
-
-    export_batch = str(exp.get("batch_id") or "").strip()
-    if export_batch and expected_batch and export_batch != expected_batch:
-        return []
-
-    batch_labels_by_id: dict[str, tuple[str, str]] = {}
-    batch_cat_by_id: dict[str, str] = {}
-    for d in batch.get("drafts") or []:
-        if not isinstance(d, dict):
-            continue
-        did = str(d.get("draft_id") or "").strip()
-        card = d.get("card") or {}
-        preview_rows = card.get("preview_rows") or []
-        if not did or len(preview_rows) != 2:
-            continue
-        left_lbl = str(preview_rows[0].get("label") or "").strip()
-        right_lbl = str(preview_rows[1].get("label") or "").strip()
-        if not left_lbl or not right_lbl:
-            continue
-        batch_labels_by_id[did] = (left_lbl, right_lbl)
-        batch_cat_by_id[did] = (
-            str(card.get("category") or "").replace("Daily ·", "").strip().lower()
-        )
-
-    candidates_by_draft: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for r in exp.get("rows") or []:
-        if not isinstance(r, dict):
-            continue
-        row_set = str(r.get("set") or "").strip()
-        if expected_batch and row_set and row_set != expected_batch:
-            continue
-        did = str(r.get("draft_id") or "").strip()
-        item_key = str(r.get("item_key") or "").strip()
-        # Require non-empty matching item_key == draft_id.
-        if not did or not item_key or item_key != did:
-            continue
-        if did not in batch_labels_by_id:
-            continue
-        # Verify optional displayed labels match the sealed batch verbatim.
-        export_labels = _extract_export_labels(r)
-        if export_labels is not None and export_labels != batch_labels_by_id[did]:
-            continue
-        grader = str(r.get("grader_hash") or r.get("grader_id") or "").strip()
-        if not grader:
-            continue
-        if target_grader_hash is not None and grader != target_grader_hash:
-            continue
-        ans = str(r.get("answer") or "").lower().strip()
-        if ans not in VALID_GRADES:
-            continue
-        candidates_by_draft[did].append((grader, ans))
-
-    # Batch-wide single-grader check: NEVER pool distinct drafts from two graders.
-    all_graders = {
-        g for entries in candidates_by_draft.values() for g, _ in entries
-    }
-    if target_grader_hash is None and len(all_graders) > 1:
-        return []
-
-    pairs: list[dict[str, Any]] = []
-    for did in sorted(candidates_by_draft.keys()):
-        entries = candidates_by_draft[did]
-        answers = {a for _, a in entries}
-        if len(answers) != 1:
-            continue
-        left_lbl, right_lbl = batch_labels_by_id[did]
-        cat = batch_cat_by_id[did]
-        ans = next(iter(answers))
-        pairs.append(
-            {
-                "draft_id": did,
-                "answer": ans,
-                "y_playable": 1.0 if ans in PLAYABLE_GRADES else 0.0,
-                "left": {"title": left_lbl, "category": cat},
-                "right": {"title": right_lbl, "category": cat},
-            }
-        )
-    return pairs
+    report = evaluate_wave11_whole_pairs(
+        w11_zip,
+        w11_export,
+        target_grader_hash=target_grader_hash,
+        target_batch_id=target_batch_id,
+        expected_singles_grader=None,
+        require_singles_grader_match=False,
+    )
+    combined = [*report["verified_pairs"], *report["retrospective_pairs"]]
+    combined.sort(key=lambda p: p["draft_id"])
+    return combined
 
 
 def _fit_logistic(
@@ -589,11 +861,35 @@ def _predict_raw(
     return _sigmoid(z)
 
 
-def _auc(labels: list[float], scores: list[float]) -> float:
+def _serialize_model_weights(
+    intercept: float,
+    w_dense: dict[str, float],
+    w_lex: dict[int, float],
+) -> dict[str, Any]:
+    """Serialize rounded weights identically for OOF validation and final JSON export."""
+    lex = {
+        str(k): round(v, 4)
+        for k, v in sorted(w_lex.items())
+        if round(v, 4) != 0.0
+    }
+    return {
+        "version": "live_taste_weights_v1",
+        "hash_buckets": HASH_BUCKETS,
+        "intercept": round(intercept, 4),
+        "feature_weights": {k: round(v, 4) for k, v in w_dense.items()},
+        "lexical_weights": lex,
+    }
+
+
+def _auc_with_counts(
+    labels: list[float], scores: list[float]
+) -> tuple[float | None, int, int, int]:
+    """Return ``(auc_or_none, n_pos, n_neg, comparisons)``; never fills 0.5 on empty side."""
     pos = [s for y, s in zip(labels, scores) if y >= 0.5]
     neg = [s for y, s in zip(labels, scores) if y < 0.5]
-    if not pos or not neg:
-        return 0.5
+    n_pos, n_neg = len(pos), len(neg)
+    if not n_pos or not n_neg:
+        return None, n_pos, n_neg, 0
     wins = 0.0
     for sp in pos:
         for sn in neg:
@@ -601,7 +897,17 @@ def _auc(labels: list[float], scores: list[float]) -> float:
                 wins += 1.0
             elif sp == sn:
                 wins += 0.5
-    return wins / (len(pos) * len(neg))
+    comparisons = n_pos * n_neg
+    return wins / comparisons, n_pos, n_neg, comparisons
+
+
+def _auc(labels: list[float], scores: list[float]) -> float | None:
+    auc, _, _, _ = _auc_with_counts(labels, scores)
+    return auc
+
+
+def _fmt_auc(value: float | None) -> str:
+    return "unavailable" if value is None else f"{value:.4f}"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -621,6 +927,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     examples = load_founder_single_examples(args.sqlite, grader_id=args.grader_id)
+    if not examples:
+        raise ValueError(
+            "No eligible single-market training rows admitted; refusing to write weights."
+        )
     print(f"Loaded {len(examples)} deduplicated founder single_atom rows (verified shown_text_json)")
     n_great = sum(1 for r in examples if r["y_great"] >= 0.5)
     n_keep = sum(1 for r in examples if r["y_keep_only"] >= 0.5)
@@ -631,13 +941,35 @@ def main(argv: list[str] | None = None) -> None:
     oof_scores: list[float] = []
     gvk_y: list[float] = []
     gvk_scores: list[float] = []
+    fold_diagnostics: list[dict[str, Any]] = []
 
     for fold in range(5):
         train = [r for r in examples if r["fold"] != fold]
         val = [r for r in examples if r["fold"] == fold]
+        fitted = len(train) > 0
+        fold_diagnostics.append(
+            {
+                "fold": fold,
+                "train_rows": len(train),
+                "train_playable_pos": sum(1 for r in train if r["y_playable"] >= 0.5),
+                "train_playable_neg": sum(1 for r in train if r["y_playable"] < 0.5),
+                "test_rows": len(val),
+                "fitted": fitted,
+            }
+        )
+        if not fitted or not val:
+            continue
         b, wd, wl = _fit_logistic(train, target_key="y_playable")
+        fold_weights = _serialize_model_weights(b, wd, wl)
         for r in val:
-            s = _predict_raw(r, b, wd, wl)
+            s = score_standalone_taste(
+                r["title"],
+                r["category"],
+                top_prob=r["top_prob"],
+                volume_24h=r["volume_24h"],
+                source_count=r["source_count"],
+                weights=fold_weights,
+            )
             oof_playable_y.append(r["y_playable"])
             oof_great_y.append(r["y_great"])
             oof_scores.append(s)
@@ -645,28 +977,22 @@ def main(argv: list[str] | None = None) -> None:
                 gvk_y.append(r["y_great"])
                 gvk_scores.append(s)
 
-    oof_playable_auc = _auc(oof_playable_y, oof_scores)
-    oof_great_auc = _auc(oof_great_y, oof_scores)
-    oof_gvk_auc = _auc(gvk_y, gvk_scores)
+    oof_playable_auc, p_pos, p_neg, p_cmp = _auc_with_counts(oof_playable_y, oof_scores)
+    oof_great_auc, g_pos, g_neg, g_cmp = _auc_with_counts(oof_great_y, oof_scores)
+    oof_gvk_auc, gvk_pos, gvk_neg, gvk_cmp = _auc_with_counts(gvk_y, gvk_scores)
     print(
         f"5-fold connected-component OOF: "
-        f"playable_AUC={oof_playable_auc:.4f} | great_AUC={oof_great_auc:.4f} | "
-        f"great_vs_keep_AUC={oof_gvk_auc:.4f}"
+        f"playable_AUC={_fmt_auc(oof_playable_auc)} ({p_pos}+/{p_neg}-, cmp={p_cmp}) | "
+        f"great_AUC={_fmt_auc(oof_great_auc)} ({g_pos}+/{g_neg}-, cmp={g_cmp}) | "
+        f"great_vs_keep_AUC={_fmt_auc(oof_gvk_auc)} ({gvk_pos}+/{gvk_neg}-, cmp={gvk_cmp})"
     )
 
     intercept, w_dense, w_lex = _fit_logistic(examples, target_key="y_playable")
-    top_lex = {
-        str(k): round(v, 4)
-        for k, v in sorted(w_lex.items(), key=lambda kv: abs(kv[1]), reverse=True)[:180]
-    }
+    serialized = _serialize_model_weights(intercept, w_dense, w_lex)
     artifact: dict[str, Any] = {
-        "version": "live_taste_weights_v1",
-        "hash_buckets": HASH_BUCKETS,
+        **serialized,
         "grader_scope": "founder_only",
         "text_source": "shown_text_json_only",
-        "intercept": round(intercept, 4),
-        "feature_weights": {k: round(v, 4) for k, v in w_dense.items()},
-        "lexical_weights": top_lex,
         "pair_weights": {
             "min_taste_weight": 0.58,
             "max_taste_weight": 0.42,
@@ -684,9 +1010,20 @@ def main(argv: list[str] | None = None) -> None:
             "great_rows": n_great,
             "keep_rows": n_keep,
             "shown_text_json_rows": len(examples),
-            "oof_playable_auc": round(oof_playable_auc, 4),
-            "oof_great_auc": round(oof_great_auc, 4),
-            "oof_great_vs_keep_auc": round(oof_gvk_auc, 4),
+            "oof_folds": fold_diagnostics,
+            "oof_evaluated_rows": len(oof_scores),
+            "oof_playable_pos": p_pos,
+            "oof_playable_neg": p_neg,
+            "oof_playable_comparisons": p_cmp,
+            "oof_playable_auc": round(oof_playable_auc, 4) if oof_playable_auc is not None else None,
+            "oof_great_pos": g_pos,
+            "oof_great_neg": g_neg,
+            "oof_great_comparisons": g_cmp,
+            "oof_great_auc": round(oof_great_auc, 4) if oof_great_auc is not None else None,
+            "oof_great_vs_keep_pos": gvk_pos,
+            "oof_great_vs_keep_neg": gvk_neg,
+            "oof_great_vs_keep_comparisons": gvk_cmp,
+            "oof_great_vs_keep_auc": round(oof_gvk_auc, 4) if oof_gvk_auc is not None else None,
         },
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -696,25 +1033,92 @@ def main(argv: list[str] | None = None) -> None:
         # Score directly against the exact artifact read back from args.output
         # (never reloading the default WEIGHTS_PATH cache).
         written_weights = json.loads(args.output.read_text(encoding="utf-8"))
-        w11_pairs = load_wave11_whole_pairs(
+        singles_grader = args.grader_id or next(
+            (r["grader_id"] for r in examples if r.get("grader_id")), None
+        )
+        pair_report = evaluate_wave11_whole_pairs(
             args.w11_zip,
             args.w11_export,
             target_grader_hash=args.grader_hash,
             target_batch_id=args.batch_id,
+            expected_singles_grader=singles_grader,
+            require_singles_grader_match=True,
         )
-        if w11_pairs:
-            p_y = [p["y_playable"] for p in w11_pairs]
+        v_pairs = pair_report["verified_pairs"]
+        r_pairs = pair_report["retrospective_pairs"]
+        batch_verified = bool(pair_report["batch_verified"])
+
+        def _score_pair_group(group: list[dict[str, Any]]) -> dict[str, Any]:
+            if not group:
+                return {
+                    "count": 0,
+                    "playable_pos": 0,
+                    "playable_neg": 0,
+                    "playable_comparisons": 0,
+                    "playable_auc": None,
+                    "great_rows": 0,
+                    "keep_rows": 0,
+                    "great_vs_keep_comparisons": 0,
+                    "great_vs_keep_auc": None,
+                }
+            p_y = [p["y_playable"] for p in group]
             p_s = [
                 score_pair_taste(p["left"], p["right"], weights=written_weights)["score"]
-                for p in w11_pairs
+                for p in group
             ]
-            w11_auc = _auc(p_y, p_s)
-            written_weights["validation"]["wave11_whole_pairs"] = len(w11_pairs)
-            written_weights["validation"]["wave11_whole_pair_auc"] = round(w11_auc, 4)
-            args.output.write_text(
-                json.dumps(written_weights, indent=2) + "\n", encoding="utf-8"
+            p_auc, pp_pos, pp_neg, pp_cmp = _auc_with_counts(p_y, p_s)
+            gvk_sub = [(p["y_great"], s) for p, s in zip(group, p_s) if p["y_playable"] >= 0.5]
+            g_auc, gg_pos, gg_neg, gg_cmp = _auc_with_counts(
+                [y for y, _ in gvk_sub], [s for _, s in gvk_sub]
             )
-            print(f"Whole-pair AUC (exact output file, order-invariant): {w11_auc:.4f} (n={len(w11_pairs)})")
+            return {
+                "count": len(group),
+                "playable_pos": pp_pos,
+                "playable_neg": pp_neg,
+                "playable_comparisons": pp_cmp,
+                "playable_auc": round(p_auc, 4) if p_auc is not None else None,
+                "great_rows": gg_pos,
+                "keep_rows": gg_neg,
+                "great_vs_keep_comparisons": gg_cmp,
+                "great_vs_keep_auc": round(g_auc, 4) if g_auc is not None else None,
+            }
+
+        v_stats = _score_pair_group(v_pairs)
+        r_stats = _score_pair_group(r_pairs)
+        val_meta = written_weights["validation"]
+        val_meta["wave11_batch_verified"] = batch_verified
+        val_meta["wave11_verified_row_pairs"] = v_stats["count"]
+        val_meta["wave11_verified_playable_pos"] = v_stats["playable_pos"]
+        val_meta["wave11_verified_playable_neg"] = v_stats["playable_neg"]
+        val_meta["wave11_verified_playable_comparisons"] = v_stats["playable_comparisons"]
+        val_meta["wave11_verified_row_playable_auc"] = v_stats["playable_auc"]
+        val_meta["wave11_verified_great_rows"] = v_stats["great_rows"]
+        val_meta["wave11_verified_keep_rows"] = v_stats["keep_rows"]
+        val_meta["wave11_verified_great_vs_keep_comparisons"] = v_stats["great_vs_keep_comparisons"]
+        val_meta["wave11_verified_great_vs_keep_auc"] = v_stats["great_vs_keep_auc"]
+
+        # Only populate batch-level wave11_whole_pair_auc when the ENTIRE batch is verified.
+        val_meta["wave11_whole_pairs"] = v_stats["count"] if batch_verified else 0
+        val_meta["wave11_whole_pair_auc"] = v_stats["playable_auc"] if batch_verified else None
+
+        # Keep retrospective / unverified saved responses strictly separate.
+        val_meta["wave11_retrospective_pairs"] = r_stats["count"]
+        val_meta["wave11_retrospective_playable_pos"] = r_stats["playable_pos"]
+        val_meta["wave11_retrospective_playable_neg"] = r_stats["playable_neg"]
+        val_meta["wave11_retrospective_playable_comparisons"] = r_stats["playable_comparisons"]
+        val_meta["wave11_retrospective_playable_auc"] = r_stats["playable_auc"]
+        val_meta["wave11_retrospective_great_rows"] = r_stats["great_rows"]
+        val_meta["wave11_retrospective_keep_rows"] = r_stats["keep_rows"]
+        val_meta["wave11_retrospective_great_vs_keep_auc"] = r_stats["great_vs_keep_auc"]
+
+        args.output.write_text(
+            json.dumps(written_weights, indent=2) + "\n", encoding="utf-8"
+        )
+        print(
+            f"Whole-pair check: batch_verified={batch_verified} | "
+            f"verified_rows={v_stats['count']} (AUC={_fmt_auc(v_stats['playable_auc'])}) | "
+            f"retrospective_rows={r_stats['count']} (AUC={_fmt_auc(r_stats['playable_auc'])})"
+        )
     print(f"Wrote {args.output}")
 
 

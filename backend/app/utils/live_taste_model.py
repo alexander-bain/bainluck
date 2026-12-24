@@ -115,13 +115,19 @@ _SUB_CRAFT_AWARD_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SPEAKER_CONNECTOR = r"(?:of|the|and|for|in|at|on|de|la|van|von)"
+_SPEAKER_WORD = r"[A-Z][A-Za-z0-9'&.\-]*"
+_SPEAKER_NAME = (
+    rf"{_SPEAKER_WORD}(?:\s+(?:{_SPEAKER_CONNECTOR}\s+)?{_SPEAKER_WORD}){{0,11}}"
+)
+
 _MENTION_MARKET_RE = re.compile(
-    r"(?:\b(?:(?:will|does|did|would|could|can|might)\s+)?(?P<subject>[A-Z][A-Za-z0-9'&.\-]*(?:\s+[A-Z][A-Za-z0-9'&.\-]*){0,2})\s+"
+    rf"(?:^\s*(?:(?:will|does|did|would|could|can|might)\s+)?(?P<subject>{_SPEAKER_NAME})\s+"
     r"(?:mention|mentions|say|says|uttered?|reference|references)\s+"
-    r"['\"“”‘’]?(?P<target>[A-Za-z0-9][A-Za-z0-9\s'&.\-]{1,30}?)['\"“”‘’]?"
+    r"['\"“”‘’]?(?P<target>[A-Za-z0-9][A-Za-z0-9\s'&.\-]{1,60}?)['\"“”‘’]?"
     r"(?:\s+(?:on|during|in|at)\b|\?|$))"
-    r"|(?:['\"“”‘’]?(?P<lead_term>[A-Za-z0-9][A-Za-z0-9\s'&.\-]{1,28}?)['\"“”‘’]?\s*[—–-]\s*"
-    r"what will\s+(?P<lead_subj>[A-Z][A-Za-z0-9'&.\-]*(?:\s+[A-Z][A-Za-z0-9'&.\-]*){0,2})\s+"
+    rf"|(?:^\s*['\"“”‘’]?(?P<lead_term>[A-Za-z0-9][A-Za-z0-9\s'&.\-]{1,60}?)['\"“”‘’]?\s*[—–-]\s*"
+    rf"what\s+will\s+(?P<lead_subj>{_SPEAKER_NAME})\s+"
     r"(?:say|mention)\b)",
     re.IGNORECASE,
 )

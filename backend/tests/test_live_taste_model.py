@@ -83,6 +83,12 @@ def test_weights_artifact_loads_with_validation_metadata() -> None:
     assert 0.0 <= val["oof_playable_auc"] <= 1.0
     assert 0.0 <= val["oof_great_auc"] <= 1.0
     assert 0.0 <= val["oof_great_vs_keep_auc"] <= 1.0
+    assert val["oof_playable_comparisons"] > 0
+    assert val["oof_great_comparisons"] > 0
+    assert val["oof_great_vs_keep_comparisons"] > 0
+    assert isinstance(val["oof_folds"], list) and len(val["oof_folds"]) == 5
+    # Verify unverified/retrospective whole-pair results are never marked batch-verified.
+    assert val.get("wave11_batch_verified") is not True or val.get("wave11_whole_pair_auc") is not None
 
 
 def test_trainer_dedups_repeats_drops_conflicts_and_separates_founders(
@@ -227,36 +233,56 @@ def test_trainer_evaluates_exact_custom_output_file(tmp_path: Path) -> None:
     _make_synthetic_db(db_pos, atoms, j_pos)
     _make_synthetic_db(db_neg, atoms, j_neg)
 
+    now_dt = datetime.now(UTC)
+    frozen_iso = (now_dt - timedelta(days=2)).isoformat()
+    shown_iso = (now_dt - timedelta(days=1)).isoformat()
+    answered_iso = (now_dt - timedelta(hours=12)).isoformat()
+    g1_hash = trainer._anonymized_grader_hash("u1")
+    drafts = [
+        {"draft_id": "d_pos", "card": {"prompt_text": "Which is more likely?", "category": "tech", "preview_rows": [{"label": "alpha_magic_word one"}, {"label": "alpha_magic_word two"}]}},
+        {"draft_id": "d_neg", "card": {"prompt_text": "Which is more likely?", "category": "tech", "preview_rows": [{"label": "omega_dull_word one"}, {"label": "omega_dull_word two"}]}},
+    ]
     zpath = tmp_path / "pairs.zip"
     with zipfile.ZipFile(zpath, "w") as zf:
-        zf.writestr(
-            "blind/batch.json",
-            json.dumps({
-                "batch_id": "b-eval",
-                "drafts": [
-                    {"draft_id": "d_pos", "card": {"category": "tech", "preview_rows": [{"label": "alpha_magic_word one"}, {"label": "alpha_magic_word two"}]}},
-                    {"draft_id": "d_neg", "card": {"category": "tech", "preview_rows": [{"label": "omega_dull_word one"}, {"label": "omega_dull_word two"}]}},
-                ],
-            }),
-        )
+        zf.writestr("blind/batch.json", json.dumps({"batch_id": "b-eval", "drafts": drafts}))
     epath = tmp_path / "pairs.json"
     epath.write_text(json.dumps({
         "batch_id": "b-eval",
         "rows": [
-            {"set": "b-eval", "draft_id": "d_pos", "item_key": "d_pos", "grader_hash": "g1", "answer": "keep"},
-            {"set": "b-eval", "draft_id": "d_neg", "item_key": "d_neg", "grader_hash": "g1", "answer": "dull"},
+            {"set": "b-eval", "draft_id": "d_pos", "item_key": "d_pos", "grader_hash": g1_hash, "answer": "keep", "first_shown_at": shown_iso, "first_answered_at": answered_iso, "provenance_verified": True},
+            {"set": "b-eval", "draft_id": "d_neg", "item_key": "d_neg", "grader_hash": g1_hash, "answer": "dull", "first_shown_at": shown_iso, "first_answered_at": answered_iso, "provenance_verified": True},
         ],
+        "sealed_manifests": {
+            "b-eval": {
+                "batch_id": "b-eval",
+                "snapshot_id": "snap-eval",
+                "is_historical_backfill": False,
+                "frozen_at": frozen_iso,
+                "provenance_verified": True,
+                "items": {
+                    d["draft_id"]: {
+                        "item_key": d["draft_id"],
+                        "frozen_scores": {"display_sha256": trainer._sha256_json(d["card"])},
+                    }
+                    for d in drafts
+                },
+            }
+        },
     }))
 
     out_pos = tmp_path / "weights_pos.json"
     out_neg = tmp_path / "weights_neg.json"
-    trainer.main(["--sqlite", str(db_pos), "--grader-id", "u1", "--w11-zip", str(zpath), "--w11-export", str(epath), "--grader-hash", "g1", "--batch-id", "b-eval", "--output", str(out_pos)])
-    trainer.main(["--sqlite", str(db_neg), "--grader-id", "u1", "--w11-zip", str(zpath), "--w11-export", str(epath), "--grader-hash", "g1", "--batch-id", "b-eval", "--output", str(out_neg)])
+    trainer.main(["--sqlite", str(db_pos), "--grader-id", "u1", "--w11-zip", str(zpath), "--w11-export", str(epath), "--grader-hash", g1_hash, "--batch-id", "b-eval", "--output", str(out_pos)])
+    trainer.main(["--sqlite", str(db_neg), "--grader-id", "u1", "--w11-zip", str(zpath), "--w11-export", str(epath), "--grader-hash", g1_hash, "--batch-id", "b-eval", "--output", str(out_neg)])
 
     w_pos = json.loads(out_pos.read_text(encoding="utf-8"))
     w_neg = json.loads(out_neg.read_text(encoding="utf-8"))
+    assert w_pos["validation"]["wave11_batch_verified"] is True
+    assert w_neg["validation"]["wave11_batch_verified"] is True
     assert w_pos["validation"]["wave11_whole_pair_auc"] == 1.0
     assert w_neg["validation"]["wave11_whole_pair_auc"] == 0.0
+    assert w_pos["validation"]["wave11_retrospective_pairs"] == 0
+    assert w_neg["validation"]["wave11_retrospective_pairs"] == 0
 
 
 def test_reciprocal_pairs_with_shared_event_phrase_survive_all_24_orders() -> None:
@@ -918,3 +944,346 @@ def test_namesake_false_reciprocals_72_aliases_36_and_city_displacement_108() ->
                     assert "who mentions whom" in bundles[0]["headline"]
                     c_108 += 1
         assert c_108 == 108
+
+
+def test_four_word_speaker_namesakes_and_genuine_reciprocals() -> None:
+    """Coordinator 07:23:08Z / Checker 07:30:52Z: full speaker name never truncated at 3 words."""
+    name_sets = [
+        ("North", "Alder Birch Cedar", "Delta Echo"),
+        ("West", "Granite Harbor Iris", "Jasper Kestrel"),
+        ("South", "Maple Nectar Opal", "Quartz River"),
+        ("East", "Pine Ridge Stone", "Canyon Mesa"),
+        ("Upper", "Silver Brook Crest", "Meadow Vale"),
+        ("Lower", "Timber Wolf Peak", "Anchor Bay"),
+    ]
+    cities = ("New York", "Chicago", "Austin")
+
+    false_checks = 0
+    true_checks = 0
+    for lead, short_firm, third_firm in name_sets:
+        long_firm = f"{lead} {short_firm}"
+        for city in cities:
+            # Formats: question form & statement form.
+            for fmt in ("question", "statement"):
+                if fmt == "question":
+                    t1 = f"Will {long_firm} mention {third_firm} in {city}?"
+                    t2 = f"Will {third_firm} mention {short_firm} in {city}?"
+                    t2_true = f"Will {third_firm} mention {long_firm} in {city}?"
+                else:
+                    t1 = f"{long_firm} mentions {third_firm} in {city}"
+                    t2 = f"{third_firm} mentions {short_firm} in {city}"
+                    t2_true = f"{third_firm} mentions {long_firm} in {city}"
+                t3 = f"Will {short_firm} mention {third_firm} in {city}?"
+
+                # Without tags: unrelated long_firm vs short_firm must NEVER be called reciprocal.
+                m1 = {"market_id": 1, "group_id": "g1", "title": t1, "category": "tech", "probability": 0.48, "volume_24h": 50_000, "status": "open"}
+                m2 = {"market_id": 2, "group_id": "g2", "title": t2, "category": "tech", "probability": 0.60, "volume_24h": 50_000, "status": "open"}
+                m3 = {"market_id": 3, "group_id": "g3", "title": t3, "category": "tech", "probability": 0.48, "volume_24h": 5_000, "status": "open"}
+                assert score_pair_taste(m1, m2)["archetype"] != "reciprocal_cross_mention"
+                assert score_pair_taste(m2, m1)["archetype"] != "reciprocal_cross_mention"
+                verified = {("1", "2"): True, ("2", "3"): True}
+                for perm in itertools.permutations((m1, m2, m3)):
+                    b = discover_relational_pair_bundles(perm, verified_pairs=verified, max_bundles=1)
+                    assert len(b) == 1
+                    assert {m["market_id"] for m in b[0]["members"]} == {2, 3}
+                    assert "who mentions whom" in b[0]["headline"]
+                    false_checks += 1
+
+                # Genuine 4-word reciprocal (both with and without tags) MUST be recognized!
+                for use_tags in (False, True):
+                    mt1 = {**m1, **({"entities": [long_firm, third_firm]} if use_tags else {})}
+                    mt2 = {"market_id": 2, "group_id": "g2", "title": t2_true, "category": "tech", "probability": 0.60, "volume_24h": 5_000, "status": "open", **({"entities": [third_firm, long_firm]} if use_tags else {})}
+                    assert score_pair_taste(mt1, mt2)["archetype"] == "reciprocal_cross_mention"
+                    assert score_pair_taste(mt2, mt1)["archetype"] == "reciprocal_cross_mention"
+                    bf = discover_relational_pair_bundles([mt1, mt2], verified_pairs={("1", "2"): True})
+                    br = discover_relational_pair_bundles([mt2, mt1], verified_pairs={("1", "2"): True})
+                    assert len(bf) == len(br) == 1
+                    assert "who mentions whom" in bf[0]["headline"]
+                    assert bf[0]["headline"] == br[0]["headline"]
+                    assert bf[0]["story_key"] == br[0]["story_key"]
+                    true_checks += 1
+    assert false_checks == 216  # 108 per format
+    assert true_checks == 72    # 36 per format (with & without tags)
+
+
+def test_sqlite_view_timing_and_incomplete_schema_rejection(tmp_path: Path) -> None:
+    """Checker 07:30:52Z & 13:58:53Z / Coordinator 14:13:50Z: views & partial schemas never bypass checks."""
+    now_dt = datetime.now(UTC)
+    snap_at = now_dt - timedelta(days=5)
+    res_at = now_dt + timedelta(days=30)
+
+    def _convert_catalog_to_view(db_path: Path) -> None:
+        con = sqlite3.connect(db_path)
+        con.execute("PRAGMA foreign_keys = OFF")
+        con.execute("ALTER TABLE catalog_snapshots RENAME TO fixture_catalog")
+        con.execute("CREATE VIEW catalog_snapshots AS SELECT * FROM fixture_catalog")
+        con.commit()
+        con.close()
+
+    # 1. All 10 answers 1h before snapshot exposed via VIEW -> 0 admitted, refuses to write output.
+    db_all_early = tmp_path / "view_all_early.sqlite"
+    titles = _seed_clean_ten_market_catalog(db_all_early, snap_at=snap_at, res_at=res_at)
+    early_rows = [
+        _single_export_row("slate-view-early", f"a{i}", titles[i], "keep" if i % 2 == 0 else "dull", i + 1, (snap_at - timedelta(hours=1)).isoformat())
+        for i in range(10)
+    ]
+    _reconcile_rows_for_source(db_all_early, tmp_path, "answers_export", early_rows)
+    _convert_catalog_to_view(db_all_early)
+    assert trainer.load_founder_single_examples(db_all_early, grader_id="synth_grader") == []
+    sentinel = b'{"sentinel": "preserve-me"}\n'
+    out_guard = tmp_path / "guard_out.json"
+    out_guard.write_bytes(sentinel)
+    with pytest.raises(ValueError, match="No eligible single-market training rows"):
+        trainer.main(["--sqlite", str(db_all_early), "--grader-id", "synth_grader", "--output", str(out_guard)])
+    assert out_guard.read_bytes() == sentinel
+
+    # 2. 3 early answers via VIEW -> 7 admitted & future price shifts leave output identical across 4 combos.
+    for source_kind in ("answers_export", "ranking_grades"):
+        for reverse in (False, True):
+            outputs = []
+            for early_p in (0.50, 0.96):
+                db_v = tmp_path / f"view_{source_kind}_{int(reverse)}_{int(early_p * 100)}.sqlite"
+                titles_v = _seed_clean_ten_market_catalog(db_v, snap_at=snap_at, res_at=res_at, early_p_market=early_p)
+                rows_v = [
+                    _single_export_row(
+                        "slate-view-3",
+                        f"a{i}",
+                        titles_v[i],
+                        "keep" if i % 2 == 0 else "dull",
+                        i + 1,
+                        (snap_at + (timedelta(hours=-1) if i < 3 else timedelta(hours=1))).isoformat(),
+                    )
+                    for i in range(10)
+                ]
+                if reverse:
+                    rows_v.reverse()
+                _reconcile_rows_for_source(db_v, tmp_path, source_kind, rows_v)
+                _convert_catalog_to_view(db_v)
+                admitted = trainer.load_founder_single_examples(db_v, grader_id="synth_grader")
+                assert len(admitted) == 7
+                out_v = tmp_path / f"{db_v.stem}.json"
+                trainer.main(["--sqlite", str(db_v), "--grader-id", "synth_grader", "--output", str(out_v)])
+                outputs.append(out_v.read_bytes())
+            assert outputs[0] == outputs[1]
+
+    # 3. Projecting warehouse missing any required column raises ValueError instead of fallback.
+    for drop_col in ("source_file", "population_regime", "slate_id", "raw_grade"):
+        bad_db = tmp_path / f"missing_{drop_col}.sqlite"
+        _seed_clean_ten_market_catalog(bad_db, snap_at=snap_at, res_at=res_at)
+        con = sqlite3.connect(bad_db)
+        cols = [c[1] for c in con.execute("PRAGMA table_info(unified_judgments)").fetchall() if c[1] != drop_col]
+        col_list = ", ".join(cols)
+        con.execute("ALTER TABLE unified_judgments RENAME TO unified_judgments_orig")
+        con.execute(f"CREATE TABLE unified_judgments AS SELECT {col_list} FROM unified_judgments_orig")
+        con.execute("DROP TABLE unified_judgments_orig")
+        con.commit()
+        con.close()
+        with pytest.raises(ValueError, match="Incomplete warehouse schema"):
+            trainer.load_founder_single_examples(bad_db, grader_id="synth_grader")
+
+
+def test_seed4_oof_scores_match_exported_json_exactly(tmp_path: Path) -> None:
+    """Checker 07:30:52Z: OOF validation scores match serialized CLI JSON replay identically."""
+    import random
+
+    rng = random.Random(4)
+    rows = []
+    for i in range(118):
+        _a, _b = rng.randrange(20), rng.randrange(18)
+        u = rng.random()
+        c1 = rng.randrange(70)
+        d1 = rng.randrange(90)
+        r = rng.randrange(60)
+        c2 = rng.randrange(70)
+        d2 = rng.randrange(90)
+        title = f"Will crew{c1} from district{d1} finish race{i} across lake{r} ahead of team{c2} from district{d2}?"
+        prob = rng.randint(5, 95) / 100.0
+        vol = 10.0 ** rng.uniform(2.0, 6.0)
+        grade = "great" if u < 0.20 else ("keep" if u < 0.55 else "dull")
+        rows.append(
+            {
+                "judgment_uid": f"j{i:03d}",
+                "atom_id": f"x{i:03d}",
+                "title": title,
+                "category": "synthetic",
+                "top_prob": prob,
+                "volume_24h": vol,
+                "source_count": 1,
+                "story_cluster_id": f"sc_{i:03d}",
+                "split_component_id": f"sc_{i:03d}",
+                "canonical_grade": grade,
+                "y_playable": 1.0 if grade in ("great", "keep") else 0.0,
+                "y_great": 1.0 if grade == "great" else 0.0,
+                "y_keep_only": 1.0 if grade == "keep" else 0.0,
+                "weight": 1.0,
+            }
+        )
+    assigned = trainer.assign_connected_component_folds(rows, num_folds=5)
+    for fold in range(5):
+        train = [r for r in assigned if r["fold"] != fold]
+        val = [r for r in assigned if r["fold"] == fold]
+        b, wd, wl = trainer._fit_logistic(train, target_key="y_playable")
+        serialized = trainer._serialize_model_weights(b, wd, wl)
+        # Round-trip through JSON exactly as CLI writes & reads.
+        reloaded = json.loads(json.dumps(serialized))
+        for r in val:
+            s_mem = score_standalone_taste(r["title"], r["category"], top_prob=r["top_prob"], volume_24h=r["volume_24h"], source_count=1, weights=serialized)
+            s_json = score_standalone_taste(r["title"], r["category"], top_prob=r["top_prob"], volume_24h=r["volume_24h"], source_count=1, weights=reloaded)
+            assert s_mem == s_json
+
+
+def test_untrained_fold_and_undefined_auc_report_none_not_half(tmp_path: Path) -> None:
+    """Checker 13:01:44Z / Cloud B 8033622889: 0 comparisons => None, genuine ties => 0.5."""
+    # 1. Single story -> all 30 rows in one fold -> 0 fitted folds -> all OOF AUCs None.
+    db_one = tmp_path / "one_story.sqlite"
+    t_stamp = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+    atoms_one = [
+        (f"s{i}", f"Single story item {i}", "tech", None, 0.50 if i < 10 else (0.35 if i < 20 else 0.10), 5000.0)
+        for i in range(30)
+    ]
+    judg_one = [
+        (
+            f"jo{i}", t_stamp, f"jo{i}", "u1", 1, 0, "ordinal_5", "single_atom",
+            "great" if i < 10 else ("keep" if i < 20 else "dull"),
+            json.dumps({"title": f"Single story item {i}"}), "ONE_STORY", json.dumps([f"s{i}"]), "label_triage",
+        )
+        for i in range(30)
+    ]
+    _make_synthetic_db(db_one, atoms_one, judg_one)
+    out_one = tmp_path / "one_story.json"
+    trainer.main(["--sqlite", str(db_one), "--grader-id", "u1", "--output", str(out_one)])
+    v_one = json.loads(out_one.read_text(encoding="utf-8"))["validation"]
+    assert v_one["oof_evaluated_rows"] == 0
+    assert v_one["oof_playable_auc"] is None
+    assert v_one["oof_great_auc"] is None
+    assert v_one["oof_great_vs_keep_auc"] is None
+    assert sum(1 for f in v_one["oof_folds"] if not f["fitted"]) == 1
+
+    # 2. Undefined AUC helper returns None, genuine all-ties returns 0.5.
+    auc_undef, n_pos, n_neg, n_cmp = trainer._auc_with_counts([1.0, 1.0], [0.7, 0.8])
+    assert auc_undef is None and (n_pos, n_neg, n_cmp) == (2, 0, 0)
+    auc_tie, t_pos, t_neg, t_cmp = trainer._auc_with_counts([1.0, 0.0], [0.5, 0.5])
+    assert auc_tie == 0.5 and (t_pos, t_neg, t_cmp) == (1, 1, 1)
+
+
+def test_whole_pair_provenance_sha_tamper_and_grader_attribution(tmp_path: Path) -> None:
+    """Cloud B 8025459777 / 8030326960 / 8034192352 & Checker 07:56:54Z / 11:01:08Z / 13:31:18Z."""
+    now_dt = datetime.now(UTC)
+    frozen_iso = (now_dt - timedelta(days=3)).isoformat()
+    shown_iso = (now_dt - timedelta(days=2)).isoformat()
+    ans_iso = (now_dt - timedelta(days=1)).isoformat()
+    g1_hash = trainer._anonymized_grader_hash("u1")
+    g2_hash = trainer._anonymized_grader_hash("u2")
+    empty_hash = trainer._anonymized_grader_hash("")
+
+    # Build 10 singles for u1.
+    db = tmp_path / "wp.sqlite"
+    t_stamp = (now_dt - timedelta(days=4)).isoformat()
+    atoms = [(f"w{i}", f"Target {i}", "tech", None, 0.5, 5000.0) for i in range(10)]
+    judgs = [
+        (f"jw{i}", t_stamp, f"jw{i}", "u1", 1, 0, "ordinal_5", "single_atom", "keep" if i % 2 == 0 else "dull", json.dumps({"title": f"Target {i}"}), f"wsc{i}", json.dumps([f"w{i}"]), "label_triage")
+        for i in range(10)
+    ]
+    _make_synthetic_db(db, atoms, judgs)
+
+    def _make_batch_and_manifest(drafts_list: list[dict], *, omit_last_manifest: bool = False) -> tuple[Path, dict]:
+        zp = tmp_path / f"batch_{len(drafts_list)}_{int(omit_last_manifest)}.zip"
+        with zipfile.ZipFile(zp, "w") as zf:
+            zf.writestr("blind/batch.json", json.dumps({"batch_id": "b-sec", "drafts": drafts_list}))
+        items_m = {
+            d["draft_id"]: {"item_key": d["draft_id"], "frozen_scores": {"display_sha256": trainer._sha256_json(d["card"])}}
+            for d in (drafts_list[:-1] if omit_last_manifest else drafts_list)
+        }
+        return zp, {
+            "batch_id": "b-sec",
+            "snapshot_id": "snap-sec",
+            "is_historical_backfill": False,
+            "frozen_at": frozen_iso,
+            "provenance_verified": True,
+            "items": items_m,
+        }
+
+    drafts_orig = [
+        {
+            "draft_id": f"d{i:02d}",
+            "card": {
+                "prompt_text": "Which is more likely?",
+                "category": "tech",
+                "preview_rows": [{"label": f"LeftOption{i:02d}"}, {"label": f"RightOption{i:02d}"}],
+            },
+        }
+        for i in range(10)
+    ]
+    z_orig, m_orig = _make_batch_and_manifest(drafts_orig)
+
+    # 1. Tampered local blind files rejected by display_sha256 and prompt check.
+    def _write_zip(name: str, drafts_mod: list[dict]) -> Path:
+        zp = tmp_path / name
+        with zipfile.ZipFile(zp, "w") as zf:
+            zf.writestr("blind/batch.json", json.dumps({"batch_id": "b-sec", "drafts": drafts_mod}))
+        return zp
+
+    valid_rows = [
+        {"set": "b-sec", "draft_id": f"d{i:02d}", "item_key": f"d{i:02d}", "grader_hash": g1_hash, "answer": "keep" if i % 2 == 0 else "dull", "first_shown_at": shown_iso, "first_answered_at": ans_iso, "provenance_verified": True}
+        for i in range(10)
+    ]
+    exp_valid = tmp_path / "exp_valid.json"
+    exp_valid.write_text(json.dumps({"batch_id": "b-sec", "rows": valid_rows, "sealed_manifests": {"b-sec": m_orig}}))
+
+    # Swap two right options -> 8/10 verified rows, batch_verified=False.
+    d_swap = json.loads(json.dumps(drafts_orig))
+    d_swap[0]["card"]["preview_rows"][1]["label"], d_swap[1]["card"]["preview_rows"][1]["label"] = (
+        d_swap[1]["card"]["preview_rows"][1]["label"], d_swap[0]["card"]["preview_rows"][1]["label"]
+    )
+    rep_swap = trainer.evaluate_wave11_whole_pairs(_write_zip("swap.zip", d_swap), exp_valid, target_grader_hash=g1_hash, target_batch_id="b-sec", expected_singles_grader="u1")
+    assert rep_swap["batch_verified"] is False and len(rep_swap["verified_pairs"]) == 8 and len(rep_swap["retrospective_pairs"]) == 2
+
+    # Rotate right options / invert prompt -> 0 verified rows.
+    d_rot = json.loads(json.dumps(drafts_orig))
+    rights = [d["card"]["preview_rows"][1]["label"] for d in d_rot]
+    for i, d in enumerate(d_rot):
+        d["card"]["preview_rows"][1]["label"] = rights[(i + 1) % len(rights)]
+    rep_rot = trainer.evaluate_wave11_whole_pairs(_write_zip("rot.zip", d_rot), exp_valid, target_grader_hash=g1_hash, target_batch_id="b-sec", expected_singles_grader="u1")
+    assert len(rep_rot["verified_pairs"]) == 0 and rep_rot["batch_verified"] is False
+
+    d_inv = json.loads(json.dumps(drafts_orig))
+    for d in d_inv:
+        d["card"]["prompt_text"] = "Which is less likely?"
+    rep_inv = trainer.evaluate_wave11_whole_pairs(_write_zip("inv.zip", d_inv), exp_valid, target_grader_hash=g1_hash, target_batch_id="b-sec", expected_singles_grader="u1")
+    assert len(rep_inv["verified_pairs"]) == 0 and rep_inv["batch_verified"] is False
+
+    # 2. Missing manifest entry -> batch_verified=False even if rows say provenance_verified=True.
+    _z_miss, m_miss = _make_batch_and_manifest(drafts_orig, omit_last_manifest=True)
+    exp_miss = tmp_path / "exp_miss.json"
+    exp_miss.write_text(json.dumps({"batch_id": "b-sec", "rows": valid_rows, "sealed_manifests": {"b-sec": m_miss}}))
+    rep_miss = trainer.evaluate_wave11_whole_pairs(z_orig, exp_miss, target_grader_hash=g1_hash, target_batch_id="b-sec", expected_singles_grader="u1")
+    assert rep_miss["batch_verified"] is False and len(rep_miss["verified_pairs"]) == 0
+
+    # 3. Missing first_shown_at on 4 rows -> only 6 verified rows; batch_verified=False.
+    mixed_rows = json.loads(json.dumps(valid_rows))
+    for i in range(4):
+        mixed_rows[i]["first_shown_at"] = None
+        mixed_rows[i]["provenance_verified"] = False
+    exp_mixed = tmp_path / "exp_mixed.json"
+    exp_mixed.write_text(json.dumps({"batch_id": "b-sec", "rows": mixed_rows, "sealed_manifests": {"b-sec": {**m_orig, "provenance_verified": False}}}))
+    rep_mixed = trainer.evaluate_wave11_whole_pairs(z_orig, exp_mixed, target_grader_hash=g1_hash, target_batch_id="b-sec", expected_singles_grader="u1")
+    assert rep_mixed["batch_verified"] is False
+    assert len(rep_mixed["verified_pairs"]) == 6
+    assert len(rep_mixed["retrospective_pairs"]) == 4
+
+    # 4. Other grader / empty hash / absent grader -> 0 pairs attributed to u1.
+    other_rows = [{**r, "grader_hash": g2_hash} for r in valid_rows]
+    exp_other = tmp_path / "exp_other.json"
+    exp_other.write_text(json.dumps({"batch_id": "b-sec", "rows": other_rows, "sealed_manifests": {"b-sec": m_orig}}))
+    assert trainer.evaluate_wave11_whole_pairs(z_orig, exp_other, target_batch_id="b-sec", expected_singles_grader="u1")["verified_pairs"] == []
+    assert trainer.evaluate_wave11_whole_pairs(z_orig, exp_other, target_grader_hash=g2_hash, target_batch_id="b-sec", expected_singles_grader="u1")["verified_pairs"] == []
+    empty_rows = [{**r, "grader_hash": empty_hash} for r in valid_rows]
+    exp_empty = tmp_path / "exp_empty.json"
+    exp_empty.write_text(json.dumps({"batch_id": "b-sec", "rows": empty_rows, "sealed_manifests": {"b-sec": m_orig}}))
+    assert trainer.evaluate_wave11_whole_pairs(z_orig, exp_empty, target_grader_hash=empty_hash, target_batch_id="b-sec", expected_singles_grader="u1")["verified_pairs"] == []
+    # Half u1 / half u2 with explicit g1_hash keeps ONLY u1's 5 rows.
+    half_rows = [({**r, "grader_hash": g1_hash if i < 5 else g2_hash}) for i, r in enumerate(valid_rows)]
+    exp_half = tmp_path / "exp_half.json"
+    exp_half.write_text(json.dumps({"batch_id": "b-sec", "rows": half_rows, "sealed_manifests": {"b-sec": m_orig}}))
+    rep_half = trainer.evaluate_wave11_whole_pairs(z_orig, exp_half, target_grader_hash=g1_hash, target_batch_id="b-sec", expected_singles_grader="u1")
+    assert len(rep_half["verified_pairs"]) == 5
