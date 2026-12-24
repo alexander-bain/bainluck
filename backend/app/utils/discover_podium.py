@@ -25,6 +25,12 @@ _LIST = re.compile(
 _BEST = re.compile(
     r"^(?:(second|third)-)?best ((?:chinese )?ai (?:company|lab|model) .+)$"
 )
+# On the agent leaderboard the venue phrases the first-place contract
+# as a question and the other two as lab rankings.
+_AGENT = re.compile(
+    r"(?:which company has the best ai agent|(second|third)-best ai agent lab) "
+    r"end of ((?:january|february|march|april|may|june|july|august|september|october|november|december)(?: 20[0-9]{2})?)\?"
+)
 _BIG = re.compile(
     r"^(which movie has )?(?:(2nd|3rd) )?(biggest opening weekend in .+|largest company end of .+)$"
 )
@@ -57,6 +63,11 @@ def _slot(name: object) -> tuple[str, int] | None:
         name,
     ):
         return None
+    if agent := _AGENT.fullmatch(name):
+        return (
+            "ai agent end of " + agent[2],
+            {None: 1, "second": 2, "third": 3}[agent[1]],
+        )
     best = _BEST.fullmatch(name)
     if best:
         return "best " + best[2], {None: 1, "second": 2, "third": 3}[best[1]]
@@ -154,13 +165,20 @@ def build_podium_cards(
         if any(len(slots[i]) != 1 for i in (2, 3)):
             fallbacks.append(fallback)
             continue
-        fields, pools = zip(*(slots[i][0] for i in (1, 2, 3)))
+        fields, pools = zip(*(slots[i][0] for i in (1, 2, 3)), strict=True)
         # Start with the full priced, open first-place field, before joining.
         # A missing sibling, identity conflict or impossible row must not
         # silently promote a lower quote. Never rescale a subset of a field.
         unmatched = dict(pools[0])
         contenders = []
         shared = pools[0].keys() & pools[1].keys() & pools[2].keys()
+        if template.startswith("ai agent end of ") and (
+            scope.source != "polymarket"
+            or scope.category != "tech"
+            or any(len(field["outcomes"]) != len(shared) for field in fields)
+        ):
+            fallbacks.append(fallback)
+            continue
         for label in shared - _OTHER:
             legs = [pool[label] for pool in pools]
             # A visible name alone cannot override conflicting artist or entity evidence.

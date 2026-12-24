@@ -111,27 +111,51 @@ def test_sql_preserves_sibling_contracts_and_filters_closed_markets():
         db.exec_driver_sql("""CREATE TABLE futures_markets (
             id, name, market_type, source, category, status, mutually_exclusive,
             resolution_date, expiration_time, market_metadata, settled_at, event_id,
-            group_id, canonical_market_key)""")
+            group_id, canonical_market_key, external_id)""")
         db.exec_driver_sql("""CREATE TABLE futures_outcomes (
             market_id, id, name, current_probability, current_yes_bid, current_yes_ask,
             last_updated, is_winner, resolution_source)""")
-        for q in podium():
-            if q["outcome_name"] == "Pine":
+        inserted = set()
+        for q in podium() + [
+            dict(q, id=q["id"] + 10, outcome_id=q["outcome_id"] + 100)
+            for q in daily_views()
+        ]:
+            if q["id"] not in inserted:
                 db.exec_driver_sql(
                     """INSERT INTO futures_markets VALUES
-                    (?, ?, 'field','kalshi','test','open',1,'2030-01-11T00:00:00Z',
-                     NULL,NULL,NULL,NULL,7,'shared')""",
-                    (q["id"], q["name"]),
+                    (?, ?, ?, 'kalshi', ?, 'open', ?, '2030-01-11T00:00:00Z',
+                     NULL,NULL,NULL,NULL,7,'shared',?)""",
+                    (
+                        q["id"],
+                        q["name"],
+                        q["market_type"],
+                        q["category"],
+                        q["mutually_exclusive"],
+                        q.get("external_id"),
+                    ),
                 )
+                inserted.add(q["id"])
             db.exec_driver_sql(
                 """INSERT INTO futures_outcomes VALUES
-                (?, ?, ?, 0.25,NULL,NULL,NULL,0,NULL)""",
-                (q["id"], q["outcome_id"], q["outcome_name"]),
+                (?, ?, ?, ?,NULL,NULL,NULL,0,NULL)""",
+                (
+                    q["id"],
+                    q["outcome_id"],
+                    q["outcome_name"],
+                    float(q["current_probability"]),
+                ),
             )
+
+        preview = feed._cards(
+            db.execute(feed._quotes(NOW, extended=True)).mappings().all(), NOW
+        )
+        assert len(preview) == 2
+        assert preview[1]["measure"] == "peak daily youtube views"
 
         def read():
             return feed._cards(db.execute(feed._quotes(NOW)).mappings().all(), NOW)
 
+        assert read() == preview[:1]
         assert read()[0]["market_ids"] == ["1", "2", "3"]
         for col, value in (
             ("status", "settled"),
@@ -204,3 +228,162 @@ def test_no_incomplete_podium_or_truncated_query(monkeypatch):
     assert feed._cards(rows, NOW)[0]["oldest_quote"] == NOW.isoformat()
     monkeypatch.setattr(feed, "_MAX_QUOTES", len(rows) - 1)
     assert feed._cards(rows, NOW) == []
+
+
+def agents():
+    return [
+        dict(q, category="tech")
+        for i, title in enumerate(
+            (
+                "Which company has the best AI Agent",
+                "Second-best AI Agent Lab",
+                "Third-best AI Agent Lab",
+            ),
+            1,
+        )
+        for q in quotes(i, title + " end of January?", field=True, source="polymarket")
+    ]
+
+
+def daily_views():
+    return [
+        dict(
+            q,
+            category="entertainment",
+            external_id=f"KXYTVIEWSHIGH-ART{i}",
+            outcome_name=f"Above {n} million",
+        )
+        for i in range(1, 4)
+        for n, q in enumerate(
+            quotes(i, f"Artist {i}: Highest daily view count (January 2030)"), 1
+        )
+    ]
+
+
+def opening_weekends():
+    rows = []
+    for i, name in enumerate(("Valley", "Moon"), 1):
+        start = i * 10
+        labels = (
+            [f"<{start}m"]
+            + [f"{a}m-{a+10}m" for a in range(start, start + 30, 10)]
+            + [f"{start+30}m+"]
+        )
+        for n, label in enumerate(labels):
+            q = quotes(i, f'"{name}" Opening Weekend Box Office', source="polymarket")[
+                0
+            ]
+            rows.append(
+                dict(
+                    q,
+                    category="entertainment",
+                    mutually_exclusive=True,
+                    resolution_date=NOW + timedelta(days=i * 7),
+                    outcome_name=label,
+                    outcome_id=10 * i + n,
+                    current_probability=[0.1, 0.15, 0.46, 0.25, 0.08][n],
+                )
+            )
+    return rows
+
+
+def test_exact_agent_siblings_only():
+    rows = agents()
+    (card,) = feed._cards(rows, NOW)
+    assert card["market_ids"] == ["1", "2", "3"]
+    assert card["rows"][0]["outcome_ids"] == ["13", "23", "33"]
+    assert card["title"] == "Who leads in AI agents at the end of January?"
+    for wrong in (
+        "Third-best AI Lab end of January?",
+        "Third-best AI Agent Lab end of June?",
+        "Third-best AI Agent Lab end of January? (Style Control)",
+    ):
+        assert not feed._cards(
+            [dict(q, name=wrong) if q["id"] == 3 else q for q in rows], NOW
+        )
+    rows[-1]["outcome_name"] = "Another lab"
+    assert not feed._cards(rows, NOW)
+
+
+def test_youtube_unit_and_calendar():
+    rows = daily_views()
+    (card,) = feed._cards(rows, NOW)
+    assert card["period"] == "january 2030"
+    assert card["measure"] == "peak daily youtube views"
+    assert card["rows"][0]["median"] == 2_000_001
+    for change in (
+        {"external_id": "OTHER-ART1"},
+        {"source": "polymarket"},
+        {"category": "sports"},
+        {"name": "Artist 1: Highest daily view count (January 2031)"},
+        {"name": "Artist 1: Highest daily view count (January)"},
+    ):
+        assert not feed._cards(
+            [dict(q, **change) if q["id"] == 1 else q for q in rows], NOW
+        )
+    rows[1]["current_probability"] = 0.99
+    assert not feed._cards(rows, NOW)
+
+
+def test_box_office_direct_quotes_and_matching_bins():
+    rows = opening_weekends()
+    (card,) = feed._cards(rows, NOW)
+    assert card["kind"] == "opening_weekend"
+    assert card["market_ids"] == ["2", "1"]
+    assert card["films"] == ["Moon", "Valley"]
+    assert card["rows"] == [
+        {
+            "low": 20,
+            "high": 30,
+            "probabilities": [0.15, 0.46],
+            "outcome_ids": ["21", "12"],
+        },
+        {
+            "low": 30,
+            "high": 40,
+            "probabilities": [0.46, 0.25],
+            "outcome_ids": ["22", "13"],
+        },
+    ]
+    assert feed._cards(list(reversed(rows)), NOW) == [card]
+    for change in (
+        {"source": "kalshi"},
+        {"resolution_date": NOW + timedelta(days=45)},
+        {"name": '"Moon" Opening Weekend Box Office'},
+        {"mutually_exclusive": False},
+        {"name": '"Valley" Worldwide Opening Weekend Box Office'},
+    ):
+        assert not feed._cards(
+            [dict(q, **change) if q["id"] == 1 else q for q in rows], NOW
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"outcome_name": "10m-30m"},
+        {"outcome_name": "<1m"},
+        {"outcome_name": "10m-19m"},
+        {"outcome_name": "10k-20k"},
+        {"outcome_name": "20m-30m"},
+        {"outcome_name": "20m-10m"},
+        {"current_probability": 0.8},  # The most likely range would be hidden.
+        {"current_yes_bid": 0.3, "current_yes_ask": 0.1},
+        {"resolution_source": "settled"},
+        {"current_probability": None},
+    ],
+)
+def test_bad_or_unmatched_bin_refuses_whole_comparison(change):
+    rows = opening_weekends()
+    rows[1].update(change)
+    assert not feed._cards(rows, NOW)
+
+
+@pytest.mark.parametrize("family", [agents, opening_weekends, daily_views])
+def test_expired_or_partially_settled_family(family):
+    rows = family()
+    rows[0]["expiration_time"] = NOW
+    assert not feed._cards(rows, NOW)
+    rows = family()
+    rows[-1]["resolution_source"] = "settled"
+    assert not feed._cards(rows, NOW)

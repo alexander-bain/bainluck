@@ -54,7 +54,22 @@ _FACTOR = {"": 1, "k": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "billion": 1e9}
 
 
 def _measure(row: Record) -> tuple[str, str, str, str] | None:
-    title = _TITLE.fullmatch(text(row.get("name")))
+    name = text(row.get("name"))
+    # The title alone doesn't identify the platform. Require the venue series.
+    if (
+        key(row.get("source")) == "kalshi"
+        and key(row.get("category")) == "entertainment"
+        and re.fullmatch(r"KXYTVIEWSHIGH-[A-Z0-9]+", text(row.get("external_id")))
+    ):
+        views = re.fullmatch(
+            r"([^:]+): Highest daily view count \(("
+            r"(?:january|february|march|april|may|june|july|august|september|october|november|december) 20[0-9]{2})\)",
+            name,
+            re.IGNORECASE,
+        )
+        if views:
+            return views[1], "peak daily youtube views", "views", key(views[2])
+    title = _TITLE.fullmatch(name)
     if not title:
         return None
     quoted, separated, single, descriptor = title.groups()

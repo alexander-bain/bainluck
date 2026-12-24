@@ -3,7 +3,7 @@
 import os
 import re
 from datetime import UTC, datetime
-from itertools import zip_longest
+from itertools import chain, zip_longest
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -15,6 +15,7 @@ from app.models import FuturesOutcome as Outcome
 from app.services import get_db
 from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_ladders import build_ladder_cards
+from app.utils.discover_opening_weekends import build_opening_weekends
 from app.utils.discover_podium import build_podium_cards
 from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
 
@@ -23,26 +24,46 @@ _MAX_QUOTES = 8192
 _MAX_CARDS = 12
 
 
-def _quotes(now: datetime):
+def _quotes(now: datetime, *, extended: bool = False):
     # One snapshot. Never limit a parent's outcomes, select a representative
     # group_id or collapse venue contracts that share a canonical market key.
     name = func.lower(Market.name)
     fields = and_(
         Market.market_type == "field",
         Market.mutually_exclusive.is_(True),
-        name.regexp_match(
-            r"spotify|billboard|netflix|chart|leaderboard|standings|seed|division|"
-            r"conference|box office|opening weekend|ai (lab|company|model)|top 10|largest company"
+        or_(
+            and_(extended, name.like("%ai agent%")),
+            name.regexp_match(
+                r"spotify|billboard|netflix|chart|leaderboard|standings|seed|division|"
+                r"conference|box office|opening weekend|ai (lab|company|model)|top 10|largest company"
+            ),
         ),
     )
     ladders = and_(
         Market.market_type == "quantity",
         Market.mutually_exclusive.is_(False),
-        or_(name.like("%rotten tomatoes score%"), name.like("% revenue %")),
+        or_(
+            name.like("%rotten tomatoes score%"),
+            name.like("% revenue %"),
+            and_(
+                extended,
+                Market.source == "kalshi",
+                Market.external_id.like("KXYTVIEWSHIGH-%"),
+                name.like("%: highest daily view count (%"),
+            ),
+        ),
+    )
+    openings = and_(
+        extended,
+        Market.source == "polymarket",
+        Market.market_type == "quantity",
+        Market.mutually_exclusive.is_(True),
+        name.like('"%" opening weekend box office'),
     )
     return (
         select(
             Market.id,
+            Market.external_id,
             Market.name,
             Market.source,
             Market.category,
@@ -70,7 +91,7 @@ def _quotes(now: datetime):
             or_(Market.expiration_time.is_(None), Market.expiration_time > now),
             Market.market_metadata[VENUE_SETTLED_KEY].astext.is_(None),
             Market.market_metadata[BOOK_REFUSED_KEY].astext.is_(None),
-            or_(fields, ladders),
+            or_(fields, ladders, openings),
         )
         .limit(_MAX_QUOTES + 1)
     )
@@ -98,6 +119,7 @@ def _cards(quotes, now: datetime) -> list[dict]:
                     "expiration_time",
                 )
             }
+            parents[key]["external_id"] = q.get("external_id")
             parents[key]["outcomes"] = []
         parent = parents[key]
         # FuturesOutcome defaults is_winner to False even before grading. A
@@ -122,20 +144,27 @@ def _cards(quotes, now: datetime) -> list[dict]:
 
     rows = parents.values()
     podium = build_podium_cards(rows, as_of=now)["cards"]
-    scores, revenue = [], []
+    openings = build_opening_weekends(rows, as_of=now)
+    scores, revenue, views = [], [], []
     for card in build_ladder_cards(rows, as_of=now):
         if card["measure"] == "rotten tomatoes score":
             scores.append(card)
+        elif card["measure"] == "peak daily youtube views":
+            views.append(card)
         elif card["measure"] == "revenue" and re.fullmatch(
             r"q[1-4] 20\d{2}", card["period"]
         ):
             revenue.append(card)
     # Keep split quarters distinct. Show the nearest settlement in each family first.
-    for card in [*podium, *scores, *revenue]:
+    families = (podium, scores, revenue, views, openings)
+    for card in chain.from_iterable(families):
         ids = card.get("market_ids") or [row["market_id"] for row in card["rows"]]
         markets = [parents[card["source"], mid] for mid in ids]
         if card["kind"] == "podium":
             card["title"] = markets[0]["name"]
+            if card["list"].startswith("ai agent end of "):
+                month = card["list"].removeprefix("ai agent end of ").title()
+                card["title"] = f"Who leads in AI agents at the end of {month}?"
         card["expires_at"] = min(
             instant(m[k])
             for m in markets
@@ -144,11 +173,11 @@ def _cards(quotes, now: datetime) -> list[dict]:
         ).isoformat()
         stamps = [instant(o["last_updated"]) for m in markets for o in m["outcomes"]]
         card["oldest_quote"] = min(stamps).isoformat() if all(stamps) else None
-    for family in (podium, scores, revenue):
+    for family in families:
         family.sort(key=lambda c: c["expires_at"])
-    return [
-        card for trio in zip_longest(podium, scores, revenue) for card in trio if card
-    ][:_MAX_CARDS]
+    return [card for batch in zip_longest(*families) for card in batch if card][
+        :_MAX_CARDS
+    ]
 
 
 @router.get("/comparisons")
@@ -157,6 +186,7 @@ async def discover_comparisons(
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
     kit: bool = False,
+    extended: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -168,7 +198,8 @@ async def discover_comparisons(
         if not await _check_admin_auth(None, request, db):
             raise HTTPException(status_code=403, detail="Admin authentication required")
         response.headers["Cache-Control"] = "private, no-store"
-    result = await db.execute(_quotes(datetime.now(UTC)))
+    # Older shelves only understand scores, revenue and podium rows.
+    result = await db.execute(_quotes(datetime.now(UTC), extended=extended))
     now = datetime.now(UTC)
     cards = _cards(result.mappings().all(), now)
     if public:
