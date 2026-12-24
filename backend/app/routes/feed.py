@@ -106,6 +106,7 @@ from app.models.models import (
     Team,
 )
 from app.services import get_db, get_db_rw
+from app.services.unplayable_listings import without_unplayable
 from app.utils.discover_final_seating import seat_marquee_finals
 from app.utils.live_first_page import hoist_live_events_into_first_page
 from app.utils.surface_rank import (
@@ -14356,6 +14357,9 @@ async def _score_events(
                 )
             _mark_event_stage("query")
 
+        if events and price_refresh_events is None:
+            # A coming game whose team was put out in the round before (#16536).
+            events = await without_unplayable(db, events)
         if not events:
             return []
 

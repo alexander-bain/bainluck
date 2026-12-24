@@ -95,7 +95,7 @@ final class TasteArenaModeSwitchingTests: XCTestCase {
     func testCheckForNewWaveClearsStickyPracticeIntentAfterFailedPracticeAndEmptyCheck() async {
         var calls: [Bool] = []
         var step = 0
-        let model = TasteArenaViewModel { freePlay in
+        let model = TasteArenaViewModel(fetchNextDuel: { freePlay, _ in
             calls.append(freePlay)
             step += 1
             if step == 1 {
@@ -105,7 +105,7 @@ final class TasteArenaModeSwitchingTests: XCTestCase {
                 return self.makeWaveComplete()
             }
             return self.makeStagedDuel("duel_w10_\(step)")
-        }
+        })
 
         // 1) Practice fails (503-equivalent) -> freePlayIntent becomes true
         await model.startFreePlay()
@@ -133,14 +133,14 @@ final class TasteArenaModeSwitchingTests: XCTestCase {
     func testRetryAfterFailedPracticeAndIntentionalPracticeStayOnFreePlay() async {
         var calls: [Bool] = []
         var failFirst = true
-        let model = TasteArenaViewModel { freePlay in
+        let model = TasteArenaViewModel(fetchNextDuel: { freePlay, _ in
             calls.append(freePlay)
             if failFirst {
                 failFirst = false
                 throw URLError(.badServerResponse)
             }
             return self.makePracticeDuel("duel_p_\(calls.count)")
-        }
+        })
 
         // Practice fails -> Retry (nil) preserves freePlayIntent
         await model.startFreePlay()

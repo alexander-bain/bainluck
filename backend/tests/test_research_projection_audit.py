@@ -56,7 +56,7 @@ async def test_compare_import_and_saved_by_position(combo):
         if not combo:
             face["category"] = "Sports"
     batch, items = await inbox._read_import(Wire(frozen))
-    saved = {"batch_id": batch, "items": items}
+    saved = {"batch_id": batch.batch_id, "items": items}
     args = pinned(reviewed, frozen, saved)
     result = compare_projection(**args)
     assert result["positions"] == result["affected"] == 50
@@ -118,7 +118,9 @@ async def test_compare_import_and_saved_by_position(combo):
         batch, items = await inbox._read_import(Wire(reviewed))
         assert (
             compare_projection(
-                **pinned(reviewed, reviewed, {"batch_id": batch, "items": items})
+                **pinned(
+                    reviewed, reviewed, {"batch_id": batch.batch_id, "items": items}
+                )
             )["affected"]
             == 0
         )

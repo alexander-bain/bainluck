@@ -16,6 +16,7 @@ import { recordedDate, type Scoreboard } from "@/lib/evals/scoreboard";
 import type { SiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { DISCOVER_MIX_OBSERVATION, STORED_AGE_OBSERVATION } from "@/lib/evals/observations572";
+import { oneEveningText } from "@/lib/evals/oneEvening";
 import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import { compactOutcomeCount } from "@/lib/calibrationProofFigures";
 import { pacificDayLabel } from "@/lib/evals/truth";
@@ -1068,12 +1069,15 @@ export function buildAdminEvalRows(input: BuildAdminEvalsInput): AdminEvalRowVie
       case "numbers-fresh":
         return {
           ...unmeasuredRow(spec),
-          todayText: `not measured yet (source lag); Dec 23 5:44 AM PT stored age: ${STORED_AGE_OBSERVATION.liveGamesChecked} live games <${STORED_AGE_OBSERVATION.liveMaxMinutes}m, upcoming Polymarket ${STORED_AGE_OBSERVATION.polymarketUpcomingMedianHours.toFixed(1)}h median / ${STORED_AGE_OBSERVATION.polymarketUpcomingOldestDays.toFixed(1)}d oldest, ${STORED_AGE_OBSERVATION.discoverOverOneDayCount}/~${STORED_AGE_OBSERVATION.discoverMarketsApprox} Discover >1d`,
+          todayText: `not measured yet (source lag); Dec 23 5:44 AM PT stored age: ${STORED_AGE_OBSERVATION.liveGamesChecked} live games <${STORED_AGE_OBSERVATION.liveMaxMinutes}m, upcoming Polymarket ${STORED_AGE_OBSERVATION.polymarketUpcomingMedianHours.toFixed(1)}h median / ${STORED_AGE_OBSERVATION.polymarketUpcomingOldestDays.toFixed(1)}d oldest, ${STORED_AGE_OBSERVATION.discoverOverOneDayCount}/~${STORED_AGE_OBSERVATION.discoverMarketsApprox} Discover >1d; ${oneEveningText(spec.id)}`,
         };
       case "guessing-game":
         return buildGuessRow(spec, input.guessSummary, input.guessStatus, todayPt);
-      default:
-        return unmeasuredRow(spec);
+      default: {
+        const row = unmeasuredRow(spec);
+        const reading = oneEveningText(spec.id);
+        return reading ? { ...row, todayText: `${row.todayText} (no bar); ${reading}` } : row;
+      }
     }
   });
 }

@@ -238,6 +238,7 @@ async def _side_read(
     budget_seconds: float,
     session_factory: Optional[SessionFactory],
     what: str,
+    slow_log_level: int = logging.WARNING,
 ) -> tuple[bool, Any]:
     """``(True, work(session))`` on a session of its own, or ``(False, None)``.
 
@@ -245,7 +246,8 @@ async def _side_read(
     release. Past that, the read is cancelled and left to release its session
     on its own (``_dispose_session``, itself bounded), while the caller goes on
     without it. A failure or timeout is logged and returned, never raised.
-    Cancelling the caller cancels the read and propagates.
+    ``slow_log_level`` is for a caller that has something else to serve when the
+    read is only slow. Cancelling the caller cancels the read and propagates.
     """
     factory = session_factory or _default_session_factory
 
@@ -269,7 +271,8 @@ async def _side_read(
     if not task.done():
         task.cancel()
         _abandon(task)
-        logger.warning(
+        logger.log(
+            slow_log_level,
             "Discover theme %s read did not finish inside %.0f ms; going on without it",
             what,
             budget_seconds * 1000,
@@ -410,6 +413,17 @@ async def _fallback_lkg_themes(now: Optional[float] = None) -> Optional[Publishe
     return None
 
 
+async def _publication_copy_after_failure(now_fail: float) -> Optional[PublishedThemes]:
+    """The saved copy for a read that just failed; warns when there is none."""
+    copy = await _fallback_lkg_themes(now_fail)
+    if copy is None:
+        logger.warning(
+            "Discover theme publication could not be read and no saved copy is left; "
+            "theme cards go out without their collection link"
+        )
+    return copy
+
+
 def _record_published_healthy(published: PublishedThemes) -> None:
     global _published_cache, _published_retry_after
     global _published_fallback_since, _published_fallback_error_logged
@@ -473,8 +487,11 @@ async def read_published_themes(
     When ``max_age_seconds > 0`` (request path), uses singleflight coalescing,
     5 s failure backoff, and process/Redis last-known-good fallback (capped at
     10 min) so a slow or failing side read never switches the Discover cache off.
-    When ``max_age_seconds == 0.0`` (default / prewarm / strict tests), no stale
-    LKG fallback is used on failure.
+    When ``max_age_seconds == 0.0`` (default / prewarm) it always reads, and
+    #14895 gives a failed read the same saved copy: without it the refreshed page
+    lost its collection links and was saved under a key no reader asks for. A
+    copy cannot invent a link. ``resolve_bundle_ref`` still checks each target's
+    live publication state and revision.
     """
     global _published_fallback_since
     now = time.monotonic()
@@ -508,6 +525,9 @@ async def read_published_themes(
             budget_seconds=budget,
             session_factory=session_factory,
             what="publication",
+            # #14895: a slow read is covered by the saved copy. When no copy is
+            # left, `_publication_copy_after_failure` says so as a warning.
+            slow_log_level=logging.INFO,
         )
         if not ok:
             return None
@@ -518,8 +538,16 @@ async def read_published_themes(
     if max_age_seconds <= 0:
         published = await _query()
         if published is not None:
+            # Also the process copy, so the next failure cannot fall back to an
+            # older state than the last one this process read.
+            _record_published_healthy(published)
             _remember_redis_lkg_themes(published)
-        return published
+            return published
+        # No backoff: a refresh that failed never stops a reader's own read.
+        now_fail = time.monotonic()
+        if _published_fallback_since is None:
+            _published_fallback_since = now_fail
+        return await _publication_copy_after_failure(now_fail)
 
     leader, fut = _rc.begin_build(_THEME_PUBLICATION_SINGLEFLIGHT_KEY)
     if not leader:
@@ -547,7 +575,7 @@ async def read_published_themes(
             return published
         now_fail = time.monotonic()
         _record_published_failed(now_fail)
-        fallback = await _fallback_lkg_themes(now_fail)
+        fallback = await _publication_copy_after_failure(now_fail)
         _rc.finish_build(_THEME_PUBLICATION_SINGLEFLIGHT_KEY, fut, result=fallback)
         return fallback
     except BaseException as exc:

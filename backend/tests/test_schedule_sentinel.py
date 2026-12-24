@@ -821,6 +821,8 @@ class TestScorecardAndFiling:
         monkeypatch.setattr(gh, "GITHUB_TOKEN", "tok")
         monkeypatch.setattr(gh, "comment_on_issue",
                             lambda n, b: commented.update(n=n))
+        monkeypatch.setattr(gh, "update_issue_body",
+                            lambda n, b: commented.update(refreshed=n))
         monkeypatch.setattr(gh, "create_github_issue",
                             lambda *a, **k: created.append(a) or (1, "n"))
         fp = ss.schedule_fingerprint("mlb")
@@ -835,6 +837,7 @@ class TestScorecardAndFiling:
              "truth_games": 40, "our_events": 27},
             open_issues=existing)
         assert res["action"] == "commented" and commented["n"] == 77
+        assert commented["refreshed"] == 77  # #15983: the text names tonight's games
         assert created == []
 
     async def test_scorecard_states_coverage_as_n_of_m(self, monkeypatch):
