@@ -895,7 +895,8 @@ struct EvolutionChartView: View {
                 selectedRange = .tournament
             }
             // The small card's own ask, while it is still out. No single request lives longer than
-            // half a minute; past that this chart asks for itself.
+            // half a minute, counted from that ask and not from this opening: a chart opened at
+            // second 20 waits ten more. Past that this chart asks for itself.
             if isPresentedFullscreen192A,
                data == nil,
                selectedRange == .season,
