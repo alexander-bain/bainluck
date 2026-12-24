@@ -3466,6 +3466,7 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                     d_out[key] = data[key]
             _row_keep_keys = (
                 "market_id",
+                "outcome_id",
                 "label",
                 "probability",
                 "rendered_percent",

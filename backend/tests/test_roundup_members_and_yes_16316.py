@@ -341,9 +341,9 @@ def test_structured_range_roundup_preserves_selected_rows_18_swaps() -> None:
     from app.utils.field_leaders import select_field_leaders
     from app.utils.roundup_containers import RoundupMembers, RoundupProducer, compose_roundup_feed_item
 
-    now_utc = datetime(2026, 12, 24, 9, 0, 0, tzinfo=timezone.utc)
-    res_iso = "2026-12-25T16:00:00Z"
-    obs_iso = "2026-12-24T08:30:00Z"
+    now_utc = datetime(2025, 11, 5, 18, 0, 0, tzinfo=timezone.utc)
+    res_iso = "2025-11-06T16:00:00Z"
+    obs_iso = "2025-11-05T17:30:00Z"
     subjects = ["Harbor Bay", "Beacon Port", "Cedar Cove"]
     ranges = ("50°–51°", "52°–53°", "54°–55°")
     producer = RoundupProducer(
@@ -367,7 +367,7 @@ def test_structured_range_roundup_preserves_selected_rows_18_swaps() -> None:
                     probs = [0.15, 0.20, 0.65] if (swapped and idx == target_idx) else [0.15, 0.65, 0.20]
                     markets.append({
                         "id": mid,
-                        "name": f"Highest temperature in {subjects[idx]} on Dec 25?",
+                        "name": f"Highest temperature in {subjects[idx]} on Nov 6?",
                         "subject": subjects[idx],
                         "status": "open",
                         "source": "kalshi",
@@ -418,8 +418,8 @@ def test_paired_awards_roundup_is_withheld_from_grading() -> None:
     from app.utils.awards_category_roundup import select_awards_category_roundup
     from app.utils.roundup_containers import RoundupMembers, RoundupProducer, compose_roundup_feed_item
 
-    obs_iso = "2026-12-24T08:30:00Z"
-    res_iso = "2027-01-10T23:00:00Z"
+    obs_iso = "2025-11-05T17:30:00Z"
+    res_iso = "2025-11-20T23:00:00Z"
     films = [("Harbor Song", 0.45, 0.80), ("Beacon Waltz", 0.35, 0.64), ("Cedar Lantern", 0.20, 0.55)]
     winner_market = {
         "id": 9100,
@@ -717,3 +717,150 @@ def test_member_id_mismatch_substitution_and_duplicate_controls() -> None:
     ], bundle_id="bundle:reord:981-983")
     reordered["card"]["data"]["member_ids"] = [983, 981, 982]
     _check_both(reordered, expected_none=False)
+
+
+def test_date_bucket_ladder_and_title_named_deadline(monkeypatch: Any) -> None:
+    """Cloud B #14077#8028654140: earliest upcoming date rung >= 0.5, or title-named deadline."""
+    from datetime import datetime, timezone
+    from app.utils import daily_label_set
+
+    monkeypatch.setattr(
+        daily_label_set,
+        "utc_now",
+        lambda: datetime(2025, 11, 5, 18, 0, 0, tzinfo=timezone.utc),
+    )
+
+    def _date_member(mid: int, title: str, p2: float) -> dict[str, Any]:
+        rungs = [
+            ("Nov 10, 2025", 20251110, 0.18),
+            ("Nov 20, 2025", 20251120, p2),
+            ("Nov 30, 2025", 20251130, 0.71),
+            ("Dec 10, 2025", 20251210, 0.86),
+        ]
+        top_desc = sorted(
+            [{"name": lbl, "probability": prob} for lbl, _, prob in rungs],
+            key=lambda o: -o["probability"],
+        )[:3]
+        return {
+            "type": "futures",
+            "data": {
+                "id": mid,
+                "name": title,
+                "llm_sport_category": "entertainment",
+                "top_outcomes": top_desc,
+                "discover_card": {
+                    "suggested_format": "threshold_heatmap",
+                    "threshold_points": [
+                        {"label": lbl, "value": val, "probability": prob, "source": "date_bucket"}
+                        for lbl, val, prob in rungs
+                    ],
+                },
+            },
+        }
+
+    # No explicit deadline in title -> earliest upcoming rung >= 0.5 (Nov 30 at 71%, or Nov 20 at 54%).
+    cand_below = _bundle([
+        _date_member(991, "When will Harbor Fest open?", 0.42),
+        _date_member(992, "When will Beacon Pier open by Nov 20?", 0.42),
+    ], bundle_id="bundle:dates:991-992")
+    full_b, cached_b = _convert_full_and_cached(cand_below)
+    assert [(r["label"], r["percent"]) for r in full_b["card"]["preview_rows"]] == [
+        ("When will Harbor Fest open? · Nov 30, 2025", 71),
+        ("When will Beacon Pier open by Nov 20? · Nov 20, 2025", 42),
+    ]
+    assert cached_b["card"]["preview_rows"] == full_b["card"]["preview_rows"]
+
+    cand_above = _bundle([
+        _date_member(991, "When will Harbor Fest open?", 0.54),
+        _date_member(992, "When will Beacon Pier open by Nov 20?", 0.54),
+    ], bundle_id="bundle:dates:991-992")
+    full_a, cached_a = _convert_full_and_cached(cand_above)
+    assert [(r["label"], r["percent"]) for r in full_a["card"]["preview_rows"]] == [
+        ("When will Harbor Fest open? · Nov 20, 2025", 54),
+        ("When will Beacon Pier open by Nov 20? · Nov 20, 2025", 54),
+    ]
+    assert cached_a["card"]["preview_rows"] == full_a["card"]["preview_rows"]
+
+
+def test_negated_restatement_and_shared_half_up_rounding() -> None:
+    """Cloud B #14077#8028654140: leading No restatement + graded_card half-up rounding."""
+    neg_member = {
+        "type": "futures",
+        "data": {
+            "id": 993,
+            "name": "Will Harbor Lights launch?",
+            "llm_sport_category": "entertainment",
+            "top_outcomes": [
+                {"name": "No: Harbor Lights launch", "probability": 0.73, "rendered_percent": 73},
+                {"name": "Harbor Lights launch", "probability": 0.27, "rendered_percent": 27},
+            ],
+        },
+    }
+    unrelated_prefix = {
+        "type": "futures",
+        "data": {
+            "id": 994,
+            "name": "Harbor rate move",
+            "llm_sport_category": "economics",
+            "top_outcomes": [
+                {"name": "No change", "probability": 0.56, "rendered_percent": 56},
+                {"name": "25 bps cut", "probability": 0.44, "rendered_percent": 44},
+            ],
+        },
+    }
+    full, cached = _convert_full_and_cached(_bundle([neg_member, unrelated_prefix], bundle_id="bundle:neg:993-994"))
+    assert [(r["label"], r["percent"]) for r in full["card"]["preview_rows"]] == [
+        ("Will Harbor Lights launch?", 27),
+        ("Harbor rate move · No change", 56),
+    ]
+    assert cached["card"]["preview_rows"] == full["card"]["preview_rows"]
+
+    # Exact .5 values on a 4th rung outside top_outcomes[:3] round half-up (matching Web).
+    beacon = _threshold_film(996, "Beacon Film", [
+        ("Above 60", 60, 0.81, 81),
+        ("Above 70", 70, 0.42, 42),
+        ("Above 80", 80, 0.24, 24),
+    ])
+    for prob, expected_pct in ((0.565, 57), (0.575, 58), (0.585, 59), (0.605, 61), (0.625, 63), (0.645, 65)):
+        harbor = _threshold_film(995, "Harbor Film", [
+            ("Above 40", 40, 0.92, 92),
+            ("Above 50", 50, 0.81, 81),
+            ("Above 60", 60, 0.73, 73),
+            ("Above 70", 70, prob, None),
+            ("Above 80", 80, 0.24, 24),
+        ], top_limit=3)
+        f_r, c_r = _convert_full_and_cached(_bundle([harbor, beacon], bundle_id="bundle:halfup:995-996"))
+        assert f_r["card"]["preview_rows"][0] == {"label": "Harbor Film · Above 70", "percent": expected_pct}
+        assert c_r["card"]["preview_rows"] == f_r["card"]["preview_rows"]
+
+
+def test_structured_rows_withhold_duplicate_outcome_id_and_missing_raw_prob() -> None:
+    """Cloud B #14077#8028654140: duplicate outcome_id and missing raw probability withheld."""
+    def _cand(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        c = _bundle([
+            _yes_no_member(1001, "Harbor Bay", 60, sort_desc=True, with_rendered=True),
+            _yes_no_member(1002, "Beacon Port", 55, sort_desc=True, with_rendered=True),
+            _yes_no_member(1003, "Cedar Cove", 50, sort_desc=True, with_rendered=True),
+        ], bundle_id="bundle:guard:1001-1003")
+        c["card"]["data"]["roundup"] = {"rows": rows}
+        return c
+
+    dup_oid = _cand([
+        {"market_id": 1001, "outcome_id": 77, "label": "Harbor Bay", "probability": 0.60, "rendered_percent": 60},
+        {"market_id": 1002, "outcome_id": 77, "label": "Beacon Port", "probability": 0.55, "rendered_percent": 55},
+        {"market_id": 1003, "outcome_id": 79, "label": "Cedar Cove", "probability": 0.50, "rendered_percent": 50},
+    ])
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(dup_oid))) is None
+    assert feed_candidate_to_triage_card(
+        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(dup_oid)))))
+    ) is None
+
+    missing_prob = _cand([
+        {"market_id": 1001, "outcome_id": 81, "label": "Harbor Bay", "probability": None, "rendered_percent": 60},
+        {"market_id": 1002, "outcome_id": 82, "label": "Beacon Port", "probability": 0.55, "rendered_percent": 55},
+        {"market_id": 1003, "outcome_id": 83, "label": "Cedar Cove", "probability": 0.50, "rendered_percent": 50},
+    ])
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(missing_prob))) is None
+    assert feed_candidate_to_triage_card(
+        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(missing_prob)))))
+    ) is None

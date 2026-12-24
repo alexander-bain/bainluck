@@ -18,6 +18,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import unicodedata
 from zoneinfo import ZoneInfo
 
+from app.utils.graded_card import rendered_percent as _shared_rendered_percent
 from app.utils.label_batch_mixing import (
     extract_bundle_key_market_ids,
     extract_item_market_keys,
@@ -847,12 +848,14 @@ def filter_batch_spec_by_categories(
 
 def _as_percent(raw_prob: Any, raw_percent: Any = None) -> int | None:
     if isinstance(raw_percent, (int, float)) and not isinstance(raw_percent, bool):
-        return max(0, min(100, int(round(float(raw_percent)))))
+        return max(0, min(100, int(math.floor(float(raw_percent) + 0.5))))
     if isinstance(raw_prob, (int, float)) and not isinstance(raw_prob, bool):
         val = float(raw_prob)
+        if not math.isfinite(val):
+            return None
         if val <= 1.0 + 1e-6:
-            return max(0, min(100, int(round(val * 100.0))))
-        return max(0, min(100, int(round(val))))
+            return _shared_rendered_percent(max(0.0, min(1.0, val)))
+        return max(0, min(100, int(math.floor(val + 0.5))))
     return None
 
 
@@ -872,6 +875,119 @@ _AT_LEAST_RUNG_RE = re.compile(
 )
 _HEATMAP_MAX_RUNGS = 8
 
+# Matches frontend/lib/discover/heroOutcome.ts (`NEGATION_PREFIX`, `MIN_RESTATEMENT_CHARS`,
+# `TITLE_DEADLINE`, `OUTCOME_DATE`).
+_NEGATION_PREFIX_RE = re.compile(r"^\s*(?:no|not)\s*[:\-–—]?\s+", re.IGNORECASE)
+_MIN_RESTATEMENT_CHARS = 4
+_MONTHS_PATTERN = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_TITLE_DEADLINE_RE = re.compile(
+    rf"\b(?:by|before|through)\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})\b",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_RE = re.compile(
+    rf"^\s*({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:\s*,?\s*\d{{4}})?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_outcome_name(name: Any) -> str:
+    return re.sub(r"\s*(?:\.{3}|…)\s*$", "", str(name or "")).strip().lower()
+
+
+def _negates_outcome(negative: Mapping[str, Any], affirmative: Mapping[str, Any]) -> bool:
+    neg = _normalize_outcome_name(negative.get("name") or negative.get("label"))
+    aff = _normalize_outcome_name(affirmative.get("name") or affirmative.get("label"))
+    if not neg or not aff:
+        return False
+    if neg == "no" and aff == "yes":
+        return True
+    marker = _NEGATION_PREFIX_RE.match(neg)
+    if not marker:
+        return False
+    restatement = neg[marker.end():].strip()
+    if len(restatement) < _MIN_RESTATEMENT_CHARS:
+        return False
+    return restatement.startswith(aff) or aff.startswith(restatement)
+
+
+def _month_day_key(month: str, day: str) -> str:
+    return f"{month[:3].lower()} {int(day)}"
+
+
+def _title_named_date_leg(
+    outcomes: Sequence[Mapping[str, Any]],
+    title: str | None,
+) -> Mapping[str, Any] | None:
+    named = _TITLE_DEADLINE_RE.search(str(title or ""))
+    if not named:
+        return None
+    key = _month_day_key(named.group(1), named.group(2))
+    matches: list[Mapping[str, Any]] = []
+    for outcome in outcomes:
+        m = _OUTCOME_DATE_RE.match(str(outcome.get("name") or outcome.get("label") or ""))
+        if m and _month_day_key(m.group(1), m.group(2)) == key:
+            matches.append(outcome)
+    if len(matches) != 1:
+        return None
+    leg = matches[0]
+    prob = leg.get("probability")
+    if not isinstance(prob, (int, float)) or isinstance(prob, bool) or not math.isfinite(float(prob)):
+        return None
+    return leg
+
+
+def _resolve_rung_date_iso(
+    label: str,
+    sort_val: float,
+    source: Any,
+    unit: Any,
+    now: datetime,
+) -> str | None:
+    """Match ``resolveRungDateIso`` in ``frontend/components/discover/FuturesCard.tsx``."""
+    if source != "date_bucket" and unit != "date":
+        return None
+    if not math.isfinite(sort_val) or int(sort_val) != sort_val:
+        return None
+    v = int(sort_val)
+    year = v // 10000
+    month = (v // 100) % 100
+    day = v % 100
+    if 2001 <= year <= 2999:
+        if month == 0:
+            return f"{year:04d}-01-01" if label.strip().lower().startswith("before") else f"{year:04d}-12-31"
+        if not (1 <= month <= 12):
+            return None
+        if day == 0:
+            next_m = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+            resolved_day = (next_m - timedelta(days=1)).day
+        elif 1 <= day <= 31:
+            resolved_day = day
+        else:
+            return None
+        try:
+            return date(year, month, resolved_day).isoformat()
+        except ValueError:
+            return None
+    if year == 2000 and 1 <= month <= 12 and 1 <= day <= 31:
+        now_year = now.astimezone(timezone.utc).year
+        now_ts = now.astimezone(timezone.utc).timestamp()
+        best_iso: str | None = None
+        best_diff: float | None = None
+        for cand_y in (now_year - 1, now_year, now_year + 1):
+            try:
+                cand_dt = datetime(cand_y, month, day, tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            diff = abs(cand_dt.timestamp() - now_ts)
+            if best_diff is None or diff < best_diff:
+                best_diff = diff
+                best_iso = cand_dt.date().isoformat()
+        return best_iso
+    return None
+
 
 def _prints_a_percent(raw_prob: Any) -> bool:
     """Match ``printsAPercent`` in ``frontend/lib/discover/leaderOrder.ts``."""
@@ -886,13 +1002,17 @@ def _prints_a_percent(raw_prob: Any) -> bool:
 def _select_threshold_ladder_rung(
     outcomes: Sequence[Mapping[str, Any]],
     discover_card: Mapping[str, Any] | None = None,
+    *,
+    now: datetime | None = None,
 ) -> tuple[Mapping[str, Any], str] | None:
     """Match Discover's ``FuturesCompactRow`` / ``ladderMarks`` ``ruleRung``.
 
     Reads ``discover_card.threshold_points`` when ``suggested_format == 'threshold_heatmap'``
     (preserving rungs beyond ``top_outcomes[:3]``), compares raw ``probability >= 0.5``
-    (never rounded integer percents), and returns ``None`` for non-heatmap, date, below,
-    mixed, or sub-even ladders so callers keep ``outcomes[0]``.
+    (never rounded integer percents), handles both at-least ladders (last rung >= 0.5) and
+    date ladders (earliest upcoming rung >= 0.5, matching ``compactLadderHeadlineRung``),
+    and returns ``None`` for non-heatmap, below, mixed, or sub-even ladders so callers keep
+    ``outcomes[0]``.
     """
     if not isinstance(discover_card, Mapping):
         return None
@@ -902,6 +1022,7 @@ def _select_threshold_ladder_rung(
     if not isinstance(raw_points, (list, tuple)) or not raw_points:
         return None
 
+    effective_now = now if now is not None else utc_now()
     outcomes_by_key: dict[str, Mapping[str, Any]] = {}
     for outcome in outcomes:
         o_name = str(outcome.get("name") or outcome.get("label") or "").strip()
@@ -924,6 +1045,8 @@ def _select_threshold_ladder_rung(
         p_prob = point.get("probability")
         if p_prob is None and matched is not None:
             p_prob = matched.get("probability")
+        src = point.get("source")
+        date_iso = _resolve_rung_date_iso(label, sort_val, src, point.get("unit"), effective_now)
         existing = by_label.get(key)
         if existing is None:
             by_label[key] = {
@@ -931,33 +1054,59 @@ def _select_threshold_ladder_rung(
                 "label": label,
                 "probability": p_prob,
                 "sort_value": sort_val,
-                "source": point.get("source"),
+                "source": src,
+                "date_iso": date_iso,
             }
         else:
             existing["sort_value"] = min(existing["sort_value"], sort_val)
             if existing["probability"] is None:
                 existing["probability"] = p_prob
             if existing["source"] is None:
-                existing["source"] = point.get("source")
+                existing["source"] = src
+            if existing["date_iso"] is None:
+                existing["date_iso"] = date_iso
 
     all_rows = sorted(by_label.values(), key=lambda r: r["sort_value"])
     priced = [r for r in all_rows if _prints_a_percent(r["probability"])]
     min_rows = 1 if (len(all_rows) >= 2 and len(priced) < 2) else 2
     if len(priced) < min_rows:
         return None
+
+    chosen: dict[str, Any] | None = None
     if all(r["source"] == "date_bucket" for r in priced):
+        today_iso = effective_now.astimezone(timezone.utc).date().isoformat()
+        upcoming = [r for r in priced if not r["date_iso"] or r["date_iso"] >= today_iso]
+        if not upcoming:
+            above_50 = [r for r in priced if float(r["probability"]) >= 0.5]
+            chosen = above_50[0] if above_50 else None
+        else:
+            upcoming_above_50 = [r for r in upcoming if float(r["probability"]) >= 0.5]
+            if upcoming_above_50:
+                chosen = upcoming_above_50[0]
+            else:
+                hero_key = str(outcomes[0].get("name") or outcomes[0].get("label") or "").strip().lower() if outcomes else ""
+                past_controls = any(
+                    r["date_iso"] is not None
+                    and r["date_iso"] < today_iso
+                    and (float(r["probability"]) >= 0.5 or (hero_key != "" and r["key"] == hero_key))
+                    for r in priced
+                )
+                if past_controls:
+                    chosen = max(upcoming, key=lambda r: float(r["probability"]))
+    else:
+        shown = priced[:_HEATMAP_MAX_RUNGS]
+        if len(shown) < 2 or not all(
+            r["source"] != "date_bucket" and _AT_LEAST_RUNG_RE.search(r["label"].strip())
+            for r in shown
+        ):
+            return None
+        # Match FuturesCard.tsx:1422: raw probability >= 0.5, NOT rounded percent >= 50.
+        above_50 = [r for r in shown if float(r["probability"]) >= 0.5]
+        if above_50:
+            chosen = above_50[-1]
+
+    if chosen is None:
         return None
-    shown = priced[:_HEATMAP_MAX_RUNGS]
-    if len(shown) < 2 or not all(
-        r["source"] != "date_bucket" and _AT_LEAST_RUNG_RE.search(r["label"].strip())
-        for r in shown
-    ):
-        return None
-    # Match FuturesCard.tsx:1422: raw probability >= 0.5, NOT rounded percent >= 50.
-    above_50 = [r for r in shown if float(r["probability"]) >= 0.5]
-    if not above_50:
-        return None
-    chosen = above_50[-1]
     matched_outcome = outcomes_by_key.get(chosen["key"])
     if matched_outcome is not None:
         m_name = str(matched_outcome.get("name") or matched_outcome.get("label") or chosen["label"]).strip()
@@ -968,7 +1117,9 @@ def _select_threshold_ladder_rung(
 def _bundle_member_hero_outcome(
     outcomes: Sequence[Mapping[str, Any]],
     *,
+    title: str | None = None,
     discover_card: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> tuple[Mapping[str, Any] | None, str]:
     """Select a roundup member's hero outcome and display qualifier.
 
@@ -976,9 +1127,13 @@ def _bundle_member_hero_outcome(
       (no label suffix needed).
     - Lone ``No`` (missing ``Yes``) or empty outcomes return ``(None, "")`` so the group is
       withheld instead of showing an unlabeled opposite side or partial preview.
-    - Threshold-heatmap at-least ladders match Discover's ``FuturesCompactRow`` /
-      ``ladderMarks`` ``ruleRung`` (most specific rung with raw ``probability >= 0.5``;
-      missing heatmap, below ladders, or sub-even ladders keep ``outcomes[0]``).
+    - Explicit deadline named in ``title`` (matching ``heroOutcome.ts`` ``titleNamedDateLeg``)
+      wins over the default ladder/headline pick.
+    - Two-outcome members whose first outcome explicitly negates its sibling
+      (e.g. ``"No: <restatement>"`` / ``"Not <restatement>"``) use the affirmative sibling.
+    - Threshold-heatmap at-least and date ladders match Discover's ``FuturesCompactRow`` /
+      ``ladderMarks`` ``ruleRung`` (raw ``probability >= 0.5``; missing heatmap, below ladders,
+      or sub-even ladders keep ``outcomes[0]``).
     - Other non-Yes/No members keep ``outcomes[0]`` alongside its outcome name so leader swaps
       remain distinguishable.
     """
@@ -993,7 +1148,16 @@ def _bundle_member_hero_outcome(
             has_no = True
     if has_no:
         return None, ""
-    ladder_pick = _select_threshold_ladder_rung(outcomes, discover_card=discover_card)
+    dated = _title_named_date_leg(outcomes, title)
+    if dated is not None:
+        dated_name = str(dated.get("name") or dated.get("label") or "").strip()
+        return dated, dated_name
+    if len(outcomes) == 2 and _negates_outcome(outcomes[0], outcomes[1]):
+        other = outcomes[1]
+        other_prob = other.get("probability")
+        if isinstance(other_prob, (int, float)) and not isinstance(other_prob, bool) and math.isfinite(float(other_prob)):
+            return other, ""
+    ladder_pick = _select_threshold_ladder_rung(outcomes, discover_card=discover_card, now=now)
     if ladder_pick is not None:
         return ladder_pick
     first = outcomes[0]
@@ -1117,6 +1281,7 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
         structured_rows = [r for r in (raw_structured_rows or ()) if isinstance(r, Mapping)]
         member_market_key_set: set[str] = set(extract_bundle_key_market_ids(item_key))
         row_market_ids: set[int] = set()
+        seen_row_identities: set[int] = set()
         preview_rows = []
         if structured_rows:
             for row in structured_rows:
@@ -1131,15 +1296,26 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                 ):
                     return None
                 r_label = str(row.get("label") or "").strip()
+                raw_row_prob = row.get("probability")
+                # Match roundupCard.ts:153-156: structured rows require finite raw probability in [0, 1].
+                if (
+                    not isinstance(raw_row_prob, (int, float))
+                    or isinstance(raw_row_prob, bool)
+                    or not math.isfinite(float(raw_row_prob))
+                    or float(raw_row_prob) < 0.0
+                    or float(raw_row_prob) > 1.0
+                ):
+                    return None
                 rendered_hint = (
                     row.get("unfloored_percent")
                     if row.get("unfloored_percent") is not None
                     else row.get("rendered_percent")
                 )
-                r_pct = _as_percent(row.get("probability"), rendered_hint)
+                r_pct = _as_percent(raw_row_prob, rendered_hint)
                 if not r_label or r_pct is None:
                     return None
                 preview_rows.append(_row(r_label, r_pct))
+                parsed_row_mid: int | None = None
                 if "market_id" in row and row["market_id"] is not None:
                     parsed_row_mid = parse_positive_int_id(row["market_id"])
                     if parsed_row_mid is not None:
@@ -1147,6 +1323,17 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                             return None
                         row_market_ids.add(parsed_row_mid)
                         member_market_key_set.add(f"mid:{parsed_row_mid}")
+                # Match roundupCard.ts:139-163: row identity is outcome_id when present, else market_id.
+                parsed_oid: int | None = None
+                if "outcome_id" in row and row["outcome_id"] is not None:
+                    parsed_oid = parse_positive_int_id(row["outcome_id"])
+                    if parsed_oid is None:
+                        return None
+                row_identity = parsed_oid if parsed_oid is not None else parsed_row_mid
+                if row_identity is not None:
+                    if row_identity in seen_row_identities:
+                        return None
+                    seen_row_identities.add(row_identity)
             if members and len(preview_rows) != len(members):
                 return None
         else:
@@ -1157,7 +1344,7 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                 m_title = str(m_data.get("name") or "").strip()
                 m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
                 m_dc = m_data.get("discover_card") if isinstance(m_data.get("discover_card"), Mapping) else None
-                hero, hero_label = _bundle_member_hero_outcome(m_outcomes, discover_card=m_dc)
+                hero, hero_label = _bundle_member_hero_outcome(m_outcomes, title=m_title, discover_card=m_dc)
                 m_pct = (
                     _as_percent(hero.get("probability"), hero.get("rendered_percent"))
                     if hero is not None
