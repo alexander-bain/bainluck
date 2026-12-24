@@ -55,7 +55,7 @@ const set = (over: Partial<PairedMetricSet> = {}): PairedMetricSet => ({
   ],
   compares_shows: true,
   never_blend: true,
-  as_of: "2099-01-01T00:00:00Z",
+  as_of: new Date().toISOString(),
   entries: [
     film("Harbor Lights", { stage_1_probability: 0.47 }, 0.52),
     film("The Quiet Mill", { stage_1_probability: 0.41 }, 0.08),
