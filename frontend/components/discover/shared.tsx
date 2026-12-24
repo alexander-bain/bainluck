@@ -202,6 +202,7 @@ export function ExpandableContextText({ text, expandedText, className, onExpand,
   const [cut, setCut] = useState<{ text: string; maxChars: number; fits: number; fails: number } | null>(null);
   const paragraphRef = useRef<HTMLParagraphElement>(null);
   const heldRef = useRef<{ height: number; width: number; refreshes: number } | null>(null);
+  const [columnWidth, setColumnWidth] = useState(0);
   const refreshes = readerRefreshes;
 
   const normalizedText = text.trim().replace(/\s+/g, " ");
@@ -234,7 +235,19 @@ export function ExpandableContextText({ text, expandedText, className, onExpand,
     const next =
       known.fails - known.fits > HELD_SENTENCE_SLACK_CHARS ? Math.floor((known.fits + known.fails) / 2) : known.fits;
     if (next !== maxChars) setCut({ text: normalizedText, maxChars: next, ...known });
-  }, [normalizedText, fullText, expanded, maxChars, fits, fails, refreshes]);
+  }, [normalizedText, fullText, expanded, maxChars, fits, fails, refreshes, columnWidth]);
+
+  // Turning the phone is the reader's own act, so the cards may move then. Left to
+  // the next live price, they would move while nobody touches the screen.
+  useEffect(() => {
+    const paragraph = paragraphRef.current;
+    if (!paragraph || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (heldRef.current && heldRef.current.width !== paragraph.offsetWidth) setColumnWidth(paragraph.offsetWidth);
+    });
+    observer.observe(paragraph);
+    return () => observer.disconnect();
+  }, []);
 
   const toggle = () => {
     const next = !expanded;

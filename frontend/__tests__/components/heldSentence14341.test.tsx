@@ -118,6 +118,31 @@ describe("#14341 a card keeps its height when a live sentence changes", () => {
     expect(heightOf(paragraph())).toBe(2 * LINE_PX);
   });
 
+  it("measures again when the phone is turned, not at the next live sentence", async () => {
+    const turned: (() => void)[] = [];
+    const real = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) { turned.push(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      await show(ONE_LINE);
+      await show(TWO_LINES);
+      expect(heightOf(paragraph())).toBe(LINE_PX);
+      charsPerLine = 40;
+      await act(async () => { turned.forEach((callback) => callback()); });
+      expect(paragraph().textContent).toBe(TWO_LINES);
+      expect(heightOf(paragraph())).toBe(2 * LINE_PX);
+      await show(TWO_LINES.replace("18%", "19%"));
+      expect(paragraph().textContent).toBe(TWO_LINES.replace("18%", "19%"));
+      expect(heightOf(paragraph())).toBe(2 * LINE_PX);
+    } finally {
+      globalThis.ResizeObserver = real;
+    }
+  });
+
   it("Discover lets the sentences go when the reader asks for new cards", () => {
     const page = fs.readFileSync(path.join(__dirname, "../../app/discover/page.tsx"), "utf8");
     const refresh = page.slice(page.indexOf("const handleRefreshFeed = useCallback("));
