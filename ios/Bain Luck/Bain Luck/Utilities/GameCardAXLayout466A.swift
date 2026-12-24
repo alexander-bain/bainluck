@@ -137,6 +137,14 @@ nonisolated struct GameCardAXLayout466A: Equatable, Sendable {
         )
     }
 
+    /// A stacked row holds the crest (28), a gap (6), the name and a second gap (6) before its empty end.
+    /// `resolve` sizes the name for the card less the crest and the first gap. True when the longest word of
+    /// `name` comes so close to the second gap that it needs that one too: "Timberwolves" lost its last
+    /// letter to the next line on a 320-point phone (#12982).
+    static func nameNeedsWholeRow(_ name: String, fontSize: CGFloat, cardWidth: CGFloat) -> Bool {
+        CardTeamNameSizing.widestWordWidth(names: [name], fontSize: fontSize) + 4 > cardWidth - 28 - 6 - 6
+    }
+
     static func columnWidth(
         header: String,
         headerFontSize: CGFloat,
