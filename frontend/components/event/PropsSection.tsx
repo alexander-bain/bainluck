@@ -1628,7 +1628,7 @@ function ScriptValue({
     <span className="font-mono text-sm font-semibold text-text-primary tabular-nums shrink-0">
       {/* #5240: the family's decision when this row is half of a pair, this
           row's own rounding when it is not. */}
-      {pairedPercent != null && value != null ? formatProbabilityPercent(value, { rendered: pairedPercent }) : pct(value)}
+      {pairedPercent != null ? formatProbabilityPercent(value, { rendered: pairedPercent }) : pct(value)}
     </span>
   );
 }

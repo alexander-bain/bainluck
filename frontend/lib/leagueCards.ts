@@ -273,18 +273,22 @@ export function dateLadder(market: LeagueMarket): DateLadder | null {
   const directions = new Set(parsed.map((p) => p.direction));
   const uniform = directions.size === 1 ? [...directions][0] : null;
 
-  const rungs: QuantityRung[] = parsed.map((p) => ({
-    key: p.o.id,
-    // The date alone when the whole ladder shares a direction (the word is
-    // printed once in the hint); the full phrase when they differ.
-    label: uniform ? p.label : `${p.direction === "after" ? "After" : "Before"} ${p.label}`,
-    probability: p.o.probability,
-    // Epoch ms. The reader never sees it — QuantityGroup sorts on it, which is
-    // what turns eight probability-sorted rows back into a ladder.
-    value: p.at,
-    // A date that has been answered says so in words, beside its number (#14704).
-    verdict: !p.o.settled || p.o.is_winner == null ? null : p.o.is_winner ? "won" : "lost",
-  }));
+  const rungs: QuantityRung[] = parsed.map((p) => {
+    // A date that has been answered says so in words, with 100% or 0% and never
+    // its last chance (#14704).
+    const verdict = !p.o.settled || p.o.is_winner == null ? null : p.o.is_winner ? "won" : "lost";
+    return {
+      key: p.o.id,
+      // The date alone when the whole ladder shares a direction (the word is
+      // printed once in the hint); the full phrase when they differ.
+      label: uniform ? p.label : `${p.direction === "after" ? "After" : "Before"} ${p.label}`,
+      probability: verdict === "won" ? 1 : verdict === "lost" ? 0 : p.o.probability,
+      // Epoch ms. The reader never sees it — QuantityGroup sorts on it, which is
+      // what turns eight probability-sorted rows back into a ladder.
+      value: p.at,
+      verdict,
+    };
+  });
 
   return {
     rungs,

@@ -192,12 +192,13 @@ test("#14704: a league's date ladder says Won or Lost on the dates that are answ
   });
   const ladder = dateLadder({
     top_outcomes: [
-      row(1, "Before Jan 1, 2019", 0, false),
-      row(2, "Before Jun 1, 2019", 0.4),
-      row(3, "Before Jan 1, 2020", 0.7),
+      row(1, "Before Jan 1, 2019", 0.31, false),
+      row(2, "Before Jun 1, 2019", 0.74, true),
+      row(3, "Before Jan 1, 2020", 0.8),
     ],
   } as unknown as LeagueMarket);
-  expect(ladder?.rungs.map((rung) => rung.verdict)).toEqual(["lost", null, null]);
+  // An answered date prints 100% or 0%, never the chance it last traded at.
+  expect(ladder?.rungs.map((rung) => [rung.verdict, rung.probability])).toEqual([["lost", 0], ["won", 1], [null, 0.8]]);
 });
 
 describe("#14704: which list a tournament is under", () => {

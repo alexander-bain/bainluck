@@ -2049,10 +2049,12 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
       {thresholdEntries.map(([stem, outcomes], i) => {
         const rungs = buildThresholdRungs(outcomes)
           .filter(hasCurrentPrice)
-          // #14704: a finished ladder says each rung's result, as the table does.
+          // #14704: a finished ladder says each rung's result, as the table does:
+          // the word with 100% or 0%, never the last chance.
           .map((rung) => {
             const graded = isResolved ? market.outcomes.find((o) => o.id === rung.key) : undefined;
-            return graded ? { ...rung, verdict: outcomeRowVerdict(graded, isResolved) } : rung;
+            const verdict = graded ? outcomeRowVerdict(graded, isResolved) : null;
+            return verdict ? { ...rung, verdict, probability: verdict === "won" ? 1 : 0 } : rung;
           });
         if (rungs.length === 0) return null;
         return (

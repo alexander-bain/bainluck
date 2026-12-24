@@ -48,12 +48,13 @@ jest.mock("@/hooks", () => ({
   usePinnedFutures: () => ({ isPinned: () => false, togglePin: () => {}, isMaxReached: false }),
 }));
 let mockMarket: unknown = null;
+let mockGroup: unknown = null;
 jest.mock("swr", () => ({
   __esModule: true,
   default: (key: unknown) => {
     const tag = Array.isArray(key) ? key[0] : key;
     return {
-      data: tag === "futures-market" ? mockMarket : undefined,
+      data: tag === "futures-market" ? mockMarket : tag === "futures-group" ? mockGroup : undefined,
       error: null,
       isLoading: false,
       mutate: () => {},
@@ -171,6 +172,26 @@ describe("#14707: one market, every screen", () => {
       "Lakeside",
       "Hillview",
     ]);
+  });
+
+  test("over: the number ladder and the table under it print one result (#14704)", () => {
+    const leg = (id: number, name: string, probability: number, is_winner: boolean) => ({
+      ...detail.outcomes[0],
+      ...{ id, name, probability, is_winner, rendered_percent: null, resolution_source: "api_settlement" },
+    });
+    const outcomes = [leg(31, "Above 10", 0.74, true), leg(32, "Above 20", 0.31, false)];
+    const rung = { threshold_unit: "", threshold_direction: "above" };
+    mockMarket = { ...detail, status: "resolved", market_type: "threshold", mutually_exclusive: false, group_id: "boats", outcomes };
+    mockGroup = {
+      group_id: "boats",
+      markets: [],
+      threshold_groups: { boats: outcomes.map((o, i) => ({ ...rung, outcome_id: o.id, name: o.name, probability: o.probability, threshold_value: 10 * (i + 1) })) },
+    };
+    const text = visible(renderToStaticMarkup(<FuturesDetailPage params={{ id: "7" }} />));
+    mockGroup = null;
+    expect(text).toMatch(/≥ 10 Won 100% Settled ≥ 20 Lost 0% Settled/);
+    // The last chances are nowhere on the page.
+    expect(text).not.toMatch(/74%|31%/);
   });
 
   test("the words of its link", async () => {

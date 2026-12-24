@@ -33,7 +33,6 @@ import {
   renderedBlendPercents,
   renderedComplementPercents,
   renderedDuelPercents,
-  renderedPercent,
 } from "@/lib/renderedPercent";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import type { PeriodBoundary } from "@/lib/periodMarkers";
