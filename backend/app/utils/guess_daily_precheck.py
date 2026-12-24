@@ -12,7 +12,7 @@ import hashlib
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError, ProgrammingError
@@ -34,6 +34,7 @@ from app.utils.guess_daily import (
     synthesize_daily_schedule_day,
     today_pt,
 )
+from app.utils.guess_day_rules import day_rule_faults
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +111,32 @@ def _step_summary(
     return out
 
 
+def _broken_day_rules(
+    day_str: str,
+    source: str,
+    entry: Mapping[str, Any],
+    details: Mapping[int, Mapping[str, Any]],
+) -> list[str]:
+    """The writers' countable rules this set breaks, by slot (#15070).
+
+    A playable set can still break them. Counting is a remark beside the live-market
+    check, so a fault in the count never costs that check its answer.
+    """
+    try:
+        faults = day_rule_faults(entry, details)
+    except Exception:
+        logger.exception("Daily rules could not be counted for %s PT", day_str)
+        return []
+    if faults:
+        logger.warning(
+            "Daily set for %s PT breaks the writers' rules (source=%s): %s",
+            day_str,
+            source,
+            "; ".join(faults),
+        )
+    return faults
+
+
 def _format_issue_body(
     *,
     day_str: str,
@@ -121,6 +148,7 @@ def _format_issue_body(
     fallback_ready: Optional[bool],
     fallback_error: Optional[str],
     builder_step: Optional[str] = None,
+    rule_faults: Sequence[str] = (),
 ) -> str:
     lines = [
         "**PILLAR: TRUTH · SHIP:** tomorrow's Daily set is verified against live markets the night before, so a short step alerts hours before midnight instead of serving 503 on a player's first tap.",
@@ -149,6 +177,9 @@ def _format_issue_body(
         lines.append("\n**Call 116 stock fallback check:** currently builds 15/15.")
     elif fallback_ready is False:
         lines.append(f"\n**Call 116 stock fallback check:** ALSO failing (`{fallback_error or 'unavailable'}`).")
+    if rule_faults:
+        lines.extend(["", "**Writing rules broken in the set that would be served:**"])
+        lines.extend(f"- `{fault}`" for fault in rule_faults)
     lines.append("")
     lines.append(f"`{_PRECHECK_MARKER}:{fingerprint}`  (dedupe key for `{day_str}` PT daily precheck)")
     return "\n".join(lines)
@@ -259,7 +290,9 @@ async def precheck_tomorrow_daily_pack(
             refusals = {cid: _sanitize_refusal_reason(r) for cid, r in raw_refusals.items()}
             step_counts = _step_summary(day, entry, details, freeze_at)
 
+    rule_faults: list[str] = []
     if not red:
+        rule_faults = _broken_day_rules(day_str, source, entry, details)
         filing = (
             reconcile_issue(
                 red=False,
@@ -277,6 +310,7 @@ async def precheck_tomorrow_daily_pack(
             "day_pt": day_str,
             "source": source,
             "red": False,
+            "rule_faults": rule_faults,
             "step_counts": step_counts,
             "filing": filing,
         }
@@ -293,6 +327,9 @@ async def precheck_tomorrow_daily_pack(
             )
             build_daily_pack(day, kept_draft_entry, draft_details, freeze_at)
             fallback_ready = True
+            rule_faults = _broken_day_rules(
+                day_str, "written_draft", kept_draft_entry, draft_details
+            )
         except GuessEditionUnavailableError as draft_exc:
             fallback_error = f"written_draft:{draft_exc}"
 
@@ -319,6 +356,9 @@ async def precheck_tomorrow_daily_pack(
                 )
                 build_daily_pack(day, bank_entry, bank_details, freeze_at)
                 fallback_ready = True
+                rule_faults = _broken_day_rules(
+                    day_str, "stock_bank", bank_entry, bank_details
+                )
             except GuessEditionUnavailableError as bank_exc:
                 fallback_ready = False
                 fallback_error = str(bank_exc)
@@ -347,6 +387,7 @@ async def precheck_tomorrow_daily_pack(
         fallback_ready=fallback_ready,
         fallback_error=fallback_error,
         builder_step=builder_step,
+        rule_faults=rule_faults,
     )
     title_prefix = f"Daily pack precheck RED for {day_str} PT:"
     short_label = ", ".join(short_steps) if short_steps else "pack invariants"
@@ -377,6 +418,7 @@ async def precheck_tomorrow_daily_pack(
         "source": source,
         "red": True,
         "error": error,
+        "rule_faults": rule_faults,
         "short_steps": short_steps,
         "step_counts": step_counts,
         "refusals": refusals,
