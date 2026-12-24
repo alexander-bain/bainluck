@@ -4845,9 +4845,10 @@ async def get_feed(
             )
 
             items = await project_registered_futures_cards(payload["items"])
-            if (mode or "").lower() == "sports":
-                wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-                items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
+            # On every feed, not only Sports: the market's page and the price
+            # refresh serve this number too (#14071).
+            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
             items = await filter_available_read_time_roundups(
                 items,
                 db,
