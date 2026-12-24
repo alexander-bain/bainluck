@@ -125,33 +125,63 @@ function monthDayKey(month: string, day: string): string {
   return `${month.slice(0, 3).toLowerCase()} ${Number(day)}`;
 }
 
-export function titleNamedDateLeg<T extends HeroCandidate>(
+function inspectTitleDateLeg<T extends HeroCandidate>(
   outcomes: readonly T[],
   title: string | null | undefined,
-): T | undefined {
+): { leg: T | undefined; unresolvedExplicitYear: boolean; ambiguous: boolean } {
   const named = TITLE_DEADLINE.exec(title ?? "");
-  if (!named) return undefined;
+  if (!named) return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
   const titlePrep = named[1].toLowerCase();
   const key = monthDayKey(named[2], named[3]);
   const titleYear = named[4] ? Number(named[4]) : null;
   const mdMatches: Array<{ leg: T; year: number | null }> = [];
+  let parsedDateLegs = 0;
   for (const o of outcomes) {
     const m = OUTCOME_DATE.exec(o.name ?? "");
     if (!m) continue;
+    parsedDateLegs += 1;
     if (m[1] && m[1].toLowerCase() !== titlePrep) continue;
     if (monthDayKey(m[2], m[3]) === key) {
       mdMatches.push({ leg: o, year: m[4] ? Number(m[4]) : null });
     }
   }
   const hasExplicitYear = mdMatches.some((x) => x.year !== null);
-  const matches =
-    titleYear !== null && hasExplicitYear
-      ? mdMatches.filter((x) => x.year === titleYear).map((x) => x.leg)
-      : mdMatches.map((x) => x.leg);
-  if (matches.length !== 1) return undefined;
+  let matches: T[];
+  if (titleYear !== null && hasExplicitYear) {
+    matches = mdMatches.filter((x) => x.year === titleYear).map((x) => x.leg);
+    if (matches.length === 0) {
+      return { leg: undefined, unresolvedExplicitYear: true, ambiguous: true };
+    }
+  } else if (titleYear !== null && mdMatches.length === 0 && parsedDateLegs >= 2) {
+    return { leg: undefined, unresolvedExplicitYear: true, ambiguous: true };
+  } else {
+    matches = mdMatches.map((x) => x.leg);
+  }
+  if (matches.length > 1) {
+    return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
+  }
+  if (matches.length !== 1) {
+    return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
+  }
   const leg = matches[0];
-  if (leg.probability == null || !Number.isFinite(leg.probability)) return undefined;
-  return leg;
+  if (leg.probability == null || !Number.isFinite(leg.probability)) {
+    return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
+  }
+  return { leg, unresolvedExplicitYear: false, ambiguous: false };
+}
+
+export function titleNamedDateLeg<T extends HeroCandidate>(
+  outcomes: readonly T[],
+  title: string | null | undefined,
+): T | undefined {
+  return inspectTitleDateLeg(outcomes, title).leg;
+}
+
+export function hasUnresolvedTitleDateLeg<T extends HeroCandidate>(
+  outcomes: readonly T[],
+  title: string | null | undefined,
+): boolean {
+  return inspectTitleDateLeg(outcomes, title).ambiguous;
 }
 
 /**
@@ -175,8 +205,9 @@ export function heroOutcome<T extends HeroCandidate>(
 ): T | undefined {
   const served = outcomes?.[0];
   if (!served || !outcomes) return served;
-  const dated = titleNamedDateLeg(outcomes, title);
-  if (dated) return dated;
+  const inspected = inspectTitleDateLeg(outcomes, title);
+  if (inspected.unresolvedExplicitYear) return undefined;
+  if (inspected.leg) return inspected.leg;
   if (outcomes.length !== 2) return served;
 
   const other = outcomes[1];

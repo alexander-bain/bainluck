@@ -265,8 +265,53 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     const html = renderCompact(data);
     expect(html).toContain("32%");
     expect(html).not.toContain("71%");
-    // Incompatible qualifier ("before" vs "By") must not match.
+    // Incompatible qualifier ("before" vs "By") must not match or substitute another deadline's chance.
     const incompatible = { ...data, name: "Will Harbor Film release before October 15th, 2027?" } as unknown as FeedFuturesData;
-    expect(renderCompact(incompatible)).toContain("71%");
+    const incompatibleHtml = renderCompact(incompatible);
+    expect(incompatibleHtml).not.toContain("71%");
+    expect(incompatibleHtml).not.toContain("32%");
+  });
+
+  it("withholds substitute chance for unavailable explicit year and colliding yearless deadlines", () => {
+    const rungs = [
+      { label: "March 31, 2027", value: 20270331, probability: 0.18, source: "date_bucket" },
+      { label: "June 30, 2027", value: 20270630, probability: 0.32, source: "date_bucket" },
+      { label: "October 15, 2027", value: 20271015, probability: 0.71, source: "date_bucket" },
+      { label: "December 31, 2027", value: 20271231, probability: 0.86, source: "date_bucket" },
+    ];
+    const missingYear = {
+      id: 99004,
+      name: "Will Ashfern premiere by June 30, 2029?",
+      source: "kalshi",
+      sources: ["kalshi"],
+      source_count: 1,
+      status: "open",
+      top_outcomes: rungs.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability })),
+      outcome_count: 4,
+      discover_card: { suggested_format: "threshold_heatmap", threshold_points: rungs },
+    } as unknown as FeedFuturesData;
+    expect(heroOutcome(missingYear.top_outcomes, missingYear.name)).toBeUndefined();
+    const missingHtml = renderCompact(missingYear);
+    expect(missingHtml).not.toContain("71%");
+    expect(missingHtml).not.toContain("86%");
+    expect(missingHtml).not.toContain("32%");
+
+    const collidingRungs = [
+      { label: "March 31, 2027", value: 20270331, probability: 0.18, source: "date_bucket" },
+      { label: "June 30, 2027", value: 20270630, probability: 0.32, source: "date_bucket" },
+      { label: "June 30, 2028", value: 20280630, probability: 0.71, source: "date_bucket" },
+      { label: "December 31, 2028", value: 20281231, probability: 0.86, source: "date_bucket" },
+    ];
+    const colliding = {
+      ...missingYear,
+      id: 99005,
+      name: "Will Ashfern premiere by June 30?",
+      top_outcomes: collidingRungs.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability })),
+      discover_card: { suggested_format: "threshold_heatmap", threshold_points: collidingRungs },
+    } as unknown as FeedFuturesData;
+    const collidingHtml = renderCompact(colliding);
+    expect(collidingHtml).not.toContain("71%");
+    expect(collidingHtml).not.toContain("32%");
+    expect(collidingHtml).not.toContain("86%");
   });
 });
