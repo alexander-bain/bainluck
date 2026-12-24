@@ -462,7 +462,7 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
   const coverageIncomplete =
-    !hasDupMeta &&
+    !(hasDupMeta && meta?.thresholdPointsTruncated === true) &&
     typeof meta?.outcomeCount === "number" &&
     Number.isFinite(meta.outcomeCount) &&
     meta.outcomeCount > outcomes.length;

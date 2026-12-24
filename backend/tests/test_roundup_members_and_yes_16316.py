@@ -1596,3 +1596,41 @@ def test_iso_day_first_and_slash_date_notations() -> None:
         outcome_count=2,
     )
     assert bad_leg is None or bad_leg is _AMBIGUOUS_DATE_LEG
+
+
+def test_unrelated_duplicate_marker_does_not_hide_filtered_year_collision() -> None:
+    """Cloud B #14077#8034849455: June 22 repeat on untruncated 5-of-6 filtered list must not skip coverage_incomplete."""
+    from app.utils.daily_label_set import _AMBIGUOUS_DATE_LEG, _title_named_date_leg
+
+    full_pts = [
+        {"label": "By April 15, 2030", "value": 20300415, "probability": 0.12, "source": "date_bucket"},
+        {"label": "By June 22, 2030", "value": 20300622, "probability": 0.25, "source": "date_bucket"},
+        {"label": "By April 15, 2031", "value": 20310415, "probability": 0.44, "source": "date_bucket"},
+        {"label": "By June 22, 2031", "value": 20310622, "probability": 0.61, "source": "date_bucket"},
+        {"label": "By August 30, 2031", "value": 20310830, "probability": 0.70, "source": "date_bucket"},
+        {"label": "By December 15, 2031", "value": 20311215, "probability": 0.80, "source": "date_bucket"},
+    ]
+    top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(full_pts[-3:])]
+
+    # Neither filtered -> ambiguous duplicate April 15 -> withheld
+    assert (
+        _title_named_date_leg(
+            top3,
+            "Will Northern Clock premiere by April 15?",
+            {"threshold_points": full_pts, "duplicate_date_month_days": ["apr 15", "jun 22"]},
+            outcome_count=6,
+        )
+        is _AMBIGUOUS_DATE_LEG
+    )
+
+    for dropped_year, exp_year, exp_prob in ((2030, 2031, 0.44), (2031, 2030, 0.12)):
+        filtered = [pt for pt in full_pts if f"April 15, {dropped_year}" not in pt["label"]]
+        dc = {"threshold_points": filtered, "duplicate_date_month_days": ["jun 22"]}
+        # Yearless title on untruncated 5-of-6 filtered list -> WITHHELD even with June 22 marker
+        assert (
+            _title_named_date_leg(top3, "Will Northern Clock premiere by April 15?", dc, outcome_count=6)
+            is _AMBIGUOUS_DATE_LEG
+        )
+        # Explicit-year title -> still matches surviving exact year cleanly
+        leg = _title_named_date_leg(top3, f"Will Northern Clock premiere by April 15, {exp_year}?", dc, outcome_count=6)
+        assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG and leg["probability"] == exp_prob

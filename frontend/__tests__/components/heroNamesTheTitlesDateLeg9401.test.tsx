@@ -715,4 +715,37 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     } as unknown as FeedFuturesData;
     expect(renderCompact(badIso)).not.toContain("12%");
   });
+
+  test("unrelated duplicate marker does not hide filtered year collision", () => {
+    const fullPts = [
+      { label: "By April 15, 2030", value: 20300415, probability: 0.12, source: "date_bucket" },
+      { label: "By June 22, 2030", value: 20300622, probability: 0.25, source: "date_bucket" },
+      { label: "By April 15, 2031", value: 20310415, probability: 0.44, source: "date_bucket" },
+      { label: "By June 22, 2031", value: 20310622, probability: 0.61, source: "date_bucket" },
+      { label: "By August 30, 2031", value: 20310830, probability: 0.70, source: "date_bucket" },
+      { label: "By December 15, 2031", value: 20311215, probability: 0.80, source: "date_bucket" },
+    ];
+    const top3 = fullPts.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability }));
+    const mk = (title: string, pts: typeof fullPts, dup: string[]) =>
+      ({
+        id: 99050,
+        name: title,
+        category: "entertainment",
+        outcome_count: 6,
+        top_outcomes: top3,
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: pts, duplicate_date_month_days: dup },
+      }) as unknown as FeedFuturesData;
+
+    for (const [droppedYear, expYear, expPct] of [
+      [2030, 2031, "44%"],
+      [2031, 2030, "12%"],
+    ] as const) {
+      const filtered = fullPts.filter((p) => !p.label.includes(`April 15, ${droppedYear}`));
+      const yearless = renderCompact(mk("Will Northern Clock premiere by April 15?", filtered, ["jun 22"]));
+      expect(yearless).not.toContain("44%");
+      expect(yearless).not.toContain("12%");
+      expect(yearless).not.toContain("61%");
+      expect(renderCompact(mk(`Will Northern Clock premiere by April 15, ${expYear}?`, filtered, ["jun 22"]))).toContain(expPct);
+    }
+  });
 });

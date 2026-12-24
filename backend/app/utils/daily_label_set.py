@@ -1284,7 +1284,7 @@ def _title_named_date_leg(
     # Older pre-fix captures lack duplicate_date_month_days even when outcome_count > served rungs;
     # withhold yearless matches when coverage is incomplete instead of risking a hidden second year.
     coverage_incomplete = (
-        not has_dup_md_meta
+        not (has_dup_md_meta and is_truncated)
         and isinstance(outcome_count, int)
         and not isinstance(outcome_count, bool)
         and outcome_count > len(candidates)
