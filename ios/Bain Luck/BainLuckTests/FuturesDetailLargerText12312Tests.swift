@@ -145,7 +145,9 @@ final class FuturesDetailLargerText12312Tests: XCTestCase {
         .environment(\.horizontalSizeClass, .compact)
         .environment(\.colorScheme, .light)
 
-        let sectionsImg = try await renderAX5(root: sectionsRoot, width: 390, height: 2600) {
+        // The picture holds the top of a page that scrolls. #14887 put a title, the range in words and
+        // three choices over an empty chart, so the second row starts lower at this text size.
+        let sectionsImg = try await renderAX5(root: sectionsRoot, width: 390, height: 3400) {
             viewModel.setVisible(false)
         }
         if FileManager.default.fileExists(atPath: "/tmp/bf-12312-futures-renders/.capture"),
