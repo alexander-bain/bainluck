@@ -8,6 +8,10 @@ for users who pinned those markets and asked for the alert.
 
 Both are off the schedule (179-A). When either runs, it reaches only a person
 who said yes (172-A, 525; #14691).
+
+Before either goes back on a timer: the preferences save used to write a yes to
+both for everybody who switched the summary. No app and no page has offered these
+two choices, so a yes stored by that save is nobody's answer. Clear those first.
 """
 
 import logging
