@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 
 import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import Figure, { Exhibit } from "@/components/evals/Figure";
+import OneEvening from "@/components/evals/OneEvening";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
@@ -783,6 +784,8 @@ function ProgramTopSection({
           </p>
           <p className="text-micro text-text-secondary">{PROGRAM_TOP_COPY.storedAgeNote}</p>
         </div>
+
+        <OneEvening />
       </div>
 
       <div className="pt-0.5">
