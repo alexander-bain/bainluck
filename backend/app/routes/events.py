@@ -42,6 +42,7 @@ from app.services.anchor_channel import (
     resolve_market_born_duplicate,
 )
 from app.services.same_instant_refutation import same_instant_refuted_on_page
+from app.services.unplayable_listings import without_unplayable
 from app.utils.agent_origin import ORIGIN_HEADER, ORIGIN_USER
 from app.utils.start_placeholder import start_is_tbd
 from app.utils.feed_snapshot_fallback import WITHDRAWAL_MARKER_KEY
@@ -17901,6 +17902,8 @@ async def typeahead_search(
     # #9102: and the same twin fold /search runs, before the pool cut, so a
     # twin cannot spend one of the four slots.
     _ta_events = _typeahead_fold_twins(_ta_events, _ta_lead_team_row_ids)
+    # #16536: nor a coming game that cannot be played any more.
+    _ta_events = await without_unplayable(db, _ta_events)
     # #8488: a team query drops the fixtures only the stemmer admitted (`angels`
     # -> "Los Angeles Sparks"). Before the pool cut, so the slot goes to a row
     # that names the team; the helper says why substring and nickname rows stay.

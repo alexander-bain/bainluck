@@ -19,6 +19,9 @@ from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent
 
 API_BASE = "https://api.bainluck.com"
+#: Tells the site an assistant is asking, not a reader, so a search made through this server is
+#: left out of the log of what readers search for (#12031).
+ASKED_BY = {"x-bainluck-origin": "mcp-api-proxy"}
 
 server = Server("bainluck-api")
 
@@ -82,7 +85,7 @@ async def call_tool(name: str, arguments: dict):
     url = f"{API_BASE}{path}"
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=30.0, headers=ASKED_BY) as client:
             if method == "POST":
                 response = await client.post(url)
             else:

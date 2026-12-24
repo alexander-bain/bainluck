@@ -1678,6 +1678,26 @@ def build_daily_pack(
                 f"Expected 5 cards for {day_str} step '{step_key}', got {len(primaries)}."
             )
         spare_pools.append(list(spares.get(step_key) or []))
+        # Fewer than five usable cards can never fill a step. Say so before the search, which
+        # would first go through every order of the other steps' spares: hours, with a full
+        # stock (#16635).
+        usable = sum(
+            _resolve_with_step_fit(
+                tmpl,
+                market_details,
+                frozen_at,
+                day_seed=day_str,
+                step_key=step_key,
+                kept_in_step=(),
+                prev_global_card=None,
+            )
+            is not None
+            for tmpl in (*primaries, *spare_pools[-1])
+        )
+        if usable < 5:
+            raise GuessEditionUnavailableError(
+                f"Insufficient live playable cards for {day_str} step '{step_key}'."
+            )
         for primary_idx, tmpl in enumerate(primaries):
             slots.append((step_idx, step_key, primary_idx, tmpl))
 
@@ -1691,12 +1711,23 @@ def build_daily_pack(
     first_short_step: Optional[str] = None
     invariant_attempts = 0
     max_invariant_attempts = 64
+    # The orders of the spares grow without end when no set exists. About ten seconds' worth of
+    # them, a hundred times what a day needs, and the search says that there is none (#16635).
+    cards_looked_at = 0
+    max_cards_looked_at = 50_000
 
     def _finish_pack() -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
         nonlocal invariant_attempts, last_invariant_error
         if invariant_attempts >= max_invariant_attempts:
             return None
         invariant_attempts += 1
+        topics = list(schedule_day["topics"])
+        try:
+            _validate_pack_invariants({"cards": resolved_cards, "topics": topics}, day_str)
+        except GuessEditionUnavailableError as exc:
+            last_invariant_error = exc
+            return None
+        # The draws take nearly all the time of a try, so only a valid set gets them.
         candidate_pack: dict[str, Any] = {
             "id": day_str,
             "code": code,
@@ -1706,24 +1737,20 @@ def build_daily_pack(
             "coinTaps": _draw_coin_taps(list(resolved_cards), day_str),
             "coinSliders": _draw_coin_sliders(list(resolved_cards), day_str),
             "randomScoreCounts": _draw_random_games_curve(list(resolved_cards), day_str),
-            "topics": list(schedule_day["topics"]),
+            "topics": topics,
             "cards": list(resolved_cards),
         }
-        try:
-            _validate_pack_invariants(candidate_pack, day_str)
-        except GuessEditionUnavailableError as exc:
-            last_invariant_error = exc
-            return None
         return candidate_pack, [dict(p) for p in provenance]
 
     def _search(depth: int) -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
-        nonlocal first_short_step
+        nonlocal first_short_step, cards_looked_at
         if depth == len(slots):
             return _finish_pack()
-        if invariant_attempts >= max_invariant_attempts:
+        if invariant_attempts >= max_invariant_attempts or cards_looked_at >= max_cards_looked_at:
             return None
 
         step_idx, step_key, primary_idx, tmpl = slots[depth]
+        cards_looked_at += 1
         prev_card = resolved_cards[-1] if resolved_cards else None
         kept_step = kept_by_step[step_idx]
         primary_refusals: list[str] = []
@@ -1744,6 +1771,7 @@ def build_daily_pack(
             candidates.append((None, card, prov))
         else:
             swap_reason = primary_refusals[0] if primary_refusals else "step_fit_rejected"
+            cards_looked_at += len(spare_pools[step_idx])
             for s_idx, spare_tmpl in enumerate(spare_pools[step_idx]):
                 if s_idx in consumed_by_step[step_idx]:
                     continue
@@ -1858,6 +1886,8 @@ _SYNTH_STEP_KINDS: dict[str, tuple[str, ...]] = {
     "hard": ("chance", "chance", "chance", "chance", "chance"),
 }
 _BANK_NO_REPEAT_WINDOW_DAYS = 7
+#: How many spares of each step a stock day is tried with before all of them are read (#16635).
+_STOCK_SPARES_READ_FIRST: tuple[int, ...] = (6, 24)
 
 
 def _template_fingerprint(template: Mapping[str, Any]) -> str:
@@ -2485,6 +2515,42 @@ def _repair_or_raise_auto_bank_pack(
         ) from repaired_exc
 
 
+async def _build_stock_pack(
+    db: AsyncSession,
+    day: date,
+    bank_entry: Mapping[str, Any],
+    market_details: Optional[Mapping[int, Mapping[str, Any]]],
+    now: datetime,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Build a stock day from as few market reads as it takes (#16635).
+
+    A stock day carries every card ever played as a spare: over 400 markets, one read each.
+    All of them first took 50 seconds, more than a web request may last. The first cards and
+    a few spares are nearly always enough; the rest is read only when no valid day comes out.
+    """
+    known: Mapping[int, Mapping[str, Any]] = market_details or {}
+    asked: set[int] = set()
+    for count in (*_STOCK_SPARES_READ_FIRST, None):
+        spares = {k: list(v or ())[:count] for k, v in (bank_entry.get("spares") or {}).items()}
+        entry = {**bank_entry, "spares": spares}
+        unread = [mid for mid in _schedule_market_ids(entry) if mid not in asked]
+        if market_details is None and unread:
+            asked.update(unread)
+            known = {**known, **await load_site_market_details(db, unread)}
+        try:
+            return build_daily_pack(day, entry, known, now)
+        except GuessEditionUnavailableError as exc:
+            refusal = exc
+        if count is None:
+            break
+        repaired = _repair_auto_bank_entry(day, entry, known, now)
+        try:
+            return build_daily_pack(day, repaired or entry, known, now)
+        except GuessEditionUnavailableError:
+            continue
+    return _repair_or_raise_auto_bank_pack(day, entry, known, now, refusal)
+
+
 async def _try_freeze_written_draft(
     db: AsyncSession,
     existing: GuessDailyEdition,
@@ -2724,21 +2790,18 @@ async def get_or_freeze_daily_edition(
     else:
         day_entry = raw_day_entry
 
-    market_ids = _schedule_market_ids(day_entry)
-    resolved_details = (
-        market_details
-        if market_details is not None
-        else await load_site_market_details(db, market_ids)
-    )
-
-    try:
-        pack, provenance = build_daily_pack(day, day_entry, resolved_details, now)
-    except GuessEditionUnavailableError as exc:
-        if is_auto_bank:
-            pack, provenance = _repair_or_raise_auto_bank_pack(
-                day, day_entry, resolved_details, now, exc
-            )
-        else:
+    if is_auto_bank:
+        pack, provenance = await _build_stock_pack(db, day, day_entry, market_details, now)
+    else:
+        market_ids = _schedule_market_ids(day_entry)
+        resolved_details = (
+            market_details
+            if market_details is not None
+            else await load_site_market_details(db, market_ids)
+        )
+        try:
+            pack, provenance = build_daily_pack(day, day_entry, resolved_details, now)
+        except GuessEditionUnavailableError as exc:
             fallback_used = True
             fallback_reason = f"scheduled_freeze_failed:{exc}"
             if existing is not None and kept_draft_entry is not None:
@@ -2832,21 +2895,12 @@ async def get_or_freeze_daily_edition(
                         day.isoformat(),
                     )
                     raise
-                bank_market_ids = _schedule_market_ids(bank_entry)
-                bank_details = (
-                    market_details
-                    if market_details is not None
-                    else await load_site_market_details(db, bank_market_ids)
-                )
                 try:
-                    pack, provenance = build_daily_pack(day, bank_entry, bank_details, now)
-                except GuessEditionUnavailableError as bank_exc:
-                    try:
-                        pack, provenance = _repair_or_raise_auto_bank_pack(
-                            day, bank_entry, bank_details, now, bank_exc
-                        )
-                    except GuessEditionUnscheduledError as unsched_exc:
-                        raise exc from unsched_exc
+                    pack, provenance = await _build_stock_pack(
+                        db, day, bank_entry, market_details, now
+                    )
+                except GuessEditionUnscheduledError as unsched_exc:
+                    raise exc from unsched_exc
                 logger.error(
                     "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
                     day.isoformat(),

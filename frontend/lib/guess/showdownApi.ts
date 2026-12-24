@@ -4,6 +4,7 @@
 
 import { API_URL } from "../api";
 import { GuessApiError, readErrorInfo } from "./api";
+import { loadCardsMetInDaily } from "./rodeoStorage";
 
 export const SHOWDOWN_ROUND_CODE_RE = /^[A-Za-z0-9_-]{4,32}$/;
 
@@ -124,9 +125,14 @@ export function serverCardIds(seenIds: readonly string[]): number[] {
   return numbers.slice(-SEEN_CARDS_SENT);
 }
 
-/** `{ seen_card_ids }`, or nothing for a device that has seen no server card. */
+/**
+ * `{ seen_card_ids }`, or nothing for a device that has seen no server card.
+ * Cards met in the Daily go in as the ones seen longest ago: the server deals
+ * them after every new card and before one that was dealt here (#15481).
+ */
 function seenCardsField(seenIds: readonly string[] = []): { seen_card_ids?: number[] } {
-  const numbers = serverCardIds(seenIds);
+  const dealt = new Set(seenIds);
+  const numbers = serverCardIds([...loadCardsMetInDaily().filter((id) => !dealt.has(id)), ...seenIds]);
   return numbers.length > 0 ? { seen_card_ids: numbers } : {};
 }
 

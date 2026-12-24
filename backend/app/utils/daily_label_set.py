@@ -976,7 +976,7 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
             m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
             m_pct = _as_percent(m_outcomes[0].get("probability"), m_outcomes[0].get("rendered_percent")) if m_outcomes else None
             if m_title and m_pct is not None:
-                preview_rows.append(_row(m_title[:48], m_pct))
+                preview_rows.append(_row(m_title, m_pct))
         if not preview_rows:
             return None
         member_market_key_set: set[str] = set(extract_bundle_key_market_ids(item_key))

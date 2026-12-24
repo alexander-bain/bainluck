@@ -43,6 +43,9 @@ import ShowdownPage from "@/app/guess/showdown/page";
 import ShowdownLinkRound from "@/app/guess/showdown/r/[roundCode]/ShowdownLinkRound";
 import { buildServerSeatDisplayNames } from "@/app/guess/showdown/ShowdownSharedResult";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const PUBLIC_CARDS = Array.from({ length: 10 }, (_, idx) => ({
