@@ -26722,6 +26722,8 @@ _PROP_NAME_STAT_COMBOS = [
     ("rebounds + assists", ["rebounds", "assists"]),
     # #12633: otherwise the singles path below grades this from blocks alone.
     ("steals + blocks", ["steals", "blocks"]),
+    # #16616: Polymarket's words for the count the box score calls "three pointers".
+    ("3-pointers made", ["three pointers"]),
 ]
 # Outcome names that are a SIDE, never a person. Looking these up in the box
 # score is the miss that made a settled game report 12 ungradeable rungs.
