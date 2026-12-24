@@ -384,6 +384,102 @@ def test_a_day_with_its_year_is_that_day_whatever_the_window(count, first, title
             assert _named(points) == likely
 
 
+def _crossing(count):
+    """Only the seventeenth price moves, from 50% to 49%, as in the Checker's control."""
+    crossing = [0.12 + 0.02 * n for n in range(16)]
+    crossing += [min(0.99, x) for x in (0.5, *(0.54 + 0.02 * n for n in range(count)))]
+    return crossing[:count], [*crossing[:16], 0.49, *crossing[17:count]]
+
+
+OF_A_MONTH = [
+    "by {month} {year}?",
+    "before {short}. {year}?",
+    "through {month}, {year}?",
+    "by the end of {month} {year}?",
+    "by {year}-{number:02d}?",
+]
+OF_A_DAY = [
+    "by 15 {month} {year}?",
+    "by the 15th of {month}, {year}?",
+    "by {year}-{number:02d}-15?",
+    "by {number}/15/{year}?",
+    "by {number}/15/{short_year}?",
+    "by {number}-15-{year}?",
+]
+
+
+@pytest.mark.parametrize(
+    "rung, title",
+    [("{month} {year}", way) for way in OF_A_MONTH]
+    + [("By {month} {year}", way) for way in OF_A_MONTH]
+    + [("{month} 15, {year}", way) for way in OF_A_DAY],
+)
+@pytest.mark.parametrize("first", [1, 5, 9])
+@pytest.mark.parametrize("count", [28, 33])
+def test_a_named_month_is_sent_like_a_named_day(count, first, rung, title):
+    """ "By February 2031?" lost its own month from the card when a price far away
+    crossed 50%: the selection kept only dates that have a day."""
+    for asked_after in (0, 12, 24):
+        for chances in _crossing(count):
+            parts = [
+                {"month": MONTHS[(first + n) % 12], "year": 2030 + (first + n) // 12}
+                for n in range(count)
+            ]
+            rungs = [(rung.format(**p), c) for p, c in zip(parts, chances)]
+            label, chance = rungs[asked_after]
+            asked = parts[asked_after]
+            number = MONTHS.index(asked["month"]) + 1
+            way = title.format(
+                **asked,
+                short=asked["month"][:3],
+                short_year=asked["year"] - 2000,
+                number=number,
+            )
+            points = _card(rungs, name=f"Will the clock tower open {way}")
+            points = points["threshold_points"]
+            assert {p["label"]: p["probability"] for p in points}[label] == chance
+            assert len(points) == _LADDER_RUNGS_SENT
+            assert _named(points) == next(x for x, c in rungs if c >= 0.5)
+
+
+@pytest.mark.parametrize("rung", ["{}", "Before {}"])
+@pytest.mark.parametrize("title", ["by {}?", "in {}?", "before the end of {}?"])
+def test_a_named_year_is_sent_from_a_ladder_of_years(title, rung):
+    for asked_after in (0, 14, 27):
+        for chances in _crossing(28):
+            rungs = [(rung.format(2030 + n), c) for n, c in enumerate(chances)]
+            name = f"Will the clock tower open {title.format(2030 + asked_after)}"
+            points = _card(rungs, name=name)["threshold_points"]
+            assert rungs[asked_after][0] in [p["label"] for p in points]
+            assert len(points) == _LADDER_RUNGS_SENT
+
+
+def test_a_month_without_its_year_is_sent_with_two_of_its_years():
+    """Two are enough to tell that the title does not say which."""
+    for chances in _crossing(28):
+        rungs = [
+            (f"{MONTHS[(1 + n) % 12]} {2030 + (1 + n) // 12}", c)
+            for n, c in enumerate(chances)
+        ]
+        points = _card(rungs, name=f"Will the tower open by {MONTHS[1]}?")
+        sent = [p["label"] for p in points["threshold_points"]]
+        assert len([x for x in sent if x.startswith(MONTHS[1])]) == 2
+        assert len(sent) == _LADDER_RUNGS_SENT
+
+
+def test_a_word_that_only_looks_like_a_month_moves_nothing():
+    rungs = _months(1, 28, _crossing(28)[0], year=2030)
+    plain = _card(rungs, name="When will the clock tower open?")
+    for name in (
+        "Which tower may open first?",
+        "Will the 12 towers of the march open?",
+        "Will they march in step 15 times?",
+    ):
+        assert (
+            _card(rungs, name=name)["threshold_points"] == plain["threshold_points"]
+        ), name
+
+
 def test_a_year_that_the_market_does_not_have_moves_nothing():
     rungs = _months(1, 28, [0.12 + 0.02 * n for n in range(28)], year=2030)
     other_year = f"{rungs[0][0][:-4]}{2041}"

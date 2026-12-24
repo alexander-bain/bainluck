@@ -1116,9 +1116,53 @@ def _answer_window(
     return priced[start : start + _LADDER_RUNGS_SENT]
 
 
-_DAY_IN_TITLE_RE = re.compile(
-    r"\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*((?:19|20)\d{2}))?\b", re.IGNORECASE
+_YEAR_PART = r"(?P<year>(?:19|20)\d{2})"
+_DATE_LEAD = r"\b(?:on\s+or\s+before|prior\s+to|before|by|through|until|in)\s+(?:the\s+end\s+of\s+)?"
+#: The ways a title names a date. A word that is no month is no date.
+_DATES_IN_TITLE = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # "June 30, 2032", "June 30"
+        rf"\b(?P<month>[a-z]{{3,9}})\.?\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*{_YEAR_PART})?\b",
+        # "30 June 2032"
+        rf"\b(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<month>[a-z]{{3,9}})\.?(?:,?\s*{_YEAR_PART})?\b",
+        # "February 2031"
+        rf"\b(?P<month>[a-z]{{3,9}})\.?,?\s+{_YEAR_PART}\b",
+        # "by February"; without the small word, "may" is mostly a verb
+        rf"{_DATE_LEAD}(?P<month>[a-z]{{3,9}})\b(?!\.?,?\s+\d)",
+        # "by 2031"
+        rf"{_DATE_LEAD}{_YEAR_PART}\b(?![-/]\d)",
+        # "2032-06-30", "6/30/2032", "6/30/32", "6/30", "6-30-2032"
+        rf"\b{_YEAR_PART}[-/](?P<month>\d{{1,2}})(?:[-/](?P<day>\d{{1,2}}))?\b",
+        r"(?<![\d/])(?P<month>\d{1,2})/(?P<day>\d{1,2})(?:/(?P<year>(?:20)?\d{2}))?\b(?!/)",
+        r"(?<![\d-])(?P<month>\d{1,2})-(?P<day>\d{1,2})-(?P<year>(?:20)?\d{2})\b(?!-)",
+    )
 )
+
+
+def _dates_in_title(title: str) -> set[tuple[int | None, int, int]]:
+    """Each date the title names: ``(year or None, month or 0, day or 0)``."""
+    dates = set()
+    for pattern in _DATES_IN_TITLE:
+        for found in pattern.finditer(title):
+            part = found.groupdict()
+            word = (part.get("month") or "").lower()
+            month = int(word) if word.isdigit() else _MONTHS.get(word, 0)
+            year = int(part["year"]) if part.get("year") else None
+            if year is not None and year < 100:
+                year += 2000
+            if month or (year and not word):
+                dates.add((year, month, int(part.get("day") or 0)))
+    return dates
+
+
+def _date_of_rung(point: dict[str, Any]) -> tuple[int | None, int, int] | None:
+    """The same for a rung. ``_parse_date_bucket`` files "2031" under January."""
+    label = point["label"]
+    date = _parse_date_bucket(label) if point.get("source") == "date_bucket" else None
+    if date and not any(word in _MONTHS for word in re.findall(r"[a-z]+", label.lower())):
+        return (date[0], 0, 0)
+    return date
 
 
 def _rungs_for_card(
@@ -1126,9 +1170,10 @@ def _rungs_for_card(
 ) -> list[dict[str, Any]]:
     """`_answer_window`, with the date that the title asks for.
 
-    "Will it open by June 30, 2032?" is answered by that date's own price, so that
-    date is always sent. Without it a price that crosses 50% somewhere else moves
-    the window, and the card's answer appears or goes with it.
+    "Will it open by June 30, 2032?" is answered by that date's own price, and "by
+    February 2031?" by that month's, so that rung is always sent. Without it a price
+    that crosses 50% somewhere else moves the window, and the card's answer appears or
+    goes with it.
 
     "Will it open by June 30?" names no year, and a ladder of more than twelve
     months has that day twice. Whoever takes the answer from the card has to see
@@ -1137,20 +1182,18 @@ def _rungs_for_card(
     the answer.
     """
     sent = _answer_window(points, comparison_theme)
-    named = [
-        (int(year) if year else None, month, int(day))
-        for word, day, year in _DAY_IN_TITLE_RE.findall(title)
-        if (month := _MONTHS.get(word.lower()))
-    ]
+    if len(sent) == len(points):
+        return sent
+    named = _dates_in_title(title)
 
     def is_asked(point: dict[str, Any]) -> bool:
-        date = _parse_date_bucket(point["label"]) if point.get("source") == "date_bucket" else None
+        date = _date_of_rung(point) if named else None
         return date is not None and any(
             date[1:] == (month, day) and (year is None or date[0] in (None, year))
             for year, month, day in named
         )
 
-    asked = [p for p in points if is_asked(p)] if named else []
+    asked = [p for p in points if is_asked(p)]
     missing = [p for p in asked if p not in sent]
     missing = missing[: max(0, 2 - (len(asked) - len(missing)))]
     excess = len(sent) + len(missing) - _LADDER_RUNGS_SENT
