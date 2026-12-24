@@ -2800,8 +2800,6 @@ def test_slate_blank_row_fallback_describes_the_input_that_priced_it(has_trace):
                     "probability": side["probability"],
                     "observed_at": None,
                     "reason": "observation_unknown",
-                    # #13263: when we stored the 0.44, for the sheet's "As of" line.
-                    "recorded_at": NOW.isoformat().replace("+00:00", "Z"),
                     "count": 5,
                 }],
             }

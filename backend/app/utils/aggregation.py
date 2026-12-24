@@ -653,39 +653,6 @@ def source_price_read_time(
     return at if at is not None and at <= reference else None
 
 
-def source_price_recorded_time(
-    sources: dict | None, source: str, value: float, *, now: datetime | None = None,
-) -> datetime | None:
-    """When we last stored exactly this price for ``source`` (#13263).
-
-    A second, weaker clock beside `source_price_read_time`, for a source sheet's
-    "As of 5:48 AM". It never says when the venue was read: that stays unknown
-    unless a read time is bound to the price. It says our record held this number
-    at this time, so it answers only while the entry still holds ``value``, and a
-    time still to come is no time.
-
-    A venue's number is worked out from rows stored earlier, and a recompute must
-    not make an old price look new (#4028, #5661). So it is dated by the oldest of
-    those rows when that is older than the write, and a venue entry that does not
-    say when its rows were seen has no time to give.
-    """
-    if not isinstance(sources, dict) or not _finite_number(value):
-        return None
-    stored, at = parse_source_entry(sources.get(source))
-    if stored != value or at is None:
-        return None
-    basis = stored_observation_basis(sources, source)
-    if basis:
-        try:
-            at = min(at, datetime.fromtimestamp(min(basis.values()), timezone.utc))
-        except (ValueError, OverflowError, OSError):
-            return None
-    elif source in LIVE_MARKET_SOURCES:
-        return None
-    reference = now if now is not None else datetime.now(timezone.utc)
-    return at if at <= reference else None
-
-
 @dataclass(frozen=True)
 class PricedOutcomeRead:
     """One successful upstream price and the exact outcome version it wrote.

@@ -22,8 +22,6 @@ import { buildHeroSrcSet, HERO_IMAGE_SIZES } from "@/lib/discover/heroSrcSet";
 import { resolveDiscoverFuturesVisual } from "@/lib/discover/discoverEntityVisual";
 import { posterImageIdentityKey, verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
 import { FilmPosterThumb } from "./FilmPosterThumb";
-import { RowTeamLogo } from "./RowTeamLogo";
-import { teamBarColor, teamLogoUrl } from "@/lib/discover/rankedRowArt";
 import { formatProbabilityPercent, formatMovementPointsLikeSentence, movementPoints } from "@/lib/probabilityDisplay";
 import { renderedLeaderPercent } from "@/lib/renderedPercent";
 import { twoOutcomePair } from "@/lib/twoOutcomeDisplay";
@@ -482,16 +480,15 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
     // /categories and 60/40 on /discover — the disagreement this ship exists to
     // end, reintroduced by the ship itself.
     const { rows: shownRows, remainingCount, rowPercents: racePairPercents } = board;
-    const anyRowHasPoster = shownRows.some((r) => Boolean(verifiedFilmPosterUrl(r.art)));
-    const rowPictureKeys = new Set(
+    const rowPosterKeys = new Set(
       shownRows
-        .map((r) => posterImageIdentityKey(verifiedFilmPosterUrl(r.art) ?? teamLogoUrl(r.art)))
+        .map((r) => posterImageIdentityKey(verifiedFilmPosterUrl(r.art)))
         .filter((k): k is string => Boolean(k)),
     );
-    const anyRowHasPicture = rowPictureKeys.size > 0;
+    const anyRowHasPoster = rowPosterKeys.size > 0;
     const effectiveHeaderKey = posterImageIdentityKey(effectiveImageUrl);
     const hideDuplicateHeaderBadge = Boolean(
-      effectiveHeaderKey && rowPictureKeys.has(effectiveHeaderKey),
+      effectiveHeaderKey && rowPosterKeys.has(effectiveHeaderKey),
     );
     // #8112 — the podium is earned, not taken by index. Rows printing the same
     // percentage share a rank, so a dead heat gets two co-leaders rather than an
@@ -623,19 +620,15 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
                     {drawsRankDigits && (
                       <span className="font-mono text-xs font-semibold tabular-nums text-text-muted" title={`Rank ${rank} by probability`} aria-label={`Rank ${rank}`}>{rank}</span>
                     )}
-                    {anyRowHasPicture ? (
+                    {anyRowHasPoster ? (
                       <div className="flex min-w-0 items-center gap-2">
-                        {anyRowHasPoster ? (
-                          <FilmPosterThumb
-                            art={row.art}
-                            widthClass="w-7"
-                            heightClass="h-[42px]"
-                            testId="distribution-row-poster"
-                            reserveSlot
-                          />
-                        ) : (
-                          <RowTeamLogo art={row.art} name={row.label} testId="distribution-row-team-logo" />
-                        )}
+                        <FilmPosterThumb
+                          art={row.art}
+                          widthClass="w-7"
+                          heightClass="h-[42px]"
+                          testId="distribution-row-poster"
+                          reserveSlot
+                        />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start gap-1.5">
                             <span className={`min-w-0 break-words text-xs leading-tight text-text-primary ${leads ? "font-bold" : "font-semibold"}`} title={row.label}>{displayName}</span>
@@ -644,7 +637,7 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
                           <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-border">
                             <div
                               className={`h-full rounded-full transition-all duration-500 ${leads ? "bg-accent-brand" : "bg-text-muted/35"}`}
-                              style={{ width: `${width}%`, backgroundColor: teamBarColor(row.art) }}
+                              style={{ width: `${width}%` }}
                             />
                           </div>
                         </div>
