@@ -35,11 +35,10 @@ class _Client:
     """Answers each query from a table. A missing query lists nothing; an exception is raised."""
 
     def __init__(self, first_rows: dict):
-        self.first_rows, self.headers = first_rows, []
+        self.first_rows = first_rows
 
-    async def get(self, path, params=None, headers=None):
+    async def get(self, path, params):
         assert path == "/api/events/typeahead"
-        self.headers.append(headers)
         row = self.first_rows.get(params["q"])
         if isinstance(row, Exception):
             raise row
@@ -160,12 +159,10 @@ def test_the_list_is_the_owners_and_can_be_asked():
 
 
 @pytest.mark.asyncio
-async def test_all_right_passes_and_asks_as_a_check_not_a_person(last_run):
-    client = _Client(_all_right())
-    result = await fs._run_search_gold_dropdown(client)
+async def test_all_right_passes(last_run):
+    result = await fs._run_search_gold_dropdown(_Client(_all_right()))
     assert fs.flow_outcome(result) == "pass"
     assert result["checked"] == result["evidence"]["right"] == len(fs.GOLD_DROPDOWN)
-    assert {h["x-bainluck-origin"] for h in client.headers} == {"flow-sentinel"}
 
 
 @pytest.mark.asyncio

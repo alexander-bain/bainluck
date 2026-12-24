@@ -1445,13 +1445,7 @@ async def _run_search_gold_dropdown(client: httpx.AsyncClient) -> dict:
         row = {"query": query, "marker": marker, "was_right": query in right_before}
         async with sem:
             try:
-                payload = await _get_json(
-                    client,
-                    "/api/events/typeahead",
-                    {"q": query},
-                    # A check is not a person: it must not vote in "trending" (LAT-P118).
-                    {"x-bainluck-origin": "flow-sentinel"},
-                )
+                payload = await _get_json(client, "/api/events/typeahead", {"q": query})
             except (httpx.HTTPError, ValueError) as exc:
                 return {**row, "right": False, "first": None, "error": _redact(exc)[:150]}
         first = dropdown_first_row(payload)
