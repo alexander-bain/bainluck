@@ -343,15 +343,9 @@ enum EvolutionOutcomeColour {
         paletteHexes[index % paletteHexes.count]
     }
 
-    /// The hex to draw this outcome's line, dot and badge letters in. In dark appearance the
-    /// card is dark, so the floor is measured against it instead (#13764).
-    static func markHex(_ storedHex: String?, index: Int, colorScheme: ColorScheme = .light) -> String {
-        TeamTextContrast.textHexOnSurface(
-            storedHex,
-            fallback: fallbackHex(index: index),
-            colorScheme: colorScheme,
-            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
-        )
+    /// The hex to draw this outcome's line, dot and badge letters in.
+    static func markHex(_ storedHex: String?, index: Int) -> String {
+        TeamTextContrast.textHexOnCard(storedHex, fallback: fallbackHex(index: index))
     }
 
     /// The same answer, resolved the way the chart resolves it: find the named
@@ -363,10 +357,8 @@ enum EvolutionOutcomeColour {
     /// unnamed outcome (the Field row, `_combined`, a name the payload does not
     /// carry) has no stored colour to judge and takes its palette slot, which is
     /// what it took before this arm.
-    static func markHex(
-        name: String, outcomes: [TimelineOutcomeMeta]?, index: Int, colorScheme: ColorScheme = .light
-    ) -> String {
-        markHex(outcomes?.first(where: { $0.name == name })?.primaryColor, index: index, colorScheme: colorScheme)
+    static func markHex(name: String, outcomes: [TimelineOutcomeMeta]?, index: Int) -> String {
+        markHex(outcomes?.first(where: { $0.name == name })?.primaryColor, index: index)
     }
 }
 
@@ -516,7 +508,6 @@ struct EvolutionChartView: View {
     /// #4373 — the leaderboard's numeric columns are measured in the face they are
     /// drawn in, so they need the size the reader is actually at.
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.timeZone) private var timeZone
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
@@ -617,11 +608,10 @@ struct EvolutionChartView: View {
     /// Every per-outcome mark the chart draws comes out of here — the plotted
     /// line, the crosshair dot, the leaderboard dot, and the colour handed to
     /// `TeamLogoView`, which paints the outcome's initials in it. #7036's floor
-    /// sits under all four at once because they all sit on the same card, white in
-    /// light appearance and near-black in dark (#13764).
+    /// sits under all four at once because they all sit on the white card.
     private func colorForOutcome(name: String, index: Int) -> Color {
         Color(hex: EvolutionOutcomeColour.markHex(
-            name: name, outcomes: data?.outcomes, index: index, colorScheme: colorScheme))
+            name: name, outcomes: data?.outcomes, index: index))
     }
 
     // MARK: - Tournament Dates
@@ -1351,11 +1341,9 @@ struct EvolutionChartView: View {
             Text(caption)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal)
                 .padding(.top, 2)
-                .padding(.bottom, 6)
         }
     }
 
@@ -2528,9 +2516,9 @@ struct EvolutionChartView: View {
         if let interval = EvolutionArchiveProvenance.interval(
             closingAt: crosshair.date, marks: crosshair.archiveMarks) {
             dateStr = "\(interval.lowerBound.formatted(style)) – "
-                + interval.upperBound.formatted(.dateTime.hour().minute())
+                + "\(interval.upperBound.formatted(.dateTime.hour().minute())) \(clockZoneLabel(for: interval.upperBound))"
         } else {
-            dateStr = crosshair.date.formatted(style)
+            dateStr = "\(crosshair.date.formatted(style)) \(clockZoneLabel(for: crosshair.date))"
         }
         let archiveLine = EvolutionArchiveProvenance.readoutLine(marks: crosshair.archiveMarks)
 
