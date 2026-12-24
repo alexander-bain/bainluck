@@ -870,10 +870,11 @@ async def test_snippets_hold_nothing_while_they_wait_on_the_next_markets_llm_cal
 
 
 # ---------------------------------------------------------------------------
-# #11727: hooks, Discover metadata and snippets write their own keys only
+# #11727: every job writes its own keys only
 #
-# CU v2 already merged (above). These three replaced the whole column with the copy
-# they had read before the LLM call.
+# Hooks, Discover metadata and snippets replaced the whole column with the copy they
+# had read before the LLM call. CU v2 merged already (above), but took an array for
+# no notes at all.
 # ---------------------------------------------------------------------------
 
 
@@ -919,8 +920,8 @@ async def _run_one_market(job, pg_engine, monkeypatch):
         monkeypatch.setattr(enrich_markets, "complete_chat", _chat)
         stats = await enrich_markets.enrich_market_hooks(limit=1)
         return stats, {HOOK_POLICY_METADATA_KEY, HOOK_PROB_METADATA_KEY}
-    if job == "discover":
-        reply = _LLMStub(_discover_payload())
+    if job in ("discover", "profiles"):
+        reply = _LLMStub(_discover_payload() if job == "discover" else _cu_payload())
 
         def _detailed(*args, **kwargs):
             _another_job_saves_a_key()
@@ -931,7 +932,11 @@ async def _run_one_market(job, pg_engine, monkeypatch):
 
         monkeypatch.setattr(enrich_markets, "complete_chat_detailed", _detailed)
         monkeypatch.setattr(enrich_markets, "_discover_served_market_ids", _served)
-        stats = await enrich_markets.enrich_discover_llm_metadata(limit=1)
+        if job == "discover":
+            stats = await enrich_markets.enrich_discover_llm_metadata(limit=1)
+        else:
+            profiled = await enrich_markets.enrich_cu_v2_profiles(limit=1)
+            stats = {"processed": profiled["generated"], "errors": profiled["errors"]}
         return stats, {enrich_markets.DISCOVER_LLM_METADATA_KEY}
 
     async def _rephrase(*_args):
@@ -946,16 +951,20 @@ async def _run_one_market(job, pg_engine, monkeypatch):
     return await enrich_markets.enrich_snippet_angles(limit=1), {"snippet_v2"}
 
 
-@pytest.mark.parametrize("job", ["hooks", "discover", "snippets"])
+@pytest.mark.parametrize("job", ["hooks", "discover", "snippets", "profiles"])
 @pytest.mark.parametrize(
     ("stored", "kept"),
     [
         ({"venue": {"id": "a"}}, {"venue": {"id": "a"}, "saved_meanwhile": 1}),
         # #219E: the array a jsonb concat once left keeps the object inside it.
-        ([None, {"shape": {"kind": "binary"}}], {"shape": {"kind": "binary"}}),
+        (
+            [None, {"shape": {"kind": "binary"}, "venue": {"id": "a"}}, {"other": 1}],
+            {"shape": {"kind": "binary"}, "venue": {"id": "a"}},
+        ),
+        ([None, 3], {}),
         (None, {}),
     ],
-    ids=["object", "array", "json-null"],
+    ids=["object", "array", "array-without-an-object", "json-null"],
 )
 async def test_a_job_writes_its_own_keys_and_keeps_every_other(
     pg_engine, monkeypatch, job, stored, kept

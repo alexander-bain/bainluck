@@ -757,26 +757,30 @@ def _metadata_dict(raw: Any) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
+def _stored_notes(stored):
+    """SQL: the notes in this column as it is stored NOW. The two shapes of
+    :func:`_metadata_dict` are the two arms of the ``CASE``."""
+    empty = literal_column("'{}'::jsonb")
+    first_object = func.jsonb_path_query_first(
+        stored, literal_column("""'$[*] ? (@.type() == "object")'::jsonpath""")
+    )
+    return case(
+        (func.jsonb_typeof(stored) == "object", stored),
+        (func.jsonb_typeof(stored) == "array", func.coalesce(first_object, empty)),
+        else_=empty,
+    )
+
+
 def _metadata_with(owned: dict[str, Any], *, without: str | None = None):
     """SQL: ``market_metadata`` as it is stored NOW, with this job's own keys set (#11727).
 
     The jobs below read their markets once and then spend minutes in LLM calls. Writing
     the whole column back from that copy lost every key another job had saved in between.
-    ``without`` is an own key to drop first. The two shapes of :func:`_metadata_dict` are
-    the two arms of the ``CASE``.
+    ``without`` is an own key to drop first.
     """
     from app.models.models import FuturesMarket
 
-    stored = FuturesMarket.market_metadata
-    empty = literal_column("'{}'::jsonb")
-    first_object = func.jsonb_path_query_first(
-        stored, literal_column("""'$[*] ? (@.type() == "object")'::jsonpath""")
-    )
-    notes = case(
-        (func.jsonb_typeof(stored) == "object", stored),
-        (func.jsonb_typeof(stored) == "array", func.coalesce(first_object, empty)),
-        else_=empty,
-    )
+    notes = _stored_notes(FuturesMarket.market_metadata)
     if without is not None:
         notes = notes.op("-")(cast(without, Text))
     return notes.op("||")(cast(owned, JSONB))
@@ -2096,10 +2100,9 @@ async def enrich_cu_v2_profiles(limit: int = 125):
                 # UPDATE made (`updated_at=now()`) is written here by name.
                 metadata = _FUTURES_MARKETS_CU_WRITE.c.market_metadata
                 base_metadata = case(
-                    (func.jsonb_typeof(metadata) == "object", metadata),
                     (func.jsonb_typeof(metadata) == "string",
                      bindparam("cu_legacy_metadata", item["metadata"], type_=JSONB)),
-                    else_=bindparam("cu_empty_metadata", {}, type_=JSONB),
+                    else_=_stored_notes(metadata),
                 )
                 profile_patch = bindparam(
                     "cu_profile_patch", {DISCOVER_LLM_METADATA_KEY: profile}, type_=JSONB
