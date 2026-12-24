@@ -90,7 +90,7 @@ struct DailyGameGroupBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 ZStack(alignment: .leading) {
-                    Text("Updated 12:00 PM")
+                    Text("Updated 12:00 PM PT")
                         .font(.caption)
                         .lineLimit(1)
                         .hidden()
@@ -203,7 +203,7 @@ struct DailyGameGroupBoardCard12619: View {
         let formatter = DateFormatter()
         formatter.dateStyle = .none
         formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return "\(formatter.string(from: date)) \(clockZoneLabel(for: date))"
     }
 
     static func tableRows15642(
