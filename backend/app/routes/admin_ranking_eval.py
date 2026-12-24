@@ -3461,39 +3461,39 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
         elif kind == "bundle":
-            for key in ("title", "category"):
+            for key in ("title", "category", "member_ids"):
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
             members = data.get("items") or ()
             slim_members: list[dict[str, Any]] = []
-            found_cat = bool(cand.get("category") or data.get("category"))
-            for idx, member in enumerate(members):
+            for member in members:
                 if not isinstance(member, dict):
                     continue
                 md = member.get("data") or {}
                 if not isinstance(md, dict):
                     continue
-                if idx < 3 or (not found_cat and md.get("llm_sport_category")):
-                    s_md: dict[str, Any] = {
-                        key: md[key]
-                        for key in ("name", "llm_sport_category")
-                        if key in md and md[key] is not None
-                    }
-                    if idx < 3:
-                        mo = md.get("top_outcomes") or ()
-                        if isinstance(mo, list) and mo and isinstance(mo[0], dict):
-                            s_md["top_outcomes"] = [
-                                {
-                                    ok: mo[0][ok]
-                                    for ok in ("probability", "rendered_percent")
-                                    if ok in mo[0]
-                                }
-                            ]
-                    slim_members.append({"data": s_md})
-                    if md.get("llm_sport_category"):
-                        found_cat = True
-                    if idx >= 2 and found_cat:
-                        break
+                s_md: dict[str, Any] = {
+                    key: md[key]
+                    for key in ("id", "name", "llm_sport_category")
+                    if key in md and md[key] is not None
+                }
+                mo = md.get("top_outcomes") or ()
+                if isinstance(mo, list) and mo:
+                    slim_outcomes = [
+                        {
+                            ok: outcome[ok]
+                            for ok in ("name", "label", "probability", "rendered_percent")
+                            if ok in outcome
+                        }
+                        for outcome in mo
+                        if isinstance(outcome, dict)
+                    ]
+                    if slim_outcomes:
+                        s_md["top_outcomes"] = slim_outcomes
+                slim_member: dict[str, Any] = {"data": s_md}
+                if "type" in member and member["type"] is not None:
+                    slim_member["type"] = member["type"]
+                slim_members.append(slim_member)
             d_out["items"] = slim_members
         elif kind == "tournament":
             for key in ("name", "start_date", "commence_time"):

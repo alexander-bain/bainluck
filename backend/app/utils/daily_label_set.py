@@ -864,6 +864,19 @@ def _short_date_line(raw: Any, fallback: str = "Discover") -> str:
     return text[:40]
 
 
+def _bundle_member_hero_outcome(
+    outcomes: Sequence[Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    """Pick the affirmative Yes outcome for binary Yes/No members regardless of sort order."""
+    if not outcomes:
+        return None
+    for outcome in outcomes:
+        label = str(outcome.get("name") or outcome.get("label") or "").strip().lower()
+        if label == "yes":
+            return outcome
+    return outcomes[0]
+
+
 def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any] | None:
     """Convert a ``RankingSlateSnapshot`` candidate (or served feed item) to a triage card."""
     card_payload = candidate.get("card") if isinstance(candidate.get("card"), Mapping) else candidate
@@ -970,13 +983,18 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
         canonical_cat = normalize_label_category(raw_cat)
         display_cat = LABEL_CATEGORY_LABELS.get(canonical_cat, raw_cat or "Other") if canonical_cat else (raw_cat or "Other")
         preview_rows = []
-        for member in members[:3]:
+        for member in members:
             m_data = member.get("data") or {}
             m_title = str(m_data.get("name") or "").strip()
             m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
-            m_pct = _as_percent(m_outcomes[0].get("probability"), m_outcomes[0].get("rendered_percent")) if m_outcomes else None
+            hero = _bundle_member_hero_outcome(m_outcomes)
+            m_pct = (
+                _as_percent(hero.get("probability"), hero.get("rendered_percent"))
+                if hero is not None
+                else None
+            )
             if m_title and m_pct is not None:
-                preview_rows.append(_row(m_title[:48], m_pct))
+                preview_rows.append(_row(m_title, m_pct))
         if not preview_rows:
             return None
         member_market_key_set: set[str] = set(extract_bundle_key_market_ids(item_key))
