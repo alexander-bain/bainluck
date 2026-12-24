@@ -2290,7 +2290,7 @@ async def browse_futures(
         mark_futures_card_rows(project_dated_trade_market(market, withheld), top3)
         items.append({
             "id": market.id,
-            "name": rewrite_playoff_round_shorthand(market.name),
+            "name": rewrite_playoff_round_shorthand(futures_reader_name(market)),
             "llm_sport_category": correct_rate_decision_category(
                 market.name, market.llm_sport_category
             ),
@@ -2763,7 +2763,7 @@ async def faceted_futures_search(
         mark_futures_card_rows(project_dated_trade_market(market, withheld), top3)
         formatted.append({
             "id": market.id,
-            "name": market.name,
+            "name": futures_reader_name(market),
             "llm_sport_category": correct_rate_decision_category(
                 market.name, market.llm_sport_category
             ),
@@ -12602,7 +12602,10 @@ def _format_market_summary(
         key=lambda row: (row["probability"] is not None, row["probability"] or 0),
         reverse=True,
     )
-    if getattr(market, "status", None) == "open":
+    from app.utils.futures_liveness import served_market_status
+
+    status = served_market_status(market)  # #8022
+    if status == "open":
         from app.utils.outcome_display import drop_incoherent_ladder_outcomes
 
         outcome_dicts = drop_incoherent_ladder_outcomes(
@@ -12623,7 +12626,7 @@ def _format_market_summary(
 
     result = {
         "id": market.id,
-        "name": market.name,
+        "name": futures_reader_name(market),  # #13872: the title its page shows
         "sport": resolved_futures_sport_key(market),
         # #6444 — see `_format_market_detail`; the summary serves the same field
         # to the same readers and must not disagree with the detail beside it.
@@ -12636,7 +12639,7 @@ def _format_market_summary(
         "llm_sport_category": correct_rate_decision_category(
             market.name, market.llm_sport_category
         ),
-        "status": market.status,
+        "status": status,
         "source": market.source,
         "resolution_date": market.resolution_date.isoformat() if market.resolution_date else None,
         "top_outcomes": top_outcomes,
@@ -13125,6 +13128,7 @@ def _format_market_detail(
     from app.utils.superseded_name_twins import drop_superseded_name_twins
     from app.utils.field_opening_coherence import field_openings_publishable
     from app.utils.settled_price import SETTLED_NO_PRICE
+    from app.utils.futures_liveness import served_market_status
     from app.utils.odds_api_retirement import NOT_LIVE_STATUSES, WITHDRAWN_STATUS
     from app.utils.market_staleness import (
         expired_ladder_rungs,
@@ -13148,6 +13152,9 @@ def _format_market_detail(
         display_field_is_complete,
         mark_kalshi_ask_ceilings,
     )
+
+    # #8022: the winner decides, not the column. Every branch below reads this.
+    _board_status = served_market_status(market)
 
     # Q480: one condition, one outcome. Dropped here, on the ORM rows, because the
     # detail page renders the WHOLE list and then normalizes it — so a duplicate
@@ -13204,7 +13211,7 @@ def _format_market_detail(
                 resolution_source_of=lambda o: o.resolution_source,
             ),
             lambda o: o.external_id,
-            market_is_open=getattr(market, "status", None) == "open",
+            market_is_open=_board_status == "open",
             is_winner_of=lambda o: bool(o.is_winner),
         )
         if not is_placeholder_outcome_name(o.name)
@@ -13491,8 +13498,6 @@ def _format_market_detail(
         }
         for o in sorted_outcomes
     ]
-    _board_status = getattr(market, "status", None)
-
     # 🔴 #7274 — ONE DIVISOR RULE, OR THE CARD AND THIS PAGE PRINT TWO NUMBERS
     # FOR ONE LEG.
     #
@@ -13551,7 +13556,7 @@ def _format_market_detail(
     # itself, and an empty All Outcomes table would be a worse answer than a
     # stale one, so the list stands unchanged.
     expired_rungs_dropped = 0
-    if getattr(market, "status", None) == "open":
+    if _board_status == "open":
         expired_rung_names = expired_ladder_rungs(
             [
                 (
@@ -14102,7 +14107,7 @@ def _format_market_detail(
         outcomes,
         lambda o: o.get("probability"),
         mutually_exclusive=getattr(market, "mutually_exclusive", True),
-        market_is_open=getattr(market, "status", None) == "open",
+        market_is_open=_board_status == "open",
         is_winner_of=lambda o: bool(o.get("is_winner")),
     )
 
@@ -14280,7 +14285,7 @@ def _format_market_detail(
         # (`app/futures/[id]/page.tsx`, `isResolved = market.status === "resolved"`).
         # #1541: a WITHDRAWN board's hook was written the same way, while it
         # was live, and nothing will replace it either.
-        market.status in NOT_LIVE_STATUSES
+        _board_status in NOT_LIVE_STATUSES
         or is_hook_stale(
             hook_description=hook_description,
             hook_generated_at=getattr(market, "hook_generated_at", None),
@@ -14305,6 +14310,15 @@ def _format_market_detail(
     if hook_withheld:
         hook_description = None
 
+    # #11334: "no longer offered" leaves a reader of an award category wondering who
+    # won. Nobody has: the ceremony is still ahead, and the page says that much.
+    if _board_status == WITHDRAWN_STATUS:
+        from app.utils.event_awards import ceremony_still_ahead
+
+        ahead = ceremony_still_ahead(market)
+        if ahead:
+            hook_description = f"{ahead} have not been held yet."
+
     # #8892: named by ID, and only if the display pipeline above kept the row and
     # left it a price. A dropped or withheld leg is never offered as a hero.
     lead_outcome_id = None
@@ -14326,7 +14340,7 @@ def _format_market_detail(
     # own `last_updated`, while `ladder_treatment_refused` refuses only the
     # ladder drawing when cumulative rungs are out of order.
     ladder_treatment_refused = bool(
-        market.status not in NOT_LIVE_STATUSES
+        _board_status not in NOT_LIVE_STATUSES
         and ladder_rungs_out_of_order(
             outcomes,
             lambda o: o.get("name"),
@@ -14334,7 +14348,7 @@ def _format_market_detail(
             getattr(market, "name", "") or "",
         )
     )
-    if lead_outcome_id is None and market.status not in NOT_LIVE_STATUSES:
+    if lead_outcome_id is None and _board_status not in NOT_LIVE_STATUSES:
         from app.utils.ladder_headline import ladder_headline_outcome_id
 
         lead_outcome_id = ladder_headline_outcome_id(outcomes, market.name)
@@ -14411,6 +14425,23 @@ def _format_market_detail(
         # Related-page links are optional. Keep the market detail available.
         pass
 
+    # #13873: an old trade on a book nobody trusts is dated by its own day, not by our
+    # last look at it. Done last, so no rule above judges a row by the older date, and
+    # only where none of them has already dated the number itself.
+    if _board_status == "open":
+        from app.utils.futures_unsupported_price import wide_book_price_since
+
+        stored = {o.id: o for o in sorted_outcomes}
+        for row in outcomes:
+            leg = stored.get(row["id"])
+            since = wide_book_price_since(market.source, leg)
+            if (
+                since is not None
+                and row["probability"] is not None
+                and row["last_updated"] == leg.last_updated.isoformat()
+            ):
+                row["last_updated"] = since.isoformat()
+
     # Installed clients still read probability for a graded No on an open
     # field. Supply the terminal value only after ranking and price checks.
     for row in eliminated:
@@ -14459,7 +14490,7 @@ def _format_market_detail(
         "llm_sport_category": correct_rate_decision_category(
             market.name, market.llm_sport_category
         ),
-        "status": market.status,
+        "status": _board_status,
         "source": market.source,
         "external_id": market.external_id,
         # The shape field (#194 / market_shape.py). Every surface keys its render
@@ -14580,6 +14611,7 @@ async def get_group(
     Returns markets sharing the same group_id, enriched with
     threshold detection and cross-source comparison data.
     """
+    from app.utils.futures_liveness import served_market_status
     from app.utils.market_grouping import detect_threshold_groups
     from app.utils.outcome_display import ladder_rungs_out_of_order
 
@@ -14716,7 +14748,7 @@ async def get_group(
             "llm_sport_category": correct_rate_decision_category(
                 m.name, m.llm_sport_category
             ),
-            "status": m.status,
+            "status": served_market_status(m),
             "market_metadata": m.market_metadata,
             "commence_time": m.commence_time.isoformat() if m.commence_time else None,
             "resolution_date": m.resolution_date.isoformat() if m.resolution_date else None,

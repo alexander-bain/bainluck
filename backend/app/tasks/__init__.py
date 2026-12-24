@@ -2125,9 +2125,10 @@ def sweep_kalshi_resolution_window(self, limit: int = 500, concurrency: int = 6)
     constraint and #1852's line, both inherited unchanged).
     """
     from app.tasks.kalshi_resolution_sweep import run_sweep
+    # #12512: the same night also withdraws rows the venue has forgotten.
     return _tracked_run(
         "kalshi_resolution_window",
-        run_sweep(limit=limit, concurrency=concurrency),
+        run_sweep(limit=limit, concurrency=concurrency, withdraw_forgotten=True),
     )
 
 

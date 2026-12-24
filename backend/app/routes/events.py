@@ -45070,7 +45070,10 @@ from app.utils.outcome_display import (  # noqa: E402
     drop_incoherent_ladder_outcomes as _drop_incoherent_ladder_outcomes,
     drop_unbacked_legs as _drop_unbacked_legs,
 )
-from app.utils.futures_liveness import leg_is_graded  # noqa: E402  #8640
+from app.utils.futures_liveness import (  # noqa: E402  #8640, #8022
+    leg_is_graded,
+    served_market_status,
+)
 from app.utils.ladder_monotonicity import (  # noqa: E402  #8834, #8930
     DEC,
     INC,
@@ -48674,7 +48677,7 @@ def _format_futures_for_search(
         # hub's game-winner duel from the spread or a field listing; Discover
         # #10089 keys on this. Null stays null — never inferred from the name.
         "market_type": market.market_type,
-        "status": market.status,
+        "status": served_market_status(market),  # #8022
         "source": getattr(verified, "canonical_source", None) or market.source,
         "resolution_date": market.resolution_date.isoformat() if market.resolution_date else None,
         "top_outcomes": top_outcomes,

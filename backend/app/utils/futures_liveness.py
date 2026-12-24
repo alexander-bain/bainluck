@@ -562,6 +562,49 @@ SETTLED_EXCLUSION_REASON_SQL = f"""
 SETTLED_ONLY_SQL = f"NOT ({SETTLED_PREDICATE_SQL.strip()})"
 
 
+def served_market_status(market) -> str | None:
+    """The state a reader is told: over, once the venue's winner is recorded. (#8022)
+
+    "Iowa Democratic Governor nominee?" printed 99%, "Resolves Nov 3, 2027" and
+    "Prices update every 1-2 hours" above its own row reading "Won". The grader
+    writes the winner on the leg. The market's ``status`` is written by another
+    task, later or never. Every page and card that serves a market's status asks
+    here, so none of them can call a decided market live.
+
+    Read side of #8615's housekeeping rule, on the venue's own flag instead of the
+    classifier's reading of it: an open market that can have only ONE winner and
+    has exactly one leg the VENUE graded a winner. Everything else keeps the stored
+    word, above all these:
+
+    * a board whose legs are independent. "Golfers to win a major before 2030"
+      settles one leg and trades on. 363 of the 707 open markets holding a winner
+      on Sep 23 were that shape, and none of them had closed.
+    * a market tied to a game. The event graph decides those (#8586).
+    """
+    status = getattr(market, "status", None)
+    if (
+        status != "open"
+        or getattr(market, "mutually_exclusive", None) is not True
+        or getattr(market, "event_id", None) is not None
+    ):
+        return status
+    metadata = getattr(market, "market_metadata", None)
+    shape = metadata.get("shape") if isinstance(metadata, dict) else None
+    if isinstance(shape, dict) and shape.get("expected_winners") not in (None, 1):
+        return status
+    winners = [
+        o
+        for o in getattr(market, "outcomes", None) or ()
+        if getattr(o, "is_winner", None) is True
+    ]
+    if (
+        len(winners) == 1
+        and getattr(winners[0], "resolution_source", None) == SETTLEMENT_SOURCE
+    ):
+        return "resolved"
+    return status
+
+
 def market_reads_settled(market, *, now=None) -> bool:
     """Is this market's contest DECIDED, for the purposes of RENDERING it?
 

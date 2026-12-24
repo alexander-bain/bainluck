@@ -197,9 +197,7 @@ class TestTheSettlementUpdatePrepares:
 
     async def test_an_existing_settled_at_survives(self, pg_session):
         stamped = NOW - timedelta(days=3)
-        market_id = await _seed(
-            pg_session, ext="KXBIND-STAMPED-26", settled_at=stamped
-        )
+        market_id = await _seed(pg_session, ext="KXBIND-STAMPED-26", settled_at=stamped)
 
         await pg_session.execute(
             text(UPDATE_SQL),
@@ -226,7 +224,9 @@ class TestTheSettledFeedLookupPrepares:
     return only ``open`` rows and the 5-tuple ``run_backfill`` unpacks.
     """
 
-    async def test_it_returns_only_open_rows_for_the_tickers_the_venue_settled(self, pg_session):
+    async def test_it_returns_only_open_rows_for_the_tickers_the_venue_settled(
+        self, pg_session
+    ):
         from app.tasks.kalshi_resolution_sweep import _open_rows_for_tickers
 
         open_id = await _seed(pg_session, ext="KXFEED-OPEN-26")
@@ -283,3 +283,134 @@ class TestTheArchiveWalkSelectPrepares:
             )
         ).all()
         assert [r[0] for r in after] == [second]
+
+
+class TestTheForgottenRowStatementsPrepare:
+    """#12512: the three statements that withdraw a long-closed row, on asyncpg."""
+
+    async def test_a_long_closed_row_is_selected_and_withdrawn(self, pg_session):
+        from app.tasks import kalshi_resolution_sweep as sweep
+
+        gone = await _seed(pg_session, ext="KXGONE-26")
+        offered = await _seed(pg_session, ext="KXOFFERED-26")
+        await pg_session.execute(
+            text("""
+                UPDATE futures_markets
+                SET commence_time = :closed, updated_at = :closed WHERE id = :id
+                """),
+            {"id": gone, "closed": NOW - timedelta(days=200)},
+        )
+        await pg_session.execute(
+            text("""
+                UPDATE futures_markets
+                SET commence_time = :ahead, updated_at = :now, volume_updated_at = :now
+                WHERE id = :id
+                """),
+            {"id": offered, "ahead": FUTURE, "now": NOW},
+        )
+        await pg_session.commit()
+
+        async def _tickers(sql, **binds):
+            rows = await pg_session.execute(text(sql), binds)
+            return [r.external_id for r in rows]
+
+        assert await _tickers(
+            sweep.FORGOTTEN_SELECT_SQL,
+            purge_floor=NOW - timedelta(days=86),
+            quiet_floor=NOW - timedelta(days=30),
+            night=NOW.toordinal(),
+            limit=10,
+        ) == ["KXGONE-26"]
+        assert await _tickers(
+            sweep.FORGOTTEN_CONTROL_SQL, seen_since=NOW - timedelta(days=1)
+        ) == ["KXOFFERED-26"]
+
+        await pg_session.execute(
+            text(sweep.FORGOTTEN_UPDATE_SQL), {"id": gone, "updated_at": NOW}
+        )
+        await pg_session.commit()
+        status, settled_at, _rd, _exp = await _read(pg_session, gone)
+        assert (status, settled_at) == ("withdrawn", None)
+
+    async def test_an_award_with_no_result_yet_is_selected_and_withdrawn(
+        self, pg_session
+    ):
+        """#11334, on the same nightly run."""
+        from app.tasks import kalshi_resolution_sweep as sweep
+
+        early = await _seed(pg_session, ext="KXOSCARVIS-26", settled_at=NOW)
+        graded = await _seed(pg_session, ext="KXOSCARPIC-26", settled_at=NOW)
+        await pg_session.execute(text("UPDATE futures_markets SET status = 'resolved'"))
+        await pg_session.execute(
+            text("""
+                INSERT INTO futures_outcomes
+                    (market_id, external_id, name, is_winner, resolution_source)
+                VALUES (:early, 'A', 'River Stone', FALSE, 'ungradeable_result'),
+                       (:graded, 'B', 'Hill Meadow', TRUE, 'api_settlement')
+                """),
+            {"early": early, "graded": graded},
+        )
+        await pg_session.commit()
+
+        rows = (await pg_session.execute(text(sweep.UNHELD_AWARD_SELECT_SQL))).all()
+        assert [r.external_id for r in rows] == ["KXOSCARVIS-26"]
+
+        await pg_session.execute(
+            text(sweep.UNHELD_AWARD_UPDATE_SQL), {"id": early, "updated_at": NOW}
+        )
+        await pg_session.commit()
+        status, settled_at, _rd, _exp = await _read(pg_session, early)
+        assert (status, settled_at) == ("withdrawn", None)
+
+    async def test_only_a_result_brings_a_withdrawn_award_back(
+        self, pg_session, monkeypatch
+    ):
+        """#11334 beside the winner job, which asks about withdrawn listings too
+        (#7000's band). Closed legs with no side named are why it was withdrawn."""
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+
+        import app.tasks.backfill_winners as bw
+        from tests import _kalshi_service_fake as kalshi_fake
+
+        listing = await _seed(pg_session, ext="KXOSCARVIS-26")
+        await pg_session.execute(
+            text("UPDATE futures_markets SET status = 'withdrawn'")
+        )
+        await pg_session.execute(
+            text("""
+                INSERT INTO futures_outcomes
+                    (market_id, external_id, name, is_winner, resolution_source)
+                VALUES (:id, 'KXOSCARVIS-26-A', 'River Stone', FALSE, 'ungradeable_result')
+                """),
+            {"id": listing},
+        )
+        await pg_session.commit()
+        answer = {"status": "closed", "result": ""}
+
+        class _Venue:
+            async def get_event(self, ticker, **_kwargs):
+                return {"markets": [{"ticker": f"{ticker}-A", **answer}]}
+
+            async def close(self):
+                return None
+
+        class _Redis:
+            def __getattr__(self, _name):
+                return lambda *_a, **_k: None
+
+        maker = async_sessionmaker(pg_session.bind, expire_on_commit=False)
+        monkeypatch.setattr(bw, "get_task_session", lambda *_a, **_k: maker())
+        monkeypatch.setattr(
+            "app.tasks.redis_state.get_redis_client", lambda *_a, **_k: _Redis()
+        )
+        kalshi_fake.install(monkeypatch, _Venue())
+
+        asked = await bw._backfill_kalshi_winners(fast_lane_only=True)
+        assert (asked["retracted_open_selected"], asked["errors"]) == (1, [])
+        assert (await _read(pg_session, listing)).status == "withdrawn"
+
+        answer.update(status="finalized", result="yes")
+        named = await bw._backfill_kalshi_winners(fast_lane_only=True)
+        assert named["winners_set"] == 1
+        status, settled_at, _rd, _exp = await _read(pg_session, listing)
+        assert status == "resolved" and settled_at is not None
