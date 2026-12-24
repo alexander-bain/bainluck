@@ -39,6 +39,7 @@ from typing import Any
 import httpx
 
 from app.utils.agent_origin import ORIGIN_HEADER
+from app.utils.search_box_rows import APP, BOXES, PHONE_WEB, WIDE_WEB, rows_by_box
 
 logger = logging.getLogger(__name__)
 
@@ -187,9 +188,11 @@ GOLD_SET_TOP1: tuple[tuple[str, str, str], ...] = (
 # ---------------------------------------------------------------------------
 # THE FIRST ROW OF THE DROPDOWN (#1206): the family's own queries, approved by the owner
 # (scripts/evals/search_gold_probes.json). The two sets above ask the results page; the
-# dropdown is what a person sees while typing, and it is one ranked list.
+# dropdown is what a person sees while typing, and it is one ranked list. The app shows
+# the server's list as it comes; the phone website and the wide website reorder it, so
+# each of the three has a first row of its own (app/utils/search_box_rows.py).
 #   (query, marker): "<type>:<start of the row's own key>", or "says:<word|other form>"
-#   for a market whose title holds one of those words.
+#   for a market, or a collection, whose title holds one of those words.
 # Only queries whose right first row is the same in every season. A market's number is
 # never a marker, because markets end.
 # ---------------------------------------------------------------------------
@@ -231,6 +234,15 @@ GOLD_DROPDOWN: tuple[tuple[str, str], ...] = (
 )
 # The field that holds each kind of row's own key.
 _DROPDOWN_KEY_FIELD = {"team": "team_slug", "event_concept": "event_key", "hub": "competition"}
+_DROPDOWN_FLOW = "search_gold_dropdown"
+# Later than this is no answer: the reader has typed on, and when Search is silent the two
+# sets above already wait 270 of the job's 540 seconds. The other checks need the rest.
+DROPDOWN_TIMEOUT_S = 10.0
+_SEARCH_BOX_WORDS = {
+    APP: "in the app (the server's own list)",
+    PHONE_WEB: "on the phone website",
+    WIDE_WEB: "on the wide website",
+}
 
 # Flow → GitHub area label routing.
 _FLOW_AREA_LABELS = {
@@ -355,14 +367,12 @@ def gold_top1_misses(results: list[dict]) -> list[dict]:
     return [r for r in results if not r["top1_ok"]]
 
 
-def dropdown_first_row(payload: Any) -> dict | None:
-    """The dropdown's first row, or ``None`` when it lists nothing."""
-    rows = payload.get("suggestions") if isinstance(payload, dict) else None
-    return rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
-
-
 def dropdown_row_matches(row: dict | None, marker: str) -> bool:
-    """Is this row the one the marker names? See ``GOLD_DROPDOWN``. Pure."""
+    """Is this row the one the marker names? See ``GOLD_DROPDOWN``. Pure.
+
+    A collection can stand in for a market when its name holds the word. It cannot stand
+    in for a team, a tournament, a ceremony or a sport: their own page has to be first.
+    """
     if not row:
         return False
     kind, _, wanted = marker.partition(":")
@@ -371,29 +381,98 @@ def dropdown_row_matches(row: dict | None, marker: str) -> bool:
         # "president" in "Uni-President Lions" (the misses #1206 recorded).
         words = "|".join(re.escape(w) for w in wanted.split("|"))
         text = str(row.get("text") or "")
-        return row.get("type") == "futures" and bool(
+        return row.get("type") in ("futures", "collection") and bool(
             re.search(rf"(?<![\w-])(?:{words})\b", text, re.IGNORECASE)
         )
     key = str(row.get(_DROPDOWN_KEY_FIELD.get(kind, "")) or "").lower()
     return row.get("type") == kind and key.startswith(wanted)
 
 
-def dropdown_misses(results: list[dict]) -> list[dict]:
-    """The fileable rows: a wrong first row where an earlier run had the right one.
+def judge_first_rows(
+    query: str, marker: str, answer: Any, remembered: dict | None
+) -> dict:
+    """What each search box leads with for one query, and whether it is the right row.
+
+    Per box: ``right`` is the last thing known. A box without an answer tonight keeps what
+    it had, so a request that fails can neither clear a wrong row nor forget a right one.
+    ``was_right`` says whether the row ever was right; ``None`` when that is not known,
+    because last night's evidence (``remembered``) could not be read.
+
+    An empty list is no answer to a "says" query: a venue lists nothing today, or the
+    server found nothing and did not say why. Neither shows that a wrong row is gone.
+    """
+    rows = rows_by_box(answer, query)
+    unknown = {
+        "first": None,
+        "right": None,
+        "was_right": None if remembered is None else False,
+    }
+    boxes = {}
+    for box in BOXES:
+        before = (remembered or {}).get((query, marker, box), unknown)
+        listed = rows[box]
+        if listed is None or (not listed and marker.startswith("says:")):
+            boxes[box] = {"answered": False, **before}
+            continue
+        first = listed[0] if listed else None
+        right = dropdown_row_matches(first, marker)
+        boxes[box] = {
+            "answered": True,
+            "first": first and f"{first.get('type')}: {str(first.get('text') or '')[:80]}",
+            "right": right,
+            "was_right": True if right else before["was_right"],
+        }
+    return {"query": query, "marker": marker, "boxes": boxes}
+
+
+def _is_lost(seen: dict) -> bool:
+    """This box led with the right row once, and on its last answer it did not."""
+    return seen["right"] is False and seen["was_right"] is True
+
+
+def dropdown_misses(rows: list[dict]) -> list[dict]:
+    """The fileable queries: a box answered tonight, and its right first row is gone.
 
     A query that was never right is reported in the evidence, not filed: the list was
     written without a reading of the live dropdown, so the first right answer is what
-    turns its alarm on. An empty dropdown on a "says" query is a venue that lists
-    nothing today, not a wrong answer.
+    turns its alarm on.
     """
     return [
-        r
-        for r in results
-        if r["was_right"]
-        and not r["right"]
-        and not r.get("error")
-        and not (r["first"] is None and r["marker"].startswith("says:"))
+        r for r in rows if any(s["answered"] and _is_lost(s) for s in r["boxes"].values())
     ]
+
+
+def dropdown_unsettled(rows: list[dict]) -> list[str]:
+    """What tonight cannot settle, one line each. With any of these the check may not pass,
+    because a pass closes the ticket: a lost row that gave no answer, and a row that is not
+    right while nobody knows whether it ever was."""
+    lines = []
+    for r in rows:
+        for box, seen in r["boxes"].items():
+            if _is_lost(seen) and not seen["answered"]:
+                why = "no answer tonight, and wrong on the last one"
+            elif seen["was_right"] is None:
+                why = "not right tonight, and what it was before could not be read"
+            else:
+                continue
+            lines.append(f"'{r['query']}' {_SEARCH_BOX_WORDS[box]}: {why}")
+    return lines
+
+
+def _dropdown_detail(row: dict) -> str:
+    """One query's sentence in the ticket: what leads now, and in which search box."""
+    leads: dict[str, list[str]] = {}
+    for box, seen in row["boxes"].items():
+        if _is_lost(seen):
+            first = seen["first"] or "nothing"
+            if not seen["answered"]:
+                first += " (on its last answer; none tonight)"
+            leads.setdefault(first, []).append(_SEARCH_BOX_WORDS[box])
+    return (
+        f"typing '{row['query']}' now leads with "
+        + "; ".join(f"{first} {' and '.join(where)}" for first, where in leads.items())
+        + f"; expected {row['marker']}"
+    )
 
 
 def gold_set_regressions(results: list[dict]) -> list[dict]:
@@ -1418,69 +1497,111 @@ async def _run_search_gold_top1(client: httpx.AsyncClient) -> dict:
     }
 
 
-def _dropdown_queries_right_before() -> set[str]:
-    """The queries whose first row was right in any earlier run, from the last run's
-    stored evidence. Unreadable or missing evidence means none, so nothing is filed."""
-    from app.utils.health_reads import read_json_key
+async def _first_rows_remembered() -> dict[tuple[str, str, str], dict] | None:
+    """What each search box led with on its last answer: the last run's stored evidence.
 
-    read = read_json_key("bainluck:flow_sentinel:last")
-    flows = read.value.get("flows") if read.ok and isinstance(read.value, dict) else None
+    ``None`` when that evidence cannot be read or is torn. That is not the same as a check
+    that never ran: a wrong first row can then not be told from one that was never right.
+    """
+    from app.services.durable_snapshots import read_sentinel_evidence
+    from app.tasks.base import get_task_session
+
+    try:
+        async with get_task_session() as db:
+            last = await read_sentinel_evidence(
+                db,
+                identity="sentinel:flow",
+                redis_key="bainluck:flow_sentinel:last",
+            )
+    except Exception as exc:  # the memory is lost for tonight, the 34 answers are not
+        logger.warning("Flow sentinel: last run's evidence not read: %s", _redact(exc))
+        return None
+    flows = last.get("flows") if isinstance(last, dict) else None
+    if not isinstance(flows, list):
+        return None
+    mine = [f for f in flows if isinstance(f, dict) and f.get("flow") == _DROPDOWN_FLOW]
+    if not mine:
+        # The check is new, unless the last run ran out of time before it.
+        return None if "deadline" in str(last.get("errors")) else {}
+    evidence = mine[0].get("evidence")
+    rows = evidence.get("per_entity") if isinstance(evidence, dict) else None
+    if not isinstance(rows, list):
+        return None
     return {
-        str(row.get("query"))
-        for flow in flows or []
-        if isinstance(flow, dict) and flow.get("flow") == "search_gold_dropdown"
-        for row in (flow.get("evidence") or {}).get("per_entity") or []
-        if isinstance(row, dict) and (row.get("right") or row.get("was_right"))
+        (row.get("query"), row.get("marker"), box): {
+            "first": seen.get("first"),
+            "right": seen.get("right"),
+            "was_right": seen.get("was_right"),
+        }
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("boxes"), dict)
+        for box, seen in row["boxes"].items()
+        if isinstance(seen, dict)
     }
 
 
 async def _run_search_gold_dropdown(client: httpx.AsyncClient) -> dict:
-    """#1206: does the dropdown still LEAD with the right row for the family's queries?"""
+    """#1206: does each search box still LEAD with the right row for the family's queries?"""
     import asyncio
 
-    right_before = _dropdown_queries_right_before()
     sem = asyncio.Semaphore(SEARCH_CONCURRENCY)
 
-    async def _one(query: str, marker: str) -> dict:
-        row = {"query": query, "marker": marker, "was_right": query in right_before}
+    async def _ask(query: str) -> tuple[Any, str | None]:
         async with sem:
             try:
-                payload = await _get_json(client, "/api/events/typeahead", {"q": query})
-            except (httpx.HTTPError, ValueError) as exc:
-                return {**row, "right": False, "first": None, "error": _redact(exc)[:150]}
-        first = dropdown_first_row(payload)
-        return {
-            **row,
-            "right": dropdown_row_matches(first, marker),
-            "first": first and f"{first.get('type')}: {str(first.get('text') or '')[:80]}",
-        }
+                request = _get_json(client, "/api/events/typeahead", {"q": query})
+                return await asyncio.wait_for(request, DROPDOWN_TIMEOUT_S), None
+            except Exception as exc:
+                return None, _redact(f"{type(exc).__name__}: {exc}")[:150]
 
-    results = await asyncio.gather(*[_one(q, m) for q, m in GOLD_DROPDOWN])
-    answered = [r for r in results if not r.get("error")]
-    if not answered:
-        return _unknown_flow("search_gold_dropdown", "the dropdown answered no query")
-    misses = dropdown_misses(results)
+    remembered = await _first_rows_remembered()
+    answers = await asyncio.gather(*[_ask(q) for q, _ in GOLD_DROPDOWN])
+    if remembered is None:  # once more, now that some time has passed
+        remembered = await _first_rows_remembered()
+    rows = []
+    for (query, marker), (answer, error) in zip(GOLD_DROPDOWN, answers):
+        row = judge_first_rows(query, marker, answer, remembered)
+        rows.append({**row, "error": error} if error else row)
+    answered = [r for r in rows if any(s["answered"] for s in r["boxes"].values())]
+    unsettled = dropdown_unsettled(rows)
+    misses = dropdown_misses(rows)
+    evidence = {
+        "right": {
+            box: sum(1 for r in rows if r["boxes"][box]["answered"] and r["boxes"][box]["right"])
+            for box in BOXES
+        },
+        "total": len(rows),
+        "no_answer": [r["query"] for r in rows if r not in answered],
+        "not_settled_tonight": unsettled,
+        "never_right_yet": [
+            f"'{r['query']}' {_SEARCH_BOX_WORDS[box]}: {seen['first'] or 'nothing'}"
+            for r in answered
+            for box, seen in r["boxes"].items()
+            if seen["answered"] and not seen["right"] and seen["was_right"] is False
+        ],
+        "per_entity": rows,
+    }
+    if not misses and (unsettled or not answered):
+        reason = (
+            f"{len(unsettled)} first rows could not be settled tonight"
+            if answered
+            else "the dropdown answered no query"
+        )
+        return {
+            **_unknown_flow(_DROPDOWN_FLOW, reason, **evidence),
+            "checked": len(answered),
+        }
     return {
-        "flow": "search_gold_dropdown",
+        "flow": _DROPDOWN_FLOW,
         "checked": len(answered),
         "passed": not misses,
+        # A lost row without an answer tonight stays in the ticket beside tonight's.
         "failures": [
-            {"query": r["query"],
-             "detail": f"typing '{r['query']}' now leads with "
-                       f"{r['first'] or 'nothing'}; expected {r['marker']}"}
-            for r in misses
+            {"query": r["query"], "detail": _dropdown_detail(r)}
+            for r in rows
+            if any(_is_lost(seen) for seen in r["boxes"].values())
         ],
-        "evidence": {
-            "right": sum(1 for r in answered if r["right"]),
-            "total": len(results),
-            "never_right_yet": [
-                f"{r['query']} -> {r['first']}"
-                for r in answered
-                if not r["right"] and not r["was_right"]
-            ],
-            "errors": [r["query"] for r in results if r.get("error")],
-            "per_entity": results,
-        },
+        "evidence": evidence,
     }
 
 
