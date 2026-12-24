@@ -4904,16 +4904,13 @@ def _find_non_adjacent_roundup_seat(
         if first_raw_non_adjacent is None:
             first_raw_non_adjacent = pos
         deck = [*item_tags[:pos], cand_tag, *item_tags[pos:]]
-        shown = max(page, pos + 2)
+        shown = (pos // page + 1) * page
         if _spaced_tags_have_adjacent_roundup(deck[:shown]):
             continue
         if first_on_its_page is None:
             first_on_its_page = pos
-        next_page = (shown // page + 1) * page
-        later = [end for end in (next_page, next_page + page) if end - page < len(deck)]
-        if shown >= len(deck) or not any(
-            _spaced_tags_have_adjacent_roundup(deck[:end]) for end in later
-        ):
+        later = [end for end in (shown + page, shown + 2 * page) if end - page < len(deck)]
+        if not any(_spaced_tags_have_adjacent_roundup(deck[:end]) for end in later):
             return pos
     return first_on_its_page if first_on_its_page is not None else first_raw_non_adjacent
 

@@ -96,16 +96,13 @@ def _ref_find_non_adjacent_seat(items, start_idx, *, floor_idx, candidate_item=N
         if candidate_item is None:
             return pos
         trial = [*items[:pos], candidate_item, *items[pos:]]
-        shown = max(int(page_window), pos + 2)
-        if _ref_has_adjacent_roundup(trial[:shown]):
+        # The page it lands on, then the two pages after it (#12562).
+        pages = [trial[: (pos // page_window + more) * page_window] for more in (1, 2, 3)]
+        if _ref_has_adjacent_roundup(pages[0]):
             continue
         if first_on_its_page is None:
             first_on_its_page = pos
-        # The two pages after the one it lands on (#12562).
-        full_pages = shown // page_window
-        if not any(
-            _ref_has_adjacent_roundup(trial[: (full_pages + more) * page_window]) for more in (1, 2)
-        ):
+        if not any(_ref_has_adjacent_roundup(shown) for shown in pages[1:]):
             return pos
     return first_on_its_page if first_on_its_page is not None else first_raw
 

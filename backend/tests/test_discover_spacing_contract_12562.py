@@ -117,3 +117,12 @@ def test_a_pair_far_down_the_list_does_not_cost_the_first_page_its_check():
     assert touch_on_the_first_page(10)
     seat = rc._find_non_adjacent_roundup_seat(deck, 10, floor_idx=2, candidate_item=card)
     assert seat == 11 and not touch_on_the_first_page(seat)
+
+
+def test_the_last_place_of_a_page_is_judged_by_that_page():
+    """With the card on the 20th place a reader has 20 cards, not 21."""
+    deck, card = _crowded_with_games("fnnhfnnhbbfnhfnnbWbnf"), _closest_games()
+    on_the_20th = [*deck[:19], card, *deck[19:]]
+    assert rc._spaced_has_adjacent_roundup(on_the_20th[:20])
+    assert not rc._spaced_has_adjacent_roundup(on_the_20th[:21])
+    assert rc._find_non_adjacent_roundup_seat(deck, 19, floor_idx=2, candidate_item=card) == 20
