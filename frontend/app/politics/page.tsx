@@ -404,7 +404,7 @@ function PresEvolution({ candidates }: { candidates: PoliticsCandidate[] }) {
           const last = sr.pts[sr.pts.length - 1].p;
           const x = padL + innerW + 3;
           const y = padT + innerH - (last / yMax) * innerH + 3;
-          return <text key={sr.name} x={x} y={y} fontSize="9" fill={sr.color} fontFamily="JetBrains Mono, monospace" fontWeight="600">{last.toFixed(0)}%</text>;
+          return <text key={sr.name} x={x} y={y} fontSize="9" fill={sr.color} fontFamily="JetBrains Mono, monospace" fontWeight="600">{candidatePercent(sr)}</text>;
         })}
       </svg>
 

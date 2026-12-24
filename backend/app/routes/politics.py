@@ -1455,6 +1455,7 @@ def _build_presidential(
 
     # Merge candidates by normalized name + build outcome_id → candidate map
     from app.utils.futures_source_merge import blend_probabilities
+    from app.utils.graded_card import rendered_percent
     from app.utils.outcome_display import (
         display_probability_divisor,
         normalize_display_probs,
@@ -1580,8 +1581,11 @@ def _build_presidential(
     for row in blended_rows:
         c = candidates_by_key[row["key"]]
         c["merged"] = round(row["probability"] * 100, 1)
-        if "rendered_percent" in row:
-            c["rendered_percent"] = row["rendered_percent"]
+        # Sent for every candidate (#11949): `merged` is already rounded once, and a page
+        # that rounds it again prints 13% for a 12.46% chance.
+        c["rendered_percent"] = row.get(
+            "rendered_percent", rendered_percent(row["probability"])
+        )
         c["change_7d"] = None
         c["history"] = []
         candidates.append(c)
@@ -1596,6 +1600,9 @@ def _build_presidential(
         "candidates": candidates[:14],
         # What the 14 leave out, so a page can say how big the field really is.
         "more_count": max(0, len(candidates) - 14),
+        # What the chances above were divided by to add to 100. For the trend lines
+        # below; `get_politics` takes it out before the answer is served.
+        "field_divisor": blended_divisor if (blended_divisor or 0) > 1.0 else 1.0,
         "has_dual_source": has_dual,
         "kalshi_market_id": kalshi_headline["market_id"] if kalshi_headline else None,
         "poly_market_id": poly_headline["market_id"] if poly_headline else None,
@@ -1606,6 +1613,7 @@ def _build_presidential(
 
 def _combined_history(
     readings: list[tuple[datetime, str, float]],
+    field_divisor: float = 1.0,
 ) -> list[tuple[datetime, float]]:
     """One chance over time, from (time, venue, probability) rows, oldest first.
 
@@ -1614,6 +1622,8 @@ def _combined_history(
     readings in one list, so the gap between the venues was drawn as movement
     and `change_7d` could be nothing but that gap (#11949). The line starts once
     each venue has been read, or the second one's arrival would be a move too.
+    A field that adds to more than 100 is shared out to 100, and its line with it:
+    undivided, it ended on 35% beside a bar that says 31%.
     """
     from app.utils.futures_source_merge import blend_probabilities
 
@@ -1629,7 +1639,8 @@ def _combined_history(
             chance = blend_probabilities(
                 [{"source": v, "probability": p} for v, p in latest.items()]
             )
-        line.append((at, round(float(chance) * 100, 1)))
+        # Three decimals: a page that rounds 12.46 to 12.5 and then again prints 13%.
+        line.append((at, round(float(chance) * 100 / field_divisor, 3)))
     return line
 
 
@@ -2333,6 +2344,7 @@ async def get_politics(db: AsyncSession, stage_ms: dict | None = None):
     presidential, outcome_id_map = _build_presidential(
         themed.get("presidential", []), now=now
     )
+    field_divisor = presidential.pop("field_divisor")
     _t = _mark("presidential", _t)
 
     # ── Presidential candidate history (30d, downsampled to 50pts) ──
@@ -2378,7 +2390,7 @@ async def get_politics(db: AsyncSession, stage_ms: dict | None = None):
         seven_days_ago = now - timedelta(days=7)
         for c in presidential["candidates"]:
             key = c["name"].lower()
-            raw = _combined_history(readings.get(key, []))
+            raw = _combined_history(readings.get(key, []), field_divisor)
             if raw:
                 past = [p for t, p in raw if t <= seven_days_ago]
                 c["change_7d"] = (

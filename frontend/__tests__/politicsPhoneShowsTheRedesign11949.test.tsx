@@ -195,6 +195,16 @@ describe("on a wide screen", () => {
     expect(all(".presHero button").map((b) => text(b))).toEqual(["Rankings", "Trends"]);
   });
 
+  test("the trend line ends on the number its bar prints", () => {
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.UTC(2020, 0, 21));
+    open(1280);
+    act(() => all(".presHero button").find((b) => text(b) === "Trends")!.click());
+    // The line ends at 21.6, which rounds to 22; the server's whole percent is 21.
+    const ends = all(".presHero svg text").map(text).filter((t) => t === "21%" || t === "22%");
+    expect(ends).toEqual(["21%"]);
+    clock.mockRestore();
+  });
+
   test("the spotlight and the source count are gone", () => {
     open(1280);
     expect(text()).not.toContain("Cross-source");
