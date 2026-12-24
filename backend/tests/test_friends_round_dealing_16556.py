@@ -33,6 +33,8 @@ from app.utils.card_explore_policy import (
     evaluate_card,
     exposure_keys,
 )
+from app.utils.futures_price_screen import MarketPriceScreen
+from app.utils.generic_market_history import TRADE_EXECUTION_TIER, VenuePoint
 
 NOW = datetime(2024, 5, 1, 12, 0, tzinfo=UTC)
 PROFILE = {
@@ -393,6 +395,28 @@ async def test_the_number_is_the_one_the_markets_own_page_shows(monkeypatch):
     assert set(cards) == {1}
     assert cards[1]["options"] == rules.yes_no_options(37)
     assert cards[1]["title"] == real(markets[0], None)["name"]
+
+
+@pytest.mark.asyncio
+async def test_a_thin_market_shows_its_last_trade_and_never_a_stale_quote(monkeypatch):
+    """The stored quote says 37%. The last trade was at 62%, as its own page says."""
+
+    async def screen(_db, _markets):
+        def at(percent):
+            return VenuePoint(NOW, percent / 100, tier=TRADE_EXECUTION_TIER)
+
+        return {
+            1: MarketPriceScreen(trades={11: at(62), 12: at(38)}),
+            2: MarketPriceScreen(trades={21: None, 22: None}),
+        }
+
+    monkeypatch.setattr(
+        futures_routes, "withheld_price_outcome_ids_for_markets", screen
+    )
+    cards = await rounds.price_cards(Reads([market(1, 37), market(2, 37)]), [1, 2])
+    # Nobody has traded 2 lately, so it has no number to guess.
+    assert set(cards) == {1}
+    assert cards[1]["options"] == rules.yes_no_options(62)
 
 
 # ── Reading the cards once for everybody ───────────────────────────────────
