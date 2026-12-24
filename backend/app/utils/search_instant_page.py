@@ -230,8 +230,8 @@ def prioritize_window(markets: list, expanded: list) -> list:
     return [markets[i] for i in order]
 
 
-def _filter_and_order_teams(query: str, teams: list) -> list:
-    """Promote exact major-league pro clubs and drop unrelated college namesakes."""
+def _order_teams(query: str, teams: list) -> list:
+    """Promote exact major-league pro clubs without dropping any matched team."""
     if len(teams) < 2:
         return teams
     norm_query = _normalize_query(query)
@@ -251,7 +251,6 @@ def _filter_and_order_teams(query: str, teams: list) -> list:
     if not has_major:
         return teams
 
-    query_tokens = set(_norm_words(norm_query).split())
     majors: list = []
     others: list = []
     for t in teams:
@@ -262,12 +261,8 @@ def _filter_and_order_teams(query: str, teams: list) -> list:
         name = str(t.get("name") or "").casefold()
         if (sk, name) in target_pairs:
             majors.append(t)
-            continue
-        if "ncaa" in sk or "college" in sk:
-            team_tokens = set(_norm_words(name).split())
-            if team_tokens - query_tokens:
-                continue
-        others.append(t)
+        else:
+            others.append(t)
     new_teams = majors + others
     if len(new_teams) == len(teams) and all(a is b for a, b in zip(new_teams, teams)):
         return teams
@@ -275,12 +270,9 @@ def _filter_and_order_teams(query: str, teams: list) -> list:
 
 
 def promote_market(payload: dict) -> dict:
-    """Copy on write. Keep pagination, member counts, and clean upstream order intact."""
+    """Copy on write. Keep teams consistent across pages and pagination intact."""
     query = payload.get("query")
-    if (
-        not isinstance(query, str)
-        or (payload.get("pagination") or {}).get("page", 1) != 1
-    ):
+    if not isinstance(query, str):
         return payload
 
     out = payload
@@ -288,9 +280,12 @@ def promote_market(payload: dict) -> dict:
 
     teams = payload.get("teams")
     if isinstance(teams, list) and len(teams) > 1:
-        new_teams = _filter_and_order_teams(norm_query, teams)
+        new_teams = _order_teams(norm_query, teams)
         if new_teams is not teams:
             out = {**out, "teams": new_teams}
+
+    if (payload.get("pagination") or {}).get("page", 1) != 1:
+        return out
 
     cards = payload.get("futures")
     if not cards or not isinstance(cards, list):

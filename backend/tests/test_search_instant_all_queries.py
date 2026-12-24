@@ -1,9 +1,12 @@
 """Tests for zero-regression Search template-stem demotion and team disambiguation (#14073)."""
 
+import itertools
+import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+from app.utils import search_instant_page as sip
 from app.utils.search_instant_page import (
     headline,
     prioritize_window,
@@ -67,7 +70,7 @@ def test_fed_rate_demotes_underscore_blank_preserving_clean_order() -> None:
     assert [c["id"] for c in out["futures"]] == [2, 1]
 
 
-def test_lakers_filters_college_namesakes_preserving_full_college_query() -> None:
+def test_lakers_promotes_pro_club_without_dropping_college_namesakes() -> None:
     teams = [
         {"id": 10, "name": "Mercyhurst Lakers", "sport_key": "basketball_ncaab"},
         {"id": 11, "name": "Los Angeles Lakers", "sport_key": "basketball_nba"},
@@ -81,7 +84,11 @@ def test_lakers_filters_college_namesakes_preserving_full_college_query() -> Non
             "pagination": {"page": 1, "per_page": 25},
         }
     )
-    assert [t["name"] for t in out["teams"]] == ["Los Angeles Lakers"]
+    assert [t["name"] for t in out["teams"]] == [
+        "Los Angeles Lakers",
+        "Mercyhurst Lakers",
+        "Wright State-Lake Lakers",
+    ]
 
     college_out = promote_market(
         {
@@ -96,6 +103,79 @@ def test_lakers_filters_college_namesakes_preserving_full_college_query() -> Non
         "Los Angeles Lakers",
         "Wright State-Lake Lakers",
     ]
+
+
+def test_teams_order_consistent_across_game_pagination_round_trip(monkeypatch) -> None:
+    """Checker #16550: linked team list stays identical across Next/Prev game pages."""
+    monkeypatch.setitem(
+        sip._MAJOR_ALIAS_LOOKUP,
+        "meteors",
+        (
+            ("basketball_nba", "Baytown Meteors"),
+            ("hockey_nhl", "Northport Meteors"),
+        ),
+    )
+    games_all = [{"id": 9000 + i, "title": f"Game {i}"} for i in range(26)]
+
+    for num_pros in (1, 2):
+        base_teams = [
+            {"id": 1, "name": "Pinecrest College Meteors", "sport_key": "basketball_ncaab"},
+            {"id": 2, "name": "Baytown Meteors", "sport_key": "basketball_nba"},
+        ]
+        if num_pros == 2:
+            base_teams.append(
+                {"id": 3, "name": "Northport Meteors", "sport_key": "hockey_nhl"}
+            )
+        for perm in itertools.permutations(base_teams):
+            teams_list = list(perm)
+            page1 = promote_market(
+                {
+                    "query": "meteors",
+                    "teams": deepcopy(teams_list),
+                    "events": games_all[:25],
+                    "futures": [],
+                    "pagination": {"page": 1, "per_page": 25, "total": 26},
+                }
+            )
+            page2 = promote_market(
+                json.loads(
+                    json.dumps(
+                        {
+                            "query": "meteors",
+                            "teams": deepcopy(teams_list),
+                            "events": games_all[25:],
+                            "futures": [],
+                            "pagination": {"page": 2, "per_page": 25, "total": 26},
+                        }
+                    )
+                )
+            )
+            page1_return = promote_market(
+                json.loads(
+                    json.dumps(
+                        {
+                            "query": "meteors",
+                            "teams": deepcopy(teams_list),
+                            "events": games_all[:25],
+                            "futures": [],
+                            "pagination": {"page": 1, "per_page": 25, "total": 26},
+                        }
+                    )
+                )
+            )
+            # Teams list (both count and order) stays identical across Next and Prev.
+            assert page1["teams"] == page2["teams"] == page1_return["teams"]
+            assert len(page1["teams"]) == len(teams_list)
+            # Pro club(s) lead while the college namesake stays present.
+            names = [t["name"] for t in page1["teams"]]
+            assert names[0] == ("Baytown Meteors" if num_pros == 1 else names[0])
+            if num_pros == 2:
+                assert set(names[:2]) == {"Baytown Meteors", "Northport Meteors"}
+            assert "Pinecrest College Meteors" in names
+            # Game order is completely untouched.
+            assert page1["events"] == games_all[:25]
+            assert page2["events"] == games_all[25:]
+            assert page1_return["events"] == games_all[:25]
 
 
 def test_preserves_sport_match_7259_contested_8726_override_14459_and_game_14522() -> None:
