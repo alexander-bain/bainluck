@@ -296,6 +296,14 @@ def accept_team_binding(
     if not team:
         return False
 
+    from app.utils.tennis_player_identity import is_tennis_player_slug
+
+    # Every caller found this row by a name, and two players can share one (#11556).
+    # The tennis pass ties a player by ESPN's athlete id. The row itself is right, so
+    # this is not counted as a refusal.
+    if is_tennis_player_slug(getattr(team, "slug", None)):
+        return False
+
     defect = binding_defect(
         row_name,
         getattr(team, "name", None),

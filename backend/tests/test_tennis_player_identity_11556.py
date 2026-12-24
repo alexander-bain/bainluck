@@ -14,10 +14,17 @@ from app.routes import events, teams
 from app.routes.events import _team_for_event
 from app.services.database import Base
 from app.services.espn_tennis import scoreboard_competitions
+from app.utils import tennis_player_identity
+from app.utils.event_team_linking import (
+    build_sport_team_index,
+    link_event_sides_from_index,
+)
 from app.utils.tennis_player_identity import (
     anchored_tennis_players,
     bind_tennis_match_players,
+    tour_player_rows,
 )
+from tests import test_espn_tennis_anchor as anchor_harness
 from tests import test_search_club_short_forms_9834 as search_harness
 
 
@@ -264,6 +271,149 @@ async def test_a_side_already_tied_to_someone_else_is_left_alone():
             )
     finally:
         engine.dispose()
+
+
+# The discovery job makes a row for every player of a listed tournament, from the name
+# alone, and ties the matches to it (#13144). Such a row is not a player.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "slug, tied",
+    [("arthur-fils-open", True), (None, True), ("atp-player-555", False)],
+    ids=["a row made from the name", "the same without an address", "another player"],
+)
+async def test_only_a_row_made_from_the_name_gives_way_to_the_player(slug, tied):
+    engine = create_engine("sqlite:///:memory:")
+    try:
+        Base.metadata.create_all(
+            engine, tables=[Sport.__table__, Team.__table__, Event.__table__]
+        )
+        with Session(engine) as db:
+            db.add_all(
+                [
+                    Sport(id=1, key="tennis_atp", name="ATP"),
+                    Sport(id=2, key="tennis_atp_brussels", name="Brussels"),
+                    Team(id=77, sport_id=2, name="Arthur Fils", slug=slug),
+                    Team(id=78, sport_id=2, name="Alex Michelsen"),
+                    Event(
+                        id=21,
+                        sport_id=2,
+                        espn_id="9021",
+                        home_team_id=77,
+                        home_team_name="Arthur Fils",
+                        away_team_id=78,
+                        away_team_name="Alex Michelsen",
+                        commence_time=datetime(2020, 1, 1, tzinfo=timezone.utc),
+                    ),
+                ]
+            )
+            db.commit()
+            session = SimpleNamespace(
+                scalar=AsyncMock(side_effect=db.scalar),
+                execute=AsyncMock(side_effect=db.execute),
+            )
+            match = db.get(Event, 21)
+            held = await tour_player_rows(session, [match])
+            assert held == (set() if tied else {77})
+
+            assert tied is await bind_tennis_match_players(
+                session,
+                21,
+                "9021",
+                ("atp", ((101, "Arthur Fils"), (102, "Alex Michelsen"))),
+            )
+            db.commit()
+            sides = db.execute(select(Event.home_team_id, Event.away_team_id)).one()
+            if not tied:
+                assert sides == (77, 78)
+                return
+            slugs = [db.get(Team, side).slug for side in sides]
+            assert slugs == ["atp-player-101", "atp-player-102"]
+            db.refresh(match)
+            assert await tour_player_rows(session, [match]) == set(sides)
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("players, asked", [(set(), 1), ({1, 2}, 0)])
+async def test_the_pass_skips_a_match_only_when_both_sides_are_players(
+    monkeypatch, players, asked
+):
+    """Both sides are filled. Whether they hold players decides, not that they are filled."""
+    from app.tasks.espn_sync import _sync_tennis_from_espn
+
+    board = {
+        "events": [
+            {
+                "name": "US Open",
+                "groupings": [
+                    {
+                        "grouping": {"slug": "mens-singles"},
+                        "competitions": [
+                            {
+                                "id": "9021",
+                                "date": "2026-09-06T15:00Z",
+                                "status": {"type": {"state": "pre"}},
+                                "competitors": [
+                                    _athlete(101, "Arthur Fils"),
+                                    _athlete(102, "Alex Michelsen"),
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    match = anchor_harness._Event(
+        21,
+        "Arthur Fils",
+        "Alex Michelsen",
+        "scheduled",
+        anchor_harness._at("2026-09-06T15:00Z"),
+    )
+    match.espn_id, match.home_team_id, match.away_team_id = "9021", 1, 2
+    anchor_harness._install(
+        monkeypatch,
+        payloads=[board],
+        errors=[],
+        sport_keys=["tennis_atp_us_open"],
+        events=[match],
+    )
+    monkeypatch.setattr(
+        tennis_player_identity, "tour_player_rows", AsyncMock(return_value=players)
+    )
+    bind = AsyncMock(return_value=True)
+    monkeypatch.setattr(tennis_player_identity, "bind_tennis_match_players", bind)
+
+    stats = await _sync_tennis_from_espn()
+
+    assert stats["already_anchored"] == 1, stats
+    assert bind.await_count == asked
+
+
+def test_no_step_ties_a_match_to_a_player_by_the_name_alone():
+    """Two men can share a name, and this match is not on ESPN's board."""
+    player = SimpleNamespace(
+        id=51, sport_id=1, name="Arthur Fils", slug="atp-player-101"
+    )
+    old_row = SimpleNamespace(id=60, sport_id=1, name="Quill", slug="quill")
+    match = SimpleNamespace(
+        id=21,
+        sport_id=1,
+        home_team_id=None,
+        home_team_name="Arthur Fils",
+        away_team_id=None,
+        away_team_name="Quill",
+    )
+
+    link_event_sides_from_index(
+        match, build_sport_team_index(1, [player, old_row]), source="test"
+    )
+
+    assert (match.home_team_id, match.away_team_id) == (None, 60)
 
 
 # A player's row sits in the table that holds the clubs. No list of clubs may show it.

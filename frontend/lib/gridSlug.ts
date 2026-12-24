@@ -58,6 +58,9 @@ export function sportKeyToGridSlug(sportKey: string | null | undefined): string 
   if (!sportKey) return null;
   const canonical = stripSeasonPhase(sportKey);
   if (GRID_SLUG_MAP[canonical]) return GRID_SLUG_MAP[canonical];
+  // A tennis tour has no grid on the server. Asking for one put "Division Race:
+  // Couldn't load." under every player's page (#11556).
+  if (canonical.startsWith("tennis_")) return null;
   // Fallback: strip the leading provider prefix ("baseball_mlb" → "mlb").
   const suffix = canonical.split("_").slice(1).join("_");
   return suffix || canonical;

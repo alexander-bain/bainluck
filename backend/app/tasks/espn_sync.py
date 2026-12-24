@@ -7697,6 +7697,7 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
     from app.utils.tennis_player_identity import (
         anchored_tennis_players,
         bind_tennis_match_players,
+        tour_player_rows,
     )
     import asyncio as _asyncio
 
@@ -7903,6 +7904,7 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                     events.append(event)
             stats["generic_events_considered"] = len(generic_ids)
         stats["events_considered"] = len(events)
+        player_rows = await tour_player_rows(session, events)
 
         # ═══ PHASE 1: RECEIPTS FOR EVERY ROW, WRITES FOR NONE ═══
         #
@@ -8194,10 +8196,10 @@ async def _sync_tennis_from_espn(limit: int = 1000, dates: str | None = None) ->
                     event.commence_time, event.commence_time_source = carried[event.id]
                     stats["start_carried_from_ghost"] += 1
                 competition = by_id[comp_id]
-                if (
-                    getattr(event, "home_team_id", None) is None
-                    or getattr(event, "away_team_id", None) is None
-                ):
+                if not {
+                    getattr(event, "home_team_id", None),
+                    getattr(event, "away_team_id", None),
+                } <= player_rows:
                     players = anchored_tennis_players(ours, competition)
                     if players is not None:
                         event_id = event.id

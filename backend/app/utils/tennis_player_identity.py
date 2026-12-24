@@ -3,7 +3,7 @@
 import re
 from typing import Any
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, not_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,42 @@ def is_tennis_player_slug(slug: str | None) -> bool:
 def not_a_tennis_player_row():
     """SQL: this ``teams`` row is not a tour player (a row with no address is not)."""
     return func.coalesce(Team.slug, "").op("!~")(f"^{_PLAYER_SLUG.pattern}$")
+
+
+async def tour_player_rows(session: AsyncSession, events) -> set[int]:
+    """Which of the team rows these matches hold are tour players.
+
+    The discovery job ties a listed tournament's matches to rows it made from the
+    names alone (#13144). Those are not players, so such a match still needs its two.
+    """
+    held = {
+        team_id
+        for event in events
+        for team_id in (
+            getattr(event, "home_team_id", None),
+            getattr(event, "away_team_id", None),
+        )
+        if team_id is not None
+    }
+    if not held:
+        return set()
+    rows = await session.execute(
+        select(Team.id).where(Team.id.in_(sorted(held)), _is_a_player_row())
+    )
+    return set(rows.scalars().all())
+
+
+def _is_a_player_row():
+    slug = func.coalesce(Team.slug, "")
+    return or_(slug.like("atp-player-%"), slug.like("wta-player-%"))
+
+
+def _open_to(side, player_row_id: int):
+    """This side is empty, already this player, or tied to a row made from the name."""
+    made_from_the_name = (
+        select(Team.id).where(Team.id == side, not_(_is_a_player_row())).exists()
+    )
+    return or_(side.is_(None), side == player_row_id, made_from_the_name)
 
 
 def anchored_tennis_players(
@@ -102,8 +138,8 @@ async def bind_tennis_match_players(
         .where(
             Event.id == event_id,
             Event.espn_id == competition_id,
-            or_(Event.home_team_id.is_(None), Event.home_team_id == home_id),
-            or_(Event.away_team_id.is_(None), Event.away_team_id == away_id),
+            _open_to(Event.home_team_id, home_id),
+            _open_to(Event.away_team_id, away_id),
         )
         .values(home_team_id=home_id, away_team_id=away_id)
         .execution_options(synchronize_session=False)
