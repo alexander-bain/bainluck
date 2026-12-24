@@ -22,7 +22,7 @@ from typing import Optional
 import httpx
 
 from app.services.base_api import BaseAPIClient
-from app.utils.name_normalization import names_match
+from app.utils.name_normalization import names_match, two_teams_by_their_own_words
 
 logger = logging.getLogger(__name__)
 
@@ -318,12 +318,24 @@ class MLBAPIService(BaseAPIClient):
             api_away = teams.get("away", {}).get("team", {}).get("name", "").lower()
 
             # Check both orderings since our home/away might not match MLB's
-            if (_name_matches(home_lower, api_home) and _name_matches(away_lower, api_away)):
+            if is_same_team(home_lower, api_home) and is_same_team(away_lower, api_away):
                 return game.get("gamePk")
-            if (_name_matches(home_lower, api_away) and _name_matches(away_lower, api_home)):
+            if is_same_team(home_lower, api_away) and is_same_team(away_lower, api_home):
                 return game.get("gamePk")
 
         return None
+
+
+def is_same_team(our_name: str, mlb_name: str) -> bool:
+    """:func:`_name_matches`, except for two clubs of one city (#2046).
+
+    For the callers that pair a game by BOTH names. The second name was meant to
+    catch a loose first one, and it cannot when both are loose: a Mets at Dodgers
+    game read Yankees at Angels' live chance, because both cities agree.
+    """
+    return _name_matches(our_name, mlb_name) and not two_teams_by_their_own_words(
+        our_name, mlb_name
+    )
 
 
 def _name_matches(our_name: str, mlb_name: str) -> bool:
