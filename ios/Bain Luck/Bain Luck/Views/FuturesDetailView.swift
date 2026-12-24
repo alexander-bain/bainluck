@@ -277,26 +277,20 @@ struct FuturesDetailView: View {
                 ScrollView {
                     Group {
                         if ReleaseSurfaces.isEventPageAtlasEnabled(), !usesLegacySectionsForTest12312 {
-                            // The page readers get. The Related line belongs here, not only in the
-                            // sections below it, which this switch keeps off a reader's phone (#15292).
-                            VStack(alignment: .leading, spacing: 12) {
-                                FuturesAtlasPageView11666(
-                                    market: market,
-                                    marketId: marketId,
-                                    shareMessage: shareMessage,
-                                    onShare: { recordShareOpened() },
-                                    golfTournamentStart: golfTournamentStart(market),
-                                    golfTournamentEnd: golfTournamentEnd(market),
-                                    chartRefreshToken: viewModel.chartRefreshToken,
-                                    representation: viewModel.representation,
-                                    pairedMetricSet: viewModel.pairedMetricSet,
-                                    preloadedPairedImages: pairedPreloadedImages,
-                                    preloadedTimeline: chartPreloadedTimeline,
-                                    lockedOutcomeOrder: viewModel.lockedOutcomeOrder
-                                )
-                                relatedBoardLink15292(market)
-                                    .padding(.horizontal, 16)
-                            }
+                            FuturesAtlasPageView11666(
+                                market: market,
+                                marketId: marketId,
+                                shareMessage: shareMessage,
+                                onShare: { recordShareOpened() },
+                                golfTournamentStart: golfTournamentStart(market),
+                                golfTournamentEnd: golfTournamentEnd(market),
+                                chartRefreshToken: viewModel.chartRefreshToken,
+                                representation: viewModel.representation,
+                                pairedMetricSet: viewModel.pairedMetricSet,
+                                preloadedPairedImages: pairedPreloadedImages,
+                                preloadedTimeline: chartPreloadedTimeline,
+                                lockedOutcomeOrder: viewModel.lockedOutcomeOrder
+                            )
                             .padding(.bottom, Self.bottomClearance(horizontalSizeClass: horizontalSizeClass))
                         } else {
                             VStack(spacing: 0) {
@@ -368,7 +362,6 @@ struct FuturesDetailView: View {
                                     }
 
                                     outcomesSection(market)
-                                    relatedBoardLink15292(market)
                                 }
                                 .padding()
                                 .padding(.bottom, Self.bottomClearance(horizontalSizeClass: horizontalSizeClass))
@@ -427,36 +420,6 @@ struct FuturesDetailView: View {
             pageVisible = false
             viewModel.setVisible(false)
         }
-    }
-
-    /// #15292 — opens the second board Search folded under this one. Nothing is drawn
-    /// when the reply names none.
-    @ViewBuilder
-    private func relatedBoardLink15292(_ market: FuturesMarketDetail) -> some View {
-        if let related = market.relatedBoard {
-            NavigationLink(value: Route.futuresDetail(id: related.id)) {
-                Text(Self.relatedBoardLine15292(related))
-                    .font(.subheadline)
-                    .underline()
-                    .foregroundStyle(DS.textPrimary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("related-board-link")
-        }
-    }
-
-    /// #15292 — the website's words (`RelatedBoardLine.tsx`). No second number, because
-    /// the two boards are never blended, and no venue name. Without a closing date the
-    /// line leaves the date out.
-    static func relatedBoardLine15292(_ board: FuturesRelatedBoardRef) -> String {
-        guard let day = CalendarDeadline.format(board.closes, style: .monthDayYear) else {
-            return "Related: a second board for this player."
-        }
-        return "Related: a second board for this player, closing \(day)."
     }
 
     // MARK: - Hero Section
