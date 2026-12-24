@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import MarketAhead from "@/components/futures/MarketAhead";
 import { API_URL } from "@/lib/api";
 import { detailIdFromHref, parkEventOpenIntent } from "@/lib/event/detailBoot";
@@ -20,6 +20,8 @@ const HOVER_PARKS_PER_MINUTE = 8;
  */
 export default function EventOpenIntent() {
   const [marketId, setMarketId] = useState<number | null>(null);
+  /** The market a resting mouse has read; a second rest on it costs nothing, unless that read failed. */
+  const hoveredMarket = useRef<number | null>(null);
 
   useEffect(() => {
     const anchorFor = (target: EventTarget | null): Element | null => {
@@ -43,7 +45,6 @@ export default function EventOpenIntent() {
 
     let hoverTimer: ReturnType<typeof setTimeout> | undefined;
     let hovered: string | null = null;
-    let marketAhead: number | null = null;
     const hoverStarts: number[] = [];
     const onPointerOver = (e: PointerEvent) => {
       if (e.pointerType !== "mouse") return;
@@ -60,8 +61,8 @@ export default function EventOpenIntent() {
         while (hoverStarts.length && now - hoverStarts[0] > 60_000) hoverStarts.shift();
         if (hoverStarts.length >= HOVER_PARKS_PER_MINUTE) return;
         if (event && parkEventOpenIntent(API_URL, event)) hoverStarts.push(now);
-        if (market && market !== marketAhead) {
-          marketAhead = market;
+        if (market && market !== hoveredMarket.current) {
+          hoveredMarket.current = market;
           setMarketId(market);
           hoverStarts.push(now);
         }
@@ -77,5 +78,9 @@ export default function EventOpenIntent() {
     };
   }, []);
 
-  return marketId ? <MarketAhead marketId={marketId} /> : null;
+  const forget = () => {
+    hoveredMarket.current = null;
+    setMarketId(null);
+  };
+  return marketId ? <MarketAhead marketId={marketId} onFail={forget} /> : null;
 }

@@ -18,17 +18,19 @@ const ROUTE_MS = 400;
 let root: Root;
 let host: HTMLDivElement;
 let asked: string[];
+/** How many of the next reads the server refuses. */
+let refusals: number;
 const realFetch = global.fetch;
 const stay = (e: Event) => e.preventDefault();
 
 /** The market page's own first read, as `app/futures/[id]/page.tsx` makes it (held below). */
 function MarketPage({ marketId }: { marketId: number }) {
-  const { data } = useSWR(
+  const { data, error } = useSWR(
     ["futures-market", marketId, VERIFIED_TITLE],
     () => fetchFuturesMarket(marketId, { representation: VERIFIED_TITLE }),
     { refreshInterval: 0, keepPreviousData: true, revalidateOnFocus: false, revalidateOnReconnect: false },
   );
-  return <h1>{data ? data.name : "Loading"}</h1>;
+  return <h1>{data ? data.name : error ? "Retry" : "Loading"}</h1>;
 }
 const Site = ({ open }: { open: number | null }) => (
   <>
@@ -45,11 +47,13 @@ beforeEach(async () => {
   jest.useFakeTimers({ now: new Date("2026-06-01T12:00:00Z") });
   delete (globalThis as Record<string, unknown>)[EVENT_BOOT_GLOBAL];
   asked = [];
+  refusals = 0;
   global.fetch = jest.fn((url: string) => {
     asked.push(url);
     const id = Number(/futures\/(\d+)/.exec(url)?.[1] ?? 0);
     const body = { id, name: `Market ${id}, read ${reads().length}`, outcomes: [] };
-    const answer = { ok: true, status: 200, headers: { get: () => null }, json: async () => body };
+    const ok = refusals-- <= 0;
+    const answer = { ok, status: ok ? 200 : 503, headers: { get: () => null }, json: async () => (ok ? body : { detail: "busy" }) };
     return new Promise((resolve) => setTimeout(() => resolve(answer), ANSWER_MS));
   }) as unknown as typeof fetch;
   document.body.innerHTML = `
@@ -113,6 +117,60 @@ test("a market seen before opens with its last number, and is read again", async
   expect(host.textContent).toBe("Market 61, read 1");
   await wait(ANSWER_MS + 20); // drawn first, then asked for on the next frame
   expect(host.textContent).toBe("Market 61, read 2");
+});
+
+describe("a read ahead that failed is forgotten", () => {
+  const restAndRead = async (id: string) => {
+    await rest(id);
+    await wait(121); // the mouse has rested long enough: the read starts
+    await wait(ANSWER_MS);
+  };
+
+  test("the page that opens 15 seconds later asks for itself", async () => {
+    refusals = 1;
+    await restAndRead("market");
+    await wait(15_000);
+    await tap("market");
+    await wait(ROUTE_MS);
+    await show(61);
+    await wait(ANSWER_MS);
+    expect(host.textContent).toBe("Market 61, read 2");
+    expect(reads()).toHaveLength(2);
+  });
+
+  test("also when it is opened from the keyboard or an address, without a tap", async () => {
+    refusals = 1;
+    await restAndRead("market");
+    await wait(15_000);
+    await show(61);
+    await wait(ANSWER_MS);
+    expect(host.textContent).toBe("Market 61, read 2");
+  });
+
+  test("and a mouse that rests on it again reads it again", async () => {
+    refusals = 1;
+    await restAndRead("market");
+    await rest("sport");
+    await restAndRead("market");
+    expect(reads()).toHaveLength(2);
+    await rest("sport");
+    await restAndRead("market"); // it is there now: nothing more to ask
+    expect(reads()).toHaveLength(2);
+    await show(61);
+    expect(host.textContent).toBe("Market 61, read 2");
+  });
+
+  test("a page that waits for the read ahead says so when it fails, and can ask again", async () => {
+    refusals = 1;
+    await tap("market");
+    await wait(100);
+    await show(61);
+    await wait(ANSWER_MS);
+    expect(host.textContent).toBe("Retry");
+    await act(async () => { void mutate(["futures-market", 61, VERIFIED_TITLE]); });
+    await wait(ANSWER_MS);
+    expect(host.textContent).toBe("Market 61, read 2");
+  });
 });
 
 test("only the way to a market page costs a read", async () => {
