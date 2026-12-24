@@ -156,6 +156,7 @@ from app.utils.score_source_availability import score_source_unavailable_fields
 from app.utils.event_props_matrix import (
     blend_mean,
     build_during_player_props,
+    live_player_book_is_untradeable,
     live_prop_movements,
 )
 from app.utils.prop_expectation_actual import build_after_player_props
@@ -31831,6 +31832,25 @@ async def _build_game_markets(
     _after_prop_candidates: Optional[list[dict]] = None
     _pregame_mark_by_market_id: dict = {}
     if event_is_live:
+        if sport_key == "basketball_nba":
+            for _row in player_props:
+                _m = market_map.get(_row.get("_market_id"))
+                _oids = _row.get("contributor_outcome_ids") or ()
+                _leg = _source_legs.get(_oids[0]) if len(_oids) == 1 else None
+                _row["_untradeable_live_player_book"] = bool(
+                    _m is not None
+                    and _m.status == "open"
+                    and (
+                        _row.get("_empty_live_player_book")
+                        or (
+                            _leg is not None
+                            and live_player_book_is_untradeable(
+                                getattr(_leg, "current_yes_bid", None),
+                                getattr(_leg, "current_yes_ask", None),
+                            )
+                        )
+                    )
+                )
         _during_prop_candidates = deepcopy(player_props)
     elif event_is_finished:
         _after_prop_candidates = deepcopy(player_props)
@@ -31867,6 +31887,8 @@ async def _build_game_markets(
         is_live=_during_prop_candidates is not None,
         live_movements=_live_prop_movements,
     )
+    for _row in player_props:
+        _row.pop("_untradeable_live_player_book", None)
 
     # 9. Filter out boring player props where neither side is interesting
     # (e.g., "2+ home runs: 98%" — the "over" is a near-certainty)

@@ -194,13 +194,46 @@ def _prop_outcome_id(row: dict) -> int | None:
     return ids[0] if len(ids) == 1 else None
 
 
+def live_player_book_is_untradeable(bid: Any, ask: Any) -> bool:
+    """True when an observed live player-prop book is missing a side or too wide (#16549).
+
+    Distinguishes an **observed empty/wide book** from a **missed read**:
+    - Both ``bid`` and ``ask`` ``None`` → ``False`` (no book evidence stored; do
+      not exclude a source merely because its quote lacked book columns).
+    - Exactly one side ``None`` → ``True`` (one-sided book observed).
+    - Both numeric → ``True`` if either is non-finite/out-of-range, non-positive
+      (no bid / no ask), crossed (``bid > ask``), or ``ask - bid >=
+      FEED_PHANTOM_MIN_SPREAD``.
+    """
+    if bid is None and ask is None:
+        return False
+    if bid is None or ask is None:
+        return True
+    from app.utils.feed_market_quality import FEED_PHANTOM_MIN_SPREAD
+
+    bid_f = _finite_probability(bid)
+    ask_f = _finite_probability(ask)
+    if bid_f is None or ask_f is None:
+        return True
+    if bid_f <= 0.0 or ask_f <= 0.0 or bid_f > ask_f:
+        return True
+    return round(ask_f - bid_f, 10) >= FEED_PHANTOM_MIN_SPREAD
+
+
 def recent_live_prop_readings(
     first: dict,
     second: dict,
     *,
     movements: Mapping[int, bool] | None = None,
 ) -> tuple[dict, ...]:
-    """Use in-game price movement when proved, then the live-odds lag window."""
+    """Use a tradeable live book first, then proved movement, then recency."""
+    first_untradeable = bool(first.get("_untradeable_live_player_book"))
+    second_untradeable = bool(second.get("_untradeable_live_player_book"))
+    if first_untradeable and not second_untradeable:
+        return (second,)
+    if second_untradeable and not first_untradeable:
+        return (first,)
+
     if movements:
         first_move = movements.get(_prop_outcome_id(first))
         second_move = movements.get(_prop_outcome_id(second))
