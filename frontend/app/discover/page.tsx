@@ -72,6 +72,7 @@ import {
 import { keepRoundupsApart } from "@/lib/discover/roundupsApart";
 import { spaceBySport } from "@/lib/discover/spacedOrder";
 import { feedItemHasRenderableContent, collectSuppressedEnvelopes, feedItemCanBeGuessed } from "@/components/discover/utils";
+import { releaseHeldSentences } from "@/components/discover/shared";
 import FirstRunOrientation from "@/components/discover/FirstRunOrientation";
 import SignInToPersonalizeInvite from "@/components/discover/SignInToPersonalizeInvite";
 import {
@@ -1556,6 +1557,7 @@ export default function DiscoverPage() {
   // raises the retry notice. See `runManualRefresh`.
   const handleRefreshFeed = useCallback(async () => {
     trackEvent("feed_refresh", { trigger: "manual", new_items_count: 0 });
+    releaseHeldSentences();
     lastFailureKindRef.current = "page-zero";
     clearFeedUnavailable();
     if (typeof window !== "undefined") {

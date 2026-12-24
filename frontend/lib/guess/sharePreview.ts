@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 
 import { API_URL } from "../api";
+import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "../brandCopy";
+import { getSiteUrl } from "../siteUrl";
 import { cleanDailyNickname, isValidGroupCode } from "./api";
 import { fullPoints } from "./engine";
 import type { GamePack, PackCard } from "./types";
@@ -526,10 +528,14 @@ export function buildGuessShareMetadata(input: {
     rawC: input.rawC,
   });
   const imageUrl = buildGuessShareImageUrl({ challenge, rawDay: input.rawDay });
+  // #16275: Safari's banner opens the app on this same game and group. Only a
+  // group and day that pass their checks go in, never `n`: it is a name someone typed.
+  const appPath = buildGuessSharePageUrl({ rawGroup: input.rawGroup, rawDay: input.rawDay });
 
   return {
     description: shareDescription,
     alternates: { canonical: pageUrl },
+    other: { "apple-itunes-app": smartAppBannerContent(APP_STORE_CAMPAIGNS.banner, `${getSiteUrl()}${appPath}`) },
     robots: { index: false, follow: false },
     openGraph: {
       title: shareTitle,

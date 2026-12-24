@@ -984,7 +984,7 @@ export function feedExpandedContext(item: FeedItem): string {
   return snippet;
 }
 
-const CONTEXT_PREVIEW_CHARS = 145;
+export const CONTEXT_PREVIEW_CHARS = 145;
 
 export function sentencePreview(text: string, maxChars = CONTEXT_PREVIEW_CHARS): string {
   const trimmed = text.trim().replace(/\s+/g, " ");
@@ -993,7 +993,9 @@ export function sentencePreview(text: string, maxChars = CONTEXT_PREVIEW_CHARS):
   if (sentenceEnd >= 64) return trimmed.slice(0, sentenceEnd + 1);
   const cut = trimmed.slice(0, maxChars);
   const wordBoundary = cut.lastIndexOf(" ");
-  return `${cut.slice(0, wordBoundary > 80 ? wordBoundary : maxChars).trim()}...`;
+  // A shorter limit (#14341) still ends on a whole word: "18%" must never read "1...".
+  const earliest = Math.min(80, maxChars * 0.6);
+  return `${cut.slice(0, wordBoundary > earliest ? wordBoundary : maxChars).trim()}...`;
 }
 
 export function getSessionId(): string {

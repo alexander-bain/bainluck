@@ -77,6 +77,29 @@ const LEVEL_OPTIONS = [
   { label: "Hide", value: -1.0 },
 ];
 
+type TeamRelation = UserFavoriteItem["relation_type"];
+
+/**
+ * The saved lists drawn as the one "Your Teams" list (#15323), in the app's
+ * order: `mergedTeamRelationTypes` in PreferencesViewModel.swift. Rivals are not
+ * teams a reader likes, so they stay a list of their own.
+ */
+const TEAMS_LIST: TeamRelation[] = ["follow", "local", "alma_mater"];
+
+/** Each team once, with every one of `lists` it is on: removing a chip has to clear them all. */
+function oneChipPerTeam(favorites: UserFavoriteItem[], lists: TeamRelation[]) {
+  const chips = new Map<number, { team: UserFavoriteItem; relationTypes: TeamRelation[] }>();
+  for (const list of lists) {
+    for (const team of favorites) {
+      if (team.relation_type !== list) continue;
+      const chip = chips.get(team.team_id);
+      if (!chip) chips.set(team.team_id, { team, relationTypes: [list] });
+      else if (!chip.relationTypes.includes(list)) chip.relationTypes.push(list);
+    }
+  }
+  return Array.from(chips.values());
+}
+
 export default function PreferencesPage() {
   usePageTracking({ pageType: 'preferences', pageTitle: 'Preferences' });
   useScrollDepth({ pageType: 'preferences' });
@@ -173,13 +196,8 @@ export default function PreferencesPage() {
 
   const handleRefresh = () => mutatePrefs();
 
-  const followTeams = prefs?.favorites.filter(f => f.relation_type === "follow") ?? [];
-  const followTeamIds = new Set(followTeams.map((t) => t.team_id));
-  const localTeams = (prefs?.favorites.filter(f => f.relation_type === "local") ?? []).filter(
-    (t) => !followTeamIds.has(t.team_id),
-  );
-  const almaMaterTeams = prefs?.favorites.filter(f => f.relation_type === "alma_mater") ?? [];
-  const rivalTeams = prefs?.favorites.filter(f => f.relation_type === "rival") ?? [];
+  const teamChips = oneChipPerTeam(prefs?.favorites ?? [], TEAMS_LIST);
+  const rivalChips = oneChipPerTeam(prefs?.favorites ?? [], ["rival"]);
 
   const renderCategoryRows = (
     categories: { key: string; label: string; emoji: string }[],
@@ -229,24 +247,24 @@ export default function PreferencesPage() {
           </div>
 
           {[
-            { label: "Following", teams: followTeams, variant: "follow" as const, type: "follow" },
-            { label: "Local", teams: localTeams, variant: "default" as const, type: "local" },
-            { label: "Alma maters", teams: almaMaterTeams, variant: "default" as const, type: "alma_mater" },
-            { label: "Rivals", teams: rivalTeams, variant: "rival" as const, type: "rival" },
+            // The section's own heading already says "Your Teams", so the one list needs no second one.
+            { label: null, chips: teamChips, variant: "follow" as const, type: "teams" },
+            { label: "Rivals", chips: rivalChips, variant: "rival" as const, type: "rival" },
           ].map(section => {
-            if (section.teams.length === 0) return null;
+            if (section.chips.length === 0) return null;
             const nameCounts = new Map<string, number>();
-            for (const t of section.teams) {
-              nameCounts.set(t.team_name, (nameCounts.get(t.team_name) ?? 0) + 1);
+            for (const { team } of section.chips) {
+              nameCounts.set(team.team_name, (nameCounts.get(team.team_name) ?? 0) + 1);
             }
             return (
               <div key={section.type} className="mb-3 last:mb-0" data-testid={`teams-group-${section.type}`}>
-                <p className="text-xs text-text-secondary font-medium mb-1.5">{section.label}</p>
+                {section.label && <p className="text-xs text-text-secondary font-medium mb-1.5">{section.label}</p>}
                 <div className="flex flex-wrap gap-1.5">
-                  {section.teams.map(team => (
+                  {section.chips.map(({ team, relationTypes }) => (
                     <TeamChip
-                      key={`${team.team_id}-${section.type}`}
+                      key={team.team_id}
                       team={team}
+                      relationTypes={relationTypes}
                       sportLabel={(nameCounts.get(team.team_name) ?? 0) > 1 ? getTeamRowSportLabel(team.sport_key) : null}
                       variant={section.variant}
                       onRemove={handleRefresh}
@@ -257,7 +275,7 @@ export default function PreferencesPage() {
             );
           })}
 
-          {followTeams.length === 0 && localTeams.length === 0 && almaMaterTeams.length === 0 && rivalTeams.length === 0 && (
+          {teamChips.length === 0 && rivalChips.length === 0 && (
             <div className="text-center py-3">
               <p className="text-xs text-text-secondary mb-2">No teams yet</p>
               <Link
@@ -590,41 +608,44 @@ function InterestRow({
 
 function TeamChip({
   team,
+  relationTypes,
   sportLabel,
-  variant = "default",
+  variant,
   onRemove,
 }: {
   team: UserFavoriteItem;
+  relationTypes: TeamRelation[];
   sportLabel?: string | null;
-  variant?: "default" | "rival" | "follow";
+  variant: "rival" | "follow";
   onRemove: () => void;
 }) {
   const [removing, setRemoving] = useState(false);
 
   const handleRemove = async () => {
     setRemoving(true);
-    try {
-      await removeFavorite(team.team_id, team.relation_type);
-      trackFollowTeam({
-        action: "unfollow",
-        sport: team.sport_key,
-        relation_type: team.relation_type,
-        surface: "preferences",
-      });
-      onRemove();
-    } catch (err) {
-      console.error("Failed to remove:", err);
-    } finally {
-      setRemoving(false);
+    // One list that fails does not keep the team on the others, and the refresh
+    // after them all shows what is really still saved.
+    for (const relationType of relationTypes) {
+      try {
+        await removeFavorite(team.team_id, relationType);
+        trackFollowTeam({
+          action: "unfollow",
+          sport: team.sport_key,
+          relation_type: relationType,
+          surface: "preferences",
+        });
+      } catch (err) {
+        console.error("Failed to remove:", err);
+      }
     }
+    onRemove();
+    setRemoving(false);
   };
 
   const colorClasses =
     variant === "rival"
       ? "bg-red-500/15 text-red-400 border-red-500/30"
-      : variant === "follow"
-      ? "bg-accent-brand/15 text-accent-brand border-accent-brand/30"
-      : "bg-surface-elevated text-text-primary border-surface-border";
+      : "bg-accent-brand/15 text-accent-brand border-accent-brand/30";
 
   return (
     <span
