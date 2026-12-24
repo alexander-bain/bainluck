@@ -18,6 +18,7 @@ from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_ladders import build_ladder_cards
 from app.utils.discover_opening_weekends import build_opening_weekends
 from app.utils.discover_podium import build_podium_cards
+from app.utils.discover_season_totals import build_season_totals
 from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
 
 router = APIRouter()
@@ -25,7 +26,13 @@ _MAX_QUOTES = 8192
 _MAX_CARDS = 12
 
 
-def _quotes(now: datetime, *, extended: bool = False, awards: bool = False):
+def _quotes(
+    now: datetime,
+    *,
+    extended: bool = False,
+    awards: bool = False,
+    seasons: bool = False,
+):
     # One snapshot. Never limit a parent's outcomes, select a representative
     # group_id or collapse venue contracts that share a canonical market key.
     name = func.lower(Market.name)
@@ -63,6 +70,17 @@ def _quotes(now: datetime, *, extended: bool = False, awards: bool = False):
             ),
         ),
     )
+    totals = and_(
+        seasons,
+        Market.source == "kalshi",
+        Market.category == "championship",
+        Market.market_type == "field",
+        Market.mutually_exclusive.is_(False),
+        or_(
+            Market.external_id.like("KXNBAWINS-%"),
+            Market.external_id.like("KXNHLSEASONPTS-%"),
+        ),
+    )
     openings = and_(
         extended,
         Market.source == "polymarket",
@@ -83,6 +101,7 @@ def _quotes(now: datetime, *, extended: bool = False, awards: bool = False):
             Market.resolution_date,
             Market.expiration_time,
             Outcome.id.label("outcome_id"),
+            Outcome.external_id.label("outcome_external_id"),
             Outcome.name.label("outcome_name"),
             Outcome.current_probability,
             Outcome.current_yes_bid,
@@ -101,13 +120,19 @@ def _quotes(now: datetime, *, extended: bool = False, awards: bool = False):
             or_(Market.expiration_time.is_(None), Market.expiration_time > now),
             Market.market_metadata[VENUE_SETTLED_KEY].astext.is_(None),
             Market.market_metadata[BOOK_REFUSED_KEY].astext.is_(None),
-            or_(fields, ladders, openings),
+            or_(fields, ladders, openings, totals),
         )
         .limit(_MAX_QUOTES + 1)
     )
 
 
-def _cards(quotes, now: datetime, *, include_awards: bool = False) -> list[dict]:
+def _cards(
+    quotes,
+    now: datetime,
+    *,
+    include_awards: bool = False,
+    include_seasons: bool = False,
+) -> list[dict]:
     if len(quotes) > _MAX_QUOTES:
         # A partial result could omit a favorite or make a crossed curve look valid.
         return []
@@ -139,6 +164,7 @@ def _cards(quotes, now: datetime, *, include_awards: bool = False) -> list[dict]
         parent["outcomes"].append(
             {
                 "id": q["outcome_id"],
+                "external_id": q.get("outcome_external_id"),
                 "name": q["outcome_name"],
                 "last_updated": q["last_updated"],
                 **{
@@ -168,7 +194,8 @@ def _cards(quotes, now: datetime, *, include_awards: bool = False) -> list[dict]
     # Keep split quarters distinct. Show the nearest settlement in each family first.
     awards = build_award_counts(rows, as_of=now) if include_awards else []
     families = (podium, scores, revenue, views, openings, awards)
-    for card in chain.from_iterable(families):
+    seasons = build_season_totals(rows, as_of=now) if include_seasons else []
+    for card in chain.from_iterable((*families, seasons)):
         ids = card.get("market_ids") or [row["market_id"] for row in card["rows"]]
         markets = [parents[card["source"], mid] for mid in ids]
         if card["kind"] == "podium":
@@ -182,15 +209,21 @@ def _cards(quotes, now: datetime, *, include_awards: bool = False) -> list[dict]
             for k in ("expiration_time", "resolution_date")
             if m[k] is not None
         ).isoformat()
-        if card["kind"] == "award_count":
+        if card["kind"] in ("award_count", "season_total"):
             card["expires_at"] = min(card["expires_at"], card.pop("event_cutoff"))
+        if card["kind"] == "season_total":
+            # Builder already stamped the contiguous interval used for pricing.
+            continue
         stamps = [instant(o["last_updated"]) for m in markets for o in m["outcomes"]]
         card["oldest_quote"] = min(stamps).isoformat() if all(stamps) else None
     for family in families:
         family.sort(key=lambda c: c["expires_at"])
-    return [card for batch in zip_longest(*families) for card in batch if card][
+    cards = [card for batch in zip_longest(*families) for card in batch if card][
         :_MAX_CARDS
     ]
+    # Reserve up to two extra slots. Preserve the initial trio and never
+    # displace a comparison that a previous client would see.
+    return cards[:3] + seasons + cards[3:]
 
 
 @router.get("/comparisons")
@@ -201,6 +234,7 @@ async def discover_comparisons(
     kit: bool = False,
     extended: bool = False,
     awards: bool = False,
+    seasons: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -212,13 +246,24 @@ async def discover_comparisons(
         if not await _check_admin_auth(None, request, db):
             raise HTTPException(status_code=403, detail="Admin authentication required")
         response.headers["Cache-Control"] = "private, no-store"
-    # Older shelves cannot render integer awards or extended comparisons.
+    # Only send the card kinds the requesting shelf can render.
+    include_seasons = extended and seasons
     include_awards = extended and awards
     result = await db.execute(
-        _quotes(datetime.now(UTC), extended=extended, awards=include_awards)
+        _quotes(
+            datetime.now(UTC),
+            extended=extended,
+            awards=include_awards,
+            seasons=include_seasons,
+        )
     )
     now = datetime.now(UTC)
-    cards = _cards(result.mappings().all(), now, include_awards=include_awards)
+    cards = _cards(
+        result.mappings().all(),
+        now,
+        include_awards=include_awards,
+        include_seasons=include_seasons,
+    )
     if public:
         ttl = min(
             [60]

@@ -4,6 +4,7 @@ import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { readerStamp } from "@/lib/readerClock";
 import styles from "./comparisons.module.css";
 import { AwardCountCard, type AwardCount } from "./AwardCountCard";
+import { SeasonTotalsCard, type SeasonTotal } from "./SeasonTotalsCard";
 
 type Base = {
   source: "kalshi" | "polymarket";
@@ -33,7 +34,7 @@ type Ladder = Base & {
   | { measure: "peak daily youtube views"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
   | { measure: "revenue"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
 );
-export type Comparison = Podium | Ladder | OpeningWeekend | AwardCount;
+export type Comparison = Podium | Ladder | OpeningWeekend | AwardCount | SeasonTotal;
 
 export function comparisonId(card: Comparison) {
   const ids = "market_ids" in card ? card.market_ids : card.rows.map(row => row.market_id);
@@ -170,7 +171,7 @@ function LadderChart({ card }: { card: Ladder }) {
   );
 }
 
-function heading(card: Exclude<Comparison, AwardCount>) {
+function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
   if (card.kind === "podium") {
     return { Icon: ListOrdered, section: "Podium", title: card.title,
       detail: "Chance of finishing first, second or third." };
@@ -193,6 +194,7 @@ function heading(card: Exclude<Comparison, AwardCount>) {
 
 export function ComparisonCard({ card }: { card: Comparison }) {
   if (card.kind === "award_count") return <AwardCountCard card={card} />;
+  if (card.kind === "season_total") return <SeasonTotalsCard card={card} />;
   const { Icon, section, title, detail } = heading(card);
   const oldest = card.oldest_quote ? new Date(card.oldest_quote) : null;
   return (

@@ -114,11 +114,12 @@ def test_sql_preserves_sibling_contracts_and_filters_closed_markets():
             group_id, canonical_market_key, external_id)""")
         db.exec_driver_sql("""CREATE TABLE futures_outcomes (
             market_id, id, name, current_probability, current_yes_bid, current_yes_ask,
-            last_updated, is_winner, resolution_source)""")
+            last_updated, is_winner, resolution_source, external_id)""")
         inserted = set()
         for q in (
             podium()
             + list(globe_quotes())
+            + season_quotes()
             + [
                 dict(q, id=q["id"] + 10, outcome_id=q["outcome_id"] + 100)
                 for q in daily_views()
@@ -127,7 +128,7 @@ def test_sql_preserves_sibling_contracts_and_filters_closed_markets():
             if q["id"] not in inserted:
                 db.exec_driver_sql(
                     """INSERT INTO futures_markets VALUES
-                    (?, ?, ?, 'kalshi', ?, 'open', ?, '2030-01-11T00:00:00Z',
+                    (?, ?, ?, 'kalshi', ?, 'open', ?, ?,
                      NULL,NULL,NULL,NULL,7,'shared',?)""",
                     (
                         q["id"],
@@ -135,18 +136,20 @@ def test_sql_preserves_sibling_contracts_and_filters_closed_markets():
                         q["market_type"],
                         q["category"],
                         q["mutually_exclusive"],
+                        q["resolution_date"].isoformat(),
                         q.get("external_id"),
                     ),
                 )
                 inserted.add(q["id"])
             db.exec_driver_sql(
                 """INSERT INTO futures_outcomes VALUES
-                (?, ?, ?, ?,NULL,NULL,NULL,0,NULL)""",
+                (?, ?, ?, ?,NULL,NULL,'2029-12-31T23:59:00Z',0,NULL,?)""",
                 (
                     q["id"],
                     q["outcome_id"],
                     q["outcome_name"],
                     float(q["current_probability"]),
+                    q.get("outcome_external_id"),
                 ),
             )
 
@@ -163,6 +166,18 @@ def test_sql_preserves_sibling_contracts_and_filters_closed_markets():
         assert expanded[2]["measure"] == "golden_globe_wins"
         assert [r["market_id"] for r in expanded[2]["rows"]] == ["21", "22", "23"]
         assert preview[1]["measure"] == "peak daily youtube views"
+
+        latest = feed._cards(
+            db.execute(feed._quotes(NOW, extended=True, awards=True, seasons=True))
+            .mappings()
+            .all(),
+            NOW,
+            include_awards=True,
+            include_seasons=True,
+        )
+        assert latest[:-1] == expanded
+        assert latest[-1]["measure"] == "nba_wins"
+        assert latest[-1]["expires_at"] == "2030-01-01T23:59:00+00:00"
 
         def read():
             return feed._cards(db.execute(feed._quotes(NOW)).mappings().all(), NOW)
@@ -437,3 +452,63 @@ def test_awards_require_client_support_and_end_before_late_settlement(monkeypatc
         assert response.headers["Cache-Control"].endswith("s-maxage=15")
         clock.now.return_value = cutoff
         assert client.get(path).json() == {"cards": []}
+
+
+def season_quotes():
+    return [
+        dict(
+            q,
+            external_id=f"KXNBAWINS-30{code}",
+            category="championship",
+            market_type="field",
+            resolution_date=datetime(2030, 5, 8, tzinfo=UTC),
+            outcome_external_id=f"KXNBAWINS-30{code}-{n}",
+            outcome_name=f"{n}+ wins",
+            current_probability=p,
+        )
+        for mid, (code, team) in enumerate(
+            [("BOS", "Boston"), ("DAL", "Dallas"), ("DEN", "Denver")], 31
+        )
+        for n, p, q in zip(
+            (45, 50, 55),
+            (0.93, 0.52, 0.16),
+            quotes(mid, f"Pro Basketball: {team} Total Wins"),
+            strict=True,
+        )
+    ]
+
+
+def test_season_totals_require_capability_and_respect_earliest_expiry(monkeypatch):
+    app = FastAPI()
+    app.include_router(feed.router)
+    monkeypatch.delenv("NEXT_PUBLIC_DISCOVER_COMPARISONS", raising=False)
+    owner = AsyncMock(return_value=False)
+    monkeypatch.setattr("app.routes.admin_utils._check_admin_auth", owner)
+    rows = season_quotes()
+    close = NOW + timedelta(seconds=11)
+    rows[0]["expiration_time"] = close
+    stamp = NOW - timedelta(minutes=10)
+    rows[-1]["last_updated"] = stamp
+    result = Mock()
+    result.mappings.return_value.all.return_value = rows
+    db = Mock(execute=AsyncMock(return_value=result))
+    app.dependency_overrides[feed.get_db] = lambda: db
+    clock = Mock(spec=datetime)
+    clock.now.return_value = NOW
+    monkeypatch.setattr(feed, "datetime", clock)
+    with TestClient(app) as client:
+        path = "/comparisons?kit=1&extended=1&seasons=1"
+        assert client.get(path).status_code == 403
+        db.execute.assert_not_awaited()
+        owner.return_value = True
+        for suffix in ("&extended=1&awards=1", "&seasons=1"):
+            assert client.get("/comparisons?kit=1" + suffix).json() == {"cards": []}
+        response = client.get(path)
+        assert response.headers["Cache-Control"] == "private, no-store"
+        (card,) = response.json()["cards"]
+        assert card["oldest_quote"] == stamp.isoformat()
+        assert card["expires_at"] == close.isoformat()
+        clock.now.return_value = close
+        assert client.get(path).json() == {"cards": []}
+    rows[0]["resolution_source"] = "venue"
+    assert not feed._cards(rows, NOW, include_seasons=True)
