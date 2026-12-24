@@ -3,7 +3,9 @@
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { preloadFirebaseAuth } from "@/lib/firebase";
+import { signInFromMoment } from "@/lib/accountAnswer";
 import type { AccountPitchMoment } from "@/lib/accountPitchMoments";
+import { recordAccountAnswer } from "@/lib/funnelCount";
 
 export interface AccountPitchCardProps {
   moment: AccountPitchMoment;
@@ -78,15 +80,18 @@ export default function AccountPitchCard({
         {ACCOUNT_PITCH_BROWSER_NOTICE}
       </p>
       <div className="mt-4 flex flex-col gap-2.5">
-        <Button onClick={() => void onSignInGoogle()} className="w-full">
+        <Button onClick={() => void signInFromMoment(moment, onSignInGoogle)} className="w-full">
           Continue with Google
         </Button>
-        <Button onClick={() => void onSignInApple()} className="w-full">
+        <Button onClick={() => void signInFromMoment(moment, onSignInApple)} className="w-full">
           Continue with Apple
         </Button>
         <button
           type="button"
-          onClick={onDismiss}
+          onClick={() => {
+            recordAccountAnswer(moment, "no");
+            onDismiss();
+          }}
           data-testid="account-pitch-not-now"
           className="min-h-[44px] w-full rounded-lg px-3 py-2 text-sm font-semibold text-accent-brand hover:bg-surface-elevated transition-colors"
         >
