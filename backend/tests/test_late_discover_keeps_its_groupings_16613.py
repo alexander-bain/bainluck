@@ -209,6 +209,19 @@ async def test_and_without_a_spare_it_says_that_it_could_not_load(
     assert rig.remembered == rig.published == []
 
 
+async def test_a_finished_page_with_nothing_on_it_stays_empty(monkeypatch, rig):
+    """Nothing to show is an answer of its own, also when a spare is there."""
+    _complete, _redis, redis, _key = await _durable_copy_after_a_complete_build(
+        monkeypatch, [_upcoming(i) for i in PLAIN_IDS]
+    )
+    body = (
+        await _get(monkeypatch, _StageSession([]), redis, path=WITH_GROUPINGS)
+    ).json()
+
+    assert body["items"] == []
+    assert body["cache"]["status"] not in ("last_good", "unavailable")
+
+
 async def test_the_sports_page_still_shows_its_games_without_its_questions(
     monkeypatch, rig
 ):
