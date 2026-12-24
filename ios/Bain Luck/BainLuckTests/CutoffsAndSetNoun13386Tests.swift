@@ -332,9 +332,6 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
     /// Reads 8.5 pt initials inside the rendered 22 pt colored circle badges on the left column
     /// by detecting each colored circle band (`x: 5%..16%`) and reading its original pixels
     /// on a padded canvas at 4x scale. Binarizing the glyphs made Vision read PHI as PHIR.
-    /// Each badge is read as it is drawn and once more with light and dark swapped, and both
-    /// readings count: in dark appearance the letters are black on a lighter colour (#13764),
-    /// and Vision misses some of those that a person reads without trouble.
     private func recognizeBadgeTokens(in image: UIImage) throws -> Set<String> {
         let cg = try XCTUnwrap(image.cgImage)
         let w = cg.width, h = cg.height
@@ -413,50 +410,24 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
             uCtx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
             uCtx.interpolationQuality = .high
             uCtx.draw(badge, in: CGRect(x: pad, y: pad, width: bw * upscale, height: bh * upscale))
-            func read(_ picture: CGImage?) throws {
-                guard let picture else { return }
-                let req = VNRecognizeTextRequest()
-                req.recognitionLevel = .accurate
-                req.usesLanguageCorrection = false
-                req.automaticallyDetectsLanguage = false
-                req.recognitionLanguages = ["en-US"]
-                try VNImageRequestHandler(cgImage: picture, options: [:]).perform([req])
-                let raw = (req.results ?? [])
-                    .compactMap { $0.topCandidates(1).first?.string }
-                    .joined()
-                    .uppercased()
-                let normalized = String(raw.map { cyrillicToLatin[$0] ?? $0 })
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !normalized.isEmpty {
-                    found.insert(normalized)
-                }
+            guard let uCG = uCtx.makeImage() else { continue }
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            req.automaticallyDetectsLanguage = false
+            req.recognitionLanguages = ["en-US"]
+            try VNImageRequestHandler(cgImage: uCG, options: [:]).perform([req])
+            let raw = (req.results ?? [])
+                .compactMap { $0.topCandidates(1).first?.string }
+                .joined()
+                .uppercased()
+            let normalized = String(raw.map { cyrillicToLatin[$0] ?? $0 })
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !normalized.isEmpty {
+                found.insert(normalized)
             }
-            try read(uCtx.makeImage())
-            try read(lightAndDarkSwapped(uCtx))
         }
         return found
-    }
-
-    /// The badge as light appearance would draw it: white letters on a deep disc. The disc has a
-    /// colour and its letters, black or white, have none, so a point turns as white as it is colourless.
-    private func lightAndDarkSwapped(_ context: CGContext) -> CGImage? {
-        guard let data = context.data else { return nil }
-        let size = context.bytesPerRow * context.height
-        let bytes = data.bindMemory(to: UInt8.self, capacity: size)
-        func colourfulness(_ i: Int) -> Int {
-            let r = Int(bytes[i]), g = Int(bytes[i + 1]), b = Int(bytes[i + 2])
-            return max(r, max(g, b)) - min(r, min(g, b))
-        }
-        var strongest = 0
-        for i in stride(from: 0, to: size, by: 4) { strongest = max(strongest, colourfulness(i)) }
-        guard strongest > 40 else { return nil }
-        for i in stride(from: 0, to: size, by: 4) {
-            let disc = colourfulness(i) * 255 / strongest
-            for channel in i..<(i + 3) {
-                bytes[channel] = UInt8((255 * (255 - disc) + Int(bytes[channel]) / 2 * disc) / 255)
-            }
-        }
-        return context.makeImage()
     }
 
     func testRenderedPagesZeroTruncationAndOptionalCaptures() throws {
@@ -863,39 +834,6 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
             FuturesAtlasHeadlineCard192A.resolvedBadgeInitials(for: "Minnesota Wild", outcomeId: 3, timelineOutcomes: fallbackMeta),
             "MW"
         )
-    }
-
-    /// Two readings must not make the badge check below blind. In the app's own colours and letter
-    /// ink, four badges are read; a disc without its letters is missed, and so is a disc with
-    /// another team's letters (#13764).
-    func testABadgeWithoutItsLettersOrWithOtherLettersIsStillMissed() throws {
-        let expected = ["LAD", "MIL", "SD", "NYY"]
-        for scheme in [ColorScheme.light, ColorScheme.dark] {
-            func missed(whenDrawn drawn: [String]) throws -> [String] {
-                let column = VStack(alignment: .leading, spacing: 16) {
-                    ForEach(Array(drawn.enumerated()), id: \.offset) { index, letters in
-                        let disc = Color(hex: EvolutionOutcomeColour.markHex(nil, index: index, colorScheme: scheme))
-                        let ink = scheme == .dark
-                            ? TeamLogoView.initialsBackdropFill(for: disc, isDarkAppearance: true)
-                            : Color.white
-                        Text(letters)
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(ink)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(disc))
-                    }
-                }
-                .padding(.leading, 30)
-                .padding(.vertical, 16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(scheme == .dark ? Color.black : Color.white)
-                let tokens = try recognizeBadgeTokens(in: renderAndOCR(column, width: 390, scheme: scheme).image)
-                return expected.filter { !tokens.contains($0) }
-            }
-            XCTAssertEqual(try missed(whenDrawn: expected), [], "All four letters are drawn, \(scheme)")
-            XCTAssertEqual(try missed(whenDrawn: ["LAD", "", "SD", "NYY"]), ["MIL"], "A disc without its letters, \(scheme)")
-            XCTAssertEqual(try missed(whenDrawn: ["LAD", "MIA", "SD", "NYY"]), ["MIL"], "Another team's letters, \(scheme)")
-        }
     }
 
     func testRenderedServedBadgeAbbreviationsAt390LightAndDark() throws {

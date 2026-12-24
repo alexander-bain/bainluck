@@ -1,0 +1,552 @@
+{
+"master": "a12041d44c76b44825ba89ac85ad38e13a2cbd3f",
+"pulls": [
+"16464"
+],
+"heads": {
+"16464": "72a187baf2c2eb98f563c8455a927bfaa2bb7f4a"
+},
+"files": {
+"ios/Bain Luck/Bain Luck/Bain_LuckApp.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/CardContextMenu.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/ChartScaleRule201.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/EventAtlasCricketCards11666.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/EventPropsMatrixView.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/EvolutionChartView.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/FuturesAtlasPresentation11666.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Components/LadderCardView.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Intents/IntentRouteCloser10873.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Models/GroupingMachineryModels12288.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Models/LiveCollections16165.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Services/ContainerHubService.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Services/NavigationCoordinator.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Spotlight/SpotlightHooks10874.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Utilities/DiscoverCardVisuals.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Utilities/EventPropsMatrixSelection.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Utilities/SetShareSheetPresenter13103.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Utilities/ShareURLs.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/ContainerHubViewModel.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Views/ContainerHubView.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Views/DiscoverView.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Views/SharedLinkArrivalView212A.swift": [
+"16464"
+],
+"ios/Bain Luck/Bain Luck/Views/TeamDetailView.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/BadgeLettersResolveTeamColourThroughTheFloor7036Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/ContainerHubNavigationTests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/ContainerHubServiceTests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/CutoffsAndSetNoun13386Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/DarkTeamInk13764Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/DiscoverCachedPhotoFlash13670Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/DiscoverGroupBanner12840Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/DiscoverGroupedCardsSwipeAndActionBar14193Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/EventPropsMatrix10236Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/EvolutionChartMarksResolveTeamColourThroughTheFloor7036Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/IntentRouteCloser10873Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/OutgoingShareURLAndAnalytics14758Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/Ruling201ChartScaleAndHeaderTests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/SetShareButton13103Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/TextSitesResolveTeamColourThroughTheFloor7036Tests.swift": [
+"16464"
+],
+"ios/Bain Luck/BainLuckTests/UniversalLinkCollections13103Tests.swift": [
+"16464"
+]
+},
+"baseline": "c930ce4e4690d0a7c5f82e53f091bc518371daa3",
+"variants": [],
+"full": "30d335f25e4ecbabe2dd3359b158e631e6e131a7",
+"suspects": [],
+"new": [],
+"core": [],
+"wide": [],
+"pics": [
+"SweepPicOBadgeTests"
+],
+"extra": [
+{
+"sha": "e2f7bd0920838c551e5eda343eca12d03b72cb43",
+"key": "alone16464",
+"name": "plain master with only #16464 at 72a187baf2",
+"classes": [],
+"need_minutes": 8,
+"mac": false,
+"pics": [],
+"pics_minutes": 6,
+"shots": "after",
+"groups": null,
+"leave_minutes": 0,
+"first": null,
+"first_minutes": 7,
+"env": null,
+"baseline_of": null,
+"group_minutes": null,
+"sets": [
+{
+"name": "myalone-known",
+"each": true,
+"classes": [
+"MyStuffTeamFuturesFailure13552Tests"
+],
+"minutes": 3,
+"leave": 3,
+"allow": 300,
+"env": {
+"TEST_RUNNER_EXPORT_MYSTUFF_FAIL_13552_DIR": "/tmp/sweep1223/out"
+},
+"shots": "myalone"
+},
+{
+"name": "badge",
+"classes": [
+"CutoffsAndSetNoun13386Tests"
+],
+"minutes": 5,
+"leave": 3,
+"allow": 300,
+"each": true
+},
+{
+"name": "badge-pictures",
+"each": true,
+"classes": [
+"SweepPicOBadgeTests"
+],
+"minutes": 2,
+"leave": 3
+},
+{
+"name": "own",
+"classes": [
+"BadgeLettersResolveTeamColourThroughTheFloor7036Tests",
+"ContainerHubNavigationTests",
+"ContainerHubServiceTests",
+"DiscoverCachedPhotoFlash13670Tests",
+"DiscoverGroupBanner12840Tests",
+"DiscoverGroupedCardsSwipeAndActionBar14193Tests",
+"EventPropsMatrix10236Tests",
+"EvolutionChartMarksResolveTeamColourThroughTheFloor7036Tests",
+"IntentRouteCloser10873Tests",
+"OutgoingShareURLAndAnalytics14758Tests",
+"Ruling201ChartScaleAndHeaderTests",
+"SetShareButton13103Tests",
+"TextSitesResolveTeamColourThroughTheFloor7036Tests",
+"UniversalLinkCollections13103Tests",
+"DarkTeamInk13764Tests"
+],
+"minutes": 3.0133333333333336,
+"leave": 3,
+"allow": 300,
+"each": true
+},
+{
+"name": "failedbefore",
+"classes": [
+"DailyGame12619Tests",
+"FirstRunChecklist364ATests",
+"FuturesDetailLargerText12312Tests",
+"GameCardAX5Layout466ATests",
+"GroupingMachinery12288Tests",
+"MyStuffPinnedStability14337Tests",
+"NoGamblingPropVerdictWords488Tests",
+"SearchFamiliesAndSets14657Tests",
+"WalkRoundTwoStress14341Tests"
+],
+"minutes": 14.025000000000002,
+"leave": 3,
+"allow": 300,
+"each": true
+},
+{
+"name": "fresh",
+"classes": [
+"AForecastFigureIsReadWhole9483Tests",
+"AHubGameOpensItsQuestionsThroughTheGamePage10146Tests",
+"ALadderDeltaTagNamesTheRung4838Tests",
+"AboutAndBugReportAreLinkableTests",
+"AboutFoldPercentageMeans14343Tests",
+"AboutPictureCredits195ATests",
+"AboutStartExploringOpensDiscoverTests",
+"AdaptiveDarkMode108Tests",
+"AfterPropsQuoteEligibility10237Tests",
+"AnonymousFunnelCounts608ATests",
+"AppIconChoice423ATests",
+"BrowseAX5Cutoff13732Tests",
+"BrowseHoldStill14341Tests",
+"Call314AbsentCardTests",
+"ChartEdgeAwayLabel11548Tests",
+"ChecklistAutoTick14325Tests",
+"ContainerHubContractTests",
+"ContainerHubTwoColumnIPad13417Tests",
+"DailyDeepLinkGated12601Tests",
+"DailyGameIPadMacSidebar14822A2Tests",
+"DailyGameMorningReminderBadge15314Tests",
+"DatedGroupInvitationTests",
+"DiscoverAndSportsRetryBannerHoldStill14341Tests",
+"DiscoverCleanups13644Tests",
+"DiscoverIPadPortraitTwoColumns13914Tests",
+"DiscoverRoundupVerticalDrag14193Tests",
+"DiscoverSwipeDoesNotOpenCard13668Tests",
+"DivisionRaceFourTeams441A13777Tests",
+"DuelBarDiscoverCard13551Tests",
+"ErrorVsEmptyFollowup14653Tests",
+"EventAtlasCricketCards11666Tests",
+"EventDetailStackBudget12278Tests",
+"EventPropsMatrixFinalSheet10486Tests",
+"EventPropsMatrixFocusReturn10236Tests",
+"EventPropsMatrixMounted10236Tests",
+"EventShareButton44pt11177Tests",
+"EvolutionPaletteLeadingHuesAreDistinct9380Tests",
+"FinishedCardPregameColors13667Tests",
+"FirstWeekTelemetry13261Tests",
+"FollowAndMyStuff295ATests",
+"FuturesListHoldStill14341Tests",
+"GameAlertsDeviceSync13082Tests",
+"GameAlertsPreference13083Tests",
+"GameContinuationTests",
+"GamePageRulings492to494Tests",
+"GridCellStateReachesTheRung7557Tests",
+"HeadlineNeverTruncates12822Tests",
+"KitCardStandInSwitch366BTests",
+"LargerTextMainScreens12312Tests",
+"LargestTextUncappedChecklistAndDivision13662Tests",
+"LargestTextWeekSweepAX5Tests",
+"LeagueGridHoldStill14341Tests",
+"LeaguePageTitle13662Tests",
+"LeaguePregameRenderedPercent14198Tests",
+"LeagueTitleAX5Cutoff13734Tests",
+"LiveActivityPushStart254ATests",
+"LiveCardColumns15961Tests",
+"LockScreenProjectedFinal14525Tests",
+"MacKeyboardSelection10878Tests",
+"MachineryCardHeroImage13304Tests",
+"MachinerySingleSectionLabel13234Tests",
+"MarketChartBackgroundHistory14465Tests",
+"MarketMapVerdictSizeTests",
+"MatchupSlateCardWidth13501Tests",
+"MyStuffTeamFuturesFailure13552Tests",
+"Now23LiveCollectionsReaderTests",
+"OscarsHubOrder14227Tests",
+"OscarsPairedSurfaces12577Tests",
+"PreferencesEditFollow14217Tests",
+"PreferencesUnifiedTeamsCall277_15323Tests",
+"PreferencesUniqueTeamCount15323Tests",
+"ProjectedFinalPair240ATests",
+"ProjectedFinalPregameParity12889Tests",
+"PropVerdictRenderCapture488Tests",
+"PropsGridSaysPropLine10877Tests",
+"RelatedFuturesLargerText12312Tests",
+"RowInitialsFallback387ATests",
+"SayWhatHappened14911Tests",
+"SearchInBainLuck10873Tests",
+"SiriTeamPhrases208BTests",
+"SoccerSettledDrawChart11449Tests",
+"SoccerThreeLineCharts211ATests",
+"SportCategoryHoldStill14341Tests",
+"SportsDayRow14515Tests",
+"SportsLeagueHeadings401BTests",
+"SportsPinStability13669Tests",
+"SportsReturnPinAndFooterHoldStill14341Tests",
+"SportsShelfAndPlayoffGridLink14633Tests",
+"SportsShorterRows13013Tests",
+"SportsTabAllGames15300Tests",
+"SportsTabIPadWidth13869Tests",
+"StoryContinuationTests",
+"TeamDetailFuturesHonestState13604Tests",
+"TeamDivisionRaceWebParity9368Tests",
+"TeamGameRowWebParity6444Tests",
+"TeamPageFuturesFastCut12823Tests",
+"TeamPageHoldStill14341Tests",
+"TeamPageIsReachableByURL6444Tests",
+"TeamPathDivisionRankAgreesWithTheRace10234Tests",
+"TelemetryConsentTests",
+"ThemeCollectionReaderTests",
+"TournamentCardPresentationTests",
+"TwoColumnVoiceOverOrderTests",
+"UnifiedHeadlineContactSheetGuard199Tests",
+"UniversalLinks12028Tests",
+"UnknownFormFallback13551Tests",
+"WidgetAndAlertTelemetry13261Tests"
+],
+"minutes": 44.3625,
+"leave": 3,
+"allow": 300
+},
+{
+"name": "slow",
+"classes": [
+"NoRuledWordsAndVoiceOverParity14701Tests"
+],
+"minutes": 11,
+"leave": 3,
+"allow": 600,
+"each": true
+},
+{
+"name": "light",
+"classes": [
+"AControlThatChangesNothingIsAbsent9140Tests",
+"ACountdownChipKeepsAgeing7019Tests",
+"AFuturesChartSaysWhatItObserved7077Tests",
+"AHeldSteadyChartSaysUnchanged10141Tests",
+"ANullChangeIsNotSpokenAsUnchanged7285Tests",
+"APullOnDiscoverCompletesAndSaysSo7074Tests",
+"AReaderCanScrollPastTheChart6705Tests",
+"ARefreshDoesNotUndoASwipe5951Tests",
+"ARefreshReportsItsOwnOutcome7170Tests",
+"ASparseWindowKeepsItsRangeControls7350Tests",
+"AStaleLivePropIsNotACurrentChance10236Tests",
+"AUFCCardOpensThatFightCard6667Tests",
+"AboutApprovedCopy12672Tests",
+"AmazingHeadlinesOvernight4Tests",
+"AnOpenSheetsAgeKeepsCounting10973Tests",
+"BrowseHidesTheChallengeTile6445Tests",
+"CalendarICS10880Tests",
+"Call314SettledMarketTests",
+"CandidateGroupedCardsSat3Tests",
+"CentralPercentRuleUpperAndLowerTests",
+"ChartScaleRule12750Tests",
+"ChartTableSumsTo100_8109Tests",
+"ChecklistFirstWeekEvents13261Tests",
+"CollegeSchoolNames194ATests",
+"ContainerHubTransientRetry108Tests",
+"ContainerHubUnavailable15454Tests",
+"ContainerHubViewModelTests",
+"DailyGameGroupBoard12619Tests",
+"DailyGameMorningReminder14725Tests",
+"DailyGameOfflineDotBadgeJob3Tests",
+"DailyGameTabAndBadge624A625ATests",
+"DifferentiateWithoutColor12317Tests",
+"DiscoverCategoryTests",
+"DiscoverClientFilterFloorTests",
+"DiscoverCollectionFeed9653Tests",
+"DiscoverContinuationSectionsTests",
+"DiscoverCooldownMonoculture5951Tests",
+"DiscoverFeedReconcileTests",
+"DiscoverFuturesHeroArtTests",
+"DiscoverGroupedLooks12642Tests",
+"DiscoverInitialLoadLifetime10094Tests",
+"DiscoverRightSwipeAndLikeHeart420DTests",
+"DiscoverShortPageRefill6444Tests",
+"DiscoverSingleGameCard190CTests",
+"DiscoverSpacingTests",
+"DiscoverSportsNegativesExact9648Tests",
+"DiscoverStableDeck14228Tests",
+"DiscoverSwipeTests",
+"DiscoverThemeCollectionEntry9925Tests",
+"DiscoverViewModelPaginationTests",
+"EventPageTeamLinks14201Tests",
+"EventSportHeadlines12472Tests",
+"EveryLinkLandsTests",
+"EvolutionChartContinuousLine14238Tests",
+"EvolutionChartDateLabels108Tests",
+"EvolutionChartQuietStretchIsAGap11184Tests",
+"EvolutionMaximumTextDatesAndNames4445And8429Tests",
+"FineAndTennisHeadlinesOvernight5Tests",
+"FirstRunBoostCapAndExpiry405ATests",
+"FooterRefreshSaysWhatItIsDoing1472Tests",
+"FuturesAgeAndCanonicalHistory12633Tests",
+"FuturesAtlasPresentation11666Tests",
+"FuturesDetailSumsTo100_8097Tests",
+"GuestSwipeNoSheetCall7114193Tests",
+"HeaderStyleTitleCaseSat4Tests",
+"IPadAndMacPassSat7Tests",
+"InlineGuessSlotsAreGated7075Tests",
+"LabelerDailyReminder14562Tests",
+"LargeTextNoCutoffs14200Tests",
+"LaunchRigContractTests",
+"LiveCardColumns204CTests",
+"LivePregameLineColours213A214A1Tests",
+"MLBHeadlinesSat2DTests",
+"MacMainWindow10878Tests",
+"MacReadingPlace10878Tests",
+"MacSearchResultActions10878Tests",
+"MachineryProposalControls14353Tests",
+"MarketRefreshHoldStill14341Tests",
+"MemoizedPresentationTests",
+"NBAHeadlinesSat2ATests",
+"NCAABHeadlinesSat2CTests",
+"NCAAFHeadlinesSat2BTests",
+"NFLLiveHeadline199Tests",
+"NativeDiscoverStaleFilterTests",
+"NativeLifecycleTerminalTests",
+"NoFakePaused520A14177Tests",
+"NoFirstScreenPicker192ATests",
+"NumericalMarketScaleOrder228Tests",
+"OneGameCardTeamAndSearch183ATests",
+"OneTypeTableEverywhere199Tests",
+"PendingRouteReachabilityTests",
+"PendingSearchQuerySurvivalTests",
+"PlayDoorReminder15236Tests",
+"PredictionsExperienceIsGatedEverywhere6501Tests",
+"PregameChartAndProjOvernight2Tests",
+"PriceAgeMarkTests",
+"ReviewPromptPolicy12304Tests",
+"Ruling197TwoTeamSurfacesTests",
+"SavedItemControl12305Tests",
+"SavedItemWidget10875Tests",
+"SavedItemWidgetParity10875Tests",
+"Search840DTests",
+"SearchNumberShortcuts15578Tests",
+"SettlementResultMarks10955Tests",
+"ShareInstrumentationTests",
+"ShareSentenceParity656ATests",
+"SiriShortcutsAnswerTheDetail10873Tests",
+"SportsFinishedAgeOut6440Tests",
+"SpotlightIndex10874Tests",
+"StartIsTbdPrintsNoClock8841Tests",
+"SuspendedNoResult563A14432Tests",
+"TeamChampionshipPathSourceMarks12959Tests",
+"TeamPageProbabilities6444Tests",
+"TeamSeasonFuturesSourceMarks12957Tests",
+"TheScrubReachesTheRetainedReadings7547Tests",
+"TheSumLineRefusesAFieldThatIsNotOneQuestion8158Tests",
+"TheWidestChartAsksForTheWholeRecoveredHistory683Tests",
+"VerifiedTitleHistory10244Tests",
+"VoiceOverWeekScreensSweep13662Tests",
+"WelcomeOnboardingPublishesNoStatistic7580Tests",
+"WidgetDiscoverLifecycleTests"
+],
+"minutes": 22.733333333333334,
+"leave": 3,
+"allow": 300
+},
+{
+"name": "heavy",
+"classes": [
+"FuturesUnpricedInPlayLeads15378Tests",
+"GuestDailyReminderOff15394Tests",
+"MyStuffPullDownLayout13661Tests",
+"MyStuffVsSportsCardParity15829Tests",
+"MarketDetailsPlainCopy14194Tests",
+"SearchPlaceholderAX5Cutoff13735Tests",
+"FullFieldSheetTitle13127Tests",
+"FuturesStreamingTests",
+"ProjectedFinalPendingDash815ATests",
+"MyStuff320AX5Cutoff13733Tests",
+"MyStuffLiveUpdates14363Tests",
+"SearchEmptyStatePills13672Tests",
+"SportsFollowedTeamOpensLeague14514Tests",
+"BrowseNoFinishedEventLinks13662Tests",
+"MarketChartFastLoad14373Tests",
+"MyStuffPinsTruth14460Tests",
+"FirstTenMinutes14519Tests",
+"FinishedChanceAndMoreSport13168Tests",
+"ManagePinsRowAX5NoWordBreak13941Tests",
+"ShowdownLinkRound15350Tests",
+"SubOnePercentEveryNumberedRowTests",
+"SearchHoldStill14341Tests",
+"SearchAndHubSourceMarks12865Tests",
+"MarketChanceLabel14518Tests",
+"ReleaseReadinessWalk107Tests",
+"SectionHeaderAX5NoWordBreakTests",
+"DiscoverAndPreferencesCutoffs13832Tests",
+"AccountPitchCard14536Tests",
+"BrowseHome402AFirstDraftTests",
+"SixItemsA11yAndAX5Sweep108Tests",
+"SportsCollapsibleLeagues14338Tests"
+],
+"minutes": 70.42500000000001,
+"leave": 3,
+"allow": 300
+},
+{
+"name": "myend-known",
+"each": true,
+"classes": [
+"MyStuffTeamFuturesFailure13552Tests"
+],
+"minutes": 3,
+"allow": 300,
+"env": {
+"TEST_RUNNER_EXPORT_MYSTUFF_FAIL_13552_DIR": "/tmp/sweep1223/out"
+},
+"shots": "myend"
+}
+],
+"unless_built": null,
+"scheme": null
+}
+],
+"mid": [],
+"after_only": [],
+"after_only_classes": [],
+"only_steps": true,
+"scratch_in_trees": true,
+"limit_minutes": 84,
+"workers": 1,
+"wide_minutes": 14,
+"baseline_reserve_minutes": 22
+}
