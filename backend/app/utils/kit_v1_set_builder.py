@@ -1791,9 +1791,24 @@ def _grouped_field(
             return None, "A field outcome already has a result"
     # Authored rows choose the presentation only after all underlying copies
     # have passed the same group, result and deadline checks.
-    if (data.get("roundup") or {}).get("machinery_card"):
+    # The preview normalizes a missing card to two null text fields.
+    # Only that exact placeholder is equivalent to no authored presentation.
+    machinery = (data.get("roundup") or {}).get("machinery_card")
+    if machinery and machinery != {"title": None, "subtitle": None}:
         return None, None
-    return parent, None
+    # Check the page's whole percent against the unrounded price. Half points
+    # round up on both clients. Use the same number even on raw catalog rows.
+    priced = []
+    for row in parent.get("top_outcomes") or []:
+        p = row.get("probability")
+        if type(p) not in (int, float) or not 0 <= p <= 1:
+            return None, "Invalid or duplicate field outcome"
+        pct = rendered_percent(p)
+        for key in ("rendered_percent", "unfloored_percent"):
+            if key in row and (type(row[key]) is not int or row[key] != pct):
+                return None, "Invalid or duplicate field outcome"
+        priced.append(dict(row, rendered_percent=pct))
+    return dict(parent, top_outcomes=priced), None
 
 
 def _open_field_member(card: dict[str, Any], parent: dict[str, Any], now: datetime) -> bool:
@@ -1832,14 +1847,7 @@ def _field_rows(
         if not isinstance(row.get("name"), str):
             return "", [], "Missing field outcome name"
         name = str(row.get("name") or "").strip()
-        p = row.get("probability")
-        if (
-            not name
-            or name.casefold() in names
-            or type(p) not in (int, float)
-            or not 0 <= p <= 1
-            or row.get("rendered_percent", round(p * 100)) != round(p * 100)
-        ):
+        if not name or name.casefold() in names:
             return "", [], "Invalid or duplicate field outcome"
         names.add(name.casefold())
 
@@ -1872,6 +1880,8 @@ def _field_rows(
     pictured = []
     urls: set[str] = set()
     for row in leaders:
+        if not _open_kit_quote(row, now):
+            return "", [], "A displayed contender already has a result"
         label = row["name"].strip()
         art = resolver.resolve(label)
         if row.get("art") and row["art"] != art:

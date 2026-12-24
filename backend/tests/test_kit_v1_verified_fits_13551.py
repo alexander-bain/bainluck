@@ -1666,3 +1666,56 @@ def test_date_verdict_and_retraction_before_projection(monkeypatch, position, da
             assert not result["fits"] and result["kit_card"]["fallback_today"]
         else:
             assert result["variant"] == "dated_tiles"
+
+
+@pytest.mark.parametrize("dated", [False, True])
+@pytest.mark.parametrize("preview", [False, True])
+def test_preview_field_matches_raw_venue_half_point(dated, preview):
+    bundle = grouped(dated)
+    data = bundle["data"]
+    quote = data["items"][0]["data"]["top_outcomes"][1]
+    quote["probability"] = 0.565
+    if preview:
+        data["roundup"] = {"machinery_card": {"title": None, "subtitle": None}}
+        quote.update(rendered_percent=57, unfloored_percent=57)
+    original = deepcopy(bundle)
+    card = render(bundle)["kit_card"]
+    assert bundle == original
+    assert card["variant"] == ("dated_tiles" if dated else "casting_sheet")
+    assert "57%" in str(card["body"]) and "56%" not in str(card["body"])
+
+
+@pytest.mark.parametrize("dated", [False, True])
+@pytest.mark.parametrize("field", ["rendered_percent", "unfloored_percent"])
+@pytest.mark.parametrize("bad", [56, 58, 57.0, True, None])
+def test_preview_field_conflicting_percent_keeps_today(dated, field, bad):
+    bundle = grouped(dated)
+    data = bundle["data"]
+    data["roundup"] = {"machinery_card": {"title": None, "subtitle": None}}
+    quote = data["items"][0]["data"]["top_outcomes"][1]
+    quote.update(probability=0.565, rendered_percent=57, unfloored_percent=57)
+    quote[field] = bad
+    assert not render(bundle)["fits"]
+
+
+@pytest.mark.parametrize("authored", [{"title": "Finalists"}, {"subtitle": "Cup"}, {"rows": []}])
+def test_preview_field_keeps_authored_presentation(authored):
+    bundle = grouped()
+    bundle["data"]["roundup"] = {"machinery_card": {"title": None, "subtitle": None, **authored}}
+    assert not render(bundle)["fits"]
+
+
+@pytest.mark.parametrize("fault", ["parent", "member", "winner", "zero", "one"])
+def test_preview_field_placeholder_still_needs_open_quotes(fault):
+    bundle = grouped()
+    data = bundle["data"]
+    data["roundup"] = {"machinery_card": {"title": None, "subtitle": None}}
+    parent, member = (item["data"] for item in data["items"])
+    quote = parent["top_outcomes"][1]
+    if fault in ("parent", "member"):
+        (parent if fault == "parent" else member)["status"] = "closed"
+    elif fault == "winner":
+        quote["is_winner"] = True
+    else:
+        quote["probability"] = 0 if fault == "zero" else 1
+    assert not render(bundle)["fits"]
