@@ -1,9 +1,1 @@
-[
-  {
-    "nodeid": "tests/test_guess_showdown_rounds_15350.py::test_showdown_rate_limits_15350",
-    "issue": 16240,
-    "added": "2026-12-18",
-    "expires": "2026-12-25",
-    "reason": "Ruling 241: A \u2014 failed on master run 50339866674 attempt 1 at 16:45:15Z across fixed wall-clock rate-limit window boundary, passed on automatic attempt-2 re-run, untouched by batch; pin time.time() or delete by 2026-12-25."
-  }
-]
+[]
