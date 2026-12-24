@@ -959,8 +959,6 @@ _OUTCOME_DATE_YEAR_RE = re.compile(
     rf"^\s*(?:({_PREPS_PATTERN})\s+)?({_YEAR_TOKEN_PATTERN})(?:\s+(or\s+earlier|or\s+before))?\s*$",
     re.IGNORECASE,
 )
-_TITLE_DEADLINE_RE = _TITLE_DEADLINE_DAY_RE
-_OUTCOME_DATE_RE = _OUTCOME_DATE_DAY_RE
 _INCLUSIVE_DEADLINE_QUALIFIERS = frozenset({"by", "on or before", "through", "or earlier", "or before"})
 _STRICT_DEADLINE_QUALIFIERS = frozenset({"before", "prior to"})
 _AMBIGUOUS_DATE_LEG: Mapping[str, Any] = {"__ambiguous_date_leg__": True}
