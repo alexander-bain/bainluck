@@ -28029,12 +28029,24 @@ def _resolve_pregame_mark_with_source(
             if raw is not None:
                 try:
                     rawf = float(raw)
+                except (TypeError, ValueError):
+                    rawf = None
+                if rawf is not None:
+                    # #9083: every caller hands over None for a first price its
+                    # book did not support (#13511). A pin holding that same
+                    # price copied it, so it is no mark either: Machado's 2+ home
+                    # runs stood at 48%, the middle of an empty book.
+                    first = _stored_number(getattr(outcome, "opening_probability", None))
+                    if (
+                        opening_over is None
+                        and first is not None
+                        and round(first, 4) == round(rawf, 4)
+                    ):
+                        return None, None
                     return (
                         round(rawf if is_over or not is_under else 1.0 - rawf, 4),
                         "kickoff_pin",
                     )
-                except (TypeError, ValueError):
-                    pass
     if opening_over is not None:
         return opening_over, "opening"
     return None, None
