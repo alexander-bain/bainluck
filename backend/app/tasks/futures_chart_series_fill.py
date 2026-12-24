@@ -239,6 +239,20 @@ def claim_on_demand_fill(market_id: int, *, ttl_seconds: int = 900) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _note_unreadable(stats: dict, what: str, sent: int) -> None:
+    """The venue sent points and this tier could read none of them (#15963).
+
+    A changed format (a time in milliseconds) drops every point one by one, and an
+    empty series says "the venue holds nothing". It is an error: the run reports it and
+    a settled market is asked again.
+    """
+    stats["fetch_errors"] = stats.get("fetch_errors", 0) + 1
+    stats["unreadable_points"] = stats.get("unreadable_points", 0) + sent
+    note = f"{what}: the venue sent {sent} points and none could be read"
+    stats.setdefault("errors", []).append(note)
+    logger.warning("futures chart series: %s", note)
+
+
 async def fetch_clob_tier(
     service: Any, token_id: str, call: ClobCall, *, stats: dict,
     now: Optional[datetime] = None,
@@ -281,9 +295,12 @@ async def fetch_clob_tier(
     if not history:
         stats["clob_empty"] = stats.get("clob_empty", 0) + 1
         return []
-    return normalize_points(
+    points = normalize_points(
         (_utc(pt.get("t")), pt.get("p")) for pt in history
     )
+    if not points:
+        _note_unreadable(stats, f"clob {call.interval}/{call.fidelity}", len(history))
+    return points
 
 
 async def fetch_candle_tier(
@@ -377,6 +394,16 @@ async def fetch_candle_tier(
                         except Exception:  # noqa: BLE001 — a sink never costs the tier
                             stats["sink_errors"] = stats.get("sink_errors", 0) + 1
             await asyncio.sleep(REQUEST_PAUSE_SECONDS)
+
+    # Only the TIME proves a candle unreadable: one without a price is ordinary, the
+    # venue sends it for every period in which nobody quoted.
+    undated = [
+        len(pts)
+        for pts in collected.values()
+        if pts and all(ts is None for ts, _price in pts)
+    ]
+    if undated:
+        _note_unreadable(stats, f"candles {call.period_interval}m", sum(undated))
 
     return {ticker: normalize_points(pts) for ticker, pts in collected.items()}
 
