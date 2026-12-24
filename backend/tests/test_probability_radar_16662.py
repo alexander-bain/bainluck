@@ -50,7 +50,6 @@ from app.services.durable_snapshots import STATUS_CAS_MISS, STATUS_OK
 from app.services.llm_models import TASKS
 from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.utils import friends_round as rules
-from app.utils import probability_radar as radar
 from app.utils.durable_state import MISSING, OK, UNAVAILABLE, EnvelopeRead
 from app.utils.ranking_grade_card import build_ranking_grade
 
@@ -319,6 +318,10 @@ async def test_one_finished_game_round_unlocks_edition_1(client, world):
         "picks": 5, "percent": 100, "vs_luck": 50, "enough": True,
     }
     assert edition["accuracy"]["topics"][0]["label"] == "Movies, TV and music"
+    # What the edition was made from, for the card to say in plain numbers.
+    assert edition["counts"] == {
+        "game_rounds": 1, "daily_rounds": 1, "game_picks": 5, "graded_pairs": 0,
+    }
     assert got["progress"]["edition"] == 2 and got["progress"]["earned"] is False
     assert got["refresh"] is False
 

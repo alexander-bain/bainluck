@@ -541,7 +541,9 @@ def fallback_scout_report(summary: Mapping[str, Any], *, number: int) -> str:
 
 # ── The words a model may add, and the check they must pass ─────────────────
 
-SCOUT_MAX_CHARS = 420
+SCOUT_MAX_CHARS = 400
+#: What the model is asked to stay under, with room to spare before the cut above.
+SCOUT_ASK_CHARS = 300
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _SENTENCE_END = re.compile(r"[.!?](?:\s|$)")
 #: Words this product never uses about a chance.
@@ -586,7 +588,8 @@ def scout_prompt(summary: Mapping[str, Any], *, number: int) -> list[dict[str, s
     rules = (
         "You write the scout report on a person's Probability Radar inside Bain Luck, "
         "an app that shows what the world thinks will happen as one clear percentage. "
-        "Write 2 or 3 short sentences to the person as 'you'. Warm, dry, plain words. "
+        "Write 2 or 3 short sentences to the person as 'you', under "
+        f"{SCOUT_ASK_CHARS} characters in all. Warm, dry, plain words. "
         "Use ONLY the numbers in the JSON, exactly as written; never work out, round "
         "or invent a number. Only call a topic a strength, a lean or a favorite when "
         "its row says \"enough\": true. Say 'chance' or 'probability'. Never use "

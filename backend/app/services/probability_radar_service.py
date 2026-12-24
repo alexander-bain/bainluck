@@ -300,6 +300,7 @@ def _edition_view(edition: Mapping[str, Any]) -> dict[str, Any]:
         "headline": radar.headline_facts(summary),
         "delta": summary.get("delta") or [],
         "delta_line": radar.delta_line(number, summary.get("delta") or []),
+        "counts": radar.clean_counts(edition.get("counts")),
     }
 
 
@@ -372,8 +373,11 @@ def _warm_pool() -> None:
     async def read() -> None:
         try:
             await rounds.load_pool()
-        except Exception:  # the card goes without its three markets, nothing else
-            logger.info("probability radar: live cards are not ready yet")
+        except Exception as exc:  # the card goes without its three markets, nothing else
+            logger.info(
+                "probability radar: live cards are not ready yet (%s)",
+                type(exc).__name__,
+            )
 
     _warming = asyncio.get_running_loop().create_task(read())
 

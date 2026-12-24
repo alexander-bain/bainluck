@@ -471,6 +471,18 @@ def test_the_model_is_shown_numbers_and_nothing_about_the_person():
         assert private not in sent
 
 
+def test_the_model_is_told_the_length_it_must_keep_to():
+    system, _ = radar.scout_prompt(SUMMARY | {"delta": []}, number=2)
+    assert f"under {radar.SCOUT_ASK_CHARS} characters" in system["content"]
+    # Asked for less than is accepted, so a slightly long answer is still kept.
+    assert radar.SCOUT_ASK_CHARS < radar.SCOUT_MAX_CHARS
+    sentence = "You " + "read the room and " * 8 + "keep going. "
+    fits, too_long = (sentence * 2).strip(), (sentence * 3).strip()
+    assert len(fits) <= radar.SCOUT_MAX_CHARS < len(too_long)
+    assert radar.clean_scout_text(fits, SUMMARY, number=1) == fits
+    assert radar.clean_scout_text(too_long, SUMMARY, number=1) is None
+
+
 # ── Three live markets ──────────────────────────────────────────────────────
 
 
