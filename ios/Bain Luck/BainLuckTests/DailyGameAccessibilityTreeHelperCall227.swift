@@ -89,22 +89,13 @@ enum DailyGameAXTreeCall227 {
         strings(in: root).joined(separator: separator)
     }
 
-    /// SwiftUI's own elements answer to `accessibilityIdentifier` without declaring the protocol for it,
-    /// so the cast alone finds no SwiftUI button (#16314).
-    private static func axIdentifier(of element: NSObject) -> String? {
-        if let declared = (element as? UIAccessibilityIdentification)?.accessibilityIdentifier {
-            return declared
-        }
-        guard element.responds(to: NSSelectorFromString("accessibilityIdentifier")) else { return nil }
-        return element.value(forKey: "accessibilityIdentifier") as? String
-    }
-
     static func element(identifiedBy identifier: String, in root: NSObject) -> NSObject? {
         var queue: [NSObject] = [root]
         var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
         while !queue.isEmpty {
             let current = queue.removeFirst()
-            if axIdentifier(of: current) == identifier {
+            if let ident = (current as? UIAccessibilityIdentification)?.accessibilityIdentifier,
+               ident == identifier {
                 return current
             }
             for child in children(of: current) {

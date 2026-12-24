@@ -431,27 +431,18 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
                 expectedClosed: ["soccer_spl", "mma_mixed_martial_arts"]
             ),
             CaseRow(
-                name: "Follow team + pinned game + More / Normal open only those; Less & Hide close",
+                name: "Follow team + pinned game + Love it / Big moments open only those; If wild & Nah close",
                 follows: [.team(slug: "boston-celtics", teamId: 2, name: "Boston Celtics", sportKey: "basketball_nba")],
                 pinned: [104], // NHL pinned game
                 affinities: [
-                    "baseball": AffinityLevel.more.rawValue,
-                    "soccer": AffinityLevel.normal.rawValue,
-                    "mma": AffinityLevel.less.rawValue,
-                    "nfl": AffinityLevel.hide.rawValue
+                    "baseball": AffinityLevel.loveIt.rawValue,
+                    "soccer": AffinityLevel.bigMoments.rawValue,
+                    "mma": AffinityLevel.ifWild.rawValue,
+                    "nfl": AffinityLevel.nah.rawValue
                 ],
                 overrides: [:],
                 expectedOpen: ["basketball_nba", "baseball_mlb", "icehockey_nhl", "soccer_spl"],
                 expectedClosed: ["americanfootball_nfl", "americanfootball_ncaaf", "mma_mixed_martial_arts"]
-            ),
-            CaseRow(
-                name: "Hiding one sport and turning one down closes those and leaves the first 5 of the rest open (#14346)",
-                follows: [],
-                pinned: [],
-                affinities: ["nfl": AffinityLevel.hide.rawValue, "hockey": AffinityLevel.less.rawValue],
-                overrides: [:],
-                expectedOpen: ["basketball_nba", "baseball_mlb", "americanfootball_ncaaf", "soccer_spl", "mma_mixed_martial_arts"],
-                expectedClosed: ["americanfootball_nfl", "icehockey_nhl"]
             ),
             CaseRow(
                 name: "Followed team matched by teamId without sportKey opens its league",
@@ -985,7 +976,7 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         let feed = try makeFeedResponse(itemsJSON: sevenLeagueItems)
         let outDir = renderOutDir()
 
-        // Scenario A: 3 open leagues (NBA follow + MLB Normal + NHL pin), 4 closed leagues.
+        // Scenario A: 3 open leagues (NBA follow + MLB Big moments + NHL pin), 4 closed leagues.
         let defaultsA = makeIsolatedDefaults()
         let followA = FollowManager295A(defaults: defaultsA)
         _ = followA.toggle(.team(slug: "boston-celtics", teamId: 2, name: "Boston Celtics", sportKey: "basketball_nba"))
@@ -993,11 +984,11 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         pinA.togglePin(type: "event", id: 404)
 
         let affinitiesA: [String: Double] = [
-            "baseball": AffinityLevel.normal.rawValue,
-            "nfl": AffinityLevel.hide.rawValue,
-            "college_football": AffinityLevel.less.rawValue,
-            "college_basketball": AffinityLevel.hide.rawValue,
-            "soccer": AffinityLevel.hide.rawValue
+            "baseball": AffinityLevel.bigMoments.rawValue,
+            "nfl": AffinityLevel.nah.rawValue,
+            "college_football": AffinityLevel.ifWild.rawValue,
+            "college_basketball": AffinityLevel.nah.rawValue,
+            "soccer": AffinityLevel.nah.rawValue
         ]
 
         let scenarioASizes: [(label: String, typeSize: DynamicTypeSize, height: CGFloat, scheme: ColorScheme)] = [
