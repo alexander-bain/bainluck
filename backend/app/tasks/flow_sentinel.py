@@ -38,6 +38,8 @@ from typing import Any
 
 import httpx
 
+from app.utils.agent_origin import ORIGIN_HEADER
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -46,6 +48,11 @@ logger = logging.getLogger(__name__)
 FLOW_SENTINEL_API = os.environ.get("FLOW_SENTINEL_API", "https://api.bainluck.com")
 HTTP_TIMEOUT = 30.0
 SEARCH_CONCURRENCY = 4  # bounded fan-out so we don't hammer prod search
+
+#: Sent with every request of a run, so the site can tell this check from a person (#12031).
+#: The search route logs what PEOPLE search for and leaves out a caller that names itself.
+#: Without this, the run's own searches were written into that log every night as a reader's.
+ASKED_BY = {ORIGIN_HEADER: "flow-sentinel"}
 
 # chart_density: overall_below_bar_pct above this fails. The TRUE SLA target is
 # 0% (every user-visible chart >= 1pt/open-hour) and is tracked by #180; this
@@ -2905,7 +2912,7 @@ async def _run_flow_sentinel(
     )
 
     async with httpx.AsyncClient(base_url=FLOW_SENTINEL_API, timeout=HTTP_TIMEOUT,
-                                 follow_redirects=True) as client:
+                                 follow_redirects=True, headers=ASKED_BY) as client:
         for name, runner in runners:
             # A runner may own MORE THAN ONE flow when the flows share one
             # expensive measurement (#1980: the score class and the linkage class
