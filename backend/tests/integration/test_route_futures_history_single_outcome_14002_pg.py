@@ -2865,8 +2865,33 @@ def _reading(oid: int, book: str, at: datetime, price: float, readings: int = 1,
     }
 
 
-async def _seed_market(s: AsyncSession, *, market_id: int, answers: int) -> list[int]:
-    now = datetime.now(UTC)
+class _AnyDatetime(type):
+    def __instancecheck__(cls, value):
+        return isinstance(value, datetime)
+
+
+def _code_reads(now: datetime):
+    """The lookup's own clock stands at ``now``, the instant the rows were made for.
+
+    With the real clock, how many spans a backfill hides hung on the minute of the run.
+    """
+
+    class _Clock(datetime, metaclass=_AnyDatetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    return patch.object(single_outcome_history, "datetime", _Clock)
+
+
+def _at(minute: int) -> datetime:
+    return datetime(2025, 3, 12, 12, minute, 7, tzinfo=UTC)
+
+
+async def _seed_market(
+    s: AsyncSession, *, market_id: int, answers: int, now: datetime | None = None
+) -> list[int]:
+    now = now or datetime.now(UTC)
     s.add(
         FuturesMarket(
             id=market_id, source="kalshi", external_id=f"streams-{market_id}",
@@ -2911,22 +2936,24 @@ def _late_candles(rng: random.Random, keeper: dict) -> list[dict]:
 
 
 async def _seed_streams(
-    s: AsyncSession, *, market_id: int, answers: int, seed: int, quiet: bool = False
+    s: AsyncSession, *, market_id: int, answers: int, seed: int, now: datetime, quiet: bool = False
 ) -> list[int]:
     """Made-up price streams as the writers leave them.
 
-    A folded row spans a run of equal readings and never ends within the last day. Into
-    about every sixth stream a backfill has put candles inside its last folded span.
+    A folded row spans a run of equal readings and never ends within the last day. Every
+    fifth answer has one stream, and a backfill has put candles inside its last folded span;
+    the same happened to about every sixth stream of the others.
     ``quiet``: nobody has seen any answer of the market for two days or more.
     """
     rng = random.Random(seed)
-    now = datetime.now(UTC)
-    ids = await _seed_market(s, market_id=market_id, answers=answers)
+    ids = await _seed_market(s, market_id=market_id, answers=answers, now=now)
     rows = []
     for i, oid in enumerate(ids):
         if i % 11 == 10:
             continue  # an answer nobody has priced yet
-        for book in rng.sample(["book_a", "book_b", "kalshi", "polymarket"], rng.randint(1, 3)):
+        filled = i % 5 == 2
+        books = ["book_a", "book_b", "kalshi", "polymarket"]
+        for book in rng.sample(books, 1 if filled else rng.randint(1, 3)):
             at = now - timedelta(days=200, minutes=rng.randint(0, 5000))
             ages = [2900, 5000, 60000] if quiet else [1, 30, 600, 60000]
             last = now - timedelta(minutes=rng.choice(ages))
@@ -2939,7 +2966,7 @@ async def _seed_streams(
                 price = round(rng.uniform(0.02, 0.98), 4)
                 stream.append(_reading(oid, book, at, price, readings, until))
                 at = (until or at) + timedelta(minutes=rng.randint(1, 900))
-            if rng.random() < 0.17:
+            if filled or rng.random() < 0.17:
                 spans = [k for k, r in enumerate(stream) if r["reading_count"] > 1]
                 stream = stream[: spans[-1] + 1]
                 stream += _late_candles(rng, stream[-1])
@@ -2959,20 +2986,21 @@ async def _newest(s: AsyncSession, ids: list[int], cutoff: datetime, upper_bound
     return got, want.scalar_one_or_none()
 
 
-@pytest.mark.parametrize("quiet", [False, True])
-async def test_the_newest_reading_is_the_same_as_the_full_scan_finds_real_pg(quiet):
+@pytest.mark.parametrize("quiet, minute", [(False, 0), (False, 31), (False, 59), (True, 31)])
+async def test_the_newest_reading_is_the_same_as_the_full_scan_finds_real_pg(quiet, minute):
+    now = _at(minute)
     async with _isolated_pg_schema() as Session:
         async with Session() as s:
-            now = datetime.now(UTC)
             checked = hidden = 0
             for seed in range(1, 7):
                 ids = await _seed_streams(
-                    s, market_id=94000 + seed, answers=25, seed=seed, quiet=quiet
+                    s, market_id=94000 + seed, answers=25, seed=seed, now=now, quiet=quiet
                 )
                 for asked in (ids, *([oid] for oid in ids), ids[3:9]):
                     for days, end in ((180, now), (180, now - timedelta(days=9)), (7, now), (1, now)):
                         cutoff = now - timedelta(days=days)
-                        got, want = await _newest(s, asked, cutoff, end)
+                        with _code_reads(now):
+                            got, want = await _newest(s, asked, cutoff, end)
                         assert got == want, (seed, asked, days)
                         newest_row = await s.execute(
                             _NEWEST_ROWS_TS_SQL,
@@ -3032,7 +3060,8 @@ async def test_the_newest_reading_costs_a_few_rows_per_price_stream_real_pg():
         async with Session() as s:
             for statement in _PRODUCTION_SNAPSHOT_INDEXES:
                 await s.execute(text(statement))
-            ids = await _seed_streams(s, market_id=95001, answers=60, seed=14466)
+            now = _at(31)
+            ids = await _seed_streams(s, market_id=95001, answers=60, seed=14466, now=now)
             await s.execute(text("ANALYZE futures_odds_snapshots"))
             streams, held = (
                 await s.execute(
@@ -3042,7 +3071,6 @@ async def test_the_newest_reading_costs_a_few_rows_per_price_stream_real_pg():
                     )
                 )
             ).one()
-            now = datetime.now(UTC)
             asked = []
             execute = s.execute
 
@@ -3050,7 +3078,7 @@ async def test_the_newest_reading_costs_a_few_rows_per_price_stream_real_pg():
                 asked.append((statement, params))
                 return await execute(statement, params)
 
-            with patch.object(s, "execute", _noted):
+            with patch.object(s, "execute", _noted), _code_reads(now):
                 got = await _newest_reading(
                     s, None, all_outcome_ids=ids, cutoff=now - timedelta(days=180), upper_bound=now
                 )
@@ -3087,18 +3115,22 @@ async def test_one_answers_chart_has_the_same_readings_either_way_real_pg(hours,
 
     async with _isolated_pg_schema() as Session:
         async with Session() as s:
-            ids = await _seed_streams(s, market_id=96001, answers=12, seed=7, quiet=quiet)
+            now = _at(31)
+            ids = await _seed_streams(s, market_id=96001, answers=12, seed=7, now=now, quiet=quiet)
             asked = {
                 "all_outcome_ids": ids, "hours": hours, "mutually_exclusive": False,
-                "cutoff": datetime.now(UTC) - timedelta(hours=hours),
+                "cutoff": now - timedelta(hours=hours),
             }
             drawn = 0
             for oid in ids:
-                with patch.object(single_outcome_history, "_newest_reading", _every_row):
-                    want = await fetch_single_outcome_window_snapshots(
+                with _code_reads(now):
+                    with patch.object(single_outcome_history, "_newest_reading", _every_row):
+                        want = await fetch_single_outcome_window_snapshots(
+                            s, target_outcome_id=oid, **asked
+                        )
+                    got = await fetch_single_outcome_window_snapshots(
                         s, target_outcome_id=oid, **asked
                     )
-                got = await fetch_single_outcome_window_snapshots(s, target_outcome_id=oid, **asked)
                 assert got == want
                 drawn += bool(got[0])
             assert drawn >= 8
