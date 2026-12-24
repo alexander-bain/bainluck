@@ -59,7 +59,7 @@ def test_openai_demotes_underscore_blanks_below_clean_markets() -> None:
 
 def test_fed_rate_demotes_underscore_blank_preserving_clean_order() -> None:
     stem = _card(1, "Fed rate cut above ___ bps?", tier=1, volume_24h=250000)
-    clean = _card(2, "Federal Reserve interest rate decision", tier=1, volume_24h=120000)
+    clean = _card(2, "Fed interest rate decision", tier=1, volume_24h=120000)
     out = promote_market(
         {
             "query": "fed rate",
@@ -68,6 +68,20 @@ def test_fed_rate_demotes_underscore_blank_preserving_clean_order() -> None:
         }
     )
     assert [c["id"] for c in out["futures"]] == [2, 1]
+
+
+def test_tight_title_match_stays_ahead_of_scattered_substring_match() -> None:
+    """#8689 r2: tight phrase match with ___ never yields to scattered substring hit."""
+    stem = _card(1, "US Open winning margin above ___ ?", tier=1, volume_24h=250000)
+    scattered = _card(2, "US job openings in August", tier=1, volume_24h=500000)
+    out = promote_market(
+        {
+            "query": "us open",
+            "futures": [stem, scattered],
+            "pagination": {"page": 1, "per_page": 25},
+        }
+    )
+    assert [c["id"] for c in out["futures"]] == [1, 2]
 
 
 def test_lakers_promotes_pro_club_without_dropping_college_namesakes() -> None:
@@ -512,3 +526,170 @@ def test_cloud_b_36_mixed_eleven_market_lists_retain_top10_and_lead_clean() -> N
             {"query": "zephyrs", "futures": top10_cards, "pagination": {"page": 1, "per_page": 10}}
         )
         assert out["futures"][0]["id"] == 999
+
+
+def test_title_match_stays_first_over_option_only_matches_132() -> None:
+    """Coordinator 07:19:50Z / Checker 8024781285: sole blank title match stays #1 over option-only hits."""
+    from app.routes.events import _rerank_search_futures
+
+    exp = datetime.now(UTC) + timedelta(days=30)
+    expanded = [("zephyrs", None)]
+    runs = 0
+    for base_vol in (20_000.0, 50_000.0):
+        for rel in (0.5, 1.0, 2.0):
+            pref_vol = base_vol * rel
+            pref = _bin_market(
+                999, "Zephyrs win total above ___ ?", "hockey", 0.60,
+                tier=2, volume_24h=pref_vol, resolution_date=exp,
+            )
+            comps_base = []
+            for i in range(10):
+                m = _bin_market(
+                    100 + i, f"NHL Championship Board {i}", "hockey", 0.60,
+                    tier=2, volume_24h=base_vol, resolution_date=exp,
+                )
+                m.outcomes = [
+                    SimpleNamespace(id=m.id * 10 + 1, name="Zephyrs", current_probability=0.60, is_winner=None, resolution_source=None),
+                    SimpleNamespace(id=m.id * 10 + 2, name="Comets", current_probability=0.40, is_winner=None, resolution_source=None),
+                ]
+                comps_base.append(m)
+            for comp_rev in (False, True):
+                comps = list(reversed(comps_base)) if comp_rev else list(comps_base)
+                for pos in range(11):
+                    arr = comps[:pos] + [pref] + comps[pos:]
+                    ranked = _rerank_search_futures(
+                        arr, expanded, resolved_sport_category="hockey", raw_query="zephyrs"
+                    )
+                    assert ranked[0].id == 999
+                    cards = [_card_from_market(m) for m in ranked[:10]]
+                    out = promote_market(
+                        {"query": "zephyrs", "futures": cards, "pagination": {"page": 1, "per_page": 10}}
+                    )
+                    assert out["futures"][0]["id"] == 999
+                    runs += 1
+    assert runs == 132
+
+    # Control: clean version without blank also stays #1.
+    pref_clean = _bin_market(999, "Zephyrs win total", "hockey", 0.60, tier=2, volume_24h=50_000.0, resolution_date=exp)
+    ranked_ctrl = _rerank_search_futures([*comps_base, pref_clean], expanded, resolved_sport_category="hockey", raw_query="zephyrs")
+    out_ctrl = promote_market(
+        {"query": "zephyrs", "futures": [_card_from_market(m) for m in ranked_ctrl[:10]], "pagination": {"page": 1, "per_page": 10}}
+    )
+    assert out_ctrl["futures"][0]["id"] == 999
+
+
+def test_scope_and_league_priority_preserved_through_promote_market() -> None:
+    """Cloud B 8024838844 & Checker 07:29:41Z: 30 two-market, 198 scope, 132 bball, 66 cfb, 22 equiv."""
+    from app.routes.events import _rerank_search_futures
+
+    exp = datetime.now(UTC) + timedelta(days=30)
+
+    # 1. 198 season/scope eleven-market cases: regular season blank stays #1 vs preseason/division/conference.
+    scope_runs = 0
+    for scope_word in ("preseason", "division", "conference"):
+        for rel in (0.5, 1.0, 2.0):
+            pref = _bin_market(
+                999, "Zephyrs regular season wins above ___ ?", "basketball", 0.60,
+                volume_24h=50_000.0 * rel, resolution_date=exp,
+            )
+            comps_base = [
+                _bin_market(
+                    200 + i, f"Zephyrs {scope_word} winner {i}", "basketball", 0.60,
+                    volume_24h=50_000.0, resolution_date=exp,
+                )
+                for i in range(10)
+            ]
+            for comp_rev in (False, True):
+                comps = list(reversed(comps_base)) if comp_rev else list(comps_base)
+                for pos in range(11):
+                    arr = comps[:pos] + [pref] + comps[pos:]
+                    ranked = _rerank_search_futures(
+                        arr, [("zephyrs", None)], resolved_sport_category="basketball", raw_query="zephyrs"
+                    )
+                    assert ranked[0].id == 999
+                    cards = [_card_from_market(m) for m in ranked[:10]]
+                    out = promote_market(
+                        {"query": "zephyrs", "futures": cards, "pagination": {"page": 1, "per_page": 10}}
+                    )
+                    assert out["futures"][0]["id"] == 999
+                    scope_runs += 1
+    assert scope_runs == 198
+
+    # 2. 132 basketball league (NBA vs WNBA + Women's Pro Basketball, NCAAB vs WNCAAB) + 66 CFB (NCAAF vs WNCAAF).
+    league_cases = [
+        ("nba", "NBA", "WNBA", "basketball", "KXWNBA-26"),
+        ("ncaab", "NCAAB", "WNCAAB", "basketball", "KXWNCAAB-26"),
+        ("ncaaf", "NCAAF", "WNCAAF", "football", "KXWNCAAF-26"),
+    ]
+    league_runs = 0
+    for q_tok, good_lbl, bad_lbl, sport_cat, bad_ticker in league_cases:
+        for rel in (0.5, 1.0, 2.0):
+            pref = _bin_market(
+                999, f"{good_lbl} champion wins above ___ ?", sport_cat, 0.60,
+                volume_24h=50_000.0 * rel, resolution_date=exp,
+            )
+            comps_base = []
+            for i in range(10):
+                label = "Women's Pro Basketball" if (q_tok == "nba" and i % 2 == 1) else bad_lbl
+                cm = _bin_market(
+                    300 + i, f"{label} champion {i}", sport_cat, 0.60,
+                    volume_24h=50_000.0, resolution_date=exp,
+                )
+                cm.external_id = f"{bad_ticker}-{i}"
+                comps_base.append(cm)
+            for comp_rev in (False, True):
+                comps = list(reversed(comps_base)) if comp_rev else list(comps_base)
+                for pos in range(11):
+                    arr = comps[:pos] + [pref] + comps[pos:]
+                    ranked = _rerank_search_futures(
+                        arr, [(q_tok, None)], resolved_sport_category=sport_cat, raw_query=q_tok
+                    )
+                    assert ranked[0].id == 999
+                    cards = [_card_from_market(m) for m in ranked[:10]]
+                    out = promote_market(
+                        {"query": q_tok, "futures": cards, "pagination": {"page": 1, "per_page": 10}}
+                    )
+                    assert out["futures"][0]["id"] == 999
+                    league_runs += 1
+    assert league_runs == 198
+
+    # 3. 30 two-market comparisons (3 scopes + 2 basketball league pairs) x 2 orders x 3 activity levels.
+    two_runs = 0
+    for q_tok, pref_name, comp_name, sport_cat in [
+        ("zephyrs", "Zephyrs regular season wins above ___ ?", "Zephyrs preseason winner", "basketball"),
+        ("zephyrs", "Zephyrs regular season wins above ___ ?", "Zephyrs division winner", "basketball"),
+        ("zephyrs", "Zephyrs regular season wins above ___ ?", "Zephyrs conference winner", "basketball"),
+        ("nba", "NBA champion wins above ___ ?", "WNBA champion", "basketball"),
+        ("ncaab", "NCAAB champion wins above ___ ?", "WNCAAB champion", "basketball"),
+    ]:
+        for rel in (0.5, 1.0, 2.0):
+            pref = _bin_market(999, pref_name, sport_cat, 0.60, volume_24h=50_000.0 * rel, resolution_date=exp)
+            comp = _bin_market(200, comp_name, sport_cat, 0.60, volume_24h=50_000.0, resolution_date=exp)
+            for arr in ([pref, comp], [comp, pref]):
+                ranked = _rerank_search_futures(arr, [(q_tok, None)], resolved_sport_category=sport_cat, raw_query=q_tok)
+                assert ranked[0].id == 999
+                out = promote_market(
+                    {"query": q_tok, "futures": [_card_from_market(m) for m in ranked], "pagination": {"page": 1, "per_page": 10}}
+                )
+                assert out["futures"][0]["id"] == 999
+                two_runs += 1
+    assert two_runs == 30
+
+    # 4. 22 equivalent-scope, equivalent-league controls: clean titles still move ahead of leading blank.
+    equiv_runs = 0
+    pref_blank = _bin_market(999, "NBA regular season wins above ___ ?", "basketball", 0.60, volume_24h=90_000.0, resolution_date=exp)
+    equiv_base = [
+        _bin_market(400 + i, f"NBA regular season winner {i}", "basketball", 0.60, volume_24h=50_000.0, resolution_date=exp)
+        for i in range(10)
+    ]
+    for comp_rev in (False, True):
+        comps = list(reversed(equiv_base)) if comp_rev else list(equiv_base)
+        for pos in range(11):
+            arr = comps[:pos] + [pref_blank] + comps[pos:]
+            ranked = _rerank_search_futures(arr, [("nba", None)], resolved_sport_category="basketball", raw_query="nba")
+            out = promote_market(
+                {"query": "nba", "futures": [_card_from_market(m) for m in ranked[:10]], "pagination": {"page": 1, "per_page": 10}}
+            )
+            assert out["futures"][0]["id"] != 999
+            equiv_runs += 1
+    assert equiv_runs == 22

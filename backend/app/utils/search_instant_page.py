@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
 from app.utils.futures_market_snapshot import outcome_prints_a_price
 from app.utils.instant_answer_ranking import _SHORT, Candidate, rank_instant_answers
+from app.utils.market_label_normalization import rewrite_venue_league_vocabulary
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
 
 # Whole-query only. Preserve literal recall alongside each alternative. Short forms
@@ -42,6 +43,80 @@ _ALTERNATIVES = {
 # Match literal fill-in-the-blank underscores (e.g. "above ___ ?") without disturbing
 # Polymarket "...?" date-ladder titles whose order #14522 explicitly pins.
 _TEMPLATE_FRAGMENT_RE = re.compile(r"_{2,}")
+
+# Route-equivalent query parsing and cohort priority constants (mirroring
+# backend/app/routes/events.py so page-1 blank cleanup never swaps across
+# title/option, tight/scattered, exact, scope, league, or weather-core tiers).
+_MATCHUP_CONNECTORS: frozenset[str] = frozenset({"vs", "vs.", "v", "v.", "versus", "@"})
+_SEARCH_EDGE_PUNCTUATION = "?!.,;:'\"()[]{}"
+_SEARCH_SCAFFOLDING: frozenset[str] = frozenset({
+    "who", "what", "when", "where", "which", "whose", "why", "how",
+    "will", "would", "is", "are", "be", "does", "do", "did", "can", "could", "should",
+    "the", "a", "an", "of", "to", "in", "on", "for", "by", "at", "with", "about",
+    "go", "going", "get", "happen", "decision", "price", "odds", "chances",
+})
+_SEARCH_TERM_SYNONYMS: dict[str, str] = {
+    "champion": "winner",
+    "champions": "winner",
+    "championship": "winner",
+    "champ": "winner",
+    "winner": "champion",
+    "fired": "head coach",
+    "superbowl": "super bowl",
+    "emmys": "emmy",
+    "emmy": "emmys",
+    "grammys": "grammy",
+    "grammy": "grammys",
+    "oscars": "oscar",
+    "tonys": "tony",
+    "elections": "election",
+    "president": "presidential",
+}
+_QUERY_PHRASE_ALIASES: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {
+    ("march", "madness"): (("college", "basketball"), ("ncaa", "tournament")),
+    ("final", "four"): (("college", "basketball"), ("ncaa", "tournament")),
+    ("big", "dance"): (("college", "basketball"), ("ncaa", "tournament")),
+    ("ncaa", "tournament"): (("college", "basketball"),),
+    ("ncaa", "basketball"): (("college", "basketball"),),
+    ("division", "series"): (("alds",), ("nlds",)),
+    ("championship", "series"): (("alcs",), ("nlcs",)),
+    ("nba", "finals"): (("pro", "basketball", "champion"),),
+}
+_LEAGUE_TOKENS: frozenset[str] = frozenset({
+    "nba", "wnba", "nfl", "nhl", "mlb", "mls", "epl", "ncaab", "ncaaf",
+    "wncaab", "wncaaf",
+})
+_LEAGUE_SUPERSETS: dict[str, list[str]] = {
+    "nba": ["wnba"],
+    "ncaab": ["wncaab"],
+    "ncaaf": ["wncaaf"],
+}
+_LEAGUE_FULL_PHRASES: dict[str, tuple[str, ...]] = {
+    "wnba": ("women's pro basketball", "womens pro basketball"),
+    "wncaab": ("women's college basketball", "womens college basketball"),
+    "wncaaf": ("women's college football", "womens college football"),
+}
+_VENUE_VOCAB_EQUIVALENTS: tuple[tuple[str, str], ...] = (
+    ("nba", "pro basketball"),
+    ("wnba", "women's pro basketball"),
+    ("nfl", "pro football"),
+    ("nhl", "pro hockey"),
+    ("mlb", "pro baseball"),
+)
+_SCOPE_QUALIFIERS: frozenset[str] = frozenset({
+    "conference", "eastern", "western", "division", "divisional",
+    "finals", "semifinal", "semifinals", "quarterfinal", "quarterfinals",
+    "all-star", "all star", "allstar", "in-season", "play-in", "playin",
+    "summer league", "preseason",
+})
+_WEATHER_CORE_RE = re.compile(
+    r"\b(?:temperature|temperatures|rain|rains|raining|rainfall|"
+    r"snow|snows|snowing|snowfall|storm|storms|stormy|"
+    r"hurricane|hurricanes|cyclone|cyclones|"
+    r"tornado|tornados|tornadoes|blizzard|blizzards)\b",
+    re.IGNORECASE,
+)
+_SEARCH_WORD_RE = re.compile(r"[a-z0-9]+")
 
 # Map normalized exact nickname/spelling aliases to matching major-league (sport_key, team_name) entries.
 _MAJOR_ALIAS_LOOKUP: dict[str, list[tuple[str, str]]] = {}
@@ -189,17 +264,308 @@ def _decided_band(item: object) -> int:
     return 0
 
 
-def _demote_template_stems_in_consecutive_runs(items: list) -> list:
-    """Stably demote ``___`` template stems inside consecutive (sport, band) runs."""
+def _build_query_context(raw_query: str) -> dict:
+    """Mirror events.py query expansion so cohort keys match upstream route ranks."""
+    q = " ".join((raw_query or "").split())
+    if not q:
+        return {
+            "raw": "",
+            "strict_q": "",
+            "folded_q": "",
+            "low": [],
+            "choices": [],
+            "alias_lows": [],
+            "absent_scope_pats": [],
+            "wrong_league_pats": [],
+            "wrong_league_prefixes": (),
+            "wrong_league_phrases": (),
+            "is_weather": False,
+        }
+    words = q.split()
+    kept_words = [
+        w
+        for i, w in enumerate(words)
+        if not (
+            0 < i < len(words) - 1
+            and (w.casefold() in _MATCHUP_CONNECTORS or w.casefold() == "at")
+        )
+    ]
+    subject = " ".join(kept_words) if kept_words else q
+    raw_terms = subject.split()
+    cleaned = [t.strip(_SEARCH_EDGE_PUNCTUATION) for t in raw_terms]
+    cleaned = [t for t in cleaned if t] or raw_terms
+    if len(cleaned) >= 3:
+        stripped = [
+            t
+            for i, t in enumerate(cleaned)
+            if any(ch.isalnum() for ch in t)
+            and t.lower() not in _SEARCH_SCAFFOLDING
+            and not (0 < i < len(cleaned) - 1 and t.lower() in _MATCHUP_CONNECTORS)
+        ]
+        terms = stripped if stripped else cleaned
+    else:
+        terms = cleaned
+
+    low: list[tuple[str, str]] = [
+        (t.lower(), (_SEARCH_TERM_SYNONYMS.get(t.lower()) or "").lower())
+        for t in terms
+    ]
+    choices: list[list[list[str]]] = []
+    for t, e in low:
+        alts = [seq for seq in (_name_words(t), _name_words(e)) if seq]
+        if alts:
+            choices.append(alts)
+
+    lowered_terms = [t.lower() for t in terms]
+    alias_lows: list[list[tuple[str, str]]] = []
+    for alias, canonicals in _QUERY_PHRASE_ALIASES.items():
+        width = len(alias)
+        for start in range(len(lowered_terms) - width + 1):
+            if tuple(lowered_terms[start : start + width]) != alias:
+                continue
+            for canonical in canonicals:
+                cand = terms[:start] + list(canonical) + terms[start + width :]
+                cand_low = [
+                    (c.lower(), (_SEARCH_TERM_SYNONYMS.get(c.lower()) or "").lower())
+                    for c in cand
+                ]
+                if [c.lower() for c in cand] != lowered_terms and cand_low not in alias_lows:
+                    alias_lows.append(cand_low)
+            break
+
+    query_blob = " ".join(t for t, _ in low)
+    absent_scope_pats = [
+        re.compile(rf"\b{re.escape(sq)}\b", re.IGNORECASE)
+        for sq in _SCOPE_QUALIFIERS
+        if sq not in query_blob
+    ]
+
+    query_leagues = {t for t, _ in low if t in _LEAGUE_TOKENS}
+    demote_leagues = sorted(
+        {
+            sup
+            for ql in query_leagues
+            for sup in _LEAGUE_SUPERSETS.get(ql, [])
+            if sup not in query_leagues
+        }
+    )
+    wrong_league_pats = [re.compile(rf"\b{re.escape(d)}\b", re.IGNORECASE) for d in demote_leagues]
+    wrong_league_prefixes = tuple(f"kx{d}" for d in demote_leagues)
+    wrong_league_phrases = tuple(
+        ph for d in demote_leagues for ph in _LEAGUE_FULL_PHRASES.get(d, ())
+    )
+
+    return {
+        "raw": q,
+        "strict_q": " ".join(q.lower().split()).rstrip("?!").strip(),
+        "folded_q": " ".join(re.sub(r"[^a-z0-9]+", " ", q.lower()).split()),
+        "low": low,
+        "choices": choices,
+        "alias_lows": alias_lows,
+        "absent_scope_pats": absent_scope_pats,
+        "wrong_league_pats": wrong_league_pats,
+        "wrong_league_prefixes": wrong_league_prefixes,
+        "wrong_league_phrases": wrong_league_phrases,
+        "is_weather": len(low) == 1 and low[0][0] == "weather",
+    }
+
+
+def _name_words(text: str | None) -> list[str]:
+    folded = (text or "").lower().replace("'", "").replace("’", "")
+    return _SEARCH_WORD_RE.findall(folded)
+
+
+def _text_matches_low(text: str, low: list[tuple[str, str]]) -> bool:
+    if not low:
+        return False
+    n = text.lower()
+    return all((t in n) or (bool(e) and e in n) for t, e in low)
+
+
+def _name_holds_terms_tightly(name: str, choices: list[list[list[str]]]) -> bool:
+    words = _name_words(name)
+
+    def _phrase_from(i: int, k: int) -> bool:
+        if k == len(choices):
+            return True
+        for seq in choices[k]:
+            end = i + len(seq)
+            if end <= len(words) and all(
+                w.startswith(s) for w, s in zip(words[i:end], seq)
+            ) and _phrase_from(end, k + 1):
+                return True
+        return False
+
+    if any(_phrase_from(i, 0) for i in range(len(words))):
+        return True
+
+    def _whole(seq: list[str]) -> bool:
+        n = len(seq)
+        return any(words[i : i + n] == seq for i in range(len(words) - n + 1))
+
+    return all(any(_whole(seq) for seq in alts) for alts in choices)
+
+
+def _holds_every_term_at_a_word_start(text: str, low: list[tuple[str, str]]) -> bool:
+    return all(
+        any(
+            bool(alt) and re.search(r"(?<![^\W_])" + re.escape(alt), text)
+            for alt in (t, e)
+        )
+        for t, e in low
+    )
+
+
+def _item_outcomes(item: object) -> list:
+    if isinstance(item, dict):
+        raw = item.get("top_outcomes")
+        if raw is None:
+            raw = item.get("outcomes")
+        return list(raw or [])
+    return list(_item_field(item, "outcomes") or [])
+
+
+def _title_candidate_forms(name: str) -> list[str]:
+    forms = [name]
+    low_name = name.casefold()
+    rewritten = rewrite_venue_league_vocabulary(name)
+    if rewritten != name:
+        forms.append(rewritten)
+    for league_tok, venue_phrase in _VENUE_VOCAB_EQUIVALENTS:
+        if re.search(rf"\b{re.escape(league_tok)}\b", low_name):
+            forms.append(re.sub(rf"\b{re.escape(league_tok)}\b", venue_phrase, name, flags=re.IGNORECASE))
+        if venue_phrase in low_name:
+            forms.append(re.sub(rf"\b{re.escape(venue_phrase)}\b", league_tok, name, flags=re.IGNORECASE))
+    return forms
+
+
+def _item_exact_title_tier(name: str, ctx: dict) -> int:
+    strict_q = ctx["strict_q"]
+    if not strict_q:
+        return 2
+    folded_q = ctx["folded_q"]
+    for candidate in (name,):
+        if " ".join(candidate.lower().split()).rstrip("?!").strip() == strict_q:
+            return 0
+    if folded_q and " ".join(re.sub(r"[^a-z0-9]+", " ", name.lower()).split()) == folded_q:
+        return 1
+    return 2
+
+
+def _item_title_matches_query(item: object, name: str, ctx: dict) -> bool:
+    low = ctx["low"]
+    if not low:
+        return False
+    forms = _title_candidate_forms(name)
+    for form in forms:
+        if _text_matches_low(form, low):
+            return True
+    for alias_low in ctx["alias_lows"]:
+        for form in forms:
+            if _text_matches_low(form, alias_low):
+                return True
+    if ctx["is_weather"]:
+        llm_cat = str(_item_field(item, "llm_sport_category") or "").strip().casefold()
+        cat = str(_item_field(item, "category") or "").strip().casefold()
+        if llm_cat == "weather" or cat == "weather":
+            return True
+    return False
+
+
+def _item_is_interior_outcome_only(item: object, ctx: dict) -> bool:
+    low = ctx["low"]
+    if not low:
+        return False
+    names: list[str] = []
+    for o in _item_outcomes(item):
+        o_name = o.get("name") if isinstance(o, dict) else _item_field(o, "name")
+        if o_name:
+            names.append(str(o_name).lower())
+    hits = [n for n in names if all((t in n) or (bool(e) and e in n) for t, e in low)]
+    if not hits:
+        return False
+    return not any(_holds_every_term_at_a_word_start(n, low) for n in hits)
+
+
+def _item_is_wrong_league(item: object, name: str, ctx: dict) -> bool:
+    pats = ctx["wrong_league_pats"]
+    if not pats:
+        return False
+    rewritten = rewrite_venue_league_vocabulary(name)
+    for text in (name, rewritten):
+        if any(p.search(text) for p in pats):
+            return True
+    low_name = name.casefold()
+    if any(ph in low_name for ph in ctx["wrong_league_phrases"]):
+        return True
+    ticker = str(_item_field(item, "external_id") or "").lower()
+    if ticker and ticker.startswith(ctx["wrong_league_prefixes"]):
+        return True
+    sp = _item_field(item, "sport")
+    if sp is not None and not isinstance(sp, str):
+        sp = _item_field(sp, "key")
+    for meta in (
+        str(sp or ""),
+        str(_item_field(item, "sport_key") or ""),
+        str(_item_field(item, "sport_name") or ""),
+    ):
+        if meta and any(p.search(meta) or meta.lower().endswith(f"_{p.pattern[2:-2]}") for p in pats):
+            return True
+    return False
+
+
+def _run_cohort_key(item: object, ctx: dict) -> tuple:
+    """Return full route-priority cohort key for safe consecutive-run blank cleanup."""
+    name = str(_item_field(item, "name") or "")
+    sport = _sport_cohort(item)
+    band = _decided_band(item)
+    exact_tier = _item_exact_title_tier(name, ctx)
+    if not ctx["low"]:
+        return (sport, band, exact_tier, False, True, False, False, False, False)
+
+    title_hit = _item_title_matches_query(item, name, ctx)
+    tight_hit = (
+        any(_name_holds_terms_tightly(form, ctx["choices"]) for form in _title_candidate_forms(name))
+        if title_hit and len(ctx["choices"]) >= 2
+        else True
+    )
+    topic_core = (
+        ctx["is_weather"]
+        and band == 0
+        and sport == "weather"
+        and bool(_WEATHER_CORE_RE.search(name))
+    )
+    extra_scope = any(p.search(name) for p in ctx["absent_scope_pats"])
+    interior_only = False if title_hit else _item_is_interior_outcome_only(item, ctx)
+    wrong_league = _item_is_wrong_league(item, name, ctx)
+    return (
+        sport,
+        band,
+        exact_tier,
+        title_hit,
+        tight_hit,
+        topic_core,
+        extra_scope,
+        interior_only,
+        wrong_league,
+    )
+
+
+def _demote_template_stems_in_consecutive_runs(
+    items: list, raw_query: str = ""
+) -> list:
+    """Stably demote ``___`` template stems inside equivalent consecutive runs."""
     n = len(items)
     if n < 2:
         return items
+    ctx = _build_query_context(raw_query)
+    keys = [_run_cohort_key(item, ctx) for item in items]
     out: list | None = None
     start = 0
     while start < n:
-        cohort = (_sport_cohort(items[start]), _decided_band(items[start]))
+        cohort = keys[start]
         end = start + 1
-        while end < n and (_sport_cohort(items[end]), _decided_band(items[end])) == cohort:
+        while end < n and keys[end] == cohort:
             end += 1
         if end - start >= 2:
             run = items[start:end]
@@ -370,7 +736,7 @@ def promote_market(payload: dict) -> dict:
         return out
 
     if not _is_alias_query(norm_query):
-        new_cards = _demote_template_stems_in_consecutive_runs(cards)
+        new_cards = _demote_template_stems_in_consecutive_runs(cards, query)
         if new_cards is not cards:
             out = {**out, "futures": new_cards}
         return out
