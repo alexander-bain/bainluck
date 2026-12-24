@@ -69,6 +69,7 @@ import {
   recordEditionScores,
   runManualRefresh,
 } from "@/lib/discover/editionOrder";
+import { keepRoundupsApart } from "@/lib/discover/roundupsApart";
 import { spaceBySport } from "@/lib/discover/spacedOrder";
 import { feedItemHasRenderableContent, collectSuppressedEnvelopes, feedItemCanBeGuessed } from "@/components/discover/utils";
 import FirstRunOrientation from "@/components/discover/FirstRunOrientation";
@@ -230,8 +231,12 @@ function getSuppressedCategories(profile: DiscoverProfile | null): Set<string> {
   return suppressed;
 }
 
+function leadCard(groupedItem: DiscoverGroupedItem): FeedItem | undefined {
+  return groupedItem.type === "single" ? groupedItem.item : groupedItem.items?.[0];
+}
+
 function getGroupedCategory(groupedItem: DiscoverGroupedItem): string {
-  const item = groupedItem.type === "single" ? groupedItem.item : groupedItem.items?.[0];
+  const item = leadCard(groupedItem);
   return item ? getItemCategory(item) : "other";
 }
 
@@ -1889,10 +1894,15 @@ export default function DiscoverPage() {
       const cards = partitionBySection(cooldownSafe, sections, getItemId);
       const envelopes = partitionBySection(collections, sections, (entry) => getItemId(entry.item));
       if (cards.unclassified.length === 0 && envelopes.unclassified.length === 0) {
-        return [...orderList(cards.opening, envelopes.opening), ...orderList(cards.continuation, envelopes.continuation)];
+        const opening = orderList(cards.opening, envelopes.opening);
+        return keepRoundupsApart(
+          [...opening, ...orderList(cards.continuation, envelopes.continuation)],
+          leadCard,
+          opening.length,
+        );
       }
     }
-    return orderList(cooldownSafe, collections);
+    return keepRoundupsApart(orderList(cooldownSafe, collections), leadCard);
   }, [page1Items, allItems, dismissed, sessionDismissed, dismissedOwner, interactionProfile, orderingProfile, learningState, user?.uid, editionEnabled, editionDeck]);
 
   // #5105 — how many processed items are opening: the list above puts every
