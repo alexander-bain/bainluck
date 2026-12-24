@@ -69,15 +69,14 @@ def test_off_is_free_and_enabled_read_mounts_at_market_prefix(monkeypatch):
     app = FastAPI()
     app.include_router(market_stream.router, prefix="/api/markets")
     result = Mock()
-    # Keep the HTTP test independent of the wall clock.
-    now = datetime.now(UTC)
+    clock = Mock(spec=datetime)
+    clock.now.return_value = NOW
+    monkeypatch.setattr(feed, "datetime", clock)
     rows = podium()
-    for q in rows:
-        q.update(
-            resolution_date=now + timedelta(days=1),
-            expiration_time=now + timedelta(seconds=40),
-            last_updated=now,
-        )
+    close = NOW + timedelta(seconds=40)
+    for row in rows:
+        if row["id"] == 2:
+            row["expiration_time"] = close
     result.mappings.return_value.all.return_value = rows
     db = Mock(execute=AsyncMock(return_value=result))
     app.dependency_overrides[feed.get_db] = lambda: db
@@ -98,7 +97,11 @@ def test_off_is_free_and_enabled_read_mounts_at_market_prefix(monkeypatch):
         public = client.get(path + "?kit=1")
         assert public.json() == response.json()
         owner.assert_not_awaited()
-        assert 0 < int(public.headers["Cache-Control"].split("s-maxage=")[1]) <= 40
+        assert public.headers["Cache-Control"] == "public, max-age=0, s-maxage=40"
+
+        # A stale database read must not keep the podium alive at #2's close.
+        clock.now.return_value = close
+        assert client.get(path + "?kit=1").json() == {"cards": []}
 
 
 def test_sql_preserves_sibling_contracts_and_filters_closed_markets():
