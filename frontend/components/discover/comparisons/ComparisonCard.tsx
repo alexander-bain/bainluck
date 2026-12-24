@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { ArrowUpRight, ChartColumn, Clapperboard, ListOrdered, PlayCircle } from "lucide-react";
+import { ArrowUpRight, ChartColumn, Clapperboard, ListOrdered, PlayCircle, Trophy } from "lucide-react";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { readerStamp } from "@/lib/readerClock";
 import styles from "./comparisons.module.css";
 import { AwardCountCard, type AwardCount } from "./AwardCountCard";
+import { FootballWinsTable, type FootballWins } from "./FootballWinsTable";
 import { SeasonTotalsCard, type SeasonTotal } from "./SeasonTotalsCard";
 
 type Base = {
@@ -34,7 +35,7 @@ type Ladder = Base & {
   | { measure: "peak daily youtube views"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
   | { measure: "revenue"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
 );
-export type Comparison = Podium | Ladder | OpeningWeekend | AwardCount | SeasonTotal;
+export type Comparison = Podium | Ladder | OpeningWeekend | AwardCount | SeasonTotal | FootballWins;
 
 export function comparisonId(card: Comparison) {
   const ids = "market_ids" in card ? card.market_ids : card.rows.map(row => row.market_id);
@@ -176,6 +177,10 @@ function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
     return { Icon: ListOrdered, section: "Podium", title: card.title,
       detail: "Chance of finishing first, second or third." };
   }
+  if (card.kind === "football_wins") {
+    return { Icon: Trophy, section: "Sports", title: "Who gets to 10 wins?",
+      detail: card.year + " NFL regular season · Selected teams" };
+  }
   if (card.kind === "opening_weekend") {
     return { Icon: Clapperboard, section: "Movies", title: "Opening weekend box office",
       detail: "Shared ranges only · Settles in " + month.format(new Date(card.period + "-01T00:00:00Z")) };
@@ -207,6 +212,7 @@ export function ComparisonCard({ card }: { card: Comparison }) {
       <p className={styles.detail}>{detail}</p>
       {card.kind === "podium" ? <RankTable card={card} />
         : card.kind === "opening_weekend" ? <WeekendTable card={card} />
+        : card.kind === "football_wins" ? <FootballWinsTable card={card} />
         : <LadderChart card={card} />}
       <footer>
         {oldest && Number.isFinite(oldest.getTime())

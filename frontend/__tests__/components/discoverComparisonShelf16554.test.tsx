@@ -129,7 +129,7 @@ it("mounts all seven comparisons with separate links for all three placements an
       row => ({ ...row, market_id: "1" + row.market_id }),
     ) }, second, revenue(6), revenue(9),
   ]);
-  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1");
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1");
   expect(host.querySelectorAll("article")).toHaveLength(7);
   expect(Array.from(host.querySelectorAll("tbody tr:first-child a"), a => a.getAttribute("href")))
     .toEqual(["/futures/21", "/futures/22", "/futures/23"]);
@@ -144,7 +144,7 @@ it("mounts all seven comparisons with separate links for all three placements an
 it("supports a build-time rollout without a query string", async () => {
   process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS = "1";
   await mount("", [podium]);
-  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1", { credentials: "omit" });
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1", { credentials: "omit" });
   expect(host.querySelectorAll("article")).toHaveLength(1);
 });
 
@@ -243,4 +243,28 @@ it("keeps separate award and score contracts when titles coincide", async () => 
   expect(counts.textContent).toContain("Chance of 6+");
   expect(counts.querySelector("a")?.getAttribute("href")).toBe("/futures/50");
   expect(comparisonId(nominations)).toBe("kalshi/50/51/52");
+});
+
+it("keeps all three football lines on the correct team link, including tiny chances", async () => {
+  const football: Comparison = {
+    ...base, kind: "football_wins", year: 2030, thresholds: [9, 10, 11],
+    oldest_quote: "2020-02-03T12:10:00-08:00",
+    rows: ["Rams", "Chargers", "Rams II"].map((name, i) => ({
+      name, city: "Los Angeles", market_id: String(81 + i),
+      outcome_ids: [String(90 + i), String(100 + i), String(110 + i)],
+      probabilities: [.999, .5, .003],
+    })),
+  };
+  await mount("kit=1", [football, movies]);
+  const table = host.querySelector("article table")!;
+  expect(table.getAttribute("aria-label")).toContain("reaching each win total");
+  expect(Array.from(table.querySelectorAll("thead th"), th => th.textContent))
+    .toEqual(["Team", "9+", "10+", "11+"]);
+  expect(Array.from(table.querySelectorAll("tbody tr:first-child td"), td => td.textContent))
+    .toEqual([">99%", "50%", "<1%"]);
+  expect(Array.from(table.querySelectorAll("a"), a => a.getAttribute("href")))
+    .toEqual(["/futures/81", "/futures/82", "/futures/83"]);
+  expect(Array.from(table.querySelectorAll("img"), img => img.src.split("?img=")[1].split("&")[0]))
+    .toEqual(["/i/teamlogos/nfl/500/14.png", "/i/teamlogos/nfl/500/24.png"]);
+  expect(comparisonId(football)).toBe("kalshi/81/82/83");
 });
