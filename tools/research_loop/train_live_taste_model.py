@@ -354,6 +354,22 @@ def load_founder_single_examples(
         ds = single_engine.load_training_dataset(
             con, include_sealed=False, grader_id=grader_id
         )
+        uids = [
+            str(item.judgment_uid or "")
+            for item in ds["items"]
+            if str(item.judgment_uid or "")
+        ]
+        uid_to_grader: dict[str, str] = {}
+        if uids and "grader_id" in available_cols and "judgment_uid" in available_cols:
+            for start in range(0, len(uids), 500):
+                chunk = uids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for row_uid, row_gid in con.execute(
+                    f"SELECT judgment_uid, grader_id FROM unified_judgments WHERE judgment_uid IN ({placeholders})",
+                    chunk,
+                ).fetchall():
+                    if row_uid is not None and row_gid is not None:
+                        uid_to_grader[str(row_uid)] = str(row_gid).strip()
         con.close()
         admitted_rows: list[dict[str, Any]] = []
         for item in ds["items"]:
@@ -365,14 +381,16 @@ def load_founder_single_examples(
                 continue
             cat = str(item.category or item.llm_sport_category or "").strip()
             sc_id = str(item.story_cluster_id or "")
+            item_uid = str(item.judgment_uid or "")
+            resolved_gid = (grader_id or uid_to_grader.get(item_uid, "")).strip()
             admitted_rows.append(
                 {
-                    "judgment_uid": str(item.judgment_uid or ""),
+                    "judgment_uid": item_uid,
                     "graded_at": "",
                     "item_key": str(item.item_key or ""),
                     "title": title,
                     "text_source": "shown_text_json",
-                    "grader_id": grader_id or "",
+                    "grader_id": resolved_gid,
                     "category": cat,
                     "top_prob": item.p_market,
                     "volume_24h": item.volume_24h,
@@ -387,6 +405,11 @@ def load_founder_single_examples(
                     "weight": float(item.sample_weight or 1.0),
                     "origin": f"sqlite:{item.surface}:single_atom",
                 }
+            )
+        distinct_full_graders = {r["grader_id"] for r in admitted_rows if r["grader_id"]}
+        if len(distinct_full_graders) > 1:
+            raise ValueError(
+                "Multiple founder IDs. Pass --grader-id to select one exact identity."
             )
         admitted_rows.sort(key=lambda r: (r["atom_id"], r["judgment_uid"]))
         return assign_connected_component_folds(admitted_rows, num_folds=5)
@@ -564,7 +587,7 @@ def evaluate_wave11_whole_pairs(
         tgh = str(target_grader_hash).strip()
         if not tgh or tgh == _EMPTY_GRADER_HASH:
             return empty_report
-        if require_singles_grader_match and allowed_graders is not None and tgh not in allowed_graders:
+        if require_singles_grader_match and (not allowed_graders or tgh not in allowed_graders):
             return empty_report
         effective_filter: set[str] = {tgh}
     elif require_singles_grader_match:

@@ -1461,3 +1461,123 @@ def test_upgraded_hash4096_char_ngram_artifact_and_latency() -> None:
         score_standalone_taste("Oscars Best Picture Winner", "entertainment", top_prob=0.45, volume_24h=50000)
     avg_ms = ((time.perf_counter() - start) * 1000.0) / 250.0
     assert avg_ms < 1.0, f"Full lexical taste scoring too slow: {avg_ms:.3f} ms"
+
+
+def test_full_schema_trainer_carries_sole_grader_id_and_fails_closed_on_mismatch(tmp_path: Path) -> None:
+    """Checker regression on #16651: full SCHEMA_SQL path must bind sole singles grader to pairs."""
+    db_full = tmp_path / "full_schema.sqlite"
+    _build_checker_schema_db(db_full, reverse=False)
+
+    now_dt = datetime.now(UTC)
+    frozen_iso = (now_dt - timedelta(days=3)).isoformat()
+    shown_iso = (now_dt - timedelta(days=2)).isoformat()
+    ans_iso = (now_dt - timedelta(days=1)).isoformat()
+    match_hash = trainer._anonymized_grader_hash("synth_grader")
+    other_hash = trainer._anonymized_grader_hash("other_grader")
+
+    drafts = [
+        {
+            "draft_id": f"df{i:02d}",
+            "card": {
+                "prompt_text": "Which is more likely?",
+                "category": "tech",
+                "preview_rows": [{"label": f"Alpha{i:02d}"}, {"label": f"Beta{i:02d}"}],
+            },
+        }
+        for i in range(10)
+    ]
+    zpath = tmp_path / "full_pairs.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("blind/batch.json", json.dumps({"batch_id": "b-full", "drafts": drafts}))
+
+    manifest = {
+        "batch_id": "b-full",
+        "snapshot_id": "snap-full",
+        "is_historical_backfill": False,
+        "frozen_at": frozen_iso,
+        "provenance_verified": True,
+        "items": {
+            d["draft_id"]: {
+                "item_key": d["draft_id"],
+                "frozen_scores": {"display_sha256": trainer._sha256_json(d["card"])},
+            }
+            for d in drafts
+        },
+    }
+
+    def _write_export(name: str, g_hash: str) -> Path:
+        rows = [
+            {
+                "set": "b-full",
+                "draft_id": f"df{i:02d}",
+                "item_key": f"df{i:02d}",
+                "grader_hash": g_hash,
+                "answer": "keep" if i % 2 == 0 else "dull",
+                "first_shown_at": shown_iso,
+                "first_answered_at": ans_iso,
+                "provenance_verified": True,
+            }
+            for i in range(10)
+        ]
+        p = tmp_path / name
+        p.write_text(json.dumps({"batch_id": "b-full", "rows": rows, "sealed_manifests": {"b-full": manifest}}))
+        return p
+
+    exp_match = _write_export("match.json", match_hash)
+    exp_other = _write_export("other.json", other_hash)
+
+    # 1. Direct evaluator fails closed when expected_singles_grader is missing.
+    rep_missing_expected = trainer.evaluate_wave11_whole_pairs(
+        zpath,
+        exp_other,
+        target_grader_hash=other_hash,
+        target_batch_id="b-full",
+        expected_singles_grader=None,
+        require_singles_grader_match=True,
+    )
+    assert rep_missing_expected["batch_verified"] is False
+    assert rep_missing_expected["verified_pairs"] == []
+
+    # 2. Full-schema main(): omit --grader-id + pass other grader's --grader-hash -> 0 verified pairs.
+    out_mismatch = tmp_path / "out_mismatch.json"
+    trainer.main([
+        "--sqlite", str(db_full),
+        "--w11-zip", str(zpath),
+        "--w11-export", str(exp_other),
+        "--grader-hash", other_hash,
+        "--batch-id", "b-full",
+        "--output", str(out_mismatch),
+    ])
+    v_mis = json.loads(out_mismatch.read_text(encoding="utf-8"))["validation"]
+    assert v_mis["wave11_batch_verified"] is False
+    assert v_mis["wave11_verified_row_pairs"] == 0
+    assert v_mis["wave11_whole_pair_auc"] is None
+
+    # 3. Full-schema main(): omit both selectors + matching export -> 10 verified pairs.
+    out_match = tmp_path / "out_match.json"
+    trainer.main([
+        "--sqlite", str(db_full),
+        "--w11-zip", str(zpath),
+        "--w11-export", str(exp_match),
+        "--batch-id", "b-full",
+        "--output", str(out_match),
+    ])
+    v_ok = json.loads(out_match.read_text(encoding="utf-8"))["validation"]
+    assert v_ok["wave11_batch_verified"] is True
+    assert v_ok["wave11_verified_row_pairs"] == 10
+    assert v_ok["wave11_whole_pair_auc"] is not None
+
+    # 4. Full-schema main(): explicit singles --grader-id + other export -> 0 verified pairs.
+    out_explicit_mis = tmp_path / "out_explicit_mis.json"
+    trainer.main([
+        "--sqlite", str(db_full),
+        "--grader-id", "synth_grader",
+        "--w11-zip", str(zpath),
+        "--w11-export", str(exp_other),
+        "--grader-hash", other_hash,
+        "--batch-id", "b-full",
+        "--output", str(out_explicit_mis),
+    ])
+    v_exp_mis = json.loads(out_explicit_mis.read_text(encoding="utf-8"))["validation"]
+    assert v_exp_mis["wave11_batch_verified"] is False
+    assert v_exp_mis["wave11_verified_row_pairs"] == 0
