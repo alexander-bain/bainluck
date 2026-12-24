@@ -437,15 +437,18 @@ class EmailPreferencesResponse(BaseModel):
 
 
 class PushPreferencesResponse(BaseModel):
-    """Push notification preferences.
-
-    daily_challenge/big_moves are opt-out (default True). morning_digest
-    (Queue #200 notifications v1) is opt-IN (default False) — a user must
-    explicitly enable the daily digest.
-    """
-    daily_challenge: bool = True
-    big_moves: bool = True
+    """The pushes this person asked for. An answer nobody gave is a no (172-A, 525)."""
+    daily_challenge: bool = False
+    big_moves: bool = False
     morning_digest: bool = False
+
+
+def _push_choices(stored: Optional[dict]) -> PushPreferencesResponse:
+    """What `User.push_preferences` says, with a missing answer read as a no."""
+    stored = stored if isinstance(stored, dict) else {}
+    return PushPreferencesResponse(
+        **{push: stored.get(push) is True for push in PushPreferencesResponse.model_fields}
+    )
 
 
 class PreferencesResponse(BaseModel):
@@ -840,21 +843,13 @@ async def get_preferences(
         oddly_fun=bool(raw_email_prefs.get("oddly_fun", False)),
     )
 
-    # Build push preferences from User.push_preferences JSONB (default True)
-    raw_push_prefs = user.push_preferences if isinstance(user.push_preferences, dict) else {}
-    push_prefs = PushPreferencesResponse(
-        daily_challenge=bool(raw_push_prefs.get("daily_challenge", True)),
-        big_moves=bool(raw_push_prefs.get("big_moves", True)),
-        morning_digest=bool(raw_push_prefs.get("morning_digest", False)),
-    )
-
     return PreferencesResponse(
         home_location=prefs.home_location if prefs else None,
         sport_affinities=compressed,
         onboarding_completed=prefs.onboarding_completed if prefs else False,
         favorites=favorites,
         email_preferences=email_prefs,
-        push_preferences=push_prefs,
+        push_preferences=_push_choices(user.push_preferences),
     )
 
 
@@ -1671,12 +1666,6 @@ async def update_email_preferences(
 # Push notification preferences
 # =============================================================================
 
-# Opt-out keys default True; opt-in keys default False (must be enabled).
-PUSH_PREF_KEYS = frozenset({"daily_challenge", "big_moves"})
-PUSH_PREF_OPTIN_KEYS = frozenset({"morning_digest"})
-ALL_PUSH_PREF_KEYS = PUSH_PREF_KEYS | PUSH_PREF_OPTIN_KEYS
-
-
 class UpdatePushPreferencesRequest(BaseModel):
     """Update push notification preferences."""
     daily_challenge: Optional[bool] = None
@@ -1690,31 +1679,15 @@ async def update_push_preferences(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_rw),
 ):
-    """Update push notification preferences. Only provided fields are changed.
-
-    Push types default to True (opt-out model — users get notifications
-    unless they explicitly disable them).
-    """
-    # Build updates dict from provided (non-None) fields
-    updates: dict[str, bool] = {}
-    if body.daily_challenge is not None:
-        updates["daily_challenge"] = body.daily_challenge
-    if body.big_moves is not None:
-        updates["big_moves"] = body.big_moves
-    if body.morning_digest is not None:
-        updates["morning_digest"] = body.morning_digest
-
+    """Store the choices this request answers, and nothing else."""
+    updates = body.model_dump(exclude_none=True)
     if not updates:
         return {"status": "no_changes"}
 
-    # Read current preferences. Opt-out keys default True; opt-in keys default False.
+    # A choice nobody made stays missing. Writing a default for it here stored a yes
+    # to two pushes for everybody who only switched the summary (#14691).
     current = user.push_preferences if isinstance(user.push_preferences, dict) else {}
-    new_prefs = {key: current.get(key, True) for key in sorted(PUSH_PREF_KEYS)}
-    for key in sorted(PUSH_PREF_OPTIN_KEYS):
-        new_prefs[key] = current.get(key, False)
-    for key, value in updates.items():
-        if key in ALL_PUSH_PREF_KEYS:
-            new_prefs[key] = value
+    new_prefs = {**current, **updates}
 
     # Use Core update to avoid JSONB ORM assignment issues (Gotcha #4)
     from sqlalchemy import update as sa_update
@@ -1731,7 +1704,7 @@ async def update_push_preferences(
     )
     return {
         "status": "updated",
-        "push_preferences": new_prefs,
+        "push_preferences": _push_choices(new_prefs).model_dump(),
     }
 
 
