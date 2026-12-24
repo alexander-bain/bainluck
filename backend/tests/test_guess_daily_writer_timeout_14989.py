@@ -368,7 +368,7 @@ async def test_scheduled_writer_skips_when_valid_draft_already_staged_at_zero_ll
 
 
 @pytest.mark.asyncio
-async def test_evening_recovery_dispatches_on_failure_and_precheck_with_cooldown_and_two_retry_cap(
+async def test_evening_recovery_retries_in_process_with_cooldown_and_two_retry_cap(
     monkeypatch,
 ):
     from datetime import timedelta
@@ -385,7 +385,6 @@ async def test_evening_recovery_dispatches_on_failure_and_precheck_with_cooldown
     target = today + timedelta(days=1)
 
     store: dict[str, str] = {}
-    sent_tasks: list[tuple[str, str, int]] = []
 
     class _FakeRedis:
         def get(self, k):
@@ -415,10 +414,6 @@ async def test_evening_recovery_dispatches_on_failure_and_precheck_with_cooldown
 
     fake_redis = _FakeRedis()
     monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: fake_redis)
-    monkeypatch.setattr(
-        "app.tasks.celery_app.send_task",
-        lambda name, queue=None, countdown=0: sent_tasks.append((name, queue, countdown)),
-    )
 
     @asynccontextmanager
     async def _fake_session():
@@ -428,51 +423,92 @@ async def test_evening_recovery_dispatches_on_failure_and_precheck_with_cooldown
     monkeypatch.setattr(guess_tasks, "load_daily_schedule", lambda: {"days": {}})
     monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", lambda _db, _d: _async_val(set()))
     monkeypatch.setattr(
-        guess_tasks,
-        "load_candidate_markets_for_writer",
-        lambda *_a, **_kw: (_ for _ in ()).throw(_make_statement_timeout_error()),
+        "app.services.oddly_fun_reservation_reader.read_game_day_reservation",
+        lambda *_a, **_kw: _async_val(None),
     )
+    monkeypatch.setattr(guess_tasks, "load_owner_great_pairings", lambda _db: _async_val(None))
     monkeypatch.setattr(guess_tasks, "stage_written_daily_failure", lambda *_a, **_kw: _async_val(None))
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_draft", lambda *_a, **_kw: _async_val(None))
 
-    # 1. Initial 7:07 PM PT failure enqueues recovery #1 with 30-min countdown.
-    res1 = await guess_tasks.run_write_guess_daily_cards(
-        now_utc=now_707, client=object(), second_look_client=object(), candidate_load_retry_delay_s=0.0
+    # 1. Transient failure -> succeeds on in-process retry #1.
+    load_calls = {"n": 0}
+
+    async def _fail_once_load(_db, **_kw):
+        load_calls["n"] += 1
+        if load_calls["n"] <= 2:
+            raise _make_statement_timeout_error()
+        return [{"id": 10}], {10: {"id": 10}}
+
+    async def _fake_write(**_kw):
+        return {"step_cards": {}}, {"cards_written": 15, "spares_written": 2, "stopped_reason": None}
+
+    monkeypatch.setattr(guess_tasks, "load_candidate_markets_for_writer", _fail_once_load)
+    monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _fake_write)
+
+    res_ok = await guess_tasks.run_write_guess_daily_cards(
+        now_utc=now_707,
+        client=object(),
+        second_look_client=object(),
+        candidate_load_retry_delay_s=0.0,
+        recovery_retry_delay_s=0.0,
     )
-    assert res1["terminal"] == "failed"
-    assert res1["recovery_enqueued"] is True
-    assert sent_tasks == [("app.tasks.write_guess_daily_cards", "heavy", 1800)]
+    assert res_ok["terminal"] == "complete"
+    assert res_ok["recovery_attempts"] == 1
+    assert load_calls["n"] == 3
 
-    # 2. Precheck arriving while recovery #1 is inflight is deduplicated (no double enqueue).
-    monkeypatch.setattr(
-        "app.utils.guess_daily_precheck.precheck_tomorrow_daily_pack",
-        lambda *_a, **_kw: _async_val({"terminal": "failed", "status": "red", "source": "none"}),
+    # 2. Persistent failure caps at 2 extra in-process retries (3 total attempts).
+    store.clear()
+    fail_attempts = {"n": 0}
+
+    async def _always_timeout(_db, **_kw):
+        fail_attempts["n"] += 1
+        raise _make_statement_timeout_error()
+
+    monkeypatch.setattr(guess_tasks, "load_candidate_markets_for_writer", _always_timeout)
+    res_fail = await guess_tasks.run_write_guess_daily_cards(
+        now_utc=now_707,
+        client=object(),
+        second_look_client=object(),
+        candidate_load_max_attempts=1,
+        candidate_load_retry_delay_s=0.0,
+        recovery_retry_delay_s=0.0,
     )
-    pc_dup = await guess_tasks.run_precheck_tomorrow_guess_daily(now_utc=now_707, file_issues=False)
-    assert pc_dup["writer_recovery_enqueued"] is False
-    assert len(sent_tasks) == 1
+    assert res_fail["terminal"] == "failed"
+    assert res_fail["recovery_attempts"] == 2
+    assert fail_attempts["n"] == 3
 
-    # 3. After inflight clears, precheck missing-draft triggers recovery #2 immediately (countdown=0).
-    guess_tasks._clear_evening_recovery_inflight(target)
-    pc_2 = await guess_tasks.run_precheck_tomorrow_guess_daily(now_utc=now_707, file_issues=False)
-    assert pc_2["writer_recovery_enqueued"] is True
-    assert sent_tasks[-1] == ("app.tasks.write_guess_daily_cards", "heavy", 0)
+    # 3. Inside 35-min freeze guard -> zero recovery retries even with fresh Redis counters.
+    store.clear()
+    late_attempts = {"n": 0}
 
-    # 4. Third attempt hits EVENING_WRITER_MAX_RECOVERY_DISPATCHES = 2 cap -> no further enqueue.
-    guess_tasks._clear_evening_recovery_inflight(target)
-    assert (
-        guess_tasks._maybe_enqueue_evening_writer_recovery(
-            target, now_utc=now_707, trigger="extra", countdown_s=0
-        )
-        is False
+    async def _late_timeout(_db, **_kw):
+        late_attempts["n"] += 1
+        raise _make_statement_timeout_error()
+
+    monkeypatch.setattr(guess_tasks, "load_candidate_markets_for_writer", _late_timeout)
+    res_late = await guess_tasks.run_write_guess_daily_cards(
+        now_utc=now_late,
+        client=object(),
+        second_look_client=object(),
+        candidate_load_max_attempts=1,
+        candidate_load_retry_delay_s=0.0,
+        recovery_retry_delay_s=0.0,
     )
-    assert len(sent_tasks) == 2
+    assert res_late["terminal"] == "failed"
+    assert res_late["recovery_attempts"] == 0
+    assert late_attempts["n"] == 1
 
-    # 5. Inside 35-min freeze guard -> never enqueues even with fresh Redis counters.
+    # 4. Duplicate reservation while inflight_key is set returns False.
     store.clear()
     assert (
-        guess_tasks._maybe_enqueue_evening_writer_recovery(
-            target, now_utc=now_late, trigger="too_late", countdown_s=0
+        guess_tasks._reserve_evening_writer_recovery(
+            target, now_utc=now_707, trigger="first", delay_s=0.0
+        )
+        is True
+    )
+    assert (
+        guess_tasks._reserve_evening_writer_recovery(
+            target, now_utc=now_707, trigger="dup", delay_s=0.0
         )
         is False
     )
-    assert len(sent_tasks) == 2
