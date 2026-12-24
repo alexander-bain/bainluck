@@ -286,20 +286,25 @@ class TestTableConfig:
 
 
 class TestOddsRunBoundary11286:
-    """#11286: an odds run ends when ANY observed value changes.
+    """#11286: an odds run ends when ANY observed value changes. #14164: a futures run too.
 
     The behaviour is proven against real Postgres in
-    `tests/integration/test_odds_retention_tuple_pg_11286.py`; this pins the
-    column set so a value column added to `OddsSnapshot` later cannot be left
-    out of the comparison (and so silently merged away).
+    `tests/integration/test_odds_retention_tuple_pg_11286.py` (futures:
+    `test_futures_snapshot_dedup_14164_pg.py`); this pins the column set so a
+    value column added to the table later cannot be left out of the comparison
+    (and so silently merged away).
     """
 
-    def test_run_cols_are_every_observed_odds_column(self):
-        from app.models.models import OddsSnapshot
+    @pytest.mark.parametrize("table_key", ["odds", "futures"])
+    def test_run_cols_are_every_observed_column(self, table_key):
+        from app.models.models import FuturesOddsSnapshot, OddsSnapshot
 
-        bookkeeping = {"id", "event_id", "captured_at", "bookmaker", "reading_count", "valid_until"}
-        observed = {c.name for c in OddsSnapshot.__table__.columns} - bookkeeping
-        assert set(_TABLE_CONFIG["odds"]["run_cols"]) == observed
+        cfg = _TABLE_CONFIG[table_key]
+        table = {"odds": OddsSnapshot, "futures": FuturesOddsSnapshot}[table_key].__table__
+        assert table.name == cfg["table"]
+        bookkeeping = {"id", "captured_at", "reading_count", "valid_until"}
+        bookkeeping |= {cfg["partition_col"], cfg["sub_partition_col"]}
+        assert set(cfg["run_cols"]) == {c.name for c in table.columns} - bookkeeping
 
     def test_run_cols_cover_the_write_time_dedup_fields(self):
         """A row the writer kept because a field differed is never merged on it."""
@@ -310,18 +315,14 @@ class TestOddsRunBoundary11286:
         compared = set(re.findall(r"existing\.(\w+)", inspect.getsource(_snapshots_are_equal)))
         assert compared and compared <= set(_TABLE_CONFIG["odds"]["run_cols"])
 
-    def test_odds_sql_compares_every_run_col_and_futures_keeps_one(self):
+    @pytest.mark.parametrize("table_key", ["odds", "futures"])
+    def test_the_sql_compares_every_run_col(self, table_key):
         cutoff = datetime(2026, 2, 1, 12, 0, 0, tzinfo=timezone.utc)
-        odds = _RecordingSession()
-        asyncio.run(_collapse_partition_sql(odds, _TABLE_CONFIG["odds"], 123, cutoff))
-        for sql, _ in odds.executions[:2]:
-            for col in _TABLE_CONFIG["odds"]["run_cols"]:
+        session = _RecordingSession()
+        asyncio.run(_collapse_partition_sql(session, _TABLE_CONFIG[table_key], 123, cutoff))
+        for sql, _ in session.executions[:2]:
+            for col in _TABLE_CONFIG[table_key]["run_cols"]:
                 assert f"{col} IS DISTINCT FROM prev_{col}" in sql, col
-        futures = _RecordingSession()
-        asyncio.run(_collapse_partition_sql(futures, _TABLE_CONFIG["futures"], 123, cutoff))
-        for sql, _ in futures.executions[:2]:
-            assert "probability IS DISTINCT FROM prev_value" in sql
-            assert "prev_id" not in sql
 
 
 class _FakeResult:

@@ -1190,3 +1190,210 @@ async def test_day_walk_max_days_exceeding_cutoff_stops_at_cutoff_and_preserves_
             assert [r.reading_count for r in rows] == [2, 1, 1]
     finally:
         await engine.dispose()
+
+
+#: One made-up quote per letter: what the venue said at that moment, not only the chance.
+_QUOTES = {
+    "a": {"probability": 0.41, "yes_bid": 0.40, "yes_ask": 0.42, "last_price": 0.41},
+    "b": {"probability": 0.45, "yes_bid": 0.44, "yes_ask": 0.46, "last_price": 0.45},
+    # The same chance as "a", from another book.
+    "A": {"probability": 0.41, "yes_bid": 0.39, "yes_ask": 0.43, "last_price": 0.41},
+    # A chance with nobody bidding, and the same chance with a real quote.
+    "e": {"probability": 0.02, "yes_bid": 0, "yes_ask": 0.04, "last_price": 0},
+    "q": {"probability": 0.02, "yes_bid": 0.01, "yes_ask": 0.03, "last_price": 0},
+    "n": {"probability": 0.41, "yes_bid": None, "yes_ask": None, "last_price": None},
+}
+
+
+async def _seed_quotes(session_factory, start, series) -> dict[str, int]:
+    """``series``: outcome name -> [(minutes after start, letter, bookmaker), ...]."""
+    from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+
+    ids = {}
+    async with session_factory() as seed:
+        market = FuturesMarket(source="kalshi", external_id="KX-RUNS-14164", name="Runs test")
+        seed.add(market)
+        await seed.flush()
+        for name in series:
+            outcome = FuturesOutcome(market_id=market.id, external_id=f"OUT-{name}", name=name)
+            seed.add(outcome)
+            await seed.flush()
+            ids[name] = outcome.id
+        for name, readings in series.items():
+            for minutes, letter, book in readings:
+                seed.add(
+                    FuturesOddsSnapshot(
+                        outcome_id=ids[name],
+                        bookmaker=book,
+                        captured_at=start + timedelta(minutes=minutes),
+                        reading_count=1,
+                        **_QUOTES[letter],
+                    )
+                )
+        await seed.commit()
+    return ids
+
+
+async def _stored(session_factory, start) -> dict[str, list[tuple]]:
+    """Outcome name -> its rows as (minutes, letter, bookmaker, last confirmed, readings)."""
+    from sqlalchemy import select
+
+    from app.models.models import FuturesOddsSnapshot, FuturesOutcome
+
+    letters = {
+        tuple(None if v is None else round(float(v), 4) for v in quote.values()): letter
+        for letter, quote in _QUOTES.items()
+    }
+    out: dict[str, list[tuple]] = {}
+    async with session_factory() as session:
+        rows = await session.execute(
+            select(FuturesOddsSnapshot, FuturesOutcome.name)
+            .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
+            .order_by(FuturesOddsSnapshot.captured_at, FuturesOddsSnapshot.id)
+        )
+        for row, name in rows:
+            quote = (row.probability, row.yes_bid, row.yes_ask, row.last_price)
+            letter = letters[tuple(None if v is None else round(float(v), 4) for v in quote)]
+            at = int((row.captured_at - start).total_seconds() // 60)
+            # A row of one reading can carry a "next reading at" there; it confirms nothing.
+            until = row.valid_until if row.reading_count > 1 else row.captured_at
+            confirmed = int((until - start).total_seconds() // 60)
+            out.setdefault(name, []).append((at, letter, row.bookmaker, confirmed, row.reading_count))
+    return out
+
+
+async def _day_walk(**kwargs):
+    from app.tasks import retention
+
+    return await retention._collapse_snapshots_impl(
+        table="futures", mode="day_walk", time_budget_seconds=60.0, **kwargs
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slice_hours", [1.0, 6.0])
+async def test_a_value_that_stands_still_for_days_becomes_one_row(monkeypatch, slice_hours):
+    """The polls write one reading every two hours: in a slice of one hour each is alone."""
+    start = datetime(2026, 6, 1, 0, 10, tzinfo=timezone.utc)
+    cutoff = start + timedelta(days=4)
+    engine, session_factory, redis = await _setup_day_walk_pg(monkeypatch, cutoff)
+    polls = [(120 * n, "a" if n < 30 else "b" if n < 33 else "a", "kalshi") for n in range(40)]
+    try:
+        await _seed_quotes(session_factory, start, {"one": polls})
+        out = await _day_walk(slice_hours=slice_hours)
+        assert (out["terminal"], out["caught_up"], out["rows_deleted"]) == ("complete", True, 37)
+        kept = {
+            "one": [
+                (0, "a", "kalshi", 120 * 29, 30),
+                (120 * 30, "b", "kalshi", 120 * 32, 3),
+                (120 * 33, "a", "kalshi", 120 * 39, 7),
+            ]
+        }
+        assert await _stored(session_factory, start) == kept
+        # Walked again from the start, nothing moves.
+        redis.store.clear()
+        again = await _day_walk(slice_hours=slice_hours)
+        assert (again["rows_deleted"], again["keepers_updated"]) == (0, 0)
+        assert await _stored(session_factory, start) == kept
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_run_is_not_joined_to_another_books_or_answers_reading(monkeypatch):
+    start = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
+    engine, session_factory, _redis = await _setup_day_walk_pg(
+        monkeypatch, start + timedelta(hours=6)
+    )
+    series = {
+        # The last reading before the second hour is another book's.
+        "books": [(5, "a", "kalshi"), (50, "a", "draftkings"), (65, "b", "kalshi")],
+        # It says "a" two readings back, not in the last one.
+        "moved": [(5, "a", "kalshi"), (50, "b", "kalshi"), (65, "a", "kalshi")],
+        "other": [(65, "b", "kalshi")],
+    }
+    try:
+        await _seed_quotes(session_factory, start, series)
+        out = await _day_walk(slice_hours=1.0)
+        assert (out["rows_deleted"], out["keepers_updated"]) == (0, 0)
+        assert await _stored(session_factory, start) == {
+            name: [(at, letter, book, at, 1) for at, letter, book in rows]
+            for name, rows in series.items()
+        }
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_the_walk_by_day_keeps_the_same_rows_as_the_walk_by_answer(monkeypatch):
+    """One rule, two orders of work. 12 answers, two books, quotes that move and stand still."""
+    import random
+
+    from app.tasks import retention
+
+    start = datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
+    cutoff = start + timedelta(days=2)
+    rng = random.Random(14164)
+    series = {}
+    for n in range(12):
+        readings, letter = [], "a"
+        for minutes in sorted(rng.sample(range(2 * 24 * 60), 90)):
+            if rng.random() < 0.3:
+                letter = rng.choice("abAn")
+            readings.append((minutes, letter, rng.choice(["kalshi", "kalshi", "draftkings"])))
+        series[f"answer {n}"] = readings
+    kept = {}
+    for walk in ("day", "answer"):
+        engine, session_factory, _redis = await _setup_day_walk_pg(monkeypatch, cutoff)
+        try:
+            await _seed_quotes(session_factory, start, series)
+            if walk == "day":
+                out = await _day_walk(slice_hours=1.0)
+            else:
+                out = await retention._collapse_snapshots_impl(table="futures", mode="id_walk")
+            assert out["terminal"] == "complete" and out["rows_deleted"] > 200
+            kept[walk] = await _stored(session_factory, start)
+        finally:
+            await engine.dispose()
+    assert kept["day"] == kept["answer"]
+    assert sum(r[4] for rows in kept["day"].values() for r in rows) == 12 * 90
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["day_walk", "id_walk"])
+async def test_the_accuracy_curve_reads_the_same_before_and_after(monkeypatch, mode):
+    """The curve asks an answer's old readings for a bid, a trade and a narrow spread."""
+    from sqlalchemy import text
+
+    from app.tasks import retention
+    from app.tasks.precompute_calibration import (
+        kalshi_liquidity_exists_sql,
+        kalshi_writer_bar_met_sql,
+    )
+
+    start = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
+    engine, session_factory, _redis = await _setup_day_walk_pg(
+        monkeypatch, start + timedelta(hours=6)
+    )
+    series = {
+        "empty, then quoted": [(5, "e", "kalshi"), (20, "q", "kalshi"), (90, "q", "kalshi")],
+        "never quoted": [(5, "e", "kalshi"), (20, "e", "kalshi"), (90, "e", "kalshi")],
+    }
+    question = text(
+        "SELECT fo.name, "
+        f"{kalshi_liquidity_exists_sql('fm.source', 'fo.id')}, "
+        f"{kalshi_writer_bar_met_sql('fm.source', 'fo.id')} "
+        "FROM futures_outcomes fo JOIN futures_markets fm ON fm.id = fo.market_id"
+    )
+    try:
+        await _seed_quotes(session_factory, start, series)
+        async with session_factory() as session:
+            before = {r[0]: tuple(r[1:]) for r in await session.execute(question)}
+        out = await retention._collapse_snapshots_impl(table="futures", mode=mode)
+        assert out["rows_deleted"] == 3
+        async with session_factory() as session:
+            after = {r[0]: tuple(r[1:]) for r in await session.execute(question)}
+        assert before == {"empty, then quoted": (True, True), "never quoted": (False, False)}
+        assert after == before
+    finally:
+        await engine.dispose()
