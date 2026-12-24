@@ -5,9 +5,24 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from app.utils import discover_season_totals
 from app.utils.discover_season_totals import build_season_totals
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def season_clock(monkeypatch):
+    """Keep the module clock inside the invented season, even after it ends."""
+
+    class SeasonClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return NOW.replace(tzinfo=None)
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(discover_season_totals, "datetime", SeasonClock)
 
 
 def teams(hockey=False):
