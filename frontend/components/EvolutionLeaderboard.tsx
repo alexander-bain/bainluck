@@ -103,7 +103,7 @@ function Reading({
     );
   }
   if (currentPriceAvailable === false) return <>Unavailable now</>;
-  if (probability === null) return <span title="No price recorded">—</span>;
+  if (probability === null) return <span title="No probability recorded">—</span>;
   return <>{`${(probability * 100).toFixed(1)}%`}</>;
 }
 

@@ -103,7 +103,7 @@ describe("🔴 an emptied bag is a WITHDRAWAL, and the hero may not undo it", ()
     );
     expect(html).not.toContain("99");
     expect(html).not.toContain("Kalshi");
-    expect(html).toContain("No price");
+    expect(html).toContain("No recent probability");
   });
 
   test("a live match is no more allowed to say it than a dark one", () => {
@@ -244,12 +244,12 @@ describe("the no-reading copy is in the right tense", () => {
     );
 
   test("a match that has kicked off is not waiting for a price", () => {
-    expect(noReading(true)).toContain("No price");
-    expect(noReading(true)).not.toContain("No price yet");
+    expect(noReading(true)).toContain("No recent probability");
+    expect(noReading(true)).not.toContain("No probability yet");
   });
 
   test("a pre-game event keeps the string it has always had", () => {
-    expect(noReading(false)).toContain("No price yet");
+    expect(noReading(false)).toContain("No probability yet");
   });
 });
 

@@ -56,7 +56,7 @@ async def test_season_discovery_swr_serves_stale_mirror_with_zero_sync_db_calls(
         patch.object(smd.time, "time", return_value=now_wall),
     ):
         smd.write("icehockey_nhl", True, [11, 12], rc=rc)
-        assert rc.ttls[smd.stale_cache_key("icehockey_nhl", True)] == smd.STALE_FOUND_TTL
+        assert rc.ttls[smd.stale_cache_key("icehockey_nhl", True)] == smd.STALE_FOUND_FINAL_TTL
         # Inside the 300s fresh window, read_stale does not shadow fresh/mutated reads.
         assert smd.read_stale("icehockey_nhl", True, rc=rc) is None
 

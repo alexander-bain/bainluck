@@ -2,11 +2,13 @@
 build must never become shared truth, at the REAL /api/feed route.
 
 C80 mechanical default: a degraded build (futures timeout / skipped-for-budget /
-error) returns a MARKED partial payload to the current caller (and coalesced
-waiters), but writes neither process last-good nor either Redis mirror, so the
-last COMPLETE payload is preserved and the next same-key request rebuilds. A
-complete build retains current cache behavior. Degradation is an explicit stage
-result, never inferred from item count.
+error) of a page of games returns a MARKED partial payload to the current caller
+(and coalesced waiters), but writes neither process last-good nor either Redis
+mirror, so the last COMPLETE payload is preserved and the next same-key request
+rebuilds. Discover has no partial page: without its questions it answers
+last-good or "unavailable" (#16613), and stores nothing either. A complete build
+retains current cache behavior. Degradation is an explicit stage result, never
+inferred from item count.
 
 These tests drive the real route and assert on ``build_quality`` + the real
 ``request_cache`` publication calls — no source-string assertions.
@@ -50,6 +52,13 @@ def _event_row(oid: int):
     row.home_team_id = None
     row.away_team_id = None
     return row
+
+
+GAME_CARD = {
+    "type": "event",
+    "score": 69,
+    "data": {"id": 1, "status": "live", "home_team": "Celtics", "away_team": "76ers"},
+}
 
 
 def _seeded_session(events):
@@ -101,9 +110,18 @@ class _NoRedis:
         return True
 
 
-async def _drive_feed(events, *, futures_side_effect, redis, monkeypatch):
-    """Run one real /api/feed request with the futures stage stubbed."""
+async def _drive_feed(
+    events, *, futures_side_effect, redis, monkeypatch, path="/api/feed", cards=None
+):
+    """Run one real /api/feed request with the futures stage stubbed.
+
+    ``cards`` replaces what event scoring makes of the seeded rows."""
     from app.main import app
+
+    if cards is not None:
+        monkeypatch.setattr(
+            "app.routes.feed._score_events", AsyncMock(return_value=cards)
+        )
 
     session = _seeded_session(events)
 
@@ -151,7 +169,7 @@ async def _drive_feed(events, *, futures_side_effect, redis, monkeypatch):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as ac:
-            resp = await ac.get("/api/feed")
+            resp = await ac.get(path)
 
     app.dependency_overrides.clear()
     # Let any scheduled publish coroutines run.
@@ -188,6 +206,8 @@ async def test_futures_timeout_is_degraded_and_not_published(monkeypatch):
         futures_side_effect=asyncio.TimeoutError(),
         redis=redis,
         monkeypatch=monkeypatch,
+        path="/api/feed?mode=sports",
+        cards=[GAME_CARD],
     )
     body = resp.json()
     assert resp.status_code == 200                       # bounded partial returned
@@ -206,6 +226,8 @@ async def test_futures_error_is_degraded_and_not_published(monkeypatch):
         futures_side_effect=ValueError("boom"),
         redis=redis,
         monkeypatch=monkeypatch,
+        path="/api/feed?mode=sports",
+        cards=[GAME_CARD],
     )
     body = resp.json()
     assert resp.status_code == 200
@@ -216,7 +238,7 @@ async def test_futures_error_is_degraded_and_not_published(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_skipped_for_budget_is_degraded(monkeypatch):
+async def test_skipped_for_budget_is_never_stored(monkeypatch):
     redis = _NoRedis()
     # Zero the total budget so the futures stage is skipped for budget before it
     # ever runs (the futures_skipped_budget state). #10534: event scoring and its
@@ -242,7 +264,7 @@ async def test_skipped_for_budget_is_degraded(monkeypatch):
     )
     body = resp.json()
     assert resp.status_code == 200
-    assert body["build_quality"] == "degraded"
-    assert body["degraded_reason"] == "futures_skipped_budget"
+    assert body["cache"]["status"] == "unavailable"
+    assert body["cache"]["reason"] == "futures_skipped_budget"
     assert remembered == []
     assert published == []

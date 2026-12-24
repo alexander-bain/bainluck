@@ -289,6 +289,7 @@ import {
 } from "@/lib/guess/returnForecast";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
+import { signInFromMoment } from "@/lib/accountAnswer";
 import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
 
 import CardFace, { tintFor } from "./CardFace";
@@ -8717,11 +8718,11 @@ export default function ChanceGame({
                   authError: auth?.authError ?? null,
                   onApple: () => {
                     acceptReturnAsk("account");
-                    void auth?.signInWithApple();
+                    if (auth) void signInFromMoment("first_guess_finish", auth.signInWithApple);
                   },
                   onGoogle: () => {
                     acceptReturnAsk("account");
-                    void auth?.signInWithGoogle();
+                    if (auth) void signInFromMoment("first_guess_finish", auth.signInWithGoogle);
                   },
                 }}
               />
@@ -8771,11 +8772,11 @@ export default function ChanceGame({
                   onGetApp={() => handleGetAppTap("checklist")}
                   onSignInWithApple={() => {
                     acceptReturnAsk("account");
-                    void auth?.signInWithApple();
+                    if (auth) void signInFromMoment("first_guess_finish", auth.signInWithApple);
                   }}
                   onSignInWithGoogle={() => {
                     acceptReturnAsk("account");
-                    void auth?.signInWithGoogle();
+                    if (auth) void signInFromMoment("first_guess_finish", auth.signInWithGoogle);
                   }}
                   onSendChallenge={() => {
                     void handleSendChallenge();

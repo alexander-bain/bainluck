@@ -66,7 +66,7 @@ describe("#925 — the tooltip's carried-state line", () => {
       { timestamp: t0, _period: "1", _clock: "7:41" },
       { timestamp: t3, _period: "1" },
     ]);
-    expect(d).toEqual({ carried: "clock", asOf: "8:00 PM", text: "clock as of 8:00 PM" });
+    expect(d).toEqual({ carried: "clock", asOf: "8:00 PM UTC", text: "clock as of 8:00 PM UTC" });
   });
 
   it("a clock-only observation does not present a carried period as freshly observed", () => {
@@ -74,7 +74,7 @@ describe("#925 — the tooltip's carried-state line", () => {
       { timestamp: t0, _period: "1", _clock: "7:41" },
       { timestamp: t3, _clock: "4:41" },
     ]);
-    expect(d).toEqual({ carried: "period", asOf: "8:00 PM", text: "period as of 8:00 PM" });
+    expect(d).toEqual({ carried: "period", asOf: "8:00 PM UTC", text: "period as of 8:00 PM UTC" });
   });
 
   it("a complete new observation has no line (control)", () => {
@@ -94,8 +94,8 @@ describe("#925 — the tooltip's carried-state line", () => {
     ]);
     expect(d).toEqual({
       carried: "period and clock",
-      asOf: "8:00 PM",
-      text: "period and clock as of 8:00 PM",
+      asOf: "8:00 PM UTC",
+      text: "period and clock as of 8:00 PM UTC",
     });
   });
 
@@ -114,7 +114,7 @@ describe("#925 — the tooltip's carried-state line", () => {
         { timestamp: t0, _homeScore: 3, _awayScore: 0 },
         { timestamp: t3 },
       ]),
-    ).toEqual({ carried: "score", asOf: "8:00 PM", text: "score as of 8:00 PM" });
+    ).toEqual({ carried: "score", asOf: "8:00 PM UTC", text: "score as of 8:00 PM UTC" });
     expect(
       disclose([
         { timestamp: t0, _homeScore: 3, _awayScore: 0 },
@@ -167,7 +167,7 @@ describe("#925 — the tooltip's carried-state line", () => {
           periodApprox: true,
           clockApprox: true,
         }),
-      ).toEqual({ carried: "period", asOf: "8:00 PM", text: "period as of 8:00 PM" });
+      ).toEqual({ carried: "period", asOf: "8:00 PM UTC", text: "period as of 8:00 PM UTC" });
     });
 
     it("a clock the period does not spell is kept, and dated when carried", () => {
@@ -182,7 +182,7 @@ describe("#925 — the tooltip's carried-state line", () => {
           periodApprox: false,
           clockApprox: true,
         }),
-      ).toEqual({ carried: "clock", asOf: "8:00 PM", text: "clock as of 8:00 PM" });
+      ).toEqual({ carried: "clock", asOf: "8:00 PM UTC", text: "clock as of 8:00 PM UTC" });
     });
   });
 

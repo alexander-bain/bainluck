@@ -192,6 +192,16 @@ class TestThePrimaryWrite:
         assert gmc.PENDING_RESULTS_REFRESH_FIELD not in body
         assert gmc.payload_fresh_ttl("completed", body) == gmc.FRESH_TTL_FINAL
 
+    def test_a_called_off_line_still_waits_for_a_late_winner(self):
+        """Marked "no result" (#6564), and the venue can still name a winner."""
+        now = datetime(2026, 12, 3, 3, tzinfo=timezone.utc)
+        body = _body(None)
+        body["player_props"] = [
+            {"resolution_source": "ungradeable_result", "is_winner": None, "hit": None}
+        ]
+        gmc.mark_pending_results_refresh(body, now - timedelta(hours=2), now=now)
+        assert gmc.payload_fresh_ttl("completed", body) == gmc.FRESH_TTL_LATE_RESULTS
+
     @pytest.mark.parametrize("status", ["live", "scheduled", "in_progress", ""])
     @pytest.mark.parametrize("quote", [_QUOTE, None, _ABSENT])
     def test_unfinished_bodies_are_unchanged(self, status, quote):

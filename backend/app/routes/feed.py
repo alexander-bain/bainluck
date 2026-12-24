@@ -280,6 +280,7 @@ from app.utils.discover_image_policy import (
 from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.feed_cache import (
     FEED_LAST_GOOD_MAX_AGE_LIVE_SECONDS,
+    FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
     FEED_PREWARM_KEY_SCOPE_KEY,
     FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY,
     FEED_PREWARM_OPENING_SCOPE_KEY,
@@ -309,6 +310,7 @@ from app.utils.feed_cache import (
     get_user_feed_prefs_revision,
     strip_live_and_started_items_for_last_good,
     inert_principal_share_enabled,
+    keep_newer_spare,
     live_stale_ceiling_seconds,
     live_total_age_headroom_s,
     payload_contains_live_event,
@@ -5186,16 +5188,36 @@ async def get_feed(
         ):
             return None
         _read_at = time.perf_counter()
-        try:
-            raw = await _rc.bounded_redis_call(
-                lambda: _shared_redis.get(feed_page_base_last_good_key(base_key))
+        # #16613: a reader who gets the week's groupings gets the spare that holds
+        # them, while it is minutes old; then the plain page's spare, as before.
+        _spares = [(base_key, None)]
+        if _include_machinery_feed and not _include_machinery_preview:
+            _spares.insert(
+                0,
+                (
+                    feed_machinery_page_base_key(base_key),
+                    FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
+                ),
             )
-        except Exception:
-            return None
-        if not getattr(raw, "is_ok", False):
-            return None
-        _now = time.time()
-        base, origin = base_from_last_good(raw.value, now=_now)
+        base = origin = None
+        for _spare_key, _spare_max_age_s in _spares:
+            try:
+                raw = await _rc.bounded_redis_call(
+                    lambda _key=_spare_key: _shared_redis.get(
+                        feed_page_base_last_good_key(_key)
+                    )
+                )
+            except Exception:
+                continue
+            if not getattr(raw, "is_ok", False):
+                continue
+            _now = time.time()
+            base, origin = base_from_last_good(raw.value, now=_now)
+            if base is None:
+                continue
+            if _spare_max_age_s is None or _now - origin <= _spare_max_age_s:
+                break
+            base = None
         if base is None:
             return None
         if _opening_seating:
@@ -7377,10 +7399,18 @@ async def get_feed(
         # ordering guard compares its line against the publish step.
         _review_incomplete: str | None = None
         _review_budget_s = _feed_budget_remaining_s()
-        if _review_budget_s <= 0:
-            if feed_items:
-                _review_incomplete = "review_budget"
-        else:
+        if feed_items and _review_budget_s <= 0:
+            _review_incomplete = "review_budget"
+        elif _build_quality != "complete" and not (
+            feed_items and (_is_sports_mode or my_teams_only)
+        ):
+            # #16613: only a page of games can go out without its questions. On
+            # Discover the few cards that are there already are not the feed, and
+            # most of them (single games) leave it below: the reader got an empty
+            # page and "You're all caught up". It ends like every other build
+            # that did not finish: last-good, or a truthful "unavailable".
+            _review_incomplete = _degraded_reason
+        elif _review_budget_s > 0:
             try:
                 async with asyncio.timeout(_review_budget_s):
                     await _apply_manual_review_decisions(
@@ -8672,6 +8702,7 @@ async def get_feed(
                             _fresh_ttl=_mach_fresh_ttl,
                             _stale_ttl=_mach_stale_ttl,
                             _last_good_ttl=_mach_last_good_ttl,
+                            _origin=_age_origin,
                         ):
                             await _rc.bounded_redis_call(
                                 lambda: _client.setex(_key, _fresh_ttl, _json)
@@ -8679,12 +8710,13 @@ async def get_feed(
                             await _rc.bounded_redis_call(
                                 lambda: _client.setex(f"{_key}:stale", _stale_ttl, _json)
                             )
-                            _mach_lg_wire = encode_base_last_good(_lg_json)
                             await _rc.bounded_redis_call(
-                                lambda: _client.setex(
-                                    feed_page_base_last_good_key(_key),
-                                    _last_good_ttl,
-                                    _mach_lg_wire,
+                                lambda: keep_newer_spare(
+                                    _client,
+                                    _key,
+                                    _lg_json,
+                                    origin=_origin,
+                                    ttl_s=_last_good_ttl,
                                 )
                             )
 

@@ -137,9 +137,9 @@ describe("#10171 — the live half card's headline quotes the line it is drawing
     ],
   });
 
-  it("prints O/U 3.5, not O/U 4", () => {
+  it("a 3.5 line reads 'At least 4 runs' (#14670), and never the line rounded", () => {
     const text = visibleText(render({ eventStatus: "in_progress", markets: liveHalf }));
-    expect(text).toMatch(/O\/U 3\.5\b/);
-    expect(text).not.toMatch(/O\/U 4\b/);
+    expect(text).toContain("At least 4 runs");
+    expect(text).not.toMatch(/O\/U|At least 3 runs|More than/);
   });
 });

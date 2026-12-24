@@ -349,6 +349,9 @@ enum EventSportHeadlines12472 {
         let leagueLabel: String?
         let columns: [ColumnSpec]
         var rows: [CompetitorRow]
+        /// #9470 — true when the printed chances are the game's win market's and not
+        /// the event's own number, whose reading time then says nothing about them.
+        var chancesFromWinMarket: Bool = false
         let bottomBar: BottomBar?
         let pregameColumnHeaders: PregameColumnHeaders?
         let liveColumnHeaders: LiveColumnHeaders?
@@ -884,7 +887,7 @@ enum EventSportHeadlines12472 {
                 won: nil
             )
 
-            return Model(
+            var model = Model(
                 eventId: event.id,
                 sportKey: sportKey,
                 kind: kind,
@@ -921,6 +924,8 @@ enum EventSportHeadlines12472 {
                 sourceMark: event.sourceMark,
                 confidenceTier: confidenceTier
             )
+            model.chancesFromWinMarket = ownSoccerThreeWayShares(event) == nil
+            return model
         }
 
         // 2-row before game (including missing odds, opening-only withheld, or draw-withheld lone home chance)
@@ -2003,22 +2008,27 @@ enum EventSportHeadlines12472 {
         event.heroProbabilitySource == OpeningLineHero.openingSource
     }
 
+    /// The event's own three chances, or nil when it carries no draw chance.
+    nonisolated private static func ownSoccerThreeWayShares(
+        _ event: EventDetail
+    ) -> (home: Double, draw: Double, away: Double)? {
+        guard let odds = event.currentOdds else { return nil }
+        let scaled = EventAtlasSoccerCards11666.scaleThreeWayField(
+            home: odds.homeProbability,
+            draw: odds.drawProbability,
+            away: odds.awayProbability
+        )
+        guard let h = scaled.home, let d = scaled.draw, let a = scaled.away else { return nil }
+        return (home: h, draw: d, away: a)
+    }
+
     nonisolated static func extractSoccerThreeWayOpenShares(
         event: EventDetail,
         gameMarkets: GameMarketsResponse?,
         now: Date = Date()
     ) -> (home: Double, draw: Double, away: Double)? {
         guard !withholdsOpeningAsCurrent(event) else { return nil }
-        if let odds = event.currentOdds {
-            let scaled = EventAtlasSoccerCards11666.scaleThreeWayField(
-                home: odds.homeProbability,
-                draw: odds.drawProbability,
-                away: odds.awayProbability
-            )
-            if let h = scaled.home, let d = scaled.draw, let a = scaled.away {
-                return (home: h, draw: d, away: a)
-            }
-        }
+        if let own = ownSoccerThreeWayShares(event) { return own }
         return extractSoccerThreeWayMarketSnapshot(
             event: event,
             gameMarkets: gameMarkets,

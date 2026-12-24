@@ -26722,6 +26722,8 @@ _PROP_NAME_STAT_COMBOS = [
     ("rebounds + assists", ["rebounds", "assists"]),
     # #12633: otherwise the singles path below grades this from blocks alone.
     ("steals + blocks", ["steals", "blocks"]),
+    # #16616: Polymarket's words for the count the box score calls "three pointers".
+    ("3-pointers made", ["three pointers"]),
 ]
 # Outcome names that are a SIDE, never a person. Looking these up in the box
 # score is the miss that made a settled game report 12 ungradeable rungs.
@@ -33518,7 +33520,9 @@ async def _rebuild_related_futures(event_id: int) -> None:
     helper takes a zero-arg coroutine function rather than a coroutine).
     """
     from app.services.database import async_session_maker
+    from app.utils.background_build import NOBODY_WAITS
 
+    NOBODY_WAITS.set(True)  # so no list older than an hour goes into this page (#12529)
     async with async_session_maker() as session:
         response, source_status, market_ids, cacheable = (
             await _build_related_futures(event_id, session)
@@ -34309,12 +34313,17 @@ async def _build_related_futures(
     season_market_ids = (
         None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)
     )
-    _season_served_from_stale = False
+    _season_served_from_stale = _list_is_old = False
     if season_market_ids is None and not debug:
         season_market_ids = await asyncio.to_thread(
             _smd.read_stale, event_sport_key, event_is_finished
         )
         _season_served_from_stale = season_market_ids is not None
+        # #12529: a list older than an hour serves this one reader. The page is not saved
+        # with it, so the next reader's page has the list that is being fetched now.
+        _list_is_old = _season_served_from_stale and (
+            await asyncio.to_thread(_smd.copy_age_seconds, event_sport_key, event_is_finished) or 0
+        ) > _smd.RECHECK_AFTER_SECONDS
     # #2316: only a genuine MISS may wait for a peer's build. A slot rejected
     # by the competition-scope re-check below must rebuild here, because the
     # wait would re-read and return the same rejected ids.
@@ -34329,7 +34338,7 @@ async def _build_related_futures(
         )
         if {row.id for row in _scope_result.all()} != set(season_market_ids):
             season_market_ids = None
-            _season_served_from_stale = False
+            _season_served_from_stale = _list_is_old = False
     if _season_served_from_stale and season_market_ids is not None and not debug:
         _serve_stale_and_refresh(
             f"season_disc:{event_sport_key}:{1 if event_is_finished else 0}",
@@ -35959,6 +35968,8 @@ async def _build_related_futures(
             "away_patterns": away_team_patterns,
         }
 
+    if _list_is_old:
+        return resp, event.status or "", [], False  # shown to this reader, not saved
     # Caching is the caller's job now (`_publish_related_futures`), so that a
     # build reached through the stale-refresh path publishes through exactly the
     # same writer as one reached through a request. Two writers for one tier is
@@ -39261,6 +39272,8 @@ async def get_event_odds_history(
         folded_series_event_ids,
         oriented_series_event_ids,
         series_row_for_each_source,
+        turned_series_event_ids,
+        turned_series_rows,
     )
 
     # #3391 — plus the rows a serve-time fold absorbed into this one: the
@@ -39275,6 +39288,11 @@ async def get_event_odds_history(
         db, event
     )
     series_event_ids = await folded_series_event_ids(db, event_id, absorbed)
+    # #16534 — and the labelled rows that list a tennis match's two players the
+    # other way round. Their points are read with the rest, and each one is
+    # turned before anything looks at it (`turned_series_rows`, twice below).
+    turned_ids = await turned_series_event_ids(db, event) - set(series_event_ids)
+    series_event_ids = [*series_event_ids, *sorted(turned_ids)]
 
     # ── #10090: the revision vector a FRESH build can certify, read HERE ──────
     #
@@ -39307,6 +39325,9 @@ async def get_event_odds_history(
         swapped_twin_ids = await swapped_score_twin_ids(
             db, event, oriented_series_ids
         )
+        # A reversed row's score stands the other way round too: no score line and
+        # no ESPN line from it, and a stored chart that lacks it is built again.
+        swapped_twin_ids |= turned_ids
 
     # Get snapshots within time range
     # For completed/closed events, return ALL snapshots (no time window)
@@ -39656,6 +39677,7 @@ async def get_event_odds_history(
                 event_id=_series_single_id,
                 end_cap=end_cap,
             )
+    snapshots = turned_series_rows(snapshots, turned_ids)
     # #11105: where the read above may have lost rows, a per-minute book count
     # cannot be trusted. Asked of the rows as read, before the series filter.
     snapshot_read_complete_until = _snapshot_read_complete_until(
@@ -39997,6 +40019,7 @@ async def get_event_odds_history(
         # wins rather than the canonical.
         from app.utils.proven_duplicates import is_espn_source
 
+        wp_snapshots = turned_series_rows(wp_snapshots, turned_ids)
         series_row = series_row_for_each_source(
             Counter(
                 (s.source, s.event_id)

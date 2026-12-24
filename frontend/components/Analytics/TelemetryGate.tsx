@@ -50,6 +50,7 @@
 
 import { useSyncExternalStore, useEffect } from 'react';
 import dynamic from 'next/dynamic';
+import ErrorBoundary from '@/components/ErrorBoundary';
 import {
   initTelemetryConsent,
   getTelemetryDecision,
@@ -87,6 +88,21 @@ const GoogleAnalytics = dynamic(
 );
 const WebVitalsReporter = dynamic(() => import('./WebVitalsReporter'), { ssr: false });
 const ScreenTimingReporter = dynamic(() => import('./ScreenTimingReporter'), { ssr: false });
+
+/**
+ * #14960: what a provider draws when its file does not arrive.
+ *
+ * A failed download is thrown while React draws the provider, and nothing above
+ * this component caught it but the whole-page error screen. One lost analytics
+ * file therefore replaced the page, header included, right after the visitor
+ * answered the banner, and "Try again" failed again because React keeps the
+ * failure. Each provider has its own boundary below, so a lost file costs that
+ * visit its measurement and nothing else.
+ *
+ * An empty fragment, not `null`: the shared boundary reads an empty `fallback`
+ * as "print the default message", which would land above the site's header.
+ */
+const NOTHING = <></>;
 
 export function TelemetryGate() {
   // Hydrate the authority from the persisted choice. Idempotent, so React
@@ -127,13 +143,13 @@ export function TelemetryGate() {
           fetch the script at all — denial has to be enforced by absence. The
           inline init inside GoogleAnalytics still sets `denied` defaults before
           anything else runs, preserving the Consent Mode ordering contract. */}
-      {decision.googleAnalytics && <GoogleAnalytics />}
-      {decision.webVitals && <WebVitalsReporter />}
+      {decision.googleAnalytics && <ErrorBoundary fallback={NOTHING}><GoogleAnalytics /></ErrorBoundary>}
+      {decision.webVitals && <ErrorBoundary fallback={NOTHING}><WebVitalsReporter /></ErrorBoundary>}
       {/* The felt number (latency/121). Gated with Web Vitals because it is the
           same class of thing — a page-performance metric carrying no identifier —
           and because it emits through gtag, which is not loaded before a grant
           anyway. The sampling bias that creates is stated in the component. */}
-      {decision.webVitals && <ScreenTimingReporter />}
+      {decision.webVitals && <ErrorBoundary fallback={NOTHING}><ScreenTimingReporter /></ErrorBoundary>}
     </>
   );
 }

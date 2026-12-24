@@ -186,9 +186,9 @@ function PlayerCard({
           className="-mt-3 text-[11px] leading-snug text-text-muted"
           data-testid={`${testId}-incoherent`}
         >
-          These came from separate questions and they disagree — one later round
-          is priced above an earlier one, which cannot both be true. Shown as
-          the market has them.
+          These came from separate markets and they disagree — one later round
+          shows a higher chance than an earlier one, which cannot both be true.
+          Shown as the markets have them.
         </p>
       )}
     </div>

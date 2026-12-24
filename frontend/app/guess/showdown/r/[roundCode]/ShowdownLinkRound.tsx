@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { GuessApiError, readerSafeBoardError } from "@/lib/guess/api";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
-import { cleanRodeoCardSub } from "@/lib/guess/rodeo";
+import { cleanRodeoCardSub, topicLabel } from "@/lib/guess/rodeo";
 import { loadCardsSeenHere, rememberShowdownCard } from "@/lib/guess/rodeoStorage";
 import {
   MAX_NAME_LENGTH,
@@ -569,7 +569,7 @@ export default function ShowdownLinkRound({
           </p>
           <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-card">
             <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
-              {card.topic}
+              {topicLabel(card.topic)}
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
             <p className="text-base text-text-secondary">{cleanRodeoCardSub(card.sub)}</p>

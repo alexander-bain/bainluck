@@ -26,6 +26,7 @@
 import { formatBoardProbability, type TournamentRow, type TournamentTrendPoint } from "./tournament";
 // #4259: the #2451 ceiling ladder is shared with FuturesChart — see lib/chartCeiling.ts.
 import { ceilingForMax } from "./chartCeiling";
+import { withReaderZone } from "./readerClock";
 
 /**
  * ═══ #4173: THE CHART'S DOMAIN IS INSTANTS, AND A DAY IS ONE OF THEM ═══
@@ -991,6 +992,8 @@ export interface AxisTick {
   label: string;
   /** Narrowest window this tick earns its label in — see `axisTicks`. */
   tier: AxisTickTier;
+  /** #14670: a clock axis's right-hand label, "6 PM PT". It hangs from the edge. */
+  namesZone?: boolean;
 }
 
 /**
@@ -1127,6 +1130,9 @@ export const TIER_PLOT_PX: Record<AxisTickTier, number> = {
  * one-digit day (`6 Sep`) is ~25px; the widest is the one the budget must clear.
  */
 export const AXIS_LABEL_MAX_PX = 32;
+
+/** One character of that same label (`30 Aug`, six of them, is 31.1px). */
+const AXIS_CHAR_PX = 5.2;
 
 /**
  * How far a label may hang past the plot into the card's own padding, in px.
@@ -1348,8 +1354,30 @@ export function axisTicks(
   }
 
   pinOldestLabel(out, steps, strides.major);
+  if (step < 1) {
+    nameZoneOnNewest(out, (step / span) * strides.major * TIER_PLOT_PX.major, timeZone);
+  }
 
   return out.reverse();
+}
+
+/**
+ * #14670 — a row of clock times names its zone once, at the end: "6 AM · 12 PM · 6 PM PT".
+ *
+ * `out` is newest first. The zoned label is wider than the pitch was sized for, so at the
+ * right edge the chart hangs it from the edge, and where it would still touch its neighbour
+ * (a long zone name) the neighbour's words go and its rule stays.
+ */
+function nameZoneOnNewest(out: AxisTick[], pitchPx: number, timeZone?: string): void {
+  const at = out.findIndex((tick) => tick.tier === "major" && /[AP]M$/.test(tick.label));
+  if (at < 0) return;
+  const label = withReaderZone(out[at].label, new Date(out[at].at), timeZone);
+  out[at] = { ...out[at], label, ...(at === 0 ? { namesZone: true } : {}) };
+  const reachPx = label.length * AXIS_CHAR_PX - AXIS_LABEL_BLEED_PX;
+  const next = out.findIndex((tick, i) => i > at && tick.tier === "major");
+  if (at === 0 && next > 0 && reachPx + AXIS_LABEL_MAX_PX / 2 > pitchPx) {
+    out[next] = { ...out[next], label: "" };
+  }
 }
 
 /**

@@ -38,23 +38,22 @@
         }
       ]
     },
-    "batch7-cfp-conferences": {
+    "batch7-cfp-title-game": {
       "entries": [
         {
-          "id": 232,
-          "short_label": "Big Ten Championship"
+          "id": 77746538,
+          "short_label": "Title game matchup",
+          "headline_phrase": "{answer} in the title game"
         },
         {
-          "id": 234,
-          "short_label": "Big 12 Championship"
+          "id": 77746531,
+          "short_label": "Title game result",
+          "headline_phrase": "{answer} in the title game"
         },
         {
-          "id": 4121125,
-          "short_label": "Pac-12 Championship"
-        },
-        {
-          "id": 233,
-          "short_label": "SEC Championship"
+          "id": 60207890,
+          "short_label": "A team from Texas wins the title",
+          "headline_phrase": "a team from Texas winning the title"
         }
       ]
     },

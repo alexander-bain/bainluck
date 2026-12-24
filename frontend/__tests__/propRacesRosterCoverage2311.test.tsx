@@ -52,8 +52,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 const SEAHAWKS = seahawks as unknown as TeamPropFamiliesResponse;
-const COUNTED_NOTE = "We checked 40 of the 82 players on this roster, so some races may be missing.";
-const UNCOUNTED_NOTE = "We did not check every player on this roster, so some races may be missing.";
+const COUNTED_NOTE = "We looked at 40 of the 82 players on this roster, so some races may be missing.";
+const UNCOUNTED_NOTE = "We did not look at every player on this roster, so some races may be missing.";
 
 /** The markup's text between tags, in order — what a person reads, piece by piece. */
 function textPieces(html: string): string[] {
