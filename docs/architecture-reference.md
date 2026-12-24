@@ -599,7 +599,9 @@ Every API request now has a unique `request_id` and logs duration. Request ID mi
 
 **PendingRollbackError filtering** — Database transaction conflicts (usually from Celery task concurrency) now filtered from Sentry to preserve 5K/mo free tier quota. These errors are transient and automatically retried by Celery — they were consuming 40% of monthly quota.
 
-**Filter location:** `app/main.py` `before_send` hook checks exception type and message patterns.
+**Filter location:** `app/utils/sentry_filter.py`. The web process and the workers share it, and it checks exception type and message patterns.
+
+**What a report never holds** — No request bodies and no local variable values: both `sentry_sdk.init` calls switch them off, because they carry what a person signed in with. `_redact_sign_in` then takes emails, tokens and account ids out of the text that is left. To see a value while debugging, put it in the error message or in a log line. In the sign-in code, write an account as `uid=...`: a test checks that the filter recognises it.
 
 ### 404 Sport Key Caching
 
