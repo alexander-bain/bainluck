@@ -109,28 +109,6 @@ nonisolated struct TasteArenaDeckProgress: Codable, Sendable, Equatable {
     let allAnswered: Bool?
     let noPairsAvailable: Bool?
     let waveComplete: Bool
-
-    /// The wave once a pair is saved: two more cards answered, as on the website. How many are
-    /// left to pair, or were offered before, only the next deal knows, so those stay out (#16313).
-    func afterSavingAPair() -> TasteArenaDeckProgress {
-        guard mode == "staged_wave", let before = answeredCards ?? completedCards else { return self }
-        let now = min(before + 2, totalCards ?? before + 2)
-        return TasteArenaDeckProgress(
-            mode: mode,
-            waveLabel: waveLabel,
-            batchId: batchId,
-            batchLabel: batchLabel,
-            completedCards: now,
-            answeredCards: now,
-            offeredUnansweredCards: nil,
-            unpairedCards: nil,
-            totalCards: totalCards,
-            remainingCards: nil,
-            allAnswered: totalCards.map { now >= $0 },
-            noPairsAvailable: noPairsAvailable,
-            waveComplete: waveComplete
-        )
-    }
 }
 
 nonisolated struct TasteArenaNextDuelResponse: Codable, Sendable, Equatable {
