@@ -29,10 +29,11 @@ def test_weights_artifact_loads_with_validation_metadata() -> None:
     artifact = load_weights()
     assert artifact["version"] == "live_taste_weights_v1"
     assert artifact["grader_scope"] == "founder_only"
-    assert artifact["text_source"] == "shown_text_json_first"
+    assert artifact["text_source"] == "shown_text_json_only"
     val = artifact["validation"]
     assert val["cv_grouping"] == "connected_components_cluster_atom_title"
     assert val["train_rows_single_atom_non_sealed"] >= 200
+    assert val["shown_text_json_rows"] == val["train_rows_single_atom_non_sealed"]
     assert 0.5 <= val["oof_playable_auc"] <= 1.0
     assert 0.0 <= val["oof_great_auc"] <= 1.0
     assert 0.0 <= val["oof_great_vs_keep_auc"] <= 1.0
@@ -92,6 +93,12 @@ def test_trainer_hygiene_separates_graders_preserves_shown_text_and_groups_compo
             # Sealed row: MUST be excluded
             ("u1", 1, 1, "ordinal_5", "single_atom", "dull",
              json.dumps({"title": "Sealed Title"}), "cl_4", json.dumps(["a3"]), "label_triage"),
+            # Missing shown_text_json: MUST be excluded (no fallback to raw_title)
+            ("u1", 1, 0, "ordinal_5", "single_atom", "keep",
+             None, "cl_5", json.dumps(["a3"]), "label_triage"),
+            # Malformed shown_text_json: MUST be excluded
+            ("u1", 1, 0, "ordinal_5", "single_atom", "keep",
+             "{not valid json", "cl_6", json.dumps(["a3"]), "label_triage"),
         ],
     )
     con.commit()
@@ -105,6 +112,83 @@ def test_trainer_hygiene_separates_graders_preserves_shown_text_and_groups_compo
     by_grade = {r["canonical_grade"]: r for r in rows}
     assert by_grade["great"]["y_great"] == 1.0 and by_grade["great"]["y_playable"] == 1.0
     assert by_grade["keep"]["y_great"] == 0.0 and by_grade["keep"]["y_playable"] == 1.0
+
+
+def test_pair_loader_is_order_invariant_and_rejects_ambiguous_or_mismatched_rows(
+    tmp_path,
+) -> None:
+    import json
+    import sys
+    import zipfile
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(repo_root / "tools" / "research_loop"))
+    import train_live_taste_model as trainer
+
+    zpath = tmp_path / "batch.zip"
+    batch_payload = {
+        "batch_id": "synthetic-batch-1",
+        "drafts": [
+            {
+                "draft_id": "d1",
+                "card": {
+                    "category": "Daily · Culture",
+                    "preview_rows": [{"label": "Item Left"}, {"label": "Item Right"}],
+                },
+            }
+        ],
+    }
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("blind/batch.json", json.dumps(batch_payload))
+
+    row_a = {
+        "set": "synthetic-batch-1",
+        "draft_id": "d1",
+        "item_key": "d1",
+        "grader_hash": "grader:alpha",
+        "answer": "keep",
+    }
+    row_b = {
+        "set": "synthetic-batch-1",
+        "draft_id": "d1",
+        "item_key": "d1",
+        "grader_hash": "grader:beta",
+        "answer": "dull",
+    }
+    row_wrong_batch = {
+        "set": "other-batch",
+        "draft_id": "d1",
+        "item_key": "d1",
+        "grader_hash": "grader:alpha",
+        "answer": "dull",
+    }
+    row_wrong_key = {
+        "set": "synthetic-batch-1",
+        "draft_id": "d1",
+        "item_key": "d2",
+        "grader_hash": "grader:alpha",
+        "answer": "dull",
+    }
+
+    exp_ab = tmp_path / "ab.json"
+    exp_ba = tmp_path / "ba.json"
+    exp_ab.write_text(json.dumps({"batch_id": "synthetic-batch-1", "rows": [row_a, row_b, row_wrong_batch, row_wrong_key]}))
+    exp_ba.write_text(json.dumps({"batch_id": "synthetic-batch-1", "rows": [row_b, row_a, row_wrong_key, row_wrong_batch]}))
+
+    # Without explicit grader: ambiguous multi-grader draft rejected in BOTH orders.
+    assert trainer.load_wave11_whole_pairs(zpath, exp_ab) == []
+    assert trainer.load_wave11_whole_pairs(zpath, exp_ba) == []
+
+    # With explicit grader & batch: identical result in BOTH input orders.
+    out_ab = trainer.load_wave11_whole_pairs(
+        zpath, exp_ab, target_grader_hash="grader:alpha", target_batch_id="synthetic-batch-1"
+    )
+    out_ba = trainer.load_wave11_whole_pairs(
+        zpath, exp_ba, target_grader_hash="grader:alpha", target_batch_id="synthetic-batch-1"
+    )
+    assert out_ab == out_ba
+    assert len(out_ab) == 1 and out_ab[0]["answer"] == "keep"
 
 
 def test_promote_best_easy_opener_respects_ours_non_adjacency() -> None:

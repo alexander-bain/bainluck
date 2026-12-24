@@ -1,28 +1,33 @@
 """Offline reproducible trainer for ``backend/data/ranking/live_taste_weights_v1.json``.
 
 Strict evaluation & training hygiene:
+- Requires explicit CLI paths (no machine-specific defaults).
 - Trains standalone Head 1 strictly on **founder-only**, **non-sealed**,
   **single-market** ordinal judgments (``is_founder = 1``, ``is_sealed_eval = 0``,
-  ``target_kind = 'single_atom'``). Never mixes graders and never explodes pair
-  judgments into standalone single-market training rows.
-- Retains exact displayed wording from ``shown_text_json`` first (falling back to
-  ``raw_title`` only when ``shown_text_json`` carries no title).
+  ``target_kind = 'single_atom'``) that carry verified non-empty displayed text
+  in ``shown_text_json``. Missing or malformed display records are excluded
+  rather than falling back to raw catalog text.
+- Never mixes graders and never explodes pair judgments into standalone rows.
 - Partitions cross-validation folds by Union-Find connected components across
   ``story_cluster_id``, ``atom_id``, and normalized title so related items never
   leak across folds.
-- Evaluates Wave 11 Option A strictly as **whole pairs** (50 pairs, zero explosion).
+- Evaluates whole pairs deterministically and order-invariantly: verifies batch
+  ID and item matching, filters to ``target_grader_hash`` when supplied, rejects
+  ambiguous multi-grader or conflicting records, and sorts output by ``draft_id``.
 - Separates ``playable`` (Great/Keep vs rest), ``great`` (Great vs rest), and
   ``great_vs_keep`` metrics explicitly.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
 import sqlite3
 import sys
 import zipfile
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -36,16 +41,6 @@ from app.utils.live_taste_model import (  # noqa: E402
     extract_standalone_features,
     hashed_lexical_features,
     score_pair_taste,
-)
-
-DEFAULT_SQLITE = Path(
-    "/Users/bain/bainluck-dev/research-loop-20261221-data/research_warehouse.sqlite"
-)
-DEFAULT_W11_ZIP = Path(
-    "/Users/bain/bainluck-dev/research-loop-20261221-data/wave11-option-a-dec23-50-final.zip"
-)
-DEFAULT_W11_EXPORT = Path(
-    "/Users/bain/.gemini/antigravity/brain/55e5c15a-cb2b-4c5d-9286-af8a8edec233/scratch/w11_completed_export.json"
 )
 
 FEATURE_NAMES = (
@@ -67,19 +62,23 @@ KEEP_GRADES = frozenset({"keep", "interesting"})
 VALID_GRADES = PLAYABLE_GRADES | frozenset({"dull", "fix", "drop", "neither"})
 
 
-def _extract_shown_title(shown_text_json: str | None, fallback_title: str) -> tuple[str, str]:
-    """Prefer exact wording shown to the grader over raw catalog title."""
-    if shown_text_json:
-        try:
-            st = json.loads(shown_text_json)
-            if isinstance(st, dict):
-                for key in ("title", "headline", "prompt_text", "label"):
-                    val = str(st.get(key) or "").strip()
-                    if val:
-                        return val, "shown_text_json"
-        except (ValueError, TypeError):
-            pass
-    return fallback_title.strip(), "raw_title_fallback"
+def _extract_verified_shown_title(shown_text_json: str | None) -> str | None:
+    """Return exact wording shown to the grader, or None if missing/malformed."""
+    if not shown_text_json or not isinstance(shown_text_json, str):
+        return None
+    try:
+        st = json.loads(shown_text_json)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(st, dict):
+        return None
+    for key in ("title", "headline", "prompt_text", "label"):
+        raw = st.get(key)
+        if isinstance(raw, str):
+            val = raw.strip()
+            if val:
+                return val
+    return None
 
 
 def _norm_key(text: str) -> str:
@@ -120,13 +119,15 @@ def assign_connected_component_folds(
     out: list[dict[str, Any]] = []
     for idx, r in enumerate(rows):
         root = find(f"row:{idx}")
-        h = int.from_bytes(hashlib.blake2b(root.encode("utf-8"), digest_size=4).digest(), "little")
+        h = int.from_bytes(
+            hashlib.blake2b(root.encode("utf-8"), digest_size=4).digest(), "little"
+        )
         out.append({**r, "fold": h % num_folds, "component_root": root})
     return out
 
 
 def load_founder_single_examples(sqlite_path: Path) -> list[dict[str, Any]]:
-    """Load strictly founder-only, non-sealed, single-market ordinal judgments."""
+    """Load strictly founder-only, non-sealed, single-market rows with verified display text."""
     if not sqlite_path.exists():
         return []
     con = sqlite3.connect(sqlite_path)
@@ -141,7 +142,6 @@ def load_founder_single_examples(sqlite_path: Path) -> list[dict[str, Any]]:
             j.shown_text_json,
             j.story_cluster_id,
             json_extract(j.atom_ids_json, '$[0]') AS atom_id,
-            a.raw_title,
             a.category,
             a.llm_sport_category,
             a.p_market,
@@ -158,16 +158,15 @@ def load_founder_single_examples(sqlite_path: Path) -> list[dict[str, Any]]:
         grade = str(r["canonical_grade"] or "").lower()
         if grade not in VALID_GRADES:
             continue
-        title, text_source = _extract_shown_title(
-            r["shown_text_json"], str(r["raw_title"] or "")
-        )
+        title = _extract_verified_shown_title(r["shown_text_json"])
         if not title:
+            # Never fall back to raw catalog text when displayed wording is unverifiable.
             continue
         cat = str(r["category"] or r["llm_sport_category"] or "").strip()
         rows.append(
             {
                 "title": title,
-                "text_source": text_source,
+                "text_source": "shown_text_json",
                 "grader_id": str(r["grader_id"] or "founder"),
                 "category": cat,
                 "top_prob": r["p_market"],
@@ -187,27 +186,83 @@ def load_founder_single_examples(sqlite_path: Path) -> list[dict[str, Any]]:
     return assign_connected_component_folds(rows, num_folds=5)
 
 
-def load_wave11_whole_pairs(w11_zip: Path, w11_export: Path) -> list[dict[str, Any]]:
-    """Load Wave 11 Option A as whole pairs (NEVER exploded into singles)."""
+def load_wave11_whole_pairs(
+    w11_zip: Path,
+    w11_export: Path,
+    *,
+    target_grader_hash: str | None = None,
+    target_batch_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Load whole pairs deterministically, rejecting ambiguous multi-grader rows.
+
+    Reversing input row order in ``w11_export`` can never change the output.
+    """
     if not w11_zip.exists() or not w11_export.exists():
         return []
     exp = json.loads(w11_export.read_text(encoding="utf-8"))
-    ans_by_id = {
-        r["draft_id"]: str(r.get("answer") or "").lower()
-        for r in (exp.get("rows") or [])
-        if r.get("draft_id")
-    }
     with zipfile.ZipFile(w11_zip) as zf:
         batch = json.loads(zf.read("blind/batch.json").decode("utf-8"))
-    pairs: list[dict[str, Any]] = []
-    for d in batch.get("drafts") or []:
-        did = d.get("draft_id")
-        ans = ans_by_id.get(did)
+
+    batch_id = str(batch.get("batch_id") or "").strip()
+    expected_batch = str(target_batch_id).strip() if target_batch_id else batch_id
+    if expected_batch and batch_id and batch_id != expected_batch:
+        return []
+
+    export_batch = str(exp.get("batch_id") or "").strip()
+    if export_batch and expected_batch and export_batch != expected_batch:
+        return []
+
+    candidates_by_draft: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for r in exp.get("rows") or []:
+        if not isinstance(r, dict):
+            continue
+        row_set = str(r.get("set") or "").strip()
+        if expected_batch and row_set and row_set != expected_batch:
+            continue
+        did = str(r.get("draft_id") or "").strip()
+        item_key = str(r.get("item_key") or "").strip()
+        if not did:
+            continue
+        if item_key and item_key != did:
+            # Reject mismatched draft_id vs item_key bindings.
+            continue
+        grader = str(r.get("grader_hash") or r.get("grader_id") or "").strip()
+        if target_grader_hash is not None and grader != target_grader_hash:
+            continue
+        ans = str(r.get("answer") or "").lower().strip()
         if ans not in VALID_GRADES:
+            continue
+        candidates_by_draft[did].append((grader, ans))
+
+    resolved_by_id: dict[str, str] = {}
+    for did, entries in candidates_by_draft.items():
+        graders = {g for g, _ in entries}
+        answers = {a for _, a in entries}
+        # Reject any draft with conflicting answers or multiple distinct graders
+        # when no explicit target_grader_hash was provided (order-invariant).
+        if target_grader_hash is None and len(graders) > 1:
+            continue
+        if len(answers) != 1:
+            continue
+        resolved_by_id[did] = next(iter(answers))
+
+    drafts_sorted = sorted(
+        (d for d in (batch.get("drafts") or []) if isinstance(d, dict)),
+        key=lambda d: str(d.get("draft_id") or ""),
+    )
+    pairs: list[dict[str, Any]] = []
+    for d in drafts_sorted:
+        did = str(d.get("draft_id") or "").strip()
+        ans = resolved_by_id.get(did)
+        if ans is None:
             continue
         card = d.get("card") or {}
         preview_rows = card.get("preview_rows") or []
         if len(preview_rows) != 2:
+            continue
+        left_lbl = str(preview_rows[0].get("label") or "").strip()
+        right_lbl = str(preview_rows[1].get("label") or "").strip()
+        if not left_lbl or not right_lbl:
             continue
         cat = str(card.get("category") or "").replace("Daily ·", "").strip().lower()
         pairs.append(
@@ -215,14 +270,8 @@ def load_wave11_whole_pairs(w11_zip: Path, w11_export: Path) -> list[dict[str, A
                 "draft_id": did,
                 "answer": ans,
                 "y_playable": 1.0 if ans in PLAYABLE_GRADES else 0.0,
-                "left": {
-                    "title": str(preview_rows[0].get("label") or "").strip(),
-                    "category": cat,
-                },
-                "right": {
-                    "title": str(preview_rows[1].get("label") or "").strip(),
-                    "category": cat,
-                },
+                "left": {"title": left_lbl, "category": cat},
+                "right": {"title": right_lbl, "category": cat},
             }
         )
     return pairs
@@ -327,7 +376,9 @@ def _predict_raw(
     z = intercept
     for k in FEATURE_NAMES:
         z += w_dense[k] * feats[k]
-    lex_dot = sum(w_lex.get(b, 0.0) * v for b, v in hashed_lexical_features(row["title"]).items())
+    lex_dot = sum(
+        w_lex.get(b, 0.0) * v for b, v in hashed_lexical_features(row["title"]).items()
+    )
     z += float(w_dense.get("lexical_scale", 0.55)) * max(-2.5, min(2.5, lex_dot))
     return _sigmoid(z)
 
@@ -347,18 +398,27 @@ def _auc(labels: list[float], scores: list[float]) -> float:
     return wins / (len(pos) * len(neg))
 
 
-def main() -> None:
-    examples = load_founder_single_examples(DEFAULT_SQLITE)
-    print(f"Loaded {len(examples)} founder-only non-sealed single_atom rows")
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Train frozen live_taste_weights_v1.json from explicit local paths."
+    )
+    parser.add_argument("--sqlite", type=Path, required=True, help="Path to research_warehouse.sqlite")
+    parser.add_argument("--w11-zip", type=Path, default=None, help="Optional sealed pair ZIP for whole-pair evaluation")
+    parser.add_argument("--w11-export", type=Path, default=None, help="Optional pair export JSON for whole-pair evaluation")
+    parser.add_argument("--grader-hash", type=str, default=None, help="Optional explicit grader_hash filter for pair evaluation")
+    parser.add_argument("--batch-id", type=str, default=None, help="Optional explicit batch_id verification for pair evaluation")
+    parser.add_argument("--output", type=Path, default=WEIGHTS_PATH, help="Output weights JSON path")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    examples = load_founder_single_examples(args.sqlite)
+    print(f"Loaded {len(examples)} founder-only non-sealed single_atom rows (verified shown_text_json)")
     n_great = sum(1 for r in examples if r["y_great"] >= 0.5)
     n_keep = sum(1 for r in examples if r["y_keep_only"] >= 0.5)
-    n_shown = sum(1 for r in examples if r["text_source"] == "shown_text_json")
-    print(
-        f"  Great: {n_great} | Keep: {n_keep} | Rest: {len(examples) - n_great - n_keep} | "
-        f"shown_text_json used: {n_shown}/{len(examples)}"
-    )
+    print(f"  Great: {n_great} | Keep: {n_keep} | Rest: {len(examples) - n_great - n_keep}")
 
-    # 5-fold connected-component OOF validation (zero cluster/atom/title leakage).
     oof_playable_y: list[float] = []
     oof_great_y: list[float] = []
     oof_scores: list[float] = []
@@ -387,17 +447,16 @@ def main() -> None:
         f"great_vs_keep_AUC={oof_gvk_auc:.4f}"
     )
 
-    # Final fit on all founder-only non-sealed single_atom rows
     intercept, w_dense, w_lex = _fit_logistic(examples, target_key="y_playable")
     top_lex = {
         str(k): round(v, 4)
         for k, v in sorted(w_lex.items(), key=lambda kv: abs(kv[1]), reverse=True)[:180]
     }
-    artifact = {
+    artifact: dict[str, Any] = {
         "version": "live_taste_weights_v1",
         "hash_buckets": HASH_BUCKETS,
         "grader_scope": "founder_only",
-        "text_source": "shown_text_json_first",
+        "text_source": "shown_text_json_only",
         "intercept": round(intercept, 4),
         "feature_weights": {k: round(v, 4) for k, v in w_dense.items()},
         "lexical_weights": top_lex,
@@ -417,29 +476,34 @@ def main() -> None:
             "train_rows_single_atom_non_sealed": len(examples),
             "great_rows": n_great,
             "keep_rows": n_keep,
-            "shown_text_json_rows": n_shown,
+            "shown_text_json_rows": len(examples),
             "oof_playable_auc": round(oof_playable_auc, 4),
             "oof_great_auc": round(oof_great_auc, 4),
             "oof_great_vs_keep_auc": round(oof_gvk_auc, 4),
         },
     }
-    WEIGHTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    WEIGHTS_PATH.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
 
-    # Clear cache so whole-pair evaluation uses freshly written weights.
-    from app.utils.live_taste_model import load_weights
+    if args.w11_zip and args.w11_export:
+        from app.utils.live_taste_model import load_weights
 
-    load_weights.cache_clear()
-    w11_pairs = load_wave11_whole_pairs(DEFAULT_W11_ZIP, DEFAULT_W11_EXPORT)
-    if w11_pairs:
-        p_y = [p["y_playable"] for p in w11_pairs]
-        p_s = [score_pair_taste(p["left"], p["right"])["score"] for p in w11_pairs]
-        w11_auc = _auc(p_y, p_s)
-        artifact["validation"]["wave11_whole_pairs"] = len(w11_pairs)
-        artifact["validation"]["wave11_whole_pair_auc"] = round(w11_auc, 4)
-        WEIGHTS_PATH.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
-        print(f"Wave 11 whole-pair AUC (zero pair explosion): {w11_auc:.4f} (n={len(w11_pairs)})")
-    print(f"Wrote {WEIGHTS_PATH}")
+        load_weights.cache_clear()
+        w11_pairs = load_wave11_whole_pairs(
+            args.w11_zip,
+            args.w11_export,
+            target_grader_hash=args.grader_hash,
+            target_batch_id=args.batch_id,
+        )
+        if w11_pairs:
+            p_y = [p["y_playable"] for p in w11_pairs]
+            p_s = [score_pair_taste(p["left"], p["right"])["score"] for p in w11_pairs]
+            w11_auc = _auc(p_y, p_s)
+            artifact["validation"]["wave11_whole_pairs"] = len(w11_pairs)
+            artifact["validation"]["wave11_whole_pair_auc"] = round(w11_auc, 4)
+            args.output.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+            print(f"Whole-pair AUC (order-invariant, zero explosion): {w11_auc:.4f} (n={len(w11_pairs)})")
+    print(f"Wrote {args.output}")
 
 
 if __name__ == "__main__":
