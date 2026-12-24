@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import FuturesMarket as Market
 from app.models import FuturesOutcome as Outcome
 from app.services import get_db
+from app.utils.discover_award_counts import build_award_counts
 from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_ladders import build_ladder_cards
 from app.utils.discover_opening_weekends import build_opening_weekends
@@ -24,7 +25,7 @@ _MAX_QUOTES = 8192
 _MAX_CARDS = 12
 
 
-def _quotes(now: datetime, *, extended: bool = False):
+def _quotes(now: datetime, *, extended: bool = False, awards: bool = False):
     # One snapshot. Never limit a parent's outcomes, select a representative
     # group_id or collapse venue contracts that share a canonical market key.
     name = func.lower(Market.name)
@@ -45,6 +46,15 @@ def _quotes(now: datetime, *, extended: bool = False):
         or_(
             name.like("%rotten tomatoes score%"),
             name.like("% revenue %"),
+            and_(
+                awards,
+                Market.source == "kalshi",
+                Market.category == "entertainment",
+                or_(
+                    Market.external_id.like("KXOSCARNOMSCOUNT-%"),
+                    Market.external_id.like("KXGGCOUNT-%"),
+                ),
+            ),
             and_(
                 extended,
                 Market.source == "kalshi",
@@ -97,7 +107,7 @@ def _quotes(now: datetime, *, extended: bool = False):
     )
 
 
-def _cards(quotes, now: datetime) -> list[dict]:
+def _cards(quotes, now: datetime, *, include_awards: bool = False) -> list[dict]:
     if len(quotes) > _MAX_QUOTES:
         # A partial result could omit a favorite or make a crossed curve look valid.
         return []
@@ -156,7 +166,8 @@ def _cards(quotes, now: datetime) -> list[dict]:
         ):
             revenue.append(card)
     # Keep split quarters distinct. Show the nearest settlement in each family first.
-    families = (podium, scores, revenue, views, openings)
+    awards = build_award_counts(rows, as_of=now) if include_awards else []
+    families = (podium, scores, revenue, views, openings, awards)
     for card in chain.from_iterable(families):
         ids = card.get("market_ids") or [row["market_id"] for row in card["rows"]]
         markets = [parents[card["source"], mid] for mid in ids]
@@ -171,6 +182,8 @@ def _cards(quotes, now: datetime) -> list[dict]:
             for k in ("expiration_time", "resolution_date")
             if m[k] is not None
         ).isoformat()
+        if card["kind"] == "award_count":
+            card["expires_at"] = min(card["expires_at"], card.pop("event_cutoff"))
         stamps = [instant(o["last_updated"]) for m in markets for o in m["outcomes"]]
         card["oldest_quote"] = min(stamps).isoformat() if all(stamps) else None
     for family in families:
@@ -187,6 +200,7 @@ async def discover_comparisons(
     db: Annotated[AsyncSession, Depends(get_db)],
     kit: bool = False,
     extended: bool = False,
+    awards: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -198,10 +212,13 @@ async def discover_comparisons(
         if not await _check_admin_auth(None, request, db):
             raise HTTPException(status_code=403, detail="Admin authentication required")
         response.headers["Cache-Control"] = "private, no-store"
-    # Older shelves only understand scores, revenue and podium rows.
-    result = await db.execute(_quotes(datetime.now(UTC), extended=extended))
+    # Older shelves cannot render integer awards or extended comparisons.
+    include_awards = extended and awards
+    result = await db.execute(
+        _quotes(datetime.now(UTC), extended=extended, awards=include_awards)
+    )
     now = datetime.now(UTC)
-    cards = _cards(result.mappings().all(), now)
+    cards = _cards(result.mappings().all(), now, include_awards=include_awards)
     if public:
         ttl = min(
             [60]

@@ -129,7 +129,7 @@ it("mounts all seven comparisons with separate links for all three placements an
       row => ({ ...row, market_id: "1" + row.market_id }),
     ) }, second, revenue(6), revenue(9),
   ]);
-  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1");
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1");
   expect(host.querySelectorAll("article")).toHaveLength(7);
   expect(Array.from(host.querySelectorAll("tbody tr:first-child a"), a => a.getAttribute("href")))
     .toEqual(["/futures/21", "/futures/22", "/futures/23"]);
@@ -144,7 +144,7 @@ it("mounts all seven comparisons with separate links for all three placements an
 it("supports a build-time rollout without a query string", async () => {
   process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS = "1";
   await mount("", [podium]);
-  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1", { credentials: "omit" });
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1", { credentials: "omit" });
   expect(host.querySelectorAll("article")).toHaveLength(1);
 });
 
@@ -223,4 +223,24 @@ it("keeps view estimates out of dollars and each film on its own contract", asyn
     ["15%", "/futures/4"], ["46%", "/futures/5"],
     ["46%", "/futures/4"], ["25%", "/futures/5"],
   ]);
+});
+
+it("keeps separate award and score contracts when titles coincide", async () => {
+  const nominations: Comparison = {
+    ...base, kind: "award_count", measure: "oscar_nominations", edition: "",
+    year: 2029, threshold: 6, axis: [0, 8],
+    rows: movies.rows.map(({ name }, i) => ({
+      name, market_id: String(50 + i), outcome_id: String(500 + i),
+      low: 4, median: 6, high: 8, probability: .62,
+    })),
+  };
+  await mount("kit=1", [movies, nominations]);
+  const [scores, counts] = Array.from(host.querySelectorAll("article"));
+  expect(scores.textContent).toContain("Film 1");
+  expect(scores.querySelector("a")?.getAttribute("href")).toBe("/futures/31");
+  expect(counts.textContent).toContain("Film 1");
+  expect(counts.textContent).toContain("Oscar nominations");
+  expect(counts.textContent).toContain("Chance of 6+");
+  expect(counts.querySelector("a")?.getAttribute("href")).toBe("/futures/50");
+  expect(comparisonId(nominations)).toBe("kalshi/50/51/52");
 });
