@@ -50,9 +50,9 @@ describe("one evening's readings", () => {
     expect(page.text("numbers-fresh")).toContain("In 55 checks of 4 NBA games in play");
     expect(page.text("numbers-fresh")).toContain("51 times. The widest gap was 5 points.");
     expect(page.text("props-as-story")).toContain("In 10 finished NBA games, 2,875 lines agreed with the box score and 0 did not. 51 had no result");
-    expect(page.text("words-on-page")).toContain("0 of 367 lines we wrote for Discover, 104 market pages and 39 game pages held a banned word.");
-    expect(page.text("right-picture")).toContain("Of 106 Discover cards whose picture can be told by its name, 74 showed the thing itself, 19 a general picture of its kind and 13 something else.");
-    expect(page.text("chart-covers-life")).toContain("ready for 29 of 104 Discover markets. Of 27 lines with a known first day, 12 began there. 14 of the other 15");
+    expect(page.text("words-on-page")).toContain("0 of 209 different lines we wrote for Discover held a banned word.");
+    expect(page.text("right-picture")).toContain("Of 56 Discover cards whose picture can be told by its name, 24 showed the thing itself, 19 a general picture of its kind and 13 something else.");
+    expect(page.text("chart-covers-life")).toContain("ready for 28 of 104 Discover markets. Of 27 lines with a known first day, 12 began there. 14 of the other 15");
     page.done();
   });
 
@@ -81,7 +81,9 @@ describe("one evening's readings", () => {
 
   it("counts add up in the record", () => {
     const { cards, line_ends, whole_lines, finished_games, player_lines, live, pictures } = RECORD;
-    expect(pictures.the_thing_itself + pictures.general + pictures.something_else.length).toBe(pictures.told_by_name);
+    const judged = [...pictures.the_thing_itself, ...pictures.general, ...pictures.something_else];
+    expect(judged).toHaveLength(pictures.told_by_name);
+    expect(new Set(judged).size).toBe(judged.length);
     expect(pictures.told_by_name + pictures.photo_without_a_telling_name + pictures.no_picture).toBe(pictures.cards);
     expect(cards.same + cards.price_had_just_moved.length + cards.differs.length).toBe(cards.read);
     expect(line_ends.at_the_number + line_ends.elsewhere.length).toBe(line_ends.read);
@@ -91,6 +93,8 @@ describe("one evening's readings", () => {
     expect(new Set(player_lines.left_open_lines.map((line) => line.count))).toEqual(new Set(["three pointers"]));
     expect(player_lines.wrong_lines).toHaveLength(player_lines.wrong);
     expect(live.within_one_point).toBeLessThanOrEqual(live.checks);
+    expect(whole_lines.dated).toBeLessThanOrEqual(whole_lines.came_at_once);
+    expect(finished_games.not_judged).toHaveLength(1);
   });
 
   it("gives the admin strip the numbers and no verdict", () => {

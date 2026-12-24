@@ -9,9 +9,9 @@ import { pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
  * The numbers come from the committed record: what
  * `backend/scripts/audit_served_surfaces.py judge` printed over the public
  * answers saved on Dec 23, 6:45 to 8:35 PM PT, plus `words`, the site's own list
- * of banned words run over every line of ours in the same answers, and `pictures`,
- * each card's picture judged once by the name of its file. The record also names
- * each card, line and market that was wrong.
+ * of banned words run over every different line of ours on Discover, and `pictures`,
+ * the picture of each card of its own, judged twice by the name of its file. The
+ * record also names each card, line and market that was wrong.
  *
  * One evening sets no bar, so the rows stay "not measured yet" until a reading
  * is repeated and the owner says what counts as met.
@@ -74,7 +74,7 @@ export const EVENING_READINGS: readonly EveningReading[] = [
       n(finished_games.minutes_after_the_venue.worst, finished_games.minutes_after_the_venue.worst.toFixed(1)),
       " minutes after the source did.",
     ],
-    not: "When a reader first saw the result was not timed, and other sports are not in it.",
+    not: "When a reader first saw the result was not timed, and other sports are not in it. For one more finished game the source gave no answer.",
     short: `${finished_games.right} of ${finished_games.read} finished NBA games right`,
   },
   {
@@ -105,22 +105,21 @@ export const EVENING_READINGS: readonly EveningReading[] = [
     issue: 14079,
     title: "Do our lines read like plain English?",
     says: [
-      n(words.banned), " of ", n(words.lines), " lines we wrote for Discover, ", n(words.market_pages), " market pages and ",
-      n(words.game_pages), " game pages held a banned word.",
+      n(words.banned), " of ", n(words.lines), " different lines we wrote for Discover held a banned word.",
     ],
-    not: "A word list does not notice a line that misreads the data. A word in a market's own name is not counted.",
-    short: `${words.banned} banned words in ${words.lines} of our lines`,
+    not: "The words of market pages and game pages were not read. A word list does not notice a line that misreads the data. A word in a market's own name is not counted.",
+    short: `${words.banned} banned words in ${words.lines} of our Discover lines`,
   },
   {
     row: "right-picture",
     issue: 14080,
     title: "Does a card carry the right picture?",
     says: [
-      "Of ", n(pictures.told_by_name), " Discover cards whose picture can be told by its name, ", n(pictures.the_thing_itself),
-      " showed the thing itself, ", n(pictures.general), " a general picture of its kind and ", n(pictures.something_else.length),
+      "Of ", n(pictures.told_by_name), " Discover cards whose picture can be told by its name, ", n(pictures.the_thing_itself.length),
+      " showed the thing itself, ", n(pictures.general.length), " a general picture of its kind and ", n(pictures.something_else.length),
       " something else.",
     ],
-    not: "Photos without a telling name were not judged. One helper read the names; nobody checked the helper.",
+    not: "Photos without a telling name were not judged, nor pictures inside a grouping. Two helpers read the names.",
     short: `${pictures.something_else.length} of ${pictures.told_by_name} card pictures show something else`,
   },
   {

@@ -109,13 +109,16 @@ def judge_card(card: dict, page: dict) -> str:
 
 
 def judge_line(line: dict, venue_start: float | None) -> dict:
-    """The answer to "All" on a market's chart: is it whole, and where does it begin?"""
+    """The answer to "All" on a market's chart: is it whole, and where does it begin?
+
+    An answer without a single point holds no line, whole or not.
+    """
     starts = [
         when(o["history"][0]["timestamp"]) for o in line["outcomes"] if o["history"]
     ]
     begins = min(starts) if starts else None
     return {
-        "whole": not line.get("preparing"),
+        "whole": begins is not None and not line.get("preparing"),
         "from_the_start": (
             None
             if begins is None or venue_start is None
@@ -263,6 +266,7 @@ def judge(folder: Path) -> dict:
                         lines["met_at_the_start"].append(market)
 
     games, minutes, wrong_games, prop_games = 0, [], [], 0
+    not_judged: list[int] = []
     props: dict[str, list[dict]] = {
         "right": [],
         "wrong": [],
@@ -278,6 +282,8 @@ def judge(folder: Path) -> dict:
             minutes.append(answer["minutes_after_venue"])
             if not (answer["score"] and answer["winner"] and answer["closed"]):
                 wrong_games.append(page["id"])
+        else:
+            not_judged.append(page["id"])
         if saved.get("props") is not None:
             prop_games += 1
             box = (page.get("box_score_data") or {}).get("players") or {}
@@ -325,6 +331,8 @@ def judge(folder: Path) -> dict:
             "read": games,
             "right": games - len(wrong_games),
             "wrong": wrong_games,
+            # Kalshi gave no result to judge the page by.
+            "not_judged": not_judged,
             "minutes_after_the_venue": middle_and_worst(minutes),
         },
         "player_lines": {

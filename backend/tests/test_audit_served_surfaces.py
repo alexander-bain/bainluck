@@ -91,6 +91,13 @@ def line(first, last=0.5, **more):
             False,
         ),
         (line("2097-01-02T08:00:00Z"), None, True, None),
+        ({"outcomes": []}, "2097-01-01T09:00:00Z", False, None),
+        (
+            {"outcomes": [{"outcome_id": 1, "history": []}]},
+            "2097-01-01T09:00:00Z",
+            False,
+            None,
+        ),
     ],
 )
 def test_where_a_line_begins(answer, venue_start, whole, from_the_start):
@@ -340,6 +347,7 @@ def test_the_whole_reading_counts_what_was_saved(tmp_path):
         "game_8",
         {"page": finished(id=8, home_score=97), "venue_home": HOME_LOST, "props": None},
     )
+    save("game_9", {"page": finished(id=9), "venue_home": None, "props": None})
     save(
         "live_0",
         {
@@ -374,6 +382,7 @@ def test_the_whole_reading_counts_what_was_saved(tmp_path):
         "read": 2,
         "right": 1,
         "wrong": [8],
+        "not_judged": [9],
         "minutes_after_the_venue": {"middle": -1.0, "worst": -1.0},
     }
     assert reading["player_lines"] == {
