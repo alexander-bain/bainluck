@@ -25,14 +25,12 @@ def _split_steps() -> list[str]:
     return [s for s in FUNNEL_STEPS if re.match(r"account_(yes|no)_", s)]
 
 
-def test_the_four_moments_are_one_closed_list_everywhere():
-    source = (_REPO / "frontend/lib/accountPitchMoments.ts").read_text(encoding="utf-8")
-    website = re.findall(
-        r'"(\w+)"', source.split("AccountPitchMoment =")[1].split(";")[0]
-    )
-    assert len(website) == 4
-    assert _split_steps() == [f"account_{a}_{m}" for a in ("yes", "no") for m in website]
-    assert list(_growth_read().ACCOUNT_MOMENTS) == website
+def test_the_growth_read_and_the_server_know_the_same_four_moments():
+    # The website's list is held equal to the server's by its own test,
+    # `funnelCount14566.test.tsx`, step by step.
+    moments = list(_growth_read().ACCOUNT_MOMENTS)
+    assert len(moments) == 4
+    assert _split_steps() == [f"account_{a}_{m}" for a in ("yes", "no") for m in moments]
 
 
 def test_the_request_check_knows_every_step_and_the_column_holds_it():
