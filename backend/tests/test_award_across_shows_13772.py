@@ -263,6 +263,18 @@ async def test_a_film_with_a_chance_in_both_races_is_left_out():
     ]
 
 
+@pytest.mark.parametrize("theirs_first", [True, False])
+@pytest.mark.parametrize("show", ["drama", "oscars"])
+async def test_two_films_with_one_title_in_one_race_are_left_out(show, theirs_first):
+    """The other "Harbor Lights" is a second film. Which number is ours? Nobody can say."""
+    world = _world()
+    market = world[{"drama": DRAMA_ID, "oscars": OSCARS_ID}[show]]
+    second = {**market["outcomes"][0], "id": 99, "probability": 0.02}
+    market["outcomes"].insert(0 if theirs_first else len(market["outcomes"]), second)
+    sets = await load_live_paired_metric_sets(world, set_ids=[GLOBES])
+    assert [e["subject"] for e in sets[GLOBES]["entries"]] == [COMPASS, LADDERS]
+
+
 async def test_one_number_is_no_comparison():
     """The Tin Umbrella has a Globes chance and no Oscars chance: not on the card."""
     assert UMBRELLA not in {e["subject"] for e in (await _set(GLOBES))["entries"]}

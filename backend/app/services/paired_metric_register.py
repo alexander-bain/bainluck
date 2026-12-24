@@ -345,6 +345,16 @@ def _first_show_races(raw_set: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [link for link in raw_set.get("market_links") or () if link["id"] != second]
 
 
+def _answers_with_a_title(market: Mapping[str, Any] | None, *names: str | None) -> int:
+    """How many answers of one market wear one of these titles."""
+    wanted = {key for name in names if (key := fold_outcome_key(name))}
+    return sum(
+        fold_outcome_key(out.get("name") or out.get("label")) in wanted
+        for out in (market or {}).get("outcomes") or ()
+        if isinstance(out, Mapping)
+    )
+
+
 def _films_at_the_first_show(
     raw_set: Mapping[str, Any],
     markets_by_id: Mapping[int, Mapping[str, Any]],
@@ -356,14 +366,19 @@ def _films_at_the_first_show(
     Being listed is not being in the race: a venue keeps a film that was not
     nominated at 0, and lists some films in both Golden Globes races. So its race is
     the one that gives it a chance. With a chance in two, nobody can say which is
-    meant, and the film is left out. Once the show is over a film without a win is
+    meant, and the film is left out. So is a title that stands twice in one market,
+    at either show: those are two films. Once the show is over a film without a win is
     at 0 everywhere, and being listed is enough to say that it did not win.
     """
     races = _first_show_races(raw_set)
+    shows = [race["id"] for race in races]
+    shows.append((raw_set.get("stage_2_market") or {}).get("id"))
     films: list[dict[str, Any]] = []
     for film in raw_set.get("entries") or ():
         entry = dict(film)
         names = entry.pop("names", ())
+        if any(_answers_with_a_title(markets_by_id.get(mid), *names) > 1 for mid in shows):
+            continue
         listed = [
             (race, leg)
             for race in races
