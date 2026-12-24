@@ -3509,7 +3509,7 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                     continue
                 s_md: dict[str, Any] = {
                     key: md[key]
-                    for key in ("id", "name", "llm_sport_category")
+                    for key in ("id", "name", "llm_sport_category", "outcome_count")
                     if key in md and md[key] is not None
                 }
                 mo = md.get("top_outcomes") or ()
@@ -3545,7 +3545,7 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                             if dc.get("threshold_points_truncated") is True:
                                 slim_dc["threshold_points_truncated"] = True
                             dup_md = dc.get("duplicate_date_month_days")
-                            if isinstance(dup_md, list) and dup_md:
+                            if isinstance(dup_md, list):
                                 slim_dc["duplicate_date_month_days"] = list(dup_md)
                             s_md["discover_card"] = slim_dc
                 slim_member: dict[str, Any] = {"data": s_md}

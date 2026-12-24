@@ -369,5 +369,41 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     const truncHtml = renderCompact(truncated);
     expect(truncHtml).not.toContain("10%");
     expect(truncHtml).not.toContain("70%");
+
+    // "or earlier" / "or before" inclusive outcome suffixes match inclusive titles and withhold strict/absent years.
+    for (const suf of ["or earlier", "or before"]) {
+      const sRungs = [
+        { label: `March 31, 2030 ${suf}`, value: 20300331, probability: 0.16, source: "date_bucket" },
+        { label: `June 30, 2030 ${suf}`, value: 20300630, probability: 0.32, source: "date_bucket" },
+        { label: `October 15, 2030 ${suf}`, value: 20301015, probability: 0.71, source: "date_bucket" },
+        { label: `December 31, 2030 ${suf}`, value: 20301231, probability: 0.86, source: "date_bucket" },
+      ];
+      const sData = {
+        ...truncated,
+        id: 99008,
+        name: "Will Harbor open by June 30, 2030?",
+        outcome_count: 4,
+        top_outcomes: sRungs.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability })),
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: sRungs },
+      } as unknown as FeedFuturesData;
+      expect(renderCompact(sData)).toContain("32%");
+      expect(renderCompact({ ...sData, name: "Will Harbor open before June 30, 2030?" } as unknown as FeedFuturesData)).not.toContain("71%");
+      expect(renderCompact({ ...sData, name: "Will Harbor open by June 30, 2031?" } as unknown as FeedFuturesData)).not.toContain("71%");
+    }
+
+    // Older pre-fix capture lacking duplicate_date_month_days with outcome_count > served rungs -> withhold yearless.
+    const oldCapture = {
+      ...truncated,
+      id: 99009,
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: [
+          { label: "Jan 15, 2030", value: 20300115, probability: 0.10, source: "date_bucket" },
+          { label: "Feb 15, 2030", value: 20300215, probability: 0.14, source: "date_bucket" },
+        ],
+      },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(oldCapture)).not.toContain("10%");
+    expect(renderCompact(oldCapture)).not.toContain("70%");
   });
 });

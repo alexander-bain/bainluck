@@ -119,21 +119,34 @@ export function negates(negative: HeroCandidate, affirmative: HeroCandidate): bo
  */
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
 const TITLE_DEADLINE = new RegExp(`\\b(on\\s+or\\s+before|prior\\s+to|before|by|through)\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
-const OUTCOME_DATE = new RegExp(`^\\s*(?:(on\\s+or\\s+before|prior\\s+to|before|by|through)\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?\\s*$`, "i");
-const INCLUSIVE_QUALIFIERS = new Set(["by", "on or before", "through"]);
+const OUTCOME_DATE = new RegExp(`^\\s*(?:(on\\s+or\\s+before|prior\\s+to|before|by|through)\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
+const INCLUSIVE_QUALIFIERS = new Set(["by", "on or before", "through", "or earlier", "or before"]);
 const STRICT_QUALIFIERS = new Set(["before", "prior to"]);
 
 export interface TitleDateMeta {
   duplicateDateMonthDays?: readonly string[] | null;
   thresholdPointsTruncated?: boolean | null;
+  outcomeCount?: number | null;
 }
 
-function qualifiersCompatible(titlePrep: string, outcomePrep: string | undefined): boolean {
-  if (!outcomePrep) return true;
-  const norm = outcomePrep.trim().toLowerCase().replace(/\s+/g, " ");
-  if (INCLUSIVE_QUALIFIERS.has(titlePrep)) return INCLUSIVE_QUALIFIERS.has(norm);
-  if (STRICT_QUALIFIERS.has(titlePrep)) return STRICT_QUALIFIERS.has(norm);
-  return norm === titlePrep;
+function qualifiersCompatible(
+  titlePrep: string,
+  outcomePrep: string | undefined,
+  outcomeTail?: string | undefined,
+): boolean {
+  const quals = [outcomePrep, outcomeTail].filter((q): q is string => Boolean(q));
+  if (quals.length === 0) return true;
+  for (const raw of quals) {
+    const norm = raw.trim().toLowerCase().replace(/\s+/g, " ");
+    if (INCLUSIVE_QUALIFIERS.has(titlePrep)) {
+      if (!INCLUSIVE_QUALIFIERS.has(norm)) return false;
+    } else if (STRICT_QUALIFIERS.has(titlePrep)) {
+      if (!STRICT_QUALIFIERS.has(norm)) return false;
+    } else if (norm !== titlePrep) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function monthDayKey(month: string, day: string): string {
@@ -150,12 +163,19 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
   const titlePrep = named[1].trim().toLowerCase().replace(/\s+/g, " ");
   const key = monthDayKey(named[2], named[3]);
   const titleYear = named[4] ? Number(named[4]) : null;
+  const hasDupMeta = Array.isArray(meta?.duplicateDateMonthDays);
   if (
     titleYear === null &&
-    meta?.duplicateDateMonthDays?.some((k) => k.trim().toLowerCase() === key)
+    hasDupMeta &&
+    meta!.duplicateDateMonthDays!.some((k) => k.trim().toLowerCase() === key)
   ) {
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
+  const coverageIncomplete =
+    !hasDupMeta &&
+    typeof meta?.outcomeCount === "number" &&
+    Number.isFinite(meta.outcomeCount) &&
+    meta.outcomeCount > outcomes.length;
   const mdMatches: Array<{ leg: T; year: number | null }> = [];
   let parsedDateLegs = 0;
   let incompatibleMdMatches = 0;
@@ -164,12 +184,15 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     if (!m) continue;
     parsedDateLegs += 1;
     if (monthDayKey(m[2], m[3]) === key) {
-      if (!qualifiersCompatible(titlePrep, m[1])) {
+      if (!qualifiersCompatible(titlePrep, m[1], m[5])) {
         incompatibleMdMatches += 1;
         continue;
       }
       mdMatches.push({ leg: o, year: m[4] ? Number(m[4]) : null });
     }
+  }
+  if (titleYear === null && coverageIncomplete && parsedDateLegs >= 2) {
+    return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
   if (mdMatches.length === 0 && incompatibleMdMatches > 0) {
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };

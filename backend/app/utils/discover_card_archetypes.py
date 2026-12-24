@@ -1186,7 +1186,11 @@ def classify_discover_card_archetype(
         "comparison_theme": comparison_theme,
         "threshold_points": threshold_points[:12],
         **({"threshold_points_truncated": True} if len(threshold_points) > 12 else {}),
-        **({"duplicate_date_month_days": duplicate_date_month_days} if duplicate_date_month_days else {}),
+        **(
+            {"duplicate_date_month_days": duplicate_date_month_days}
+            if (duplicate_date_month_days or len(threshold_points) > 12)
+            else {}
+        ),
         # CERT-2456 — TRAVELS TO THE RENDERER, because the renderer is where the
         # refusal is finally honoured or lost. `FuturesCard.tsx` draws the
         # distribution only at four rows; a refused three-rung ladder classified

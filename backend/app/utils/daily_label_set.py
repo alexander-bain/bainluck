@@ -890,23 +890,29 @@ _TITLE_DEADLINE_RE = re.compile(
     re.IGNORECASE,
 )
 _OUTCOME_DATE_RE = re.compile(
-    rf"^\s*(?:(on\s+or\s+before|prior\s+to|before|by|through)\s+)?({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{{4}}))?\s*$",
+    rf"^\s*(?:(on\s+or\s+before|prior\s+to|before|by|through)\s+)?({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{{4}}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
     re.IGNORECASE,
 )
-_INCLUSIVE_DEADLINE_QUALIFIERS = frozenset({"by", "on or before", "through"})
+_INCLUSIVE_DEADLINE_QUALIFIERS = frozenset({"by", "on or before", "through", "or earlier", "or before"})
 _STRICT_DEADLINE_QUALIFIERS = frozenset({"before", "prior to"})
 _AMBIGUOUS_DATE_LEG: Mapping[str, Any] = {"__ambiguous_date_leg__": True}
 
 
-def _qualifiers_compatible(title_prep: str, outcome_prep: str | None) -> bool:
-    if not outcome_prep:
+def _qualifiers_compatible(title_prep: str, outcome_prep: str | None, outcome_tail: str | None = None) -> bool:
+    quals = [q for q in (outcome_prep, outcome_tail) if q]
+    if not quals:
         return True
-    norm_out = " ".join(outcome_prep.lower().split())
-    if title_prep in _INCLUSIVE_DEADLINE_QUALIFIERS:
-        return norm_out in _INCLUSIVE_DEADLINE_QUALIFIERS
-    if title_prep in _STRICT_DEADLINE_QUALIFIERS:
-        return norm_out in _STRICT_DEADLINE_QUALIFIERS
-    return norm_out == title_prep
+    for raw_q in quals:
+        norm_out = " ".join(raw_q.lower().split())
+        if title_prep in _INCLUSIVE_DEADLINE_QUALIFIERS:
+            if norm_out not in _INCLUSIVE_DEADLINE_QUALIFIERS:
+                return False
+        elif title_prep in _STRICT_DEADLINE_QUALIFIERS:
+            if norm_out not in _STRICT_DEADLINE_QUALIFIERS:
+                return False
+        elif norm_out != title_prep:
+            return False
+    return True
 
 
 def _normalize_outcome_name(name: Any) -> str:
@@ -937,6 +943,8 @@ def _title_named_date_leg(
     outcomes: Sequence[Mapping[str, Any]],
     title: str | None,
     discover_card: Mapping[str, Any] | None = None,
+    *,
+    outcome_count: int | None = None,
 ) -> Mapping[str, Any] | None:
     named = _TITLE_DEADLINE_RE.search(str(title or ""))
     if not named:
@@ -966,14 +974,23 @@ def _title_named_date_leg(
     key = _month_day_key(named.group(2), named.group(3))
     title_year = int(named.group(4)) if named.group(4) else None
     dup_md_raw = discover_card.get("duplicate_date_month_days") if isinstance(discover_card, Mapping) else None
+    has_dup_md_meta = isinstance(dup_md_raw, (list, tuple))
     if (
         title_year is None
-        and isinstance(dup_md_raw, (list, tuple))
+        and has_dup_md_meta
         and key in {str(x).strip().lower() for x in dup_md_raw}
     ):
         return _AMBIGUOUS_DATE_LEG
     is_truncated = bool(
         isinstance(discover_card, Mapping) and discover_card.get("threshold_points_truncated") is True
+    )
+    # Older pre-fix captures lack duplicate_date_month_days even when outcome_count > served rungs;
+    # withhold yearless matches when coverage is incomplete instead of risking a hidden second year.
+    coverage_incomplete = (
+        not has_dup_md_meta
+        and isinstance(outcome_count, int)
+        and not isinstance(outcome_count, bool)
+        and outcome_count > len(candidates)
     )
     md_matches: list[tuple[Mapping[str, Any], int | None]] = []
     parsed_date_legs = 0
@@ -984,11 +1001,13 @@ def _title_named_date_leg(
             continue
         parsed_date_legs += 1
         if _month_day_key(m.group(2), m.group(3)) == key:
-            if not _qualifiers_compatible(title_prep, m.group(1)):
+            if not _qualifiers_compatible(title_prep, m.group(1), m.group(5)):
                 incompatible_md_matches += 1
                 continue
             cand_year = int(m.group(4)) if m.group(4) else None
             md_matches.append((candidate, cand_year))
+    if title_year is None and coverage_incomplete and parsed_date_legs >= 2:
+        return _AMBIGUOUS_DATE_LEG
     if not md_matches and incompatible_md_matches > 0:
         return _AMBIGUOUS_DATE_LEG
     has_explicit_year = any(y is not None for _, y in md_matches)
@@ -1194,6 +1213,7 @@ def _bundle_member_hero_outcome(
     title: str | None = None,
     discover_card: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    outcome_count: int | None = None,
 ) -> tuple[Mapping[str, Any] | None, str]:
     """Select a roundup member's hero outcome and display qualifier.
 
@@ -1222,7 +1242,7 @@ def _bundle_member_hero_outcome(
             has_no = True
     if has_no:
         return None, ""
-    dated = _title_named_date_leg(outcomes, title, discover_card=discover_card)
+    dated = _title_named_date_leg(outcomes, title, discover_card=discover_card, outcome_count=outcome_count)
     if dated is _AMBIGUOUS_DATE_LEG:
         return None, ""
     if dated is not None:
@@ -1425,11 +1445,13 @@ def feed_candidate_to_triage_card(
                 m_title = str(m_data.get("name") or "").strip()
                 m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
                 m_dc = m_data.get("discover_card") if isinstance(m_data.get("discover_card"), Mapping) else None
+                m_count = m_data.get("outcome_count")
                 hero, hero_label = _bundle_member_hero_outcome(
                     m_outcomes,
                     title=m_title,
                     discover_card=m_dc,
                     now=reference_now,
+                    outcome_count=m_count if isinstance(m_count, int) and not isinstance(m_count, bool) else None,
                 )
                 m_pct = (
                     _as_percent(hero.get("probability"), hero.get("rendered_percent"))

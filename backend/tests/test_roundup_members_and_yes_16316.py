@@ -1119,6 +1119,69 @@ def test_explicit_year_matching_and_ambiguous_yearless_withheld() -> None:
         json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(long_cand)))))
     ) is None
 
+    # Older pre-fix capture (missing duplicate_date_month_days, outcome_count > served rungs) withholds yearless match.
+    old_dc = {k: v for k, v in dc.items() if k not in ("duplicate_date_month_days", "threshold_points_truncated")}
+    old_cand = _bundle([
+        {
+            "type": "futures",
+            "data": {
+                "id": 1042,
+                "name": "Will Harbor open by Jan 15?",
+                "llm_sport_category": "entertainment",
+                "outcome_count": len(monthly_outcomes),
+                "top_outcomes": sorted(monthly_outcomes, key=lambda o: -o["probability"])[:3],
+                "discover_card": old_dc,
+            },
+        },
+        _yes_no_member(1043, "Beacon Street", 55, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:old:1042-1043")
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(old_cand))) is None
+    assert feed_candidate_to_triage_card(
+        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(old_cand)))))
+    ) is None
+
+    # "or earlier" / "or before" inclusive outcome suffixes match inclusive titles and withhold strict/absent years.
+    def _suffixed_cand(title: str, suffix: str) -> dict[str, Any]:
+        rungs = [
+            (f"March 31, 2030 {suffix}", 20300331, 0.16),
+            (f"June 30, 2030 {suffix}", 20300630, 0.32),
+            (f"October 15, 2030 {suffix}", 20301015, 0.71),
+            (f"December 31, 2030 {suffix}", 20301231, 0.86),
+        ]
+        top_desc = sorted([{"name": lbl, "probability": prob} for lbl, _, prob in rungs], key=lambda o: -o["probability"])[:3]
+        return _bundle([
+            {
+                "type": "futures",
+                "data": {
+                    "id": 1044,
+                    "name": title,
+                    "llm_sport_category": "entertainment",
+                    "top_outcomes": top_desc,
+                    "discover_card": {
+                        "suggested_format": "threshold_heatmap",
+                        "threshold_points": [
+                            {"label": lbl, "value": val, "probability": prob, "source": "date_bucket"}
+                            for lbl, val, prob in rungs
+                        ],
+                    },
+                },
+            },
+            _yes_no_member(1045, "Beacon Street", 55, sort_desc=True, with_rendered=True),
+        ], bundle_id="bundle:suf:1044-1045")
+
+    for suf in ("or earlier", "or before"):
+        fs, cs = _convert_full_and_cached(_suffixed_cand("Will Harbor open by June 30, 2030?", suf))
+        assert fs["card"]["preview_rows"][0] == {"label": f"Will Harbor open by June 30, 2030? · June 30, 2030 {suf}", "percent": 32}
+        assert cs["card"]["preview_rows"] == fs["card"]["preview_rows"]
+        for bad_s in (
+            _suffixed_cand("Will Harbor open before June 30, 2030?", suf),
+            _suffixed_cand("Will Harbor open by June 30, 2031?", suf),
+        ):
+            assert feed_candidate_to_triage_card(json.loads(json.dumps(bad_s))) is None
+            assert feed_candidate_to_triage_card(
+                json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(bad_s)))))
+            ) is None
+
 
 def test_slate_captured_at_pins_date_ladder_across_utc_midnight(monkeypatch: Any) -> None:
     """Checker #16628#8029684473 & Cloud B #14077#8029372905: UTC midnight never changes displayed card."""

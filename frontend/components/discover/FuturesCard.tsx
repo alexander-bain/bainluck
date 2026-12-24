@@ -1598,6 +1598,7 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   const titleDateMeta = {
     duplicateDateMonthDays: discoverCardMeta?.duplicate_date_month_days ?? null,
     thresholdPointsTruncated: discoverCardMeta?.threshold_points_truncated ?? null,
+    outcomeCount: data.outcome_count ?? null,
   };
   const unresolvedDateLeg = hasUnresolvedTitleDateLeg(allDateLegs, data.name, titleDateMeta);
   const explicitDateLeg = unresolvedDateLeg ? undefined : titleNamedDateLeg(allDateLegs, data.name, titleDateMeta);
