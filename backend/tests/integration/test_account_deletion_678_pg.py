@@ -635,3 +635,54 @@ async def test_a_players_picks_stay_and_lead_back_to_nobody_16556(db):
     assert not any("invite_id" in card for _g, card in picks)
 
     assert await left_of("friend") == (before, 2), "somebody else's picks changed"
+
+
+async def test_what_people_picked_still_loads_after_an_account_is_erased_16556(db):
+    """An erased account's picks keep a number that no account can have. It is too large
+    for the ``users.id`` column, and the results look up who made the older picks. So
+    those picks have to stay out of the lookup and still be counted.
+    """
+    import app.models.models as m
+    from app.services import pick_results, taste_arena_service
+
+    async def pairs() -> dict[str, int]:
+        views = (await pick_results.load_results(db))["views"]
+        return {view["id"]: view["pairs"] for view in views}
+
+    # Other gates share this database, so only what these three add is counted.
+    before = await pairs()
+    people = {}
+    for label, level in (("leaver", "admin"), ("reader", "reader"), ("boss", "owner")):
+        user_id, tag = await _account_with_everything(db, label)
+        people[label] = user_id
+        await db.execute(
+            m.User.__table__.update()
+            .where(m.User.id == user_id)
+            .values(access_level=level)
+        )
+        db.add(
+            m.RankingGrade(
+                slate_id=tag, surface=taste_arena_service.TASTE_ARENA_SURFACE,
+                grader=f"{label} example", expert=level != "reader", position=1,
+                item_key="101:102", grade="interesting",
+                # As a pick was saved before picks said whose they were.
+                served_card_json={
+                    "user_id": user_id, "card_a_id": 101, "card_b_id": 102,
+                    "card_a_title": "Invented card", "card_b_title": "Another one",
+                    "verdict": "a_better",
+                },
+            )
+        )
+    await db.commit()
+
+    async def added() -> dict[str, int]:
+        now = await pairs()
+        return {view: now[view] - before[view] for view in now}
+
+    assert await added() == {"owner": 1, "friends": 0, "everyone": 3}
+    await _delete_account(db, people["leaver"])
+    assert await added() == {"owner": 1, "friends": 0, "everyone": 3}
+    # Erased alone, with nobody else's older pick beside it.
+    await _delete_account(db, people["reader"])
+    await _delete_account(db, people["boss"])
+    assert await added() == {"owner": 0, "friends": 0, "everyone": 3}

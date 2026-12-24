@@ -585,8 +585,13 @@ class OlderRows:
         self.asked: list[str] = []
 
     async def execute(self, statement):
-        sql = str(statement.compile(dialect=postgresql.dialect()))
+        compiled = statement.compile(dialect=postgresql.dialect())
+        sql = str(compiled)
         self.asked.append(sql)
+        for value in compiled.params.values():
+            for number in value if isinstance(value, list) else [value]:
+                if isinstance(number, int) and number >= 2**31:
+                    raise OverflowError(f"{number}: value out of int32 range")
         if "ranking_grades" in sql:
             rows = [
                 (p["expert"], p["graded_at"], *(p[f] for f in pick_results._FIELDS))
@@ -622,6 +627,18 @@ async def test_an_admins_older_picks_are_never_the_owners(monkeypatch):
         "friends": 0,
         "everyone": 4,
     }
+
+
+@pytest.mark.asyncio
+async def test_an_erased_accounts_older_picks_are_counted_and_never_looked_up():
+    """Its number is larger than any account's, and PostgreSQL refuses to look for it."""
+    erased = pick("90000000000", None, "a_better", expert=True, arm=None)
+    alex = pick("1", None, "a_better", expert=True, arm=None)
+    owner = SimpleNamespace(id=1, email=None, access_level="owner")
+    for picks, mine in (([erased], 0), ([erased, alex], 1)):
+        db = OlderRows(picks, [owner])
+        views = (await pick_results.load_results(db))["views"]
+        assert [view["pairs"] for view in views] == [mine, 0, len(picks)]
 
 
 @pytest.mark.asyncio

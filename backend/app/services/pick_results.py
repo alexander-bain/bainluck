@@ -31,6 +31,9 @@ MAX_ROWS = 20_000
 TOP = 8
 #: A card seen by one person says little about the card.
 MIN_SHOWN = 2
+#: The largest number an account can have. When an account is erased its picks get a
+#: larger one (``routes/auth.py``), which PostgreSQL refuses even to look for.
+LAST_ACCOUNT = 2**31 - 1
 
 _FIELDS = (
     "user_id",
@@ -75,11 +78,12 @@ async def load_picks(db: AsyncSession) -> list[Pick]:
 
 async def load_owners(db: AsyncSession, picks: Iterable[Pick]) -> set[str]:
     """Which of the accounts behind the older picks are the owner's."""
-    asked = {
+    numbers = {
         int(pick["user_id"])
         for pick in picks
         if not pick["audience"] and str(pick["user_id"] or "").isdecimal()
     }
+    asked = {number for number in numbers if number <= LAST_ACCOUNT}
     if not asked:
         return set()
     users = (await db.execute(select(User).where(User.id.in_(asked)))).scalars().all()
