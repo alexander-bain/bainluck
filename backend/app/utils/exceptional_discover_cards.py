@@ -2223,12 +2223,16 @@ def _rank_relational_pairs(
             shared_entities = sorted(a["entities"] & b["entities"])
             shared_arenas = sorted(a["arenas"] & b["arenas"])
             shared_places = sorted(a["places"] & b["places"])
-            recip_details = reciprocal_mention_details(
-                a["title"],
-                b["title"],
-                left_entities=a["explicit_entities"],
-                right_entities=b["explicit_entities"],
-                subject_aliases=subject_aliases,
+            recip_details = (
+                reciprocal_mention_details(
+                    a["title"],
+                    b["title"],
+                    left_entities=a["explicit_entities"],
+                    right_entities=b["explicit_entities"],
+                    subject_aliases=subject_aliases,
+                )
+                if is_live_taste_scoring_enabled()
+                else None
             )
 
             # A true bridge first. A pair that shares a city and a stage is a pair

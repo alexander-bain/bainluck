@@ -876,8 +876,11 @@ def test_pair_subject_boundaries_144_and_single_subject_collision_432() -> None:
     assert len(discover_relational_pair_bundles(dup, verified_pairs={("1", "2"): True, ("3", "4"): True}, max_bundles=4)) == 1
 
 
-def test_namesake_false_reciprocals_72_aliases_36_and_city_displacement_108() -> None:
+def test_namesake_false_reciprocals_72_aliases_36_and_city_displacement_108(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Cloud B 8023948958 (72/72, 36/36) & Checker 06:55:29Z (108/108): identity never uses familiarity."""
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
     word_pairs = [
         ("Apple", "Google"),
         ("Netflix", "Disney"),
@@ -969,8 +972,11 @@ def test_namesake_false_reciprocals_72_aliases_36_and_city_displacement_108() ->
         assert c_108 == 108
 
 
-def test_four_word_speaker_namesakes_and_genuine_reciprocals() -> None:
+def test_four_word_speaker_namesakes_and_genuine_reciprocals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Coordinator 07:23:08Z / Checker 07:30:52Z: full speaker name never truncated at 3 words."""
+    monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
     name_sets = [
         ("North", "Alder Birch Cedar", "Delta Echo"),
         ("West", "Granite Harbor Iris", "Jasper Kestrel"),
@@ -1336,9 +1342,23 @@ def test_default_off_switch_gates_all_three_call_sites(
     b1_off = compute_non_fresh_salience_boost("Oscars Best Picture Winner", "entertainment", top_prob=0.50, volume_24h=50000)
     b2_off = compute_non_fresh_salience_boost("BAFTA Film Awards: Best Make Up & Hair", "entertainment", top_prob=0.50, volume_24h=50000)
 
-    # When explicitly enabled, buckets, opener promotion, salience, and tie-breaks activate.
+    # Mirrored mention pair stays on pre-PR shared-entity bridge/headline/story_key when switch is off.
+    mirror_cands = [
+        {"market_id": 901, "group_id": "g901", "title": "Will Apple mention Google during its keynote?", "category": "tech", "probability": 0.40, "volume_24h": 50000, "entities": ["Apple", "Google"], "status": "open"},
+        {"market_id": 902, "group_id": "g902", "title": "Will Google mention Apple during its keynote?", "category": "tech", "probability": 0.58, "volume_24h": 50000, "entities": ["Google", "Apple"], "status": "open"},
+    ]
+    mirror_verified = {("901", "902"): True}
+    off_bundles = discover_relational_pair_bundles(mirror_cands, verified_pairs=mirror_verified, max_bundles=4)
+    assert off_bundles, "expected mirror_cands to pair via legacy shared-entity branch when switch is off"
+    assert not str(off_bundles[0]["story_key"]).startswith("story:reciprocal_")
+    assert off_bundles[0]["headline"] != "Apple & Google: who mentions whom?"
+
+    # When explicitly enabled, buckets, opener promotion, salience, reciprocal bridge, and tie-breaks activate.
     monkeypatch.setenv(LIVE_TASTE_SCORING_ENABLED_ENV, "1")
     assert is_live_taste_scoring_enabled() is True
+    on_bundles = discover_relational_pair_bundles(mirror_cands, verified_pairs=mirror_verified, max_bundles=4)
+    assert on_bundles and str(on_bundles[0]["story_key"]).startswith("story:reciprocal_")
+    assert on_bundles[0]["headline"] == "Apple & Google: who mentions whom?"
     assert (_daily_taste_bucket(marquee), _daily_taste_bucket(obscure)) == (0, 2)
     assert _promote_best_easy_opener(chosen)[0][0] == "fp2"
     b1_on = compute_non_fresh_salience_boost("Oscars Best Picture Winner", "entertainment", top_prob=0.50, volume_24h=50000)
