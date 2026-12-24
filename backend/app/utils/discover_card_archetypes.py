@@ -1132,7 +1132,7 @@ _DATES_IN_TITLE = tuple(
         rf"{_DATE_LEAD}(?P<month>[a-z]{{3,9}})\b(?!\.?,?\s+\d)",
         # "by 2031"
         rf"{_DATE_LEAD}{_YEAR_PART}\b(?![-/]\d)",
-        # "2032-06-30", "6/30/2032", "6/30/32", "6/30", "6-30-2032"
+        # "2032-06-30", "6/30/2032", "30/6/2032", "6/30/32", "6/30", "6-30-2032"
         rf"\b{_YEAR_PART}[-/](?P<month>\d{{1,2}})(?:[-/](?P<day>\d{{1,2}}))?\b",
         r"(?<![\d/])(?P<month>\d{1,2})/(?P<day>\d{1,2})(?:/(?P<year>(?:20)?\d{2}))?\b(?!/)",
         r"(?<![\d-])(?P<month>\d{1,2})-(?P<day>\d{1,2})-(?P<year>(?:20)?\d{2})\b(?!-)",
@@ -1148,11 +1148,14 @@ def _dates_in_title(title: str) -> set[tuple[int | None, int, int]]:
             part = found.groupdict()
             word = (part.get("month") or "").lower()
             month = int(word) if word.isdigit() else _MONTHS.get(word, 0)
+            day = int(part.get("day") or 0)
+            if month > 12:  # "15/8/2031": there is no fifteenth month
+                month, day = day, month
             year = int(part["year"]) if part.get("year") else None
             if year is not None and year < 100:
                 year += 2000
             if month or (year and not word):
-                dates.add((year, month, int(part.get("day") or 0)))
+                dates.add((year, month, day))
     return dates
 
 
@@ -1173,27 +1176,26 @@ def _rungs_for_card(
     "Will it open by June 30, 2032?" is answered by that date's own price, and "by
     February 2031?" by that month's, so that rung is always sent. Without it a price
     that crosses 50% somewhere else moves the window, and the card's answer appears or
-    goes with it.
+    goes with it. It carries `asked_by_title`, so that a client which draws fewer rungs
+    than it is sent can keep it without reading the title again.
 
     "Will it open by June 30?" names no year, and a ladder of more than twelve
     months has that day twice. Whoever takes the answer from the card has to see
     both, or the window decides which year was asked. Two are enough to tell that
-    the title does not say which. They take the place of the rungs farthest from
-    the answer.
+    the title does not say which, and neither is marked. They take the place of the
+    rungs farthest from the answer.
     """
     sent = _answer_window(points, comparison_theme)
-    if len(sent) == len(points):
-        return sent
     named = _dates_in_title(title)
 
     def is_asked(point: dict[str, Any]) -> bool:
-        date = _date_of_rung(point) if named else None
+        date = _date_of_rung(point)
         return date is not None and any(
             date[1:] == (month, day) and (year is None or date[0] in (None, year))
             for year, month, day in named
         )
 
-    asked = [p for p in points if is_asked(p)]
+    asked = [p for p in points if is_asked(p)] if named else []
     missing = [p for p in asked if p not in sent]
     missing = missing[: max(0, 2 - (len(asked) - len(missing)))]
     excess = len(sent) + len(missing) - _LADDER_RUNGS_SENT
@@ -1202,7 +1204,11 @@ def _rungs_for_card(
         others = [i for i, p in enumerate(sent) if p not in asked]
         far = sorted(others, key=lambda i: -abs(i - answer))[:excess]
         sent = [p for i, p in enumerate(sent) if i not in far]
-    return sorted([*sent, *missing], key=points.index) if missing else sent
+    if missing:
+        sent = sorted([*sent, *missing], key=points.index)
+    if len(asked) == 1:
+        sent = [{**p, "asked_by_title": True} if p is asked[0] else p for p in sent]
+    return sent
 
 
 def classify_discover_card_archetype(

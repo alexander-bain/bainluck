@@ -166,41 +166,39 @@ describe("website full date-ladder 8-rung windowing (#8713 / #13422)", () => {
     expect(cells[0].label).toBe("Before Feb 1, 2027");
   });
 
-  describe("a title that names one of the dates", () => {
+  describe("the date that the server marks as the one the title asks for", () => {
     const now = new Date("2026-11-26T18:00:00Z");
     const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     const label = (month: number) => `${MONTHS[month - 1]} 15, 2027`;
     /** Twelve monthly dates; the first one at 50% or more is `likely`, or none is. */
-    const months = (likely: number | null) =>
-      MONTHS.map((_, i) =>
-        datePoint(label(i + 1), 20270015 + (i + 1) * 100, likely != null && i + 1 >= likely ? 0.5 + i / 100 : 0.05 + i / 100),
+    const months = (likely: number | null, asked?: number) =>
+      MONTHS.map((_, i) => ({
+        ...datePoint(label(i + 1), 20270015 + (i + 1) * 100, likely != null && i + 1 >= likely ? 0.5 + i / 100 : 0.05 + i / 100),
+        ...(i + 1 === asked ? { asked_by_title: true } : {}),
+      }));
+    const drawn = (likely: number | null, asked?: number) =>
+      heatmapShownCells(makeLadderMarket(8, "Will the Lakeside line open?", months(likely, asked)).data, now)!.map(
+        (c) => MONTHS.indexOf(c.label.split(" ")[0]) + 1,
       );
-    const drawn = (name: string, likely: number | null) =>
-      heatmapShownCells(makeLadderMarket(8, name, months(likely)).data, now)!.map((c) => MONTHS.indexOf(c.label.split(" ")[0]) + 1);
 
     test.each([
-      ["later than the drawn dates", "Will the Lakeside line open by November 15?", 5, [2, 3, 4, 5, 6, 7, 8, 11]],
-      ["earlier than the drawn dates", "Will the Lakeside line open by February 15, 2027?", 8, [2, 5, 6, 7, 8, 9, 10, 11]],
-      ["earlier, with the answer at the end", "Will the Lakeside line open by February 15, 2027?", 12, [2, 6, 7, 8, 9, 10, 11, 12]],
-      ["later, with the answer at the start", "Will the Lakeside line open before December 15, 2027?", 1, [1, 2, 3, 4, 5, 6, 7, 12]],
-      ["no date is likely yet", "Will the Lakeside line open through November 15?", null, [5, 6, 7, 8, 9, 10, 11, 12]],
-    ])("draws that date: %s", (_, name, likely, expected) => {
-      expect(drawn(name, likely)).toEqual(expected);
+      ["later than the drawn dates", 11, 5, [2, 3, 4, 5, 6, 7, 8, 11]],
+      ["earlier than the drawn dates", 2, 8, [2, 5, 6, 7, 8, 9, 10, 11]],
+      ["earlier, with the answer at the end", 2, 12, [2, 6, 7, 8, 9, 10, 11, 12]],
+      ["later, with the answer at the start", 12, 1, [1, 2, 3, 4, 5, 6, 7, 12]],
+      ["no date is likely yet", 11, null, [5, 6, 7, 8, 9, 10, 11, 12]],
+    ])("is drawn: %s", (_, asked, likely, expected) => {
+      expect(drawn(likely, asked)).toEqual(expected);
     });
 
-    test("changes nothing when the date is drawn already, is not in the ladder, or is not named", () => {
-      for (const name of [
-        "Will the Lakeside line open by June 15, 2027?",
-        "Will the Lakeside line open by June 30, 2027?",
-        "When will the Lakeside line open?",
-      ]) {
-        expect(drawn(name, 5)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-      }
+    test("changes nothing when it is drawn already, or when none is marked", () => {
+      expect(drawn(5, 6)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(drawn(5)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     });
 
-    test("the caption and the mark stay on the first likely date", () => {
+    test("the caption and the mark of the card stay on the first likely date", () => {
       jest.useFakeTimers().setSystemTime(now);
-      const { item, data } = makeLadderMarket(9, "Will the Lakeside line open by November 15?", months(5));
+      const { item, data } = makeLadderMarket(9, "Will the Lakeside line open by November 15?", months(5, 11));
       const html = renderToStaticMarkup(
         <FuturesCard item={item} data={data} liked={false} setLiked={() => {}} trending={false} />,
       );

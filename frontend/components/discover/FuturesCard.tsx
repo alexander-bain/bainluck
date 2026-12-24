@@ -1140,6 +1140,8 @@ type HeatmapRow = {
   source: string | null;
   /** Resolved calendar deadline (`YYYY-MM-DD`) when the rung carries a date (#13722). */
   dateIso: string | null;
+  /** The one date that the market's title asks for (#13422). */
+  askedByTitle: boolean;
 };
 
 /**
@@ -1299,6 +1301,7 @@ function buildHeatmapRows(data: FeedFuturesData): HeatmapRow[] {
       // duplicate label cannot quietly change the ladder's kind.
       source: existing?.source ?? point.source ?? null,
       dateIso,
+      askedByTitle: existing?.askedByTitle || point.asked_by_title === true,
     });
   }
 
@@ -1360,17 +1363,14 @@ function heatmapPricedCells(data: FeedFuturesData): HeatmapRow[] | null {
 
 const HEATMAP_MAX_RUNGS = 8;
 
-/** Stands before the rungs in `heroOutcome`, so that only a date the title names is an answer. */
-const NO_NAMED_DATE: HeroCandidate = { name: "", probability: null };
-
 /**
  * Rungs drawn on the full card (#8713): date ladders longer than 8 rungs
  * window around `betterThanEvenRung` (centered, clamped to bounds) so the
  * named rung always appears on the card. Non-date ladders keep the first 8.
  *
  * A title that names one of the dates ("by February 15, 2032?") is answered by
- * that date's own number, so that rung is drawn too, in the place of the drawn
- * rung farthest from the answer (#13422).
+ * that date's own number. The server marks that rung, and it is drawn too, in the
+ * place of the drawn rung farthest from the answer (#13422).
  */
 export function heatmapShownCells(
   data: FeedFuturesData,
@@ -1381,9 +1381,7 @@ export function heatmapShownCells(
   if (priced.length <= HEATMAP_MAX_RUNGS || ladderKind(priced) !== "date") {
     return priced.slice(0, HEATMAP_MAX_RUNGS);
   }
-  const candidates = priced.map((row) => ({ name: row.label, probability: row.probability }));
-  const named = heroOutcome<HeroCandidate>([NO_NAMED_DATE, ...candidates], data.name);
-  const asked = candidates.findIndex((candidate) => candidate === named);
+  const asked = priced.findIndex((row) => row.askedByTitle);
   const { betterThanEvenRung } = ladderMarks(priced, now);
   const anchor = betterThanEvenRung ? priced.indexOf(betterThanEvenRung) : asked;
   if (anchor < 0) {

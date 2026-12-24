@@ -405,6 +405,9 @@ OF_A_DAY = [
     "by {number}/15/{year}?",
     "by {number}/15/{short_year}?",
     "by {number}-15-{year}?",
+    "by 15/{number}/{year}?",
+    "through 15/{number}/{short_year}?",
+    "before 15-{number}-{year}?",
 ]
 
 
@@ -465,6 +468,30 @@ def test_a_month_without_its_year_is_sent_with_two_of_its_years():
         sent = [p["label"] for p in points["threshold_points"]]
         assert len([x for x in sent if x.startswith(MONTHS[1])]) == 2
         assert len(sent) == _LADDER_RUNGS_SENT
+
+
+def _marked(points):
+    return [p["label"] for p in points if p.get("asked_by_title")]
+
+
+def test_the_one_date_the_title_asks_for_is_marked():
+    """The website draws eight of the twelve and keeps the marked one among them."""
+    for count in (9, 12, 28):
+        rungs = _months(1, count, _crossing(count)[0], year=2030)
+        asked = rungs[count - 2][0]
+        for name, marked in (
+            (f"Will the Lakeside line open by {asked}?", [asked]),
+            ("When will the Lakeside line open?", []),
+            (f"Will the Lakeside line open by {MONTHS[0]} 3, 2030?", []),
+        ):
+            assert _marked(_card(rungs, name=name)["threshold_points"]) == marked
+
+
+def test_a_date_that_could_be_two_of_them_is_not_marked():
+    rungs = _months(1, 28, _crossing(28)[0], year=2030)
+    for name in (f"by {MONTHS[1]} 15?", f"by {rungs[0][0]} or {rungs[9][0]}?"):
+        card = _card(rungs, name=f"Will the Lakeside line open {name}")
+        assert _marked(card["threshold_points"]) == []
 
 
 def test_a_word_that_only_looks_like_a_month_moves_nothing():
