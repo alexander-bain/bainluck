@@ -57,8 +57,18 @@ def _ref_space_by_sport(items):
     return result
 
 
+def _ref_page_order(items):
+    """What the website shows (#12562): collections out, the rest spaced twice, collections back."""
+    shown = _ref_space_by_sport(_ref_space_by_sport([it for it in items if it["type"] != "collection"]))
+    for idx, it in enumerate(items):
+        if it["type"] == "collection":
+            follower = next((x for x in items[idx + 1 :] if x["type"] != "collection"), None)
+            shown.insert(next((i for i, x in enumerate(shown) if x is follower), len(shown)), it)
+    return shown
+
+
 def _ref_has_adjacent_roundup(items) -> bool:
-    spaced = _ref_space_by_sport(_ref_space_by_sport(items))
+    spaced = _ref_page_order(items)
     for i in range(len(spaced) - 1):
         a, b = spaced[i], spaced[i + 1]
         if (
@@ -100,7 +110,7 @@ def test_fast_spacing_and_seat_search_match_reference_and_stay_fast():
         length = rng.randint(0, 50)
         deck = []
         for i in range(length):
-            kind = rng.choice(["event", "futures", "bundle_roundup", "bundle_theme", "collection"])
+            kind = rng.choice(["event", "futures", "bundle_roundup", "bundle_theme", "collection", "concept"])
             if kind == "event":
                 deck.append({"type": "event", "id": f"e-{i}", "data": {"id": i, "sport": rng.choice(sports)}})
             elif kind == "futures":
@@ -133,6 +143,8 @@ def test_fast_spacing_and_seat_search_match_reference_and_stay_fast():
                         "data": {"id": f"theme-{i}", "items": [{"type": "futures", "data": {"llm_sport_category": rng.choice(cats)}}]},
                     }
                 )
+            elif kind == "concept":
+                deck.append({"type": "concept", "id": f"n-{i}", "data": {"domain": rng.choice(["ufc", "f1", "cycling"])}})
             else:
                 deck.append({"type": "collection", "id": f"c-{i}", "data": {"id": f"col-{i}"}})
 

@@ -4693,6 +4693,15 @@ def _is_grouped_feed_card(item: Any) -> bool:
     return _is_roundup_bundle_card(item)
 
 
+#: The website files a concept card (a fight night, a race weekend) under its
+#: sport: ``conceptDomainToCategory`` in frontend/lib/discoverInteractions.ts.
+_CLIENT_CONCEPT_DOMAIN_CATEGORY: dict[str, str] = {
+    "ufc": "mma",
+    "f1": "motorsports",
+    "cycling": "cycling",
+}
+
+
 def _client_sport_category(item: Any) -> str:
     if type(item) is not dict and not isinstance(item, Mapping):
         return "other"
@@ -4710,6 +4719,9 @@ def _client_sport_category(item: Any) -> str:
         if (type(members) is list or isinstance(members, Sequence)) and members:
             return _client_sport_category(members[0])
         return "other"
+    if item_type == "concept":
+        domain = str(data.get("domain") or "").lower()
+        return _CLIENT_CONCEPT_DOMAIN_CATEGORY.get(domain, domain) or "sports"
     return "golf"
 
 
@@ -4788,32 +4800,61 @@ def _client_space_by_sport(
     return [entry[2] for entry in _space_sport_tags(tagged)]
 
 
+def _feed_card_tag(item: Mapping[str, Any]) -> tuple[str, bool, tuple[bool, bool, bool]]:
+    """``(category, is sport, (grouped, round-up, collection))`` for one feed card."""
+    cat = _client_sport_category(item)
+    return (
+        cat,
+        cat in _CLIENT_SPORT_CATEGORIES,
+        (
+            _is_grouped_feed_card(item),
+            _is_roundup_bundle_card(item),
+            isinstance(item, Mapping) and item.get("type") == "collection",
+        ),
+    )
+
+
+def _page_order(
+    tagged: Sequence[tuple[str, bool, tuple[bool, bool, bool]]],
+) -> list[int]:
+    """Indexes of ``tagged`` in the order the website shows them (#12562).
+
+    The page lifts collection cards out, spaces the rest twice, and puts each
+    collection back directly before the card it was served in front of
+    (``splitCollections`` / ``spaceBySport`` / ``placeCollections``). Both sides
+    are held to ``contracts/discover_spacing.json``.
+    """
+    ordinary = [(cat, sport, i) for i, (cat, sport, kind) in enumerate(tagged) if not kind[2]]
+    spaced = [i for _, _, i in _space_sport_tags(_space_sport_tags(ordinary))]
+    if len(ordinary) == len(tagged):
+        return spaced
+    led_by: dict[Optional[int], list[int]] = {}
+    follower: Optional[int] = None
+    for i in range(len(tagged) - 1, -1, -1):
+        if tagged[i][2][2]:
+            led_by.setdefault(follower, []).insert(0, i)
+        else:
+            follower = i
+    shown: list[int] = []
+    for i in spaced:
+        shown.extend(led_by.get(i, ()))
+        shown.append(i)
+    return [*shown, *led_by.get(None, ())]
+
+
 def _spaced_tags_have_adjacent_roundup(
-    tagged: Sequence[tuple[str, bool, tuple[bool, bool]]],
+    tagged: Sequence[tuple[str, bool, tuple[bool, bool, bool]]],
 ) -> bool:
-    spaced = _space_sport_tags(_space_sport_tags(tagged))
-    for i in range(len(spaced) - 1):
-        a_grp, a_rnd = spaced[i][2]
-        b_grp, b_rnd = spaced[i + 1][2]
-        if a_grp and b_grp and (a_rnd or b_rnd):
-            return True
-    return False
+    shown = [tagged[i][2] for i in _page_order(tagged)]
+    return any(
+        a[0] and b[0] and (a[1] or b[1]) for a, b in zip(shown, shown[1:])
+    )
 
 
 def _spaced_has_adjacent_roundup(
     items: Sequence[Mapping[str, Any]],
 ) -> bool:
-    tagged = []
-    for it in items:
-        cat = _client_sport_category(it)
-        tagged.append(
-            (
-                cat,
-                cat in _CLIENT_SPORT_CATEGORIES,
-                (_is_grouped_feed_card(it), _is_roundup_bundle_card(it)),
-            )
-        )
-    return _spaced_tags_have_adjacent_roundup(tagged)
+    return _spaced_tags_have_adjacent_roundup([_feed_card_tag(it) for it in items])
 
 
 def _find_non_adjacent_roundup_seat(
@@ -4840,25 +4881,8 @@ def _find_non_adjacent_roundup_seat(
             pos += 1
         return None
 
-    item_tags: list[tuple[str, bool, tuple[bool, bool]]] = []
-    for it in items:
-        cat = _client_sport_category(it)
-        item_tags.append(
-            (
-                cat,
-                cat in _CLIENT_SPORT_CATEGORIES,
-                (_is_grouped_feed_card(it), _is_roundup_bundle_card(it)),
-            )
-        )
-    cand_cat = _client_sport_category(candidate_item)
-    cand_tag = (
-        cand_cat,
-        cand_cat in _CLIENT_SPORT_CATEGORIES,
-        (
-            _is_grouped_feed_card(candidate_item),
-            _is_roundup_bundle_card(candidate_item),
-        ),
-    )
+    item_tags = [_feed_card_tag(it) for it in items]
+    cand_tag = _feed_card_tag(candidate_item)
 
     first_raw_non_adjacent: Optional[int] = None
     pos = start_pos
