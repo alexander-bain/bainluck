@@ -17,9 +17,6 @@ import XCTest
 /// It is live data, so it can densify — a market that grows a second recent price
 /// stops being sparse and this journey SKIPS naming that, which is a precondition
 /// miss and never a pass.
-///
-/// #14007 / #14887 — the page now OPENS on "All", so the journey starts there: the
-/// older history is drawn, "7 days" shows the sparse card, and "All" is the way back.
 final class AReaderCanReachOlderPricesFromASparseChart7350Tests: XCTestCase {
 
     private static let route = "bainluck://futures/59165099"
@@ -34,26 +31,16 @@ final class AReaderCanReachOlderPricesFromASparseChart7350Tests: XCTestCase {
         let app = UITestLaunch.launchApp(extra: ["-launch_route", Self.route])
         _ = JourneyPrecondition.tabBar(of: app)
 
-        // The card's own sentence. Its stem is fixed and everything before it is
+        // The card's own sentence. Its stem is fixed and everything after it is
         // counted off the response, so this matches the specimen without pinning
         // a number that live data owns.
         let counted = app.descendants(matching: .any)
-            .matching(NSPredicate(
-                format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "reading", "in the last 7 days"))
+            .matching(NSPredicate(format: "label CONTAINS[c] %@", "earlier price"))
             .firstMatch
 
         let chart = app.otherElements[Self.chartIdentifier]
-        let week = app.buttons[EvolutionRangeChoiceProbe.week]
-        let widest = app.buttons[EvolutionRangeChoiceProbe.widest]
-
-        XCTAssertTrue(
-            chart.waitForExistence(timeout: UITestLaunch.contentTimeout),
-            """
-            \(Self.route) did not open on its whole history. \
-            7 days=\(week.exists) All=\(widest.exists)
-            """
-        )
-        week.tap()
+        let week = app.buttons["7d"]
+        let widest = app.buttons[EvolutionRangeVocabularyProbe.genericWidestWindow]
 
         // 🪤 A SKIP MUST NAME A SUPPLY FACT, NEVER SWALLOW A REGRESSION. "No counted
         // sentence" has two causes and they are opposites: the market grew a second
@@ -66,13 +53,13 @@ final class AReaderCanReachOlderPricesFromASparseChart7350Tests: XCTestCase {
                     """
                     \(Self.route) drew neither a chart nor the counted sentence. That is not \
                     a missing specimen — it is the card back in the state #7350 fixed, or worse. \
-                    7 days=\(week.exists) All=\(widest.exists)
+                    7d=\(week.exists) widest=\(widest.exists)
                     """
                 )
             }
             throw XCTSkip(
                 """
-                \(Self.route) is not sparse right now: it plots at 7 days, so a second price has \
+                \(Self.route) is not sparse right now: it plots at 7d, so a second price has \
                 landed inside the week. A supply fact, not #7350's bug.
                 """
             )
@@ -95,15 +82,13 @@ final class AReaderCanReachOlderPricesFromASparseChart7350Tests: XCTestCase {
         // line and draws nothing, and every pure test stays green — the string is
         // correct, it is just not on the phone. Only a finger can tell the
         // difference, so the assertion lives here.
-        if counted.label.contains("earlier") {
-            XCTAssertTrue(
-                app.staticTexts["Try a longer range"].exists,
-                """
-                The sparse card counted earlier readings and then said nothing about \
-                reaching them. Sentence: "\(counted.label)"
-                """
-            )
-        }
+        XCTAssertTrue(
+            app.staticTexts["Try a longer range"].exists,
+            """
+            The sparse card counted eight earlier prices and then said nothing about \
+            reaching them. Sentence: "\(counted.label)"
+            """
+        )
         XCTAssertFalse(
             chart.exists,
             "one observation is not a line; the plot must not be drawn through a single price"
@@ -133,8 +118,11 @@ final class AReaderCanReachOlderPricesFromASparseChart7350Tests: XCTestCase {
         // not one-way-doored into the widest window.
         week.tap()
         XCTAssertTrue(
-            counted.waitForExistence(timeout: UITestLaunch.contentTimeout),
-            "returning to 7 days must return to the counted sentence, not to a stale chart"
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[c] %@", "earlier price"))
+                .firstMatch
+                .waitForExistence(timeout: UITestLaunch.contentTimeout),
+            "returning to 7d must return to the counted sentence, not to a stale chart"
         )
         add(Self.shot(app, "7350-3-back-to-7d"))
     }
@@ -150,11 +138,10 @@ final class AReaderCanReachOlderPricesFromASparseChart7350Tests: XCTestCase {
     }
 }
 
-/// The UI-test target does not link the app module, so the two strings this
-/// journey needs from it are restated here — and pinned against the app's own
-/// words by `ASparseWindowKeepsItsRangeControls7350Tests`, so the two cannot
+/// The UI-test target does not link the app module, so the one string this
+/// journey needs from it is restated here — and pinned against the app's own
+/// constant by `ASparseWindowKeepsItsRangeControls7350Tests`, so the two cannot
 /// drift apart silently.
-enum EvolutionRangeChoiceProbe {
-    static let widest = "All"
-    static let week = "7 days"
+enum EvolutionRangeVocabularyProbe {
+    static let genericWidestWindow = "Max"
 }

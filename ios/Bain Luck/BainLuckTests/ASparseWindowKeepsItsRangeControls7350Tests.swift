@@ -253,9 +253,8 @@ final class ASparseWindowKeepsItsRangeControls7350Tests: XCTestCase {
     /// drifting: change the word here and the journey goes red in this file first.
     func testTheJourneysCopyOfTheWidestChipStillMatchesTheApps() {
         XCTAssertEqual(
-            EvolutionTimeRange.season.cardLabel14887, "All",
+            EvolutionRangeVocabulary.genericWidestWindow, "Max",
             "BainLuckUITests presses a button with this exact label")
-        XCTAssertEqual(EvolutionTimeRange.week.cardLabel14887, "7 days", "and this one")
     }
 
     // MARK: - The seam a pure suite cannot see
