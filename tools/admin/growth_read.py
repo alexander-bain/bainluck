@@ -284,10 +284,16 @@ APP_STEPS = frozenset({
     "d1_back_yes", "d1_back_maybe", "d1_back_no",
 })
 SHARED_PAGE_STEPS = frozenset({"arrived", "opened_next_day", "opened_within_week", "first_follow"})
-#: The website's game sends every step the funnel knows except these five.
-APP_ONLY_STEPS = frozenset({
-    "market_tap_through", "reminder_yes", "reminder_no", "account_yes", "account_no",
-})
+#: The website's game sends every step the funnel knows except these three.
+APP_ONLY_STEPS = frozenset({"market_tap_through", "reminder_yes", "reminder_no"})
+#: An answer to an account ask counts under the door the person came in by, wherever on
+#: the website it was given (#15210). The app sends the plain yes and no only.
+ACCOUNT_MOMENTS = ("first_pin", "first_guess_finish", "discover_like", "my_stuff")
+ACCOUNT_STEPS = frozenset(
+    f"account_{answer}{moment}"
+    for answer in ("yes", "no")
+    for moment in ("", *(f"_{name}" for name in ACCOUNT_MOMENTS))
+)
 
 
 def doors_that_send(step: str) -> str:
@@ -295,7 +301,7 @@ def doors_that_send(step: str) -> str:
     senders = (
         ("G", step not in APP_ONLY_STEPS),
         ("S", step in APP_STEPS),
-        ("E", step in SHARED_PAGE_STEPS),
+        ("E", step in SHARED_PAGE_STEPS or step in ACCOUNT_STEPS),
     )
     return "".join(door for door, sends in senders if sends)
 
