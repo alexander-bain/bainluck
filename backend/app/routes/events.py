@@ -60,6 +60,11 @@ from app.utils.market_display_name import (
     matching_reader_name_overrides,
     rewrite_question_colon_display,
 )
+from app.utils.plain_total_title import (
+    plain_total_title,
+    stored_words_for_plain_total,
+    total_title_sport,
+)
 # #6993: the four-arm price refusal, asked here so the search surfaces cannot
 # serve a number the detail page refuses. Imported from the route that owns it
 # rather than copied, which is the whole point of the hook — its own docstring
@@ -284,6 +289,7 @@ from app.utils.name_normalization import (
     diacritic_fold_query,
     expand_search_terms,
 )
+from app.config.person_aliases import resolve_reviewed_person_alias
 from app.config.team_aliases import (
     curated_team_aliases,
     expand_club_short_forms,
@@ -4637,7 +4643,12 @@ def _exact_name_matches_first(markets: list, raw_query: str | None) -> list:
     keys: list[tuple[int, int]] = []
     any_exact = False
     for m in markets:
-        candidates = (getattr(m, "name", None), futures_reader_name(m))
+        shown = futures_reader_name(m)
+        candidates = (
+            getattr(m, "name", None),
+            shown,
+            plain_total_title(shown, total_title_sport(m)),  # #14642
+        )
         tier = 2
         for title in candidates:
             if not title:
@@ -7103,6 +7114,28 @@ def _alias_futures_arms(terms: list[str]) -> list:
     return arms + _postseason_round_futures_arms(terms)
 
 
+def _person_alias_literal_futures_arms(q: str, person_alias) -> list:
+    """#11617: the typed initials as a whole word of a market's OWN title.
+
+    A reviewed person alias swaps `_q_identity` for the full name, so every other
+    arm asks for "Shai Gilgeous-Alexander" and a market titled with the initials
+    themselves would be asked for by none of them. A whole word, because `sga` is
+    also inside Dam(sga)ard. Title only: the initials are a person's, not a club's.
+    [] with no alias, so every other query compiles the SQL it always did.
+    """
+    if person_alias is None:
+        return []
+    typed = q.strip()
+    return [
+        and_(
+            FuturesMarket.name.ilike(f"%{typed}%"),
+            FuturesMarket.name.op("~*")(
+                f"(^|[^[:alnum:]]){_regex_escape(typed)}([^[:alnum:]]|$)"
+            ),
+        )
+    ]
+
+
 #: #9333 — a postseason ROUND, named by the reader and by no stored text.
 #: `/search?q=wild card` on Monday 2026-09-28 served ZERO games with four MLB
 #: Wild Card series opening the next day, and led its futures with the NCAAB and
@@ -8382,6 +8415,29 @@ def _reader_name_override_futures_arms(
     return [
         and_(FuturesMarket.id == mid, FuturesMarket.source == src)
         for mid, src in matches
+    ]
+
+
+def _plain_total_title_futures_arms(q: str) -> list:
+    """#14642: the #14459 rule for a line whose title is served in plain words.
+
+    "Dana Harlow: at least 12 rebounds" is stored as "Dana Harlow: Rebounds O/U
+    11.5", so the title a reader sees, and a recent search saved from it, share no
+    number with the name. Asked for by the name's own words. [] unless the search
+    is such a title, so every other query compiles the SQL it always did.
+    """
+    words = stored_words_for_plain_total(q)
+    if words is None:
+        return []
+    who, line = words
+    return [
+        and_(
+            FuturesMarket.name.ilike(f"%{who}%"),
+            or_(
+                FuturesMarket.name.ilike(f"%O/U {line}%"),
+                FuturesMarket.name.ilike(f"%Over/Under {line}%"),
+            ),
+        )
     ]
 
 
@@ -12332,6 +12388,11 @@ async def search_events(
     # nothing. An identity site, so it rewrites the subject and never `q`; the
     # same call sits at `/typeahead`'s `_q_identity` so the two cannot disagree.
     _q_identity = expand_club_short_forms(_q_identity)
+    # #11617: a person's reviewed initials (`sga`) identify the person the same
+    # way. Read from `q` itself, so initials beside another word stay as typed.
+    _person_alias = resolve_reviewed_person_alias(q, sport_key=sport)
+    if _person_alias is not None:
+        _q_identity = _person_alias.canonical_name
 
     # `search_pattern = f"%{q}%"` STOOD HERE AND WAS DEAD — assigned on this line
     # and read nowhere in the backend (one occurrence in the tree). It is deleted
@@ -12948,6 +13009,12 @@ async def search_events(
     # from stored `FuturesMarket.name` (e.g. Kalshi `108326` displayed as
     # "Who will be inaugurated U.S. president in 2029?").
     _futures_reader_override_arms = _reader_name_override_futures_arms(expanded)
+    # #11617: a market titled with the typed initials is a literal title match, so
+    # it rides these arms' three wirings (recall, the tier<=1 split, tier 0).
+    _futures_reader_override_arms += _person_alias_literal_futures_arms(
+        q, _person_alias
+    )
+    _futures_reader_override_arms += _plain_total_title_futures_arms(q)  # #14642
     _futures_where_or.extend(_futures_reader_override_arms)
 
     # #14522: indexed topic arm (`llm_sport_category == 'weather'`) for bare
@@ -17159,6 +17226,10 @@ async def typeahead_search(
     # #9834: club short forms (`man utd`, `bvb`) name the club — the same
     # rewrite, at the same identity site, as `/search`.
     _q_identity = expand_club_short_forms(_q_identity)
+    # #11617: and a person's reviewed initials name the person, as `/search`.
+    _person_alias = resolve_reviewed_person_alias(q)
+    if _person_alias is not None:
+        _q_identity = _person_alias.canonical_name
     # #9527: the same subject with a matchup connector dropped, for the sites
     # that ask whether the reader named the teams and for the ranker. Read
     # `_matchup_subject` for why those, and only those.
@@ -18066,7 +18137,11 @@ async def typeahead_search(
     _ta_reader_override_arms = _reader_name_override_futures_arms(
         ta_expanded, allow_prefix=True
     )
+    _ta_reader_override_arms += _plain_total_title_futures_arms(q)  # #14642
     ta_futures_where.extend(_ta_reader_override_arms)
+    # #11617: recall only. The arms above also lead the dropdown's order, and a
+    # title that merely holds the initials must not pass the person's own markets.
+    ta_futures_where.extend(_person_alias_literal_futures_arms(q, _person_alias))
     _ta_topic_arms = _topic_category_futures_arms(ta_expanded)
     ta_futures_where.extend(_ta_topic_arms)
 
@@ -18790,6 +18865,8 @@ async def typeahead_search(
             # slice, only when that game is among the rows the reader sees.
             "_listing_of_game": _game_listing_event_id(market),
             "_listing_questions": len(_search_surviving_legs(market)),
+            # #14642: read while the row is live; the title is worded after the rank.
+            "_total_sport": total_title_sport(market),
         })
 
     # L2-65 Item 1c: EVENT CONCEPT suggestions (tournament pages) from the same
@@ -19243,8 +19320,12 @@ async def typeahead_search(
         # `text` as name evidence (MC0 exact key, MC5 trigram credit), so a
         # display rule applied there could reorder rows. Before the club-name
         # repair below, the same order /search runs them in.
+        _total_sport = _s.pop("_total_sport", None)
         if _s.get("type") == "futures":
-            _s["text"] = rewrite_question_colon_display(_s.get("text"))
+            # #14642: and "O/U 11.5" said in plain words, here for the same reason.
+            _s["text"] = plain_total_title(
+                rewrite_question_colon_display(_s.get("text")), _total_sport
+            )
 
     # T2-1 (#5058): the team row answers the season question without being
     # opened — "10+ regular-season wins: 47% · Make Playoffs: 49%".
@@ -48693,9 +48774,14 @@ def _format_futures_for_search(
         # cleaner's four blank-template rules have never reached this card and
         # still do not. Applied to THIS output only: the dedup, family and
         # eligibility steps upstream read `market.name`.
-        "name": rewrite_question_colon_display(rewrite_venue_league_vocabulary(
-            getattr(verified, "canonical_market_name", None) or futures_reader_name(market)
-        )),
+        # #14642: and a betting line said in plain words ("at least 12 rebounds"),
+        # the title the dropdown and the market's own page print for the same row.
+        "name": plain_total_title(
+            rewrite_question_colon_display(rewrite_venue_league_vocabulary(
+                getattr(verified, "canonical_market_name", None) or futures_reader_name(market)
+            )),
+            total_title_sport(market),
+        ),
         "sport": market.sport.key if market.sport else None,
         # #6444: the FUTURES arm of the same search response Alex photographed.
         # #5657 fixed the facet chips and the events arm; `GET /api/events/
