@@ -1155,7 +1155,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // #7545's empty state, for the current rung's empty answer — or, #7547, for a
   // held empty rung while the picked one loads, so tapping "Try a longer range"
   // no longer removes the card (and its chips) for the length of the request.
-  const trendEmptyShown = historyOutcomes.length === 0 && !historyIsForeign && !historyMalformed
+  // #13916: a market with no options has nothing to chart, so it draws no chart card.
+  const hasNoOptions = market.outcomes.length === 0;
+  const trendEmptyShown = !hasNoOptions && historyOutcomes.length === 0 && !historyIsForeign && !historyMalformed
     && (heldRangeNote != null || (!historyLoading && !historyError));
   const historyTimedOut = (historyError as { status?: number } | undefined)?.status === 504;
   // #8135 / #10074: the Probability Trend card's ONE cadence sentence. Printed by the
@@ -1379,7 +1381,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // decides all three suppressions and the sentence, so a future edit cannot
   // teach the chips and the caption two different answers to the same question.
   // The disclosure also serves as the empty state when it holds the whole field.
-  const noPricesNote = noPricedOutcomesNote(pricedOutcomes.length);
+  const noPricesNote = noPricedOutcomesNote(pricedOutcomes.length, market.outcomes.length);
   const suppressAllOutcomesFurniture = Boolean(noPricesNote) || openFieldNoLivePrices;
   const atlasListedOutcomes = atlasOwnsOutcomes && !isResolved ? pricedOutcomes : market.outcomes;
 
@@ -1516,7 +1518,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         resultUnknown={resultCertainty === "all"}
         voided={marketVoided}
         atlas={atlasEnabled}
-        showMissingProbability={!openFieldNoLivePrices && (pricedOutcomes.length > 0 || foldedOutcomes.length === 0)}
+        showMissingProbability={!hasNoOptions && !openFieldNoLivePrices && (pricedOutcomes.length > 0 || foldedOutcomes.length === 0)}
         openingProbability={atlasOpeningProbability}
         renderedOpening={atlasRenderedOpening}
         scheduledResolutionLabel={atlasScheduledResolution}
@@ -1719,7 +1721,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           that did arrive says so inside that card, next to its chips. */}
       {/* #14341: hold the Probability Trend card slot while initial /history
           loads so the settled chart does not shift outcomes & related-by-tag down. */}
-      {historyLoading && !historyError && !trendCardShown && !trendEmptyShown && (
+      {historyLoading && !historyError && !trendCardShown && !trendEmptyShown && !hasNoOptions && (
         <div
           data-testid="futures-trend-loading"
           aria-busy="true"
@@ -1732,7 +1734,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           <div className="h-[290px] w-full animate-pulse rounded-lg bg-surface-elevated" />
         </div>
       )}
-      {((historyError && !historyTimedOut) || historyMalformed) && !historyLoading && !trendCardShown && !trendEmptyShown && (() => {
+      {((historyError && !historyTimedOut) || historyMalformed) && !historyLoading && !trendCardShown && !trendEmptyShown && !hasNoOptions && (() => {
         const histDesc = historyError
           ? describeLoadFailure(
               historyError as { status?: number; message?: string } | null | undefined,

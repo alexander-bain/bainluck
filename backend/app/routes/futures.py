@@ -1900,6 +1900,7 @@ async def browse_futures(
         ),
         ~FuturesMarket.name.ilike('% vs %'),
         ~FuturesMarket.name.ilike('% vs. %'),
+        _HAS_AN_OPTION,
     ]
 
     if category:
@@ -2365,6 +2366,12 @@ async def list_futures_categories(
 _UNCLASSIFIED_CATEGORY = "other"
 
 
+#: #13916: a market with no option rows is not offered. The census asks it too,
+#: so a tile still counts what its `/browse` panel holds (#4047). Existence only:
+#: `/faceted`'s `_HAS_ANY_OUTCOME_ROW` also reads names, and that residue is empty.
+_HAS_AN_OPTION = exists().where(FuturesOutcome.market_id == FuturesMarket.id)
+
+
 def _category_condition(category: str):
     """The filter for a category key the census can emit. #4047.
 
@@ -2409,6 +2416,7 @@ async def _build_futures_categories(db: AsyncSession) -> dict:
             ),
             ~FuturesMarket.name.ilike('% vs %'),
             ~FuturesMarket.name.ilike('% vs. %'),
+            _HAS_AN_OPTION,
         )
         .group_by(category_key)
         .order_by(func.count(FuturesMarket.id).desc())
@@ -2845,7 +2853,8 @@ async def list_futures_markets(
     )
 
     # Apply filters
-    conditions = []
+    # #13916: a market with no options is never offered on a list.
+    conditions = [_HAS_AN_OPTION]
     if status != "all":
         conditions.append(FuturesMarket.status == status)
         # Exclude resolved markets (past resolution_date) from non-"all" queries
@@ -13077,6 +13086,11 @@ def _order_open_threshold_board_rungs(
     return ordered
 
 
+#: What a market page says when the market holds no options at all (#13916). The
+#: website prints the same words from `NO_OPTIONS_NOTE` in `futuresDetailDisplay`.
+NO_OPTIONS_NOTE = "No options are available for this market."
+
+
 def _format_market_detail(
     market: FuturesMarket,
     bookmakers: list[str] = None,
@@ -14426,7 +14440,11 @@ def _format_market_detail(
             ),
             total_title_sport(market),
         ),
-        "description": market.description,
+        # #13916: with no options there is nothing below this line on the page.
+        # The iPhone page prints the description, so it says so in words.
+        "description": market.description or (
+            None if market.outcomes else NO_OPTIONS_NOTE
+        ),
         "sport": resolved_sport_key,
         # #6444: `/api/futures/61182733` served `sport_name: "tennis_other"` —
         # the machine key printed where a league brand belongs. The web guards
