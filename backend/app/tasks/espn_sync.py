@@ -4644,10 +4644,16 @@ def _corrected_final_score(our_home, our_away, espn_home, espn_away, espn_is_fin
     return None
 
 
+#: #980: how many games between saves. The run used to save once, at its end, so
+#: a run the 300 s hard limit killed had stored nothing.
+_BOX_SCORE_SAVE_EVERY = 25
+
+
 async def _backfill_box_scores(
     limit: int = 100,
     priority_calibration: bool = False,
     oldest_first: bool = False,
+    max_seconds: float | None = None,
 ):
     """Fetch ESPN box scores for completed/live events missing box_score_data.
 
@@ -4666,11 +4672,17 @@ async def _backfill_box_scores(
 
     Also backfills game scores (home_score/away_score) from the same
     ESPN summary response when they are missing.
+
+    Only sports ESPN covers are selected (#980): a game of any other sport was
+    skipped without a mark and took its place again on every run, until all 500
+    places went to games ESPN was never asked about. ``max_seconds`` stops the
+    run between two games; what it has read is saved.
     """
     from app.services.espn_api import ESPNAPIService
     from app.utils.provider_box_evidence import build_provider_box_evidence
     from app.models.models import Event, Sport
     import asyncio as _asyncio
+    from time import monotonic as _monotonic
 
     stats = {
         "checked": 0,
@@ -4682,6 +4694,9 @@ async def _backfill_box_scores(
 
     try:
         async with get_task_session() as session:
+            _espn_covers_it = Event.sport_id.in_(
+                select(Sport.id).where(Sport.key.in_(list(ESPN_SPORT_MAPPING)))
+            )
             # #816 drain mode: process the oldest stuck events first so the
             # Feb/Mar cohort at the tail of the newest-first backlog is reached.
             _order = (
@@ -4701,6 +4716,7 @@ async def _backfill_box_scores(
                         # that should be unreachable here.
                         Event.status.in_(AUTHORITY_BACKFILL_STATUSES),
                         Event.espn_id.isnot(None),
+                        _espn_covers_it,
                         or_(
                             Event.box_score_data.is_(None),
                             Event.home_score.is_(None),
@@ -4732,6 +4748,7 @@ async def _backfill_box_scores(
                     select(Event)
                     .options(selectinload(Event.sport))
                     .where(
+                        _espn_covers_it,
                         or_(
                             and_(
                                 Event.status == "live",
@@ -4776,8 +4793,14 @@ async def _backfill_box_scores(
                 return {"status": "no_events_to_backfill", **stats}
 
             espn = ESPNAPIService()
+            _started = _monotonic()
             try:
                 for event in events:
+                    if max_seconds is not None and _monotonic() - _started > max_seconds:
+                        stats["stopped_on_time"] = True
+                        break
+                    if stats["checked"] and stats["checked"] % _BOX_SCORE_SAVE_EVERY == 0:
+                        await session.commit()
                     stats["checked"] += 1
                     sport_key = event.sport.key if event.sport else None
                     if not sport_key or sport_key not in ESPN_SPORT_MAPPING:
