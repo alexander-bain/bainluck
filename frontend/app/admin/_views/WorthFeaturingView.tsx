@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import useSWR from "swr";
 
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
-import { adminErrorSummary } from "@/lib/adminHealthStatus";
+import { adminErrorSummary, saveFailure } from "@/lib/adminHealthStatus";
 
 import { fetchEvalDecisions, saveEvalDecision } from "./evalDecisions";
 
@@ -88,7 +88,7 @@ export default function WorthFeaturingView() {
       setAnswered((a) => ({ ...a, [keyOf(market)]: true }));
       void saved.mutate();
     } catch (err) {
-      setNotice(`Not saved. ${adminErrorSummary(err)}`);
+      setNotice(saveFailure("Not saved.", err));
     } finally {
       setSaving(false);
     }

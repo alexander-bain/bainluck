@@ -1,4 +1,4 @@
-import { isAdminAuthError } from "@/lib/adminFetch";
+import { isAdminAuthError, isAdminRefusal } from "@/lib/adminFetch";
 
 /**
  * #6024 — WHAT A FAILED ADMIN FETCH IS ALLOWED TO SAY ABOUT THE SYSTEM.
@@ -46,4 +46,16 @@ export function adminErrorSummary(err: unknown): string {
     return "This tab's admin secret was rejected — the system's health is unknown, not bad.";
   }
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * What to say when a save, a merge or an undo did not come back clean.
+ *
+ * `notDone` ("Not saved.") is a claim about the server, so it is made only when the server
+ * refused. After a lost answer the thing may well have been done (#16556).
+ */
+export function saveFailure(notDone: string, err: unknown): string {
+  return isAdminRefusal(err)
+    ? `${notDone} ${adminErrorSummary(err)}`
+    : "No clear answer from the server, so this may have gone through. Reload the page to see.";
 }

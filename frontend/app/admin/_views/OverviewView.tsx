@@ -13,7 +13,7 @@ import {
 import AdminAuthNotice from "@/components/admin/AdminAuthNotice";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, isAdminAuthError } from "@/lib/adminFetch";
-import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
+import { adminErrorStatus, adminErrorSummary, saveFailure } from "@/lib/adminHealthStatus";
 import PageHeader from "@/components/admin/PageHeader";
 
 import type {
@@ -426,7 +426,7 @@ export default function OverviewView() {
       });
       await mutate(fixableInterestKey);
     } catch (err) {
-      showToast("error", `Not dismissed. ${adminErrorSummary(err)}`);
+      showToast("error", saveFailure("Not dismissed.", err));
     } finally {
       setUpdatingFixableClusterId(null);
     }
@@ -443,7 +443,7 @@ export default function OverviewView() {
       });
       await mutate(fixableInterestKey);
     } catch (err) {
-      showToast("error", `The issue was not linked. ${adminErrorSummary(err)}`);
+      showToast("error", saveFailure("The issue was not linked.", err));
     } finally {
       setUpdatingFixableClusterId(null);
     }
@@ -459,7 +459,7 @@ export default function OverviewView() {
       });
       await mutate(fixableInterestKey);
     } catch (err) {
-      showToast("error", `Not marked as an experiment. ${adminErrorSummary(err)}`);
+      showToast("error", saveFailure("Not marked as an experiment.", err));
     } finally {
       setUpdatingFixableClusterId(null);
     }

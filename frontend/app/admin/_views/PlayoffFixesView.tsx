@@ -6,7 +6,7 @@ import useSWR, { useSWRConfig } from "swr";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import NeedsAdminSecret from "@/components/admin/NeedsAdminSecret";
 import { adminFetchJSON } from "@/lib/adminFetch";
-import { adminErrorSummary } from "@/lib/adminHealthStatus";
+import { adminErrorSummary, saveFailure } from "@/lib/adminHealthStatus";
 import { destructiveRequest } from "@/lib/destructiveToken";
 
 import { fetchEvalDecisions, saveEvalDecision, type EvalDecision } from "./evalDecisions";
@@ -229,8 +229,8 @@ function SavedFixes({ league, label }: { league: string; label: string }) {
     const result = await destructiveRequest(`/api/admin/matching-review/${league}/override/${fix.id}`, secret, {
       method: "DELETE",
     });
-    if (result.ok) void mutate();
-    else setNotice(result.message);
+    if (!result.ok) setNotice(result.message);
+    void mutate();
   };
 
   return (
@@ -382,7 +382,7 @@ export default function PlayoffFixesView() {
         reason: `${league} grid, ${values}${names ? ` [${names}]` : ""}`,
       });
     } catch (err) {
-      setNotice(`Not saved. ${adminErrorSummary(err)}`);
+      setNotice(saveFailure("Not saved.", err));
       setSaving(false);
       return;
     }
@@ -400,7 +400,7 @@ export default function PlayoffFixesView() {
         await adminFetchJSON(`/api/admin/matching-review/${league}/override?${params}`, secret, { method: "POST" });
         void mutate(["playoff-fixes", league, secret]);
       } catch (err) {
-        setNotice(`Your answer is saved, but it could not be added to the ${label} list. ${adminErrorSummary(err)}`);
+        setNotice(`Your answer is saved. ${saveFailure(`It was not added to the ${label} list.`, err)}`);
       }
     }
     setAnswered((a) => ({ ...a, [match.key]: true }));

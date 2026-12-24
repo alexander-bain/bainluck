@@ -17,6 +17,7 @@
  */
 
 import { adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
+import { saveFailure } from "@/lib/adminHealthStatus";
 
 const SESSION_KEY = "bainluck_admin_destructive_token";
 
@@ -76,6 +77,6 @@ export async function destructiveRequest<T = unknown>(
         message: "The server refused it, so nothing changed. You will be asked for the second token again.",
       };
     }
-    return { ok: false, message: `Nothing changed. ${err instanceof Error ? err.message : String(err)}` };
+    return { ok: false, message: saveFailure("Nothing changed.", err) };
   }
 }

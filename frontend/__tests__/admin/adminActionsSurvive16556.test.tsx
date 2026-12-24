@@ -5,7 +5,9 @@
  * real page and presses the real button, then checks what was sent.
  *
  * The second half of the promise: a screen may only say something happened once
- * the server has said so. Undo used to redraw first and ask afterwards.
+ * the server has said so. Undo used to redraw first and ask afterwards. Nor may it
+ * say that nothing happened, unless the server refused: an answer can get lost after
+ * the thing was done.
  */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -48,7 +50,8 @@ interface Sent {
   body: Record<string, unknown> | null;
   headers: Record<string, string>;
 }
-type Answer = { status?: number; json: unknown };
+/** "lost": the server did it, and the connection dropped before its answer got back. */
+type Answer = { status?: number; json: unknown } | "lost";
 
 let sent: Sent[] = [];
 let answers: Record<string, Answer | ((s: Sent) => Answer)> = {};
@@ -109,8 +112,9 @@ beforeEach(() => {
     };
     sent.push(call);
     const planned = answers[`${call.method} ${call.path}`];
-    const { status = 200, json } =
-      typeof planned === "function" ? planned(call) : (planned ?? { status: 404, json: { detail: "Not planned" } });
+    const answer = typeof planned === "function" ? planned(call) : (planned ?? { status: 404, json: { detail: "Not planned" } });
+    if (answer === "lost") throw new TypeError("Failed to fetch");
+    const { status = 200, json } = answer;
     return { ok: status < 400, status, json: async () => json, text: async () => JSON.stringify(json) } as Response;
   }) as typeof fetch;
   host = document.body.appendChild(document.createElement("div"));
@@ -122,6 +126,15 @@ afterEach(async () => {
 });
 
 const REFUSED: Answer = { status: 403, json: { detail: "This destructive operation needs the typed secret" } };
+/** Neither says whether the thing was done. */
+const UNCLEAR: [string, Answer][] = [
+  ["the answer was lost", "lost"],
+  ["the server broke down", { status: 500, json: { detail: "boom" } }],
+];
+const saysItIsUnclear = () => {
+  expect(text()).toContain("No clear answer from the server, so this may have gone through. Reload the page to see.");
+  expect(text()).not.toMatch(/nothing changed|not saved|not started|not added/i);
+};
 
 describe("1. boost or demote (was /admin/feed-review)", () => {
   const feed = (id: number): Answer => ({
@@ -217,6 +230,14 @@ describe("2. undo a proposed change (was /admin/label-pass)", () => {
     expect(writes().filter((w) => w.path.endsWith("/undo"))).toHaveLength(1);
   });
 
+  it.each(UNCLEAR)("does not say the undo failed when %s", async (_why, answer) => {
+    answers = plan(answer);
+    await openOld("label-pass");
+    await press(/^Accept/);
+    await press(/^Undo last/);
+    saysItIsUnclear();
+  });
+
   it("says so up front when signed in with an account, which the server always refuses", async () => {
     mockMode = "account";
     answers = plan({ json: { ok: true } });
@@ -307,6 +328,15 @@ describe("3. merge two teams, and undo (was /admin/team-clusters)", () => {
     expect(text()).toContain("The server refused it, so nothing changed.");
   });
 
+  it.each(UNCLEAR)("does not say that nothing changed when %s: the merge may have been done", async (_why, answer) => {
+    answers = plan(answer);
+    await openOld("team-clusters");
+    await press(/^Same team: merge/);
+    await press(/^Yes, merge/);
+    expect(writes()).toHaveLength(1);
+    saysItIsUnclear();
+  });
+
   it("does not offer it to an account session, which the server always refuses", async () => {
     mockMode = "account";
     answers = plan();
@@ -366,10 +396,28 @@ describe("4. fix a playoff match by hand (was /admin/eval)", () => {
   });
 
   it("says which half was not saved", async () => {
-    answers = plan({ status: 500, json: { detail: "boom" } });
+    answers = plan({ status: 422, json: { detail: "no" } });
     await openOld("eval");
     await press("Bad match");
-    expect(text()).toContain("Your answer is saved, but it could not be added to the NBA list.");
+    expect(text()).toContain("Your answer is saved. It was not added to the NBA list.");
+  });
+
+  it.each(UNCLEAR)("does not say it was not added when %s", async (_why, answer) => {
+    answers = plan(answer);
+    await openOld("eval");
+    await press("Bad match");
+    expect(text()).toContain("Your answer is saved.");
+    saysItIsUnclear();
+  });
+
+  it.each(UNCLEAR)("reads the list again when %s after taking a fix out", async (_why, answer) => {
+    const list = `GET ${LIST}`;
+    answers = { ...plan(), [`DELETE ${LIST}/override/5`]: () => ((answers[list] = { json: { overrides: [] } }), answer) };
+    await openOld("eval");
+    expect(text()).toContain("Summit:champion");
+    await press("Undo");
+    expect(text()).not.toContain("Summit:champion");
+    saysItIsUnclear();
   });
 
   it("removes a saved fix, with the second token", async () => {
@@ -417,10 +465,18 @@ describe("4b. feature or skip a market (was half of /admin/eval)", () => {
   });
 
   it("keeps the market on screen when the answer was not saved", async () => {
-    answers = plan({ status: 503, json: { detail: "busy" } });
+    answers = plan({ status: 422, json: { detail: "no" } });
     await openIt();
     await press("Feature");
     expect(text()).toContain("Not saved.");
+    expect(text()).toContain("A made-up storm market");
+  });
+
+  it.each(UNCLEAR)("keeps the market on screen, and does not say it was not saved, when %s", async (_why, answer) => {
+    answers = plan(answer);
+    await openIt();
+    await press("Feature");
+    saysItIsUnclear();
     expect(text()).toContain("A made-up storm market");
   });
 });
@@ -436,9 +492,13 @@ describe("5. rebuild the cohorts (was /admin/cohort-views)", () => {
     expect(writes().map((w) => w.path)).toEqual(["/api/admin/cohort-market-type/build"]);
     expect(text()).toContain("Started (queued).");
 
-    answers["POST /api/admin/cohort-market-type/build"] = { status: 500, json: {} };
+    answers["POST /api/admin/cohort-market-type/build"] = { status: 409, json: {} };
     await press("Rebuild cohorts");
     expect(text()).toContain("Not started.");
+
+    answers["POST /api/admin/cohort-market-type/build"] = "lost";
+    await press("Rebuild cohorts");
+    saysItIsUnclear();
   });
 });
 
