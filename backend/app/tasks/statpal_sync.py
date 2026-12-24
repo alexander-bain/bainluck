@@ -2284,12 +2284,17 @@ def _fixture_match_key(home: str, away: str) -> str:
     """Create a normalized key for matching fixtures to events."""
     import unicodedata
 
+    from app.utils.event_merge_invariant import fold_participant_name
+
     def _normalize(s: str) -> str:
         s = "".join(
             c for c in unicodedata.normalize("NFD", s)
             if unicodedata.category(c) != "Mn"
         )
-        return s.lower().strip()
+        # #7021: the row carries the club's own spelling ("St. Louis Cardinals"), the
+        # live board writes "St.Louis Cardinals". One game, so one key. A name without
+        # a Latin letter folds to nothing and keeps its own text.
+        return fold_participant_name(s) or s.lower().strip()
 
     return f"{_normalize(home)}|{_normalize(away)}"
 

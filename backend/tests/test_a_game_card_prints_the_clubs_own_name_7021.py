@@ -197,3 +197,66 @@ def test_only_dots_hyphens_spaces_and_capitals_are_spelling(said, club, own):
 
 def test_no_club_found_changes_nothing():
     assert club_own_spelling("St.Louis Cardinals", None) is None
+
+
+# --- The row's name is also how the live board finds its game (every 30 seconds) ---
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_game_keeps_its_live_score(monkeypatch):
+    """The row says "St. Louis Cardinals" now, the live board still says "St.Louis"."""
+    from tests.test_statpal_live_anchor_entrypoint_3094 import _Fixture, _run_livescores
+
+    board = _Fixture(
+        datetime.now(timezone.utc) - timedelta(hours=1),
+        "St.Louis Cardinals",
+        "Washington Nationals",
+        fixture_id="1329190539",
+        odds_id="354453",
+        home_score=4,
+        away_score=0,
+        raw_status="Bottom 5th",
+    )
+    result, (row,) = await _run_livescores(
+        monkeypatch,
+        sport_key=MLB,
+        fixtures=[board],
+        events=[("St. Louis Cardinals", "Washington Nationals")],
+    )
+    assert (row.home_score, row.away_score, row.period) == (4, 0, "Bottom 5th"), result
+
+
+@pytest.mark.parametrize(
+    "said,own",
+    [
+        ("St.Louis Cardinals", "St. Louis Cardinals"),
+        ("St Louis Cardinals", "St. Louis Cardinals"),
+        ("Paris Saint Germain", "Paris Saint-Germain"),
+        ("Hapoel Beer Sheva", "Hapoel Be'er Sheva"),
+        ("DC United", "D.C. United"),
+        ("FC KOPER", "FC Koper"),
+    ],
+)
+def test_every_name_the_pass_changes_still_meets_the_live_board(said, own):
+    from app.tasks.statpal_sync import _fixture_match_key
+
+    assert club_own_spelling(said, SimpleNamespace(name=own)) == own
+    assert _fixture_match_key(own, "Lakers") == _fixture_match_key(said, "Lakers")
+
+
+@pytest.mark.parametrize(
+    "one,other",
+    [
+        ("St. Louis Cardinals", "St. Louis Blues"),
+        ("Manchester City", "Manchester United"),
+        ("Mainz", "Mainz 05"),
+        ("Getafe", "Getafe CF"),
+        ("Real Madrid", "Madrid"),
+        ("Inter Miami", "Inter Milan"),
+        ("日本", "中国"),
+    ],
+)
+def test_two_clubs_never_share_a_key_on_the_live_board(one, other):
+    from app.tasks.statpal_sync import _fixture_match_key
+
+    assert _fixture_match_key(one, "Lakers") != _fixture_match_key(other, "Lakers")
