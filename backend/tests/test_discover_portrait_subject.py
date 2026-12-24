@@ -192,3 +192,39 @@ def test_subject_with_no_person_match_keeps_its_original_kind(portraits):
         policy.classify_market_visual_subject("Will Example Holdings IPO?").kind
         == "organization"
     )
+
+
+@pytest.mark.parametrize("ending", ["'s", "’s"])
+def test_possessive_keeps_the_full_owner_name(portraits, ending):
+    for name, url in portraits.items():
+        title = f"Will {name}{ending} next film win?"
+        card = picture(title)
+        assert card["image_url"] == url
+        assert picture(**card)["image_url"] == url
+        assert picture(title, image_url=portraits["Eli Park"])["image_url"] == url
+
+    for other in (
+        "Morgan Jamie Hale",
+        "Jamie Hale West",
+        "Jamie Hale Jr.",
+        "Jamie Hale jr.",
+    ):
+        title = f"Will {other}{ending} next film win?"
+        assert picture(title)["image_url"] is None
+        cached = picture(title, image_url=portraits["Jamie Hale"], image_credit="Old")
+        assert cached["image_url"] is None
+        assert "image_credit" not in cached
+        assert cached["image_monogram"]["label"] == other
+
+
+def test_registered_business_keeps_its_own_possessive(portraits, monkeypatch):
+    registry = policy._load_verified_register()
+    logo = "https://images.example.test/logo.png"
+    business = dict(
+        registry["jamie hale"], kind="organization", presentation="logo", url=logo
+    )
+    monkeypatch.setitem(registry, "jamie hale s", business)
+    title = "Will Jamie Hale’s open a second store?"
+    assert policy.classify_market_visual_subject(title).kind == "organization"
+    assert picture(title)["image_url"] == logo
+    assert picture(title, image_url=portraits["Jamie Hale"])["image_url"] == logo
