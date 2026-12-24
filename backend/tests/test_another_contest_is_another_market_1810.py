@@ -7,6 +7,7 @@ another, counted as the same market and a reader lost a card.
 
 from __future__ import annotations
 
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -93,7 +94,7 @@ def _card(i: int, source: str, name: str, *outcomes) -> dict:
             "id": i,
             "name": name,
             "source": source,
-            "resolution_date": "2032-11-07T00:00:00+00:00",
+            "resolution_date": f"{date.today().year + 5}-11-07T00:00:00+00:00",
             "top_outcomes": [{"name": n, "probability": p} for n, p in outcomes],
         },
     }
