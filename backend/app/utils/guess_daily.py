@@ -1968,14 +1968,17 @@ def _deterministic_rank(day_str: str, fp: str) -> str:
 
 
 def _daily_taste_bucket(tmpl: Mapping[str, Any]) -> int:
-    """Bucket templates into broad taste tiers (0=marquee, 1=solid, 2=niche/obscure).
+    """Bucket templates into three natural taste tiers for Daily bank rotation.
 
-    Using discrete buckets ahead of ``_deterministic_rank`` keeps day-over-day
-    variety high among strong cards while naturally pushing obscure single-player
-    stat thresholds and jargon below broad-appeal storylines (without hard bans).
+    Tier 0 (``>= 0.52``) preserves the broad-appeal pool (observed range
+    0.552..1.000), tier 1 (``0.35..0.52``) holds mild technical/craft cards,
+    and tier 2 (``< 0.35``) holds obscure stat/earnings-call mention props.
+    Placing discrete buckets ahead of ``_deterministic_rank`` keeps day-over-day
+    variety high and Easy <50/>50 balance intact while pushing obscure props
+    below broad-appeal storylines (without hard bans).
     """
     taste = score_daily_card_taste(tmpl)
-    if taste >= 0.62:
+    if taste >= 0.52:
         return 0
     if taste >= 0.35:
         return 1
@@ -2260,6 +2263,17 @@ def _repair_auto_bank_entry(
             out = resolve_card_from_markets(tmpl, market_details, frozen_at, day_seed=day_str)
             resolved_cache[cid] = out[0] if out is not None else None
         return resolved_cache[cid]
+
+    # Promote the first playable Easy `side` spare into any closed Easy `side`
+    # primary slot so the <50 / >50 Easy side-balance check sees the live sides.
+    for p_idx, p_tmpl in enumerate(step_cards["easy"]):
+        if p_tmpl.get("kind") != "side" or _preview(p_tmpl) is not None:
+            continue
+        for s_idx, s_tmpl in enumerate(spares["easy"]):
+            if s_tmpl.get("kind") != "side" or _preview(s_tmpl) is None:
+                continue
+            step_cards["easy"][p_idx], spares["easy"][s_idx] = s_tmpl, p_tmpl
+            break
 
     # Ensure Easy has both <50 and >50 playable `side` primaries when spares provide one.
     easy_sides = [
