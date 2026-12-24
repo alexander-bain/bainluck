@@ -73,6 +73,8 @@ def venue(monkeypatch):
     monkeypatch.setattr(rail, "_probe_market", fake_probe)
     monkeypatch.setattr(rail, "_fetch_event_volumes", fake_event)
     monkeypatch.setattr(rail, "VENUE_PAUSE", 0)
+    # As after a boundary run on the list it reads; until then apply is refused (#15227).
+    monkeypatch.setattr(rail, "PM_BOUNDARY_TRADE_LIST", rail.PM_TRADE_LIST)
     return state
 
 

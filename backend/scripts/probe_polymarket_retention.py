@@ -22,6 +22,7 @@ precisely why this script exists rather than a paragraph asserting one of them.
     python3 backend/scripts/probe_polymarket_retention.py
 
 Exit 0 = constants still hold. Exit 1 = a bound moved; go read the output.
+Exit 2 = nothing was measured: the control or a specimen could not be read.
 
 Two things this script does that the obvious version would not:
 
@@ -33,13 +34,13 @@ Two things this script does that the obvious version would not:
    non-functional query parameter. Ruling 050: a control that cannot fail is not
    a control, and a probe with no control is worse.
 
-2. **It never infers a fact from an empty 200.** ``data-api/trades`` answers
-   ``200 []`` for purged and untraded markets identically (gotcha #53), so
-   existence is read from a second endpoint and consulted first.
+2. **It never infers a fact from an empty 200.** The trade list answers the same
+   for purged and untraded markets (gotcha #53), so existence is read from a
+   second endpoint and consulted first. A trade list that cannot be read is said
+   as such and measures nothing (#15227): it is not an empty one.
 """
 
 import argparse
-import json
 import subprocess
 import sys
 import time
@@ -51,10 +52,13 @@ from app.utils.polymarket_evidence import (  # noqa: E402
     GAMMA_MARKETS_MAX_OFFSET,
     PM_ADDRESSABLE_FROM,
     PM_BOUNDARY_MEASURED_ON,
+    PM_BOUNDARY_TRADE_LIST,
+    PM_TRADE_LIST,
     PM_UNADDRESSABLE_THROUGH,
     PMEvidence,
     classify_pm_evidence,
 )
+from app.utils.polymarket_fills import FillsUnavailable, read_fills_now  # noqa: E402
 
 
 # notice 39 / #4642: name this probe on the wire. subprocess runs the curl
@@ -63,7 +67,6 @@ from app.utils.agent_origin import curl_args
 
 
 CLOB = "https://clob.polymarket.com"
-DATA = "https://data-api.polymarket.com"
 GAMMA = "https://gamma-api.polymarket.com"
 
 # Specimens pinned at first measurement (2026-08-14). Condition ids are
@@ -81,8 +84,8 @@ SPECIMENS: list[tuple[str, str]] = [
     ("2025-01-03", "0x9c54876dd846054006634f4fc58366f3d14f17ff375f142bd73d077b7a28f9f8"),
 ]
 
-# Resolved 2026-08-09, carries volume=240 in production. If THIS reads as
-# unaddressable the probe is broken, not the venue.
+# Resolved 2026-08-09, carries volume=240 in production. If THIS reads as anything
+# but traded, the probe is broken, not the venue.
 CONTROL = ("2026-08-09", "0x4225f2b7adb679445f814271142c5adb175e2a1c1a7a460cc6b63f3c0040ab8c")
 
 
@@ -105,15 +108,12 @@ def _get(url: str, timeout: int = 25) -> tuple[int, str]:
 def probe(cid: str, pause: float = 0.7):
     status, _ = _get(f"{CLOB}/markets/{cid}")
     time.sleep(pause)
-    tcode, tbody = _get(f"{DATA}/trades?market={cid}&limit=500")
+    try:
+        trades = read_fills_now(cid).fills
+    except FillsUnavailable as exc:
+        print(f"  the trades of {cid[:12]} could not be read: {exc}")
+        trades = None
     time.sleep(pause)
-    trades = None
-    if tcode == 200:
-        try:
-            parsed = json.loads(tbody)
-            trades = parsed if isinstance(parsed, list) else None
-        except (json.JSONDecodeError, ValueError):
-            trades = None
     return status, trades, classify_pm_evidence(clob_status=status, trades=trades)
 
 
@@ -136,31 +136,42 @@ def main() -> int:
     ap.add_argument("--skip-offset", action="store_true", help="skip the offset bisection")
     args = ap.parse_args()
 
-    print(f"Polymarket addressability probe — constants measured {PM_BOUNDARY_MEASURED_ON}")
+    print(
+        f"Polymarket addressability probe — constants measured {PM_BOUNDARY_MEASURED_ON} "
+        f"with {PM_BOUNDARY_TRADE_LIST}; this run reads {PM_TRADE_LIST}"
+    )
     print(f"today: {date.today()}\n")
 
     # --- CONTROL FIRST. Everything below is meaningless if this fails. -----
     cstat, ctrades, cverdict = probe(CONTROL[1])
     print(f"CONTROL {CONTROL[0]}  clob={cstat}  verdict={cverdict.value}")
-    if cverdict in (PMEvidence.UNADDRESSABLE, PMEvidence.INDETERMINATE):
+    if cverdict is not PMEvidence.TRADED:
         print(
-            "\nABORT: the control did not read as addressable. The PROBE is broken, "
-            "not the venue. Do not read a cliff out of the rows below."
+            "\nABORT: the control did not read as traded. The PROBE is broken, "
+            "not the venue. Nothing was measured."
         )
-        return 1
+        return 2
     print()
 
-    newest_dead, oldest_alive = None, None
+    newest_dead, oldest_alive, unread = None, None, []
     print(f"{'resolution':<12} {'clob':<6} {'n_trades':<9} verdict")
     for rd, cid in SPECIMENS:
         status, trades, verdict = probe(cid)
         n = len(trades) if trades is not None else "-"
         print(f"{rd:<12} {status:<6} {str(n):<9} {verdict.value}")
         d = date.fromisoformat(rd)
-        if verdict is PMEvidence.UNADDRESSABLE:
+        if verdict is PMEvidence.INDETERMINATE:
+            unread.append(rd)
+        elif verdict is PMEvidence.UNADDRESSABLE:
             newest_dead = d if newest_dead is None else max(newest_dead, d)
-        elif verdict is not PMEvidence.INDETERMINATE:
+        else:
             oldest_alive = d if oldest_alive is None else min(oldest_alive, d)
+
+    if unread:
+        # A specimen left out would move the boundary by itself.
+        print(f"\nABORT: {len(unread)} specimen(s) could not be read ({', '.join(unread)}). "
+              "Nothing was measured; run it again.")
+        return 2
 
     print(f"\nmeasured boundary: ({newest_dead}, {oldest_alive}]")
     print(f"recorded boundary: ({PM_UNADDRESSABLE_THROUGH}, {PM_ADDRESSABLE_FROM}]")
@@ -189,6 +200,11 @@ def main() -> int:
         return 1
 
     print("\nAll bounds hold. No evidence the boundary has moved since first measurement.")
+    if PM_BOUNDARY_TRADE_LIST != PM_TRADE_LIST:
+        print(
+            "Save this run in app/utils/polymarket_evidence.py: PM_BOUNDARY_MEASURED_ON = today "
+            "and PM_BOUNDARY_TRADE_LIST = PM_TRADE_LIST. The evidence repair can write after that."
+        )
     return 0
 
 
