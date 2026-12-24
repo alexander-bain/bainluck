@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useAuthContext } from "@/components/AuthProvider";
-import { fetchUserPreferences, updateSportAffinities } from "@/lib/api";
+import { fetchUserPreferences, updateSportAffinities as sendLevels } from "@/lib/api";
 import { resolveScope, type ClientScope } from "@/lib/clientPrincipal";
 import { bucketKeyFor, reconcileLegacyBucket, browserStore } from "@/lib/principalStorage";
 import {
@@ -88,6 +88,22 @@ interface OwnedInterests {
   interests: Interests;
 }
 
+/**
+ * The list that is on its way to the account (#16633). A page that opens now starts from it: the
+ * account still answers with the list it replaces, and that page's next save would put it back.
+ */
+let onItsWay: OwnedInterests | null = null;
+
+function saveLevels(list: OwnedInterests): Promise<void> {
+  const save = sendLevels(list.interests);
+  const settled = () => {
+    if (onItsWay === list) onItsWay = null;
+  };
+  onItsWay = list;
+  save.then(settled, settled);
+  return save;
+}
+
 export function useCategoryInterests() {
   const { isAuthenticated, isLoading: authLoading, user } = useAuthContext();
   const uid = user?.uid ?? null;
@@ -158,6 +174,13 @@ export function useCategoryInterests() {
       return;
     }
 
+    if (onItsWay?.bucket === key) {
+      publish(onItsWay);
+      setLoadError(false);
+      setIsLoading(false);
+      return;
+    }
+
     let cancelled = false;
     setLoadError(false);
     setIsLoading(true);
@@ -192,6 +215,7 @@ export function useCategoryInterests() {
 
       const current = stateRef.current.bucket === bucket ? stateRef.current.interests : {};
       const updated = { ...current, [category]: value };
+      const updateSportAffinities = (levels: Interests) => saveLevels({ bucket, interests: levels });
       publish({ bucket, interests: updated });
       clearFeedRestore();
       clearFirstDeck();

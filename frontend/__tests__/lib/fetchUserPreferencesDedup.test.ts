@@ -121,4 +121,23 @@ describe("fetchUserPreferences in-flight coalescing (L2-205 Item 2)", () => {
     expect(rB).toEqual({ sport_affinities: { team_b: 1 } }); // B's own data
     expect(rA).toEqual({ sport_affinities: { team_a_leak: 1 } }); // A unaffected
   });
+
+  it("a read that began before a save is not handed to a page that opens after it (#16633)", async () => {
+    const api = loadApi();
+    api.setAuthTokenGetter(async () => "token-A");
+    let answerOldRead!: (r: Response) => void;
+    global.fetch = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((r) => { answerOldRead = r; }))
+      .mockImplementationOnce(async () => jsonResponse({ status: "ok" })) // the save
+      .mockImplementationOnce(async () => jsonResponse({ sport_affinities: { hockey: 1 } }));
+
+    const oldRead = api.fetchUserPreferences();
+    await flush();
+    await api.updateSportAffinities({ hockey: 1 });
+
+    expect(await api.fetchUserPreferences()).toEqual({ sport_affinities: { hockey: 1 } });
+    answerOldRead(jsonResponse({ sport_affinities: {} }));
+    await oldRead;
+  });
 });

@@ -82,3 +82,76 @@ test.each([
   await wait(5000);
   expect(save).not.toHaveBeenCalled();
 });
+
+// The account as a server keeps it: a read brings the list as it is when the read arrives, a save
+// replaces the whole list when it lands.
+describe("the next page, opened while the save is still on its way", () => {
+  let account: Record<string, number>;
+  const after = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  const serve = (saveTakes: number, refused = 0) => {
+    account = { nfl: 1 };
+    jest.mocked(fetchUserPreferences).mockImplementation(async () => {
+      const list = account;
+      await after(65);
+      return { sport_affinities: list } as unknown as UserPreferencesResponse;
+    });
+    save.mockImplementation(async (list) => {
+      const isRefused = save.mock.calls.length <= refused;
+      await after(saveTakes);
+      if (isRefused) throw new Error("no connection");
+      account = list;
+    });
+  };
+  const nextPage = (name: string) => act(async () => root.render(<Page key={name} />));
+  const pass = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
+
+  test.each([
+    ["More", 1, 40, 100],
+    ["More", 1, 250, 0],
+    ["More", 1, 250, 250],
+    ["More", 1, 450, 100],
+    ["More", 1, 450, 450],
+    ["More", 1, 450, 3000],
+    ["Hide", -1, 450, 100],
+    ["Hide", -1, 450, 450],
+  ])("%s (%d) stays when the save takes %d ms and the next choice comes %d ms after leaving", async (_name, level, saveTakes, nextTap) => {
+    serve(saveTakes);
+    await tap("hockey", level);
+    await nextPage("sports");
+    await pass(nextTap);
+    await tap("tennis", 0.1);
+    await nextPage("preferences");
+    await pass(5000);
+
+    expect(account).toEqual({ nfl: 1, hockey: level, tennis: 0.1 });
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  test("a choice the account did not take goes out again with the next one", async () => {
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+    serve(250, 1);
+    await tap("hockey", 1);
+    await nextPage("sports");
+    await pass(400);
+    expect(account).toEqual({ nfl: 1 });
+    await tap("tennis", 0.1);
+    await pass(5000);
+
+    expect(account).toEqual({ nfl: 1, hockey: 1, tennis: 0.1 });
+  });
+
+  test("another account that signs in meanwhile gets its own list, not the one on its way (#1496)", async () => {
+    serve(450);
+    await tap("hockey", 1);
+    await leave();
+    root = createRoot(document.createElement("div"));
+    account = { golf: 1 };
+    save.mockReset().mockResolvedValue(undefined as never);
+    await signIn("reader-b");
+    await pass(100);
+    await tap("tennis", 0.1);
+    await pass(5000);
+
+    expect(save.mock.calls).toEqual([[{ golf: 1, tennis: 0.1 }]]);
+  });
+});

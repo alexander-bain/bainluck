@@ -2106,9 +2106,14 @@ export async function removeFavorite(
 export async function updateSportAffinities(
   affinities: Record<string, number>
 ): Promise<void> {
-  await apiMutate("/api/me/preferences/sport-affinities", "PUT", {
-    sport_affinities: affinities,
-  });
+  try {
+    await apiMutate("/api/me/preferences/sport-affinities", "PUT", {
+      sport_affinities: affinities,
+    });
+  } finally {
+    // A read that began before this save can still bring the old list. Nobody joins it now (#16633).
+    _inFlightPreferences = null;
+  }
 }
 
 // ============================================================================
