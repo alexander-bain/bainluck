@@ -3,6 +3,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import EntityImage from '@/components/EntityImage';
+import { chartYTicks } from '@/lib/chartCeiling';
+import { manyWayChartCeiling } from '@/lib/chartScaleRule201';
 import { formatProbabilityPercent } from '@/lib/probabilityDisplay';
 import AtlasDetailsSheet from './AtlasDetailsSheet';
 import {
@@ -10,9 +12,13 @@ import {
   formatAtlasMarketHeading,
   formatAtlasTimestampPT,
   resolveAtlasOptIn,
+  resolveAtlasOptOut,
 } from './atlasStateCopy';
 
-export function useAtlasPageOptIn(): boolean {
+/** The category pages' own phone breakpoint (`politics.module.css`). */
+const PHONE_PAGE_QUERY = '(max-width: 720px)';
+
+function useAtlasPageSearch(): string | undefined {
   const [search, setSearch] = useState<string | undefined>(() =>
     typeof window !== 'undefined' ? window.location.search : undefined,
   );
@@ -21,7 +27,75 @@ export function useAtlasPageOptIn(): boolean {
       setSearch(window.location.search);
     }
   }, []);
-  return resolveAtlasOptIn(search);
+  return search;
+}
+
+export function useAtlasPageOptIn(): boolean {
+  return resolveAtlasOptIn(useAtlasPageSearch());
+}
+
+/** Read once, when the page opens: turning the phone never swaps the page under a reader. */
+function usePhonePage(): boolean {
+  const [phone] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia(PHONE_PAGE_QUERY).matches,
+  );
+  return phone;
+}
+
+/**
+ * #11949: a page whose redesign was accepted for phones shows it there by default.
+ * `?atlas=1` shows it at any width and `?atlas=0` brings the older page back.
+ */
+export function useAtlasPageOnPhones(): boolean {
+  const search = useAtlasPageSearch();
+  const phone = usePhonePage();
+  return resolveAtlasOptIn(search) || (phone && !resolveAtlasOptOut(search));
+}
+
+/**
+ * Where a card opens. The redesigned market page is still a preview, so its flag
+ * is passed on only to a reader who has it in their own address (#11949).
+ */
+function useMarketHref(marketId: number | null | undefined): string {
+  const preview = useAtlasPageOptIn();
+  return `/futures/${marketId}${preview ? '?atlas=1' : ''}`;
+}
+
+/** How many outcomes the market has, counting the ones this card was not sent. */
+function outcomeTotal(shown: number, meta: AtlasMarketMeta): number {
+  return shown + Math.max(0, meta.moreCount ?? 0);
+}
+
+/** "19 more ›": the way to the outcomes this card was not sent. */
+function MoreOnMarketPage({ meta, href }: { meta: AtlasMarketMeta; href: string }) {
+  const more = outcomeTotal(0, meta);
+  if (more === 0 || !meta.marketId) return null;
+  return (
+    <Link
+      href={href}
+      className="mt-3 inline-block text-xs font-medium text-accent-brand hover:underline"
+      data-testid="atlas-more-on-market-page"
+    >
+      {more} more ›
+    </Link>
+  );
+}
+
+/**
+ * The label, track and number of a ladder or range row. The label column holds about
+ * nine letters on a phone, so a card with a longer name gives every name its own line
+ * there: "Before Jan 1…" does not say which date the number is for.
+ */
+function rowParts(outcomes: AtlasCategoryOutcome[]): { label: string; track: string; stack: boolean } {
+  const stack = outcomes.some((o) => o.label.trim().length > 9);
+  return {
+    stack,
+    label: stack ? 'min-w-0 break-words md:truncate' : 'truncate',
+    track: stack ? 'order-last col-span-2 md:order-none md:col-span-1' : '',
+  };
 }
 
 export function cleanAtlasOutcomes(
@@ -78,6 +152,8 @@ export interface AtlasMarketMeta {
   source?: string | null;
   sourceCount?: number | null;
   sourceLabels?: string[];
+  /** Outcomes the market has beyond the ones sent to this card. */
+  moreCount?: number | null;
   externalId?: string | null;
   resolutionDate?: string | null;
   settledAt?: string | null;
@@ -145,8 +221,9 @@ function initialsFromName(name: string): string {
 }
 
 /**
- * Timestamped step-line journey chart on fixed 0–100 y-axis with tappable PT readings.
- * Never invents points and never auto-scales the y-axis (#11929, standing ruling 4).
+ * Timestamped step-line journey chart with tappable PT readings. Never invents points
+ * (#11929). It draws a field of many, so its axis follows the site's one rule for those
+ * (202-A): zero to a stepped top above the highest reading, with the top labelled.
  */
 export function AtlasCategoryJourneyChart({
   series,
@@ -160,6 +237,7 @@ export function AtlasCategoryJourneyChart({
     probability: number;
     observedAt: string;
   } | null>(null);
+  const phone = usePhonePage();
 
   const validSeries = useMemo(() => {
     return series
@@ -191,7 +269,13 @@ export function AtlasCategoryJourneyChart({
   const maxT = Math.max(...allTimes);
   const spanT = Math.max(1, maxT - minT);
 
-  const width = 560;
+  const ceiling = manyWayChartCeiling(
+    Math.max(...validSeries.slice(0, 4).flatMap((s) => s.points.map((pt) => pt.p))),
+  );
+  const topLabel = `${Math.round(ceiling * 100)}%`;
+
+  // Drawn at about the size of its frame, so the labels stay readable on a phone.
+  const width = phone ? 300 : 560;
   const height = 148;
   const padL = 32;
   const padR = 14;
@@ -201,7 +285,8 @@ export function AtlasCategoryJourneyChart({
   const plotH = height - padT - padB;
 
   const xOf = (t: number) => padL + ((t - minT) / spanT) * plotW;
-  const yOf = (p: number) => padT + (1 - Math.max(0, Math.min(1, p))) * plotH;
+  const yOf = (p: number) =>
+    padT + (1 - Math.max(0, Math.min(ceiling, p)) / ceiling) * plotH;
 
   const strokes = [
     'var(--series-1, #2563eb)',
@@ -234,7 +319,7 @@ export function AtlasCategoryJourneyChart({
           </span>
         ) : (
           <span className="text-[11px] text-text-muted">
-            {isSettled ? 'Completed journey · 0–100%' : 'Tap a reading for PT time · 0–100%'}
+            {isSettled ? 'Completed journey' : 'Tap a reading for PT time'} · 0–{topLabel}
           </span>
         )}
       </div>
@@ -243,12 +328,12 @@ export function AtlasCategoryJourneyChart({
         viewBox={`0 0 ${width} ${height}`}
         className="h-36 w-full overflow-visible"
         role="img"
-        aria-label="Probability journey on a 0 to 100 percent scale"
+        aria-label={`Probability journey on a 0 to ${Math.round(ceiling * 100)} percent scale`}
       >
-        {[0, 0.5, 1].map((tick) => {
-          const y = yOf(tick);
+        {chartYTicks(ceiling).map((tick) => {
+          const y = yOf(tick.pct * ceiling);
           return (
-            <g key={tick}>
+            <g key={tick.label}>
               <line
                 x1={padL}
                 x2={width - padR}
@@ -256,7 +341,7 @@ export function AtlasCategoryJourneyChart({
                 y2={y}
                 stroke="currentColor"
                 className="text-surface-border"
-                strokeDasharray={tick === 0.5 ? '3 3' : undefined}
+                strokeDasharray={tick.pct > 0 && tick.pct < 1 ? '3 3' : undefined}
               />
               <text
                 x={padL - 6}
@@ -264,7 +349,7 @@ export function AtlasCategoryJourneyChart({
                 textAnchor="end"
                 className="fill-text-muted font-mono text-[9px]"
               >
-                {Math.round(tick * 100)}%
+                {tick.label}
               </text>
             </g>
           );
@@ -319,6 +404,9 @@ export function AtlasCategoryJourneyChart({
                   cy={yOf(pt.p)}
                   r={i === s.points.length - 2 ? 3.5 : 2.5}
                   fill={color}
+                  // Unseen, but a thumb can land on it.
+                  stroke="transparent"
+                  strokeWidth={12}
                   className="cursor-pointer"
                   onClick={() =>
                     setSelected({
@@ -365,6 +453,7 @@ export function FieldBoard({
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const marketHref = useMarketHref(meta.marketId);
 
   const validOutcomes = cleanAtlasOutcomes(outcomes);
   const heading = formatAtlasMarketHeading(meta.marketTitle);
@@ -379,6 +468,12 @@ export function FieldBoard({
   const leadP01 = lead ? normalizeProb01(lead.probability, lead.renderedPercent) : null;
   const readingPT = formatAtlasTimestampPT(lead?.observedAt ?? meta.observedAt);
   const normalizedSource = cleanAtlasSource(meta.source);
+  const total = outcomeTotal(validOutcomes.length, meta);
+  const fieldNote = isSettled
+    ? 'Settled field'
+    : total > 2
+      ? `${total} contenders · one winner`
+      : null;
 
   return (
     <article
@@ -394,7 +489,7 @@ export function FieldBoard({
           )}
           <h3 className="mt-0.5 text-base font-semibold leading-snug text-text-primary">
             {meta.marketId ? (
-              <Link href={`/futures/${meta.marketId}?atlas=1`} className="hover:underline">
+              <Link href={marketHref} className="hover:underline">
                 {heading}
               </Link>
             ) : (
@@ -503,7 +598,7 @@ export function FieldBoard({
         })}
       </div>
 
-      {hiddenCount > 0 && (
+      {hiddenCount > 0 ? (
         <button
           type="button"
           onClick={() => setExpanded(true)}
@@ -512,20 +607,20 @@ export function FieldBoard({
         >
           {hiddenCount} more ›
         </button>
+      ) : (
+        <MoreOnMarketPage meta={meta} href={marketHref} />
       )}
 
       {journeySeries.length > 0 && (
         <AtlasCategoryJourneyChart series={journeySeries} isSettled={isSettled} />
       )}
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-surface-border pt-2.5 text-[11px] text-text-muted">
-        <span>
-          {isSettled
-            ? 'Settled field'
-            : `${validOutcomes.length} contenders · one winner`}
-        </span>
-        {readingPT && <span className="font-mono">reading {readingPT}</span>}
-      </div>
+      {(fieldNote || readingPT) && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-surface-border pt-2.5 text-[11px] text-text-muted">
+          <span>{fieldNote}</span>
+          {readingPT && <span className="font-mono">reading {readingPT}</span>}
+        </div>
+      )}
 
       <AtlasDetailsSheet
         open={sheetOpen}
@@ -571,6 +666,7 @@ export function BinaryRow({
   outcome: AtlasCategoryOutcome;
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
+  const marketHref = useMarketHref(meta?.marketId);
   const cleanLabel = (outcome?.label || '').trim();
   const cleanTitle = (meta?.marketTitle || '').trim();
   if (!cleanLabel && !cleanTitle) {
@@ -602,7 +698,7 @@ export function BinaryRow({
           )}
           <div className="text-sm font-medium leading-snug text-text-primary">
             {meta.marketId ? (
-              <Link href={`/futures/${meta.marketId}?atlas=1`} className="hover:underline">
+              <Link href={marketHref} className="hover:underline">
                 {heading}
               </Link>
             ) : (
@@ -671,6 +767,8 @@ export function BinaryRow({
         )}
       </div>
 
+      <MoreOnMarketPage meta={meta} href={marketHref} />
+
       <AtlasDetailsSheet
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
@@ -709,7 +807,9 @@ export function ThresholdLadderCard({
   reportedActualLabel?: string | null;
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
+  const marketHref = useMarketHref(meta.marketId);
   const validRungs = cleanAtlasOutcomes(rungs);
+  const parts = rowParts(validRungs);
   const heading = formatAtlasMarketHeading(meta.marketTitle);
   const lead = validRungs[0];
   const readingPT = formatAtlasTimestampPT(lead?.observedAt ?? meta.observedAt);
@@ -729,7 +829,7 @@ export function ThresholdLadderCard({
           )}
           <h3 className="mt-0.5 text-base font-semibold leading-snug text-text-primary">
             {meta.marketId ? (
-              <Link href={`/futures/${meta.marketId}?atlas=1`} className="hover:underline">
+              <Link href={marketHref} className="hover:underline">
                 {heading}
               </Link>
             ) : (
@@ -764,13 +864,17 @@ export function ThresholdLadderCard({
           return (
             <div
               key={r.id ?? `${r.label}-${idx}`}
-              className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_4.5rem] items-center gap-3 text-sm"
+              className={
+                parts.stack
+                  ? 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 text-sm md:grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_4.5rem]'
+                  : 'grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_4.5rem] items-center gap-3 text-sm'
+              }
               data-testid="atlas-threshold-rung"
             >
-              <span className="truncate font-mono text-xs font-medium text-text-primary">
+              <span className={`${parts.label} font-mono text-xs font-medium text-text-primary`}>
                 {r.label}
               </span>
-              <div className="relative h-2 w-full rounded-full bg-surface-elevated">
+              <div className={`${parts.track} relative h-2 w-full rounded-full bg-surface-elevated`}>
                 {!meta.loading && !won && !lost && !unavailable && p01 !== null && (
                   <span
                     className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--series-1,#2563eb)]"
@@ -804,6 +908,8 @@ export function ThresholdLadderCard({
           );
         })}
       </div>
+
+      <MoreOnMarketPage meta={meta} href={marketHref} />
 
       {reportedActualLabel && (
         <div
@@ -855,6 +961,7 @@ export function RaceCard({
   settledWinner?: string | null;
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
+  const marketHref = useMarketHref(meta.marketId);
   const validContenders = cleanAtlasOutcomes(contenders);
   const cleanWinner = (settledWinner || '').trim() || null;
   const heading = formatAtlasMarketHeading(meta.marketTitle);
@@ -877,6 +984,16 @@ export function RaceCard({
   const hasAnyPrice = validContenders.some(
     (c) => normalizeProb01(c.probability, c.renderedPercent) !== null,
   );
+  const more = outcomeTotal(0, meta);
+  // The legend names only the marks this card draws.
+  const marksNote = [
+    validContenders.some(
+      (c) => normalizeProb01(c.openingProbability, c.renderedOpening) !== null,
+    ) && '○ opening',
+    readingPT && `● reading ${readingPT}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <article
@@ -890,7 +1007,7 @@ export function RaceCard({
           </div>
           <h4 className="mt-0.5 text-sm font-semibold text-text-primary">
             {meta.marketId ? (
-              <Link href={`/futures/${meta.marketId}?atlas=1`} className="hover:underline">
+              <Link href={marketHref} className="hover:underline">
                 {heading}
               </Link>
             ) : (
@@ -1012,13 +1129,13 @@ export function RaceCard({
             );
           })}
           <div className="flex items-center justify-between pt-1 font-mono text-[10px] text-text-muted">
-            <span>○ opening · ● reading {readingPT ?? 'latest'}</span>
+            <span>{marksNote}</span>
             {meta.marketId && (
               <Link
-                href={`/futures/${meta.marketId}?atlas=1`}
+                href={marketHref}
                 className="text-text-secondary hover:text-text-primary"
               >
-                ›
+                {more > 0 ? `${more} more ›` : '›'}
               </Link>
             )}
           </div>
@@ -1071,8 +1188,10 @@ export function BucketDistribution({
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [showAllRanges, setShowAllRanges] = useState(false);
+  const marketHref = useMarketHref(meta.marketId);
 
   const validBuckets = useMemo(() => cleanAtlasOutcomes(buckets), [buckets]);
+  const parts = rowParts(validBuckets);
   const heading = formatAtlasMarketHeading(meta.marketTitle);
   const normalizedSource = cleanAtlasSource(meta.source);
   const settledBucket = validBuckets.find(
@@ -1095,6 +1214,7 @@ export function BucketDistribution({
   }, [validBuckets, guardFailed, isSettled]);
 
   const peakPct = peakBucket ? formatOutcomePercent(peakBucket) : null;
+  const headlineIsARange = !guardFailed && (isSettled || Boolean(peakBucket && peakPct));
   const readingPT = formatAtlasTimestampPT(
     peakBucket?.observedAt ?? settledBucket?.observedAt ?? meta.observedAt,
   );
@@ -1125,6 +1245,18 @@ export function BucketDistribution({
           <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-text-muted">
             {meta.kicker ?? `BUCKET DISTRIBUTION · ${heading}`}
           </div>
+          {/* "53 seats most likely" says nothing until the card says of what. */}
+          {meta.kicker && headlineIsARange && (
+            <p className="mt-0.5 text-sm font-semibold leading-snug text-text-primary">
+              {meta.marketId ? (
+                <Link href={marketHref} className="hover:underline">
+                  {heading}
+                </Link>
+              ) : (
+                heading
+              )}
+            </p>
+          )}
           {!guardFailed && isSettled && settledBucket ? (
             <h3
               className="mt-1 font-mono text-lg font-semibold text-text-primary"
@@ -1173,13 +1305,17 @@ export function BucketDistribution({
           return (
             <div
               key={b.id ?? `${b.label}-${idx}`}
-              className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,2fr)_3.5rem] items-center gap-3 text-xs"
+              className={
+                parts.stack
+                  ? 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 text-xs md:grid-cols-[minmax(0,1.1fr)_minmax(0,2fr)_3.5rem]'
+                  : 'grid grid-cols-[minmax(0,1.1fr)_minmax(0,2fr)_3.5rem] items-center gap-3 text-xs'
+              }
               data-testid="atlas-bucket-row"
             >
-              <span className="truncate font-mono font-medium text-text-primary">
+              <span className={`${parts.label} font-mono font-medium text-text-primary`}>
                 {b.label}
               </span>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-surface-elevated">
+              <div className={`${parts.track} h-2 w-full overflow-hidden rounded-full bg-surface-elevated`}>
                 {!meta.loading && !b.notOffered && !unavailable && !guardFailed && p01 !== null && (
                   <div
                     className="h-full rounded-full bg-[var(--series-1,#2563eb)]"
@@ -1238,7 +1374,7 @@ export function BucketDistribution({
       )}
 
       <div className="mt-3 flex items-center justify-between border-t border-surface-border pt-2.5 text-[11px] text-text-muted">
-        <span>{validBuckets.length} ranges · exactly one settles</span>
+        <span>{outcomeTotal(validBuckets.length, meta)} ranges · exactly one settles</span>
         {tailBuckets.length > 0 ? (
           <button
             type="button"
@@ -1249,7 +1385,7 @@ export function BucketDistribution({
           </button>
         ) : meta.marketId ? (
           <Link
-            href={`/futures/${meta.marketId}?atlas=1`}
+            href={marketHref}
             className="font-medium text-accent-brand hover:underline"
           >
             All ranges ›

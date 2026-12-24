@@ -350,35 +350,16 @@ describe("UX-P187 · the spotlight still has something to show", () => {
   });
 });
 
-/* ═══ 5 · the call site ════════════════════════════════════════════════ */
+/* ═══ 5 · retired ══════════════════════════════════════════════════════ */
 
-describe("UX-P187 · /politics still renders the section", () => {
-  // Everything above drives the extracted component directly, which is the
-  // only way to render it at all — but a component guard stays green when
-  // someone deletes the CALL. Two narrow positive assertions on the page,
-  // not a blunt source-level scan: an over-broad `not.toContain` arm fails on
-  // a correct file.
-  const page = fs.readFileSync(
-    path.join(FRONTEND, "app", "politics", "page.tsx"),
-    "utf8",
-  );
-
-  test("the page imports the extracted component", () => {
-    expect(page).toContain(
-      'from "@/components/politics/CrossSourceSpotlight"',
-    );
-  });
-
-  test("...and mounts it against the payload's cross_source", () => {
-    expect(page).toMatch(
-      /<CrossSourceSpotlight\s+matches=\{data\.cross_source\}\s*\/>/,
-    );
-  });
-
-  test("the extracted card is no longer declared inside the route file", () => {
-    // A Next.js route file may only export the reserved names, so a copy left
-    // behind here would be invisible to every test in this file while being
-    // the thing that actually renders.
-    expect(page).not.toContain("function CrossSourceCard(");
+describe("#11949 (S: A) · no page draws the spotlight any more", () => {
+  // `politicsPhoneShowsTheRedesign11949` renders both designs and reads their
+  // words; this arm catches the call being put back.
+  test.each([
+    ["the older page", ["app", "politics", "page.tsx"]],
+    ["the redesign", ["components", "politics", "PoliticsAtlasView.tsx"]],
+  ])("%s does not mount it", (_design, file) => {
+    const source = fs.readFileSync(path.join(FRONTEND, ...file), "utf8");
+    expect(source).not.toMatch(/<CrossSourceSpotlight\b|function CrossSourceCard\(/);
   });
 });
