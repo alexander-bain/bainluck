@@ -1037,6 +1037,180 @@ def _comparison_theme(name: str, category: str | None) -> str | None:
     return None
 
 
+#: How many rungs a ladder card is sent, and how many of a LEVEL ladder the
+#: website draws (`HEATMAP_MAX_RUNGS` in `FuturesCard.tsx`, always the first ones).
+#: A date ladder is centred by the website and the iPhone themselves.
+_LADDER_RUNGS_SENT = 12
+_LADDER_RUNGS_DRAWN = 8
+
+#: Two prices of one ladder may cross by about this much without meaning anything.
+_LADDER_NOISE = 0.05
+
+
+def _likely_run(chances: list[float]) -> tuple[int, int]:
+    """First and last index of the first unbroken run at 50% or more.
+
+    The likeliest rung, twice, when none gets there.
+    """
+    first = next((i for i, chance in enumerate(chances) if chance >= 0.5), None)
+    if first is None:
+        likeliest = chances.index(max(chances))
+        return likeliest, likeliest
+    last = first
+    while last + 1 < len(chances) and chances[last + 1] >= 0.5:
+        last += 1
+    return first, last
+
+
+def _answer_window(
+    points: list[dict[str, Any]], comparison_theme: str | None = None
+) -> list[dict[str, Any]]:
+    """The rungs a card is sent, always with the one that is its answer (#13422).
+
+    WHAT A READER SAW, Dec 23 2026. "How high will Palantir (PLTR) finish the
+    week" has thirteen prices. The first twelve were sent and the website drew
+    the first eight, so its line read "More likely than not: $206" while $207
+    stood at 59%, not on the card at all. A longer ladder was further off: the
+    first eight of thirty prices are the eight that are all but certain.
+
+    Both apps name the rung by one rule: the earliest date, or the last level
+    they draw, at 50% or more; with none, the likeliest. So a ladder that is
+    longer than its card is cut to a window in which that rule finds the answer:
+
+    * chances FALL with the level ("Above $200"): the answer ends the first run
+      of likely rungs, and the card starts four rungs below it. The run and not
+      the last likely rung, because one stray quote far up is no answer; the
+      window stops below it.
+    * chances RISE ("$200 or lower"): the answer is the first likely rung, the
+      tightest one, so a card that would not reach it ends with it.
+    * price ranges: the favourite.
+
+    What is not clearly one of these is sent as before, the lowest rungs. So are
+    film scores: they are compared on the rungs the films share
+    (`rottenTomatoesComparison.ts`), and each film has to keep the same ones.
+    Rungs without a price are not drawn anywhere and take up no place.
+    """
+    lowest = points[:_LADDER_RUNGS_SENT]
+    if comparison_theme == "rotten_tomatoes_scores":
+        return lowest
+    priced = [p for p in points if p.get("probability") is not None]
+    is_date = all(p.get("source") == "date_bucket" for p in points)
+    reach = _LADDER_RUNGS_SENT if is_date else _LADDER_RUNGS_DRAWN
+    if len(priced) <= reach:
+        all_fit = len(points) <= _LADDER_RUNGS_SENT or len(priced) < 2
+        return lowest if all_fit else priced
+    chances = [float(p["probability"]) for p in priced]
+    first, last = _likely_run(chances)
+    if is_date:
+        answer = first
+    elif first < last == len(chances) - 1 and chances[last] - chances[0] > _LADDER_NOISE:
+        return lowest if first < reach else priced[first + 1 - reach : first + 1]
+    elif first == last and first > 1 and chances[0] - chances[first - 1] > _LADDER_NOISE:
+        return lowest  # the rungs below it fall away from it: one quote, not a favourite
+    else:
+        answer = last
+        stray = next((i for i in range(last + 1, len(chances)) if chances[i] >= 0.5), None)
+        if stray is not None and stray >= reach:
+            priced = priced[:stray]
+    start = min(max(0, answer - _LADDER_RUNGS_DRAWN // 2), len(priced) - reach)
+    return priced[start : start + _LADDER_RUNGS_SENT]
+
+
+_YEAR_PART = r"(?P<year>(?:19|20)\d{2})"
+_DATE_LEAD = r"\b(?:on\s+or\s+before|prior\s+to|before|by|through|until|in)\s+(?:the\s+end\s+of\s+)?"
+#: The ways a title names a date. A word that is no month is no date.
+_DATES_IN_TITLE = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # "June 30, 2032", "June 30"
+        rf"\b(?P<month>[a-z]{{3,9}})\.?\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*{_YEAR_PART})?\b",
+        # "30 June 2032"
+        rf"\b(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<month>[a-z]{{3,9}})\.?(?:,?\s*{_YEAR_PART})?\b",
+        # "February 2031"
+        rf"\b(?P<month>[a-z]{{3,9}})\.?,?\s+{_YEAR_PART}\b",
+        # "by February"; without the small word, "may" is mostly a verb
+        rf"{_DATE_LEAD}(?P<month>[a-z]{{3,9}})\b(?!\.?,?\s+\d)",
+        # "by 2031"
+        rf"{_DATE_LEAD}{_YEAR_PART}\b(?![-/]\d)",
+        # "2032-06-30", "6/30/2032", "30/6/2032", "6/30/32", "6/30", "6-30-2032"
+        rf"\b{_YEAR_PART}[-/](?P<month>\d{{1,2}})(?:[-/](?P<day>\d{{1,2}}))?\b",
+        r"(?<![\d/])(?P<month>\d{1,2})/(?P<day>\d{1,2})(?:/(?P<year>(?:20)?\d{2}))?\b(?!/)",
+        r"(?<![\d-])(?P<month>\d{1,2})-(?P<day>\d{1,2})-(?P<year>(?:20)?\d{2})\b(?!-)",
+    )
+)
+
+
+def _dates_in_title(title: str) -> set[tuple[int | None, int, int]]:
+    """Each date the title names: ``(year or None, month or 0, day or 0)``."""
+    dates = set()
+    for pattern in _DATES_IN_TITLE:
+        for found in pattern.finditer(title):
+            part = found.groupdict()
+            word = (part.get("month") or "").lower()
+            month = int(word) if word.isdigit() else _MONTHS.get(word, 0)
+            day = int(part.get("day") or 0)
+            if month > 12:  # "15/8/2031": there is no fifteenth month
+                month, day = day, month
+            year = int(part["year"]) if part.get("year") else None
+            if year is not None and year < 100:
+                year += 2000
+            if month or (year and not word):
+                dates.add((year, month, day))
+    return dates
+
+
+def _date_of_rung(point: dict[str, Any]) -> tuple[int | None, int, int] | None:
+    """The same for a rung. ``_parse_date_bucket`` files "2031" under January."""
+    label = point["label"]
+    date = _parse_date_bucket(label) if point.get("source") == "date_bucket" else None
+    if date and not any(word in _MONTHS for word in re.findall(r"[a-z]+", label.lower())):
+        return (date[0], 0, 0)
+    return date
+
+
+def _rungs_for_card(
+    points: list[dict[str, Any]], comparison_theme: str | None, title: str
+) -> list[dict[str, Any]]:
+    """`_answer_window`, with the date that the title asks for.
+
+    "Will it open by June 30, 2032?" is answered by that date's own price, and "by
+    February 2031?" by that month's, so that rung is always sent. Without it a price
+    that crosses 50% somewhere else moves the window, and the card's answer appears or
+    goes with it. It carries `asked_by_title`, so that a client which draws fewer rungs
+    than it is sent can keep it without reading the title again.
+
+    "Will it open by June 30?" names no year, and a ladder of more than twelve
+    months has that day twice. Whoever takes the answer from the card has to see
+    both, or the window decides which year was asked. Two are enough to tell that
+    the title does not say which, and neither is marked. They take the place of the
+    rungs farthest from the answer.
+    """
+    sent = _answer_window(points, comparison_theme)
+    named = _dates_in_title(title)
+
+    def is_asked(point: dict[str, Any]) -> bool:
+        date = _date_of_rung(point)
+        return date is not None and any(
+            date[1:] == (month, day) and (year is None or date[0] in (None, year))
+            for year, month, day in named
+        )
+
+    asked = [p for p in points if is_asked(p)] if named else []
+    missing = [p for p in asked if p not in sent]
+    missing = missing[: max(0, 2 - (len(asked) - len(missing)))]
+    excess = len(sent) + len(missing) - _LADDER_RUNGS_SENT
+    if missing and excess > 0:
+        answer, _ = _likely_run([p.get("probability") or 0.0 for p in sent])
+        others = [i for i, p in enumerate(sent) if p not in asked]
+        far = sorted(others, key=lambda i: -abs(i - answer))[:excess]
+        sent = [p for i, p in enumerate(sent) if i not in far]
+    if missing:
+        sent = sorted([*sent, *missing], key=points.index)
+    if len(asked) == 1:
+        sent = [{**p, "asked_by_title": True} if p is asked[0] else p for p in sent]
+    return sent
+
+
 def classify_discover_card_archetype(
     *,
     name: str | None,
@@ -1188,7 +1362,7 @@ def classify_discover_card_archetype(
         "suggested_format": suggested_format,
         "bundle_candidate": bundle_candidate,
         "comparison_theme": comparison_theme,
-        "threshold_points": threshold_points[:12],
+        "threshold_points": _rungs_for_card(threshold_points, comparison_theme, market_name),
         **({"threshold_points_truncated": True} if len(threshold_points) > 12 else {}),
         **(
             {"duplicate_date_month_days": duplicate_date_month_days}

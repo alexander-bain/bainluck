@@ -1138,7 +1138,7 @@ def test_d5b_d5c_an_undated_poll_delta_is_not_served_but_kalshi_is_unchanged(mon
 
 
 def _push(monkeypatch, seed):
-    """Run the REAL `_send_big_move_alerts` with FCM captured, one pinned user."""
+    """Run the REAL `_send_big_move_alerts` with FCM captured, one pinned user who asked for it."""
     import app.tasks.base as base_mod
     import app.tasks.push_notifications as push
 
@@ -1152,7 +1152,7 @@ def _push(monkeypatch, seed):
         engine = _engine()
         maker = async_sessionmaker(engine, expire_on_commit=False)
         async with maker() as session:
-            user = User()
+            user = User(push_preferences={"big_moves": True})
             session.add(user)
             await session.flush()
             for mid in market_ids.values():

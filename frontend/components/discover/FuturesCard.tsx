@@ -1140,6 +1140,8 @@ type HeatmapRow = {
   source: string | null;
   /** Resolved calendar deadline (`YYYY-MM-DD`) when the rung carries a date (#13722). */
   dateIso: string | null;
+  /** The one date that the market's title asks for (#13422). */
+  askedByTitle: boolean;
 };
 
 /**
@@ -1299,6 +1301,7 @@ function buildHeatmapRows(data: FeedFuturesData): HeatmapRow[] {
       // duplicate label cannot quietly change the ladder's kind.
       source: existing?.source ?? point.source ?? null,
       dateIso,
+      askedByTitle: existing?.askedByTitle || point.asked_by_title === true,
     });
   }
 
@@ -1364,6 +1367,10 @@ const HEATMAP_MAX_RUNGS = 8;
  * Rungs drawn on the full card (#8713): date ladders longer than 8 rungs
  * window around `betterThanEvenRung` (centered, clamped to bounds) so the
  * named rung always appears on the card. Non-date ladders keep the first 8.
+ *
+ * A title that names one of the dates ("by February 15, 2032?") is answered by
+ * that date's own number. The server marks that rung, and it is drawn too, in the
+ * place of the drawn rung farthest from the answer (#13422).
  */
 export function heatmapShownCells(
   data: FeedFuturesData,
@@ -1374,17 +1381,20 @@ export function heatmapShownCells(
   if (priced.length <= HEATMAP_MAX_RUNGS || ladderKind(priced) !== "date") {
     return priced.slice(0, HEATMAP_MAX_RUNGS);
   }
+  const asked = priced.findIndex((row) => row.askedByTitle);
   const { betterThanEvenRung } = ladderMarks(priced, now);
-  if (!betterThanEvenRung) {
-    return priced.slice(0, HEATMAP_MAX_RUNGS);
-  }
-  const anchor = priced.indexOf(betterThanEvenRung);
+  const anchor = betterThanEvenRung ? priced.indexOf(betterThanEvenRung) : asked;
   if (anchor < 0) {
     return priced.slice(0, HEATMAP_MAX_RUNGS);
   }
   const halfWindow = Math.floor(HEATMAP_MAX_RUNGS / 2);
   const start = Math.min(Math.max(0, anchor - halfWindow), priced.length - HEATMAP_MAX_RUNGS);
-  return priced.slice(start, start + HEATMAP_MAX_RUNGS);
+  const last = start + HEATMAP_MAX_RUNGS - 1;
+  const farthest = anchor - start >= last - anchor ? start : last;
+  const askedIsOutside = asked >= 0 && (asked < start || asked > last);
+  return priced.filter((_, i) =>
+    i === asked || (i >= start && i <= last && !(askedIsOutside && i === farthest)),
+  );
 }
 
 /**

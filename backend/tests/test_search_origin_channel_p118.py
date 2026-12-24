@@ -48,14 +48,11 @@ WHY A HEADER, AND WHY NOT THE TWO MECHANISMS THAT ALREADY EXIST.
   the pair that pins the distinction, and neither may be deleted without the
   other.
 
-WHAT IS DELIBERATELY *NOT* SUPPRESSED. The **Flow Sentinel** keeps voting, on
-purpose. LAT-P117 measured the alternative: the attested head is ONE row
-(`red sox`, 2 sessions) out of 40 slots, and dropping the unattested rows leaves
-about seven terms with nothing to take up the slack. The sentinel's gold set was
-chosen to be representative user intents, so it is by accident a defensible warm
-list, while `cremonese` is defensible as nothing at all. Removing the sentinel is
-parked (P118-3) behind a demand signal, and the header is what makes it a
-one-line change when that signal arrives.
+THE FLOW SENTINEL NAMES ITSELF TOO, SINCE #12031. It was left voting on purpose at
+first (P118-3): the warm list held 40 terms, and without the sentinel's votes about
+seven were left to fill it. The list is 8 now, `typeahead_warmer._fill_up` tops it up
+from the same gold set, and the owner ruled that our own scripts say who they are, so
+that the search log is a record of what people looked for.
 """
 
 from __future__ import annotations
@@ -564,6 +561,9 @@ _ADDRESSES_BUT_DOES_NOT_SEND = {
     # Declares the needle pool's path constants and hands them to
     # `cold_path_snapshot._get`, which sets the header. It opens no connection.
     "needle_latency.py",
+    # Builds the request object it hands to the route inside this process, where
+    # `_suppress_search_log` keeps the warmer's own calls out of the log.
+    "search_head_warmer.py",
 }
 
 #: How a script can DECLARE itself machine traffic. Any one of these reaches the
@@ -585,29 +585,48 @@ _DECLARES_MACHINE_TRAFFIC = (
 )
 
 
+_REPO = pathlib.Path(__file__).resolve().parents[2]
+
+#: Everywhere a program of ours lives that could ask the live site a search. The first
+#: version of this scan walked `backend/scripts/` alone, and two callers outside it wrote
+#: their searches into the log as a reader's: the nightly check in `backend/app/tasks/`
+#: and the reader walk in `tools/` (#12031).
+_ROOTS = ("backend/scripts", "backend/app", "tools", "scripts", "evals")
+
+#: In `backend/app` the address also stands in prose, so there only a quoted path counts:
+#: `client.get("/api/events/search", params=...)`.
+_QUOTED_PATH = re.compile(r"""["']/api/events/(?:search|typeahead)["'?]""")
+
+
+def _callers() -> dict[str, str]:
+    """{path in the repo: source} of every Python file that asks a search surface."""
+    found = {}
+    for root in _ROOTS:
+        for path in sorted((_REPO / root).rglob("*.py")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            asks = _QUOTED_PATH if root == "backend/app" else _URL_BUILD
+            if asks.search(text) or _QUOTED_PATH.search(text):
+                found[str(path.relative_to(_REPO))] = text
+    return found
+
+
 def test_every_search_probing_script_declares_itself_machine_traffic():
     """THE CLASS, not the six instances. RED before LAT-P118 on all of them.
 
     A fix that patches the harnesses that happen to exist today has a shelf life
     of one new script — and this program writes probes constantly. The scan walks
-    `backend/scripts/` so the next one fails here, in CI, rather than in the warm
-    head six weeks later where it took two cycles and a production census to
-    notice.
+    every folder our own programs live in, so the next one fails here, in CI, rather
+    than in the warm head six weeks later where it took two cycles and a production
+    census to notice.
     """
-    root = pathlib.Path(__file__).resolve().parents[1] / "scripts"
-    assert root.is_dir(), f"scripts directory not found at {root}"
-
     offenders = []
     checked = []
-    for path in sorted(root.rglob("*.py")):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not _URL_BUILD.search(text):
+    for name, text in _callers().items():
+        if pathlib.Path(name).name in _ADDRESSES_BUT_DOES_NOT_SEND:
             continue
-        if path.name in _ADDRESSES_BUT_DOES_NOT_SEND:
-            continue
-        checked.append(path.name)
-        if not any(marker in text for marker in _DECLARES_MACHINE_TRAFFIC):
-            offenders.append(path.name)
+        checked.append(name)
+        if not any(marker.lower() in text.lower() for marker in _DECLARES_MACHINE_TRAFFIC):
+            offenders.append(name)
 
     assert checked, (
         "the scan matched no scripts at all — the guard has stopped guarding, "
@@ -628,12 +647,7 @@ def test_the_scan_covers_every_harness_that_was_polluting():
     of the pattern shows up as a red test instead of as a shorter scan nobody
     reads.
     """
-    root = pathlib.Path(__file__).resolve().parents[1] / "scripts"
-    found = {
-        p.name
-        for p in root.rglob("*.py")
-        if _URL_BUILD.search(p.read_text(encoding="utf-8", errors="replace"))
-    }
+    found = {pathlib.Path(name).name for name in _callers()}
     for name in (
         "cold_path_snapshot.py",
         "done_bar_snapshot.py",
@@ -643,6 +657,10 @@ def test_the_scan_covers_every_harness_that_was_polluting():
         "probe_typeahead_warm_effect.py",
         "search_bucket_producer.py",
         "search_results_producer.py",
+        # Outside `backend/scripts`, so the first version of the scan missed them (#12031).
+        "flow_sentinel.py",
+        "walk.py",
+        "server.py",
     ):
         assert name in found, (
             f"{name} builds a search URL and the scan no longer sees it — the "

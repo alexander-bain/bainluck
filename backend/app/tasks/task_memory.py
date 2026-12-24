@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 import os
 
+from app.tasks import job_time
 from app.tasks.heavy_memory_turns import peak_rss_mb, rss_mb
 
 logger = logging.getLogger(__name__)
@@ -86,6 +87,7 @@ def reset_peak() -> bool:
 
 
 def task_started(task_id: str | None) -> None:
+    job_time.started(task_id)  # #3466: every worker, not only worker-background
     try:
         if not enabled() or not task_id:
             return
@@ -96,6 +98,7 @@ def task_started(task_id: str | None) -> None:
 
 
 def task_finished(task_id: str | None, name: str | None) -> None:
+    job_time.finished(task_id, name)
     try:
         if not enabled() or not task_id:
             return
