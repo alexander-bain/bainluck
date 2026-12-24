@@ -65,7 +65,7 @@ class _Clock:
 def redis(monkeypatch):
     fake = _Redis()
     monkeypatch.setattr(redis_state, "get_redis_client", lambda *a, **k: fake)
-    monkeypatch.setattr(job_time, "_running", None)
+    monkeypatch.setattr(job_time, "_running", {})
     monkeypatch.setenv("DYNO", BACKGROUND)
     return fake
 

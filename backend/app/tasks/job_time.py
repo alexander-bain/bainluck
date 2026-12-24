@@ -32,8 +32,8 @@ WORKER_SLOTS = {"worker-realtime": 3, "worker-background": 2, "worker-heavy": 2}
 
 NOT_COUNTED = ("a job that is still running", "a job whose worker was killed")
 
-#: The job this worker child runs now. A child runs one at a time.
-_running: tuple[str, float] | None = None
+#: The job this worker child runs now and when it began. A child runs one at a time.
+_running: dict[str, float] = {}
 
 
 def _dyno() -> str | None:
@@ -50,22 +50,20 @@ def _called_inside_another_job() -> bool:
 
 
 def started(task_id: str | None) -> None:
-    global _running
     try:
         if task_id and _dyno() and not _called_inside_another_job():
-            _running = (task_id, time.monotonic())
+            _running.clear()  # one that was killed never said that it ended
+            _running[task_id] = time.monotonic()
     except Exception:  # noqa: BLE001 - a job must never fail because of its clock
         pass
 
 
 def finished(task_id: str | None, name: str | None) -> None:
-    global _running
     try:
         dyno = _dyno()
-        if not (dyno and name and _running and _running[0] == task_id):
+        if not (dyno and name and task_id in _running):
             return
-        seconds = time.monotonic() - _running[1]
-        _running = None
+        seconds = time.monotonic() - _running.pop(task_id)
         from app.tasks.redis_state import get_redis_client
 
         pipe = get_redis_client().pipeline()
