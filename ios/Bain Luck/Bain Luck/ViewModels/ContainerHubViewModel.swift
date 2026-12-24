@@ -92,8 +92,7 @@ final class ContainerHubViewModel: ObservableObject {
                 replacePage(response, cursor: nil)
                 for (cursor, limit) in visited {
                     guard let cursor else { continue }
-                    // #15382: the name the set answered with, which a shared address may have left out.
-                    let page = try await service.loadPage(slug: response.slug, cursor: cursor, revision: response.revision!, limit: limit)
+                    let page = try await service.loadPage(slug: slug, cursor: cursor, revision: response.revision!, limit: limit)
                     guard version == refreshVersion, admitted(ticket), !Task.isCancelled else { return }
                     try validate(page)
                     guard revisionAdmitted(page) else { return }
@@ -175,10 +174,9 @@ final class ContainerHubViewModel: ObservableObject {
         do {
             let pageLimit = current.response.page?.limit ?? 50
             let nextUrl = current.response.page?.nextUrl
-            let stored = current.response.slug
             let response = loadWeekMarkets
-                ? try await service.loadMarketPage(slug: stored, cursor: cursor, revision: revision, limit: pageLimit, nextUrl: nextUrl)
-                : try await service.loadPage(slug: stored, cursor: cursor, revision: revision, limit: pageLimit)
+                ? try await service.loadMarketPage(slug: slug, cursor: cursor, revision: revision, limit: pageLimit, nextUrl: nextUrl)
+                : try await service.loadPage(slug: slug, cursor: cursor, revision: revision, limit: pageLimit)
             guard version == pageVersion, admitted(ticket), !Task.isCancelled else { return }
             try validate(response)
             guard revisionAdmitted(response) else { return }
@@ -216,10 +214,7 @@ final class ContainerHubViewModel: ObservableObject {
         return revision >= highestRevision
     }
     private func validate(_ response: ContainerHubResponse) throws {
-        // A shared address names the set without its stored name's internal start (#15382).
-        guard LiveCollectionSlugMatcher16165.publicContainerSlug(response.slug)
-            == LiveCollectionSlugMatcher16165.publicContainerSlug(slug)
-        else { throw APIError.decodingError(underlying: URLError(.cannotParseResponse)) }
+        guard response.slug == slug else { throw APIError.decodingError(underlying: URLError(.cannotParseResponse)) }
     }
     private func sameRevision(_ lhs: ContainerHubResponse, _ rhs: ContainerHubResponse) -> Bool {
         lhs.state == .published && rhs.state == .published && lhs.slug == rhs.slug && lhs.revision == rhs.revision

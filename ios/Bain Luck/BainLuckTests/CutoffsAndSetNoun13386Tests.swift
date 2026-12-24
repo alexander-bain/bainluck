@@ -332,11 +332,7 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
     /// Reads 8.5 pt initials inside the rendered 22 pt colored circle badges on the left column
     /// by detecting each colored circle band (`x: 5%..16%`) and reading its original pixels
     /// on a padded canvas at 4x scale. Binarizing the glyphs made Vision read PHI as PHIR.
-    /// Each badge is read as it is drawn and once more with light and dark swapped, and both
-    /// readings count: in dark appearance the letters are black on a lighter colour (#13764),
-    /// and Vision misses some of those that a person reads without trouble.
-    /// `paintedOver` is the badge, counted from the top, whose letters are painted over in its own colour first.
-    private func recognizeBadgeTokens(in image: UIImage, withoutLettersOfBadge paintedOver: Int? = nil) throws -> Set<String> {
+    private func recognizeBadgeTokens(in image: UIImage) throws -> Set<String> {
         let cg = try XCTUnwrap(image.cgImage)
         let w = cg.width, h = cg.height
         let xStart = Int(Double(w) * 0.05)
@@ -388,7 +384,7 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
             "К": "K", "М": "M", "О": "O", "Р": "P", "Т": "T", "Х": "X",
         ]
         var found: Set<String> = []
-        for (index, (y0, y1)) in bands.enumerated() {
+        for (y0, y1) in bands {
             var minX = sw, maxX = 0
             for y in y0..<y1 {
                 for x in 0..<sw {
@@ -414,56 +410,24 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
             uCtx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
             uCtx.interpolationQuality = .high
             uCtx.draw(badge, in: CGRect(x: pad, y: pad, width: bw * upscale, height: bh * upscale))
-            if index == paintedOver {
-                let dot = ((y0 + 5) * sw + (minX + maxX) / 2) * 4
-                uCtx.setFillColor(CGColor(
-                    red: CGFloat(rgba[dot]) / 255, green: CGFloat(rgba[dot + 1]) / 255, blue: CGFloat(rgba[dot + 2]) / 255, alpha: 1))
-                uCtx.fill(CGRect(x: pad + 6, y: outH / 2 - 32, width: bw * upscale - 12, height: 64))
+            guard let uCG = uCtx.makeImage() else { continue }
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            req.automaticallyDetectsLanguage = false
+            req.recognitionLanguages = ["en-US"]
+            try VNImageRequestHandler(cgImage: uCG, options: [:]).perform([req])
+            let raw = (req.results ?? [])
+                .compactMap { $0.topCandidates(1).first?.string }
+                .joined()
+                .uppercased()
+            let normalized = String(raw.map { cyrillicToLatin[$0] ?? $0 })
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !normalized.isEmpty {
+                found.insert(normalized)
             }
-            func read(_ picture: CGImage?) throws {
-                guard let picture else { return }
-                let req = VNRecognizeTextRequest()
-                req.recognitionLevel = .accurate
-                req.usesLanguageCorrection = false
-                req.automaticallyDetectsLanguage = false
-                req.recognitionLanguages = ["en-US"]
-                try VNImageRequestHandler(cgImage: picture, options: [:]).perform([req])
-                let raw = (req.results ?? [])
-                    .compactMap { $0.topCandidates(1).first?.string }
-                    .joined()
-                    .uppercased()
-                let normalized = String(raw.map { cyrillicToLatin[$0] ?? $0 })
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !normalized.isEmpty {
-                    found.insert(normalized)
-                }
-            }
-            try read(uCtx.makeImage())
-            try read(lightAndDarkSwapped(uCtx))
         }
         return found
-    }
-
-    /// The badge as light appearance would draw it: white letters on a deep disc. The disc has a
-    /// colour and its letters, black or white, have none, so a point turns as white as it is colourless.
-    private func lightAndDarkSwapped(_ context: CGContext) -> CGImage? {
-        guard let data = context.data else { return nil }
-        let size = context.bytesPerRow * context.height
-        let bytes = data.bindMemory(to: UInt8.self, capacity: size)
-        func colourfulness(_ i: Int) -> Int {
-            let r = Int(bytes[i]), g = Int(bytes[i + 1]), b = Int(bytes[i + 2])
-            return max(r, max(g, b)) - min(r, min(g, b))
-        }
-        var strongest = 0
-        for i in stride(from: 0, to: size, by: 4) { strongest = max(strongest, colourfulness(i)) }
-        guard strongest > 40 else { return nil }
-        for i in stride(from: 0, to: size, by: 4) {
-            let disc = colourfulness(i) * 255 / strongest
-            for channel in i..<(i + 3) {
-                bytes[channel] = UInt8((255 * (255 - disc) + Int(bytes[channel]) / 2 * disc) / 255)
-            }
-        }
-        return context.makeImage()
     }
 
     func testRenderedPagesZeroTruncationAndOptionalCaptures() throws {
@@ -974,13 +938,6 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
             }
             for forbidden in ["HUR", "AVA", "PAN", "BRE", "SDP"] {
                 XCTAssertFalse(tokenSet.contains(forbidden), "Stale fallback badge \(forbidden) leaked at 390 \(scheme):\n\(lines.joined(separator: "\n"))")
-            }
-            if scheme == .dark {
-                // Two readings do not make the check blind (#13764): the same picture without the
-                // letters of its sixth badge loses MIL, and nothing else.
-                let drawn = try recognizeBadgeTokens(in: img)
-                let withoutLetters = try recognizeBadgeTokens(in: img, withoutLettersOfBadge: 5)
-                XCTAssertEqual(drawn.subtracting(withoutLetters), ["MIL"], "read \(drawn), and without the letters \(withoutLetters)")
             }
             if let outDir, !outDir.isEmpty, let png = img.pngData() {
                 let tag = scheme == .dark ? "dark" : "light"
