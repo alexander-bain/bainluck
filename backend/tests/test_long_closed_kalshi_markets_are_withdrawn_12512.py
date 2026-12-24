@@ -49,7 +49,7 @@ class _Session:
         if not str(statement).lstrip().startswith("SELECT id,"):
             return result
         rows = [
-            (r[0], r[1], *(d and datetime.fromisoformat(d) for d in r[2:4]), r[4])
+            (r[0], r[1], *(d and datetime.fromisoformat(d) for d in r[2:4]), *r[4:])
             for r in result
         ]
         return SimpleNamespace(all=lambda: rows)
@@ -191,6 +191,13 @@ class TestTheForgottenMarketIsWithdrawn:
         report = await _run(engine, venue)
         assert _statuses(engine)["KXSTILLON-20"] == "open"
         assert _statuses(engine)["KXDECIDED-20"] == "resolved"
+        with engine.connect() as conn:
+            stamp = dict(
+                conn.execute(text("SELECT external_id, updated_at FROM futures_markets"))
+                .tuples()
+                .all()
+            )
+        assert stamp["KXSTILLON-20"] == UNSEEN.isoformat(), "nobody looked at its price"
         assert report["withdrawn"] == []
 
     async def test_a_read_that_failed_changes_nothing(self):

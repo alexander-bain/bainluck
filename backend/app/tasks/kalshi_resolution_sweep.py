@@ -2335,7 +2335,7 @@ NO_LEG_HAS_A_RESULT_SQL = f"""NOT EXISTS (
              AND (fo.is_winner OR fo.resolution_source <> '{RETRACTION_SOURCE}'))"""
 
 FORGOTTEN_SELECT_SQL = f"""
-    SELECT id, external_id, resolution_date, commence_time, market_tier
+    SELECT id, external_id, resolution_date, commence_time, market_tier, updated_at
     FROM futures_markets
     WHERE source = 'kalshi'
       AND status = 'open'
@@ -2344,7 +2344,7 @@ FORGOTTEN_SELECT_SQL = f"""
       AND commence_time < :purge_floor
       AND updated_at < :quiet_floor
       AND {NO_LEG_HAS_A_RESULT_SQL}
-    ORDER BY updated_at, id
+    ORDER BY (id + CAST(:night AS INTEGER)) % 7, updated_at, id
     LIMIT :limit
 """
 
@@ -2359,6 +2359,16 @@ FORGOTTEN_CONTROL_SQL = """
       AND volume_updated_at >= :seen_since
     ORDER BY volume_updated_at DESC
     LIMIT 3
+"""
+
+#: The venue still lists it and has not settled it. Asking the venue is nobody looking
+#: at the price, and a page hides a months-old number only while `updated_at` is old
+#: (#8011). So the stamp goes back to what the poll left, and the order above rotates
+#: by the night, because these rows stay in the selection.
+FORGOTTEN_RESTAMP_SQL = """
+    UPDATE futures_markets
+    SET updated_at = :seen
+    WHERE id = :id AND status = 'open'
 """
 
 #: Asked again at the write: a grade can land while the venue is being read.
@@ -2394,8 +2404,8 @@ async def run_forgotten_rows(
     """Withdraw open rows long past their close that the venue has no market for.
 
     The reads and every other write are :func:`run_backfill`'s: a row the venue
-    still has legs for gets its dates and status there, which also moves it out of
-    this selection for a month. An event read that errored is left as it was.
+    still has legs for gets its dates and status there. While it stays open it also
+    keeps its old stamp. An event read that errored is left as it was.
     """
     now = now or datetime.now(timezone.utc)
     async with session_maker() as session:
@@ -2407,6 +2417,7 @@ async def run_forgotten_rows(
                     {
                         "purge_floor": now - timedelta(days=PROVABLY_PURGED_AGE_DAYS),
                         "quiet_floor": now - timedelta(days=FORGOTTEN_QUIET_DAYS),
+                        "night": now.toordinal(),
                         "limit": limit,
                     },
                 )
@@ -2432,8 +2443,14 @@ async def run_forgotten_rows(
             apply=True,
             concurrency=concurrency,
             now=now,
-            rows=rows,
+            rows=[r[:5] for r in rows],
         )
+        async with session_maker() as session:
+            for row in rows:
+                await session.execute(
+                    text(FORGOTTEN_RESTAMP_SQL), {"id": row[0], "seen": row[5]}
+                )
+            await session.commit()
         answering = await _venue_lists_any(client_factory, controls)
     if not answering:
         return {

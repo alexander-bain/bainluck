@@ -318,6 +318,7 @@ class TestTheForgottenRowStatementsPrepare:
             sweep.FORGOTTEN_SELECT_SQL,
             purge_floor=NOW - timedelta(days=86),
             quiet_floor=NOW - timedelta(days=30),
+            night=NOW.toordinal(),
             limit=10,
         ) == ["KXGONE-26"]
         assert await _tickers(
