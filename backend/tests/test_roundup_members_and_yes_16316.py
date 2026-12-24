@@ -1362,3 +1362,165 @@ def test_as_percent_half_up_and_non_finite_across_non_roundup_callers() -> None:
         },
     })
     assert trn is not None and trn["card"]["preview_rows"][0]["percent"] == 57
+
+
+def test_month_only_and_year_only_deadlines_and_numeric_control() -> None:
+    """Checker #8033571325: month-only and year-only title deadlines pick the exact rung or withhold."""
+    from app.utils.daily_label_set import _AMBIGUOUS_DATE_LEG, _title_named_date_leg
+
+    # Month-only ladder + shifted months (priced, missing, null)
+    for shift_labels, title, target_label in (
+        (
+            [
+                ("Before January 2030", 20300100, 0.15),
+                ("Before April 2030", 20300400, 0.30),
+                ("Before June 2030", 20300600, 0.40),
+                ("Before July 2030", 20300700, 0.55),
+                ("Before October 2030", 20301000, 0.82),
+            ],
+            "Will Ashfern premiere before April 2030?",
+            "Before April 2030",
+        ),
+        (
+            [
+                ("Before April 2030", 20300400, 0.15),
+                ("Before July 2030", 20300700, 0.30),
+                ("Before September 2030", 20300900, 0.40),
+                ("Before October 2030", 20301000, 0.55),
+                ("Before January 2031", 20310100, 0.82),
+            ],
+            "Will Ashfern premiere before July 2030?",
+            "Before July 2030",
+        ),
+    ):
+        pts = [{"label": l, "value": v, "probability": p, "source": "date_bucket"} for l, v, p in shift_labels]
+        top3 = [{"name": l, "probability": p} for l, _, p in reversed(shift_labels[-3:])]
+        leg = _title_named_date_leg(top3, title, {"threshold_points": pts}, outcome_count=len(pts))
+        assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG
+        assert leg["name"] == target_label and leg["probability"] == 0.30
+
+        # Missing target -> withhold
+        missing_pts = [pt for pt in pts if pt["label"] != target_label]
+        assert (
+            _title_named_date_leg(top3, title, {"threshold_points": missing_pts}, outcome_count=len(missing_pts))
+            is _AMBIGUOUS_DATE_LEG
+        )
+
+        # Null-priced target -> withhold
+        null_pts = [{**pt, "probability": None} if pt["label"] == target_label else pt for pt in pts]
+        assert (
+            _title_named_date_leg(top3, title, {"threshold_points": null_pts}, outcome_count=len(null_pts))
+            is _AMBIGUOUS_DATE_LEG
+        )
+
+    # Annual ladder (prefixed and bare years)
+    for prefix in ("Before ", ""):
+        yr_pts = [
+            {"label": f"{prefix}{y}", "value": y * 10000 + 100, "probability": p, "source": "date_bucket"}
+            for y, p in ((2029, 0.15), (2030, 0.30), (2031, 0.40), (2032, 0.55), (2033, 0.82))
+        ]
+        yr_top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(yr_pts[-3:])]
+        leg = _title_named_date_leg(
+            yr_top3, "Will Ashfern premiere before 2030?", {"threshold_points": yr_pts}, outcome_count=5
+        )
+        assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG
+        assert leg["probability"] == 0.30
+
+        missing_yr = [pt for pt in yr_pts if "2030" not in pt["label"]]
+        assert (
+            _title_named_date_leg(yr_top3, "Will Ashfern premiere before 2030?", {"threshold_points": missing_yr}, outcome_count=4)
+            is _AMBIGUOUS_DATE_LEG
+        )
+        null_yr = [{**pt, "probability": None} if "2030" in pt["label"] else pt for pt in yr_pts]
+        assert (
+            _title_named_date_leg(yr_top3, "Will Ashfern premiere before 2030?", {"threshold_points": null_yr}, outcome_count=5)
+            is _AMBIGUOUS_DATE_LEG
+        )
+
+    # >12 numeric threshold ladder mentioning "by 2030" must NOT withhold.
+    numeric_pts = [{"label": f"Above {i * 10}", "value": i * 10, "probability": 0.5, "source": "threshold"} for i in range(1, 14)]
+    assert (
+        _title_named_date_leg(
+            [{"name": "Above 100", "probability": 0.6}],
+            "Will Harbor hit a record by 2030?",
+            {"threshold_points": numeric_pts, "threshold_points_truncated": True},
+            outcome_count=13,
+        )
+        is None
+    )
+
+
+def test_duplicate_month_only_flag_for_over_12_rungs() -> None:
+    """Multi-year month-only ladders over 12 rungs record duplicate yearless months."""
+    from app.utils.discover_card_archetypes import classify_discover_card_archetype
+
+    outcomes = [
+        {"name": f"Before {m} {y}", "probability": min(0.95, 0.05 + i * 0.06)}
+        for i, (m, y) in enumerate(
+            [
+                ("January", 2030), ("February", 2030), ("March", 2030), ("April", 2030),
+                ("May", 2030), ("June", 2030), ("July", 2030), ("August", 2030),
+                ("September", 2030), ("October", 2030), ("November", 2030), ("December", 2030),
+                ("January", 2031), ("February", 2031),
+            ]
+        )
+    ]
+    dc = classify_discover_card_archetype(name="When will Ashfern launch?", outcomes=outcomes)
+    assert dc.get("threshold_points_truncated") is True
+    assert "month:jan" in dc.get("duplicate_date_month_days", [])
+    assert "month:feb" in dc.get("duplicate_date_month_days", [])
+
+
+def test_yearless_rung_placed_outside_requested_year_is_withheld() -> None:
+    """Cloud B #14077#8033390817: yearless earlier-year rung must not match a later requested year."""
+    from app.utils.daily_label_set import _AMBIGUOUS_DATE_LEG, _title_named_date_leg
+
+    base_pts = [
+        {"label": "March 10", "value": 20300310, "probability": 0.12, "source": "date_bucket"},
+        {"label": "January 15, 2031", "value": 20310115, "probability": 0.35, "source": "date_bucket"},
+        {"label": "June 1, 2031", "value": 20310601, "probability": 0.53, "source": "date_bucket"},
+        {"label": "August 1, 2031", "value": 20310801, "probability": 0.69, "source": "date_bucket"},
+        {"label": "December 1, 2031", "value": 20311201, "probability": 0.77, "source": "date_bucket"},
+    ]
+    top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(base_pts[-3:])]
+    title = "Will Northern Clock premiere by March 10, 2031?"
+
+    # Absent 2031 target -> withhold (never pick March 10 at 12%)
+    assert (
+        _title_named_date_leg(top3, title, {"threshold_points": base_pts}, outcome_count=5)
+        is _AMBIGUOUS_DATE_LEG
+    )
+
+    # Same withholding via chronological order even when `value` is omitted
+    no_val_pts = [{k: v for k, v in pt.items() if k != "value"} for pt in base_pts]
+    assert (
+        _title_named_date_leg(top3, title, {"threshold_points": no_val_pts}, outcome_count=5)
+        is _AMBIGUOUS_DATE_LEG
+    )
+
+    # Incompatible strict 2031 option -> still withhold
+    incompat_pts = [*base_pts[:2], {"label": "Before March 10, 2031", "value": 20310310, "probability": 0.44, "source": "date_bucket"}, *base_pts[2:]]
+    assert (
+        _title_named_date_leg(top3, title, {"threshold_points": incompat_pts}, outcome_count=6)
+        is _AMBIGUOUS_DATE_LEG
+    )
+
+    # Exact compatible 2031 option -> wins
+    exact_pts = [*base_pts[:2], {"label": "By March 10, 2031", "value": 20310310, "probability": 0.44, "source": "date_bucket"}, *base_pts[2:]]
+    leg = _title_named_date_leg(top3, title, {"threshold_points": exact_pts}, outcome_count=6)
+    assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG
+    assert leg["name"] == "By March 10, 2031" and leg["probability"] == 0.44
+
+    # All-yearless ladder with anchor 2000 sentinel -> still matches explicit title year
+    yearless_pts = [
+        {"label": "September 30", "value": 20000930, "probability": 0.29, "source": "date_bucket"},
+        {"label": "October 31", "value": 20001031, "probability": 0.64, "source": "date_bucket"},
+    ]
+    yl_leg = _title_named_date_leg(
+        [{"name": "October 31", "probability": 0.64}, {"name": "September 30", "probability": 0.29}],
+        "Will Harbor open by September 30, 2026?",
+        {"threshold_points": yearless_pts},
+        outcome_count=2,
+    )
+    assert yl_leg is not None and yl_leg is not _AMBIGUOUS_DATE_LEG
+    assert yl_leg["probability"] == 0.29

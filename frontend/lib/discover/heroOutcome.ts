@@ -118,16 +118,178 @@ export function negates(negative: HeroCandidate, affirmative: HeroCandidate): bo
  * reading "September 30" is not a title we can resolve.
  */
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
-const TITLE_DEADLINE = new RegExp(`\\b(on\\s+or\\s+before|prior\\s+to|before|by|through)\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
-const OUTCOME_DATE = new RegExp(`^\\s*(?:(on\\s+or\\s+before|prior\\s+to|before|by|through)\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
+const PREPS = "on\\s+or\\s+before|prior\\s+to|before|by|through";
+const YEAR_TOKEN = "(?:19|20)\\d{2}";
+const TITLE_DEADLINE_DAY = new RegExp(`\\b(${PREPS})\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
+const TITLE_DEADLINE_MONTH = new RegExp(`\\b(${PREPS})\\s+(${MONTHS})\\.?(?:,?\\s*(${YEAR_TOKEN}))?(?!\\s+\\d{1,2}\\b)\\b`, "i");
+const TITLE_DEADLINE_YEAR = new RegExp(`\\b(${PREPS})\\s+(${YEAR_TOKEN})\\b`, "i");
+const OUTCOME_DATE_DAY = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
+const OUTCOME_DATE_MONTH = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${MONTHS})\\.?(?:\\s*,?\\s*(${YEAR_TOKEN}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
+const OUTCOME_DATE_YEAR = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${YEAR_TOKEN})(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const INCLUSIVE_QUALIFIERS = new Set(["by", "on or before", "through", "or earlier", "or before"]);
 const STRICT_QUALIFIERS = new Set(["before", "prior to"]);
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
+export interface TitleDateThresholdPoint {
+  label?: string | null;
+  value?: number | null;
+  source?: string | null;
+}
 
 export interface TitleDateMeta {
   duplicateDateMonthDays?: readonly string[] | null;
   thresholdPointsTruncated?: boolean | null;
   outcomeCount?: number | null;
   hasDateBucketLadder?: boolean | null;
+  thresholdPoints?: readonly TitleDateThresholdPoint[] | null;
+}
+
+interface ParsedDeadline {
+  prep?: string;
+  tail?: string;
+  key: string;
+  month: number;
+  day: number;
+  year: number | null;
+}
+
+function monthAbbr(month: string): string {
+  return month.slice(0, 3).toLowerCase();
+}
+
+function monthDayKey(month: string, day: string): string {
+  return `${monthAbbr(month)} ${Number(day)}`;
+}
+
+function parseTitleDeadline(title: string | null | undefined): ParsedDeadline | null {
+  const s = title ?? "";
+  let m = TITLE_DEADLINE_DAY.exec(s);
+  if (m) {
+    const abbr = monthAbbr(m[2]);
+    return {
+      prep: m[1],
+      key: monthDayKey(m[2], m[3]),
+      month: MONTH_INDEX[abbr] ?? 0,
+      day: Number(m[3]),
+      year: m[4] ? Number(m[4]) : null,
+    };
+  }
+  m = TITLE_DEADLINE_MONTH.exec(s);
+  if (m) {
+    const abbr = monthAbbr(m[2]);
+    return {
+      prep: m[1],
+      key: `month:${abbr}`,
+      month: MONTH_INDEX[abbr] ?? 0,
+      day: 0,
+      year: m[3] ? Number(m[3]) : null,
+    };
+  }
+  m = TITLE_DEADLINE_YEAR.exec(s);
+  if (m) {
+    const y = Number(m[2]);
+    return {
+      prep: m[1],
+      key: `year:${y}`,
+      month: 0,
+      day: 0,
+      year: y,
+    };
+  }
+  return null;
+}
+
+function parseOutcomeDate(name: string | null | undefined): ParsedDeadline | null {
+  const s = name ?? "";
+  let m = OUTCOME_DATE_DAY.exec(s);
+  if (m) {
+    const abbr = monthAbbr(m[2]);
+    return {
+      prep: m[1],
+      tail: m[5],
+      key: monthDayKey(m[2], m[3]),
+      month: MONTH_INDEX[abbr] ?? 0,
+      day: Number(m[3]),
+      year: m[4] ? Number(m[4]) : null,
+    };
+  }
+  m = OUTCOME_DATE_MONTH.exec(s);
+  if (m) {
+    const abbr = monthAbbr(m[2]);
+    return {
+      prep: m[1],
+      tail: m[4],
+      key: `month:${abbr}`,
+      month: MONTH_INDEX[abbr] ?? 0,
+      day: 0,
+      year: m[3] ? Number(m[3]) : null,
+    };
+  }
+  m = OUTCOME_DATE_YEAR.exec(s);
+  if (m) {
+    const y = Number(m[2]);
+    return {
+      prep: m[1],
+      tail: m[3],
+      key: `year:${y}`,
+      month: 0,
+      day: 0,
+      year: y,
+    };
+  }
+  return null;
+}
+
+function extractValueDateTuple(value: unknown): [number, number, number] | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || Math.trunc(value) !== value) return null;
+  if (value < 19000000 || value > 21999999) return null;
+  const y = Math.floor(value / 10000);
+  const m = Math.floor((value % 10000) / 100);
+  const d = value % 100;
+  return [y, m, d];
+}
+
+function compareDateTuples(a: [number, number, number], b: [number, number, number]): number {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (a[1] !== b[1]) return a[1] - b[1];
+  return a[2] - b[2];
+}
+
+function yearlessPlacedOutsideYear(
+  label: string,
+  parsed: ParsedDeadline,
+  titleYear: number,
+  thresholdPoints: readonly TitleDateThresholdPoint[] | null | undefined,
+  hasAnyExplicitYearInLadder: boolean,
+): boolean {
+  if (!thresholdPoints || thresholdPoints.length === 0) return false;
+  const norm = label.trim().toLowerCase();
+  const ci = thresholdPoints.findIndex((pt) => (pt.label ?? "").trim().toLowerCase() === norm);
+  if (ci < 0) return false;
+  const ptVal = extractValueDateTuple(thresholdPoints[ci].value);
+  if (hasAnyExplicitYearInLadder && ptVal && ptVal[0] !== titleYear) {
+    return true;
+  }
+  const candTuple: [number, number, number] = [titleYear, parsed.month, parsed.day];
+  for (let oi = 0; oi < thresholdPoints.length; oi += 1) {
+    if (oi === ci) continue;
+    const other = thresholdPoints[oi];
+    const otherParsed = parseOutcomeDate(other.label);
+    let otherTuple: [number, number, number] | null = null;
+    if (otherParsed && otherParsed.year !== null) {
+      otherTuple = [otherParsed.year, otherParsed.month, otherParsed.day];
+    } else if (hasAnyExplicitYearInLadder) {
+      otherTuple = extractValueDateTuple(other.value);
+    }
+    if (!otherTuple) continue;
+    if (oi < ci && compareDateTuples(otherTuple, candTuple) > 0) return true;
+    if (oi > ci && compareDateTuples(otherTuple, candTuple) < 0) return true;
+  }
+  return false;
 }
 
 function qualifiersCompatible(
@@ -150,20 +312,16 @@ function qualifiersCompatible(
   return true;
 }
 
-function monthDayKey(month: string, day: string): string {
-  return `${month.slice(0, 3).toLowerCase()} ${Number(day)}`;
-}
-
 function inspectTitleDateLeg<T extends HeroCandidate>(
   outcomes: readonly T[],
   title: string | null | undefined,
   meta?: TitleDateMeta,
 ): { leg: T | undefined; unresolvedExplicitYear: boolean; ambiguous: boolean } {
-  const named = TITLE_DEADLINE.exec(title ?? "");
-  if (!named) return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
-  const titlePrep = named[1].trim().toLowerCase().replace(/\s+/g, " ");
-  const key = monthDayKey(named[2], named[3]);
-  const titleYear = named[4] ? Number(named[4]) : null;
+  const named = parseTitleDeadline(title);
+  if (!named || !named.prep) return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
+  const titlePrep = named.prep.trim().toLowerCase().replace(/\s+/g, " ");
+  const key = named.key;
+  const titleYear = named.year;
   const hasDupMeta = Array.isArray(meta?.duplicateDateMonthDays);
   if (
     titleYear === null &&
@@ -177,35 +335,60 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     typeof meta?.outcomeCount === "number" &&
     Number.isFinite(meta.outcomeCount) &&
     meta.outcomeCount > outcomes.length;
-  const mdMatches: Array<{ leg: T; year: number | null }> = [];
+  const thresholdPoints = meta?.thresholdPoints;
+  let hasAnyExplicitYearInLadder = false;
+  for (const o of outcomes) {
+    const p = parseOutcomeDate(o.name);
+    if (p && p.year !== null) {
+      hasAnyExplicitYearInLadder = true;
+      break;
+    }
+  }
+  if (!hasAnyExplicitYearInLadder && thresholdPoints) {
+    for (const pt of thresholdPoints) {
+      const p = parseOutcomeDate(pt.label);
+      if (p && p.year !== null) {
+        hasAnyExplicitYearInLadder = true;
+        break;
+      }
+    }
+  }
+  const mdMatches: Array<{ leg: T; parsed: ParsedDeadline }> = [];
   let parsedDateLegs = 0;
   let incompatibleMdMatches = 0;
   for (const o of outcomes) {
-    const m = OUTCOME_DATE.exec(o.name ?? "");
-    if (!m) continue;
+    const p = parseOutcomeDate(o.name);
+    if (!p) continue;
     parsedDateLegs += 1;
-    if (monthDayKey(m[2], m[3]) === key) {
-      if (!qualifiersCompatible(titlePrep, m[1], m[5])) {
+    if (p.key === key) {
+      if (!qualifiersCompatible(titlePrep, p.prep, p.tail)) {
         incompatibleMdMatches += 1;
         continue;
       }
-      mdMatches.push({ leg: o, year: m[4] ? Number(m[4]) : null });
+      if (
+        titleYear !== null &&
+        p.year === null &&
+        yearlessPlacedOutsideYear(o.name ?? "", p, titleYear, thresholdPoints, hasAnyExplicitYearInLadder)
+      ) {
+        continue;
+      }
+      mdMatches.push({ leg: o, parsed: p });
     }
   }
   const isDateLadder =
     parsedDateLegs >= 2 ||
-    meta?.thresholdPointsTruncated === true ||
-    meta?.hasDateBucketLadder === true;
+    meta?.hasDateBucketLadder === true ||
+    (meta?.thresholdPointsTruncated === true && parsedDateLegs >= 1);
   if (titleYear === null && coverageIncomplete && isDateLadder) {
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
   if (mdMatches.length === 0 && incompatibleMdMatches > 0) {
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
-  const hasExplicitYear = mdMatches.some((x) => x.year !== null);
+  const hasExplicitYear = mdMatches.some((x) => x.parsed.year !== null);
   let matches: T[];
   if (titleYear !== null && hasExplicitYear) {
-    matches = mdMatches.filter((x) => x.year === titleYear).map((x) => x.leg);
+    matches = mdMatches.filter((x) => x.parsed.year === titleYear).map((x) => x.leg);
     if (matches.length === 0) {
       return { leg: undefined, unresolvedExplicitYear: true, ambiguous: true };
     }

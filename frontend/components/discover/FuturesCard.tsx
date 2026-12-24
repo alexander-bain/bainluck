@@ -1575,7 +1575,7 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   const discoverCardMeta = (
     data as FeedFuturesData & {
       discover_card?: {
-        threshold_points?: Array<{ label?: string; probability?: number | null; movement?: number | null; source?: string | null }> | null;
+        threshold_points?: Array<{ label?: string; value?: number | null; probability?: number | null; movement?: number | null; source?: string | null }> | null;
         duplicate_date_month_days?: string[] | null;
         threshold_points_truncated?: boolean | null;
       } | null;
@@ -1602,6 +1602,7 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
     thresholdPointsTruncated: discoverCardMeta?.threshold_points_truncated ?? null,
     outcomeCount: data.outcome_count ?? null,
     hasDateBucketLadder: dateBucketCount >= 2,
+    thresholdPoints: thresholdPoints ?? null,
   };
   const unresolvedDateLeg = hasUnresolvedTitleDateLeg(allDateLegs, data.name, titleDateMeta);
   const explicitDateLeg = unresolvedDateLeg ? undefined : titleNamedDateLeg(allDateLegs, data.name, titleDateMeta);

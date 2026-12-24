@@ -1174,9 +1174,13 @@ def classify_discover_card_archetype(
     for _pt in threshold_points:
         if _pt.get("source") != "date_bucket":
             continue
-        _parsed = _parse_date_bucket(str(_pt.get("label") or ""))
+        _raw_label = str(_pt.get("label") or "")
+        _parsed = _parse_date_bucket(_raw_label)
         if _parsed is not None and _parsed[2] > 0:
             _mk = f"{_month_abbr[_parsed[1]]} {_parsed[2]}"
+            _month_day_counts[_mk] = _month_day_counts.get(_mk, 0) + 1
+        elif _parsed is not None and _parsed[2] == 0 and any(_w in _MONTHS for _w in re.findall(r"[a-z]+", _raw_label.lower())):
+            _mk = f"month:{_month_abbr[_parsed[1]]}"
             _month_day_counts[_mk] = _month_day_counts.get(_mk, 0) + 1
     duplicate_date_month_days = sorted(k for k, v in _month_day_counts.items() if v > 1)
 

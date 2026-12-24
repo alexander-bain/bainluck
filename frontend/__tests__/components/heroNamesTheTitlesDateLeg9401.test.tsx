@@ -462,4 +462,155 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     expect(renderCompact(monthOnly)).not.toContain("82%");
     expect(renderCompact({ ...monthOnly, name: "Will Ashfern premiere before April 15?" } as unknown as FeedFuturesData)).not.toContain("55%");
   });
+
+  test("month-only and year-only questions match exact rung or withhold, and numeric ladders stay clear", () => {
+    const monthPriced = {
+      id: 99020,
+      name: "Will Ashfern premiere before April 2030?",
+      category: "entertainment",
+      outcome_count: 5,
+      top_outcomes: [
+        { name: "Before October 2030", probability: 0.82 },
+        { name: "Before July 2030", probability: 0.55 },
+        { name: "Before June 2030", probability: 0.40 },
+      ],
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: [
+          { label: "Before January 2030", value: 20300100, probability: 0.15, source: "date_bucket" },
+          { label: "Before April 2030", value: 20300400, probability: 0.30, source: "date_bucket" },
+          { label: "Before June 2030", value: 20300600, probability: 0.40, source: "date_bucket" },
+          { label: "Before July 2030", value: 20300700, probability: 0.55, source: "date_bucket" },
+          { label: "Before October 2030", value: 20301000, probability: 0.82, source: "date_bucket" },
+        ],
+      },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(monthPriced)).toContain("30%");
+    expect(renderCompact(monthPriced)).not.toContain("55%");
+
+    const monthMissing = {
+      ...monthPriced,
+      id: 99021,
+      outcome_count: 4,
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: [
+          { label: "Before January 2030", value: 20300100, probability: 0.15, source: "date_bucket" },
+          { label: "Before June 2030", value: 20300600, probability: 0.40, source: "date_bucket" },
+          { label: "Before July 2030", value: 20300700, probability: 0.55, source: "date_bucket" },
+          { label: "Before October 2030", value: 20301000, probability: 0.82, source: "date_bucket" },
+        ],
+      },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(monthMissing)).not.toContain("55%");
+    expect(renderCompact(monthMissing)).not.toContain("82%");
+
+    const monthNull = {
+      ...monthPriced,
+      id: 99022,
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: [
+          { label: "Before January 2030", value: 20300100, probability: 0.15, source: "date_bucket" },
+          { label: "Before April 2030", value: 20300400, probability: null, source: "date_bucket" },
+          { label: "Before June 2030", value: 20300600, probability: 0.40, source: "date_bucket" },
+          { label: "Before July 2030", value: 20300700, probability: 0.55, source: "date_bucket" },
+          { label: "Before October 2030", value: 20301000, probability: 0.82, source: "date_bucket" },
+        ],
+      },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(monthNull)).not.toContain("55%");
+    expect(renderCompact(monthNull)).not.toContain("82%");
+
+    for (const prefix of ["Before ", ""]) {
+      const yrPts = [
+        { label: `${prefix}2029`, value: 20290100, probability: 0.15, source: "date_bucket" },
+        { label: `${prefix}2030`, value: 20300100, probability: 0.30, source: "date_bucket" },
+        { label: `${prefix}2031`, value: 20310100, probability: 0.40, source: "date_bucket" },
+        { label: `${prefix}2032`, value: 20320100, probability: 0.55, source: "date_bucket" },
+        { label: `${prefix}2033`, value: 20330100, probability: 0.82, source: "date_bucket" },
+      ];
+      const yrData = {
+        ...monthPriced,
+        id: 99023,
+        name: "Will Ashfern premiere before 2030?",
+        top_outcomes: yrPts.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability })),
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: yrPts },
+      } as unknown as FeedFuturesData;
+      expect(renderCompact(yrData)).toContain("30%");
+      const yrMissing = {
+        ...yrData,
+        outcome_count: 4,
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: yrPts.filter((r) => !r.label.includes("2030")) },
+      } as unknown as FeedFuturesData;
+      expect(renderCompact(yrMissing)).not.toContain("55%");
+      const yrNull = {
+        ...yrData,
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: yrPts.map((r) => (r.label.includes("2030") ? { ...r, probability: null } : r)) },
+      } as unknown as FeedFuturesData;
+      expect(renderCompact(yrNull)).not.toContain("55%");
+    }
+
+    // >12 numeric ladder mentioning "by 2030" must NOT withhold.
+    const numericPts = Array.from({ length: 13 }, (_, i) => ({
+      label: `Above ${(i + 1) * 10}`,
+      value: (i + 1) * 10,
+      probability: 0.5,
+      source: "threshold",
+    }));
+    const numericData = {
+      id: 99024,
+      name: "Will Harbor hit a record by 2030?",
+      category: "entertainment",
+      outcome_count: 13,
+      top_outcomes: [{ name: "Above 100", probability: 0.6 }],
+      discover_card: { suggested_format: "threshold_heatmap", threshold_points: numericPts, threshold_points_truncated: true },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(numericData)).toContain("50%");
+    expect(renderCompact(numericData)).toContain("Above 80");
+  });
+
+  test("yearless rung placed outside requested year is withheld on compact row", () => {
+    const basePts = [
+      { label: "March 10", value: 20300310, probability: 0.12, source: "date_bucket" },
+      { label: "January 15, 2031", value: 20310115, probability: 0.35, source: "date_bucket" },
+      { label: "June 1, 2031", value: 20310601, probability: 0.53, source: "date_bucket" },
+      { label: "August 1, 2031", value: 20310801, probability: 0.69, source: "date_bucket" },
+      { label: "December 1, 2031", value: 20311201, probability: 0.77, source: "date_bucket" },
+    ];
+    const mk = (pts: typeof basePts) =>
+      ({
+        id: 99030,
+        name: "Will Northern Clock premiere by March 10, 2031?",
+        category: "entertainment",
+        outcome_count: pts.length,
+        top_outcomes: pts.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability })),
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: pts },
+      }) as unknown as FeedFuturesData;
+
+    // Absent 2031 target -> withhold (never show March 10 at 12%)
+    expect(renderCompact(mk(basePts))).not.toContain("12%");
+    expect(renderCompact(mk(basePts))).not.toContain("77%");
+
+    // Chronological order check even when `value` is omitted
+    const noValPts = basePts.map(({ value: _v, ...rest }) => rest);
+    expect(renderCompact(mk(noValPts as typeof basePts))).not.toContain("12%");
+
+    // Incompatible strict 2031 option -> still withhold
+    const incompatPts = [
+      ...basePts.slice(0, 2),
+      { label: "Before March 10, 2031", value: 20310310, probability: 0.44, source: "date_bucket" },
+      ...basePts.slice(2),
+    ];
+    expect(renderCompact(mk(incompatPts))).not.toContain("12%");
+    expect(renderCompact(mk(incompatPts))).not.toContain("44%");
+
+    // Exact compatible 2031 option -> wins
+    const exactPts = [
+      ...basePts.slice(0, 2),
+      { label: "By March 10, 2031", value: 20310310, probability: 0.44, source: "date_bucket" },
+      ...basePts.slice(2),
+    ];
+    expect(renderCompact(mk(exactPts))).toContain("44%");
+  });
 });

@@ -885,14 +885,38 @@ _MONTHS_PATTERN = (
     r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
-_TITLE_DEADLINE_RE = re.compile(
-    rf"\b(on\s+or\s+before|prior\s+to|before|by|through)\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
+_PREPS_PATTERN = r"on\s+or\s+before|prior\s+to|before|by|through"
+_YEAR_TOKEN_PATTERN = r"(?:19|20)\d{2}"
+_MONTH_INDEX_MAP = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_TITLE_DEADLINE_DAY_RE = re.compile(
+    rf"\b({_PREPS_PATTERN})\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
     re.IGNORECASE,
 )
-_OUTCOME_DATE_RE = re.compile(
-    rf"^\s*(?:(on\s+or\s+before|prior\s+to|before|by|through)\s+)?({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{{4}}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+_TITLE_DEADLINE_MONTH_RE = re.compile(
+    rf"\b({_PREPS_PATTERN})\s+({_MONTHS_PATTERN})\.?(?:,?\s*({_YEAR_TOKEN_PATTERN}))?(?!\s+\d{{1,2}}\b)\b",
     re.IGNORECASE,
 )
+_TITLE_DEADLINE_YEAR_RE = re.compile(
+    rf"\b({_PREPS_PATTERN})\s+({_YEAR_TOKEN_PATTERN})\b",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_DAY_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{{4}}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_MONTH_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?({_MONTHS_PATTERN})\.?(?:\s*,?\s*({_YEAR_TOKEN_PATTERN}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_YEAR_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?({_YEAR_TOKEN_PATTERN})(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_TITLE_DEADLINE_RE = _TITLE_DEADLINE_DAY_RE
+_OUTCOME_DATE_RE = _OUTCOME_DATE_DAY_RE
 _INCLUSIVE_DEADLINE_QUALIFIERS = frozenset({"by", "on or before", "through", "or earlier", "or before"})
 _STRICT_DEADLINE_QUALIFIERS = frozenset({"before", "prior to"})
 _AMBIGUOUS_DATE_LEG: Mapping[str, Any] = {"__ambiguous_date_leg__": True}
@@ -939,6 +963,129 @@ def _month_day_key(month: str, day: str) -> str:
     return f"{month[:3].lower()} {int(day)}"
 
 
+def _parse_title_deadline(title: str | None) -> dict[str, Any] | None:
+    s = str(title or "")
+    m = _TITLE_DEADLINE_DAY_RE.search(s)
+    if m:
+        abbr = m.group(2)[:3].lower()
+        return {
+            "prep": m.group(1),
+            "key": _month_day_key(m.group(2), m.group(3)),
+            "month": _MONTH_INDEX_MAP.get(abbr, 0),
+            "day": int(m.group(3)),
+            "year": int(m.group(4)) if m.group(4) else None,
+        }
+    m = _TITLE_DEADLINE_MONTH_RE.search(s)
+    if m:
+        abbr = m.group(2)[:3].lower()
+        return {
+            "prep": m.group(1),
+            "key": f"month:{abbr}",
+            "month": _MONTH_INDEX_MAP.get(abbr, 0),
+            "day": 0,
+            "year": int(m.group(3)) if m.group(3) else None,
+        }
+    m = _TITLE_DEADLINE_YEAR_RE.search(s)
+    if m:
+        y = int(m.group(2))
+        return {
+            "prep": m.group(1),
+            "key": f"year:{y}",
+            "month": 0,
+            "day": 0,
+            "year": y,
+        }
+    return None
+
+
+def _parse_outcome_date(name: Any) -> dict[str, Any] | None:
+    s = str(name or "")
+    m = _OUTCOME_DATE_DAY_RE.match(s)
+    if m:
+        abbr = m.group(2)[:3].lower()
+        return {
+            "prep": m.group(1),
+            "tail": m.group(5),
+            "key": _month_day_key(m.group(2), m.group(3)),
+            "month": _MONTH_INDEX_MAP.get(abbr, 0),
+            "day": int(m.group(3)),
+            "year": int(m.group(4)) if m.group(4) else None,
+        }
+    m = _OUTCOME_DATE_MONTH_RE.match(s)
+    if m:
+        abbr = m.group(2)[:3].lower()
+        return {
+            "prep": m.group(1),
+            "tail": m.group(4),
+            "key": f"month:{abbr}",
+            "month": _MONTH_INDEX_MAP.get(abbr, 0),
+            "day": 0,
+            "year": int(m.group(3)) if m.group(3) else None,
+        }
+    m = _OUTCOME_DATE_YEAR_RE.match(s)
+    if m:
+        y = int(m.group(2))
+        return {
+            "prep": m.group(1),
+            "tail": m.group(3),
+            "key": f"year:{y}",
+            "month": 0,
+            "day": 0,
+            "year": y,
+        }
+    return None
+
+
+def _extract_value_date_tuple(value: Any) -> tuple[int, int, int] | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    if not math.isfinite(float(value)) or int(value) != value:
+        return None
+    iv = int(value)
+    if iv < 19000000 or iv > 21999999:
+        return None
+    return (iv // 10000, (iv % 10000) // 100, iv % 100)
+
+
+def _yearless_placed_outside_year(
+    label: str,
+    parsed: Mapping[str, Any],
+    title_year: int,
+    threshold_points: Sequence[Mapping[str, Any]] | None,
+    has_any_explicit_year_in_ladder: bool,
+) -> bool:
+    if not threshold_points:
+        return False
+    norm = label.strip().lower()
+    ci = -1
+    for idx, pt in enumerate(threshold_points):
+        if isinstance(pt, Mapping) and str(pt.get("label") or "").strip().lower() == norm:
+            ci = idx
+            break
+    if ci < 0:
+        return False
+    pt_val = _extract_value_date_tuple(threshold_points[ci].get("value"))
+    if has_any_explicit_year_in_ladder and pt_val is not None and pt_val[0] != title_year:
+        return True
+    cand_tuple = (title_year, int(parsed["month"]), int(parsed["day"]))
+    for oi, other in enumerate(threshold_points):
+        if oi == ci or not isinstance(other, Mapping):
+            continue
+        other_parsed = _parse_outcome_date(other.get("label"))
+        other_tuple: tuple[int, int, int] | None = None
+        if other_parsed is not None and other_parsed["year"] is not None:
+            other_tuple = (int(other_parsed["year"]), int(other_parsed["month"]), int(other_parsed["day"]))
+        elif has_any_explicit_year_in_ladder:
+            other_tuple = _extract_value_date_tuple(other.get("value"))
+        if other_tuple is None:
+            continue
+        if oi < ci and other_tuple > cand_tuple:
+            return True
+        if oi > ci and other_tuple < cand_tuple:
+            return True
+    return False
+
+
 def _title_named_date_leg(
     outcomes: Sequence[Mapping[str, Any]],
     title: str | None,
@@ -946,9 +1093,13 @@ def _title_named_date_leg(
     *,
     outcome_count: int | None = None,
 ) -> Mapping[str, Any] | None:
-    named = _TITLE_DEADLINE_RE.search(str(title or ""))
-    if not named:
+    named = _parse_title_deadline(title)
+    if not named or not named.get("prep"):
         return None
+    raw_pts = discover_card.get("threshold_points") if isinstance(discover_card, Mapping) else None
+    threshold_points: Sequence[Mapping[str, Any]] | None = (
+        raw_pts if isinstance(raw_pts, (list, tuple)) else None
+    )
     candidates: list[Mapping[str, Any]] = []
     seen_keys: set[str] = set()
     for outcome in outcomes:
@@ -956,23 +1107,21 @@ def _title_named_date_leg(
         if o_name:
             seen_keys.add(o_name.lower())
         candidates.append(outcome)
-    if isinstance(discover_card, Mapping):
-        raw_pts = discover_card.get("threshold_points")
-        if isinstance(raw_pts, (list, tuple)):
-            for pt in raw_pts:
-                if not isinstance(pt, Mapping):
-                    continue
-                p_label = str(pt.get("label") or "").strip()
-                if not p_label:
-                    continue
-                p_key = p_label.lower()
-                if p_key in seen_keys:
-                    continue
-                seen_keys.add(p_key)
-                candidates.append({"name": p_label, "probability": pt.get("probability")})
-    title_prep = " ".join(named.group(1).lower().split())
-    key = _month_day_key(named.group(2), named.group(3))
-    title_year = int(named.group(4)) if named.group(4) else None
+    if threshold_points:
+        for pt in threshold_points:
+            if not isinstance(pt, Mapping):
+                continue
+            p_label = str(pt.get("label") or "").strip()
+            if not p_label:
+                continue
+            p_key = p_label.lower()
+            if p_key in seen_keys:
+                continue
+            seen_keys.add(p_key)
+            candidates.append({"name": p_label, "probability": pt.get("probability")})
+    title_prep = " ".join(str(named["prep"]).lower().split())
+    key = str(named["key"])
+    title_year: int | None = named["year"]
     dup_md_raw = discover_card.get("duplicate_date_month_days") if isinstance(discover_card, Mapping) else None
     has_dup_md_meta = isinstance(dup_md_raw, (list, tuple))
     if (
@@ -985,11 +1134,10 @@ def _title_named_date_leg(
         isinstance(discover_card, Mapping) and discover_card.get("threshold_points_truncated") is True
     )
     has_date_bucket_ladder = bool(
-        isinstance(discover_card, Mapping)
-        and isinstance(discover_card.get("threshold_points"), (list, tuple))
+        threshold_points
         and sum(
             1
-            for pt in discover_card["threshold_points"]
+            for pt in threshold_points
             if isinstance(pt, Mapping) and pt.get("source") == "date_bucket"
         ) >= 2
     )
@@ -1001,21 +1149,34 @@ def _title_named_date_leg(
         and not isinstance(outcome_count, bool)
         and outcome_count > len(candidates)
     )
+    has_any_explicit_year_in_ladder = any(
+        (p := _parse_outcome_date(c.get("name") or c.get("label"))) is not None and p["year"] is not None
+        for c in candidates
+    )
     md_matches: list[tuple[Mapping[str, Any], int | None]] = []
     parsed_date_legs = 0
     incompatible_md_matches = 0
     for candidate in candidates:
-        m = _OUTCOME_DATE_RE.match(str(candidate.get("name") or candidate.get("label") or ""))
-        if not m:
+        cand_label = str(candidate.get("name") or candidate.get("label") or "")
+        p = _parse_outcome_date(cand_label)
+        if not p:
             continue
         parsed_date_legs += 1
-        if _month_day_key(m.group(2), m.group(3)) == key:
-            if not _qualifiers_compatible(title_prep, m.group(1), m.group(5)):
+        if p["key"] == key:
+            if not _qualifiers_compatible(title_prep, p["prep"], p["tail"]):
                 incompatible_md_matches += 1
                 continue
-            cand_year = int(m.group(4)) if m.group(4) else None
+            cand_year = p["year"]
+            if (
+                title_year is not None
+                and cand_year is None
+                and _yearless_placed_outside_year(
+                    cand_label, p, title_year, threshold_points, has_any_explicit_year_in_ladder
+                )
+            ):
+                continue
             md_matches.append((candidate, cand_year))
-    is_date_ladder = parsed_date_legs >= 2 or is_truncated or has_date_bucket_ladder
+    is_date_ladder = parsed_date_legs >= 2 or has_date_bucket_ladder or (is_truncated and parsed_date_legs >= 1)
     if title_year is None and coverage_incomplete and is_date_ladder:
         return _AMBIGUOUS_DATE_LEG
     if not md_matches and incompatible_md_matches > 0:
