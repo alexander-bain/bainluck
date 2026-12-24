@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.routes.admin_utils import require_owner_account
-from app.services import get_db, get_db_rw
+from app.services import friends_round_service, get_db, get_db_rw
 from app.services.grader_invites import (
     Invite,
     InviteNotFound,
@@ -35,13 +35,15 @@ class InviteSwitchIn(BaseModel):
     active: bool
 
 
-def _shown(invite: Invite) -> dict:
+def _shown(invite: Invite, joined: dict[str, int] | None = None) -> dict:
     return {
         "id": invite["id"],
         "label": invite["label"],
         "link": invite_link(invite),
         "active": invite["active"],
         "created_at": invite["created_at"],
+        # How many accounts came in by this link. None when that is not known.
+        "joined": None if joined is None else joined.get(invite["id"], 0),
     }
 
 
@@ -58,7 +60,8 @@ async def list_grader_invites(
         raise HTTPException(
             status_code=503, detail="The links could not be read just now."
         ) from exc
-    return {"invites": [_shown(i) for i in reversed(invites)]}
+    joined = await friends_round_service.joined_by_link(db)
+    return {"invites": [_shown(i, joined) for i in reversed(invites)]}
 
 
 @router.post("/grader-invites", status_code=201)
@@ -76,7 +79,7 @@ async def create_grader_invite(
     except InviteRefused as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
-        return _shown(await create_invite(db, label, owner_id=owner_id))
+        return _shown(await create_invite(db, label, owner_id=owner_id), {})
     except InviteRefused as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except InvitesUnavailable as exc:

@@ -16,7 +16,7 @@ from app.routes.admin_utils import (
     account_user_id,
     require_owner_account,
 )
-from app.services import get_db, get_db_rw
+from app.services import friends_round_service, get_db, get_db_rw, pick_results
 from app.services.taste_arena_service import (
     DurableWriteError,
     MAX_RATE_CENTS,
@@ -114,13 +114,11 @@ async def arena_submit_turn(
     db: AsyncSession = Depends(get_db_rw),
 ):
     _check_admin_secret(request=request, min_level="labeler")
-    uid, email, display_name, level = _caller_identity(request)
+    uid, _email, _display_name, level = _caller_identity(request)
     try:
         return await submit_duel_turn(
             db,
             user_id=uid,
-            user_email=email,
-            user_display_name=display_name,
             level=level,
             duel_id=body.duel_id,
             card_a_id=body.card_a_id,
@@ -154,6 +152,17 @@ async def arena_undo_last_turn(
     if restored is None:
         raise HTTPException(status_code=404, detail="No previous duel to go back to")
     return restored
+
+
+@router.get("/results")
+async def arena_pick_results(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """What Alex, friends and family, and everyone picked. Public cards only (#16556)."""
+    _check_admin_secret(request=request)
+    results = await pick_results.load_results(db)
+    return {**results, "cards": await friends_round_service.cards_ready()}
 
 
 @router.get("/owner/overview")

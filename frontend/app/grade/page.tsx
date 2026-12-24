@@ -13,15 +13,15 @@
  * stored, inert (no taps, no swipes, no interaction events).
  */
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState, type ComponentProps } from "react";
 import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
-import TasteArenaPage from "@/app/grade/arena/page";
-import UnifiedLabelPage from "@/app/grade/label/page";
-import DiscoverCard from "@/components/DiscoverCard";
+import FriendsRound, { RoundLoading } from "@/components/grade/FriendsRound";
+import type DiscoverCardView from "@/components/DiscoverCard";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
@@ -51,6 +51,11 @@ import {
   normalizeMorningError,
 } from "@/lib/ranking/pairSession";
 
+// Only the older screens need these two, and they are most of the page's weight. A
+// friend on a phone never downloads them.
+const UnifiedLabelPage = dynamic(() => import("@/app/grade/label/page"));
+const DiscoverCard = dynamic<ComponentProps<typeof DiscoverCardView>>(() => import("@/components/DiscoverCard"));
+
 const GRADER_KEY = "bainluck_grader_name";
 const KID_KEY = "bainluck_grader_kid";
 
@@ -66,7 +71,7 @@ export default function GradePage() {
     return () => setDiscoverLearningGate(null);
   }, []);
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<RoundLoading />}>
       <GradeEntryRouter />
     </Suspense>
   );
@@ -82,7 +87,8 @@ function GradeEntryRouter() {
   const params = new URLSearchParams(combinedSearch);
   // Explicit morning-deck links (`?morning=1`, `?slate=...`, `?set=...`) keep
   // opening the morning card grade screen; `?classic=1` opens the legacy
-  // labeling inbox; default `/grade` opens Taste Arena directly.
+  // labeling inbox. `/grade` itself is the friends-and-family round (#16556).
+  // Taste Arena, with private sets and helpers' pay, is at `/grade/arena`.
   const showMorningRoutine = Boolean(
     slateFromSearch(combinedSearch) ||
       setFromSearch(combinedSearch) ||
@@ -104,7 +110,7 @@ function GradeEntryRouter() {
       </>
     );
   }
-  return <TasteArenaPage />;
+  return <FriendsRound />;
 }
 
 function TasteArenaEntryPill() {

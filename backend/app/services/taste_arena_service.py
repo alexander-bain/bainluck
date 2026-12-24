@@ -2675,8 +2675,6 @@ async def submit_duel_turn(
     db: AsyncSession,
     *,
     user_id: int,
-    user_email: str,
-    user_display_name: str,
     level: str,
     duel_id: str,
     card_a_id: int,
@@ -2773,7 +2771,6 @@ async def submit_duel_turn(
 
     config = await load_config(db)
     rate_cents = _rate_for_user(config, user_id, level)
-    grader_name = (user_display_name or user_email or f"user_{user_id}").strip()[:40]
 
     async with _get_user_lock(user_id):
         for _attempt in range(_CAS_MAX_RETRIES):
@@ -3074,6 +3071,8 @@ async def submit_duel_turn(
             served_card_payload = {
                 "duel_id": duel_id,
                 "user_id": int(user_id),
+                "grader_id": int(user_id),
+                "audience": "alex" if level == "owner" else "helpers",
                 "card_a_id": int(card_a_id),
                 "card_b_id": int(card_b_id),
                 "card_a_title": str(card_a["title"])[:160],
@@ -3116,7 +3115,7 @@ async def submit_duel_turn(
                 grade_row = build_ranking_grade(
                     slate_id=duel_id[:64],
                     surface=TASTE_ARENA_SURFACE,
-                    grader=grader_name,
+                    grader=f"user:{int(user_id)}",
                     expert=level in ("admin", "owner"),
                     position=1,
                     item_key=f"{card_a_id}:{card_b_id}"[:120],

@@ -14,12 +14,13 @@ import InviteLinks from "@/components/admin/InviteLinks";
 
 const URL_BASE = "/api/admin/grader-invites";
 const link = (code: string) => `https://www.bainluck.com/grade#invite=${code}`;
-const invite = (id: string, label: string, active = true) => ({
+const invite = (id: string, label: string, active = true, joined: number | null = null) => ({
   id,
   label,
   link: link(`code-${id}`),
   active,
   created_at: "2025-01-10T20:00:00+00:00",
+  joined,
 });
 
 let calls: { method: string; path: string; body: unknown }[] = [];
@@ -59,7 +60,7 @@ const open = async () => {
 beforeEach(() => {
   calls = [];
   respond = (method, path, body) => {
-    if (method === "GET") return { json: { invites: [invite("b", "Family group chat"), invite("a", "Mom")] } };
+    if (method === "GET") return { json: { invites: [invite("b", "Family group chat", true, 6), invite("a", "Mom", true, 1)] } };
     if (method === "POST") return { status: 201, json: invite("c", String(body.label)) };
     return { json: { ...invite("a", "Mom"), active: body.active } };
   };
@@ -94,6 +95,22 @@ it("leaves the switch where it was when the server did not save it, and says so"
   await press(switchFor("Mom"));
   expect(isOn("Mom")).toBe("true");
   expect(text()).toContain("Mom is still on. The switch was not saved. Try again in a moment.");
+});
+
+it("says how many joined by each link, and keeps the count when a switch answers without one", async () => {
+  await open();
+  const rowOf = (label: string) => switchFor(label)?.closest("tr")?.textContent;
+  expect(rowOf("Family group chat")).toContain("Joined: 6");
+  await press(switchFor("Mom"));
+  expect(isOn("Mom")).toBe("false");
+  expect(rowOf("Mom")).toContain("Joined: 1");
+});
+
+it("never calls a count it could not read zero", async () => {
+  respond = () => ({ json: { invites: [invite("a", "Mom", true, null)] } });
+  await open();
+  expect(text()).toContain("Joined: Not known");
+  expect(text()).not.toContain("Joined: 0");
 });
 
 it("makes a named link that shows up at once, and shows the server's reason when it will not", async () => {

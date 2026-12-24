@@ -552,3 +552,86 @@ async def test_deleting_an_account_that_has_nothing_still_works(db):
     assert (
         await db.execute(select(m.User).where(m.User.id == user.id))
     ).scalar_one_or_none() is None
+
+
+async def test_a_players_picks_stay_and_lead_back_to_nobody_16556(db):
+    """An Arena or friends-and-family pick names its player in two ways: the grader,
+    and the account number inside the saved card. A round also names the link it came
+    by, whose label can be somebody's name. The vote stays. All three go, and so do
+    the person's rounds and Arena profile. Somebody else's picks are not touched.
+    """
+    from datetime import UTC, datetime
+
+    import app.models.models as m
+    from app.services import friends_round_service, taste_arena_service
+
+    surface = taste_arena_service.TASTE_ARENA_SURFACE
+    people = {}
+    for label in ("player", "friend"):
+        user_id, tag = await _account_with_everything(db, label)
+        people[label] = (user_id, tag)
+        for n in (1, 2):
+            card = {
+                "user_id": user_id,
+                "grader_id": user_id,
+                "invite_id": f"invite-{tag}",
+                "verdict": "a_better",
+            }
+            db.add(
+                m.RankingGrade(
+                    slate_id=f"{tag}-{n}", surface=surface, grader=f"user:{user_id}",
+                    expert=False, position=1, item_key="1:2", grade="interesting",
+                    served_card_json=card,
+                )
+            )
+        for identity in (
+            friends_round_service.identity(user_id),
+            taste_arena_service.profile_identity(user_id),
+        ):
+            db.add(
+                m.DurableStateSnapshot(
+                    identity=identity, schema_version="v1", generation=1,
+                    generated_at=datetime.now(UTC), payload={}, checksum="x",
+                    complete=True, source="test",
+                )
+            )
+    await db.commit()
+
+    async def left_of(label):
+        user_id, tag = people[label]
+        picks = (
+            await db.execute(
+                select(m.RankingGrade.grader, m.RankingGrade.served_card_json)
+                .where(m.RankingGrade.slate_id.in_([f"{tag}-1", f"{tag}-2"]))
+            )
+        ).all()
+        documents = (
+            await db.execute(
+                text(
+                    "SELECT count(*) FROM durable_state_snapshots "
+                    "WHERE identity LIKE '%-round:' || CAST(:u AS text) "
+                    "OR identity LIKE 'taste-arena-profile:' || CAST(:u AS text)"
+                ),
+                {"u": str(user_id)},
+            )
+        ).scalar()
+        return picks, documents
+
+    before, documents = await left_of("friend")
+    assert (len(before), documents) == (2, 2), "the fixture saved nothing to protect"
+
+    user_id, tag = people["player"]
+    await _delete_account(db, user_id)
+
+    picks, documents = await left_of("player")
+    assert documents == 0, "the person's rounds or Arena profile survived"
+    assert [card["verdict"] for _g, card in picks] == ["a_better"] * 2
+    assert all(grader.startswith("deleted:") for grader, _c in picks)
+    # The two picks still belong to one person, whom no number leads back to.
+    (stand_in,) = {card["user_id"] for _g, card in picks}
+    assert {card["grader_id"] for _g, card in picks} == {stand_in}
+    assert isinstance(stand_in, int) and stand_in != user_id
+    assert str(user_id) not in {grader.split(":")[-1] for grader, _c in picks}
+    assert not any("invite_id" in card for _g, card in picks)
+
+    assert await left_of("friend") == (before, 2), "somebody else's picks changed"

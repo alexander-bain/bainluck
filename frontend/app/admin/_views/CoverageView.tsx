@@ -6,6 +6,7 @@ import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
 import PageHeader from "@/components/admin/PageHeader";
+import PickResults from "@/components/admin/PickResults";
 
 const VERDICT_COLORS: Record<string, string> = {
   love: "bg-accent-live",
@@ -380,7 +381,9 @@ export default function CoverageView() {
 
   return (
     <div className="space-y-6 max-w-5xl">
-      <div className="flex items-center justify-between flex-wrap gap-2">
+      <PickResults />
+
+      <div className="flex items-center justify-between flex-wrap gap-2 border-t border-surface-border pt-6">
         <PageHeader
           as="h2"
           question="Have we graded enough of everything?"

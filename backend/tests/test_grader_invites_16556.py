@@ -16,7 +16,7 @@ import pytest
 
 from app.main import app
 from app.routes import admin_utils
-from app.services import get_db, get_db_rw, grader_invites
+from app.services import friends_round_service, get_db, get_db_rw, grader_invites
 from app.services.durable_snapshots import STATUS_CAS_MISS, STATUS_ERROR, STATUS_OK
 from app.utils.durable_state import MISSING, OK, UNAVAILABLE, EnvelopeRead
 
@@ -131,6 +131,21 @@ async def test_the_owner_makes_labeled_links_and_sees_the_newest_first(client):
         assert page == "https://www.bainluck.com/grade"
         # Long and random enough that nobody guesses one, and never the id.
         assert len(code) >= 22 and invite["id"] not in code
+
+
+@pytest.mark.asyncio
+async def test_each_link_says_how_many_joined_by_it(client, monkeypatch):
+    mom, chat = await make(client, "Mom"), await make(client, "Family group chat")
+    # There is no real database here, so the count fails. The links are still shown,
+    # and a count that is not known is never a zero.
+    assert [i["joined"] for i in await listed(client)] == [None, None]
+
+    async def joined_by_link(_db):
+        return {mom["id"]: 3}
+
+    monkeypatch.setattr(friends_round_service, "joined_by_link", joined_by_link)
+    counts = {i["id"]: i["joined"] for i in await listed(client)}
+    assert counts == {mom["id"]: 3, chat["id"]: 0}
 
 
 @pytest.mark.asyncio

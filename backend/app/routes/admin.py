@@ -88,6 +88,7 @@ class AccessLevelUpdateIn(BaseModel):
 
 _CANONICAL_ACCESS_LEVELS: dict[str, str] = {
     "reader": "reader",
+    "friend": "friend",
     "labeler": "labeler",
     "admin": "admin",
     "owner": "owner",

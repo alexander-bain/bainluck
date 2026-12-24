@@ -78,7 +78,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     mockSearchString = "";
   });
 
-  test("/grade opens Taste Arena by default with Classic Inbox link, /grade?classic=1 opens the inbox, and /grade?morning=1 opens Who's grading?", async () => {
+  test("/grade opens the friends-and-family round, /grade?classic=1 opens the inbox, and /grade?morning=1 opens Who's grading?", async () => {
     mockAuthState = {
       secret: "tok-labeler",
       mode: "account",
@@ -211,10 +211,11 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     });
     await flushEffects();
 
-    // Bare /grade now opens Taste Arena by default with a 1-click Classic Inbox link.
-    expect(container.textContent).toContain("Taste Arena");
-    expect(container.querySelector('[data-testid="classic-inbox-link"]')?.getAttribute("href")).toBe("/grade/label");
-    expect(container.textContent).toContain("Default Card A");
+    // #16556: bare /grade is the friends-and-family round, which asks for a link. Taste
+    // Arena, with its inbox link and pay, is at /grade/arena and never loads from here.
+    expect(container.textContent).toContain("This page opens with a link");
+    expect(container.querySelector('[data-testid="classic-inbox-link"]')).toBeNull();
+    expect(requestedUrls).toEqual([]);
 
     // Explicit `/grade?classic=1` keeps opening the legacy labeling inbox.
     mockSearchString = "classic=1";
