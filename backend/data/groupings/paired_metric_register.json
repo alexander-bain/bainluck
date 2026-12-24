@@ -1484,6 +1484,90 @@
         }
       ],
       "blend_authority": "server:futures_source_merge.blend_with_verdict"
+    },
+    "award-shows-2027-best-picture-globes": {
+      "set_id": "award-shows-2027-best-picture-globes",
+      "category": "entertainment",
+      "kicker": "BEST PICTURE 2027 · ACROSS THE SHOWS",
+      "title": "Best Picture: the Golden Globes beside the Oscars",
+      "subtitle": "The Golden Globes give this award twice, to a drama and to a musical or comedy.",
+      "selection_rule": "films_of_the_other_set_in_the_running_at_both_shows",
+      "entries_from": "oscars-2027-best-picture",
+      "compares_shows": true,
+      "min_paired_entries": 2,
+      "award": "Best Picture",
+      "stage_1_show": "the Golden Globes",
+      "stage_2_show": "the Oscars",
+      "stage_1_label": "Globes",
+      "stage_2_label": "Oscars",
+      "stage_1_settled_yes_label": "Won",
+      "stage_1_settled_no_label": "Did not win",
+      "stage_1_market": {
+        "id": 70160308,
+        "source": "kalshi",
+        "name": "Golden Globe Winner: Best Motion Picture - Drama"
+      },
+      "stage_2_market": {
+        "id": 6173044,
+        "source": "kalshi",
+        "name": "Oscar Winner: Best Picture"
+      },
+      "market_links": [
+        {
+          "id": 6173044,
+          "label": "Oscars"
+        },
+        {
+          "id": 70160308,
+          "label": "Golden Globes: Drama"
+        },
+        {
+          "id": 70160312,
+          "label": "Golden Globes: Musical or Comedy"
+        }
+      ],
+      "stage_1_settled": false,
+      "never_blend": true
+    },
+    "award-shows-2027-best-picture-critics": {
+      "set_id": "award-shows-2027-best-picture-critics",
+      "category": "entertainment",
+      "kicker": "BEST PICTURE 2027 · ACROSS THE SHOWS",
+      "title": "Best Picture: the Critics Choice Awards beside the Oscars",
+      "subtitle": "Each film's chance to win at each show.",
+      "selection_rule": "films_of_the_other_set_in_the_running_at_both_shows",
+      "entries_from": "oscars-2027-best-picture",
+      "compares_shows": true,
+      "min_paired_entries": 2,
+      "award": "Best Picture",
+      "stage_1_show": "the Critics Choice Awards",
+      "stage_2_show": "the Oscars",
+      "stage_1_label": "Critics",
+      "stage_2_label": "Oscars",
+      "stage_1_settled_yes_label": "Won",
+      "stage_1_settled_no_label": "Did not win",
+      "stage_1_market": {
+        "id": 65536307,
+        "source": "kalshi",
+        "name": "Critics Choice Awards: Best Picture"
+      },
+      "stage_2_market": {
+        "id": 6173044,
+        "source": "kalshi",
+        "name": "Oscar Winner: Best Picture"
+      },
+      "market_links": [
+        {
+          "id": 6173044,
+          "label": "Oscars"
+        },
+        {
+          "id": 65536307,
+          "label": "Critics Choice"
+        }
+      ],
+      "stage_1_settled": false,
+      "never_blend": true
     }
   }
 }
