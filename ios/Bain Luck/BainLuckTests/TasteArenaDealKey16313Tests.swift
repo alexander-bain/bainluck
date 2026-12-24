@@ -231,7 +231,59 @@ final class TasteArenaDealKey16313Tests: XCTestCase {
         XCTAssertEqual(second.currentDuel?.duelId, "pair_3")
     }
 
+    /// The result screen counts the pair it shows. It used to say "48 of 50 answered" until Next.
+    func testASavedPairIsCountedBeforeNextAndOnlyOnce() async {
+        let server = ArenaServer16313(pairsLeft: 2)
+        let screen = server.openArena()
+        await screen.loadInitial()
+        XCTAssertEqual(progress(on: screen), [0, 4, 4])
+
+        await screen.submitVerdict("a_better")
+        XCTAssertNotNil(screen.turnResult)
+        XCTAssertEqual(progress(on: screen), [2, 4, nil], "what is left to pair is not known before the next deal")
+
+        await screen.goBackToPreviousDuel()
+        await screen.submitVerdict("b_better")
+        XCTAssertEqual(progress(on: screen), [2, 4, nil], "a changed pick is the same pair")
+
+        await screen.loadNextDuel()
+        XCTAssertEqual(progress(on: screen), [2, 4, 2])
+        server.saveReplies.loseNext()
+        await screen.submitVerdict("a_better")
+        XCTAssertNotNil(screen.errorMessage)
+        XCTAssertEqual(progress(on: screen), [2, 4, 2], "nothing is counted before a save is confirmed")
+
+        await screen.submitVerdict("a_better")
+        XCTAssertEqual(progress(on: screen), [4, 4, nil])
+        XCTAssertNotNil(screen.turnResult)
+        XCTAssertEqual(screen.currentDuel?.deck?.mode, "staged_wave", "the result stays on screen until Next")
+        XCTAssertEqual(screen.currentDuel?.deck?.waveComplete, false)
+        XCTAssertEqual(server.answered, ["pair_1", "pair_2"])
+
+        await screen.loadNextDuel()
+        XCTAssertEqual(screen.currentDuel?.deck?.mode, "wave_complete")
+        await screen.goBackToPreviousDuel()
+        XCTAssertEqual(progress(on: screen), [4, 4, nil], "Back shows the saved pair with its count")
+    }
+
+    /// Practice has no wave to count.
+    func testAPracticePairHasNoCountToMove() async {
+        let server = ArenaServer16313(pairsLeft: nil)
+        let screen = server.openArena()
+        await screen.loadInitial()
+        let dealt = screen.currentDuel?.deck
+        await screen.submitVerdict("a_better")
+        XCTAssertNotNil(screen.turnResult)
+        XCTAssertEqual(screen.currentDuel?.deck, dealt)
+    }
+
     // MARK: Steps
+
+    /// Answered, all, and left to pair, as the bar above the cards reads them.
+    private func progress(on screen: TasteArenaViewModel) -> [Int?] {
+        let deck = screen.currentDuel?.deck
+        return [deck?.answeredCards, deck?.totalCards, deck?.remainingCards]
+    }
 
     /// Answers the first pair. The server saves the answer and only its reply waits. Then
     /// Done is tapped.
@@ -424,12 +476,12 @@ private final class ArenaServer16313 {
             waveLabel: pairsLeft == nil ? nil : "Wave 21",
             batchId: nil,
             batchLabel: pairsLeft == nil ? "Open Practice · Live Markets" : "Wave 21 · Discover",
-            completedCards: nil,
-            answeredCards: nil,
+            completedCards: pairsLeft.map { _ in answered.count * 2 },
+            answeredCards: pairsLeft.map { _ in answered.count * 2 },
             offeredUnansweredCards: nil,
             unpairedCards: nil,
-            totalCards: nil,
-            remainingCards: nil,
+            totalCards: pairsLeft.map { $0 * 2 },
+            remainingCards: pairsLeft.map { ($0 - answered.count) * 2 },
             allAnswered: nil,
             noPairsAvailable: nil,
             waveComplete: mode == "wave_complete"

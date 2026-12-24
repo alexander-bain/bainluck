@@ -335,6 +335,7 @@ final class TasteArenaViewModel: ObservableObject {
         submitGeneration &+= 1
         let targetGen = submitGeneration
         let targetDuelId = duel.duelId
+        let isFirstSave = turnResult == nil
         selectedVerdict = verdict
         submitting = true
         errorMessage = nil
@@ -354,6 +355,13 @@ final class TasteArenaViewModel: ObservableObject {
         do {
             let response = try await submitTurn(payload)
             guard submitGeneration == targetGen, activeDuelId == targetDuelId else { return }
+            // The count moves with the save and not with Next. A changed pick was counted before (#16313).
+            let saved = isFirstSave
+                ? TasteArenaNextDuelResponse(
+                    duelId: duel.duelId, cardA: duel.cardA, cardB: duel.cardB, deck: duel.deck?.afterSavingAPair()
+                )
+                : duel
+            currentDuel = saved
             turnResult = response
             clover = response.cloverState
             wallet = response.wallet
@@ -364,7 +372,7 @@ final class TasteArenaViewModel: ObservableObject {
             priorVerdict = verdict
             hasPreviousDuel = true
             previousTurn = TasteArenaCompletedSnapshot(
-                duel: duel,
+                duel: saved,
                 guessA: guessA,
                 guessB: guessB,
                 selectedTags: selectedTags,

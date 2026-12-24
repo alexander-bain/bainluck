@@ -55,6 +55,18 @@ describe("the app's Arena pairs are never lost", () => {
     expect(between(model, "func submitVerdict(", "func loadOwnerOverview()")).not.toMatch(/DealKey/);
   });
 
+  it("counts a pair when its save is confirmed, once, and names no number it does not know", () => {
+    const save = between(model, "func submitVerdict(", "func loadOwnerOverview()");
+    expect(save).toContain("let isFirstSave = turnResult == nil");
+    const confirmed = save.indexOf("guard submitGeneration == targetGen, activeDuelId == targetDuelId");
+    expect(save.indexOf("deck: duel.deck?.afterSavingAPair()")).toBeGreaterThan(confirmed);
+    expect(save.match(/afterSavingAPair\(\)/g)).toHaveLength(1);
+    const after = between(read("Models/TasteArenaModels.swift"), "func afterSavingAPair()", "struct TasteArenaNextDuelResponse");
+    for (const unknown of ["remainingCards", "unpairedCards", "offeredUnansweredCards"]) {
+      expect(after).toContain(`${unknown}: nil`);
+    }
+  });
+
   it("tells the model when Done or a swipe closes the screen", () => {
     expect(between(model, "func screenClosed()", "func startFreePlay()")).toContain("nextDuelGeneration &+= 1");
     expect(view).toMatch(/Button\("Done"\) \{\s+model\.screenClosed\(\)\s+dismiss\(\)/);
