@@ -4889,37 +4889,6 @@ async def _backfill_box_scores(
     return stats
 
 
-#: The scheduled run's share of the 300 s hard limit (`task_time_limit`). With the
-#: 70 s of the page below and one slow ESPN read after each, it ends in time.
-_SCHEDULED_BOX_SCORE_SECONDS = 140
-
-
-async def _backfill_box_scores_scheduled(limit: int, priority_calibration: bool):
-    """The score job as the schedule runs it (#980).
-
-    First one small page of old finals still stored 0 to 0, then the ordinary
-    pass. The page goes first because it is the bounded one: it asks about at most
-    50 games, and once they are answered it costs one query.
-    """
-    from app.tasks.zero_final_recheck import recheck_zero_finals
-
-    zero_finals = await recheck_zero_finals()
-    stats = await _backfill_box_scores(
-        limit=limit,
-        priority_calibration=priority_calibration,
-        max_seconds=_SCHEDULED_BOX_SCORE_SECONDS,
-    )
-    stats["zero_finals"] = zero_finals
-    logger.info(
-        "Box score backfill: %d checked, %d box scores stored, %d scores filled, "
-        "%d with nothing at ESPN, %d ESPN did not answer, %d errors, stopped on time=%s",
-        stats["checked"], stats["fetched"], stats["scores_backfilled"],
-        stats["skipped_no_data"], stats.get("authority_dark", 0), stats["errors"],
-        bool(stats.get("stopped_on_time")),
-    )
-    return stats
-
-
 async def _backfill_espn_ids(limit: int = 1000):
     """Backfill ESPN IDs on completed events that don't have one.
 

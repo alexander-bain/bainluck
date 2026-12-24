@@ -2739,8 +2739,8 @@ def cleanup_bad_espn_matches(self):
 def backfill_box_scores(self, limit: int = 100, priority_calibration: bool = False):
     """Fetch ESPN box scores for completed events missing box_score_data, after
     one small page of old finals still stored 0 to 0 (#980)."""
-    from app.tasks.espn_sync import _backfill_box_scores_scheduled
-    return _tracked_run("backfill_box_scores", _backfill_box_scores_scheduled(limit=limit, priority_calibration=priority_calibration))
+    from app.tasks.zero_final_recheck import run_scheduled_score_job
+    return _tracked_run("backfill_box_scores", run_scheduled_score_job(limit=limit, priority_calibration=priority_calibration))
 
 
 @celery_app.task(bind=True, name="app.tasks.backfill_espn_ids")

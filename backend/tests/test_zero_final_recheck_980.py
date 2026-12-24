@@ -6,6 +6,7 @@ in-memory table that reads their binds; the guards are the attended repair's own
 ESPN. Made-up clubs.
 """
 
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -334,12 +335,33 @@ async def test_the_schedule_runs_both_and_reports_them_apart(monkeypatch):
 
     monkeypatch.setattr(zf, "recheck_zero_finals", _page)
     monkeypatch.setattr(espn_sync, "_backfill_box_scores", _job)
-    stats = await espn_sync._backfill_box_scores_scheduled(500, True)
+    stats = await zf.run_scheduled_score_job(500, True)
     assert stats["zero_finals"] == {"corrected": 3}
     assert stats["kw"] == {
         "limit": 500,
         "priority_calibration": True,
-        "max_seconds": espn_sync._SCHEDULED_BOX_SCORE_SECONDS,
+        "max_seconds": zf.SCHEDULED_BOX_SCORE_SECONDS,
     }
     # Both budgets and one slow read after each fit under the 300 s hard limit.
-    assert espn_sync._SCHEDULED_BOX_SCORE_SECONDS + zf.ZERO_FINAL_SECONDS + 60 < 300
+    assert zf.SCHEDULED_BOX_SCORE_SECONDS + zf.ZERO_FINAL_SECONDS + 60 < 300
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_cannot_load_the_rules_still_runs_the_score_job(monkeypatch):
+    """The rules live in scripts/. Without them the page fails, not the score job."""
+    monkeypatch.setitem(sys.modules, "scripts.repair_980_boxed_zero_scores", None)
+
+    async def _job(**kw):
+        return {
+            "checked": 1,
+            "fetched": 1,
+            "scores_backfilled": 0,
+            "skipped_no_data": 0,
+            "errors": 0,
+        }
+
+    monkeypatch.setattr(espn_sync, "_backfill_box_scores", _job)
+    stats = await zf.run_scheduled_score_job(500, True)
+    assert stats["checked"] == 1
+    assert stats["zero_finals"]["selected"] == 0
+    assert len(stats["zero_finals"]["errors"]) == 1

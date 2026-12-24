@@ -100,17 +100,6 @@ async def recheck_zero_finals(
     clock: Callable[[], float] = monotonic,
 ) -> dict[str, Any]:
     """One page. Never raises: the score job it rides in must still run."""
-    from app.services.espn_api import ESPNAPIService
-    from scripts.repair_980_boxed_zero_scores import (
-        _WRITE_SQL,
-        VERDICT_ERROR,
-        VERDICT_NO_ANSWER,
-        VERDICT_WRITE,
-        adjudicate,
-        fixture_params,
-        typed,
-    )
-
     out: dict[str, Any] = {
         "selected": 0,
         "asked": 0,
@@ -126,6 +115,19 @@ async def recheck_zero_finals(
     started = clock()
     espn = None
     try:
+        # Loaded inside the try: a worker that cannot load the repair's rules
+        # (they live in scripts/) must still run the score job.
+        from app.services.espn_api import ESPNAPIService
+        from scripts.repair_980_boxed_zero_scores import (
+            _WRITE_SQL,
+            VERDICT_ERROR,
+            VERDICT_NO_ANSWER,
+            VERDICT_WRITE,
+            adjudicate,
+            fixture_params,
+            typed,
+        )
+
         espn = ESPNAPIService()
         async with get_task_session() as session:
             rows = (
@@ -213,3 +215,34 @@ async def recheck_zero_finals(
         out["stopped_on_time"],
     )
     return out
+
+
+#: The score job's share of the 300 s hard limit (`task_time_limit`) when the schedule
+#: runs it. With the page above and one slow ESPN read after each, it ends in time.
+SCHEDULED_BOX_SCORE_SECONDS = 140
+
+
+async def run_scheduled_score_job(limit: int, priority_calibration: bool) -> dict[str, Any]:
+    """The score job as the schedule runs it (#980).
+
+    First one page of old finals still stored 0 to 0, then the ordinary pass. The page
+    goes first because it is the bounded one: it asks about at most 50 games, and once
+    they are answered it costs one query.
+    """
+    from app.tasks import espn_sync
+
+    zero_finals = await recheck_zero_finals()
+    stats = await espn_sync._backfill_box_scores(
+        limit=limit,
+        priority_calibration=priority_calibration,
+        max_seconds=SCHEDULED_BOX_SCORE_SECONDS,
+    )
+    stats["zero_finals"] = zero_finals
+    logger.info(
+        "Box score backfill: %d checked, %d box scores stored, %d scores filled, "
+        "%d with nothing at ESPN, %d ESPN did not answer, %d errors, stopped on time=%s",
+        stats["checked"], stats["fetched"], stats["scores_backfilled"],
+        stats["skipped_no_data"], stats.get("authority_dark", 0), stats["errors"],
+        bool(stats.get("stopped_on_time")),
+    )
+    return stats
