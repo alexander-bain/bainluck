@@ -13,6 +13,7 @@ person would read. All markets and numbers are invented.
 
 import random
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -123,8 +124,10 @@ def test_the_rungs_stay_in_order_and_have_no_gap():
     assert sent.index("$207") == 4
 
 
+# Always years ahead of the day the test runs.
+YEAR = date.today().year + 5
 DATES = [
-    f"{month} {day}, 2031"
+    f"{month} {day}, {YEAR}"
     for month, day in [
         ("January", 31),
         ("February", 28),
@@ -139,7 +142,10 @@ DATES = [
         ("November", 30),
         ("December", 31),
     ]
-] + ["March 31, 2032", "June 30, 2032", "December 31, 2032"]
+] + [
+    f"{month} {day}, {YEAR + 1}"
+    for month, day in [("March", 31), ("June", 30), ("December", 31)]
+]
 
 
 def test_a_long_date_ladder_reaches_its_first_likely_date():
@@ -163,7 +169,8 @@ def test_a_long_date_ladder_reaches_its_first_likely_date():
     card = _card(list(zip(DATES, chances)), name="When will Acme list its shares?")
     assert all(p["source"] == "date_bucket" for p in card["threshold_points"])
     assert len(card["threshold_points"]) == _LADDER_RUNGS_SENT
-    assert named_by_the_website(card) == named_by_the_iphone(card) == "June 30, 2032"
+    # The 53% rung, the first one that is more likely than not.
+    assert named_by_the_website(card) == named_by_the_iphone(card) == DATES[13]
 
 
 @pytest.mark.parametrize(
@@ -222,7 +229,20 @@ def test_a_rising_ladder_ends_with_its_tightest_likely_level():
     "chances, answer",
     [
         pytest.param(
-            [0.985, 0.99, 0.992, 0.99, 0.993, 0.991, 0.99, 0.992, 0.99, 0.991, 0.03, 0.01],
+            [
+                0.985,
+                0.99,
+                0.992,
+                0.99,
+                0.993,
+                0.991,
+                0.99,
+                0.992,
+                0.99,
+                0.991,
+                0.03,
+                0.01,
+            ],
             "$209",
             id="near its close: all but certain, then nothing",
         ),
