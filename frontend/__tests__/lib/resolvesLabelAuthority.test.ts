@@ -148,7 +148,7 @@ function constructsDeadlineRule(src: string): boolean {
  *     a weekday AND a time ("Sat, Dec 20, 3:00 PM"). That is a different
  *     sentence, chosen so a labeler can see the instant; `formatResolvesLabel`
  *     would delete the time.
- *   - `app/admin/eval/page.tsx` prints a month/day/YEAR already, and shows rows
+ *   - `app/admin/_views/WorthFeaturingView.tsx` prints a month/day/YEAR already, and shows rows
  *     whose resolution date has passed — which the authority renders as "",
  *     because a reader must not be told a gone date. An evaluation tool must be.
  *
@@ -377,7 +377,7 @@ describe("#1717 — one formatting authority for 'Resolves <date>'", () => {
     // A scan boundary is only honest while it is narrow, so pin the predicate
     // rather than trusting the walk. `admin` as a SEGMENT, never a substring:
     // a future `app/administration/` or `components/AdminBanner.tsx` is scanned.
-    expect(isAdminPath(path.join("app", "admin", "eval", "page.tsx"))).toBe(true);
+    expect(isAdminPath(path.join("app", "admin", "_views", "WorthFeaturingView.tsx"))).toBe(true);
     expect(isAdminPath(path.join("components", "admin", "LabelingCard.tsx"))).toBe(true);
     expect(isAdminPath(path.join("app", "entertainment", "page.tsx"))).toBe(false);
     expect(isAdminPath(path.join("app", "administration", "page.tsx"))).toBe(false);
@@ -386,11 +386,11 @@ describe("#1717 — one formatting authority for 'Resolves <date>'", () => {
     // And the two excluded files are named, not merely skipped — if either stops
     // building the string the exclusion has outlived its reason (#1525) and this
     // test says so out loud rather than staying quietly green.
-    const stillBuild = ["app/admin/eval/page.tsx", "components/admin/LabelingCard.tsx"]
+    const stillBuild = ["app/admin/_views/WorthFeaturingView.tsx", "components/admin/LabelingCard.tsx"]
       .filter((f) => fs.existsSync(path.join(FRONTEND, f)))
       .filter((f) => constructsDeadlineRule(fs.readFileSync(path.join(FRONTEND, f), "utf8")));
     expect(stillBuild).toEqual([
-      "app/admin/eval/page.tsx",
+      "app/admin/_views/WorthFeaturingView.tsx",
       "components/admin/LabelingCard.tsx",
     ]);
   });

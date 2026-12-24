@@ -1212,18 +1212,21 @@ const OWED: Record<string, string[]> = {
   // the same treatment `app/about` got in UX-P155, and what makes any future
   // promise on those surfaces an UNLISTED pair rather than a forgiven one.
   //
-  // Components shared across routes: the owner's founder story
-  // (`lib/story-content.ts`: "sharpest prices", "thoughtfully blended") and the
-  // chart's "quoted prices (no trades)" (`lib/archiveHistory.ts`). The
-  // live-game chart caption is gone; `check-back`, `once-the` and
-  // `will-populate` went with it.
+  // Components shared across routes: the chart's "quoted prices (no trades)"
+  // (`lib/archiveHistory.ts`). The live-game chart caption is gone;
+  // `check-back`, `once-the` and `will-populate` went with it.
   // `app/admin` is NOT listed for #2442's `moneyline` rule even though the
   // console describes what it ingests as "Moneyline, spreads, totals from 10+
   // sportsbooks". It is already in `EXEMPT_SURFACES` above — an operator
   // surface behind the admin secret, where the supplier's vocabulary is the
   // correct vocabulary — and an OWED entry that `unowned()` can never reach is
   // exactly the dead debt this map's own discipline forbids.
-  shared: ["blend", "price-family"],
+  shared: ["price-family"],
+  // The founder story in the owner's own words (`lib/story-content.ts`: "sharpest
+  // prices", and "thoughtfully blended", which `EXEMPT` covers) and the caption of
+  // its worked example. It counted as `shared` until #16556 retired the admin
+  // walkthrough that also showed it.
+  "app/about": ["price-family"],
 };
 
 /**

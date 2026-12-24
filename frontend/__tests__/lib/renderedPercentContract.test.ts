@@ -780,12 +780,13 @@ d("the labeling card renders through the shared function, not a second copy", ()
   // Call 373 part 2 removed `ios/.../DiscoverLabelingView.swift` (retired in favor
   // of `DailyLabelingView14562` / `UnifiedLabelCard14562`).
   const page = readFileSync(
-    join(REPO_ROOT, "frontend/app/admin/label-pass/page.tsx"),
+    join(REPO_ROOT, "frontend/app/admin/_views/ProposedChangesView.tsx"),
     "utf8"
   );
 
+  // The grading inbox's round. (`/admin/labeling` was retired by #16556.)
   const labelingPage = readFileSync(
-    join(REPO_ROOT, "frontend/app/admin/labeling/page.tsx"),
+    join(REPO_ROOT, "frontend/components/admin/DiscoverRound.tsx"),
     "utf8"
   );
   // #2060 extracted the card body out of the page so its rendered output could be

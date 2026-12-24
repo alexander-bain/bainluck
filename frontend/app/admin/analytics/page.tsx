@@ -9,13 +9,14 @@ import {
 } from "@/hooks";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch } from "@/lib/adminFetch";
+import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
+import { adminSection } from "@/lib/adminSections";
+import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
 import PageHeader from "@/components/admin/PageHeader";
 import MetricSection from "@/components/admin/MetricSection";
 import {
   LineChart,
   Line,
-  BarChart,
-  Bar,
   AreaChart,
   Area,
   XAxis,
@@ -25,8 +26,6 @@ import {
   CartesianGrid,
   Legend,
 } from "recharts";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 // --- Types ---
 
@@ -319,10 +318,10 @@ const STAGE_LABELS: Record<string, string> = {
 };
 
 const STAGE_COLORS: Record<string, string> = {
-  visit: "#3b82f6",
-  interact: "#f59e0b",
-  guess: "#22c55e",
-  signup: "#8b5cf6",
+  visit: "var(--series-1)",
+  interact: "var(--accent-warning)",
+  guess: "var(--accent-live)",
+  signup: "var(--accent-futures)",
 };
 
 const ONBOARDING_STAGE_LABELS: Record<string, string> = {
@@ -333,29 +332,29 @@ const ONBOARDING_STAGE_LABELS: Record<string, string> = {
 };
 
 const ONBOARDING_STAGE_COLORS: Record<string, string> = {
-  start: "#3b82f6",
-  step: "#0ea5e9",
-  complete: "#22c55e",
-  skip: "#f59e0b",
+  start: "var(--series-1)",
+  step: "var(--series-5)",
+  complete: "var(--accent-live)",
+  skip: "var(--accent-warning)",
 };
 
 const SECTION_COLORS: Record<string, string> = {
-  discover: "#3b82f6",
-  events: "#0ea5e9",
-  search: "#eab308",
-  collections: "#a855f7",
-  my_stuff: "#10b981",
-  app_screen: "#64748b",
-  sports: "#22c55e",
-  weather: "#06b6d4",
-  politics: "#ef4444",
-  entertainment: "#f59e0b",
-  economics: "#8b5cf6",
-  futures: "#ec4899",
-  calibration: "#6366f1",
-  teams: "#14b8a6",
-  admin: "#6b7280",
-  other: "#9ca3af",
+  discover: "var(--series-1)",
+  events: "var(--series-5)",
+  search: "var(--series-2)",
+  collections: "var(--series-4)",
+  my_stuff: "var(--accent-brand)",
+  app_screen: "var(--series-3)",
+  sports: "var(--accent-live)",
+  weather: "var(--series-5)",
+  politics: "var(--accent-danger)",
+  entertainment: "var(--accent-warning)",
+  economics: "var(--accent-futures)",
+  futures: "var(--series-6)",
+  calibration: "var(--kit-accent)",
+  teams: "var(--kit-warn)",
+  admin: "var(--text-secondary)",
+  other: "var(--text-muted)",
 };
 
 // --- Stat Card ---
@@ -446,14 +445,14 @@ function OverviewTab({
               />
               <XAxis
                 dataKey="date"
-                tick={{ fontSize: 10, fill: "#888" }}
+                tick={{ fontSize: 10, fill: "var(--text-secondary)" }}
                 interval={Math.max(1, Math.floor(chartData.length / 8))}
               />
-              <YAxis tick={{ fontSize: 10, fill: "#888" }} />
+              <YAxis tick={{ fontSize: 10, fill: "var(--text-secondary)" }} />
               <Tooltip
                 contentStyle={{
-                  background: "#fff",
-                  border: "1px solid #e5e7eb",
+                  background: "var(--surface-card)",
+                  border: "1px solid var(--surface-border)",
                   borderRadius: 8,
                   fontSize: 12,
                 }}
@@ -462,7 +461,7 @@ function OverviewTab({
               <Line
                 type="linear"
                 dataKey="users"
-                stroke="#3b82f6"
+                stroke="var(--series-1)"
                 strokeWidth={2}
                 dot={false}
                 name="Users"
@@ -470,7 +469,7 @@ function OverviewTab({
               <Line
                 type="linear"
                 dataKey="sessions"
-                stroke="#22c55e"
+                stroke="var(--accent-live)"
                 strokeWidth={1.5}
                 dot={false}
                 name="Sessions"
@@ -507,7 +506,7 @@ function OverviewTab({
                         style={{
                           width: pct + "%",
                           backgroundColor:
-                            SECTION_COLORS[s.section] || "#9ca3af",
+                            SECTION_COLORS[s.section] || "var(--text-muted)",
                         }}
                       />
                     </div>
@@ -645,14 +644,14 @@ function DiscoverTab({ data }: { data: DiscoverData }) {
               />
               <XAxis
                 dataKey="date"
-                tick={{ fontSize: 10, fill: "#888" }}
+                tick={{ fontSize: 10, fill: "var(--text-secondary)" }}
                 interval={Math.max(1, Math.floor(dailyChartData.length / 8))}
               />
-              <YAxis tick={{ fontSize: 10, fill: "#888" }} />
+              <YAxis tick={{ fontSize: 10, fill: "var(--text-secondary)" }} />
               <Tooltip
                 contentStyle={{
-                  background: "#fff",
-                  border: "1px solid #e5e7eb",
+                  background: "var(--surface-card)",
+                  border: "1px solid var(--surface-border)",
                   borderRadius: 8,
                   fontSize: 12,
                 }}
@@ -660,8 +659,8 @@ function DiscoverTab({ data }: { data: DiscoverData }) {
               <Area
                 type="linear"
                 dataKey="users"
-                stroke="#3b82f6"
-                fill="#3b82f6"
+                stroke="var(--series-1)"
+                fill="var(--series-1)"
                 fillOpacity={0.15}
                 strokeWidth={2}
                 name="Users"
@@ -669,8 +668,8 @@ function DiscoverTab({ data }: { data: DiscoverData }) {
               <Area
                 type="linear"
                 dataKey="views"
-                stroke="#22c55e"
-                fill="#22c55e"
+                stroke="var(--accent-live)"
+                fill="var(--accent-live)"
                 fillOpacity={0.08}
                 strokeWidth={1.5}
                 name="Page Views"
@@ -783,11 +782,11 @@ function FunnelTab({ data }: { data: FunnelData }) {
                     className="h-10 rounded-lg flex items-center px-3 transition-all"
                     style={{
                       width: widthPct + "%",
-                      backgroundColor: STAGE_COLORS[step.stage] || "#888",
+                      backgroundColor: STAGE_COLORS[step.stage] || "var(--text-secondary)",
                       opacity: 0.8,
                     }}
                   >
-                    <span className="text-xs font-bold text-white">
+                    <span className="text-xs font-bold text-text-inverse">
                       {formatNum(step.users)} users
                     </span>
                   </div>
@@ -798,10 +797,10 @@ function FunnelTab({ data }: { data: FunnelData }) {
                       className={
                         "text-xs font-medium " +
                         (step.conversionRate >= 50
-                          ? "text-green-600"
+                          ? "text-kit-accent"
                           : step.conversionRate >= 20
-                          ? "text-yellow-600"
-                          : "text-red-600")
+                          ? "text-kit-warn"
+                          : "text-accent-danger")
                       }
                     >
                       {step.conversionRate}%
@@ -859,11 +858,11 @@ function FunnelTab({ data }: { data: FunnelData }) {
                         style={{
                           width: widthPct + "%",
                           backgroundColor:
-                            ONBOARDING_STAGE_COLORS[st.stage] || "#64748b",
+                            ONBOARDING_STAGE_COLORS[st.stage] || "var(--series-3)",
                           opacity: 0.85,
                         }}
                       >
-                        <span className="text-xs font-bold text-white">
+                        <span className="text-xs font-bold text-text-inverse">
                           {formatNum(st.users)} users ({formatNum(st.events)})
                         </span>
                       </div>
@@ -1037,17 +1036,17 @@ function FunnelTab({ data }: { data: FunnelData }) {
               />
               <XAxis
                 dataKey="date"
-                tick={{ fontSize: 10, fill: "#888" }}
+                tick={{ fontSize: 10, fill: "var(--text-secondary)" }}
                 interval={Math.max(
                   1,
                   Math.floor(dailyChartData.length / 8)
                 )}
               />
-              <YAxis tick={{ fontSize: 10, fill: "#888" }} />
+              <YAxis tick={{ fontSize: 10, fill: "var(--text-secondary)" }} />
               <Tooltip
                 contentStyle={{
-                  background: "#fff",
-                  border: "1px solid #e5e7eb",
+                  background: "var(--surface-card)",
+                  border: "1px solid var(--surface-border)",
                   borderRadius: 8,
                   fontSize: 12,
                 }}
@@ -1105,10 +1104,10 @@ function FunnelTab({ data }: { data: FunnelData }) {
                   </td>
                   <td className="py-1.5 px-2">
                     <span
-                      className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium text-white"
+                      className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium text-text-inverse"
                       style={{
                         backgroundColor:
-                          STAGE_COLORS[e.stage] || "#888",
+                          STAGE_COLORS[e.stage] || "var(--text-secondary)",
                       }}
                     >
                       {STAGE_LABELS[e.stage] || e.stage}
@@ -1264,7 +1263,7 @@ function RetentionTab({ data }: { data: RetentionData }) {
         defaultExpanded
       >
         {cohortsUnavailable ? (
-          <p className="text-xs text-red-600">
+          <p className="text-xs text-accent-danger">
             Could not read this from Google Analytics
           </p>
         ) : cohorts.length > 0 ? (
@@ -1339,14 +1338,14 @@ function RetentionTab({ data }: { data: RetentionData }) {
               />
               <XAxis
                 dataKey="date"
-                tick={{ fontSize: 10, fill: "#888" }}
+                tick={{ fontSize: 10, fill: "var(--text-secondary)" }}
                 interval={Math.max(1, Math.floor(chartData.length / 8))}
               />
-              <YAxis tick={{ fontSize: 10, fill: "#888" }} />
+              <YAxis tick={{ fontSize: 10, fill: "var(--text-secondary)" }} />
               <Tooltip
                 contentStyle={{
-                  background: "#fff",
-                  border: "1px solid #e5e7eb",
+                  background: "var(--surface-card)",
+                  border: "1px solid var(--surface-border)",
                   borderRadius: 8,
                   fontSize: 12,
                 }}
@@ -1356,8 +1355,8 @@ function RetentionTab({ data }: { data: RetentionData }) {
                 type="linear"
                 dataKey="returning"
                 stackId="1"
-                stroke="#22c55e"
-                fill="#22c55e"
+                stroke="var(--accent-live)"
+                fill="var(--accent-live)"
                 fillOpacity={0.3}
                 name="Returning"
               />
@@ -1365,8 +1364,8 @@ function RetentionTab({ data }: { data: RetentionData }) {
                 type="linear"
                 dataKey="new"
                 stackId="1"
-                stroke="#3b82f6"
-                fill="#3b82f6"
+                stroke="var(--series-1)"
+                fill="var(--series-1)"
                 fillOpacity={0.3}
                 name="New"
               />
@@ -1400,18 +1399,18 @@ function RetentionTab({ data }: { data: RetentionData }) {
               />
               <XAxis
                 dataKey="date"
-                tick={{ fontSize: 10, fill: "#888" }}
+                tick={{ fontSize: 10, fill: "var(--text-secondary)" }}
                 interval={Math.max(1, Math.floor(chartData.length / 8))}
               />
               <YAxis
                 domain={[0, 100]}
-                tick={{ fontSize: 10, fill: "#888" }}
+                tick={{ fontSize: 10, fill: "var(--text-secondary)" }}
                 tickFormatter={(v: number) => v + "%"}
               />
               <Tooltip
                 contentStyle={{
-                  background: "#fff",
-                  border: "1px solid #e5e7eb",
+                  background: "var(--surface-card)",
+                  border: "1px solid var(--surface-border)",
                   borderRadius: 8,
                   fontSize: 12,
                 }}
@@ -1420,7 +1419,7 @@ function RetentionTab({ data }: { data: RetentionData }) {
               <Line
                 type="linear"
                 dataKey="returnRate"
-                stroke="#8b5cf6"
+                stroke="var(--accent-futures)"
                 strokeWidth={2}
                 dot={false}
                 name="Return Rate"
@@ -1535,17 +1534,17 @@ function PageEngagementTab({ data }: { data: PagesData }) {
               />
               <XAxis
                 dataKey="date"
-                tick={{ fontSize: 10, fill: "#888" }}
+                tick={{ fontSize: 10, fill: "var(--text-secondary)" }}
                 interval={Math.max(
                   1,
                   Math.floor(sectionDailyData.length / 8)
                 )}
               />
-              <YAxis tick={{ fontSize: 10, fill: "#888" }} />
+              <YAxis tick={{ fontSize: 10, fill: "var(--text-secondary)" }} />
               <Tooltip
                 contentStyle={{
-                  background: "#fff",
-                  border: "1px solid #e5e7eb",
+                  background: "var(--surface-card)",
+                  border: "1px solid var(--surface-border)",
                   borderRadius: 8,
                   fontSize: 12,
                 }}
@@ -1557,8 +1556,8 @@ function PageEngagementTab({ data }: { data: PagesData }) {
                   type="linear"
                   dataKey={section}
                   stackId="1"
-                  stroke={SECTION_COLORS[section] || "#888"}
-                  fill={SECTION_COLORS[section] || "#888"}
+                  stroke={SECTION_COLORS[section] || "var(--text-secondary)"}
+                  fill={SECTION_COLORS[section] || "var(--text-secondary)"}
                   fillOpacity={0.2}
                   strokeWidth={1.5}
                   name={section}
@@ -1626,7 +1625,7 @@ function PageEngagementTab({ data }: { data: PagesData }) {
                       className="inline-block w-2 h-2 rounded-full mr-1"
                       style={{
                         backgroundColor:
-                          SECTION_COLORS[p.section] || "#888",
+                          SECTION_COLORS[p.section] || "var(--text-secondary)",
                       }}
                     />
                     <span className="text-text-muted capitalize">
@@ -1839,10 +1838,10 @@ function AcquisitionTab({ data }: { data: AcquisitionData }) {
                     </td>
                     <td className="py-1.5 px-2">
                       <span
-                        className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium text-white"
+                        className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium text-text-inverse"
                         style={{
                           backgroundColor:
-                            SECTION_COLORS[row.section] || "#6b7280",
+                            SECTION_COLORS[row.section] || "var(--text-secondary)",
                         }}
                       >
                         {row.section}
@@ -1998,34 +1997,35 @@ export default function AnalyticsPage() {
 
   return (
     <div className="space-y-6 max-w-6xl">
+      <AdminSectionHeader section={adminSection("analytics")} />
       <div className="flex items-center justify-between flex-wrap gap-3">
         <PageHeader
+          as="h2"
           question="How are users engaging with Bain Luck?"
-          status={currentError ? "critical" : currentLoading ? "loading" : "good"}
+          status={currentError ? adminErrorStatus(currentError) : currentLoading ? "loading" : "good"}
           summary={
             currentLoading
               ? "Loading analytics..."
               : currentError
-              ? currentError.message
+              ? adminErrorSummary(currentError)
               : "GA4 product analytics"
           }
           ideal="Growing DAU, strong Discover engagement, healthy conversion funnel."
-          subtitle="Product Analytics"
         />
       </div>
 
       {/* Period + Tab controls */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex gap-1 border-b border-surface-border pb-px">
+        <div className="flex min-w-0 gap-1 overflow-x-auto border-b border-surface-border pb-px scrollbar-hide">
           {tabs.map((tab) => (
             <button
               key={tab.key}
               onClick={() => setActiveTab(tab.key)}
               className={
-                "px-4 py-2 text-sm font-medium rounded-t-lg transition-colors " +
+                "min-h-[44px] shrink-0 whitespace-nowrap px-3 text-sm font-medium transition-colors " +
                 (activeTab === tab.key
-                  ? "text-accent-brand border-b-2 border-accent-brand bg-accent-brand/5"
-                  : "text-text-muted hover:text-text-secondary")
+                  ? "border-b-2 border-kit-accent text-kit-accent"
+                  : "text-text-secondary-strong hover:text-text-primary")
               }
             >
               {tab.label}
