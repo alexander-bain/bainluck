@@ -1524,3 +1524,62 @@ def test_yearless_rung_placed_outside_requested_year_is_withheld() -> None:
     )
     assert yl_leg is not None and yl_leg is not _AMBIGUOUS_DATE_LEG
     assert yl_leg["probability"] == 0.29
+
+
+def test_iso_day_first_and_slash_date_notations() -> None:
+    """Cloud B #14077#8034058124 & Checker #16628#8034151346: ISO, day-first, and slash dates match or withhold."""
+    from app.utils.daily_label_set import _AMBIGUOUS_DATE_LEG, _title_named_date_leg
+
+    for prep, out_prefix in (("before", "Before"), ("prior to", "Before"), ("by", "By"), ("through", "By"), ("on or before", "By")):
+        pts = [
+            {"label": f"{out_prefix} 2031", "value": 20310100, "probability": 0.12, "source": "date_bucket"},
+            {"label": f"{out_prefix} April 2031", "value": 20310400, "probability": 0.25, "source": "date_bucket"},
+            {"label": f"{out_prefix} April 15, 2031", "value": 20310415, "probability": 0.33, "source": "date_bucket"},
+            {"label": f"{out_prefix} June 2031", "value": 20310600, "probability": 0.45, "source": "date_bucket"},
+            {"label": f"{out_prefix} September 2031", "value": 20310900, "probability": 0.63, "source": "date_bucket"},
+            {"label": f"{out_prefix} 2032", "value": 20320100, "probability": 0.82, "source": "date_bucket"},
+        ]
+        top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(pts[-3:])]
+        for date_str in ("April 15, 2031", "2031-04-15", "15 April 2031", "15th April 2031", "4/15/2031", "04/15/2031"):
+            title = f"Will Northern Clock premiere {prep} {date_str}?"
+            leg = _title_named_date_leg(top3, title, {"threshold_points": pts}, outcome_count=6)
+            assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG
+            assert leg["probability"] == 0.33, (prep, date_str, leg)
+
+            upd = [{**pt, "probability": 0.39} if "April 15, 2031" in pt["label"] else pt for pt in pts]
+            leg_u = _title_named_date_leg(top3, title, {"threshold_points": upd}, outcome_count=6)
+            assert leg_u is not None and leg_u is not _AMBIGUOUS_DATE_LEG and leg_u["probability"] == 0.39
+
+            missing = [pt for pt in pts if "April 15, 2031" not in pt["label"]]
+            assert _title_named_date_leg(top3, title, {"threshold_points": missing}, outcome_count=5) is _AMBIGUOUS_DATE_LEG
+
+            null_pts = [{**pt, "probability": None} if "April 15, 2031" in pt["label"] else pt for pt in pts]
+            assert _title_named_date_leg(top3, title, {"threshold_points": null_pts}, outcome_count=6) is _AMBIGUOUS_DATE_LEG
+
+    # Outcome-side ISO / day-first / slash labels match month-first title
+    alt_out_pts = [
+        {"label": "Before 2031-04-15", "value": 20310415, "probability": 0.33, "source": "date_bucket"},
+        {"label": "Before 15 June 2031", "value": 20310615, "probability": 0.45, "source": "date_bucket"},
+        {"label": "Before 9/30/2031", "value": 20310930, "probability": 0.63, "source": "date_bucket"},
+    ]
+    alt_top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(alt_out_pts)]
+    for title, exp in (
+        ("Will Northern Clock premiere before April 15, 2031?", 0.33),
+        ("Will Northern Clock premiere before June 15, 2031?", 0.45),
+        ("Will Northern Clock premiere before September 30, 2031?", 0.63),
+    ):
+        leg = _title_named_date_leg(alt_top3, title, {"threshold_points": alt_out_pts}, outcome_count=3)
+        assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG and leg["probability"] == exp
+
+    # Malformed ISO must NOT partially match "Before 2031" (12%).
+    bad_iso_pts = [
+        {"label": "Before 2031", "value": 20310100, "probability": 0.12, "source": "date_bucket"},
+        {"label": "Before 2032", "value": 20320100, "probability": 0.82, "source": "date_bucket"},
+    ]
+    bad_leg = _title_named_date_leg(
+        [{"name": "Before 2032", "probability": 0.82}, {"name": "Before 2031", "probability": 0.12}],
+        "Will Northern Clock premiere before 2031-99-99?",
+        {"threshold_points": bad_iso_pts},
+        outcome_count=2,
+    )
+    assert bad_leg is None or bad_leg is _AMBIGUOUS_DATE_LEG

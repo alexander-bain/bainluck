@@ -613,4 +613,90 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     ];
     expect(renderCompact(mk(exactPts))).toContain("44%");
   });
+
+  test("ISO, day-first, and slash date notations match exact target or withhold", () => {
+    for (const [prep, outPrefix] of [
+      ["before", "Before"],
+      ["prior to", "Before"],
+      ["by", "By"],
+      ["through", "By"],
+      ["on or before", "By"],
+    ] as const) {
+      const pts = [
+        { label: `${outPrefix} 2031`, value: 20310100, probability: 0.12, source: "date_bucket" },
+        { label: `${outPrefix} April 2031`, value: 20310400, probability: 0.25, source: "date_bucket" },
+        { label: `${outPrefix} April 15, 2031`, value: 20310415, probability: 0.33, source: "date_bucket" },
+        { label: `${outPrefix} June 2031`, value: 20310600, probability: 0.45, source: "date_bucket" },
+        { label: `${outPrefix} September 2031`, value: 20310900, probability: 0.63, source: "date_bucket" },
+        { label: `${outPrefix} 2032`, value: 20320100, probability: 0.82, source: "date_bucket" },
+      ];
+      const mk = (title: string, p: Array<{ label: string; value: number; probability: number | null; source: string }>) =>
+        ({
+          id: 99040,
+          name: title,
+          category: "entertainment",
+          outcome_count: p.length,
+          top_outcomes: p.filter((r) => r.probability !== null).slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability })),
+          discover_card: { suggested_format: "threshold_heatmap", threshold_points: p },
+        }) as unknown as FeedFuturesData;
+
+      for (const dateStr of ["April 15, 2031", "2031-04-15", "15 April 2031", "15th April 2031", "4/15/2031", "04/15/2031"]) {
+        const title = `Will Northern Clock premiere ${prep} ${dateStr}?`;
+        const priced = renderCompact(mk(title, pts));
+        expect(priced).toContain("33%");
+        expect(priced).not.toContain("12%");
+        expect(priced).not.toContain("63%");
+
+        const updated = renderCompact(mk(title, pts.map((r) => (r.label.includes("April 15, 2031") ? { ...r, probability: 0.39 } : r))));
+        expect(updated).toContain("39%");
+
+        const missing = renderCompact(mk(title, pts.filter((r) => !r.label.includes("April 15, 2031"))));
+        expect(missing).not.toContain("12%");
+        expect(missing).not.toContain("63%");
+
+        const nullQuoted = renderCompact(mk(title, pts.map((r) => (r.label.includes("April 15, 2031") ? { ...r, probability: null } : r))));
+        expect(nullQuoted).not.toContain("12%");
+        expect(nullQuoted).not.toContain("63%");
+      }
+    }
+
+    // Outcome-side ISO / day-first / slash labels
+    const altPts = [
+      { label: "Before 2031-04-15", value: 20310415, probability: 0.33, source: "date_bucket" },
+      { label: "Before 15 June 2031", value: 20310615, probability: 0.45, source: "date_bucket" },
+      { label: "Before 9/30/2031", value: 20310930, probability: 0.63, source: "date_bucket" },
+    ];
+    const mkAlt = (title: string) =>
+      ({
+        id: 99041,
+        name: title,
+        category: "entertainment",
+        outcome_count: 3,
+        top_outcomes: altPts.slice().reverse().map((r) => ({ name: r.label, probability: r.probability })),
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: altPts },
+      }) as unknown as FeedFuturesData;
+    expect(renderCompact(mkAlt("Will Northern Clock premiere before April 15, 2031?"))).toContain("33%");
+    expect(renderCompact(mkAlt("Will Northern Clock premiere before June 15, 2031?"))).toContain("45%");
+    expect(renderCompact(mkAlt("Will Northern Clock premiere before September 30, 2031?"))).toContain("63%");
+
+    // Malformed ISO must NOT partially match "Before 2031" (12%).
+    const badIso = {
+      id: 99042,
+      name: "Will Northern Clock premiere before 2031-99-99?",
+      category: "entertainment",
+      outcome_count: 2,
+      top_outcomes: [
+        { name: "Before 2032", probability: 0.82 },
+        { name: "Before 2031", probability: 0.12 },
+      ],
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: [
+          { label: "Before 2031", value: 20310100, probability: 0.12, source: "date_bucket" },
+          { label: "Before 2032", value: 20320100, probability: 0.82, source: "date_bucket" },
+        ],
+      },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(badIso)).not.toContain("12%");
+  });
 });
