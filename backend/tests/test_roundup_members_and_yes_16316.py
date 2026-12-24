@@ -862,10 +862,42 @@ def test_negated_restatement_and_shared_half_up_rounding() -> None:
     }
     full, cached = _convert_full_and_cached(_bundle([neg_member, unrelated_prefix], bundle_id="bundle:neg:993-994"))
     assert [(r["label"], r["percent"]) for r in full["card"]["preview_rows"]] == [
-        ("Will Harbor Lights launch?", 27),
+        ("Will Harbor Lights launch? · Harbor Lights launch", 27),
         ("Harbor rate move · No change", 56),
     ]
     assert cached["card"]["preview_rows"] == full["card"]["preview_rows"]
+
+    # Generic question with leading negation preserves the affirmative name so swaps differ.
+    dist_a = {
+        "type": "futures",
+        "data": {
+            "id": 9941,
+            "name": "Which studio distributes the film?",
+            "llm_sport_category": "entertainment",
+            "top_outcomes": [
+                {"name": "No: Harbor Pictures", "probability": 0.71, "rendered_percent": 71},
+                {"name": "Harbor Pictures", "probability": 0.29, "rendered_percent": 29},
+            ],
+        },
+    }
+    dist_b = {
+        "type": "futures",
+        "data": {
+            "id": 9941,
+            "name": "Which studio distributes the film?",
+            "llm_sport_category": "entertainment",
+            "top_outcomes": [
+                {"name": "No: Beacon Studios", "probability": 0.71, "rendered_percent": 71},
+                {"name": "Beacon Studios", "probability": 0.29, "rendered_percent": 29},
+            ],
+        },
+    }
+    fa, ca = _convert_full_and_cached(_bundle([dist_a, unrelated_prefix], bundle_id="bundle:dist:9941-994"))
+    fb, cb = _convert_full_and_cached(_bundle([dist_b, unrelated_prefix], bundle_id="bundle:dist:9941-994"))
+    assert fa["card"]["preview_rows"][0] == {"label": "Which studio distributes the film? · Harbor Pictures", "percent": 29}
+    assert fb["card"]["preview_rows"][0] == {"label": "Which studio distributes the film? · Beacon Studios", "percent": 29}
+    assert ca["card"]["preview_rows"] == fa["card"]["preview_rows"]
+    assert cb["card"]["preview_rows"] == fb["card"]["preview_rows"]
 
     # Exact .5 values on a 4th rung outside top_outcomes[:3] round half-up (matching Web).
     beacon = _threshold_film(996, "Beacon Film", [
@@ -916,3 +948,147 @@ def test_structured_rows_withhold_duplicate_outcome_id_and_missing_raw_prob() ->
     assert feed_candidate_to_triage_card(
         json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(missing_prob)))))
     ) is None
+
+
+def test_explicit_year_matching_and_ambiguous_yearless_withheld() -> None:
+    """Coordinator #16628#8029541180 & Cloud B #14077#8029372905: match explicit year, withhold ambiguous."""
+    def _year_cand(title: str, p_2025: float) -> dict[str, Any]:
+        rungs = [
+            ("Nov 10, 2025", 20251110, p_2025),
+            ("Nov 20, 2025", 20251120, 0.42),
+            ("Nov 30, 2025", 20251130, 0.71),
+            ("Nov 10, 2026", 20261110, 0.86),
+        ]
+        top_desc = sorted(
+            [{"name": lbl, "probability": prob} for lbl, _, prob in rungs],
+            key=lambda o: -o["probability"],
+        )[:3]
+        return _bundle([
+            {
+                "type": "futures",
+                "data": {
+                    "id": 1010,
+                    "name": title,
+                    "llm_sport_category": "entertainment",
+                    "top_outcomes": top_desc,
+                    "discover_card": {
+                        "suggested_format": "threshold_heatmap",
+                        "threshold_points": [
+                            {"label": lbl, "value": val, "probability": prob, "source": "date_bucket"}
+                            for lbl, val, prob in rungs
+                        ],
+                    },
+                },
+            },
+            _yes_no_member(1011, "Beacon Street", 55, sort_desc=True, with_rendered=True),
+        ], bundle_id="bundle:years:1010-1011")
+
+    for prep in ("by", "before", "through"):
+        f_25, c_25 = _convert_full_and_cached(_year_cand(f"Will Harbor open {prep} Nov 10, 2025?", 0.32))
+        f_26, c_26 = _convert_full_and_cached(_year_cand(f"Will Harbor open {prep} Nov 10, 2026?", 0.32))
+        assert f_25["card"]["preview_rows"][0] == {"label": f"Will Harbor open {prep} Nov 10, 2025? · Nov 10, 2025", "percent": 32}
+        assert f_26["card"]["preview_rows"][0] == {"label": f"Will Harbor open {prep} Nov 10, 2026? · Nov 10, 2026", "percent": 86}
+        assert c_25["card"]["preview_rows"] == f_25["card"]["preview_rows"]
+        assert c_26["card"]["preview_rows"] == f_26["card"]["preview_rows"]
+
+        # Yearless title colliding across 2025 and 2026 is ambiguous -> withheld.
+        amb = _year_cand(f"Will Harbor open {prep} Nov 10?", 0.32)
+        assert feed_candidate_to_triage_card(json.loads(json.dumps(amb))) is None
+        assert feed_candidate_to_triage_card(
+            json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(amb)))))
+        ) is None
+
+
+def test_slate_captured_at_pins_date_ladder_across_utc_midnight(monkeypatch: Any) -> None:
+    """Checker #16628#8029684473 & Cloud B #14077#8029372905: UTC midnight never changes displayed card."""
+    from datetime import datetime, timezone
+    from app.utils import daily_label_set
+
+    rungs = [
+        ("Nov 1, 2025", 20251101, 0.18),
+        ("Nov 5, 2025", 20251105, 0.54),
+        ("Nov 30, 2025", 20251130, 0.71),
+        ("Dec 10, 2025", 20251210, 0.86),
+    ]
+    cand = _bundle([
+        {
+            "type": "futures",
+            "data": {
+                "id": 1020,
+                "name": "When will Harbor Fest premiere?",
+                "llm_sport_category": "entertainment",
+                "top_outcomes": sorted(
+                    [{"name": lbl, "probability": prob} for lbl, _, prob in rungs],
+                    key=lambda o: -o["probability"],
+                )[:3],
+                "discover_card": {
+                    "suggested_format": "threshold_heatmap",
+                    "threshold_points": [
+                        {"label": lbl, "value": val, "probability": prob, "source": "date_bucket"}
+                        for lbl, val, prob in rungs
+                    ],
+                },
+            },
+        },
+        _yes_no_member(1021, "Beacon Street", 55, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:midnight:1020-1021")
+    slate = {
+        "captured_at": "2025-11-05T15:15:00Z",
+        "served_order": [cand["item_key"]],
+        "candidates": [cand],
+    }
+
+    monkeypatch.setattr(daily_label_set, "utc_now", lambda: datetime(2025, 11, 5, 23, 59, 59, tzinfo=timezone.utc))
+    spec_before = daily_label_set.build_daily_triage_spec(slate, day_str="2025-11-05", today_str="2025-11-05", grader="g1", real_limit=1)
+
+    monkeypatch.setattr(daily_label_set, "utc_now", lambda: datetime(2025, 11, 6, 0, 0, 1, tzinfo=timezone.utc))
+    spec_after = daily_label_set.build_daily_triage_spec(slate, day_str="2025-11-05", today_str="2025-11-05", grader="g1", real_limit=1)
+
+    real_before = [x for x in spec_before["real_items"] if x["card"]["preview_rows"]]
+    real_after = [x for x in spec_after["real_items"] if x["card"]["preview_rows"]]
+    assert len(real_before) == 1 and len(real_after) == 1
+    assert real_before[0]["card"]["preview_rows"] == real_after[0]["card"]["preview_rows"]
+    assert real_before[0]["card"]["preview_rows"][0] == {"label": "When will Harbor Fest premiere? · Nov 5, 2025", "percent": 54}
+
+
+def test_as_percent_half_up_and_non_finite_across_non_roundup_callers() -> None:
+    """claude[bot] review #6494649499: cover _as_percent rounding and non-finite handling on futures, event, and tournament."""
+    from app.utils.daily_label_set import _as_percent
+
+    assert _as_percent(0.565) == 57
+    assert _as_percent(float("nan")) is None
+    assert _as_percent(float("inf")) is None
+    assert _as_percent(0.565, float("nan")) == 57
+
+    fut = feed_candidate_to_triage_card({
+        "type": "futures",
+        "item_key": "futures:2001",
+        "card": {
+            "type": "futures",
+            "data": {"id": 2001, "name": "Harbor Cup", "top_outcomes": [{"name": "Yes", "probability": 0.565}]},
+        },
+    })
+    assert fut is not None and fut["card"]["preview_rows"][0]["percent"] == 57
+
+    ev = feed_candidate_to_triage_card({
+        "type": "event",
+        "item_key": "event:2002",
+        "card": {
+            "type": "event",
+            "data": {"id": 2002, "home_team": "Harbor", "away_team": "Beacon", "hero_probability": 0.565},
+        },
+    })
+    assert ev is not None and ev["card"]["preview_rows"] == [
+        {"label": "Beacon", "percent": 43},
+        {"label": "Harbor", "percent": 57},
+    ]
+
+    trn = feed_candidate_to_triage_card({
+        "type": "tournament",
+        "item_key": "tournament:2003",
+        "card": {
+            "type": "tournament",
+            "data": {"id": 2003, "name": "Harbor Open", "golfers": [{"name": "Alex P", "probability": 0.565}]},
+        },
+    })
+    assert trn is not None and trn["card"]["preview_rows"][0]["percent"] == 57

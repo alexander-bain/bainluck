@@ -92,6 +92,7 @@ from app.utils.daily_label_set import (
     parse_daily_triage_date,
     read_users_label_allowed_categories,
     slate_age_ok,
+    slate_captured_at,
     slate_day_str,
     today_daily_date_str,
 )
@@ -3898,12 +3899,13 @@ async def _load_owner_kept_triage_cards(
 
     cand_by_key: dict[str, dict[str, Any]] = {}
     for slate in slates_ordered:
+        slate_ref_now = slate_captured_at(slate)
         for cand in slate.get("candidates") or ():
             if not isinstance(cand, dict):
                 continue
             ckey = str(cand.get("item_key") or "").strip()
             if ckey in seen_keys and ckey not in cand_by_key:
-                card_item = feed_candidate_to_triage_card(cand)
+                card_item = feed_candidate_to_triage_card(cand, reference_now=slate_ref_now)
                 if card_item is not None:
                     cand_by_key[ckey] = card_item
     result = [cand_by_key[k] for k in wanted_keys if k in cand_by_key]

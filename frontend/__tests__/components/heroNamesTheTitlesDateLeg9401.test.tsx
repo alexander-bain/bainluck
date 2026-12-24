@@ -215,4 +215,33 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     expect(unnamedLo).toContain("71%");
     expect(unnamedHi).toContain("54%");
   });
+
+  it("matches explicit year when same month/day appears in two years", () => {
+    const rungs = [
+      { label: "March 31, 2027", value: 20270331, probability: 0.32, source: "date_bucket" },
+      { label: "June 30, 2027", value: 20270630, probability: 0.55, source: "date_bucket" },
+      { label: "September 30, 2027", value: 20270930, probability: 0.71, source: "date_bucket" },
+      { label: "March 31, 2028", value: 20280331, probability: 0.86, source: "date_bucket" },
+    ];
+    const data = {
+      id: 99002,
+      name: "Will Harbor Film release by March 31, 2027?",
+      source: "kalshi",
+      sources: ["kalshi"],
+      source_count: 1,
+      status: "open",
+      top_outcomes: [...rungs]
+        .sort((a, b) => b.probability - a.probability)
+        .slice(0, 3)
+        .map((r) => ({ name: r.label, probability: r.probability })),
+      outcome_count: 4,
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: rungs,
+      },
+    } as unknown as FeedFuturesData;
+    const html = renderCompact(data);
+    expect(html).toContain("32%");
+    expect(html).not.toContain("86%");
+  });
 });

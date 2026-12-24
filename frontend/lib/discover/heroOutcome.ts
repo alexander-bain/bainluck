@@ -118,8 +118,8 @@ export function negates(negative: HeroCandidate, affirmative: HeroCandidate): bo
  * reading "September 30" is not a title we can resolve.
  */
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
-const TITLE_DEADLINE = new RegExp(`\\b(?:by|before|through)\\s+(${MONTHS})\\.?\\s+(\\d{1,2})\\b`, "i");
-const OUTCOME_DATE = new RegExp(`^\\s*(${MONTHS})\\.?\\s+(\\d{1,2})(?:\\s*,?\\s*\\d{4})?\\s*$`, "i");
+const TITLE_DEADLINE = new RegExp(`\\b(?:by|before|through)\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:,?\\s*(\\d{4}))?\\b`, "i");
+const OUTCOME_DATE = new RegExp(`^\\s*(${MONTHS})\\.?\\s+(\\d{1,2})(?:\\s*,?\\s*(\\d{4}))?\\s*$`, "i");
 
 function monthDayKey(month: string, day: string): string {
   return `${month.slice(0, 3).toLowerCase()} ${Number(day)}`;
@@ -132,10 +132,19 @@ export function titleNamedDateLeg<T extends HeroCandidate>(
   const named = TITLE_DEADLINE.exec(title ?? "");
   if (!named) return undefined;
   const key = monthDayKey(named[1], named[2]);
-  const matches = outcomes.filter((o) => {
+  const titleYear = named[3] ? Number(named[3]) : null;
+  const mdMatches: Array<{ leg: T; year: number | null }> = [];
+  for (const o of outcomes) {
     const m = OUTCOME_DATE.exec(o.name ?? "");
-    return m != null && monthDayKey(m[1], m[2]) === key;
-  });
+    if (m && monthDayKey(m[1], m[2]) === key) {
+      mdMatches.push({ leg: o, year: m[3] ? Number(m[3]) : null });
+    }
+  }
+  const hasExplicitYear = mdMatches.some((x) => x.year !== null);
+  const matches =
+    titleYear !== null && hasExplicitYear
+      ? mdMatches.filter((x) => x.year === titleYear).map((x) => x.leg)
+      : mdMatches.map((x) => x.leg);
   if (matches.length !== 1) return undefined;
   const leg = matches[0];
   if (leg.probability == null || !Number.isFinite(leg.probability)) return undefined;

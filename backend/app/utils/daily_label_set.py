@@ -848,7 +848,9 @@ def filter_batch_spec_by_categories(
 
 def _as_percent(raw_prob: Any, raw_percent: Any = None) -> int | None:
     if isinstance(raw_percent, (int, float)) and not isinstance(raw_percent, bool):
-        return max(0, min(100, int(math.floor(float(raw_percent) + 0.5))))
+        rp = float(raw_percent)
+        if math.isfinite(rp):
+            return max(0, min(100, int(math.floor(rp + 0.5))))
     if isinstance(raw_prob, (int, float)) and not isinstance(raw_prob, bool):
         val = float(raw_prob)
         if not math.isfinite(val):
@@ -884,13 +886,14 @@ _MONTHS_PATTERN = (
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
 _TITLE_DEADLINE_RE = re.compile(
-    rf"\b(?:by|before|through)\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})\b",
+    rf"\b(?:by|before|through)\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:,?\s*(\d{{4}}))?\b",
     re.IGNORECASE,
 )
 _OUTCOME_DATE_RE = re.compile(
-    rf"^\s*({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:\s*,?\s*\d{{4}})?\s*$",
+    rf"^\s*({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:\s*,?\s*(\d{{4}}))?\s*$",
     re.IGNORECASE,
 )
+_AMBIGUOUS_DATE_LEG: Mapping[str, Any] = {"__ambiguous_date_leg__": True}
 
 
 def _normalize_outcome_name(name: Any) -> str:
@@ -947,11 +950,20 @@ def _title_named_date_leg(
                 seen_keys.add(p_key)
                 candidates.append({"name": p_label, "probability": pt.get("probability")})
     key = _month_day_key(named.group(1), named.group(2))
-    matches: list[Mapping[str, Any]] = []
+    title_year = int(named.group(3)) if named.group(3) else None
+    md_matches: list[tuple[Mapping[str, Any], int | None]] = []
     for candidate in candidates:
         m = _OUTCOME_DATE_RE.match(str(candidate.get("name") or candidate.get("label") or ""))
         if m and _month_day_key(m.group(1), m.group(2)) == key:
-            matches.append(candidate)
+            cand_year = int(m.group(3)) if m.group(3) else None
+            md_matches.append((candidate, cand_year))
+    has_explicit_year = any(y is not None for _, y in md_matches)
+    if title_year is not None and has_explicit_year:
+        matches = [c for c, y in md_matches if y == title_year]
+    else:
+        matches = [c for c, _ in md_matches]
+    if len(matches) > 1:
+        return _AMBIGUOUS_DATE_LEG
     if len(matches) != 1:
         return None
     leg = matches[0]
@@ -1171,6 +1183,8 @@ def _bundle_member_hero_outcome(
     if has_no:
         return None, ""
     dated = _title_named_date_leg(outcomes, title, discover_card=discover_card)
+    if dated is _AMBIGUOUS_DATE_LEG:
+        return None, ""
     if dated is not None:
         dated_name = str(dated.get("name") or dated.get("label") or "").strip()
         return dated, dated_name
@@ -1178,7 +1192,8 @@ def _bundle_member_hero_outcome(
         other = outcomes[1]
         other_prob = other.get("probability")
         if isinstance(other_prob, (int, float)) and not isinstance(other_prob, bool) and math.isfinite(float(other_prob)):
-            return other, ""
+            other_name = str(other.get("name") or other.get("label") or "").strip()
+            return other, other_name
     ladder_pick = _select_threshold_ladder_rung(outcomes, discover_card=discover_card, now=now)
     if ladder_pick is not None:
         return ladder_pick
@@ -1187,7 +1202,11 @@ def _bundle_member_hero_outcome(
     return first, first_name
 
 
-def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any] | None:
+def feed_candidate_to_triage_card(
+    candidate: Mapping[str, Any],
+    *,
+    reference_now: datetime | None = None,
+) -> dict[str, Any] | None:
     """Convert a ``RankingSlateSnapshot`` candidate (or served feed item) to a triage card."""
     card_payload = candidate.get("card") if isinstance(candidate.get("card"), Mapping) else candidate
     if not isinstance(card_payload, Mapping):
@@ -1366,7 +1385,12 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                 m_title = str(m_data.get("name") or "").strip()
                 m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
                 m_dc = m_data.get("discover_card") if isinstance(m_data.get("discover_card"), Mapping) else None
-                hero, hero_label = _bundle_member_hero_outcome(m_outcomes, title=m_title, discover_card=m_dc)
+                hero, hero_label = _bundle_member_hero_outcome(
+                    m_outcomes,
+                    title=m_title,
+                    discover_card=m_dc,
+                    now=reference_now,
+                )
                 m_pct = (
                     _as_percent(hero.get("probability"), hero.get("rendered_percent"))
                     if hero is not None
@@ -1672,6 +1696,7 @@ def build_daily_triage_spec(
         if isinstance(cand, Mapping) and cand.get("item_key")
     }
     ordered_keys = [str(k) for k in (slate_map.get("served_order") or ()) if str(k)]
+    slate_ref_now = slate_captured_at(slate_map)
     seen_order: set[str] = set()
     all_eligible_cards: list[dict[str, Any]] = []
     real_items: list[dict[str, Any]] = []
@@ -1683,7 +1708,7 @@ def build_daily_triage_spec(
         cand = by_key.get(key)
         if cand is None:
             continue
-        card_item = feed_candidate_to_triage_card(cand)
+        card_item = feed_candidate_to_triage_card(cand, reference_now=slate_ref_now)
         if card_item is None or item_lacks_card_words(card_item):
             continue
         if not item_matches_allowed_categories(card_item, allowed):
