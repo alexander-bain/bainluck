@@ -33,7 +33,7 @@ jest.mock("@/lib/api", () => ({ API_URL: "" }));
 
 const base = { source: "kalshi", expires_at: "2099-05-01T00:00:00Z", oldest_quote: null } as const;
 
-function revenue(offset: number): Comparison {
+function revenue(offset: number): Extract<Comparison, { measure: "revenue" }> {
   return {
     ...base, kind: "shared_ladder", measure: "revenue", method: "linear_quartiles",
     period: "q4 2028", axis: [1000, 3000],
@@ -150,4 +150,12 @@ it("withholds expired cards even from a cached response", async () => {
   await mount("kit=1", [{ ...podium, expires_at: "2000-01-01T00:00:00Z" }, movies]);
   expect(host.querySelector("table")).toBeNull();
   expect(host.querySelectorAll("article")).toHaveLength(1);
+});
+
+it("rounds a half step up even after floating point interpolation in USD millions", async () => {
+  const card = revenue(0);
+  card.axis = [1000, 51000];
+  card.rows[0] = { ...card.rows[0], low: 45674.99999999999, median: 48000, high: 51000 };
+  await mount("kit=1", [card]);
+  expect(host.textContent).toContain("$45.68B – $51B");
 });

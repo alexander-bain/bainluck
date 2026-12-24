@@ -76,7 +76,10 @@ function RankTable({ card }: { card: Podium }) {
 
 // Values from the server are in millions of USD. Keep each chart on one unit.
 function dollars(value: number) {
-  return "$" + (value / 1000).toLocaleString("en-US", { maximumFractionDigits: 2 }) + "B";
+  // Drop interpolation noise before rounding a $5M midpoint to $10M.
+  // Keep the original unrounded values for positioning on the axis.
+  const billions = Number((value / 1000).toPrecision(14));
+  return "$" + billions.toLocaleString("en-US", { maximumFractionDigits: 2 }) + "B";
 }
 
 function LadderChart({ card }: { card: Ladder }) {
