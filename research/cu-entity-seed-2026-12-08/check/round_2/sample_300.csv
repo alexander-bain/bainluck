@@ -1,0 +1,301 @@
+row,status,market_id,market_name,field,name_in_market,rule,wikidata_id,wikidata_label,kind,markets_with_this_link,link_grade,grade_note,facts_checked,facts_correct,fact_errors,why_not_sure
+1,unsure,108543,Guatemalan Congressional election winner?,politics,Vamos,option,Q605562,Vamos,place,1,wrong,"means the Guatemalan political party Vamos, not the Greek municipality",3,3,,S2 no positive field evidence; S4 rival Q12274568 within 4x sitelinks; S5 one-word name without field evidence
+2,sure,67804462,Philippines rate decision in December,economics,Philippines,title_span,Q928,Philippines,place,1,correct,,5,5,,
+3,unsure,73668338,Will Thinking Machines default before 2028?,tech,Thinking Machines,title_span,Q1060611,Thinking Machines Corporation,organisation,1,wrong,"means Mira Murati's AI startup Thinking Machines Lab, not the defunct supercomputer company",6,6,,S3 deceased or dissolved
+4,sure,63437384,Will Michael Badgley finish as a top-5 K in the 2026-27 NFL season?,football,Michael Badgley,title_span,Q57313880,Michael Badgley,person,2,correct,,11,11,,
+5,sure,70138384,Missouri House District 5 winner? (2028),politics,Missouri,title_state,Q1581,Missouri,place,205,correct,,2,2,,
+6,sure,70160074,Big 12 Freshman of the Year Winner,basketball,Taylen Kinney,option,Q136396410,Taylen Kinney,person,1,correct,,4,4,,
+7,unsure,67792472,College Basketball (M): #3 Ranked Team on Feb 15 AP Poll,basketball,Arkansas,option,Q3098181,Arkansas Razorbacks,team,1,wrong,"means the Arkansas men's basketball team, not the whole Razorbacks athletics program",3,3,,"S8 team short name, top hit of the field-filtered search"
+8,sure,65744630,Will the OpenAI spy be accused of working for Saudi Arabia by December 31?,tech,Saudi Arabia,title_span,Q851,Saudi Arabia,place,2,correct,,4,4,,
+9,unsure,19531201,Eurovision Song Contest Grand Final: Top 10,entertainment,Finland,option,Q33,Finland,place,1,correct,,5,5,,S2 no positive field evidence; S5 one-word name without field evidence
+10,sure,30684143,Will François Ruffin advance to the second round of the next French presidential election?,politics,François Ruffin,title_span,Q3085763,François Ruffin,person,2,correct,,14,14,,
+11,unsure,12572088,College Basketball (M): Undefeated Regular Season,basketball,Villanova,option,Q7930886,Villanova Wildcats men's basketball,team,3,correct,,4,4,,S4 non-kept sense Q6162737 within 4x sitelinks
+12,sure,63416414,Next Israeli Minister of Defense?,politics,Naftali Bennett,option,Q39318,Naftali Bennett,person,2,correct,,10,10,,
+13,unsure,57774227,Where will Justin Herbert and Madison Beer's Wedding occur?,entertainment,New York,option,Q60,New York City,place,1,wrong,"options are U.S. states so New York means New York State, not New York City",11,11,,S4 rival Q1384 within 4x sitelinks
+14,sure,22979820,Will Neuralink's valuation hit (LOW) $35B by December 31?,economics,Neuralink,title_span,Q29043471,Neuralink,organisation,6,correct,,7,7,,
+15,sure,63820736,"Will Steve Witkoff attend a US x Iran diplomatic meeting by December 31, 2026?",geopolitics,Steve Witkoff,title_span,Q16189572,Steve Witkoff,person,1,correct,,12,12,,
+16,unsure,67792384,Adriatic ABA Champion,basketball,KK Partizan Belgrade,option,Q912247,KK Partizan,team,1,correct,,6,6,,S1 no exact label/alias match
+17,sure,59165009,Port of Savannah container volume in 2026,economics,Port of Savannah,title_span,Q7231261,Port of Savannah,place,1,correct,,4,4,,
+18,sure,11069079,Which countries will make Eric Adams a citizen?,politics,Sudan,option,Q1049,Sudan,place,5,correct,,5,5,,
+19,sure,109876,IL-03 Democratic nominee?,politics,Delia Ramirez,option,Q58416610,Delia Ramirez,person,1,correct,,9,9,,
+20,sure,109250,TV shows cancelled this year,entertainment,Late Night With Seth Meyers,option,Q15274593,Late Night with Seth Meyers,creative_work,1,correct,,4,4,,
+21,sure,70150301,Indiana Democratic Senate nominee? (2028),politics,Beau Bayh,option,Q136812860,Beau Bayh,person,2,correct,,12,12,,
+22,sure,63695170,Will Jason Myers finish as a top-12 K in the 2026-27 NFL season?,football,Jason Myers,title_span,Q21066626,Jason Myers,person,2,correct,,9,9,,
+23,unsure,60634622,Top 5 Most Searched Actors on Google 2026,tech,Jaafar Jackson,option,Q123693068,Jaafar Jackson,person,2,correct,,9,9,,S2 no positive field evidence
+24,unsure,112766,Actor Award for Outstanding Performance by an Ensemble in a Comedy Series?,entertainment,The Studio,option,Q125185497,The Studio,creative_work,2,correct,,14,14,,S4 non-kept sense Q2078251 within 4x sitelinks
+25,sure,57566489,"Will JD Vance visit Ukraine by December 31, 2026?",geopolitics,JD Vance,title_span,Q28935729,JD Vance,person,1,correct,,20,20,,
+26,sure,73203130,Game Awards: Best Action/Adventure,entertainment,Pragmata,option,Q96240015,Pragmata,creative_work,2,correct,,2,2,,
+27,sure,65521721,Oslo City Council election winner?,politics,Oslo City Council,title_span,Q21481755,Oslo City Council,place,1,correct,,2,2,,
+28,sure,109250,TV shows cancelled this year,entertainment,The Daily Show,option,Q824192,The Daily Show,creative_work,1,correct,,23,23,,
+29,unsure,70170429,Chile rate decision in December,economics,Chile,title_span,Q298,Chile,place,1,correct,,6,6,,S4 non-kept sense Q165199 within 4x sitelinks
+30,sure,63565864,Will Elijah Higgins finish as a top-12 TE in the 2026-27 NFL season?,football,Elijah Higgins,title_span,Q116968518,Elijah Higgins,person,2,correct,,8,8,,
+31,sure,67792234,Who will Trump nominate as U.S. Ambassador to Greece?,politics,Gus Bilirakis,option,Q1555314,Gus Bilirakis,person,1,correct,,13,13,,
+32,unsure,62368052,Which countries will qualify for LA28 men's lacrosse?,lacrosse,Germany,option,Q183,Germany,place,1,correct,,6,6,,S2 no positive field evidence; S5 one-word name without field evidence
+33,unsure,60625595,SB Energy IPO Closing Market Cap,tech,SB Energy,title_span,Q18700766,Terras Energy,organisation,3,wrong,"means SoftBank's U.S. SB Energy (Stargate power developer), not the Japanese firm now named Terras Energy",4,4,,S7 too little on the page: no description and under 3 sitelinks
+34,unsure,29206907,Pro Football: 16+ Rushing Touchdowns Season,football,James Cook III,option,Q109849794,James Cook,person,11,correct,,9,9,,S1 no exact label/alias match
+35,sure,35961638,NHL: 2027 Champion,hockey,Minnesota Wild,option,Q206357,Minnesota Wild,team,19,correct,,6,6,,
+36,sure,61894510,Will the Chicago Bears have more than 10.5 wins during the 2026 NFL season?,football,Chicago Bears,title_span,Q205033,Chicago Bears,team,15,correct,,3,3,,
+37,unsure,72123085,Will Roaring Kitty post on X again by December 31?,entertainment,Roaring Kitty,title_span,Q105104258,Keith Patrick Gill,person,1,correct,,7,7,,S2 no positive field evidence
+38,sure,59385233,Will Tyson Bagent finish as a top-5 QB in the 2026-27 NFL season?,football,Tyson Bagent,title_span,Q114323995,Tyson Bagent,person,2,correct,,10,10,,
+39,sure,59693516,Alabama vehicle production in 2026,economics,Alabama,title_state,Q173,Alabama,place,1,correct,,2,2,,
+40,unsure,58867280,Romania SuperLiga: 2026-27 Winner,soccer,Universitatea Cluj,option,Q753462,FC Universitatea Cluj,team,5,correct,,6,6,,S1 no exact label/alias match
+41,sure,60774928,CA-08 House election: John Garamendi vote percent,politics,John Garamendi,title_span,Q1340268,John Garamendi,person,1,correct,,15,15,,
+42,sure,63136956,Will Chris Kreider record 50+ goals in the 2026-27 regular season?,hockey,Chris Kreider,title_span,Q465017,Chris Kreider,person,3,correct,,11,11,,
+43,unsure,74368588,"Will Robinhood Markets, Inc. (HOOD) hit (HIGH) $82.50 Week of December 7 2026?",economics,Robinhood,title_span,Q18155123,Robinhood,organisation,36,correct,,7,7,,S4 rival Q9069966 within 4x sitelinks
+44,sure,59165003,Will Montana cattle inventory rise YoY?,economics,Montana,title_state,Q1212,Montana,place,1,correct,,2,2,,
+45,unsure,73203111,Game Awards: Games for Impact,entertainment,Mixtape,option,Q126477358,Mixtape,creative_work,1,correct,,2,2,,S4 non-kept sense Q1892995 within 4x sitelinks
+46,unsure,53677,AFC North Division Winner,football,AFC North Division,title_span,Q278064,AFC North,event_concept,1,correct,,2,2,,S1 no exact label/alias match
+47,unsure,67792254,Who will Sean O'Malley fight next?,mma,Sean O'Malley,title_span,Q45189135,Sean O'Malley,person,2,correct,,10,10,,S4 rival Q472192 within 4x sitelinks
+48,sure,63218815,Will Robert Thomas record 100+ points?,hockey,Robert Thomas,title_span,Q30689603,Robert Thomas,person,5,correct,,10,10,,
+49,unsure,67792248,Will Chile and Bolivia restore ambassador-level relations?,politics,Chile,title_span,Q298,Chile,place,1,correct,,6,6,,S4 non-kept sense Q165199 within 4x sitelinks
+50,sure,108354,Who will be Trump's next DHS secretary?,politics,Tom Homan,option,Q28586147,Tom Homan,person,4,correct,,13,13,,
+51,unsure,60481093,Harry Potter and the Philosopher's Stone · Rotten Tomatoes score,entertainment,Harry Potter,title_span,Q216930,Harry Potter,creative_work,2,wrong,"means the single title Harry Potter and the Philosopher's Stone (likely HBO's series), not the eight-film series",16,16,,S4 non-kept sense Q8337 within 4x sitelinks
+52,sure,65521795,Coach of the Year Finalists,basketball,Chris Finch,option,Q2964717,Chris Finch,person,2,correct,,10,10,,
+53,unsure,56775509,Bundesliga Relegation,soccer,Bundesliga Relegation,title_span,Q2142590,,competition,1,wrong,"means relegation out of the Bundesliga, not an unlabeled sports-league item",2,2,,S1 no exact label/alias match; S7 too little on the page: no description and under 3 sitelinks
+54,unsure,173,Portland Trailblazers bought and changed to Seattle SuperSonics?,basketball,Portland Trailblazers,title_span,Q167253,Portland Trail Blazers,team,1,correct,,6,6,,S1 no exact label/alias match
+55,sure,70160068,Big Ten Coaches' Freshman of the Year Winner,basketball,Jasiah Jervis,option,Q140468669,Jasiah Jervis,person,1,correct,,4,4,,
+56,unsure,73160486,Louisiana lieutenant governor primary: who will advance?,politics,Willie Jones,option,Q4020207,Willie Jones,person,1,wrong,"means the Louisiana lieutenant governor candidate, not the 1936-born NBA player",8,8,,S2 no positive field evidence; S4 rival Q125480730 within 4x sitelinks
+57,sure,65536460,What will Adobe say during their next earnings call?,economics,Topaz Labs,option,Q124968922,Topaz Labs,organisation,1,correct,,2,2,,
+58,sure,70732776,NBA: 2027 Eastern Conference Champion,basketball,New York Knicks,option,Q131364,New York Knicks,team,11,correct,,6,6,,
+59,sure,57552631,Liga MX: 2026-27 Top Goalscorer,soccer,Juan Brunetta,option,Q27786548,Juan Brunetta,person,1,correct,,10,10,,
+60,sure,8122710,Offensive Rookie of the Year Winner?,football,Jonah Coleman,option,Q124352406,Jonah Coleman,person,9,correct,,8,8,,
+61,sure,67804420,Will the Eisenhower Executive Office Building be painted in 2026?,politics,Eisenhower Executive Office Building,title_span,Q1312965,Eisenhower Executive Office Building,place,1,correct,,4,4,,
+62,sure,70160094,What will Smithfield Foods say during their next earnings call?,economics,Smithfield Foods,title_span,Q1477575,Smithfield Foods,organisation,1,correct,,7,7,,
+63,sure,68948361,First Player to Win Their First Major in 2027,golf,Ludvig Aberg,option,Q106510108,Ludvig Åberg,person,2,correct,,10,10,,
+64,unsure,63624394,"""Dune: Part Three"" Rotten Tomatoes Score?",entertainment,"""Dune",title_colon,Q114819,Dune,creative_work,10,wrong,"means Dune: Part Three (2026), not David Lynch's 1984 Dune",13,13,,S4 rival Q64969653 within 4x sitelinks
+65,sure,70160223,Andrew Wiggins Next Team,basketball,Andrew Wiggins,title_span,Q4758911,Andrew Wiggins,person,1,correct,,13,13,,
+66,unsure,72678933,"E. Jean Carroll federally charged by December 31, 2026?",politics,Jean Carroll,title_span,Q28233007,Jean Carroll,person,2,wrong,"means E. Jean Carroll the American writer, not the Irish cricketer",8,8,,S2 no positive field evidence; S4 non-kept sense Q64989185 within 4x sitelinks
+67,sure,58399977,The Game Awards: Best Independent Game,entertainment,Mina the Hollower,option,Q112228333,Mina the Hollower,creative_work,2,correct,,2,2,,
+68,unsure,59693568,NHL: NYI Islanders Total Points,hockey,NYI Islanders,title_span,Q194369,New York Islanders,team,1,correct,,8,8,,S1 no exact label/alias match
+69,sure,59693464,Pete Hoekstra out as US Ambassador to Canada?,politics,Pete Hoekstra,title_span,Q535254,Pete Hoekstra,person,1,correct,,13,13,,
+70,sure,67792244,Where will Waymo operate before 2028?,tech,"Charlotte, NC",option,Q16565,Charlotte,place,1,correct,,6,6,,
+71,unsure,109824,NC-13 Democratic nominee?,politics,Paul Barringer,option,Q142102661,Paul Barringer,person,1,correct,,4,4,,S4 non-kept sense Q142101739 within 4x sitelinks
+72,unsure,61373276,Will Mainz 05 finish in the top 4 of the 2026-27 Bundesliga season?,soccer,Mainz,title_span,Q105254,1. FSV Mainz 05,team,2,correct,,9,9,,S4 rival Q1720 within 4x sitelinks; S9 a multi-sport club or program in a one-sport market
+73,sure,70160065,SEC Freshman of the Year Winner,basketball,Caleb Williams,option,Q138978779,Caleb Williams,person,1,correct,,5,5,,
+74,sure,63437371,Will Tyler Bass finish as a top-5 K in the 2026-27 NFL season?,football,Tyler Bass,title_span,Q87847659,Tyler Bass,person,2,correct,,9,9,,
+75,sure,67804474,Which New York City restaurants earn three Michelin stars in 2026?,entertainment,Atomix,option,Q2316017,Atomix,creative_work,1,wrong,"means Atomix the Korean restaurant in New York City, not the 1990 video game",2,2,,
+76,sure,178,Notre Dame Football to Join a Conference before the 2027-28 Season,football,Notre Dame Football,title_span,Q16147495,Notre Dame Fighting Irish football,team,1,correct,,4,4,,
+77,sure,65702408,DEL: 2027 Champion,hockey,Adler Mannheim,option,Q358191,Adler Mannheim,team,2,correct,,5,5,,
+78,sure,70150237,Wisconsin Democratic Senate nominee? (2028),politics,Francesca Hong,option,Q102181078,Francesca Hong,person,1,correct,,9,9,,
+79,sure,70160309,Golden Globe Winner: Best Director,entertainment,Christopher Nolan,option,Q25191,Christopher Nolan,person,9,correct,,21,21,,
+80,sure,55674162,2028 UEFA Euros Champion,soccer,France,option,Q47774,France men's national association football team,team,7,correct,,2,2,,
+81,sure,66123758,Will Aaron Sorkin be nominated for Best Director at the 99th Academy Awards?,entertainment,Aaron Sorkin,title_span,Q299194,Aaron Sorkin,person,1,correct,,18,18,,
+82,sure,61740220,Will Trujillanos be relegated from the 2026 Venezuelan Primera División?,soccer,Venezuelan Primera División,title_span,Q1033339,Venezuelan Primera División,competition,19,correct,,2,2,,
+83,unsure,59616366,Liga FPD (Costa Rica): Team with Most Clean Sheets 2026-27,soccer,Liga FPD (Costa Rica),title_colon,Q1139408,Liga FPD,competition,5,correct,,2,2,,S1 no exact label/alias match
+84,sure,3128167,2026 iHeartRadio Music Awards: Hip-Hop Artist of the Year,entertainment,GloRilla,option,Q114132368,GloRilla,person,1,correct,,8,8,,
+85,unsure,109287,The Joe Rogan Experience: Guests in 2026,entertainment,Bill Ackman,option,Q1586871,Bill Ackman,person,1,correct,,14,14,,S2 no positive field evidence
+86,unsure,66135188,"Will ""Too Much to Ask"" from Ray Gunn be nominated for Best Original Song at the 99th Academy Awards?",entertainment,Too Much to Ask,title_quoted,Q123784414,Too Much Love,creative_work,1,wrong,"means the song Too Much to Ask from Ray Gunn, not the 2023 film Too Much Love",2,2,,S1 no exact label/alias match
+87,unsure,13792178,Will Trump pardon Stefan Brodie before 2027?,politics,Stefan Brodie,title_span,Q136573096,Stefan E. Brodie,person,1,unclear,can't tell whether this entrepreneur is the Stefan Brodie in the pardon market; neither side gives case details,2,2,,S2 no positive field evidence
+88,sure,31834245,EPL Top Half Finishers,soccer,Brighton,option,Q19453,Brighton & Hove Albion F.C.,team,8,correct,,7,7,,
+89,sure,70150253,Kansas Democratic Senate nominee? (2028),politics,Ethan Corson,option,Q104097517,Ethan Corson,person,1,correct,,4,4,,
+90,sure,63448334,MLS: 2026 Western Conference Champion,soccer,St. Louis City SC,option,Q66642491,St. Louis City SC,team,1,correct,,7,7,,
+91,unsure,75037462,Where will it rain this weekend (Dec 12 - Dec 13)?,weather,Louisville,option,Q43668,Louisville,place,1,correct,,6,6,,S4 rival Q994478 within 4x sitelinks
+92,sure,70160300,Golden Globe Winner: Best Actress in a Television Series – Drama,entertainment,Keri Russell,option,Q229426,Keri Russell,person,3,correct,,12,12,,
+93,unsure,72388531,Elisabeth Thand Ringqvist announced resignation or removal as Centre Party leader by December 31?,politics,Centre,title_span,Q13947,Centre-Val de Loire,place,2,wrong,"means Sweden's Centre Party, not the French region Centre-Val de Loire",2,2,,S4 rival Q739951 within 4x sitelinks
+94,sure,72156960,Will Rekkles be inducted into the Hall of Legends in 2027?,esports,Rekkles,title_span,Q18608567,Rekkles,person,1,correct,,12,12,,
+95,sure,70400898,Will Norway be top 5 in the World Happiness Report 2027?,politics,Norway,title_span,Q20,Norway,place,2,correct,,3,3,,
+96,sure,69532238,Will Christine Lagarde advance to the second round of the next French presidential election?,politics,Christine Lagarde,title_span,Q484605,Christine Lagarde,person,2,correct,,18,18,,
+97,sure,13793111,Will Shavkat Rakhmonov become UFC champion in 2026?,mma,Shavkat Rakhmonov,title_span,Q110825847,Shavkat Rakhmonov,person,1,correct,,8,8,,
+98,unsure,62792941,Will Al-Shabab be relegated from the 2026-27 Saudi Professional League?,soccer,Saudi Professional League,title_span,Q255633,Saudi Pro League,competition,24,correct,,2,2,,S1 no exact label/alias match
+99,sure,70733180,Jon Ossoff or Raphael Warnock out from the Senate in 2026?,politics,Raphael Warnock,title_span,Q84146599,Raphael Warnock,person,11,correct,,13,13,,
+100,unsure,52755531,Miles Russell: Golf Majors before 2036,golf,Miles Russell,title_span,Q132194294,Miles Russell,person,1,correct,,6,6,,S4 rival Q15994722 within 4x sitelinks
+101,sure,59516521,K-League: Teams relegated (2026),soccer,K-League,title_colon,Q482403,K League,competition,14,wrong,means K League 1 (the top division) not the two-division umbrella league,2,2,,
+102,sure,73190061,Who will be the next Vice President of Indonesia?,politics,Sugiono,option,Q96987568,Sugiono,person,2,correct,,9,9,,
+103,sure,74368478,Will Trump pardon Jensen Huang before 2028?,politics,Jensen Huang,title_span,Q305177,Jensen Huang,person,13,correct,,17,17,,
+104,sure,47956580,"Naim Qassem out as Hezbollah’s secretary-general by December 31, 2026?",geopolitics,Naim Qassem,title_span,Q714435,Naim Qassem,person,2,correct,,11,11,,
+105,unsure,59402162,Natalie Harp out as Special Assistant to the President by December 31?,politics,Natalie Harp,title_span,Q98594309,Natalie Harp,person,1,correct,,10,10,,S2 no positive field evidence
+106,unsure,3128162,2026 iHeartRadio Music Awards: R&B Song of the Year,entertainment,MUTT,option,Q116761088,Mutt,creative_work,1,wrong,means Leon Thomas's song Mutt not the 2023 film,8,8,,S4 rival Q130425199 within 4x sitelinks
+107,unsure,70150266,Utah Democratic Governor nominee? (2028),politics,Brian King,option,Q23017073,Brian King,person,1,wrong,means Utah Democratic legislator Brian King not the screenwriter,3,3,,S2 no positive field evidence; S4 rival Q120800247 within 4x sitelinks
+108,sure,70150232,Florida Republican Senate nominee? (2028),politics,Ashley Moody,option,Q58333626,Ashley Moody,person,1,correct,,14,14,,
+109,sure,62368056,Who will be the next leader of the Conservative Party of British Columbia?,politics,Aaron Gunn,option,Q134267467,Aaron Gunn,person,1,correct,,3,3,,
+110,sure,32127199,Trump meets with Mojtaba Khamenei by December 31?,politics,Mojtaba Khamenei,title_span,Q2919350,Mojtaba Khamenei,person,3,correct,,13,13,,
+111,sure,70150919,Napheesa Collier Next Team,basketball,Napheesa Collier,title_span,Q23882821,Napheesa Collier,person,1,correct,,12,12,,
+112,sure,66135194,Will Jesse Eisenberg be nominated for Best Director at the 99th Academy Awards?,entertainment,Jesse Eisenberg,title_span,Q219512,Jesse Eisenberg,person,1,correct,,23,23,,
+113,sure,75388388,Will Trump pardon John Bolton before 2028?,politics,John Bolton,title_span,Q311269,John Bolton,person,1,correct,,13,13,,
+114,sure,52755615,Top U.S. Radio Song (Based on Audience Impressions): 2026,entertainment,I Just Might,option,Q137736089,I Just Might,creative_work,1,correct,,3,3,,
+115,unsure,109334,Jessica Tisch departure announced?,politics,Jessica Tisch,title_span,Q111962744,Jessica Tisch,person,4,correct,,5,5,,S2 no positive field evidence
+116,unsure,65028285,Will Aberdeen be relegated from the 2026-27 Scottish Premiership?,soccer,Aberdeen,title_span,Q187326,Aberdeen F.C.,team,1,correct,,6,6,,S4 rival Q36405 within 4x sitelinks
+117,unsure,59616409,LigaPro Serie A (Ecuador): Teams relegated (2026),soccer,LigaPro Serie A (Ecuador),title_colon,Q2289847,Ecuador Serie A,competition,3,correct,,2,2,,S1 no exact label/alias match
+118,sure,70150237,Wisconsin Democratic Senate nominee? (2028),politics,Ben Wikler,option,Q4886692,Ben Wikler,person,2,correct,,9,9,,
+119,unsure,72150423,"Will ""Mr. Irrelevant"" score at least 60 on the Rotten Tomatoes Tomatometer?",entertainment,Mr Irrelevant,title_span,Q114493567,Mr. Irrelevant,creative_work,11,wrong,means the new release Mr. Irrelevant not a 2012 TV episode,2,2,,S4 non-kept sense Q1279044 within 4x sitelinks
+120,unsure,73985518,People's Sexiest Man Alive 2027,entertainment,Sexiest Man Alive,title_span,Q110055874,Sexiest Man Alive,creative_work,1,wrong,means People magazine's Sexiest Man Alive title not an SNL sketch,2,2,,S4 non-kept sense Q20183960 within 4x sitelinks
+121,sure,70150235,Hawaii Democratic Senate nominee? (2028),politics,Kai Kahele,option,Q28861508,Kaiali‘i Kahele,person,1,correct,,12,12,,
+122,sure,110749,PGA Award for Best Limited or Anthology Series Television?,entertainment,Black Rabbit,option,Q125620289,Black Rabbit,creative_work,1,correct,,9,9,,
+123,sure,63695566,Will J.J. McCarthy finish as a top-12 QB in the 2026-27 NFL season?,football,J.J. McCarthy,title_span,Q108913383,J. J. McCarthy,person,2,correct,,14,14,,
+124,unsure,70160208,Karl-Anthony Towns Next Team,basketball,New York,option,Q131364,New York Knicks,team,13,correct,,6,6,,S1 no exact label/alias match; S4 non-kept sense Q1507987 within 4x sitelinks
+125,sure,59395481,"Taraba, Nigeria Governor Election Winner",politics,Emmanuel Bwacha,option,Q5373159,Emmanuel Bwacha,person,1,correct,,7,7,,
+126,unsure,108504,Who will headline Rolling Loud Miami 2026?,entertainment,Kanye West / Ye,option,Q130702584,Bully,creative_work,2,wrong,means the artist Kanye West not his album Bully,3,2,year(P577)=2026,S1 no exact label/alias match
+127,sure,61980283,B.C. Conservative Party Leadership Election Winner,politics,Claire Rattée,option,Q130572746,Claire Rattée,person,1,correct,,7,7,,
+128,unsure,27561745,California Insurance Commissioner primary: who will advance?,politics,Ben Allen,option,Q19816391,Ben Allen,person,1,correct,,8,8,,S4 rival Q16887900 within 4x sitelinks
+129,sure,75144572,Next Michigan Football Head Coach?,football,Clark Lea,option,Q97580933,Clark Lea,person,1,correct,,10,10,,
+130,sure,70150762,Reddit daily active uniques in Q1 2027,economics,Reddit,title_span,Q1136,Reddit,organisation,3,correct,,11,11,,
+131,sure,74369018,"Will Bangladesh recognize Israel by December 31, 2027?",geopolitics,Bangladesh,title_span,Q902,Bangladesh,place,2,correct,,4,4,,
+132,unsure,60607688,AFCON 2027 Qualifying: Group F Winner,soccer,Benin,option,Q239535,Benin men's national football team,team,1,correct,,2,2,,"S8 team short name, top hit of the field-filtered search"
+133,sure,52755548,Golfers to win a PGA Tour Major before 2030 ,golf,Sam Burns,option,Q50141603,Sam Burns,person,1,correct,,10,10,,
+134,sure,60505517,UEFA Europa League: Most Player of the Match Awards 2026-27,soccer,Christian Pulisic,option,Q22279773,Christian Pulisic,person,1,correct,,12,12,,
+135,sure,13791728,Claudia Sheinbaum out as President of Mexico by December 31?,politics,Claudia Sheinbaum,title_span,Q5771800,Claudia Sheinbaum,person,4,correct,,15,15,,
+136,sure,63119336,Will Steven Stamkos record 40+ goals in the 2026-27 regular season?,hockey,Steven Stamkos,title_span,Q520397,Steven Stamkos,person,5,correct,,12,12,,
+137,sure,75136994,Miyazaki Gubernatorial Election Winner,politics,Shunji Kono,option,Q1804854,Shunji Kōno,person,2,correct,,8,8,,
+138,sure,61380735,Will Dallas Mavericks advance to the Western Conference Finals in the 2027 NBA Playoffs?,basketball,Dallas Mavericks,title_span,Q132893,Dallas Mavericks,team,6,correct,,6,6,,
+139,sure,57551778,Liga MX: 2027 Clausura Most Assists,soccer,José Paradela,option,Q59655993,José Paradela,person,4,correct,,6,6,,
+140,sure,72873253,Will Zhao Leji be a member of China’s 21st Politburo Standing Committee?,geopolitics,Zhao Leji,title_span,Q127295,Zhao Leji,person,1,correct,,8,8,,
+141,sure,63354803,Will Ivan Fedotov record 4+ shutouts?,hockey,Ivan Fedotov,title_span,Q20631039,Ivan Fedotov,person,1,correct,,10,10,,
+142,unsure,60774919,CA-17 House election: Ritesh Tandon vote percent,politics,Ritesh Tandon,title_span,Q62056180,Ritesh Tandon,person,1,wrong,means the CA-17 House candidate not an unrelated researcher,3,3,,S2 no positive field evidence
+143,sure,59159971,LaLiga: Most Assists 2026-27,soccer,Arda Güler,option,Q108159340,Αrda Güler,person,1,correct,,10,10,,
+144,sure,56952764,Liga MX: 2026-27 Most Clean Sheets (GK),soccer,Raúl Rangel,option,Q120753803,José Raul Rangel,person,1,correct,,8,8,,
+145,unsure,13792158,"Will Trump pardon Joe Exotic ""The Tiger King"" before 2027?",politics,The Tiger King,title_quoted,Q83688347,Joe Exotic,person,2,correct,,10,10,,S2 no positive field evidence
+146,unsure,52755859,Pro Football: NFC #1 Seed,football,San Francisco,option,Q337758,San Francisco 49ers,team,21,correct,,3,3,,S1 no exact label/alias match
+147,sure,70733329,Greater Tunb Island no longer under Iranian control by December 31?,geopolitics,Greater Tunb Island,title_span,Q21733122,Greater Tunb Island,place,2,correct,,3,3,,
+148,unsure,31835325,Entourage: New season announced in 2026?,entertainment,Entourage,title_span,Q253205,Entourage,creative_work,2,correct,,10,10,,S4 rival Q15725811 within 4x sitelinks
+149,sure,59699606,Division I: Rushing Yards Leader,football,Division I,title_colon,Q2842604,NCAA Division I,competition,1,correct,,2,2,,
+150,unsure,13792168,Will Trump pardon Daniel Penny before 2027?,politics,Daniel Penny,title_span,Q118177833,Daniel Penny,person,2,correct,,5,5,,S2 no positive field evidence
+151,unsure,70239530,Will Lainey Wilson appear at the 2026 NFL Christmas Day halftime show?,football,Lainey Wilson,title_span,Q106378786,Lainey Wilson,person,1,correct,,8,8,,S2 no positive field evidence
+152,unsure,73190131,Anthea Hartig out as Director of the National Museum of American History?,politics,Anthea Hartig,title_span,Q59753349,Anthea M. Hartig,person,1,correct,,7,7,,S2 no positive field evidence
+153,unsure,69907688,Will Shohei Ohtani attend Super Bowl LXI?,football,Shohei Ohtani,title_span,Q4391858,Shohei Ohtani,person,2,correct,,14,14,,S2 no positive field evidence
+154,unsure,70149900,GA-13 House winner? (2028),politics,GA-13,title_span,Q13858950,Georgia's 13th congressional district,place,1,correct,,3,3,,S4 rival Q2427661 within 4x sitelinks
+155,unsure,75094083,"Will Howard Lutnick say ""Xi"" or ""Jinping"" during his Senate hearing?",tech,Jinping,title_quoted,Q14025844,Jinping,place,1,wrong,means Xi Jinping's name not a Ningbo subdistrict,4,4,,S2 no positive field evidence; S5 one-word name without field evidence
+156,sure,59567949,Pro Football: Texans 2026 Win Total,football,Texans,title_span,Q223514,Houston Texans,team,1,correct,,6,6,,
+157,sure,58495120,Who will be the first to leave the Burnham Cabinet?,politics,Wes Streeting,option,Q7983764,Wes Streeting,person,2,correct,,9,9,,
+158,sure,65521795,Coach of the Year Finalists,basketball,JJ Redick,option,Q369109,JJ Redick,person,2,correct,,13,13,,
+159,sure,61353054,Will J.K. Dobbins have 674.5+ rushing yards in the 2026-27 NFL regular season?,football,J.K. Dobbins,title_span,Q40059201,J. K. Dobbins,person,8,correct,,12,12,,
+160,sure,60505514,UEFA Conference League: League Phase Most Clean Sheets (Club),soccer,Jablonec,option,Q425599,FK Jablonec,team,2,correct,,6,6,,
+161,sure,102114,Mike Tyson and Floyd Mayweather to Fight in 2026,boxing,Mike Tyson,title_span,Q79031,Mike Tyson,person,1,correct,,12,12,,
+162,sure,108560,When will Olipop officially announce an IPO?,economics,Olipop,title_span,Q123655529,Olipop,organisation,1,correct,,1,1,,
+163,unsure,59164893,West Coast Conference Men's Tournament Champion,basketball,Santa Clara,option,Q7419312,Santa Clara Broncos,team,3,wrong,means the Santa Clara men's basketball team not the whole athletics program,7,7,,S1 no exact label/alias match; S4 non-kept sense Q97860474 within 4x sitelinks; S9 a multi-sport club or program in a one-sport market
+164,unsure,75136992,"Will Let it Snow! Let it Snow! Let it Snow! - Dean Martin be in the Billboard Top 10 for the week of January 2, 2027?",entertainment,Dean Martin,title_span,Q5246333,Dean Martin,person,1,wrong,means singer Dean Martin not an English footballer,7,7,,S2 no positive field evidence; S4 rival Q5246331 within 4x sitelinks
+165,sure,70160201,Zach LaVine Next Team,basketball,Zach LaVine,title_span,Q15908942,Zach LaVine,person,1,correct,,12,12,,
+166,sure,67792261,Will Louise Lucas resign from the Virginia Senate?,politics,Louise Lucas,title_span,Q6688832,Louise Lucas,person,1,correct,,7,7,,
+167,sure,11589827,"Most viewed movie on AMC+ (April 17 - 23, 2026)?",entertainment,Beverly Hills Cop II,option,Q525860,Beverly Hills Cop II,creative_work,1,correct,,16,16,,
+168,sure,109532,What characters will return in Resident Evil: Requiem?,entertainment,Resident Evil,title_span,Q136565785,Resident Evil,creative_work,1,wrong,means the video game Resident Evil Requiem not the 2026 film,13,13,,
+169,sure,67948711,"Will SoFi Technologies (SOFI) be added to the S&P 500 by December 31, 2026?",tech,SOFI,title_span,Q17020720,SoFi,organisation,1,correct,,7,7,,
+170,sure,58867279,Scottish Premiership: 2026-27 Winner,soccer,Motherwell,option,Q216523,Motherwell F.C.,team,2,correct,,6,6,,
+171,sure,59164569,When will The Jonas Brothers release new album?,entertainment,Jonas Brothers,title_span,Q1057457,Jonas Brothers,creative_work,1,wrong,means the band Jonas Brothers not their 2007 album,3,3,,
+172,unsure,65521854,Gangneung National Assembly by-election winner?,politics,People Power Party,option,Q85412437,People Power Party,organisation,2,correct,,4,4,,S4 rival Q55077745 within 4x sitelinks
+173,unsure,60775099,CA-13 House election: Adam Gray vote percent,politics,CA-13,title_span,Q2189596,California's 13th congressional district,place,3,correct,,3,3,,S4 rival Q97258573 within 4x sitelinks
+174,sure,63354805,Will Joseph Woll record 4+ shutouts?,hockey,Joseph Woll,title_span,Q62395334,Joseph Woll,person,1,correct,,7,7,,
+175,sure,74101371,"Will Microsoft Corporation deploy post-quantum signatures by December 31, 2027?",tech,Microsoft Corporation,title_span,Q2283,Microsoft,organisation,1,correct,,7,7,,
+176,sure,114579,Argentina Official USD Exchange Rate end of 2026?,economics,Argentina,title_span,Q414,Argentina,place,3,correct,,6,6,,
+177,sure,108667,Where will Drake perform in 2026?,entertainment,Madison Square Garden,option,Q186125,Madison Square Garden,place,1,correct,,5,5,,
+178,sure,60774881,CA-44 House election: Nanette Barragán vote percent,politics,Nanette Barragán,title_span,Q21662745,Nanette Barragán,person,1,correct,,10,10,,
+179,sure,63115850,2028 U.S. Vice-Presidential Election winner,politics,James Talarico,option,Q100742942,James Talarico,person,3,correct,,12,12,,
+180,sure,13795789,"Will ""Dune: Messiah"" make it into the IMDb Top 250?",entertainment,IMDb,title_span,Q37312,IMDb,organisation,4,correct,,8,8,,
+181,sure,61082279,Wimbledon Women's Singles Winner,tennis,Marta Kostyuk,option,Q28535267,Marta Kostyuk,person,1,correct,,8,8,,
+182,sure,74091874,Will Twenty One Pilots attend The Game Awards 2026?,entertainment,Twenty One Pilots,title_span,Q7857806,Twenty One Pilots,organisation,1,correct,,1,1,,
+183,sure,60774899,CA-31 House election: Gil Cisneros vote percent,politics,Gil Cisneros,title_span,Q54958760,Gil Cisneros,person,1,correct,,13,13,,
+184,unsure,67792269,Justin Thomas: Golf Majors in 2027,golf,Justin Thomas,title_span,Q15877245,Justin Thomas,person,1,correct,,11,11,,S4 rival Q775036 within 4x sitelinks
+185,sure,6162437,Will Gustavo Petro be charged in the US by...?,geopolitics,Gustavo Petro,title_span,Q704022,Gustavo Petro,person,2,correct,,18,18,,
+186,unsure,61373118,Will Banfield be relegated from the 2026 Liga Profesional (Argentina)?,soccer,Liga Profesional,title_span,Q105071625,Copa de la Liga Profesional,event_concept,33,wrong,means Argentina's top-flight league not the defunct Copa de la Liga cup,3,3,,S1 no exact label/alias match
+187,unsure,67792556,College Basketball (M): #2 Ranked Team on Jan 11 AP Poll,basketball,Oregon,option,Q7101188,Oregon Ducks men's basketball,team,4,correct,,4,4,,"S8 team short name, top hit of the field-filtered search"
+188,sure,70150750,Women's Pro Basketball Defensive Player of the Year Winner,basketball,Gabby Williams,option,Q19867079,Gabby Williams,person,1,correct,,11,11,,
+189,unsure,73203048,PGL Major Singapore Champion,esports,FUT Esports,option,Q118811279,FUT Esports,team,4,correct,,1,1,,S2 no positive field evidence; S7 too little on the page: no description and under 3 sitelinks
+190,sure,2951399,"WBC Featherweight Title on January 1, 2027",boxing,Reiya Abe,option,Q60685594,Reiya Abe,person,1,correct,,6,6,,
+191,sure,70150252,Kansas Republican Senate nominee? (2028),politics,Scott Schwab,option,Q7437215,Scott Schwab,person,1,correct,,8,8,,
+192,sure,70150898,United Rugby Championship Champion,rugby,Glasgow Warriors,option,Q374981,Glasgow Warriors,team,1,correct,,6,6,,
+193,sure,70732770,NHL: 2026-27 Calder Trophy,hockey,Cole Hutson,option,Q126855093,Cole Hutson,person,2,correct,,7,7,,
+194,sure,59693447,Next Pirates of the Caribbean Movie: Cast,entertainment,Orlando Bloom,option,Q44467,Orlando Bloom,person,1,correct,,18,18,,
+195,sure,60473139,Serie A Golden Boot,soccer,Donyell Malen,option,Q24084301,Donyell Malen,person,2,correct,,10,10,,
+196,sure,73985510,Will Jean Lassalle receive more than 3.13% of the vote in the first round of the 2027 French presidential election?,politics,Jean Lassalle,title_span,Q3173022,Jean Lassalle,person,2,correct,,10,10,,
+197,unsure,60774884,CA-43 House election: Cristian Morales vote percent,politics,Cristian Morales,title_span,Q19820569,Cristián Peña Morales,person,1,wrong,means a CA-43 House candidate not a Chilean mayor,7,7,,S4 rival Q125208757 within 4x sitelinks
+198,sure,64132139,Will Jonathan Quick record 4+ shutouts?,hockey,Jonathan Quick,title_span,Q631758,Jonathan Quick,person,1,correct,,13,13,,
+199,unsure,60607680,AFCON 2027 Qualifying: Group L Winner,soccer,Madagascar,option,Q477304,Madagascar men's national football team,team,1,correct,,2,2,,"S8 team short name, top hit of the field-filtered search"
+200,sure,73599953,Next PSOE Secretary-General?,politics,Rebeca Torró,option,Q112035442,Rebeca Torró Soler,person,1,correct,,8,8,,
+201,sure,70149591,D.C. presidential election winner? (2028),politics,D.C,title_span,Q61,"Washington, D.C.",place,4,correct,,8,8,,
+202,sure,73189997,What will Home Depot say during their next earnings call?,economics,Home Depot,title_span,Q864407,The Home Depot,organisation,3,correct,,7,7,,
+203,sure,70160318,Will Venezuela's National Assembly name new Supreme Court justices in 2026?,legal,Venezuela,title_span,Q717,Venezuela,place,1,correct,,2,2,,
+204,sure,68800993,Will G2 Esports win a VALORANT international in 2027?,esports,G2 Esports,title_span,Q22019716,G2 Esports,team,2,correct,,6,6,,
+205,sure,74368499,Will Mike Quigley advance to the runoff in the 2027 Chicago mayoral election?,politics,Mike Quigley,title_span,Q465767,Mike Quigley,person,3,correct,,15,15,,
+206,sure,59516511,Romania SuperLiga: Teams relegated (2026-27),soccer,Csíkszereda Miercurea Ciuc,option,Q23051672,FK Csíkszereda,team,2,correct,,6,6,,
+207,sure,109557,2026 Oscar for Best Documentary Feature Film?,entertainment,Come See Me in the Good Light,option,Q131957207,Come See Me in the Good Light,creative_work,1,correct,,4,4,,
+208,sure,56952790,Liga MX: 2026-27 Most Clean Sheets (Team),soccer,Necaxa,option,Q1280895,Club Necaxa,team,1,correct,,6,6,,
+209,sure,63462184,Will Pafos FC finish 9th-24th in UECL league phase?,soccer,UECL,title_span,Q59365764,UEFA Conference League,event_concept,67,correct,,2,2,,
+210,sure,70150884,Will James Comey’s national defense information case be dismissed?,politics,James Comey,title_span,Q167607,James Comey,person,5,correct,,14,14,,
+211,sure,59699633,Jim Thorpe Award Winner,football,Jelani McDonald,option,Q136342480,Jelani McDonald,person,1,correct,,4,4,,
+212,sure,65852737,Will Edward Norton be nominated for Best Supporting Actor at the 99th Academy Awards?,entertainment,Edward Norton,title_span,Q125904,Edward Norton,person,1,correct,,21,21,,
+213,sure,2951423,"WBC Heavyweight Title on January 1, 2027",boxing,Oleksandr Usyk,option,Q938027,Oleksandr Usyk,person,1,correct,,10,10,,
+214,sure,19527847,Golfers to Compete in a LIV Golf Tournament in Q1 2027,golf,Tyrrell Hatton,option,Q2458211,Tyrrell Hatton,person,1,correct,,10,10,,
+215,sure,109565,Oscar for Best Actress?,entertainment,Cynthia Erivo,option,Q21592474,Cynthia Erivo,person,2,correct,,15,15,,
+216,sure,75528061,NYA (NYA) Up or Down on December 10?,economics,NYA,title_span,Q12501074,Nya,place,2,wrong,means the NYSE Composite stock index (ticker NYA),3,3,,
+217,sure,58904945,Colombia Primera A: 2026-II Runner-Up,soccer,Independiente Medellín,option,Q332527,Deportivo Independiente Medellín,team,1,correct,,7,7,,
+218,sure,108470,Taiwan presidential election winner?,politics,William Lai,option,Q3847080,Lai Ching-te,person,1,correct,,14,14,,
+219,sure,65702555,AHL: 2027 Champion,hockey,Texas Stars,option,Q682872,Texas Stars,team,1,correct,,3,3,,
+220,sure,59516444,Chance Liga (Czechia): Team with Most Clean Sheets 2026-27,soccer,Viktoria Plzeň,option,Q206838,FC Viktoria Plzeň,team,7,correct,,6,6,,
+221,unsure,73417369,Will Alcaraz or Sinner go further at the 2027 Australian Open?,tennis,Alcaraz,option,Q85518537,Carlos Alcaraz,person,1,correct,,9,9,,"S6 surname only, top hit of the field-filtered search"
+222,unsure,67804472,Which New York City restaurants lose Michelin stars in 2026?,entertainment,Masa,option,Q135427924,MASA,creative_work,1,wrong,means the NYC sushi restaurant Masa,1,1,,S4 non-kept sense Q22116881 within 4x sitelinks
+223,sure,70150240,Missouri Republican Senate nominee? (2028),politics,Eric Schmitt,option,Q5387455,Eric Schmitt,person,1,correct,,11,11,,
+224,sure,112825,Who will be on the cover of the 2026 Sports Illustrated Swimsuit Issue?,entertainment,Hilary Duff,option,Q122020,Hilary Duff,person,1,correct,,20,20,,
+225,sure,61876823,Will Xavier Worthy have 649.5+ receiving yards in the 2026-27 NFL regular season?,football,Xavier Worthy,title_span,Q108854318,Xavier Worthy,person,8,correct,,12,12,,
+226,sure,75546018,"USA 500 Up or Down - December 10, 10:00AM-10:15AM ET",economics,United States,title_acronym,Q30,United States,place,469,wrong,means the USA 500 (S&P 500) stock index rather than the country,7,7,,
+227,unsure,65521733,Oregon Basketball: Next Head Coach,basketball,Oregon Basketball,title_colon,Q7101351,Oregon State Beavers men's basketball,team,1,wrong,means the Oregon Ducks (University of Oregon) men's team rather than Oregon State,4,4,,S1 no exact label/alias match
+228,unsure,67792518,What will Bank of America say during their next earnings call?,economics,Merrill,option,Q1569608,Merrill,place,1,wrong,means Merrill (Bank of America's wealth-management unit),4,4,,S4 rival Q334122 within 4x sitelinks
+229,sure,27988773,"Will ""The Social Reckoning"" be nominated for Best Picture at the 99th Academy Awards?",entertainment,The Social Reckoning,title_quoted,Q136387857,The Social Reckoning,creative_work,4,correct,,13,13,,
+230,sure,70733054,Assimi Goïta out as President of Mali by...?,geopolitics,Mali,title_span,Q912,Mali,place,3,correct,,4,4,,
+231,sure,19527847,Golfers to Compete in a LIV Golf Tournament in Q1 2027,golf,Dustin Johnson,option,Q1002293,Dustin Johnson,person,1,correct,,10,10,,
+232,unsure,109545,Oscar for Best Supporting Actor?,entertainment,Oscar for Best Supporting Actor,title_span,Q106291,Academy Award for Best Supporting Actor,event_concept,1,correct,,3,3,,S2 no positive field evidence
+233,sure,61484885,"Cincinnati cumulative Heating Degree Days (Oct 1 - Dec 31, 2026)",weather,Cincinnati,title_span,Q43196,Cincinnati,place,1,correct,,5,5,,
+234,sure,16756459,Will GameStop acquire eBay in 2026?,economics,GameStop,title_span,Q202210,GameStop,organisation,2,correct,,9,9,,
+235,unsure,129238,Love Wins: 2026 Edition,entertainment,Love Wins,title_colon,Q56668874,Love Wins,creative_work,1,wrong,a recurring 2026 entertainment market unrelated to Carrie Underwood's 2018 single,3,3,,S4 rival Q18340922 within 4x sitelinks
+236,unsure,65702517,Greek Basket League: 2027 Champion,basketball,Mykonos,option,Q128033708,Mykonos B.C.,team,1,correct,,4,4,,"S8 team short name, top hit of the field-filtered search"
+237,unsure,16630448,Will the Los Angeles Rams make the 2027 NFL Playoffs?,football,Angeles Rams,title_span,Q337377,Los Angeles Rams,team,8,correct,,3,3,,S1 no exact label/alias match
+238,sure,70135634,2030 Mexico Presidential election winner?,politics,Omar García Harfuch,option,Q96677616,Omar García Harfuch,person,1,correct,,10,10,,
+239,sure,60774878,CA-48 House election: Jim Desmond vote percent,politics,Jim Desmond,title_span,Q16728515,Jim Desmond,person,1,correct,,3,3,,
+240,unsure,70160186,What will Coca-Cola say during their next earnings call?,economics,CCBA,option_split,Q987015,Chinese Consolidated Benevolent Association,organisation,1,wrong,means Coca-Cola Beverages Africa (the Coca-Cola bottler),1,1,,S2 no positive field evidence; S4 rival Q15926093 within 4x sitelinks; S5 one-word name without field evidence
+241,unsure,52755680,2027 Men's College Lacrosse Champion,lacrosse,Duke,option,Q440121,Dave Bing,person,1,wrong,means Duke Blue Devils men's lacrosse,12,12,,S2 no positive field evidence; S4 non-kept sense Q166886 within 4x sitelinks; S5 one-word name without field evidence
+242,sure,70239567,Golden Globes 2027: Best Actor – Television Drama Winner,entertainment,Joel Edgerton,option,Q381768,Joel Edgerton,person,1,correct,,15,15,,
+243,unsure,61369488,Will Real Potosí be relegated from the 2026 Bolivia LFPB?,soccer,Real Potosí,title_span,Q128022,Club Real Potosí,team,1,correct,,6,6,,S1 no exact label/alias match
+244,unsure,70160260,Who will be Chair of House Agriculture?,politics,Don Davis,option,Q207859,Don Davis,person,1,wrong,means U.S. Rep. Don Davis of North Carolina,11,11,,S2 no positive field evidence; S4 rival Q5292493 within 4x sitelinks
+245,sure,63565637,Will Wil Lutz finish as a top-12 K in the 2026-27 NFL season?,football,Wil Lutz,title_span,Q24248320,Will Lutz,person,2,correct,,12,12,,
+246,sure,61740153,Will Barcelona SC be relegated from the 2026 LigaPro Serie A (Ecuador)?,soccer,Barcelona SC,title_span,Q248782,Barcelona S.C.,team,1,correct,,6,6,,
+247,sure,60629716,Pro Basketball Most Improved Player Winner,basketball,Ty Jerome,option,Q61660709,Ty Jerome,person,2,correct,,12,12,,
+248,sure,13846560,Will Manuel Valls be on the ballot for the 2027 French presidential election?,politics,Manuel Valls,title_span,Q10287,Manuel Valls,person,1,correct,,10,10,,
+249,sure,128718,MLS Cup Winner 2026,soccer,New England Revolution,option,Q309095,New England Revolution,team,3,correct,,6,6,,
+250,sure,5348932,Will Dune: Part Three be delayed?,entertainment,Part Three,title_span,Q124149417,Part Three,creative_work,4,wrong,means the film Dune: Part Three,5,5,,
+251,sure,74101372,"Will Amazon.com, Inc. deploy post-quantum signatures by December 31, 2027?",tech,Amazon.com,title_span,Q3884,Amazon,organisation,1,correct,,8,8,,
+252,unsure,109410,Who will testify in front of Congress in 2026?,politics,Mark Zuckerberg,option,Q36215,Mark Zuckerberg,person,1,correct,,19,19,,S2 no positive field evidence
+253,sure,110752,PGA Award for Best Television - Comedy?,entertainment,South Park,option,Q16538,South Park,creative_work,1,correct,,9,9,,
+254,sure,63863245,Will Scotland take a reserved host slot at UEFA Euro 2028?,soccer,UEFA Euro,title_span,Q260858,UEFA European Championship,event_concept,8,wrong,means the specific UEFA Euro 2028 tournament rather than the competition series,3,3,,
+255,sure,67792277,Duolingo language rankings · #2 in 2026?,entertainment,Duolingo,title_span,Q2918660,Duolingo,creative_work,4,correct,,5,5,,
+256,unsure,73202863,Who will leave Nvidia's board before 2027?,tech,Harvey C. Jones,option,Q116376004,Harvey C. Jones,person,1,correct,,2,2,,S2 no positive field evidence
+257,sure,12329820,Hailey Bieber pregnant in 2026?,entertainment,Hailey Bieber,title_span,Q20983703,Hailey Bieber,person,3,correct,,11,11,,
+258,unsure,57366423,Lindsay Hubbard and Matt James confirm relationship in 2026?,entertainment,Matt James,title_span,Q96392273,Matt James,person,1,correct,,9,9,,S4 rival Q16221353 within 4x sitelinks
+259,unsure,52755583,Grab monthly transacting users in 2026,crypto,Grab,title_span,Q20873932,Grab,organisation,1,correct,,9,9,,S4 rival Q3446035 within 4x sitelinks
+260,sure,71652317,"Grammy Winner: Producer Of The Year, Non-Classical",entertainment,Mike Sabath,option,Q85478402,Mike Sabath,person,1,correct,,10,10,,
+261,sure,72187146,"Will the USS George Washington arrive in Yokosuka, Japan by December 31, 2026?",geopolitics,Japan,title_span,Q17,Japan,place,4,correct,,4,4,,
+262,sure,59395483,"Rivers, Nigeria Governor Election Winner",politics,Chinda Kingsley Ogundu,option,Q35538233,Chinda Ogundu,person,1,correct,,4,4,,
+263,sure,75333032,2028 Iowa Senate Republican Primary Winner,politics,Zach Nunn,option,Q84719792,Zach Nunn,person,1,correct,,10,10,,
+264,unsure,70135635,European Parliament election winner?,politics,S&D,option,Q507343,Progressive Alliance of Socialists and Democrats,organisation,1,correct,,1,1,,S2 no positive field evidence; S4 non-kept sense Q2247281 within 4x sitelinks
+265,unsure,115371,Nara Smith confirmed pregnant in 2026?,culture,Nara Smith,title_span,Q124800984,Nara Smith,person,1,correct,,8,8,,S2 no positive field evidence
+266,unsure,3215488,How many seats will the Historic Pact win in the Colombian Chamber of Representatives?,politics,Historic Pact,title_span,Q107790469,Historic Pact,organisation,2,correct,,2,2,,S2 no positive field evidence
+267,sure,72972292,Will Li Hongzhong be a member of China’s 21st Politburo Standing Committee?,geopolitics,Li Hongzhong,title_span,Q1822563,Li Hongzhong,person,1,correct,,8,8,,
+268,sure,59516425,Ligue 1: Team with Most Clean Sheets 2026-27,soccer,Angers,option,Q845137,Angers SCO,team,5,correct,,6,6,,
+269,unsure,60004939,NCAA Football: teams to reach the College Football Playoff,football,BYU,option,Q1416599,BYU Cougars,team,1,wrong,means the BYU Cougars football team rather than BYU's whole athletics program,6,6,,"S8 team short name, top hit of the field-filtered search"
+270,sure,59131718,How low will Lake Mead drop?,weather,Lake Mead,title_span,Q654515,Lake Mead,place,2,correct,,4,4,,
+271,sure,63437498,Will Tommy Tremble finish as a top-5 TE in the 2026-27 NFL season?,football,Tommy Tremble,title_span,Q104848769,Tommy Tremble,person,2,correct,,12,12,,
+272,unsure,110582,Who will win the Best Performer in a Musical at the WhatsOnStage Awards?,entertainment,James Hameed,option_split,Q26963040,Kattappanayile Hrithik Roshan,creative_work,1,wrong,means stage performer James Hameed (joint nomination with Arti Shah),13,13,,S1 no exact label/alias match
+273,sure,75104754,PGA TOUR Q-School presented by Korn Ferry - Make the Cut,golf,Bronson Burgoon,option,Q64011145,Bronson Burgoon,person,1,correct,,8,8,,
+274,sure,63354785,Will Anton Forsberg record 4+ shutouts?,hockey,Anton Forsberg,title_span,Q382531,Anton Forsberg,person,1,correct,,7,7,,
+275,sure,70150297,West Virginia Democratic Governor nominee? (2028),politics,Ben Salango,option,Q142279048,Ben Salango,person,1,correct,,1,1,,
+276,unsure,65521839,City of Edinburgh Council election winner?,politics,SNP,option,Q10658,Scottish National Party,organisation,3,correct,,5,5,,S4 non-kept sense Q501128 within 4x sitelinks
+277,unsure,73203125,Game Awards: Best Esports Athlete,entertainment,Zywoo,option,Q65246991,ZywOo,person,1,correct,,9,9,,S2 no positive field evidence; S5 one-word name without field evidence
+278,sure,10607396,Terrebonne by-election winner,politics,Adrienne Charles,option,Q136398634,Adrienne Charles,person,1,correct,,2,2,,
+279,sure,70136120,Vermont House Orange-1 winner? (2028),politics,Vermont,title_state,Q16551,Vermont,place,94,correct,,2,2,,
+280,unsure,58867277,Austrian Bundesliga: 2026-27 Winner,soccer,Sturm Graz,option,Q124007617,SK Sturm Graz,team,7,correct,,6,6,,S1 no exact label/alias match
+281,sure,58445553,World Cup 2030: Location of Final,soccer,Madrid,option,Q2807,Madrid,place,1,correct,,3,3,,
+282,sure,73203122,Game Awards: Best Family,entertainment,Big Walk,option,Q123698935,Big Walk,creative_work,5,correct,,2,2,,
+283,unsure,13794972,Will Juan Carlos Valencia Gonzalez be arrested in 2026?,geopolitics,Juan Carlos Valencia Gonzalez,title_span,Q109925926,Juan Carlos Valencia González,person,1,correct,,9,9,,S2 no positive field evidence
+284,sure,61369375,Will FC Vaduz be relegated from the 2026-27 Swiss Super League?,soccer,FC Vaduz,title_span,Q216773,FC Vaduz,team,2,correct,,5,5,,
+285,unsure,73235217,Will Gina Hinojosa be TIME Person of the Year 2026?,entertainment,Gina Hinojosa,title_span,Q28314533,Gina Hinojosa,person,1,correct,,10,10,,S2 no positive field evidence
+286,sure,58920450,"Will Pete Hegseth attend a US x Iran diplomatic meeting by December 31, 2026?",geopolitics,Pete Hegseth,title_span,Q7172014,Pete Hegseth,person,4,correct,,17,17,,
+287,sure,13792149,Brian Armstrong out as Coinbase CEO before 2027?,tech,Coinbase,title_span,Q16972754,Coinbase,organisation,1,correct,,9,9,,
+288,sure,70160060,Big Ten Points Per Game Leader,basketball,Nikola Kusturica,option,Q136382173,Nikola Kusturica,person,1,unclear,cannot confirm the Big Ten player is this 2009-born Barcelona youth player,9,9,,
+289,sure,69851900,What songs will be played at the 2027 Big Game halftime show?,entertainment,Izzo (H.O.V.A.),option,Q131689771,Izzo (H.O.V.A.),creative_work,5,correct,,2,2,,
+290,unsure,8212355,Tiger Woods and Vanessa Trump: Engaged in 2026?,politics,Tiger Woods,title_span,Q10993,Tiger Woods,person,1,correct,,13,13,,S2 no positive field evidence
+291,unsure,73190080,120th Congress: Who will get a vote for Speaker?,politics,120th Congress,title_colon,Q118213730,120th United States Congress,event_concept,7,correct,,1,1,,S2 no positive field evidence
+292,sure,61369583,Will Sparta Rotterdam be relegated from the 2026-27 Eredivisie?,soccer,Sparta Rotterdam,title_span,Q209895,Sparta Rotterdam,team,1,correct,,6,6,,
+293,sure,65702401,Australian NBL: 2027 Champion,basketball,Melbourne United,option,Q2756356,Melbourne United,team,2,correct,,6,6,,
+294,unsure,67792281,Charles Schwab active brokerage accounts in Q1 2027,economics,Charles Schwab,title_span,Q1066028,Charles Schwab Corporation,organisation,2,correct,,9,9,,S4 rival Q1066027 within 4x sitelinks
+295,sure,72324983,"Will NVIDIA resume China AI chip shipments by June 30, 2027?",tech,People's Republic of China,title_span,Q148,People's Republic of China,place,17,correct,,11,11,,
+296,sure,109759,TX-16 Democratic nominee?,politics,Veronica Escobar,option,Q52274267,Veronica Escobar,person,1,correct,,10,10,,
+297,sure,59164996,Wisconsin corn yield in 2026,economics,Wisconsin,title_state,Q1537,Wisconsin,place,3,correct,,2,2,,
+298,sure,73658355,"Will Donald Trump publicly insult Zohran Mamdani by December 31, 2026?",politics,Zohran Mamdani,title_span,Q28034971,Zohran Mamdani,person,11,correct,,16,16,,
+299,unsure,59249425,Pro Football: New Team announced outside the United States by 2026-27 season end?,football,United States,title_span,Q30,United States,place,1,correct,,7,7,,S2 no positive field evidence
+300,unsure,60774936,CA-01 House election: James Gallagher vote percent,politics,CA-01,title_span,Q2706581,California's 1st congressional district,place,3,correct,,3,3,,S4 rival Q131383828 within 4x sitelinks

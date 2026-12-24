@@ -1,0 +1,5791 @@
+[
+ {
+  "norm": "kai kahele",
+  "qid": "Q28861508",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150235,
+  "market_name": "Hawaii Democratic Senate nominee? (2028)",
+  "options": [
+   "Brian Schatz",
+   "Kai Kahele",
+   "Jill Tokuda"
+  ],
+  "surface": "Kai Kahele",
+  "rule": "option",
+  "resolver_label": "Kaiali\u2018i Kahele",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "missouri",
+  "qid": "Q1581",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 205,
+  "market_id": 70138384,
+  "market_name": "Missouri House District 5 winner? (2028)",
+  "options": [
+   "Republican party",
+   "Democratic party"
+  ],
+  "surface": "Missouri",
+  "rule": "title_state",
+  "resolver_label": "Missouri",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "omar garcia harfuch",
+  "qid": "Q96677616",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70135634,
+  "market_name": "2030 Mexico Presidential election winner?",
+  "options": [
+   "Omar Garc\u00eda Harfuch",
+   "Ricardo Salinas Pliego",
+   "Clara Brugada"
+  ],
+  "surface": "Omar Garc\u00eda Harfuch",
+  "rule": "option",
+  "resolver_label": "Omar Garc\u00eda Harfuch",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "topaz labs",
+  "qid": "Q124968922",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 65536460,
+  "market_name": "What will Adobe say during their next earnings call?",
+  "options": [
+   "GenStudio",
+   "Semrush",
+   "Topaz Labs"
+  ],
+  "surface": "Topaz Labs",
+  "rule": "option",
+  "resolver_label": "Topaz Labs",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jonas brothers",
+  "qid": "Q1057457",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59164569,
+  "market_name": "When will The Jonas Brothers release new album?",
+  "options": [
+   "Before Jan 1, 2029",
+   "Before Jul 1, 2028",
+   "Before Jan 1, 2028"
+  ],
+  "surface": "Jonas Brothers",
+  "rule": "title_span",
+  "resolver_label": "Jonas Brothers",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "ludvig aberg",
+  "qid": "Q106510108",
+  "category": "golf",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 68948361,
+  "market_name": "First Player to Win Their First Major in 2027",
+  "options": [
+   "Ludvig Aberg",
+   "None",
+   "Cameron Young"
+  ],
+  "surface": "Ludvig Aberg",
+  "rule": "option",
+  "resolver_label": "Ludvig \u00c5berg",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "amazon com",
+  "qid": "Q3884",
+  "category": "tech",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 74101372,
+  "market_name": "Will Amazon.com, Inc. deploy post-quantum signatures by December 31, 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Amazon.com",
+  "rule": "title_span",
+  "resolver_label": "Amazon",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jablonec",
+  "qid": "Q425599",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 60505514,
+  "market_name": "UEFA Conference League: League Phase Most Clean Sheets (Club)",
+  "options": [
+   "Ajax",
+   "Jablonec",
+   "Gent"
+  ],
+  "surface": "Jablonec",
+  "rule": "option",
+  "resolver_label": "FK Jablonec",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "gabby williams",
+  "qid": "Q19867079",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150750,
+  "market_name": "Women's Pro Basketball Defensive Player of the Year Winner",
+  "options": [
+   "A'ja Wilson",
+   "Gabby Williams",
+   "Noemie Brochant"
+  ],
+  "surface": "Gabby Williams",
+  "rule": "option",
+  "resolver_label": "Gabby Williams",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "g2 esports",
+  "qid": "Q22019716",
+  "category": "esports",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 68800993,
+  "market_name": "Will G2 Esports win a VALORANT international in 2027?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "G2 Esports",
+  "rule": "title_span",
+  "resolver_label": "G2 Esports",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "independiente medellin",
+  "qid": "Q332527",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 58904945,
+  "market_name": "Colombia Primera A: 2026-II Runner-Up",
+  "options": [
+   "\u00c1guilas Doradas",
+   "Llaneros FC",
+   "Independiente Medell\u00edn"
+  ],
+  "surface": "Independiente Medell\u00edn",
+  "rule": "option",
+  "resolver_label": "Deportivo Independiente Medell\u00edn",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "james comey",
+  "qid": "Q167607",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 5,
+  "market_id": 70150884,
+  "market_name": "Will James Comey\u2019s national defense information case be dismissed?",
+  "options": [
+   "Before Jul 1, 2027",
+   "Before Jan 1, 2027"
+  ],
+  "surface": "James Comey",
+  "rule": "title_span",
+  "resolver_label": "James Comey",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "duolingo",
+  "qid": "Q2918660",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 67792277,
+  "market_name": "Duolingo language rankings \u00b7 #2 in 2026?",
+  "options": [
+   "Spanish",
+   "English",
+   "German"
+  ],
+  "surface": "Duolingo",
+  "rule": "title_span",
+  "resolver_label": "Duolingo",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jesse eisenberg",
+  "qid": "Q219512",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 66135194,
+  "market_name": "Will Jesse Eisenberg be nominated for Best Director at the 99th Academy Awards?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Jesse Eisenberg",
+  "rule": "title_span",
+  "resolver_label": "Jesse Eisenberg",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "fc vaduz",
+  "qid": "Q216773",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 61369375,
+  "market_name": "Will FC Vaduz be relegated from the 2026-27 Swiss Super League?",
+  "options": [
+   "Yes",
+   "No"
+  ],
+  "surface": "FC Vaduz",
+  "rule": "title_span",
+  "resolver_label": "FC Vaduz",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "part three",
+  "qid": "Q124149417",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 5348932,
+  "market_name": "Will Dune: Part Three be delayed?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Part Three",
+  "rule": "title_span",
+  "resolver_label": "Part Three",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "ashley moody",
+  "qid": "Q58333626",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150232,
+  "market_name": "Florida Republican Senate nominee? (2028)",
+  "options": [
+   "Ashley Moody",
+   "Ron DeSantis",
+   "Casey DeSantis"
+  ],
+  "surface": "Ashley Moody",
+  "rule": "option",
+  "resolver_label": "Ashley Moody",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jonah coleman",
+  "qid": "Q124352406",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 9,
+  "market_id": 8122710,
+  "market_name": "Offensive Rookie of the Year Winner?",
+  "options": [
+   "Carnell Tate",
+   "Fernando Mendoza",
+   "Jonah Coleman"
+  ],
+  "surface": "Jonah Coleman",
+  "rule": "option",
+  "resolver_label": "Jonah Coleman",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "venezuelan primera division",
+  "qid": "Q1033339",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 19,
+  "market_id": 61740220,
+  "market_name": "Will Trujillanos be relegated from the 2026 Venezuelan Primera Divisi\u00f3n?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Venezuelan Primera Divisi\u00f3n",
+  "rule": "title_span",
+  "resolver_label": "Venezuelan Primera Divisi\u00f3n",
+  "kind": "competition",
+  "why_not_sure": []
+ },
+ {
+  "norm": "new york knicks",
+  "qid": "Q131364",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 11,
+  "market_id": 70732776,
+  "market_name": "NBA: 2027 Eastern Conference Champion",
+  "options": [
+   "Philadelphia 76ers",
+   "Boston Celtics",
+   "New York Knicks"
+  ],
+  "surface": "New York Knicks",
+  "rule": "option",
+  "resolver_label": "New York Knicks",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "pete hegseth",
+  "qid": "Q7172014",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 58920450,
+  "market_name": "Will Pete Hegseth attend a US x Iran diplomatic meeting by December 31, 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Pete Hegseth",
+  "rule": "title_span",
+  "resolver_label": "Pete Hegseth",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "japan",
+  "qid": "Q17",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 72187146,
+  "market_name": "Will the USS George Washington arrive in Yokosuka, Japan by December 31, 2026?",
+  "options": [
+   "Yes",
+   "No"
+  ],
+  "surface": "Japan",
+  "rule": "title_span",
+  "resolver_label": "Japan",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "nya",
+  "qid": "Q12501074",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 75528061,
+  "market_name": "NYA (NYA) Up or Down on December 10?",
+  "options": [
+   "Up",
+   "Down"
+  ],
+  "surface": "NYA",
+  "rule": "title_span",
+  "resolver_label": "Nya",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "joel edgerton",
+  "qid": "Q381768",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70239567,
+  "market_name": "Golden Globes 2027: Best Actor \u2013 Television Drama Winner",
+  "options": [
+   "Noah Wyle",
+   "Billy Crudup",
+   "Joel Edgerton"
+  ],
+  "surface": "Joel Edgerton",
+  "rule": "option",
+  "resolver_label": "Joel Edgerton",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "izzo h o v a",
+  "qid": "Q131689771",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 5,
+  "market_id": 69851900,
+  "market_name": "What songs will be played at the 2027 Big Game halftime show?",
+  "options": [
+   "Empire State of Mind",
+   "99 Problems",
+   "Izzo (H.O.V.A.)"
+  ],
+  "surface": "Izzo (H.O.V.A.)",
+  "rule": "option",
+  "resolver_label": "Izzo (H.O.V.A.)",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "orlando bloom",
+  "qid": "Q44467",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59693447,
+  "market_name": "Next Pirates of the Caribbean Movie: Cast",
+  "options": [
+   "Orlando Bloom",
+   "Margot Robbie",
+   "Keira Knightley"
+  ],
+  "surface": "Orlando Bloom",
+  "rule": "option",
+  "resolver_label": "Orlando Bloom",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "division i",
+  "qid": "Q2842604",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59699606,
+  "market_name": "Division I: Rushing Yards Leader",
+  "options": [
+   "Caleb Komolafe",
+   "Abu Sama III",
+   "Joshua Dye"
+  ],
+  "surface": "Division I",
+  "rule": "title_colon",
+  "resolver_label": "NCAA Division I",
+  "kind": "competition",
+  "why_not_sure": []
+ },
+ {
+  "norm": "port of savannah",
+  "qid": "Q7231261",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59165009,
+  "market_name": "Port of Savannah container volume in 2026",
+  "options": [
+   "Above 5.4 million TEUs",
+   "Above 5.6 million TEUs",
+   "Above 5.8 million TEUs"
+  ],
+  "surface": "Port of Savannah",
+  "rule": "title_span",
+  "resolver_label": "Port of Savannah",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "wil lutz",
+  "qid": "Q24248320",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 63565637,
+  "market_name": "Will Wil Lutz finish as a top-12 K in the 2026-27 NFL season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Wil Lutz",
+  "rule": "title_span",
+  "resolver_label": "Will Lutz",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "venezuela",
+  "qid": "Q717",
+  "category": "legal",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70160318,
+  "market_name": "Will Venezuela's National Assembly name new Supreme Court justices in 2026?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Venezuela",
+  "rule": "title_span",
+  "resolver_label": "Venezuela",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "zhao leji",
+  "qid": "Q127295",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 72873253,
+  "market_name": "Will Zhao Leji be a member of China\u2019s 21st Politburo Standing Committee?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Zhao Leji",
+  "rule": "title_span",
+  "resolver_label": "Zhao Leji",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "claire rattee",
+  "qid": "Q130572746",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 61980283,
+  "market_name": "B.C. Conservative Party Leadership Election Winner",
+  "options": [
+   "Iain Black",
+   "Stockwell Day",
+   "Claire Ratt\u00e9e"
+  ],
+  "surface": "Claire Ratt\u00e9e",
+  "rule": "option",
+  "resolver_label": "Claire Ratt\u00e9e",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "charlotte nc",
+  "qid": "Q16565",
+  "category": "tech",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 67792244,
+  "market_name": "Where will Waymo operate before 2028?",
+  "options": [
+   "Sacramento, CA",
+   "Detroit, MI",
+   "Charlotte, NC"
+  ],
+  "surface": "Charlotte, NC",
+  "rule": "option",
+  "resolver_label": "Charlotte",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "hailey bieber",
+  "qid": "Q20983703",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 12329820,
+  "market_name": "Hailey Bieber pregnant in 2026?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Hailey Bieber",
+  "rule": "title_span",
+  "resolver_label": "Hailey Bieber",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "montana",
+  "qid": "Q1212",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59165003,
+  "market_name": "Will Montana cattle inventory rise YoY?",
+  "options": [
+   "Above 2,140,000 head"
+  ],
+  "surface": "Montana",
+  "rule": "title_state",
+  "resolver_label": "Montana",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "lake mead",
+  "qid": "Q654515",
+  "category": "weather",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 59131718,
+  "market_name": "How low will Lake Mead drop?",
+  "options": [
+   "Below 1,028 ft",
+   "1,028\u20131,033 ft",
+   "Above 1,038 ft"
+  ],
+  "surface": "Lake Mead",
+  "rule": "title_span",
+  "resolver_label": "Lake Mead",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "anton forsberg",
+  "qid": "Q382531",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 63354785,
+  "market_name": "Will Anton Forsberg record 4+ shutouts?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Anton Forsberg",
+  "rule": "title_span",
+  "resolver_label": "Anton Forsberg",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "beau bayh",
+  "qid": "Q136812860",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 70150301,
+  "market_name": "Indiana Democratic Senate nominee? (2028)",
+  "options": [
+   "Jennifer McCormick",
+   "Beau Bayh",
+   "Joe Donnelly"
+  ],
+  "surface": "Beau Bayh",
+  "rule": "option",
+  "resolver_label": "Beau Bayh",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "william lai",
+  "qid": "Q3847080",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 108470,
+  "market_name": "Taiwan presidential election winner?",
+  "options": [
+   "William Lai",
+   "Cheng Li-wun",
+   "Hou Yu-ih"
+  ],
+  "surface": "William Lai",
+  "rule": "option",
+  "resolver_label": "Lai Ching-te",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "ethan corson",
+  "qid": "Q104097517",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150253,
+  "market_name": "Kansas Democratic Senate nominee? (2028)",
+  "options": [
+   "Sharice Davids",
+   "Ethan Corson",
+   "Chris Mann"
+  ],
+  "surface": "Ethan Corson",
+  "rule": "option",
+  "resolver_label": "Ethan Corson",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "adrienne charles",
+  "qid": "Q136398634",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 10607396,
+  "market_name": "Terrebonne by-election winner",
+  "options": [
+   "Tatiana Auguste",
+   "Nathalie Sinclair-Desgagn\u00e9",
+   "Adrienne Charles"
+  ],
+  "surface": "Adrienne Charles",
+  "rule": "option",
+  "resolver_label": "Adrienne Charles",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "smithfield foods",
+  "qid": "Q1477575",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70160094,
+  "market_name": "What will Smithfield Foods say during their next earnings call?",
+  "options": [
+   "Inflation",
+   "Holiday",
+   "Nathan\u2019s Famous"
+  ],
+  "surface": "Smithfield Foods",
+  "rule": "title_span",
+  "resolver_label": "Smithfield Foods",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "chris finch",
+  "qid": "Q2964717",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 65521795,
+  "market_name": "Coach of the Year Finalists",
+  "options": [
+   "Tuomas Iisalo",
+   "Chris Finch",
+   "JJ Redick"
+  ],
+  "surface": "Chris Finch",
+  "rule": "option",
+  "resolver_label": "Chris Finch",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "zach nunn",
+  "qid": "Q84719792",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 75333032,
+  "market_name": "2028 Iowa Senate Republican Primary Winner",
+  "options": [
+   "Chuck Grassley",
+   "Pat Grassley",
+   "Zach Nunn"
+  ],
+  "surface": "Zach Nunn",
+  "rule": "option",
+  "resolver_label": "Zach Nunn",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "francesca hong",
+  "qid": "Q102181078",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150237,
+  "market_name": "Wisconsin Democratic Senate nominee? (2028)",
+  "options": [
+   "Ben Wikler",
+   "Josh Kaul",
+   "Francesca Hong"
+  ],
+  "surface": "Francesca Hong",
+  "rule": "option",
+  "resolver_label": "Francesca Hong",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "tommy tremble",
+  "qid": "Q104848769",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 63437498,
+  "market_name": "Will Tommy Tremble finish as a top-5 TE in the 2026-27 NFL season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Tommy Tremble",
+  "rule": "title_span",
+  "resolver_label": "Tommy Tremble",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "manuel valls",
+  "qid": "Q10287",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 13846560,
+  "market_name": "Will Manuel Valls be on the ballot for the 2027 French presidential election?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Manuel Valls",
+  "rule": "title_span",
+  "resolver_label": "Manuel Valls",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "sparta rotterdam",
+  "qid": "Q209895",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 61369583,
+  "market_name": "Will Sparta Rotterdam be relegated from the 2026-27 Eredivisie?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Sparta Rotterdam",
+  "rule": "title_span",
+  "resolver_label": "Sparta Rotterdam",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "francois ruffin",
+  "qid": "Q3085763",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 30684143,
+  "market_name": "Will Fran\u00e7ois Ruffin advance to the second round of the next French presidential election?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Fran\u00e7ois Ruffin",
+  "rule": "title_span",
+  "resolver_label": "Fran\u00e7ois Ruffin",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "mike sabath",
+  "qid": "Q85478402",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 71652317,
+  "market_name": "Grammy Winner: Producer Of The Year, Non-Classical",
+  "options": [
+   "Mike Sabath",
+   "Miranda Lambert",
+   "Noah Goldstein"
+  ],
+  "surface": "Mike Sabath",
+  "rule": "option",
+  "resolver_label": "Mike Sabath",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "xavier worthy",
+  "qid": "Q108854318",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 8,
+  "market_id": 61876823,
+  "market_name": "Will Xavier Worthy have 649.5+ receiving yards in the 2026-27 NFL regular season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Xavier Worthy",
+  "rule": "title_span",
+  "resolver_label": "Xavier Worthy",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "bronson burgoon",
+  "qid": "Q64011145",
+  "category": "golf",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 75104754,
+  "market_name": "PGA TOUR Q-School presented by Korn Ferry - Make the Cut",
+  "options": [
+   "Bronson Burgoon",
+   "Hayden Springer",
+   "Luke Clanton"
+  ],
+  "surface": "Bronson Burgoon",
+  "rule": "option",
+  "resolver_label": "Bronson Burgoon",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "k league",
+  "qid": "Q482403",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 14,
+  "market_id": 59516521,
+  "market_name": "K-League: Teams relegated (2026)",
+  "options": [
+   "Gimcheon Sangmu",
+   "Gwangju FC",
+   "Pohang Steelers"
+  ],
+  "surface": "K-League",
+  "rule": "title_colon",
+  "resolver_label": "K League",
+  "kind": "competition",
+  "why_not_sure": []
+ },
+ {
+  "norm": "new england revolution",
+  "qid": "Q309095",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 128718,
+  "market_name": "MLS Cup Winner 2026",
+  "options": [
+   "Vancouver Whitecaps FC",
+   "New England Revolution",
+   "Charlotte FC"
+  ],
+  "surface": "New England Revolution",
+  "rule": "option",
+  "resolver_label": "New England Revolution",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "dallas mavericks",
+  "qid": "Q132893",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 6,
+  "market_id": 61380735,
+  "market_name": "Will Dallas Mavericks advance to the Western Conference Finals in the 2027 NBA Playoffs?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Dallas Mavericks",
+  "rule": "title_span",
+  "resolver_label": "Dallas Mavericks",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "emmanuel bwacha",
+  "qid": "Q5373159",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59395481,
+  "market_name": "Taraba, Nigeria Governor Election Winner",
+  "options": [
+   "Emmanuel Bwacha",
+   "Aboki Stephen Bayonga",
+   "Shiddi Usman Danjuma"
+  ],
+  "surface": "Emmanuel Bwacha",
+  "rule": "option",
+  "resolver_label": "Emmanuel Bwacha",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "shavkat rakhmonov",
+  "qid": "Q110825847",
+  "category": "mma",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 13793111,
+  "market_name": "Will Shavkat Rakhmonov become UFC champion in 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Shavkat Rakhmonov",
+  "rule": "title_span",
+  "resolver_label": "Shavkat Rakhmonov",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "joseph woll",
+  "qid": "Q62395334",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 63354805,
+  "market_name": "Will Joseph Woll record 4+ shutouts?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Joseph Woll",
+  "rule": "title_span",
+  "resolver_label": "Joseph Woll",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "christine lagarde",
+  "qid": "Q484605",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 69532238,
+  "market_name": "Will Christine Lagarde advance to the second round of the next French presidential election?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Christine Lagarde",
+  "rule": "title_span",
+  "resolver_label": "Christine Lagarde",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "gamestop",
+  "qid": "Q202210",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 16756459,
+  "market_name": "Will GameStop acquire eBay in 2026?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "GameStop",
+  "rule": "title_span",
+  "resolver_label": "GameStop",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jim desmond",
+  "qid": "Q16728515",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 60774878,
+  "market_name": "CA-48 House election: Jim Desmond vote percent",
+  "options": [
+   "At least 38%",
+   "At least 40%",
+   "At least 54%"
+  ],
+  "surface": "Jim Desmond",
+  "rule": "title_span",
+  "resolver_label": "Jim Desmond",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "napheesa collier",
+  "qid": "Q23882821",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150919,
+  "market_name": "Napheesa Collier Next Team",
+  "options": [
+   "Minnesota",
+   "Golden State",
+   "Houston"
+  ],
+  "surface": "Napheesa Collier",
+  "rule": "title_span",
+  "resolver_label": "Napheesa Collier",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "eisenhower executive office building",
+  "qid": "Q1312965",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 67804420,
+  "market_name": "Will the Eisenhower Executive Office Building be painted in 2026?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Eisenhower Executive Office Building",
+  "rule": "title_span",
+  "resolver_label": "Eisenhower Executive Office Building",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "argentina",
+  "qid": "Q414",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 114579,
+  "market_name": "Argentina Official USD Exchange Rate end of 2026?",
+  "options": [
+   "1600.00+",
+   "1300.00\u20131349.99",
+   "1500.00\u20131549.99"
+  ],
+  "surface": "Argentina",
+  "rule": "title_span",
+  "resolver_label": "Argentina",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "delia ramirez",
+  "qid": "Q58416610",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 109876,
+  "market_name": "IL-03 Democratic nominee?",
+  "options": [
+   "Delia Ramirez",
+   "Mark Pasieka"
+  ],
+  "surface": "Delia Ramirez",
+  "rule": "option",
+  "resolver_label": "Delia Ramirez",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "melbourne united",
+  "qid": "Q2756356",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 65702401,
+  "market_name": "Australian NBL: 2027 Champion",
+  "options": [
+   "Melbourne United",
+   "Adelaide 36ers",
+   "Illawarra Hawks"
+  ],
+  "surface": "Melbourne United",
+  "rule": "option",
+  "resolver_label": "Melbourne United",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "veronica escobar",
+  "qid": "Q52274267",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 109759,
+  "market_name": "TX-16 Democratic nominee?",
+  "options": [
+   "Veronica Escobar",
+   "Arturo Andujo"
+  ],
+  "surface": "Veronica Escobar",
+  "rule": "option",
+  "resolver_label": "Veronica Escobar",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "marta kostyuk",
+  "qid": "Q28535267",
+  "category": "tennis",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 61082279,
+  "market_name": "Wimbledon Women's Singles Winner",
+  "options": [
+   "Iga Swiatek",
+   "Marta Kostyuk",
+   "Karolina Muchova"
+  ],
+  "surface": "Marta Kostyuk",
+  "rule": "option",
+  "resolver_label": "Marta Kostyuk",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "south park",
+  "qid": "Q16538",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 110752,
+  "market_name": "PGA Award for Best Television - Comedy?",
+  "options": [
+   "The Studio",
+   "South Park",
+   "The Bear"
+  ],
+  "surface": "South Park",
+  "rule": "option",
+  "resolver_label": "South Park",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "robert thomas",
+  "qid": "Q30689603",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 5,
+  "market_id": 63218815,
+  "market_name": "Will Robert Thomas record 100+ points?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Robert Thomas",
+  "rule": "title_span",
+  "resolver_label": "Robert Thomas",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "cynthia erivo",
+  "qid": "Q21592474",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 109565,
+  "market_name": "Oscar for Best Actress?",
+  "options": [
+   "Jessie Buckley",
+   "Rose Byrne",
+   "Cynthia Erivo"
+  ],
+  "surface": "Cynthia Erivo",
+  "rule": "option",
+  "resolver_label": "Cynthia Erivo",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "keri russell",
+  "qid": "Q229426",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 70160300,
+  "market_name": "Golden Globe Winner: Best Actress in a Television Series \u2013 Drama",
+  "options": [
+   "Keri Russell",
+   "Emmy Rossum",
+   "Zendaya"
+  ],
+  "surface": "Keri Russell",
+  "rule": "option",
+  "resolver_label": "Keri Russell",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "united states",
+  "qid": "Q30",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 469,
+  "market_id": 75546018,
+  "market_name": "USA 500 Up or Down - December 10, 10:00AM-10:15AM ET",
+  "options": [
+   "Up",
+   "Down"
+  ],
+  "surface": "United States",
+  "rule": "title_acronym",
+  "resolver_label": "United States",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "wisconsin",
+  "qid": "Q1537",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 59164996,
+  "market_name": "Wisconsin corn yield in 2026",
+  "options": [
+   "Above 168 bu/acre",
+   "Above 164 bu/acre",
+   "Above 172 bu/acre"
+  ],
+  "surface": "Wisconsin",
+  "rule": "title_state",
+  "resolver_label": "Wisconsin",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "gil cisneros",
+  "qid": "Q54958760",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 60774899,
+  "market_name": "CA-31 House election: Gil Cisneros vote percent",
+  "options": [
+   "At least 58%",
+   "At least 56%",
+   "At least 60%"
+  ],
+  "surface": "Gil Cisneros",
+  "rule": "title_span",
+  "resolver_label": "Gil Cisneros",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jose paradela",
+  "qid": "Q59655993",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 57551778,
+  "market_name": "Liga MX: 2027 Clausura Most Assists",
+  "options": [
+   "Alexis Vega",
+   "Ezequiel Bullaude",
+   "Jos\u00e9 Paradela"
+  ],
+  "surface": "Jos\u00e9 Paradela",
+  "rule": "option",
+  "resolver_label": "Jos\u00e9 Paradela",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "taylen kinney",
+  "qid": "Q136396410",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70160074,
+  "market_name": "Big 12 Freshman of the Year Winner",
+  "options": [
+   "Taylen Kinney",
+   "Trent Perry",
+   "Dean Rueckert"
+  ],
+  "surface": "Taylen Kinney",
+  "rule": "option",
+  "resolver_label": "Taylen Kinney",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "reiya abe",
+  "qid": "Q60685594",
+  "category": "boxing",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 2951399,
+  "market_name": "WBC Featherweight Title on January 1, 2027",
+  "options": [
+   "Bruce Carrington",
+   "Rafael Espinoza",
+   "Reiya Abe"
+  ],
+  "surface": "Reiya Abe",
+  "rule": "option",
+  "resolver_label": "Reiya Abe",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "tyson bagent",
+  "qid": "Q114323995",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 59385233,
+  "market_name": "Will Tyson Bagent finish as a top-5 QB in the 2026-27 NFL season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Tyson Bagent",
+  "rule": "title_span",
+  "resolver_label": "Tyson Bagent",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "li hongzhong",
+  "qid": "Q1822563",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 72972292,
+  "market_name": "Will Li Hongzhong be a member of China\u2019s 21st Politburo Standing Committee?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Li Hongzhong",
+  "rule": "title_span",
+  "resolver_label": "Li Hongzhong",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "louise lucas",
+  "qid": "Q6688832",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 67792261,
+  "market_name": "Will Louise Lucas resign from the Virginia Senate?",
+  "options": [
+   "Before Jan 1, 2028",
+   "Before Jul 1, 2027",
+   "Before Jan 13, 2027"
+  ],
+  "surface": "Louise Lucas",
+  "rule": "title_span",
+  "resolver_label": "Louise Lucas",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "bangladesh",
+  "qid": "Q902",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 74369018,
+  "market_name": "Will Bangladesh recognize Israel by December 31, 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Bangladesh",
+  "rule": "title_span",
+  "resolver_label": "Bangladesh",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jj redick",
+  "qid": "Q369109",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 65521795,
+  "market_name": "Coach of the Year Finalists",
+  "options": [
+   "Tuomas Iisalo",
+   "Chris Finch",
+   "JJ Redick"
+  ],
+  "surface": "JJ Redick",
+  "rule": "option",
+  "resolver_label": "JJ Redick",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "big walk",
+  "qid": "Q123698935",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 5,
+  "market_id": 73203122,
+  "market_name": "Game Awards: Best Family",
+  "options": [
+   "Pok\u00e9mon Pokopia",
+   "Lego Batman: Legacy of the Dark Knight",
+   "Big Walk"
+  ],
+  "surface": "Big Walk",
+  "rule": "option",
+  "resolver_label": "Big Walk",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jasiah jervis",
+  "qid": "Q140468669",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70160068,
+  "market_name": "Big Ten Coaches' Freshman of the Year Winner",
+  "options": [
+   "Quentin Coleman",
+   "Adonis Ratliff",
+   "Jasiah Jervis"
+  ],
+  "surface": "Jasiah Jervis",
+  "rule": "option",
+  "resolver_label": "Jasiah Jervis",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "come see me in the good light",
+  "qid": "Q131957207",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 109557,
+  "market_name": "2026 Oscar for Best Documentary Feature Film?",
+  "options": [
+   "The Perfect Neighbor",
+   "Mr. Nobody against Putin",
+   "Come See Me in the Good Light"
+  ],
+  "surface": "Come See Me in the Good Light",
+  "rule": "option",
+  "resolver_label": "Come See Me in the Good Light",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "edward norton",
+  "qid": "Q125904",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 65852737,
+  "market_name": "Will Edward Norton be nominated for Best Supporting Actor at the 99th Academy Awards?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Edward Norton",
+  "rule": "title_span",
+  "resolver_label": "Edward Norton",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "j k dobbins",
+  "qid": "Q40059201",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 8,
+  "market_id": 61353054,
+  "market_name": "Will J.K. Dobbins have 674.5+ rushing yards in the 2026-27 NFL regular season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "J.K. Dobbins",
+  "rule": "title_span",
+  "resolver_label": "J. K. Dobbins",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "home depot",
+  "qid": "Q864407",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 73189997,
+  "market_name": "What will Home Depot say during their next earnings call?",
+  "options": [
+   "Innovation",
+   "Mexico",
+   "Inflation"
+  ],
+  "surface": "Home Depot",
+  "rule": "title_span",
+  "resolver_label": "The Home Depot",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "greater tunb island",
+  "qid": "Q21733122",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 70733329,
+  "market_name": "Greater Tunb Island no longer under Iranian control by December 31?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Greater Tunb Island",
+  "rule": "title_span",
+  "resolver_label": "Greater Tunb Island",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "rekkles",
+  "qid": "Q18608567",
+  "category": "esports",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 72156960,
+  "market_name": "Will Rekkles be inducted into the Hall of Legends in 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Rekkles",
+  "rule": "title_span",
+  "resolver_label": "Rekkles",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "chinda kingsley ogundu",
+  "qid": "Q35538233",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59395483,
+  "market_name": "Rivers, Nigeria Governor Election Winner",
+  "options": [
+   "Chinda Kingsley Ogundu",
+   "Dumo Lulu-Briggs",
+   "Chima Boms"
+  ],
+  "surface": "Chinda Kingsley Ogundu",
+  "rule": "option",
+  "resolver_label": "Chinda Ogundu",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "glorilla",
+  "qid": "Q114132368",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 3128167,
+  "market_name": "2026 iHeartRadio Music Awards: Hip-Hop Artist of the Year",
+  "options": [
+   "Kendrick Lamar",
+   "Playboi Carti",
+   "GloRilla"
+  ],
+  "surface": "GloRilla",
+  "rule": "option",
+  "resolver_label": "GloRilla",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "oslo city council",
+  "qid": "Q21481755",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 65521721,
+  "market_name": "Oslo City Council election winner?",
+  "options": [
+   "H\u00f8yre",
+   "Ap",
+   "FrP"
+  ],
+  "surface": "Oslo City Council",
+  "rule": "title_span",
+  "resolver_label": "Oslo City Council",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "black rabbit",
+  "qid": "Q125620289",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 110749,
+  "market_name": "PGA Award for Best Limited or Anthology Series Television?",
+  "options": [
+   "Adolescence",
+   "Black Rabbit",
+   "Tie"
+  ],
+  "surface": "Black Rabbit",
+  "rule": "option",
+  "resolver_label": "Black Rabbit",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "naftali bennett",
+  "qid": "Q39318",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 63416414,
+  "market_name": "Next Israeli Minister of Defense?",
+  "options": [
+   "Avigdor Lieberman",
+   "No Next Minister by Feb 28",
+   "Naftali Bennett"
+  ],
+  "surface": "Naftali Bennett",
+  "rule": "option",
+  "resolver_label": "Naftali Bennett",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "necaxa",
+  "qid": "Q1280895",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 56952790,
+  "market_name": "Liga MX: 2026-27 Most Clean Sheets (Team)",
+  "options": [
+   "Necaxa",
+   "Le\u00f3n",
+   "Guadalajara (Chivas)"
+  ],
+  "surface": "Necaxa",
+  "rule": "option",
+  "resolver_label": "Club Necaxa",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "gustavo petro",
+  "qid": "Q704022",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 6162437,
+  "market_name": "Will Gustavo Petro be charged in the US by...?",
+  "options": [
+   "December 31",
+   "June 30",
+   "May 31"
+  ],
+  "surface": "Gustavo Petro",
+  "rule": "title_span",
+  "resolver_label": "Gustavo Petro",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "brighton",
+  "qid": "Q19453",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 8,
+  "market_id": 31834245,
+  "market_name": "EPL Top Half Finishers",
+  "options": [
+   "Arsenal",
+   "Liverpool",
+   "Brighton"
+  ],
+  "surface": "Brighton",
+  "rule": "option",
+  "resolver_label": "Brighton & Hove Albion F.C.",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "john bolton",
+  "qid": "Q311269",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 75388388,
+  "market_name": "Will Trump pardon John Bolton before 2028?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "John Bolton",
+  "rule": "title_span",
+  "resolver_label": "John Bolton",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "hilary duff",
+  "qid": "Q122020",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 112825,
+  "market_name": "Who will be on the cover of the 2026 Sports Illustrated Swimsuit Issue?",
+  "options": [
+   "Hilary Duff",
+   "Alix Earle",
+   "Chrissy Teigen"
+  ],
+  "surface": "Hilary Duff",
+  "rule": "option",
+  "resolver_label": "Hilary Duff",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "mali",
+  "qid": "Q912",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 70733054,
+  "market_name": "Assimi Go\u00efta out as President of Mali by...?",
+  "options": [
+   "June 30",
+   "December 31"
+  ],
+  "surface": "Mali",
+  "rule": "title_span",
+  "resolver_label": "Mali",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "motherwell",
+  "qid": "Q216523",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 58867279,
+  "market_name": "Scottish Premiership: 2026-27 Winner",
+  "options": [
+   "Rangers",
+   "Motherwell",
+   "Dundee United"
+  ],
+  "surface": "Motherwell",
+  "rule": "option",
+  "resolver_label": "Motherwell F.C.",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "andrew wiggins",
+  "qid": "Q4758911",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70160223,
+  "market_name": "Andrew Wiggins Next Team",
+  "options": [
+   "Miami",
+   "Los Angeles Lakers",
+   "Sacramento"
+  ],
+  "surface": "Andrew Wiggins",
+  "rule": "title_span",
+  "resolver_label": "Andrew Wiggins",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "steve witkoff",
+  "qid": "Q16189572",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 63820736,
+  "market_name": "Will Steve Witkoff attend a US x Iran diplomatic meeting by December 31, 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Steve Witkoff",
+  "rule": "title_span",
+  "resolver_label": "Steve Witkoff",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "minnesota wild",
+  "qid": "Q206357",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 19,
+  "market_id": 35961638,
+  "market_name": "NHL: 2027 Champion",
+  "options": [
+   "Carolina Hurricanes",
+   "Edmonton Oilers",
+   "Minnesota Wild"
+  ],
+  "surface": "Minnesota Wild",
+  "rule": "option",
+  "resolver_label": "Minnesota Wild",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jelani mcdonald",
+  "qid": "Q136342480",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59699633,
+  "market_name": "Jim Thorpe Award Winner",
+  "options": [
+   "Jelani McDonald",
+   "Ashton Hampton",
+   "Chance Gamble"
+  ],
+  "surface": "Jelani McDonald",
+  "rule": "option",
+  "resolver_label": "Jelani McDonald",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "norway",
+  "qid": "Q20",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 70400898,
+  "market_name": "Will Norway be top 5 in the World Happiness Report 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Norway",
+  "rule": "title_span",
+  "resolver_label": "Norway",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "rebeca torro",
+  "qid": "Q112035442",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 73599953,
+  "market_name": "Next PSOE Secretary-General?",
+  "options": [
+   "Mar\u00eda Gonz\u00e1lez Veracruz",
+   "Rebeca Torr\u00f3",
+   "\u00d3scar L\u00f3pez"
+  ],
+  "surface": "Rebeca Torr\u00f3",
+  "rule": "option",
+  "resolver_label": "Rebeca Torr\u00f3 Soler",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "saudi arabia",
+  "qid": "Q851",
+  "category": "tech",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 65744630,
+  "market_name": "Will the OpenAI spy be accused of working for Saudi Arabia by December 31?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Saudi Arabia",
+  "rule": "title_span",
+  "resolver_label": "Saudi Arabia",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "texas stars",
+  "qid": "Q682872",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 65702555,
+  "market_name": "AHL: 2027 Champion",
+  "options": [
+   "Texas Stars",
+   "Colorado Eagles",
+   "Bakersfield Condors"
+  ],
+  "surface": "Texas Stars",
+  "rule": "option",
+  "resolver_label": "Texas Stars",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "ivan fedotov",
+  "qid": "Q20631039",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 63354803,
+  "market_name": "Will Ivan Fedotov record 4+ shutouts?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Ivan Fedotov",
+  "rule": "title_span",
+  "resolver_label": "Ivan Fedotov",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "atomix",
+  "qid": "Q2316017",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 67804474,
+  "market_name": "Which New York City restaurants earn three Michelin stars in 2026?",
+  "options": [
+   "Atomix",
+   "C\u00e9sar",
+   "Aska"
+  ],
+  "surface": "Atomix",
+  "rule": "option",
+  "resolver_label": "Atomix",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "zohran mamdani",
+  "qid": "Q28034971",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 11,
+  "market_id": 73658355,
+  "market_name": "Will Donald Trump publicly insult Zohran Mamdani by December 31, 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Zohran Mamdani",
+  "rule": "title_span",
+  "resolver_label": "Zohran Mamdani",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "olipop",
+  "qid": "Q123655529",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 108560,
+  "market_name": "When will Olipop officially announce an IPO?",
+  "options": [
+   "Before Jun 1, 2027",
+   "Before May 1, 2027",
+   "Before Mar 1, 2027"
+  ],
+  "surface": "Olipop",
+  "rule": "title_span",
+  "resolver_label": "Olipop",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "coinbase",
+  "qid": "Q16972754",
+  "category": "tech",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 13792149,
+  "market_name": "Brian Armstrong out as Coinbase CEO before 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Coinbase",
+  "rule": "title_span",
+  "resolver_label": "Coinbase",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "madison square garden",
+  "qid": "Q186125",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 108667,
+  "market_name": "Where will Drake perform in 2026?",
+  "options": [
+   "Madison Square Garden",
+   "AT&T Stadium",
+   "Mercedes-Benz Stadium"
+  ],
+  "surface": "Madison Square Garden",
+  "rule": "option",
+  "resolver_label": "Madison Square Garden",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "chicago bears",
+  "qid": "Q205033",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 15,
+  "market_id": 61894510,
+  "market_name": "Will the Chicago Bears have more than 10.5 wins during the 2026 NFL season?",
+  "options": [
+   "Yes",
+   "No"
+  ],
+  "surface": "Chicago Bears",
+  "rule": "title_span",
+  "resolver_label": "Chicago Bears",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "pragmata",
+  "qid": "Q96240015",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 73203130,
+  "market_name": "Game Awards: Best Action/Adventure",
+  "options": [
+   "Grand Theft Auto VI",
+   "The Legend of Zelda: Ocarina of Time",
+   "Pragmata"
+  ],
+  "surface": "Pragmata",
+  "rule": "option",
+  "resolver_label": "Pragmata",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "mojtaba khamenei",
+  "qid": "Q2919350",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 32127199,
+  "market_name": "Trump meets with Mojtaba Khamenei by December 31?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Mojtaba Khamenei",
+  "rule": "title_span",
+  "resolver_label": "Mojtaba Khamenei",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "the social reckoning",
+  "qid": "Q136387857",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 27988773,
+  "market_name": "Will \"The Social Reckoning\" be nominated for Best Picture at the 99th Academy Awards?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "The Social Reckoning",
+  "rule": "title_quoted",
+  "resolver_label": "The Social Reckoning",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "texans",
+  "qid": "Q223514",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59567949,
+  "market_name": "Pro Football: Texans 2026 Win Total",
+  "options": [
+   "7.5+ Wins",
+   "8.5+ Wins",
+   "9.5+ Wins"
+  ],
+  "surface": "Texans",
+  "rule": "title_span",
+  "resolver_label": "Houston Texans",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "sugiono",
+  "qid": "Q96987568",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 73190061,
+  "market_name": "Who will be the next Vice President of Indonesia?",
+  "options": [
+   "Sugiono",
+   "Andi Amran Sulaiman"
+  ],
+  "surface": "Sugiono",
+  "rule": "option",
+  "resolver_label": "Sugiono",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "nikola kusturica",
+  "qid": "Q136382173",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70160060,
+  "market_name": "Big Ten Points Per Game Leader",
+  "options": [
+   "Jadis Jones",
+   "Nikola Kusturica",
+   "Pryce Sandfort"
+  ],
+  "surface": "Nikola Kusturica",
+  "rule": "option",
+  "resolver_label": "Nikola Kusturica",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "john garamendi",
+  "qid": "Q1340268",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 60774928,
+  "market_name": "CA-08 House election: John Garamendi vote percent",
+  "options": [
+   "At least 70%",
+   "At least 64%",
+   "At least 68%"
+  ],
+  "surface": "John Garamendi",
+  "rule": "title_span",
+  "resolver_label": "John Garamendi",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "ben wikler",
+  "qid": "Q4886692",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 70150237,
+  "market_name": "Wisconsin Democratic Senate nominee? (2028)",
+  "options": [
+   "Ben Wikler",
+   "Josh Kaul",
+   "Francesca Hong"
+  ],
+  "surface": "Ben Wikler",
+  "rule": "option",
+  "resolver_label": "Ben Wikler",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "uefa euro",
+  "qid": "Q260858",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 8,
+  "market_id": 63863245,
+  "market_name": "Will Scotland take a reserved host slot at UEFA Euro 2028?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "UEFA Euro",
+  "rule": "title_span",
+  "resolver_label": "UEFA European Championship",
+  "kind": "event_concept",
+  "why_not_sure": []
+ },
+ {
+  "norm": "cincinnati",
+  "qid": "Q43196",
+  "category": "weather",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 61484885,
+  "market_name": "Cincinnati cumulative Heating Degree Days (Oct 1 - Dec 31, 2026)",
+  "options": [
+   "Below 1,650.00",
+   "Below 1,600.00",
+   "Below 1,550.00"
+  ],
+  "surface": "Cincinnati",
+  "rule": "title_span",
+  "resolver_label": "Cincinnati",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "i just might",
+  "qid": "Q137736089",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 52755615,
+  "market_name": "Top U.S. Radio Song (Based on Audience Impressions): 2026",
+  "options": [
+   "I Just Might",
+   "Choosin\u2019 Texas",
+   "A Bar Song (Tipsy)"
+  ],
+  "surface": "I Just Might",
+  "rule": "option",
+  "resolver_label": "I Just Might",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "christopher nolan",
+  "qid": "Q25191",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 9,
+  "market_id": 70160309,
+  "market_name": "Golden Globe Winner: Best Director",
+  "options": [
+   "Christopher Nolan",
+   "Javier Ambrossi and Javier Calvo",
+   "Martin McDonagh"
+  ],
+  "surface": "Christopher Nolan",
+  "rule": "option",
+  "resolver_label": "Christopher Nolan",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "chris kreider",
+  "qid": "Q465017",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 63136956,
+  "market_name": "Will Chris Kreider record 50+ goals in the 2026-27 regular season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Chris Kreider",
+  "rule": "title_span",
+  "resolver_label": "Chris Kreider",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "d c",
+  "qid": "Q61",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 70149591,
+  "market_name": "D.C. presidential election winner? (2028)",
+  "options": [
+   "Democratic party",
+   "Republican party"
+  ],
+  "surface": "D.C",
+  "rule": "title_span",
+  "resolver_label": "Washington, D.C.",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "elijah higgins",
+  "qid": "Q116968518",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 63565864,
+  "market_name": "Will Elijah Higgins finish as a top-12 TE in the 2026-27 NFL season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Elijah Higgins",
+  "rule": "title_span",
+  "resolver_label": "Elijah Higgins",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "tyler bass",
+  "qid": "Q87847659",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 63437371,
+  "market_name": "Will Tyler Bass finish as a top-5 K in the 2026-27 NFL season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Tyler Bass",
+  "rule": "title_span",
+  "resolver_label": "Tyler Bass",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "steven stamkos",
+  "qid": "Q520397",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 5,
+  "market_id": 63119336,
+  "market_name": "Will Steven Stamkos record 40+ goals in the 2026-27 regular season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Steven Stamkos",
+  "rule": "title_span",
+  "resolver_label": "Steven Stamkos",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jensen huang",
+  "qid": "Q305177",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 13,
+  "market_id": 74368478,
+  "market_name": "Will Trump pardon Jensen Huang before 2028?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Jensen Huang",
+  "rule": "title_span",
+  "resolver_label": "Jensen Huang",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "eric schmitt",
+  "qid": "Q5387455",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150240,
+  "market_name": "Missouri Republican Senate nominee? (2028)",
+  "options": [
+   "Eric Schmitt",
+   "Andrew Bailey",
+   "Catherine Hanaway"
+  ],
+  "surface": "Eric Schmitt",
+  "rule": "option",
+  "resolver_label": "Eric Schmitt",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "zach lavine",
+  "qid": "Q15908942",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70160201,
+  "market_name": "Zach LaVine Next Team",
+  "options": [
+   "Sacramento",
+   "Detroit",
+   "Miami"
+  ],
+  "surface": "Zach LaVine",
+  "rule": "title_span",
+  "resolver_label": "Zach LaVine",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "st louis city sc",
+  "qid": "Q66642491",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 63448334,
+  "market_name": "MLS: 2026 Western Conference Champion",
+  "options": [
+   "Vancouver Whitecaps FC",
+   "St. Louis City SC",
+   "Colorado Rapids"
+  ],
+  "surface": "St. Louis City SC",
+  "rule": "option",
+  "resolver_label": "St. Louis City SC",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "gus bilirakis",
+  "qid": "Q1555314",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 67792234,
+  "market_name": "Who will Trump nominate as U.S. Ambassador to Greece?",
+  "options": [
+   "Gus Bilirakis",
+   "John Kiriakou",
+   "Jimmy Patronis"
+  ],
+  "surface": "Gus Bilirakis",
+  "rule": "option",
+  "resolver_label": "Gus Bilirakis",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "alabama",
+  "qid": "Q173",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59693516,
+  "market_name": "Alabama vehicle production in 2026",
+  "options": [
+   "Above 1.10 million vehicles",
+   "Above 1.15 million vehicles",
+   "Above 1.20 million vehicles"
+  ],
+  "surface": "Alabama",
+  "rule": "title_state",
+  "resolver_label": "Alabama",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "uecl",
+  "qid": "Q59365764",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 67,
+  "market_id": 63462184,
+  "market_name": "Will Pafos FC finish 9th-24th in UECL league phase?",
+  "options": [
+   "Yes",
+   "No"
+  ],
+  "surface": "UECL",
+  "rule": "title_span",
+  "resolver_label": "UEFA Conference League",
+  "kind": "event_concept",
+  "why_not_sure": []
+ },
+ {
+  "norm": "people s republic of china",
+  "qid": "Q148",
+  "category": "tech",
+  "status": "sure",
+  "markets_with_this_link": 17,
+  "market_id": 72324983,
+  "market_name": "Will NVIDIA resume China AI chip shipments by June 30, 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "People's Republic of China",
+  "rule": "title_span",
+  "resolver_label": "People's Republic of China",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "vermont",
+  "qid": "Q16551",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 94,
+  "market_id": 70136120,
+  "market_name": "Vermont House Orange-1 winner? (2028)",
+  "options": [
+   "Democratic party",
+   "Republican party"
+  ],
+  "surface": "Vermont",
+  "rule": "title_state",
+  "resolver_label": "Vermont",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "clark lea",
+  "qid": "Q97580933",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 75144572,
+  "market_name": "Next Michigan Football Head Coach?",
+  "options": [
+   "Kalen DeBoer",
+   "Clark Lea",
+   "Jay Hill"
+  ],
+  "surface": "Clark Lea",
+  "rule": "option",
+  "resolver_label": "Clark Lea",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "reddit",
+  "qid": "Q1136",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 70150762,
+  "market_name": "Reddit daily active uniques in Q1 2027",
+  "options": [
+   "Above 118 million",
+   "Above 120 million",
+   "Above 122 million"
+  ],
+  "surface": "Reddit",
+  "rule": "title_span",
+  "resolver_label": "Reddit",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "aaron sorkin",
+  "qid": "Q299194",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 66123758,
+  "market_name": "Will Aaron Sorkin be nominated for Best Director at the 99th Academy Awards?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Aaron Sorkin",
+  "rule": "title_span",
+  "resolver_label": "Aaron Sorkin",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "tyrrell hatton",
+  "qid": "Q2458211",
+  "category": "golf",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 19527847,
+  "market_name": "Golfers to Compete in a LIV Golf Tournament in Q1 2027",
+  "options": [
+   "Dustin Johnson",
+   "Bryson DeChambeau",
+   "Tyrrell Hatton"
+  ],
+  "surface": "Tyrrell Hatton",
+  "rule": "option",
+  "resolver_label": "Tyrrell Hatton",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "ben salango",
+  "qid": "Q142279048",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150297,
+  "market_name": "West Virginia Democratic Governor nominee? (2028)",
+  "options": [
+   "Stephen T. Williams",
+   "Rachel Fetty Anderson",
+   "Ben Salango"
+  ],
+  "surface": "Ben Salango",
+  "rule": "option",
+  "resolver_label": "Ben Salango",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "arda guler",
+  "qid": "Q108159340",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59159971,
+  "market_name": "LaLiga: Most Assists 2026-27",
+  "options": [
+   "Lamine Yamal",
+   "Arda G\u00fcler",
+   "Raphinha"
+  ],
+  "surface": "Arda G\u00fcler",
+  "rule": "option",
+  "resolver_label": "\u0391rda G\u00fcler",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "scott schwab",
+  "qid": "Q7437215",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150252,
+  "market_name": "Kansas Republican Senate nominee? (2028)",
+  "options": [
+   "Jerry Moran",
+   "Scott Schwab",
+   "Tracey Mann"
+  ],
+  "surface": "Scott Schwab",
+  "rule": "option",
+  "resolver_label": "Scott Schwab",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "shunji kono",
+  "qid": "Q1804854",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 75136994,
+  "market_name": "Miyazaki Gubernatorial Election Winner",
+  "options": [
+   "Shunji Kono",
+   "Hideo Higashikokubaru",
+   "Takahiro Migimatsu"
+  ],
+  "surface": "Shunji Kono",
+  "rule": "option",
+  "resolver_label": "Shunji K\u014dno",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jean lassalle",
+  "qid": "Q3173022",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 73985510,
+  "market_name": "Will Jean Lassalle receive more than 3.13% of the vote in the first round of the 2027 French presidential election?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Jean Lassalle",
+  "rule": "title_span",
+  "resolver_label": "Jean Lassalle",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "michael badgley",
+  "qid": "Q57313880",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 63437384,
+  "market_name": "Will Michael Badgley finish as a top-5 K in the 2026-27 NFL season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Michael Badgley",
+  "rule": "title_span",
+  "resolver_label": "Michael Badgley",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "viktoria plzen",
+  "qid": "Q206838",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 7,
+  "market_id": 59516444,
+  "market_name": "Chance Liga (Czechia): Team with Most Clean Sheets 2026-27",
+  "options": [
+   "Slavia Prague",
+   "Sparta Prague",
+   "Viktoria Plze\u0148"
+  ],
+  "surface": "Viktoria Plze\u0148",
+  "rule": "option",
+  "resolver_label": "FC Viktoria Plze\u0148",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jd vance",
+  "qid": "Q28935729",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 57566489,
+  "market_name": "Will JD Vance visit Ukraine by December 31, 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "JD Vance",
+  "rule": "title_span",
+  "resolver_label": "JD Vance",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "france",
+  "qid": "Q47774",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 7,
+  "market_id": 55674162,
+  "market_name": "2028 UEFA Euros Champion",
+  "options": [
+   "Spain",
+   "France",
+   "England"
+  ],
+  "surface": "France",
+  "rule": "option",
+  "resolver_label": "France men's national association football team",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "the daily show",
+  "qid": "Q824192",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 109250,
+  "market_name": "TV shows cancelled this year",
+  "options": [
+   "The Daily Show",
+   "Jimmy Kimmel Live!",
+   "Late Night With Seth Meyers"
+  ],
+  "surface": "The Daily Show",
+  "rule": "option",
+  "resolver_label": "The Daily Show",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "mike tyson",
+  "qid": "Q79031",
+  "category": "boxing",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 102114,
+  "market_name": "Mike Tyson and Floyd Mayweather to Fight in 2026",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Mike Tyson",
+  "rule": "title_span",
+  "resolver_label": "Mike Tyson",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "madrid",
+  "qid": "Q2807",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 58445553,
+  "market_name": "World Cup 2030: Location of Final",
+  "options": [
+   "Other / Unconfirmed by 2028",
+   "Moroccan city",
+   "Madrid"
+  ],
+  "surface": "Madrid",
+  "rule": "option",
+  "resolver_label": "Madrid",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "angers",
+  "qid": "Q845137",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 5,
+  "market_id": 59516425,
+  "market_name": "Ligue 1: Team with Most Clean Sheets 2026-27",
+  "options": [
+   "Angers",
+   "Auxerre",
+   "Brest"
+  ],
+  "surface": "Angers",
+  "rule": "option",
+  "resolver_label": "Angers SCO",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "nanette barragan",
+  "qid": "Q21662745",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 60774881,
+  "market_name": "CA-44 House election: Nanette Barrag\u00e1n vote percent",
+  "options": [
+   "At least 70%",
+   "At least 76%",
+   "At least 68%"
+  ],
+  "surface": "Nanette Barrag\u00e1n",
+  "rule": "title_span",
+  "resolver_label": "Nanette Barrag\u00e1n",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "dustin johnson",
+  "qid": "Q1002293",
+  "category": "golf",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 19527847,
+  "market_name": "Golfers to Compete in a LIV Golf Tournament in Q1 2027",
+  "options": [
+   "Dustin Johnson",
+   "Bryson DeChambeau",
+   "Tyrrell Hatton"
+  ],
+  "surface": "Dustin Johnson",
+  "rule": "option",
+  "resolver_label": "Dustin Johnson",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "imdb",
+  "qid": "Q37312",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 13795789,
+  "market_name": "Will \"Dune: Messiah\" make it into the IMDb Top 250?",
+  "options": [
+   "Yes",
+   "No"
+  ],
+  "surface": "IMDb",
+  "rule": "title_span",
+  "resolver_label": "IMDb",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "donyell malen",
+  "qid": "Q24084301",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 60473139,
+  "market_name": "Serie A Golden Boot",
+  "options": [
+   "Donyell Malen",
+   "Marcus Thuram",
+   "Rasmus Hojlund"
+  ],
+  "surface": "Donyell Malen",
+  "rule": "option",
+  "resolver_label": "Donyell Malen",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "cole hutson",
+  "qid": "Q126855093",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 70732770,
+  "market_name": "NHL: 2026-27 Calder Trophy",
+  "options": [
+   "Cole Hutson",
+   "Jacob Fowler",
+   "James Hagens"
+  ],
+  "surface": "Cole Hutson",
+  "rule": "option",
+  "resolver_label": "Cole Hutson",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "juan brunetta",
+  "qid": "Q27786548",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 57552631,
+  "market_name": "Liga MX: 2026-27 Top Goalscorer",
+  "options": [
+   "\u00d3scar Estupi\u00f1\u00e1n",
+   "Juan Brunetta",
+   "Jos\u00e9 Paradela"
+  ],
+  "surface": "Juan Brunetta",
+  "rule": "option",
+  "resolver_label": "Juan Brunetta",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "glasgow warriors",
+  "qid": "Q374981",
+  "category": "rugby",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70150898,
+  "market_name": "United Rugby Championship Champion",
+  "options": [
+   "Leinster",
+   "DHL Stormers",
+   "Glasgow Warriors"
+  ],
+  "surface": "Glasgow Warriors",
+  "rule": "option",
+  "resolver_label": "Glasgow Warriors",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "raul rangel",
+  "qid": "Q120753803",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 56952764,
+  "market_name": "Liga MX: 2026-27 Most Clean Sheets (GK)",
+  "options": [
+   "Nahuel Guzm\u00e1n",
+   "Ra\u00fal Rangel",
+   "Other"
+  ],
+  "surface": "Ra\u00fal Rangel",
+  "rule": "option",
+  "resolver_label": "Jos\u00e9 Raul Rangel",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "caleb williams",
+  "qid": "Q138978779",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 70160065,
+  "market_name": "SEC Freshman of the Year Winner",
+  "options": [
+   "Caleb Williams",
+   "Miikka Muurinen",
+   "JJ Andrews"
+  ],
+  "surface": "Caleb Williams",
+  "rule": "option",
+  "resolver_label": "Caleb Williams",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "notre dame football",
+  "qid": "Q16147495",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 178,
+  "market_name": "Notre Dame Football to Join a Conference before the 2027-28 Season",
+  "options": [
+   "Any Conference",
+   "Big Ten",
+   "SEC"
+  ],
+  "surface": "Notre Dame Football",
+  "rule": "title_span",
+  "resolver_label": "Notre Dame Fighting Irish football",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "microsoft corporation",
+  "qid": "Q2283",
+  "category": "tech",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 74101371,
+  "market_name": "Will Microsoft Corporation deploy post-quantum signatures by December 31, 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Microsoft Corporation",
+  "rule": "title_span",
+  "resolver_label": "Microsoft",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "sofi",
+  "qid": "Q17020720",
+  "category": "tech",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 67948711,
+  "market_name": "Will SoFi Technologies (SOFI) be added to the S&P 500 by December 31, 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "SOFI",
+  "rule": "title_span",
+  "resolver_label": "SoFi",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "wes streeting",
+  "qid": "Q7983764",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 58495120,
+  "market_name": "Who will be the first to leave the Burnham Cabinet?",
+  "options": [
+   "Wes Streeting",
+   "Lisa Nandy",
+   "Miatta Fahnbulleh"
+  ],
+  "surface": "Wes Streeting",
+  "rule": "option",
+  "resolver_label": "Wes Streeting",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "mina the hollower",
+  "qid": "Q112228333",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 58399977,
+  "market_name": "The Game Awards: Best Independent Game",
+  "options": [
+   "Mina the Hollower",
+   "Big Walk",
+   "Cairn"
+  ],
+  "surface": "Mina the Hollower",
+  "rule": "option",
+  "resolver_label": "Mina the Hollower",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "sudan",
+  "qid": "Q1049",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 5,
+  "market_id": 11069079,
+  "market_name": "Which countries will make Eric Adams a citizen?",
+  "options": [
+   "Israel",
+   "China",
+   "Sudan"
+  ],
+  "surface": "Sudan",
+  "rule": "option",
+  "resolver_label": "Sudan",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "twenty one pilots",
+  "qid": "Q7857806",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 74091874,
+  "market_name": "Will Twenty One Pilots attend The Game Awards 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Twenty One Pilots",
+  "rule": "title_span",
+  "resolver_label": "Twenty One Pilots",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "pete hoekstra",
+  "qid": "Q535254",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 59693464,
+  "market_name": "Pete Hoekstra out as US Ambassador to Canada?",
+  "options": [
+   "Before Jan 1, 2028",
+   "Before Apr 1, 2027",
+   "Before Jan 26, 2027"
+  ],
+  "surface": "Pete Hoekstra",
+  "rule": "title_span",
+  "resolver_label": "Pete Hoekstra",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "aaron gunn",
+  "qid": "Q134267467",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 62368056,
+  "market_name": "Who will be the next leader of the Conservative Party of British Columbia?",
+  "options": [
+   "Lorne Doerkson",
+   "Aaron Gunn",
+   "Iain Black"
+  ],
+  "surface": "Aaron Gunn",
+  "rule": "option",
+  "resolver_label": "Aaron Gunn",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "beverly hills cop ii",
+  "qid": "Q525860",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 11589827,
+  "market_name": "Most viewed movie on AMC+ (April 17 - 23, 2026)?",
+  "options": [
+   "Beverly Hills Cop II",
+   "Smokey and the Bandit",
+   "Back to the Future"
+  ],
+  "surface": "Beverly Hills Cop II",
+  "rule": "option",
+  "resolver_label": "Beverly Hills Cop II",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "tom homan",
+  "qid": "Q28586147",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 108354,
+  "market_name": "Who will be Trump's next DHS secretary?",
+  "options": [
+   "Markwayne Mullin",
+   "Ron DeSantis",
+   "Tom Homan"
+  ],
+  "surface": "Tom Homan",
+  "rule": "option",
+  "resolver_label": "Tom Homan",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "csikszereda miercurea ciuc",
+  "qid": "Q23051672",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 59516511,
+  "market_name": "Romania SuperLiga: Teams relegated (2026-27)",
+  "options": [
+   "Voluntari",
+   "Cs\u00edkszereda Miercurea Ciuc",
+   "Corvinul Hunedoara"
+  ],
+  "surface": "Cs\u00edkszereda Miercurea Ciuc",
+  "rule": "option",
+  "resolver_label": "FK Cs\u00edkszereda",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "ty jerome",
+  "qid": "Q61660709",
+  "category": "basketball",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 60629716,
+  "market_name": "Pro Basketball Most Improved Player Winner",
+  "options": [
+   "Davion Mitchell",
+   "Ty Jerome",
+   "Jaden McDaniels"
+  ],
+  "surface": "Ty Jerome",
+  "rule": "option",
+  "resolver_label": "Ty Jerome",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "adler mannheim",
+  "qid": "Q358191",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 65702408,
+  "market_name": "DEL: 2027 Champion",
+  "options": [
+   "Schwenninger Wild Wings",
+   "Adler Mannheim",
+   "Krefeld Pinguine"
+  ],
+  "surface": "Adler Mannheim",
+  "rule": "option",
+  "resolver_label": "Adler Mannheim",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "mike quigley",
+  "qid": "Q465767",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 74368499,
+  "market_name": "Will Mike Quigley advance to the runoff in the 2027 Chicago mayoral election?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Mike Quigley",
+  "rule": "title_span",
+  "resolver_label": "Mike Quigley",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "oleksandr usyk",
+  "qid": "Q938027",
+  "category": "boxing",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 2951423,
+  "market_name": "WBC Heavyweight Title on January 1, 2027",
+  "options": [
+   "Agit Kabayel",
+   "Title is vacant",
+   "Oleksandr Usyk"
+  ],
+  "surface": "Oleksandr Usyk",
+  "rule": "option",
+  "resolver_label": "Oleksandr Usyk",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "late night with seth meyers",
+  "qid": "Q15274593",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 109250,
+  "market_name": "TV shows cancelled this year",
+  "options": [
+   "The Daily Show",
+   "Jimmy Kimmel Live!",
+   "Late Night With Seth Meyers"
+  ],
+  "surface": "Late Night With Seth Meyers",
+  "rule": "option",
+  "resolver_label": "Late Night with Seth Meyers",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "claudia sheinbaum",
+  "qid": "Q5771800",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 4,
+  "market_id": 13791728,
+  "market_name": "Claudia Sheinbaum out as President of Mexico by December 31?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Claudia Sheinbaum",
+  "rule": "title_span",
+  "resolver_label": "Claudia Sheinbaum",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "neuralink",
+  "qid": "Q29043471",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 6,
+  "market_id": 22979820,
+  "market_name": "Will Neuralink's valuation hit (LOW) $35B by December 31?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Neuralink",
+  "rule": "title_span",
+  "resolver_label": "Neuralink",
+  "kind": "organisation",
+  "why_not_sure": []
+ },
+ {
+  "norm": "james talarico",
+  "qid": "Q100742942",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 3,
+  "market_id": 63115850,
+  "market_name": "2028 U.S. Vice-Presidential Election winner",
+  "options": [
+   "Elissa Slotkin",
+   "Mark Kelly",
+   "James Talarico"
+  ],
+  "surface": "James Talarico",
+  "rule": "option",
+  "resolver_label": "James Talarico",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "j j mccarthy",
+  "qid": "Q108913383",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 63695566,
+  "market_name": "Will J.J. McCarthy finish as a top-12 QB in the 2026-27 NFL season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "J.J. McCarthy",
+  "rule": "title_span",
+  "resolver_label": "J. J. McCarthy",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "raphael warnock",
+  "qid": "Q84146599",
+  "category": "politics",
+  "status": "sure",
+  "markets_with_this_link": 11,
+  "market_id": 70733180,
+  "market_name": "Jon Ossoff or Raphael Warnock out from the Senate in 2026?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Raphael Warnock",
+  "rule": "title_span",
+  "resolver_label": "Raphael Warnock",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "barcelona sc",
+  "qid": "Q248782",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 61740153,
+  "market_name": "Will Barcelona SC be relegated from the 2026 LigaPro Serie A (Ecuador)?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Barcelona SC",
+  "rule": "title_span",
+  "resolver_label": "Barcelona S.C.",
+  "kind": "team",
+  "why_not_sure": []
+ },
+ {
+  "norm": "christian pulisic",
+  "qid": "Q22279773",
+  "category": "soccer",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 60505517,
+  "market_name": "UEFA Europa League: Most Player of the Match Awards 2026-27",
+  "options": [
+   "Christian Pulisic",
+   "Leon Bailey",
+   "Lo\u00efs Openda"
+  ],
+  "surface": "Christian Pulisic",
+  "rule": "option",
+  "resolver_label": "Christian Pulisic",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "naim qassem",
+  "qid": "Q714435",
+  "category": "geopolitics",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 47956580,
+  "market_name": "Naim Qassem out as Hezbollah\u2019s secretary-general by December 31, 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Naim Qassem",
+  "rule": "title_span",
+  "resolver_label": "Naim Qassem",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jason myers",
+  "qid": "Q21066626",
+  "category": "football",
+  "status": "sure",
+  "markets_with_this_link": 2,
+  "market_id": 63695170,
+  "market_name": "Will Jason Myers finish as a top-12 K in the 2026-27 NFL season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Jason Myers",
+  "rule": "title_span",
+  "resolver_label": "Jason Myers",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "sam burns",
+  "qid": "Q50141603",
+  "category": "golf",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 52755548,
+  "market_name": "Golfers to win a PGA Tour Major before 2030 ",
+  "options": [
+   "Jackson Koivun",
+   "Sam Burns",
+   "Miles Russell"
+  ],
+  "surface": "Sam Burns",
+  "rule": "option",
+  "resolver_label": "Sam Burns",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "philippines",
+  "qid": "Q928",
+  "category": "economics",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 67804462,
+  "market_name": "Philippines rate decision in December",
+  "options": [
+   "Increase of up to a quarter point",
+   "Maintain current rate",
+   "Increase of more than a quarter point"
+  ],
+  "surface": "Philippines",
+  "rule": "title_span",
+  "resolver_label": "Philippines",
+  "kind": "place",
+  "why_not_sure": []
+ },
+ {
+  "norm": "resident evil",
+  "qid": "Q136565785",
+  "category": "entertainment",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 109532,
+  "market_name": "What characters will return in Resident Evil: Requiem?",
+  "options": [
+   "Ada Wong",
+   "Rebecca Chambers",
+   "Jake Muller"
+  ],
+  "surface": "Resident Evil",
+  "rule": "title_span",
+  "resolver_label": "Resident Evil",
+  "kind": "creative_work",
+  "why_not_sure": []
+ },
+ {
+  "norm": "jonathan quick",
+  "qid": "Q631758",
+  "category": "hockey",
+  "status": "sure",
+  "markets_with_this_link": 1,
+  "market_id": 64132139,
+  "market_name": "Will Jonathan Quick record 4+ shutouts?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Jonathan Quick",
+  "rule": "title_span",
+  "resolver_label": "Jonathan Quick",
+  "kind": "person",
+  "why_not_sure": []
+ },
+ {
+  "norm": "byu",
+  "qid": "Q1416599",
+  "category": "football",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 60004939,
+  "market_name": "NCAA Football: teams to reach the College Football Playoff",
+  "options": [
+   "Notre Dame",
+   "Miami (FL)",
+   "BYU"
+  ],
+  "surface": "BYU",
+  "rule": "option",
+  "resolver_label": "BYU Cougars",
+  "kind": "team",
+  "why_not_sure": [
+   "S8 team short name, top hit of the field-filtered search"
+  ]
+ },
+ {
+  "norm": "dune",
+  "qid": "Q114819",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 10,
+  "market_id": 63624394,
+  "market_name": "\"Dune: Part Three\" Rotten Tomatoes Score?",
+  "options": [
+   "75+",
+   "80+",
+   "85+"
+  ],
+  "surface": "\"Dune",
+  "rule": "title_colon",
+  "resolver_label": "Dune",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 rival Q64969653 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "mykonos",
+  "qid": "Q128033708",
+  "category": "basketball",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 65702517,
+  "market_name": "Greek Basket League: 2027 Champion",
+  "options": [
+   "AEK",
+   "Mykonos",
+   "Peristeri"
+  ],
+  "surface": "Mykonos",
+  "rule": "option",
+  "resolver_label": "Mykonos B.C.",
+  "kind": "team",
+  "why_not_sure": [
+   "S8 team short name, top hit of the field-filtered search"
+  ]
+ },
+ {
+  "norm": "arkansas",
+  "qid": "Q3098181",
+  "category": "basketball",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 67792472,
+  "market_name": "College Basketball (M): #3 Ranked Team on Feb 15 AP Poll",
+  "options": [
+   "Cincinnati",
+   "Arkansas",
+   "Maryland"
+  ],
+  "surface": "Arkansas",
+  "rule": "option",
+  "resolver_label": "Arkansas Razorbacks",
+  "kind": "team",
+  "why_not_sure": [
+   "S8 team short name, top hit of the field-filtered search"
+  ]
+ },
+ {
+  "norm": "santa clara",
+  "qid": "Q7419312",
+  "category": "basketball",
+  "status": "unsure",
+  "markets_with_this_link": 3,
+  "market_id": 59164893,
+  "market_name": "West Coast Conference Men's Tournament Champion",
+  "options": [
+   "Saint Mary's",
+   "Santa Clara",
+   "Seattle"
+  ],
+  "surface": "Santa Clara",
+  "rule": "option",
+  "resolver_label": "Santa Clara Broncos",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match",
+   "S4 non-kept sense Q97860474 within 4x sitelinks",
+   "S9 a multi-sport club or program in a one-sport market"
+  ]
+ },
+ {
+  "norm": "louisville",
+  "qid": "Q43668",
+  "category": "weather",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 75037462,
+  "market_name": "Where will it rain this weekend (Dec 12 - Dec 13)?",
+  "options": [
+   "New Orleans",
+   "Louisville",
+   "Seattle"
+  ],
+  "surface": "Louisville",
+  "rule": "option",
+  "resolver_label": "Louisville",
+  "kind": "place",
+  "why_not_sure": [
+   "S4 rival Q994478 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "universitatea cluj",
+  "qid": "Q753462",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 5,
+  "market_id": 58867280,
+  "market_name": "Romania SuperLiga: 2026-27 Winner",
+  "options": [
+   "Universitatea Craiova",
+   "Rapid Bucure\u0219ti",
+   "Universitatea Cluj"
+  ],
+  "surface": "Universitatea Cluj",
+  "rule": "option",
+  "resolver_label": "FC Universitatea Cluj",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "miles russell",
+  "qid": "Q132194294",
+  "category": "golf",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 52755531,
+  "market_name": "Miles Russell: Golf Majors before 2036",
+  "options": [
+   "1+ golf major championship wins",
+   "2+ golf major championship wins",
+   "3+ golf major championship wins"
+  ],
+  "surface": "Miles Russell",
+  "rule": "title_span",
+  "resolver_label": "Miles Russell",
+  "kind": "person",
+  "why_not_sure": [
+   "S4 rival Q15994722 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "jean carroll",
+  "qid": "Q28233007",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 72678933,
+  "market_name": "E. Jean Carroll federally charged by December 31, 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Jean Carroll",
+  "rule": "title_span",
+  "resolver_label": "Jean Carroll",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S4 non-kept sense Q64989185 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "don davis",
+  "qid": "Q207859",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 70160260,
+  "market_name": "Who will be Chair of House Agriculture?",
+  "options": [
+   "Shontel Brown",
+   "Don Davis",
+   "Jim Costa"
+  ],
+  "surface": "Don Davis",
+  "rule": "option",
+  "resolver_label": "Don Davis",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S4 rival Q5292493 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "ben allen",
+  "qid": "Q19816391",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 27561745,
+  "market_name": "California Insurance Commissioner primary: who will advance?",
+  "options": [
+   "Ben Allen",
+   "Jane Kim",
+   "Stacy A. Korsgaden"
+  ],
+  "surface": "Ben Allen",
+  "rule": "option",
+  "resolver_label": "Ben Allen",
+  "kind": "person",
+  "why_not_sure": [
+   "S4 rival Q16887900 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "ccba",
+  "qid": "Q987015",
+  "category": "economics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 70160186,
+  "market_name": "What will Coca-Cola say during their next earnings call?",
+  "options": [
+   "China",
+   "Acquired / Acquisition",
+   "CCBA / Coca-Cola Beverages Africa"
+  ],
+  "surface": "CCBA",
+  "rule": "option_split",
+  "resolver_label": "Chinese Consolidated Benevolent Association",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S4 rival Q15926093 within 4x sitelinks",
+   "S5 one-word name without field evidence"
+  ]
+ },
+ {
+  "norm": "chile",
+  "qid": "Q298",
+  "category": "economics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 70170429,
+  "market_name": "Chile rate decision in December",
+  "options": [
+   "Maintain current rate",
+   "Increase of up to a quarter point",
+   "Increase of more than a quarter point"
+  ],
+  "surface": "Chile",
+  "rule": "title_span",
+  "resolver_label": "Chile",
+  "kind": "place",
+  "why_not_sure": [
+   "S4 non-kept sense Q165199 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "historic pact",
+  "qid": "Q107790469",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 3215488,
+  "market_name": "How many seats will the Historic Pact win in the Colombian Chamber of Representatives?",
+  "options": [
+   "Above 34",
+   "Above 25",
+   "Above 28"
+  ],
+  "surface": "Historic Pact",
+  "rule": "title_span",
+  "resolver_label": "Historic Pact",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "mark zuckerberg",
+  "qid": "Q36215",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 109410,
+  "market_name": "Who will testify in front of Congress in 2026?",
+  "options": [
+   "Shou Zi Chew",
+   "Mark Zuckerberg",
+   "Ghislaine Maxwell"
+  ],
+  "surface": "Mark Zuckerberg",
+  "rule": "option",
+  "resolver_label": "Mark Zuckerberg",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "united states",
+  "qid": "Q30",
+  "category": "football",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 59249425,
+  "market_name": "Pro Football: New Team announced outside the United States by 2026-27 season end?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "United States",
+  "rule": "title_span",
+  "resolver_label": "United States",
+  "kind": "place",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "vamos",
+  "qid": "Q605562",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 108543,
+  "market_name": "Guatemalan Congressional election winner?",
+  "options": [
+   "National Unity of Hope",
+   "Vamos",
+   "Cabal"
+  ],
+  "surface": "Vamos",
+  "rule": "option",
+  "resolver_label": "Vamos",
+  "kind": "place",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S4 rival Q12274568 within 4x sitelinks",
+   "S5 one-word name without field evidence"
+  ]
+ },
+ {
+  "norm": "robinhood",
+  "qid": "Q18155123",
+  "category": "economics",
+  "status": "unsure",
+  "markets_with_this_link": 36,
+  "market_id": 74368588,
+  "market_name": "Will Robinhood Markets, Inc. (HOOD) hit (HIGH) $82.50 Week of December 7 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Robinhood",
+  "rule": "title_span",
+  "resolver_label": "Robinhood",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S4 rival Q9069966 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "matt james",
+  "qid": "Q96392273",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 57366423,
+  "market_name": "Lindsay Hubbard and Matt James confirm relationship in 2026?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Matt James",
+  "rule": "title_span",
+  "resolver_label": "Matt James",
+  "kind": "person",
+  "why_not_sure": [
+   "S4 rival Q16221353 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "james hameed",
+  "qid": "Q26963040",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 110582,
+  "market_name": "Who will win the Best Performer in a Musical at the WhatsOnStage Awards?",
+  "options": [
+   "Rachel Zegler",
+   "Diego Andres Rodriguez",
+   "James Hameed and Arti Shah"
+  ],
+  "surface": "James Hameed",
+  "rule": "option_split",
+  "resolver_label": "Kattappanayile Hrithik Roshan",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "ritesh tandon",
+  "qid": "Q62056180",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 60774919,
+  "market_name": "CA-17 House election: Ritesh Tandon vote percent",
+  "options": [
+   "At least 18%",
+   "At least 26%",
+   "At least 24%"
+  ],
+  "surface": "Ritesh Tandon",
+  "rule": "title_span",
+  "resolver_label": "Ritesh Tandon",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "justin thomas",
+  "qid": "Q15877245",
+  "category": "golf",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 67792269,
+  "market_name": "Justin Thomas: Golf Majors in 2027",
+  "options": [
+   "1+ major championship wins",
+   "2+ major championship wins",
+   "3+ major championship wins"
+  ],
+  "surface": "Justin Thomas",
+  "rule": "title_span",
+  "resolver_label": "Justin Thomas",
+  "kind": "person",
+  "why_not_sure": [
+   "S4 rival Q775036 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "120th congress",
+  "qid": "Q118213730",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 7,
+  "market_id": 73190080,
+  "market_name": "120th Congress: Who will get a vote for Speaker?",
+  "options": [
+   "Ayanna Pressley",
+   "Alexandria Ocasio-Cortez",
+   "Rashida Tlaib"
+  ],
+  "surface": "120th Congress",
+  "rule": "title_colon",
+  "resolver_label": "120th United States Congress",
+  "kind": "event_concept",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "mainz",
+  "qid": "Q105254",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 61373276,
+  "market_name": "Will Mainz 05 finish in the top 4 of the 2026-27 Bundesliga season?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Mainz",
+  "rule": "title_span",
+  "resolver_label": "1. FSV Mainz 05",
+  "kind": "team",
+  "why_not_sure": [
+   "S4 rival Q1720 within 4x sitelinks",
+   "S9 a multi-sport club or program in a one-sport market"
+  ]
+ },
+ {
+  "norm": "jaafar jackson",
+  "qid": "Q123693068",
+  "category": "tech",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 60634622,
+  "market_name": "Top 5 Most Searched Actors on Google 2026",
+  "options": [
+   "Zendaya",
+   "Tom Holland",
+   "Jaafar Jackson"
+  ],
+  "surface": "Jaafar Jackson",
+  "rule": "option",
+  "resolver_label": "Jaafar Jackson",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "snp",
+  "qid": "Q10658",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 3,
+  "market_id": 65521839,
+  "market_name": "City of Edinburgh Council election winner?",
+  "options": [
+   "SNP",
+   "Lib Dems",
+   "Green"
+  ],
+  "surface": "SNP",
+  "rule": "option",
+  "resolver_label": "Scottish National Party",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S4 non-kept sense Q501128 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "ligapro serie a ecuador",
+  "qid": "Q2289847",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 3,
+  "market_id": 59616409,
+  "market_name": "LigaPro Serie A (Ecuador): Teams relegated (2026)",
+  "options": [
+   "Manta",
+   "Delf\u00edn",
+   "Macar\u00e1"
+  ],
+  "surface": "LigaPro Serie A (Ecuador)",
+  "rule": "title_colon",
+  "resolver_label": "Ecuador Serie A",
+  "kind": "competition",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "sb energy",
+  "qid": "Q18700766",
+  "category": "tech",
+  "status": "unsure",
+  "markets_with_this_link": 3,
+  "market_id": 60625595,
+  "market_name": "SB Energy IPO Closing Market Cap",
+  "options": [
+   "No IPO before January 2027",
+   "$50B-$60B",
+   "$40B-$50B"
+  ],
+  "surface": "SB Energy",
+  "rule": "title_span",
+  "resolver_label": "Terras Energy",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S7 too little on the page: no description and under 3 sitelinks"
+  ]
+ },
+ {
+  "norm": "liga fpd costa rica",
+  "qid": "Q1139408",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 5,
+  "market_id": 59616366,
+  "market_name": "Liga FPD (Costa Rica): Team with Most Clean Sheets 2026-27",
+  "options": [
+   "Alajuelense",
+   "Cartagin\u00e9s",
+   "Escorpiones de Bel\u00e9n"
+  ],
+  "surface": "Liga FPD (Costa Rica)",
+  "rule": "title_colon",
+  "resolver_label": "Liga FPD",
+  "kind": "competition",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "san francisco",
+  "qid": "Q337758",
+  "category": "football",
+  "status": "unsure",
+  "markets_with_this_link": 21,
+  "market_id": 52755859,
+  "market_name": "Pro Football: NFC #1 Seed",
+  "options": [
+   "San Francisco",
+   "Chicago",
+   "Detroit"
+  ],
+  "surface": "San Francisco",
+  "rule": "option",
+  "resolver_label": "San Francisco 49ers",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "the studio",
+  "qid": "Q125185497",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 112766,
+  "market_name": "Actor Award for Outstanding Performance by an Ensemble in a Comedy Series?",
+  "options": [
+   "The Studio",
+   "Only Murders in the Building",
+   "Hacks"
+  ],
+  "surface": "The Studio",
+  "rule": "option",
+  "resolver_label": "The Studio",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 non-kept sense Q2078251 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "kk partizan belgrade",
+  "qid": "Q912247",
+  "category": "basketball",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 67792384,
+  "market_name": "Adriatic ABA Champion",
+  "options": [
+   "Dubai Basketball",
+   "KK Crvena zvezda Belgrade",
+   "KK Partizan Belgrade"
+  ],
+  "surface": "KK Partizan Belgrade",
+  "rule": "option",
+  "resolver_label": "KK Partizan",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "harry potter",
+  "qid": "Q216930",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 60481093,
+  "market_name": "Harry Potter and the Philosopher's Stone \u00b7 Rotten Tomatoes score",
+  "options": [
+   "Above 45",
+   "Above 65",
+   "Above 75"
+  ],
+  "surface": "Harry Potter",
+  "rule": "title_span",
+  "resolver_label": "Harry Potter",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 non-kept sense Q8337 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "lainey wilson",
+  "qid": "Q106378786",
+  "category": "football",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 70239530,
+  "market_name": "Will Lainey Wilson appear at the 2026 NFL Christmas Day halftime show?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Lainey Wilson",
+  "rule": "title_span",
+  "resolver_label": "Lainey Wilson",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "finland",
+  "qid": "Q33",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 19531201,
+  "market_name": "Eurovision Song Contest Grand Final: Top 10",
+  "options": [
+   "Finland",
+   "Israel",
+   "Romania"
+  ],
+  "surface": "Finland",
+  "rule": "option",
+  "resolver_label": "Finland",
+  "kind": "place",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S5 one-word name without field evidence"
+  ]
+ },
+ {
+  "norm": "natalie harp",
+  "qid": "Q98594309",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 59402162,
+  "market_name": "Natalie Harp out as Special Assistant to the President by December 31?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Natalie Harp",
+  "rule": "title_span",
+  "resolver_label": "Natalie Harp",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "benin",
+  "qid": "Q239535",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 60607688,
+  "market_name": "AFCON 2027 Qualifying: Group F Winner",
+  "options": [
+   "Burkina Faso",
+   "Benin",
+   "Mauritania"
+  ],
+  "surface": "Benin",
+  "rule": "option",
+  "resolver_label": "Benin men's national football team",
+  "kind": "team",
+  "why_not_sure": [
+   "S8 team short name, top hit of the field-filtered search"
+  ]
+ },
+ {
+  "norm": "centre",
+  "qid": "Q13947",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 72388531,
+  "market_name": "Elisabeth Thand Ringqvist announced resignation or removal as Centre Party leader by December 31?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Centre",
+  "rule": "title_span",
+  "resolver_label": "Centre-Val de Loire",
+  "kind": "place",
+  "why_not_sure": [
+   "S4 rival Q739951 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "sturm graz",
+  "qid": "Q124007617",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 7,
+  "market_id": 58867277,
+  "market_name": "Austrian Bundesliga: 2026-27 Winner",
+  "options": [
+   "Sturm Graz",
+   "Red Bull Salzburg",
+   "LASK"
+  ],
+  "surface": "Sturm Graz",
+  "rule": "option",
+  "resolver_label": "SK Sturm Graz",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "jessica tisch",
+  "qid": "Q111962744",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 4,
+  "market_id": 109334,
+  "market_name": "Jessica Tisch departure announced?",
+  "options": [
+   "Before Jan 1, 2028",
+   "Before Jul 1, 2027",
+   "Before Jan 1, 2027"
+  ],
+  "surface": "Jessica Tisch",
+  "rule": "title_span",
+  "resolver_label": "Jessica Tisch",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "madagascar",
+  "qid": "Q477304",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 60607680,
+  "market_name": "AFCON 2027 Qualifying: Group L Winner",
+  "options": [
+   "Guinea-Bissau",
+   "Nigeria",
+   "Madagascar"
+  ],
+  "surface": "Madagascar",
+  "rule": "option",
+  "resolver_label": "Madagascar men's national football team",
+  "kind": "team",
+  "why_not_sure": [
+   "S8 team short name, top hit of the field-filtered search"
+  ]
+ },
+ {
+  "norm": "fut esports",
+  "qid": "Q118811279",
+  "category": "esports",
+  "status": "unsure",
+  "markets_with_this_link": 4,
+  "market_id": 73203048,
+  "market_name": "PGL Major Singapore Champion",
+  "options": [
+   "Team Vitality",
+   "FURIA",
+   "FUT Esports"
+  ],
+  "surface": "FUT Esports",
+  "rule": "option",
+  "resolver_label": "FUT Esports",
+  "kind": "team",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S7 too little on the page: no description and under 3 sitelinks"
+  ]
+ },
+ {
+  "norm": "saudi professional league",
+  "qid": "Q255633",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 24,
+  "market_id": 62792941,
+  "market_name": "Will Al-Shabab be relegated from the 2026-27 Saudi Professional League?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Saudi Professional League",
+  "rule": "title_span",
+  "resolver_label": "Saudi Pro League",
+  "kind": "competition",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "james cook iii",
+  "qid": "Q109849794",
+  "category": "football",
+  "status": "unsure",
+  "markets_with_this_link": 11,
+  "market_id": 29206907,
+  "market_name": "Pro Football: 16+ Rushing Touchdowns Season",
+  "options": [
+   "James Cook III",
+   "Javonte Williams",
+   "Christian McCaffrey"
+  ],
+  "surface": "James Cook III",
+  "rule": "option",
+  "resolver_label": "James Cook",
+  "kind": "person",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "bill ackman",
+  "qid": "Q1586871",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 109287,
+  "market_name": "The Joe Rogan Experience: Guests in 2026",
+  "options": [
+   "Bill Ackman",
+   "Michael Saylor",
+   "Alex Jones"
+  ],
+  "surface": "Bill Ackman",
+  "rule": "option",
+  "resolver_label": "Bill Ackman",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "ga 13",
+  "qid": "Q13858950",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 70149900,
+  "market_name": "GA-13 House winner? (2028)",
+  "options": [
+   "Democratic party",
+   "Republican party"
+  ],
+  "surface": "GA-13",
+  "rule": "title_span",
+  "resolver_label": "Georgia's 13th congressional district",
+  "kind": "place",
+  "why_not_sure": [
+   "S4 rival Q2427661 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "mutt",
+  "qid": "Q116761088",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 3128162,
+  "market_name": "2026 iHeartRadio Music Awards: R&B Song of the Year",
+  "options": [
+   "Folded",
+   "Burning Blue",
+   "MUTT"
+  ],
+  "surface": "MUTT",
+  "rule": "option",
+  "resolver_label": "Mutt",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 rival Q130425199 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "charles schwab",
+  "qid": "Q1066028",
+  "category": "economics",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 67792281,
+  "market_name": "Charles Schwab active brokerage accounts in Q1 2027",
+  "options": [
+   "Above 40.7 million",
+   "Above 40.9 million",
+   "Above 41.1 million"
+  ],
+  "surface": "Charles Schwab",
+  "rule": "title_span",
+  "resolver_label": "Charles Schwab Corporation",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S4 rival Q1066027 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "roaring kitty",
+  "qid": "Q105104258",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 72123085,
+  "market_name": "Will Roaring Kitty post on X again by December 31?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Roaring Kitty",
+  "rule": "title_span",
+  "resolver_label": "Keith Patrick Gill",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "mixtape",
+  "qid": "Q126477358",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 73203111,
+  "market_name": "Game Awards: Games for Impact",
+  "options": [
+   "Big Walk",
+   "Mixtape",
+   "Cairn"
+  ],
+  "surface": "Mixtape",
+  "rule": "option",
+  "resolver_label": "Mixtape",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 non-kept sense Q1892995 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "alcaraz",
+  "qid": "Q85518537",
+  "category": "tennis",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 73417369,
+  "market_name": "Will Alcaraz or Sinner go further at the 2027 Australian Open?",
+  "options": [
+   "Alcaraz",
+   "Sinner"
+  ],
+  "surface": "Alcaraz",
+  "rule": "option",
+  "resolver_label": "Carlos Alcaraz",
+  "kind": "person",
+  "why_not_sure": [
+   "S6 surname only, top hit of the field-filtered search"
+  ]
+ },
+ {
+  "norm": "brian king",
+  "qid": "Q23017073",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 70150266,
+  "market_name": "Utah Democratic Governor nominee? (2028)",
+  "options": [
+   "Brian King",
+   "Jenny Wilson",
+   "Erin Mendenhall"
+  ],
+  "surface": "Brian King",
+  "rule": "option",
+  "resolver_label": "Brian King",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S4 rival Q120800247 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "the tiger king",
+  "qid": "Q83688347",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 13792158,
+  "market_name": "Will Trump pardon Joe Exotic \"The Tiger King\" before 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "The Tiger King",
+  "rule": "title_quoted",
+  "resolver_label": "Joe Exotic",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "s d",
+  "qid": "Q507343",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 70135635,
+  "market_name": "European Parliament election winner?",
+  "options": [
+   "EPP",
+   "S&D",
+   "Patriots for Europe"
+  ],
+  "surface": "S&D",
+  "rule": "option",
+  "resolver_label": "Progressive Alliance of Socialists and Democrats",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S4 non-kept sense Q2247281 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "love wins",
+  "qid": "Q56668874",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 129238,
+  "market_name": "Love Wins: 2026 Edition",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Love Wins",
+  "rule": "title_colon",
+  "resolver_label": "Love Wins",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 rival Q18340922 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "paul barringer",
+  "qid": "Q142102661",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 109824,
+  "market_name": "NC-13 Democratic nominee?",
+  "options": [
+   "Paul Barringer",
+   "Alexander Nicholi",
+   "Frank Pierce"
+  ],
+  "surface": "Paul Barringer",
+  "rule": "option",
+  "resolver_label": "Paul Barringer",
+  "kind": "person",
+  "why_not_sure": [
+   "S4 non-kept sense Q142101739 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "cristian morales",
+  "qid": "Q19820569",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 60774884,
+  "market_name": "CA-43 House election: Cristian Morales vote percent",
+  "options": [
+   "At least 16%",
+   "At least 12%",
+   "At least 14%"
+  ],
+  "surface": "Cristian Morales",
+  "rule": "title_span",
+  "resolver_label": "Cristi\u00e1n Pe\u00f1a Morales",
+  "kind": "person",
+  "why_not_sure": [
+   "S4 rival Q125208757 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "masa",
+  "qid": "Q135427924",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 67804472,
+  "market_name": "Which New York City restaurants lose Michelin stars in 2026?",
+  "options": [
+   "Masa",
+   "Eleven Madison Park",
+   "Jean-Georges"
+  ],
+  "surface": "Masa",
+  "rule": "option",
+  "resolver_label": "MASA",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 non-kept sense Q22116881 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "daniel penny",
+  "qid": "Q118177833",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 13792168,
+  "market_name": "Will Trump pardon Daniel Penny before 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Daniel Penny",
+  "rule": "title_span",
+  "resolver_label": "Daniel Penny",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "oregon",
+  "qid": "Q7101188",
+  "category": "basketball",
+  "status": "unsure",
+  "markets_with_this_link": 4,
+  "market_id": 67792556,
+  "market_name": "College Basketball (M): #2 Ranked Team on Jan 11 AP Poll",
+  "options": [
+   "Oregon",
+   "Ohio St.",
+   "Texas Tech"
+  ],
+  "surface": "Oregon",
+  "rule": "option",
+  "resolver_label": "Oregon Ducks men's basketball",
+  "kind": "team",
+  "why_not_sure": [
+   "S8 team short name, top hit of the field-filtered search"
+  ]
+ },
+ {
+  "norm": "duke",
+  "qid": "Q440121",
+  "category": "lacrosse",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 52755680,
+  "market_name": "2027 Men's College Lacrosse Champion",
+  "options": [
+   "Duke",
+   "Notre Dame",
+   "Princeton"
+  ],
+  "surface": "Duke",
+  "rule": "option",
+  "resolver_label": "Dave Bing",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S4 non-kept sense Q166886 within 4x sitelinks",
+   "S5 one-word name without field evidence"
+  ]
+ },
+ {
+  "norm": "tiger woods",
+  "qid": "Q10993",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 8212355,
+  "market_name": "Tiger Woods and Vanessa Trump: Engaged in 2026?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Tiger Woods",
+  "rule": "title_span",
+  "resolver_label": "Tiger Woods",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "grab",
+  "qid": "Q20873932",
+  "category": "crypto",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 52755583,
+  "market_name": "Grab monthly transacting users in 2026",
+  "options": [
+   "Above 55 million",
+   "Above 55.5 million",
+   "Above 56 million"
+  ],
+  "surface": "Grab",
+  "rule": "title_span",
+  "resolver_label": "Grab",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S4 rival Q3446035 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "aberdeen",
+  "qid": "Q187326",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 65028285,
+  "market_name": "Will Aberdeen be relegated from the 2026-27 Scottish Premiership?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Aberdeen",
+  "rule": "title_span",
+  "resolver_label": "Aberdeen F.C.",
+  "kind": "team",
+  "why_not_sure": [
+   "S4 rival Q36405 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "people power party",
+  "qid": "Q85412437",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 65521854,
+  "market_name": "Gangneung National Assembly by-election winner?",
+  "options": [
+   "People Power Party",
+   "Democratic Party of Korea",
+   "Rebuilding Korea Party"
+  ],
+  "surface": "People Power Party",
+  "rule": "option",
+  "resolver_label": "People Power Party",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S4 rival Q55077745 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "liga profesional",
+  "qid": "Q105071625",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 33,
+  "market_id": 61373118,
+  "market_name": "Will Banfield be relegated from the 2026 Liga Profesional (Argentina)?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Liga Profesional",
+  "rule": "title_span",
+  "resolver_label": "Copa de la Liga Profesional",
+  "kind": "event_concept",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "ca 01",
+  "qid": "Q2706581",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 3,
+  "market_id": 60774936,
+  "market_name": "CA-01 House election: James Gallagher vote percent",
+  "options": [
+   "At least 34%",
+   "At least 38%",
+   "At least 36%"
+  ],
+  "surface": "CA-01",
+  "rule": "title_span",
+  "resolver_label": "California's 1st congressional district",
+  "kind": "place",
+  "why_not_sure": [
+   "S4 rival Q131383828 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "mr irrelevant",
+  "qid": "Q114493567",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 11,
+  "market_id": 72150423,
+  "market_name": "Will \"Mr. Irrelevant\" score at least 60 on the Rotten Tomatoes Tomatometer?",
+  "options": [
+   "Yes",
+   "No"
+  ],
+  "surface": "Mr Irrelevant",
+  "rule": "title_span",
+  "resolver_label": "Mr. Irrelevant",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 non-kept sense Q1279044 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "zywoo",
+  "qid": "Q65246991",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 73203125,
+  "market_name": "Game Awards: Best Esports Athlete",
+  "options": [
+   "Zywoo",
+   "Donk",
+   "Chovy"
+  ],
+  "surface": "Zywoo",
+  "rule": "option",
+  "resolver_label": "ZywOo",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S5 one-word name without field evidence"
+  ]
+ },
+ {
+  "norm": "nara smith",
+  "qid": "Q124800984",
+  "category": "culture",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 115371,
+  "market_name": "Nara Smith confirmed pregnant in 2026?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Nara Smith",
+  "rule": "title_span",
+  "resolver_label": "Nara Smith",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "entourage",
+  "qid": "Q253205",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 31835325,
+  "market_name": "Entourage: New season announced in 2026?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Entourage",
+  "rule": "title_span",
+  "resolver_label": "Entourage",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 rival Q15725811 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "new york",
+  "qid": "Q60",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 57774227,
+  "market_name": "Where will Justin Herbert and Madison Beer's Wedding occur?",
+  "options": [
+   "California",
+   "Oregon",
+   "New York"
+  ],
+  "surface": "New York",
+  "rule": "option",
+  "resolver_label": "New York City",
+  "kind": "place",
+  "why_not_sure": [
+   "S4 rival Q1384 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "too much to ask",
+  "qid": "Q123784414",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 66135188,
+  "market_name": "Will \"Too Much to Ask\" from Ray Gunn be nominated for Best Original Song at the 99th Academy Awards?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Too Much to Ask",
+  "rule": "title_quoted",
+  "resolver_label": "Too Much Love",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "thinking machines",
+  "qid": "Q1060611",
+  "category": "tech",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 73668338,
+  "market_name": "Will Thinking Machines default before 2028?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Thinking Machines",
+  "rule": "title_span",
+  "resolver_label": "Thinking Machines Corporation",
+  "kind": "organisation",
+  "why_not_sure": [
+   "S3 deceased or dissolved"
+  ]
+ },
+ {
+  "norm": "real potosi",
+  "qid": "Q128022",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 61369488,
+  "market_name": "Will Real Potos\u00ed be relegated from the 2026 Bolivia LFPB?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Real Potos\u00ed",
+  "rule": "title_span",
+  "resolver_label": "Club Real Potos\u00ed",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "stefan brodie",
+  "qid": "Q136573096",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 13792178,
+  "market_name": "Will Trump pardon Stefan Brodie before 2027?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Stefan Brodie",
+  "rule": "title_span",
+  "resolver_label": "Stefan E. Brodie",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "merrill",
+  "qid": "Q1569608",
+  "category": "economics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 67792518,
+  "market_name": "What will Bank of America say during their next earnings call?",
+  "options": [
+   "AI / Artificial Intelligence",
+   "Merrill",
+   "Delinquency"
+  ],
+  "surface": "Merrill",
+  "rule": "option",
+  "resolver_label": "Merrill",
+  "kind": "place",
+  "why_not_sure": [
+   "S4 rival Q334122 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "oregon basketball",
+  "qid": "Q7101351",
+  "category": "basketball",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 65521733,
+  "market_name": "Oregon Basketball: Next Head Coach",
+  "options": [
+   "Tony Stubblefield",
+   "Ross Hodge",
+   "Chris Gerlufsen"
+  ],
+  "surface": "Oregon Basketball",
+  "rule": "title_colon",
+  "resolver_label": "Oregon State Beavers men's basketball",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "nyi islanders",
+  "qid": "Q194369",
+  "category": "hockey",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 59693568,
+  "market_name": "NHL: NYI Islanders Total Points",
+  "options": [
+   "70+ points",
+   "75+ points",
+   "80+ points"
+  ],
+  "surface": "NYI Islanders",
+  "rule": "title_span",
+  "resolver_label": "New York Islanders",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "angeles rams",
+  "qid": "Q337377",
+  "category": "football",
+  "status": "unsure",
+  "markets_with_this_link": 8,
+  "market_id": 16630448,
+  "market_name": "Will the Los Angeles Rams make the 2027 NFL Playoffs?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Angeles Rams",
+  "rule": "title_span",
+  "resolver_label": "Los Angeles Rams",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "villanova",
+  "qid": "Q7930886",
+  "category": "basketball",
+  "status": "unsure",
+  "markets_with_this_link": 3,
+  "market_id": 12572088,
+  "market_name": "College Basketball (M): Undefeated Regular Season",
+  "options": [
+   "Houston",
+   "Illinois",
+   "Villanova"
+  ],
+  "surface": "Villanova",
+  "rule": "option",
+  "resolver_label": "Villanova Wildcats men's basketball",
+  "kind": "team",
+  "why_not_sure": [
+   "S4 non-kept sense Q6162737 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "oscar for best supporting actor",
+  "qid": "Q106291",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 109545,
+  "market_name": "Oscar for Best Supporting Actor?",
+  "options": [
+   "Sean Penn",
+   "Stellan Skarsgard",
+   "Delroy Lindo"
+  ],
+  "surface": "Oscar for Best Supporting Actor",
+  "rule": "title_span",
+  "resolver_label": "Academy Award for Best Supporting Actor",
+  "kind": "event_concept",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "ca 13",
+  "qid": "Q2189596",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 3,
+  "market_id": 60775099,
+  "market_name": "CA-13 House election: Adam Gray vote percent",
+  "options": [
+   "At least 58%",
+   "At least 52%",
+   "At least 50%"
+  ],
+  "surface": "CA-13",
+  "rule": "title_span",
+  "resolver_label": "California's 13th congressional district",
+  "kind": "place",
+  "why_not_sure": [
+   "S4 rival Q97258573 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "bundesliga relegation",
+  "qid": "Q2142590",
+  "category": "soccer",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 56775509,
+  "market_name": "Bundesliga Relegation",
+  "options": [
+   "Union Berlin",
+   "M\u00b4gladbach",
+   "Schalke"
+  ],
+  "surface": "Bundesliga Relegation",
+  "rule": "title_span",
+  "resolver_label": null,
+  "kind": "competition",
+  "why_not_sure": [
+   "S1 no exact label/alias match",
+   "S7 too little on the page: no description and under 3 sitelinks"
+  ]
+ },
+ {
+  "norm": "anthea hartig",
+  "qid": "Q59753349",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 73190131,
+  "market_name": "Anthea Hartig out as Director of the National Museum of American History?",
+  "options": [
+   "Before Jan 1, 2027",
+   "Before Dec 1, 2026"
+  ],
+  "surface": "Anthea Hartig",
+  "rule": "title_span",
+  "resolver_label": "Anthea M. Hartig",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "jinping",
+  "qid": "Q14025844",
+  "category": "tech",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 75094083,
+  "market_name": "Will Howard Lutnick say \"Xi\" or \"Jinping\" during his Senate hearing?",
+  "options": [
+   "Yes",
+   "No"
+  ],
+  "surface": "Jinping",
+  "rule": "title_quoted",
+  "resolver_label": "Jinping",
+  "kind": "place",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S5 one-word name without field evidence"
+  ]
+ },
+ {
+  "norm": "sean o malley",
+  "qid": "Q45189135",
+  "category": "mma",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 67792254,
+  "market_name": "Who will Sean O'Malley fight next?",
+  "options": [
+   "Petr Yan",
+   "Merab Dvalishvili",
+   "Payton Talbott"
+  ],
+  "surface": "Sean O'Malley",
+  "rule": "title_span",
+  "resolver_label": "Sean O'Malley",
+  "kind": "person",
+  "why_not_sure": [
+   "S4 rival Q472192 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "new york",
+  "qid": "Q131364",
+  "category": "basketball",
+  "status": "unsure",
+  "markets_with_this_link": 13,
+  "market_id": 70160208,
+  "market_name": "Karl-Anthony Towns Next Team",
+  "options": [
+   "New York",
+   "Atlanta",
+   "Los Angeles Lakers"
+  ],
+  "surface": "New York",
+  "rule": "option",
+  "resolver_label": "New York Knicks",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match",
+   "S4 non-kept sense Q1507987 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "willie jones",
+  "qid": "Q4020207",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 73160486,
+  "market_name": "Louisiana lieutenant governor primary: who will advance?",
+  "options": [
+   "Billy Nungesser",
+   "Willie Jones"
+  ],
+  "surface": "Willie Jones",
+  "rule": "option",
+  "resolver_label": "Willie Jones",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S4 rival Q125480730 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "chile",
+  "qid": "Q298",
+  "category": "politics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 67792248,
+  "market_name": "Will Chile and Bolivia restore ambassador-level relations?",
+  "options": [
+   "Before 2027",
+   "Before 2028"
+  ],
+  "surface": "Chile",
+  "rule": "title_span",
+  "resolver_label": "Chile",
+  "kind": "place",
+  "why_not_sure": [
+   "S4 non-kept sense Q165199 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "shohei ohtani",
+  "qid": "Q4391858",
+  "category": "football",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 69907688,
+  "market_name": "Will Shohei Ohtani attend Super Bowl LXI?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Shohei Ohtani",
+  "rule": "title_span",
+  "resolver_label": "Shohei Ohtani",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "germany",
+  "qid": "Q183",
+  "category": "lacrosse",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 62368052,
+  "market_name": "Which countries will qualify for LA28 men's lacrosse?",
+  "options": [
+   "Israel",
+   "Japan",
+   "Germany"
+  ],
+  "surface": "Germany",
+  "rule": "option",
+  "resolver_label": "Germany",
+  "kind": "place",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S5 one-word name without field evidence"
+  ]
+ },
+ {
+  "norm": "portland trailblazers",
+  "qid": "Q167253",
+  "category": "basketball",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 173,
+  "market_name": "Portland Trailblazers bought and changed to Seattle SuperSonics?",
+  "options": [
+   "Yes"
+  ],
+  "surface": "Portland Trailblazers",
+  "rule": "title_span",
+  "resolver_label": "Portland Trail Blazers",
+  "kind": "team",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "harvey c jones",
+  "qid": "Q116376004",
+  "category": "tech",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 73202863,
+  "market_name": "Who will leave Nvidia's board before 2027?",
+  "options": [
+   "Stephen C. Neal",
+   "Harvey C. Jones",
+   "Melissa B. Lora"
+  ],
+  "surface": "Harvey C. Jones",
+  "rule": "option",
+  "resolver_label": "Harvey C. Jones",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "sexiest man alive",
+  "qid": "Q110055874",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 73985518,
+  "market_name": "People's Sexiest Man Alive 2027",
+  "options": [
+   "Connor Storrie",
+   "Travis Kelce",
+   "Ryan Gosling"
+  ],
+  "surface": "Sexiest Man Alive",
+  "rule": "title_span",
+  "resolver_label": "Sexiest Man Alive",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S4 non-kept sense Q20183960 within 4x sitelinks"
+  ]
+ },
+ {
+  "norm": "juan carlos valencia gonzalez",
+  "qid": "Q109925926",
+  "category": "geopolitics",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 13794972,
+  "market_name": "Will Juan Carlos Valencia Gonzalez be arrested in 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Juan Carlos Valencia Gonzalez",
+  "rule": "title_span",
+  "resolver_label": "Juan Carlos Valencia Gonz\u00e1lez",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "kanye west ye",
+  "qid": "Q130702584",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 2,
+  "market_id": 108504,
+  "market_name": "Who will headline Rolling Loud Miami 2026?",
+  "options": [
+   "21 Savage",
+   "Travis Scott",
+   "Kanye West / Ye"
+  ],
+  "surface": "Kanye West / Ye",
+  "rule": "option",
+  "resolver_label": "Bully",
+  "kind": "creative_work",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "afc north division",
+  "qid": "Q278064",
+  "category": "football",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 53677,
+  "market_name": "AFC North Division Winner",
+  "options": [
+   "Cincinnati",
+   "Pittsburgh",
+   "Cleveland"
+  ],
+  "surface": "AFC North Division",
+  "rule": "title_span",
+  "resolver_label": "AFC North",
+  "kind": "event_concept",
+  "why_not_sure": [
+   "S1 no exact label/alias match"
+  ]
+ },
+ {
+  "norm": "gina hinojosa",
+  "qid": "Q28314533",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 73235217,
+  "market_name": "Will Gina Hinojosa be TIME Person of the Year 2026?",
+  "options": [
+   "No",
+   "Yes"
+  ],
+  "surface": "Gina Hinojosa",
+  "rule": "title_span",
+  "resolver_label": "Gina Hinojosa",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence"
+  ]
+ },
+ {
+  "norm": "dean martin",
+  "qid": "Q5246333",
+  "category": "entertainment",
+  "status": "unsure",
+  "markets_with_this_link": 1,
+  "market_id": 75136992,
+  "market_name": "Will Let it Snow! Let it Snow! Let it Snow! - Dean Martin be in the Billboard Top 10 for the week of January 2, 2027?",
+  "options": [
+   "Yes",
+   "No"
+  ],
+  "surface": "Dean Martin",
+  "rule": "title_span",
+  "resolver_label": "Dean Martin",
+  "kind": "person",
+  "why_not_sure": [
+   "S2 no positive field evidence",
+   "S4 rival Q5246331 within 4x sitelinks"
+  ]
+ }
+]
