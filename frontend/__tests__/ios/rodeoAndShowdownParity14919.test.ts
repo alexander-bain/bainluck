@@ -74,31 +74,6 @@ interface ParityFixture {
   }>;
 }
 
-const picksAtRandom = (fixture: ParityFixture): boolean =>
-  fixture.rodeoScenarios.some((s) => s.expectedYardstickLine?.includes("picking at random"));
-
-/**
- * #15557: the app's half may reach master before the website's. While only the
- * stored file, which the app's tests read, has Pure Luck picking at random, the
- * lines that this changes come from that file, and every other line is still
- * compared. Once `rodeo.ts` picks at random too, the website's own lines are
- * used and the whole file is compared again.
- */
-function untilTheWebsitePicksToo(website: ParityFixture, stored: ParityFixture): ParityFixture {
-  if (picksAtRandom(website) || !picksAtRandom(stored)) return website;
-  return {
-    ...website,
-    rodeoScenarios: website.rodeoScenarios.map((scenario, i) => ({
-      ...scenario,
-      expectedLuckHandicap: stored.rodeoScenarios[i]?.expectedLuckHandicap ?? null,
-      expectedYardstickLine: stored.rodeoScenarios[i]?.expectedYardstickLine ?? null,
-      expectedInsightLines: scenario.expectedInsightLines.map((line) =>
-        line.replace("Screen and music", "Movies, TV and music"),
-      ),
-    })),
-  };
-}
-
 export function buildRodeoAndShowdownParityFixture(): ParityFixture {
   const missAndSafeCases = [
     { answer: 50, guess: 50 },
@@ -328,10 +303,7 @@ describe("Rodeo & Showdown Swift/Web parity (#14919)", () => {
   );
 
   it("matches Fixtures/rodeo_and_showdown_parity_14919_fixture.json", () => {
-    const generated = untilTheWebsitePicksToo(
-      buildRodeoAndShowdownParityFixture(),
-      JSON.parse(fs.readFileSync(fixturePath, "utf8")) as ParityFixture,
-    );
+    const generated = buildRodeoAndShowdownParityFixture();
     if (process.env.UPDATE_RODEO_PARITY_FIXTURE === "1") {
       fs.writeFileSync(fixturePath, JSON.stringify(generated, null, 2) + "\n");
     }

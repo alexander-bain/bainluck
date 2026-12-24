@@ -112,13 +112,10 @@ func futuresDetailShareMessage(_ market: FuturesMarketDetail?) -> String {
                 marketResolved: true
             ) == .won && !SettledResultDisplay698.isUnknown(outcome, in: market)
         }
-        // #15366: a finished ladder shares the cutoff its page names, not the first won row served.
-        let shape = FuturesAtlasPresentation11666.classifyShape(market: market)
-        let ladderResult = FuturesAtlasPresentation11666.finishedLadderResult15366(market, shape: shape)
         return buildMarketShareSentence656A(
             name: market.name,
             resolved: true,
-            winner: (ladderResult ?? winner)?.name,
+            winner: winner?.name,
             isBinaryYesNo: isBinary
         )
     }
@@ -436,6 +433,7 @@ struct FuturesDetailView: View {
         let heroPercent = leader.flatMap { futuresDetailRenderedPercents(market.outcomes)[$0.id] }
         // #698: a settled hero whose result is unknown prints no price as if live.
         let heroResultUnknown = leader.map { SettledResultDisplay698.isUnknown($0, in: market) } ?? false
+        let heroVoided = leader.map { SettledResultDisplay698.isVoided($0, in: market) } ?? false
 
         // #7074, the second instance. The Discover card had this exact shape — a
         // backdrop pinned to a height, a sibling overlay free to exceed it, and a
@@ -527,7 +525,7 @@ struct FuturesDetailView: View {
 
             // Probability + movement
             if heroResultUnknown {
-                Text("Result unknown")
+                Text(heroVoided ? SettledResultDisplay698.voidedWords : "Result unknown")
                     .font(.system(size: heroUnknownSize12312, weight: .bold))
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1354,6 +1352,13 @@ struct FuturesDetailView: View {
             }
             .multilineTextAlignment(.trailing)
             .fixedSize(horizontal: false, vertical: true)
+        case .voided:
+            // #12656: called off. No Won/Lost, no last price, no tint.
+            Text(SettledResultDisplay698.voidedWords)
+                .font(.system(size: body15Size12312, weight: .medium))
+                .foregroundStyle(DS.textSecondary)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
         case .none:
             if isOut {
                 Text("Out")
