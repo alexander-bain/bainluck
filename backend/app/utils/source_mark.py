@@ -64,9 +64,6 @@ def quote_source_mark(
     a change to the displayed number. A missing leg/price refuses the entire
     claim; it cannot silently turn a two-input number into a one-source mark.
 
-    ``recorded_at`` (#13263) is when we stored that exact price. It is served only
-    on a row whose ``observed_at`` is unknown, which it never fills in or replaces.
-
     ``allow_unpriced`` stays ``False`` for every caller except three-way away
     and draw source marks (#13269 / 196-A), where a contributing venue that
     does not carry its own away or draw price must be named with
@@ -97,9 +94,6 @@ def quote_source_mark(
         }
         if stamp is None:
             source["reason"] = "observation_unknown"
-            recorded = observation_stamp(item.get("recorded_at"))
-            if recorded is not None:
-                source["recorded_at"] = recorded
         count = item.get("count")
         if key == "betting" and type(count) is int and count > 0:
             source["count"] = count
@@ -123,7 +117,6 @@ def quote_source_mark(
             {
                 "probability": probability,
                 "observed_at": observation_stamp(item.get("observed_at")),
-                "recorded_at": observation_stamp(item.get("recorded_at")),
                 "count": item.get("count"),
             }
         )
@@ -148,9 +141,6 @@ def quote_source_mark(
         }
         if stamp is None:
             source["reason"] = "observation_unknown"
-            recorded = blended_observed_at(leg["recorded_at"] for leg in legs)
-            if recorded is not None:
-                source["recorded_at"] = recorded
         counts = [leg["count"] for leg in legs]
         if key == "betting" and all(type(c) is int and c > 0 for c in counts):
             # Repeated consensus inputs are not additional sportsbooks.
@@ -218,18 +208,6 @@ def cap_source_mark(row: dict) -> None:
         row["source_mark"] = no_source_mark("monotonic_conflict")
 
 
-def _stored_price_times(
-    bag: Any, selected: list[tuple[str, float]]
-) -> tuple[dict, dict]:
-    """Per source: when its shown price was read, and when we stored it (#13263)."""
-    from app.utils.aggregation import source_price_read_time, source_price_recorded_time
-
-    return (
-        {key: source_price_read_time(bag, key, value) for key, value in selected},
-        {key: source_price_recorded_time(bag, key, value) for key, value in selected},
-    )
-
-
 def headline_source_marks(
     event: Any,
     hero: Any,
@@ -246,7 +224,6 @@ def headline_source_marks(
     ``observations`` may only contain clocks bound to these selected prices.
     In particular JSONB updated_at/observed_basis are not accepted implicitly:
     one is also written at publication, the other may be a generic poll touch.
-    They serve only as ``recorded_at`` (#13263), the time we stored this number.
     """
     if hero is None:
         return no_source_mark("no_probability"), no_source_mark("no_probability")
@@ -323,7 +300,6 @@ def three_way_side_source_mark(
     *,
     side: str,
     observations: Mapping[str, Any] | None = None,
-    recorded: Mapping[str, Any] | None = None,
     method: str | None = None,
     books_three_way: tuple[float, float] | None = None,
 ) -> dict:
@@ -338,13 +314,15 @@ def three_way_side_source_mark(
     selected = list(selected_inputs)
     bag = getattr(event, "win_probability_sources", None)
     count = bag.get("betting_book_count") if isinstance(bag, dict) else None
-    from app.utils.aggregation import extract_source_three_way_side
-
     if observations is None:
-        clocks, recorded = _stored_price_times(bag, selected)
+        from app.utils.aggregation import source_price_read_time
+
+        clocks = {
+            key: source_price_read_time(bag, key, value)
+            for key, value in selected
+        }
     else:
         clocks = observations
-    recorded = recorded or {}
 
     return quote_source_mark(
         (
@@ -358,13 +336,6 @@ def three_way_side_source_mark(
                     books_three_way=books_three_way,
                 ),
                 "observed_at": clocks.get(key),
-                # Only a side price stored with the dated home price shares its time.
-                "recorded_at": (
-                    recorded.get(key)
-                    if extract_source_three_way_side(bag, key, probability, side)
-                    is not None
-                    else None
-                ),
                 "count": count if key == "betting" else None,
             }
             for key, probability in selected
@@ -395,11 +366,15 @@ def blended_source_marks(
     selected = list(selected_inputs)
     bag = getattr(event, "win_probability_sources", None)
     count = bag.get("betting_book_count") if isinstance(bag, dict) else None
-    # Times a caller hands over date its own reading, never our stored entry.
     if observations is None:
-        clocks, recorded = _stored_price_times(bag, selected)
+        from app.utils.aggregation import source_price_read_time
+
+        clocks = {
+            key: source_price_read_time(bag, key, value)
+            for key, value in selected
+        }
     else:
-        clocks, recorded = observations, {}
+        clocks = observations
 
     home_mark = quote_source_mark(
         (
@@ -407,7 +382,6 @@ def blended_source_marks(
                 "key": key,
                 "probability": probability,
                 "observed_at": clocks.get(key),
-                "recorded_at": recorded.get(key),
                 "count": count if key == "betting" else None,
             }
             for key, probability in selected
@@ -422,7 +396,6 @@ def blended_source_marks(
             selected,
             side="away",
             observations=clocks,
-            recorded=recorded,
             method=method,
             books_three_way=books_three_way,
         )
@@ -434,7 +407,6 @@ def blended_source_marks(
                 "key": key,
                 "probability": 1 - probability,
                 "observed_at": clocks.get(key),
-                "recorded_at": recorded.get(key),
                 "count": count if key == "betting" else None,
             }
             for key, probability in selected

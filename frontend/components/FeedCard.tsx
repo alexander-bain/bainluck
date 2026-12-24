@@ -34,9 +34,7 @@ import EntityImage from "./EntityImage";
 import TournamentCard from "./TournamentCard";
 import { PinButton } from "./PinButton";
 import { FilmPosterThumb } from "./discover/FilmPosterThumb";
-import { RowTeamLogo } from "./discover/RowTeamLogo";
 import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
-import { teamBarColor, teamLogoUrl } from "@/lib/discover/rankedRowArt";
 import { isNonSportsCategory, isInternationalSport, flagUrl, espnTeamLogoByName } from "@/lib/images";
 import { useAnalyticsContext } from "@/components/Analytics";
 import { feedContextSnippet, feedItemHasRenderableContent, resolvesLabel, formatConceptMovement, conceptDomainLabel, stripCardTitleHead, stripResolutionWindowClause } from "@/components/discover/utils";
@@ -1790,8 +1788,6 @@ function FuturesFeedCard({
             exactly what it draws today. */}
         {board ? (() => {
           const anyBoardRowHasPoster = board.rows.some((r) => Boolean(verifiedFilmPosterUrl(r.art)));
-          const anyBoardRowHasLogo =
-            !anyBoardRowHasPoster && board.rows.some((r) => Boolean(teamLogoUrl(r.art)));
           return (
           <div
             className="mt-2 pt-2 border-t border-surface-border/50 space-y-1.5"
@@ -1833,14 +1829,6 @@ function FuturesFeedCard({
                       reserveSlot
                     />
                   )}
-                  {anyBoardRowHasLogo && (
-                    <RowTeamLogo
-                      art={row.art}
-                      name={row.label}
-                      testId="feed-board-row-team-logo"
-                      sizeClass="h-6 w-6"
-                    />
-                  )}
                   <span
                     title={row.label}
                     className={`text-[11px] flex-1 min-w-0 truncate ${leads ? "font-semibold text-text-primary" : "text-text-secondary"}`}
@@ -1860,10 +1848,7 @@ function FuturesFeedCard({
                   >
                     <div
                       className={`h-full rounded-full transition-all duration-500 ${leads ? "bg-accent-brand" : "bg-text-muted/30"}`}
-                      style={{
-                        width: `${(row.probability ?? 0) * 100}%`,
-                        backgroundColor: teamBarColor(row.art),
-                      }}
+                      style={{ width: `${(row.probability ?? 0) * 100}%` }}
                     />
                   </div>
                   <span className="font-mono tabular-nums text-[11px] font-bold text-text-primary w-8 text-right">

@@ -201,17 +201,7 @@ def _with_title_projection(item: dict, projection: dict, *, keep_revisions: bool
     }
     if isinstance(data.get("discover_card"), dict) and isinstance(dist_rows, list) and dist_rows:
         discover_card = dict(data["discover_card"])
-        # #13776: the title's rows replace the card's own, and the picture is on the
-        # card's own. Same options, so it moves across by the name both print.
-        pictures = {
-            row["label"]: row["art"]
-            for row in discover_card.get("distribution_outcomes") or []
-            if isinstance(row, dict) and row.get("label") and isinstance(row.get("art"), dict)
-        }
-        discover_card["distribution_outcomes"] = [
-            {**row, "art": pictures[row["label"]]} if row.get("label") in pictures else dict(row)
-            for row in dist_rows
-        ]
+        discover_card["distribution_outcomes"] = [dict(row) for row in dist_rows]
         discover_card["distribution_order"] = "probability"
         outcome_total = projected.get("outcome_count")
         if isinstance(outcome_total, int):
