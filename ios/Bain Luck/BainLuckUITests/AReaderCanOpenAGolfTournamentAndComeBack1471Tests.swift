@@ -30,13 +30,11 @@ import XCTest
 ///
 /// ## Why there is no deeper push to walk
 ///
-/// A golfer row is deliberately not a destination: `GolfTournamentView.fieldRow`
-/// draws position, name, movement and price as text, and the only control on the
-/// screen is the `Show all N` toggle (D102's collapsed-toggle shape, chosen over
-/// 132 rows of scroll). So "reaching a member" on this screen means the field
-/// renders and expands, and this test asserts that rather than inventing a tap
-/// the product does not offer. A future session that makes a golfer tappable
-/// should extend this file, not assume it was already covered.
+/// The page draws the top golfers in a table and the whole field in a sheet
+/// ("All N golfers ›", #11666). So "reaching a member" on this screen means the
+/// table renders and the sheet opens and closes, and this test asserts that. A
+/// future session that makes a golfer a destination should extend this file, not
+/// assume it was already covered.
 final class AReaderCanOpenAGolfTournamentAndComeBack1471Tests: XCTestCase {
 
     /// A real, currently-served tournament. **This slug rots and is MEANT to** —
@@ -88,8 +86,12 @@ final class AReaderCanOpenAGolfTournamentAndComeBack1471Tests: XCTestCase {
         )
 
         // ═══ THE FIELD, WHICH IS THE WHOLE POINT OF THE SCREEN ═══
-        let winnerHeading = app.staticTexts["Winner"]
-        guard winnerHeading.waitForExistence(timeout: UITestLaunch.contentTimeout) else {
+        //
+        // Known by the control above its table. This used to look for a "Winner"
+        // heading, which only the older list drew; the table replaced that list on
+        // every build (`ReleaseSurfaces.eventPageAtlasEnabled`, #14412).
+        let allGolfers = app.buttons["golf.atlas.allGolfersHeaderButton"]
+        guard allGolfers.waitForExistence(timeout: UITestLaunch.contentTimeout) else {
             // A real tournament days out has no published field yet, and the view
             // says so in one line. That is a correct state, not a failure.
             if app.staticTexts["No odds yet"].exists {
@@ -100,46 +102,42 @@ final class AReaderCanOpenAGolfTournamentAndComeBack1471Tests: XCTestCase {
                 )
             }
             return XCTFail(
-                "The golf tournament screen mounted with neither a 'Winner' field section nor the "
+                "The golf tournament screen mounted with neither its table of golfers nor the "
                 + "'No odds yet' line. A screen that is neither the field, the empty state, nor the "
                 + "error state is a fourth state nobody designed."
             )
         }
 
-        // A price beside a name is what distinguishes this screen from the
-        // "same card again" Alex was bounced to. `%.1f%%` is the row's format.
+        // A chance beside a name, or its result once the tournament is over, is
+        // what distinguishes this screen from the "same card again" Alex was
+        // bounced to.
         let priced = app.staticTexts.containing(
-            NSPredicate(format: "label MATCHES %@", #"^\d+\.\d%$"#)
+            NSPredicate(format: "label MATCHES %@", #"^([<>]?\d+(\.\d+)?%|✓ Won|Lost)$"#)
         )
         XCTAssertGreaterThan(
             priced.count, 1,
-            "The field section drew fewer than two priced rows. The Discover card that leads here "
+            "The table drew fewer than two golfers with a chance or a result. The Discover card that leads here "
             + "already shows a leader and three runners-up, so a screen with less on it than the card "
             + "that pushed it is the 'duplicate card' loop #1471 was filed about."
         )
 
         // ═══ AND THE REST OF THE FIELD IS REACHABLE ═══
         //
-        // The toggle is the only control on the screen, and it is how a reader
-        // reaches a member who is not in the top rows. Its label carries the
-        // full count, so the assertion can be about arriving at more rows rather
-        // than about the button's own text.
-        let showAll = app.buttons.containing(
-            NSPredicate(format: "label BEGINSWITH[c] %@", "Show all")
-        ).firstMatch
-        if showAll.waitForExistence(timeout: 5) {
-            let before = priced.count
-            showAll.tap()
-            XCTAssertTrue(
-                app.buttons["Show less"].waitForExistence(timeout: 5),
-                "Tapped 'Show all' and the control never became 'Show less', so the field never expanded."
-            )
-            XCTAssertGreaterThan(
-                priced.count, before,
-                "'Show all' flipped to 'Show less' and the number of priced rows did not grow "
-                + "(\(before) before, \(priced.count) after). The toggle moved and the field did not."
-            )
-        }
+        // "All N golfers ›" is how a reader reaches a member who is not in the
+        // top rows. It opens a sheet titled "All N Golfers", and Done puts the
+        // table back.
+        allGolfers.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(
+            done.waitForExistence(timeout: 5),
+            "Tapped 'All golfers' and no sheet with the whole field opened."
+        )
+        XCTAssertTrue(
+            app.navigationBars.matching(NSPredicate(format: "identifier ENDSWITH %@", "Golfers")).firstMatch.exists,
+            "The sheet that opened is not the whole field."
+        )
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5), "'Done' did not close the whole field.")
 
         // ═══ AND THE READER CAN LEAVE ═══
         //
