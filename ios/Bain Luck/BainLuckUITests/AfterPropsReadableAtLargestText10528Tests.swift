@@ -82,10 +82,7 @@ final class AfterPropsReadableAtLargestText10528Tests: XCTestCase {
         sleep(3)
 
         // 1. Scroll as a reader until "Player Props" sits in the upper part.
-        //    `firstMatch` here and below: under the matrix the page can draw a
-        //    second "Player Props" card, for the props the matrix does not hold,
-        //    and a query that matches both has no frame to read (#14412).
-        let header = app.staticTexts["Player Props"].firstMatch
+        let header = app.staticTexts["Player Props"]
         var reached = false
         for _ in 0..<40 {
             let y = header.exists ? header.frame.minY : .infinity
@@ -107,7 +104,7 @@ final class AfterPropsReadableAtLargestText10528Tests: XCTestCase {
         // 2. The Home Runs pill is whole inside the card WITHOUT any sideways
         //    drag: the card's content runs from header.minX to the mirrored
         //    right inset.
-        let hr = app.buttons["Home Runs"].firstMatch
+        let hr = app.buttons["Home Runs"]
         guard hr.waitForExistence(timeout: 5) else {
             throw XCTSkip("NOT WALKED: \(route) serves no Home Runs pill.")
         }
@@ -156,7 +153,7 @@ final class AfterPropsReadableAtLargestText10528Tests: XCTestCase {
         // 4. Open the exact cell, read it, Close.
         let label = turang.label
         turang.tap()
-        let close = app.buttons["Close"].firstMatch
+        let close = app.buttons["Close"]
         XCTAssertTrue(close.waitForExistence(timeout: 5), "Tapping Turang's cell opened no detail with Close.")
         sleep(1)
         print("N10528_DETAIL \(Self.describe(texts(app)))")
@@ -177,7 +174,7 @@ final class AfterPropsReadableAtLargestText10528Tests: XCTestCase {
 
         // 6. After the Close checks, lift Christian Yelich's row into view: the
         //    build-37 frame read "Christ-/ian Yeli…" here.
-        let yelich = app.staticTexts["Christian Yelich"].firstMatch
+        let yelich = app.staticTexts["Christian Yelich"]
         guard yelich.waitForExistence(timeout: 5) else {
             print("N10528_YELICH absent on \(route)")
             return
@@ -207,7 +204,7 @@ final class AfterPropsReadableAtLargestText10528Tests: XCTestCase {
             let cells = app.buttons.matching(Self.cellPredicate).allElementsBoundByIndex.filter { band.contains($0.frame) }
             for cell in cells {
                 let name = String(cell.label.split(separator: ",").first ?? "")
-                let text = app.staticTexts[name].firstMatch
+                let text = app.staticTexts[name]
                 guard text.exists, band.contains(text.frame) else { continue }
                 print("N10528_ROW \(name) name=\(text.frame) cell=\(cell.frame)")
                 XCTAssertLessThanOrEqual(text.frame.maxX, cell.frame.minX + 0.5,
