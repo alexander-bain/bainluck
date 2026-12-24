@@ -635,7 +635,7 @@ final class CutoffsAndSetNoun13386Tests: XCTestCase {
         """#.utf8))
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let prefsView = NavigationStack {
-                PreferencesView(loadedPrefsForTest: prefs)
+                PreferencesView(loadedPrefsForTest: prefs, showEveryInterestForTest: true)
             }
             .environmentObject(AuthManager())
             let (img, lines) = try renderAndOCR(prefsView, width: 390, height: 1150, scheme: scheme)
