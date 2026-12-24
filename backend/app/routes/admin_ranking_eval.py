@@ -67,6 +67,7 @@ from app.utils.all_grades_export import (
     DB_TO_SCREEN_GRADE as _DB_TO_SCREEN_GRADE,
     DB_TO_SIZE_PAIR_PICK as _DB_TO_SIZE_PAIR_PICK,
 )
+from app.utils.feed_reasons import _display_pct
 from app.utils.game_nuggets import reader_league_name
 from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
@@ -1025,7 +1026,7 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
         seen_labels.add(label.lower())
         is_valid_prob = isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(float(p))
         pct_val = int(math.floor(float(p) * 100.0 + 0.5)) if is_valid_prob else None
-        val = f"{pct_val}%" if pct_val is not None else "Unpriced (refused)"
+        val = f"{_display_pct(float(p), pct_val)}%" if pct_val is not None else "Unpriced (refused)"
         mid = int(m.get("id") or 0) or idx_m
         rows.append(
             {
@@ -1057,6 +1058,17 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _deck_percent_text(row: Mapping[str, Any]) -> str:
+    """The percent a deck row prints, through the reader-facing sentence formatter.
+
+    The deck holds open markets, so a row never prints `0%` or `100%` (#14703):
+    the owner grades the card a reader would see.
+    """
+    rendered = row.get("rendered_percent")
+    printed = int(rendered) if rendered is not None else None
+    return f"{_display_pct(float(row['probability']), printed)}%"
+
+
 def _card_entry_to_deck_item(
     card: Mapping[str, Any],
     *,
@@ -1071,7 +1083,7 @@ def _card_entry_to_deck_item(
     preview_rows = [
         {
             "label": str(r.get("label") or ""),
-            "value": f"{int(r.get('rendered_percent', math.floor(float(r['probability']) * 100.0 + 0.5)))}%",
+            "value": _deck_percent_text(r),
             "market_id": int(r.get("market_id") or 0),
             "probability": round(float(r["probability"]), 4),
             "rendered_percent": int(r.get("rendered_percent", math.floor(float(r["probability"]) * 100.0 + 0.5))),
@@ -1278,7 +1290,7 @@ def _build_sibling_exam_test_deck_items(
         preview_rows = [
             {
                 "label": str(r.get("label") or ""),
-                "value": f"{int(r.get('rendered_percent', round(float(r['probability']) * 100)))}%",
+                "value": _deck_percent_text(r),
                 "market_id": int(r.get("market_id") or 0),
                 "probability": round(float(r["probability"]), 4),
                 "rendered_percent": int(r.get("rendered_percent", round(float(r["probability"]) * 100))),
@@ -6143,6 +6155,9 @@ async def export_unified_label_answers_with_keys(
         prev_idx = deduped_indices.get(dedupe_key)
         if prev_idx is not None:
             if not is_check_key:
+                prev_first = exported[prev_idx].get("first_answered_at")
+                if prev_first is not None:
+                    entry["first_answered_at"] = prev_first
                 exported[prev_idx] = entry
         else:
             deduped_indices[dedupe_key] = len(exported)

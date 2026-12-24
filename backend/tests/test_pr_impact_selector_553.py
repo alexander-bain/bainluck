@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +29,17 @@ def _load(name: str, path: Path):
 pr_impact = _load("pr_impact_tests_under_test", SELECTOR_PATH)
 ci_shard_parallel = _load("ci_shard_parallel_under_test", PARALLEL_PATH)
 ci_shard = _load("ci_shard_under_test", CI_SHARD_PATH)
+
+
+@pytest.fixture(scope="module")
+def real_index():
+    """The import graph of the real repository, read once for this file.
+
+    Reading it parses every Python file under backend/. Each real-repo question
+    below used to read it again, eight times in all, which made this one file
+    take about five minutes of the ten that `fast-gate` has.
+    """
+    return pr_impact._build_dependency_index(REPO_ROOT)
 
 
 def _plant_repo(tmp_path: Path) -> Path:
@@ -308,12 +320,13 @@ def test_forced_full_rule_covers_every_class_on_real_repo():
         assert out["pr_tests"] == [], (path, out)
 
 
-def test_doc_and_claude_paths_consult_graph_on_real_repo():
+def test_doc_and_claude_paths_consult_graph_on_real_repo(real_index):
     """Docs referenced by tests select them; .claude/ fails closed; unreferenced docs stay none."""
     charter_out = pr_impact.analyze_pr_impact(
         REPO_ROOT,
         ["docs/audits/latency/lat-p099-cold-path-charter.md"],
         scope="full",
+        _index=real_index,
     )
     assert charter_out["pr_mode"] == "subset", charter_out
     assert "tests/test_cold_path_charter.py" in charter_out["pr_tests"], charter_out
@@ -324,7 +337,9 @@ def test_doc_and_claude_paths_consult_graph_on_real_repo():
         assert forced_out["pr_tests"] == [], (path, forced_out)
 
     for root_doc in ("CLAUDE.md", "AGENTS.md"):
-        root_doc_out = pr_impact.analyze_pr_impact(REPO_ROOT, [root_doc], scope="full")
+        root_doc_out = pr_impact.analyze_pr_impact(
+            REPO_ROOT, [root_doc], scope="full", _index=real_index
+        )
         assert root_doc_out["pr_mode"] == "subset", (root_doc, root_doc_out)
         assert "tests/test_claude_md_size.py" in root_doc_out["pr_tests"], (root_doc, root_doc_out)
 
@@ -333,6 +348,7 @@ def test_doc_and_claude_paths_consult_graph_on_real_repo():
         REPO_ROOT,
         [unreferenced_path],
         scope="full",
+        _index=real_index,
     )
     assert unreferenced_doc_out["pr_mode"] == "none", unreferenced_doc_out
     assert unreferenced_doc_out["pr_tests"] == [], unreferenced_doc_out
@@ -445,10 +461,10 @@ def test_hub_fanout_and_forced_full_keep_db_groups_when_any_changed_file_hits_pg
     assert forced_with_pg["run_db_groups"] is True
 
 
-def test_real_repo_venue_poll_and_14551_set_trigger_db_groups_while_non_pg_does_not():
+def test_real_repo_venue_poll_and_14551_set_trigger_db_groups_while_non_pg_does_not(real_index):
     """#14681 both-sides guard on the real repository graph."""
     poll_only = pr_impact.analyze_pr_impact(
-        REPO_ROOT, ["backend/app/tasks/venue_poll_30s.py"], scope="full"
+        REPO_ROOT, ["backend/app/tasks/venue_poll_30s.py"], scope="full", _index=real_index
     )
     assert poll_only["run_db_groups"] is True
 
@@ -461,17 +477,18 @@ def test_real_repo_venue_poll_and_14551_set_trigger_db_groups_while_non_pg_does_
             "/".join(("frontend", "components", "DuringPlayerPropsMatrix.tsx")),
         ],
         scope="full",
+        _index=real_index,
     )
     assert multi_14551["pr_mode"] == "full_pr"
     assert multi_14551["run_db_groups"] is True
 
     non_pg_only = pr_impact.analyze_pr_impact(
-        REPO_ROOT, ["backend/app/services/pexels_service.py"], scope="full"
+        REPO_ROOT, ["backend/app/services/pexels_service.py"], scope="full", _index=real_index
     )
     assert non_pg_only["run_db_groups"] is False
 
 
-def test_script_changes_under_backend_or_root_scripts_include_outbound_tag_guard(tmp_path):
+def test_script_changes_under_backend_or_root_scripts_include_outbound_tag_guard(tmp_path, real_index):
     """Any change under backend/scripts/ or scripts/ must run test_agent_origin_outbound_tag.py
     even when AST dependency placement selects a bounded PR subset (#14855 follow-up)."""
     root = _plant_repo(tmp_path)
@@ -506,6 +523,7 @@ def test_script_changes_under_backend_or_root_scripts_include_outbound_tag_guard
             "backend/tests/test_plan_2288_polymarket_mlb_props.py",
         ],
         scope="full",
+        _index=real_index,
     )
     assert real_14855["pr_mode"] == "subset"
     assert "tests/test_plan_2288_polymarket_mlb_props.py" in real_14855["pr_tests"]

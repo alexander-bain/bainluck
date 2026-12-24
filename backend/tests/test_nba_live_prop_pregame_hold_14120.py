@@ -218,6 +218,27 @@ async def test_one_source_can_stand_alone_in_either_direction(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("held_by", ["polymarket", "kalshi"])
+async def test_a_rung_listed_after_the_tip_is_moving_without_a_pin(replay, held_by):
+    """A hot shooter's new rung has no number from before the game, and the other
+    venue's old one must not be averaged into it (read live: 34% and 8.5% drew 21%)."""
+    new_rung = Quote(0.34, None, 24, 23)
+    held = Quote(0.085, 0.085, 19, -5)
+    pair = (new_rung, held) if held_by == "polymarket" else (held, new_rung)
+    payload = await replay("Jordan Taylor", 35, "Points", *pair)
+    _assert_chance(payload, 0.34, ["kalshi" if held_by == "polymarket" else "polymarket"])
+
+
+@pytest.mark.asyncio
+async def test_two_rungs_that_moved_in_the_game_still_combine_without_pins(replay):
+    """The other direction: no pin on either side, both alive, one combined number."""
+    payload = await replay(
+        "Jordan Taylor", 35, "Points", Quote(0.34, None, 24, 23), Quote(0.30, None, 22, 21)
+    )
+    _assert_chance(payload, 0.32, BOTH)
+
+
+@pytest.mark.asyncio
 async def test_a_moving_quote_keeps_its_source_when_it_returns_toward_the_pin(replay):
     six_points = replace(POLY_MOVE, current=0.81)
     four_points = replace(POLY_MOVE, current=0.79, observed_minute=54, changed_minute=54)

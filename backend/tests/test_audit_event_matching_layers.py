@@ -320,6 +320,7 @@ def test_receipt_counts_every_planted_defect_once():
         "make_playoffs": 1,
     }
     l4 = receipt["layer4_market_completeness"]
+    assert l4["games"] == "live"
     assert (l4["complete"], l4["incomplete"]) == (1, 1)
     assert l4["missing_sections"] == {"player_props": 1, "spreads": 1}
 
@@ -346,7 +347,10 @@ def test_api_base_flag_reaches_the_fetcher(monkeypatch, capsys):
             return False
 
         def read(self):
-            return b'{"items": []}'
+            # One game of a sport the later layers do not read: a single request.
+            return json.dumps(
+                {"items": [{"type": "event", "data": _card(sport_key="soccer_epl")}]}
+            ).encode()
 
     def _fake_urlopen(req, timeout=0):
         seen.append(req.full_url)
@@ -367,7 +371,29 @@ def test_api_base_flag_reaches_the_fetcher(monkeypatch, capsys):
     aem.main()
     assert seen and all(u.startswith("http://audit.test/") for u in seen)
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["layer1_event_existence"]["events"] == 0
+    assert receipt["layer1_event_existence"]["events"] == 1
+
+
+def test_l4_takes_games_being_played_first_and_the_next_to_start_when_none_is():
+    def _event(event_id: int, status: str, start: str, sport: str = "basketball_nba"):
+        return {
+            "id": event_id,
+            "sport": sport,
+            "status": status,
+            "commence_time": start,
+        }
+
+    late = _event(1, "scheduled", "2020-03-05T03:00:00+00:00")
+    early = _event(2, "scheduled", "2020-03-04T23:00:00+00:00")
+    over = _event(3, "completed", "2020-03-04T01:00:00+00:00")
+    other = _event(4, "live", "2020-03-04T04:00:00+00:00", sport="soccer_epl")
+    live = _event(5, "live", "2020-03-04T04:30:00+00:00")
+
+    kind, games = aem.layer4_games([late, over, other, early], 3)
+    assert (kind, [g["id"] for g in games]) == ("next_to_start", [2, 1])
+    kind, games = aem.layer4_games([late, over, other, early, live], 3)
+    assert (kind, [g["id"] for g in games]) == ("live", [5])
+    assert aem.layer4_games([over, other], 3) == ("none", [])
 
 
 # ── LAYER 4 — full-game types only (review of #16337 at 60175db45f) ─────────

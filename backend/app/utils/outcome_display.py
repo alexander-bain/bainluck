@@ -1613,6 +1613,20 @@ def drop_incoherent_ladder_outcomes(
     return kept if kept else list(items)
 
 
+def chance_order_key(outcome: Any) -> tuple[float, int]:
+    """Sort key: highest chance first, and options at the same chance in id order (#16369).
+
+    The same tie-break the stored-copy writers read by (`rank ASC, id ASC` in
+    `tasks/enrich_markets.py`). Options at one price share a rank on purpose
+    (`futures_rank.py`) and the database hands them back in any order, so without
+    it the option a card leads with could change between two loads, and a hook
+    written about one tied option was hidden (`is_hook_stale`) whenever the card
+    happened to pick the other. A missing or zero price sorts last.
+    """
+    chance = outcome.current_probability
+    return (-float(chance) if chance else 0.0, getattr(outcome, "id", None) or 0)
+
+
 def display_rank_order(
     items: Sequence[_T],
     name_of: Callable[[_T], str | None],

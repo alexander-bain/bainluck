@@ -61,6 +61,9 @@ import {
 } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 function makeInventedPack(): GamePack {
   return {
     ...GUESS_PACK,

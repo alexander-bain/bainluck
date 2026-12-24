@@ -573,6 +573,7 @@ class TestRouteJoin:
             "task": "app.tasks.invisible", "interval_s": 60.0,
             "reason": "no_metric_label_recorded",
             "matched_emitted": None, "matched_delivered": None,
+            "busy_s": None,  # #3466: no time recorded, never 0
         }]
 
     def test_a_label_with_no_metrics_is_distinguished_from_no_label(self):
@@ -1121,6 +1122,7 @@ class TestMatchedPairReachesTheGrader:
             "task": "app.tasks.foo", "interval_s": 40.0,
             "reason": "no_metric_label_recorded",
             "matched_emitted": 15, "matched_delivered": 0,
+            "busy_s": None,
         }]
 
     def test_a_matched_pair_for_an_unscheduled_task_is_ignored(self):

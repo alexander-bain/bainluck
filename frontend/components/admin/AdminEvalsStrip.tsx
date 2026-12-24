@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import useSWR from "swr";
 import { ChevronDown, ExternalLink } from "lucide-react";
 
+import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
+import { useEvalsSearch } from "@/components/evals/useEvalsSearch";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import {
@@ -18,6 +20,7 @@ import {
 import { loadReviewerResults } from "@/lib/evals/reviewerResults";
 import { loadReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { loadScoreboard } from "@/lib/evals/scoreboard";
+import { loadSiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { loadWatchers } from "@/lib/evals/watchers";
 
 const STATUS_BADGE: Record<EvalRowStatus, string> = {
@@ -67,6 +70,8 @@ export default function AdminEvalsStrip({
   secret,
 }: AdminEvalsStripProps) {
   const forward = useForwardRecord();
+  const searchGrades = useEvalsSearch();
+  const groupingGrades = useEvalsGroupings();
 
   const {
     data: latencyData,
@@ -89,7 +94,8 @@ export default function AdminEvalsStrip({
     const reviewerStudy = loadReviewerStudy();
     const reviewerResults = loadReviewerResults(reviewerStudy);
     const watchers = loadWatchers();
-    return { scoreboard, reviewerStudy, reviewerResults, watchers };
+    const siblingExam = loadSiblingFamilyExam();
+    return { scoreboard, reviewerStudy, reviewerResults, watchers, siblingExam };
   }, []);
 
   const dashboardStatus: "loading" | "ready" | "unavailable" = dashboardError
@@ -119,6 +125,9 @@ export default function AdminEvalsStrip({
         reviewerResults: staticRecords.reviewerResults,
         reviewerStudy: staticRecords.reviewerStudy,
         watchers: staticRecords.watchers,
+        searchGrades,
+        groupingGrades,
+        siblingExam: staticRecords.siblingExam,
         now: new Date(),
       }),
     [
@@ -127,6 +136,8 @@ export default function AdminEvalsStrip({
       dashboardStatus,
       latencyData,
       latencyStatus,
+      searchGrades,
+      groupingGrades,
       guessData,
       guessStatus,
       staticRecords,

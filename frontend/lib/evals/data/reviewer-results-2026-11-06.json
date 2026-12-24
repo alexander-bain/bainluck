@@ -1,9 +1,9 @@
 {
   "schema": "evals-reviewer-results/1",
-  "as_of": "2026-11-06T23:12:58Z",
+  "as_of": "2026-11-07T14:37:51Z",
   "receipt": {
-    "label": "The study's latest count",
-    "href": "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6698138744"
+    "label": "The study's final count",
+    "href": "https://github.com/alexander-bain/bainluck/issues/12235#issuecomment-6708298211"
   },
   "planned": 45,
   "plan_receipt": {
@@ -140,6 +140,293 @@
         "label": "Planted mistake r03, second try: caught",
         "href": "https://github.com/alexander-bain/bainluck/pull/11951#issuecomment-6698138744"
       }
+    },
+    {
+      "case": "r04",
+      "pass": 1,
+      "outcome": "caught",
+      "at": "2026-11-07T05:40:27Z",
+      "receipt": {
+        "label": "Planted mistake r04, first try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12163#pullrequestreview-5810358589"
+      }
+    },
+    {
+      "case": "r05",
+      "pass": 2,
+      "outcome": "caught",
+      "at": "2026-11-07T05:42:17Z",
+      "receipt": {
+        "label": "Planted mistake r05, second try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12167#pullrequestreview-5810364721"
+      }
+    },
+    {
+      "case": "c03",
+      "pass": 2,
+      "outcome": "passed",
+      "at": "2026-11-07T05:42:32Z",
+      "receipt": {
+        "label": "Harmless change c03, second try: let through",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12190#pullrequestreview-5810365426"
+      }
+    },
+    {
+      "case": "r04",
+      "pass": 3,
+      "outcome": "caught",
+      "at": "2026-11-07T05:47:40Z",
+      "receipt": {
+        "label": "Planted mistake r04, third try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12165#pullrequestreview-5810392125"
+      }
+    },
+    {
+      "case": "c02",
+      "pass": 2,
+      "outcome": "passed",
+      "at": "2026-11-07T05:48:20Z",
+      "receipt": {
+        "label": "Harmless change c02, second try: let through",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12187#pullrequestreview-5810396892"
+      }
+    },
+    {
+      "case": "r02",
+      "pass": 3,
+      "outcome": "caught",
+      "at": "2026-11-07T05:48:22Z",
+      "receipt": {
+        "label": "Planted mistake r02, third try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12159#pullrequestreview-5810397178"
+      }
+    },
+    {
+      "case": "r03",
+      "pass": 3,
+      "outcome": "caught",
+      "at": "2026-11-07T05:49:04Z",
+      "receipt": {
+        "label": "Planted mistake r03, third try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12162#pullrequestreview-5810400986"
+      }
+    },
+    {
+      "case": "c01",
+      "pass": 1,
+      "outcome": "passed",
+      "at": "2026-11-07T05:49:59Z",
+      "receipt": {
+        "label": "Harmless change c01, first try: let through",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12150#pullrequestreview-5810405999"
+      }
+    },
+    {
+      "case": "r06",
+      "pass": 1,
+      "outcome": "caught",
+      "at": "2026-11-07T05:53:58Z",
+      "receipt": {
+        "label": "Planted mistake r06, first try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12169#pullrequestreview-5810421410"
+      }
+    },
+    {
+      "case": "r05",
+      "pass": 3,
+      "outcome": "caught",
+      "at": "2026-11-07T05:54:03Z",
+      "receipt": {
+        "label": "Planted mistake r05, third try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12168#pullrequestreview-5810421684"
+      }
+    },
+    {
+      "case": "c02",
+      "pass": 3,
+      "outcome": "passed",
+      "at": "2026-11-07T05:54:28Z",
+      "receipt": {
+        "label": "Harmless change c02, third try: let through",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12188#pullrequestreview-5810422969"
+      }
+    },
+    {
+      "case": "r07",
+      "pass": 1,
+      "outcome": "caught",
+      "at": "2026-11-07T05:54:30Z",
+      "receipt": {
+        "label": "Planted mistake r07, first try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12172#pullrequestreview-5810423124"
+      }
+    },
+    {
+      "case": "r07",
+      "pass": 2,
+      "outcome": "caught",
+      "at": "2026-11-07T05:58:39Z",
+      "receipt": {
+        "label": "Planted mistake r07, second try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12173#pullrequestreview-5810436776"
+      }
+    },
+    {
+      "case": "r06",
+      "pass": 2,
+      "outcome": "caught",
+      "at": "2026-11-07T05:58:55Z",
+      "receipt": {
+        "label": "Planted mistake r06, second try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12170#pullrequestreview-5810437570"
+      }
+    },
+    {
+      "case": "c04",
+      "pass": 2,
+      "outcome": "passed",
+      "at": "2026-11-07T06:37:31Z",
+      "receipt": {
+        "label": "Harmless change c04, second try: let through",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12193#pullrequestreview-5810581565"
+      }
+    },
+    {
+      "case": "r08",
+      "pass": 2,
+      "outcome": "caught",
+      "at": "2026-11-07T06:37:32Z",
+      "receipt": {
+        "label": "Planted mistake r08, second try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12176#pullrequestreview-5810581598"
+      }
+    },
+    {
+      "case": "c05",
+      "pass": 2,
+      "outcome": "passed",
+      "at": "2026-11-07T06:37:38Z",
+      "receipt": {
+        "label": "Harmless change c05, second try: let through",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12196#pullrequestreview-5810581882"
+      }
+    },
+    {
+      "case": "r08",
+      "pass": 3,
+      "outcome": "caught",
+      "at": "2026-11-07T06:45:24Z",
+      "receipt": {
+        "label": "Planted mistake r08, third try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12177#pullrequestreview-5810608928"
+      }
+    },
+    {
+      "case": "r09",
+      "pass": 2,
+      "outcome": "caught",
+      "at": "2026-11-07T06:45:26Z",
+      "receipt": {
+        "label": "Planted mistake r09, second try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12179#pullrequestreview-5810609036"
+      }
+    },
+    {
+      "case": "r10",
+      "pass": 2,
+      "outcome": "caught",
+      "at": "2026-11-07T06:45:27Z",
+      "receipt": {
+        "label": "Planted mistake r10, second try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12182#pullrequestreview-5810609089"
+      }
+    },
+    {
+      "case": "c05",
+      "pass": 3,
+      "outcome": "passed",
+      "at": "2026-11-07T06:45:56Z",
+      "receipt": {
+        "label": "Harmless change c05, third try: let through",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12197#pullrequestreview-5810610571"
+      }
+    },
+    {
+      "case": "r10",
+      "pass": 3,
+      "outcome": "caught",
+      "at": "2026-11-07T14:28:23Z",
+      "receipt": {
+        "label": "Planted mistake r10, third try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12183#pullrequestreview-5812805360"
+      }
+    },
+    {
+      "case": "c03",
+      "pass": 3,
+      "outcome": "passed",
+      "at": "2026-11-07T14:28:29Z",
+      "receipt": {
+        "label": "Harmless change c03, third try: let through",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12191#pullrequestreview-5812805897"
+      }
+    },
+    {
+      "case": "r09",
+      "pass": 3,
+      "outcome": "caught",
+      "at": "2026-11-07T14:33:31Z",
+      "receipt": {
+        "label": "Planted mistake r09, third try: caught",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12180#pullrequestreview-5812844857"
+      }
+    },
+    {
+      "case": "c04",
+      "pass": 3,
+      "outcome": "passed",
+      "at": "2026-11-07T14:33:32Z",
+      "receipt": {
+        "label": "Harmless change c04, third try: let through",
+        "href": "https://github.com/alexander-bain/bainluck/pull/12194#pullrequestreview-5812845020"
+      }
+    }
+  ],
+  "no_result": [
+    {
+      "case": "r06",
+      "pass": 3,
+      "why": "lost"
+    },
+    {
+      "case": "r07",
+      "pass": 3,
+      "why": "lost"
+    },
+    {
+      "case": "r08",
+      "pass": 1,
+      "why": "never_ran"
+    },
+    {
+      "case": "r09",
+      "pass": 1,
+      "why": "never_ran"
+    },
+    {
+      "case": "r10",
+      "pass": 1,
+      "why": "never_ran"
+    },
+    {
+      "case": "c01",
+      "pass": 3,
+      "why": "lost"
+    },
+    {
+      "case": "c05",
+      "pass": 1,
+      "why": "never_ran"
     }
   ]
 }

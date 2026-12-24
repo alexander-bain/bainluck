@@ -8,11 +8,20 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import replace
 from enum import Enum
 from functools import lru_cache
-from typing import Any, Final, Mapping, Sequence
+from typing import Any, Final, Iterable, Iterator, Mapping, Sequence
 
 from app.utils.capture_census import NO_VOLUME_SOURCES
+from app.utils.card_surfaces import (
+    GAME_CARD_TYPE,
+    Decision,
+    Surface,
+    decide,
+    one_claim_at_two_marks,
+)
+from app.utils.card_surfaces import Reason as SurfaceReason
 from app.utils.daily_label_set import is_placeholder_card_text
 from app.utils.graded_card import (
     is_complement_pair,
@@ -839,8 +848,47 @@ def _normalize_member_identity(raw_val: Any, *, field_name: str) -> str | None:
     return text
 
 
+class GameOnlyCard(ValueError):
+    """A verified combination that only the games may show (#16373)."""
+
+    def __init__(self, decision: Decision) -> None:
+        self.decision = decision
+        super().__init__(
+            f"Discover refuses this card ({decision.reason.value}): "
+            f"{decision.maker or 'unnamed'} is for the games only"
+        )
+
+
 def compile_discover_combination_bundle(combo: Mapping[str, Any]) -> dict[str, Any]:
-    """Convert a verified multi-market combination into a Discover ``type: 'bundle'`` dict."""
+    """Compile a verified combination for Discover, or raise ``GameOnlyCard``.
+
+    The door into Discover for every combination generator. ``card_surfaces`` holds
+    the rule. The games use ``compile_combination_card``, which refuses nothing.
+    """
+    card, decision = _compile_combination(combo)
+    if not decision.on_discover:
+        raise GameOnlyCard(decision)
+    return card
+
+
+def compile_combination_card(combo: Mapping[str, Any]) -> dict[str, Any]:
+    """Compile a verified combination for the games and stamp who may show it.
+
+    A card that Discover may not show keeps every field and has its own ``type``, so
+    nothing that draws a Discover ``bundle`` can draw it.
+    """
+    return _compile_combination(combo)[0]
+
+
+def _stated_bridge(combo: Mapping[str, Any]) -> tuple[str | None, str]:
+    """The bridge a caller names, as a kind or as ``{"kind": ..., "name": ...}``."""
+    raw = combo.get("bridge")
+    if isinstance(raw, Mapping):
+        return _collapse_ws(raw.get("kind")) or None, _collapse_ws(raw.get("name"))
+    return _collapse_ws(raw) or None, _collapse_ws(combo.get("bridge_name"))
+
+
+def _compile_combination(combo: Mapping[str, Any]) -> tuple[dict[str, Any], Decision]:
     verified = combo.get("tier2_verified")
     if type(verified) is not bool or verified is not True:
         raise ValueError(
@@ -964,6 +1012,27 @@ def compile_discover_combination_bundle(combo: Mapping[str, Any]) -> dict[str, A
         daily_prefix=False,
     )
 
+    bridge, bridge_name = _stated_bridge(combo)
+    decision = decide(
+        source_generator,
+        len(members),
+        bridge=bridge,
+        bridge_name=bridge_name,
+        form=_collapse_ws(combo.get("form")) or None,
+        fates_differ=(
+            not one_claim_at_two_marks(
+                parsed_members[0]["raw_label"], parsed_members[1]["raw_label"]
+            )
+            if len(members) == 2
+            else None
+        ),
+    )
+    if combo.get("surface") == Surface.GAME_ONLY.value and decision.on_discover:
+        # An earlier maker already kept this card for the games. That stands.
+        decision = replace(
+            decision, surface=Surface.GAME_ONLY, reason=SurfaceReason.STAMPED
+        )
+
     raw_why_now = _collapse_ws(combo.get("why_now"))
     if (
         raw_why_now
@@ -972,11 +1041,18 @@ def compile_discover_combination_bundle(combo: Mapping[str, Any]) -> dict[str, A
     ):
         why_now = raw_why_now
     else:
-        why_now = _deterministic_combo_why_now(source_generator, members)
+        # A pair that Discover takes for its city is not introduced as an arena pair.
+        by_true_bridge = (
+            decision.on_discover and source_generator == "G4_cross_arena_marquee"
+        )
+        why_now = _deterministic_combo_why_now(
+            "" if by_true_bridge else source_generator, members
+        )
 
     bundle_id = f"combo:{source_generator}:{story_key}"
-    return {
-        "type": "bundle",
+    card = {
+        "type": "bundle" if decision.on_discover else GAME_CARD_TYPE,
+        **decision.stamp(),
         "story_key": story_key,
         "headline": raw_headline,
         "category": category,
@@ -993,6 +1069,7 @@ def compile_discover_combination_bundle(combo: Mapping[str, Any]) -> dict[str, A
             "items": members,
         },
     }
+    return card, decision
 
 
 def _candidate_category_key(candidate: Mapping[str, Any]) -> str:
@@ -1584,19 +1661,31 @@ _PLACE_BRIDGE_TERMS: tuple[str, ...] = (
     "sofi stadium",
 )
 
-_MARQUEE_ARENA_TERMS: tuple[str, ...] = (
-    "oscars",
-    "grammys",
-    "emmys",
-    "super bowl",
-    "world cup",
-    "nba finals",
-    "stanley cup",
-    "olympics",
-    "coachella",
-    "wimbledon",
-    "masters",
-)
+#: A famous stage, and the other names titles use for it. Two markets that share only
+#: a stage are strangers. "US Open" is left out: "Will the US open talks?" matches it.
+_ARENA_NAMES: dict[str, tuple[str, ...]] = {
+    "oscars": ("oscar", "academy awards", "academy award"),
+    "grammys": ("grammy",),
+    "emmys": ("emmy",),
+    "golden globes": ("golden globe",),
+    "tony awards": ("tony award", "tonys"),
+    "super bowl": (),
+    "world cup": ("fifa world cup",),
+    "world series": (),
+    "nba finals": (),
+    "stanley cup": (),
+    "olympics": ("olympic",),
+    "champions league": (),
+    "ryder cup": (),
+    "march madness": (),
+    "coachella": (),
+    "eurovision": (),
+    "met gala": (),
+    "wimbledon": (),
+    "australian open": (),
+    "french open": (),
+    "masters": (),
+}
 
 
 def is_discover_junk_v9(
@@ -1796,25 +1885,69 @@ def _extract_relational_entities(candidate: Mapping[str, Any], title: str) -> se
     return found
 
 
+#: One city under several names. Two titles that use different ones still share it.
+_PLACE_ALIASES: dict[str, str] = {"new york city": "new york", "nyc": "new york"}
+
+
 def _extract_place_bridges(title: str) -> set[str]:
     low = title.lower()
     places: set[str] = set()
     for term in _PLACE_BRIDGE_TERMS:
+        # Coachella is a festival first. A stage does not become a place by its name.
+        if term in _ARENA_NAMES:
+            continue
         if re.search(rf"\b{re.escape(term)}\b", low):
-            places.add(term)
-    # Drop redundant "new york" when "new york city" matched the same title.
-    if "new york city" in places and "new york" in places:
-        places.discard("new york")
+            places.add(_PLACE_ALIASES.get(term, term))
     return places
 
 
 def _extract_arena_bridges(title: str) -> set[str]:
     low = title.lower()
     return {
-        term
-        for term in _MARQUEE_ARENA_TERMS
-        if re.search(rf"\b{re.escape(term)}\b", low)
+        arena
+        for arena, others in _ARENA_NAMES.items()
+        if any(re.search(rf"\b{re.escape(name)}\b", low) for name in (arena, *others))
     }
+
+
+#: What may stand beside a stage's name without making it a subject: an edition.
+_EDITION_WORD_RE = re.compile(
+    r"^(?:\d+(?:st|nd|rd|th)?|(?=[ivxlc])(?:x[cl]|l?x{0,3})(?:i[xv]|v?i{0,3}))$"
+)
+#: One country written several ways. It is never the subject two markets share.
+_COUNTRY_TOKENS: frozenset[str] = frozenset({"u.s", "u.s.a", "usa"})
+
+
+def _subjects_only(entities: set[str], places: set[str], arenas: set[str]) -> set[str]:
+    """Drop the pieces of a stage or a place that look like a name.
+
+    "Super Bowl LXI" is a stage and "Bowl" is a piece of it. Neither is a subject, so
+    neither may turn a pair of strangers into "two fates of one subject". A longer
+    name keeps its meaning: "Miami Heat" is a team and stays.
+    """
+    stage_words = {
+        word
+        for arena in arenas
+        for name in (arena, *_ARENA_NAMES[arena])
+        for word in name.split()
+    }
+    place_words = {word for term in places for word in term.split()} | {
+        word
+        for name, place in _PLACE_ALIASES.items()
+        if place in places
+        for word in name.split()
+    }
+    kept: set[str] = set()
+    for entity in entities:
+        words = set(entity.split())
+        if entity in _COUNTRY_TOKENS or words <= place_words:
+            continue
+        if arenas and all(
+            word in stage_words or _EDITION_WORD_RE.match(word) for word in words
+        ):
+            continue
+        kept.add(entity)
+    return kept
 
 
 def _canonical_verified_pairs(
@@ -1851,15 +1984,96 @@ def discover_relational_pair_bundles(
     min_spread_pts: int = 8,
     max_spread_pts: int = 30,
 ) -> list[dict[str, Any]]:
-    """Pair open non-junk headline markets sharing an entity or city/arena bridge.
+    """Pair open non-junk headline markets that share a subject or a place.
 
-    Returns up to ``max_bundles`` disjoint verified bundles compiled via
-    ``compile_discover_combination_bundle``. Pairs are emitted ONLY when
-    ``verified_pairs`` explicitly maps the canonically sorted member ID pair
+    Returns up to ``max_bundles`` disjoint verified bundles. Pairs are emitted ONLY
+    when ``verified_pairs`` explicitly maps the canonically sorted member ID pair
     to literal ``bool`` ``True``.
+
+    A pair that ``card_surfaces`` keeps for the games is left out before the picking
+    starts, so it cannot take a market from a pair that Discover may show (#16373).
+    ``relational_pair_cards`` gives the games every pair.
     """
-    budget = int(max_bundles)
-    if budget <= 0 or len(candidates) < 2 or not verified_pairs:
+    pairs = _rank_relational_pairs(
+        candidates,
+        verified_pairs=verified_pairs,
+        min_spread_pts=min_spread_pts,
+        max_spread_pts=max_spread_pts,
+    )
+    return _disjoint_pair_cards(
+        (
+            card
+            for card in _compile_each(pairs)
+            if card["surface"] == Surface.DISCOVER.value
+        ),
+        max_bundles,
+    )
+
+
+def relational_pair_cards(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    verified_pairs: Mapping[tuple[str, str], bool] | None = None,
+    max_cards: int = 4,
+    min_spread_pts: int = 8,
+    max_spread_pts: int = 30,
+) -> list[dict[str, Any]]:
+    """The same pairs for the Daily and the Rodeo, with none held back.
+
+    Every card says on its ``surface`` whether Discover may show it too.
+    """
+    pairs = _rank_relational_pairs(
+        candidates,
+        verified_pairs=verified_pairs,
+        min_spread_pts=min_spread_pts,
+        max_spread_pts=max_spread_pts,
+    )
+    return _disjoint_pair_cards(_compile_each(pairs), max_cards)
+
+
+def _compile_each(payloads: Iterable[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
+    """One pair that cannot be compiled must not cost the others (gotcha 42)."""
+    for payload in payloads:
+        try:
+            yield compile_combination_card(payload)
+        except ValueError:
+            continue
+
+
+def _disjoint_pair_cards(
+    cards: Iterable[dict[str, Any]], budget: int
+) -> list[dict[str, Any]]:
+    """The best cards in order, with no market and no story used twice."""
+    selected: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    used_stories: set[str] = set()
+    for card in cards:
+        if len(selected) >= int(budget):
+            break
+        ids = {
+            str(
+                _normalize_member_identity(member.get("market_id"), field_name="market_id")
+                or _normalize_member_identity(member.get("atom_id"), field_name="atom_id")
+            )
+            for member in card["members"]
+        }
+        if card["story_key"] in used_stories or ids & used_ids:
+            continue
+        used_ids |= ids
+        used_stories.add(card["story_key"])
+        selected.append(card)
+    return selected
+
+
+def _rank_relational_pairs(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    verified_pairs: Mapping[tuple[str, str], bool] | None,
+    min_spread_pts: int,
+    max_spread_pts: int,
+) -> list[dict[str, Any]]:
+    """Every verified pair with something in common, best first, ready to compile."""
+    if len(candidates) < 2 or not verified_pairs:
         return []
     canon_verified = _canonical_verified_pairs(verified_pairs)
     if not canon_verified:
@@ -1919,7 +2133,9 @@ def discover_relational_pair_bundles(
         pct_int = int(rendered_percent(prob) or 0)
         places = _extract_place_bridges(raw_title)
         arenas = _extract_arena_bridges(raw_title)
-        entities = _extract_relational_entities(entry, raw_title) - places - arenas
+        entities = _subjects_only(
+            _extract_relational_entities(entry, raw_title), places, arenas
+        )
         eligible.append(
             {
                 "raw": entry,
@@ -1964,24 +2180,26 @@ def discover_relational_pair_bundles(
             shared_arenas = sorted(a["arenas"] & b["arenas"])
             shared_places = sorted(a["places"] & b["places"])
 
+            # A true bridge first. A pair that shares a city and a stage is a pair
+            # about the city, so Discover does not lose it to the stage (#16373).
             if shared_entities:
                 bridge = shared_entities[0]
                 generator = "G1_same_entity_fate"
                 story_key = f"story:entity_{_slugify_bridge_key(bridge)}"
                 headline = f"{bridge.title()}: two linked storylines"
                 base_priority = 3.0
-            elif shared_arenas and a["category"] != b["category"]:
-                bridge = shared_arenas[0]
-                generator = "G4_cross_arena_marquee"
-                story_key = f"story:arena_{_slugify_bridge_key(bridge)}"
-                headline = f"{bridge.title()} across two angles"
-                base_priority = 2.5
             elif shared_places:
                 bridge = shared_places[0]
                 generator = "G2_same_city_state_bridge"
                 story_key = f"story:place_{_slugify_bridge_key(bridge)}"
                 headline = f"{bridge.title()}: two markets to watch"
                 base_priority = 2.0
+            elif shared_arenas and a["category"] != b["category"]:
+                bridge = shared_arenas[0]
+                generator = "G4_cross_arena_marquee"
+                story_key = f"story:arena_{_slugify_bridge_key(bridge)}"
+                headline = f"{bridge.title()} across two angles"
+                base_priority = 2.5
             elif shared_arenas:
                 bridge = shared_arenas[0]
                 generator = "G4_cross_arena_marquee"
@@ -2018,6 +2236,7 @@ def discover_relational_pair_bundles(
 
             combo_payload: dict[str, Any] = {
                 "source_generator": generator,
+                "bridge_name": bridge.title(),
                 "story_key": story_key,
                 "headline": headline,
                 "category": a["category"],
@@ -2027,20 +2246,4 @@ def discover_relational_pair_bundles(
             scored_pairs.append((rank_key, combo_payload))
 
     scored_pairs.sort(key=lambda item: item[0])
-
-    selected: list[dict[str, Any]] = []
-    used_ids: set[str] = set()
-    used_stories: set[str] = set()
-    for (_score_key, _sk, id_a, id_b), payload in scored_pairs:
-        if payload["story_key"] in used_stories:
-            continue
-        if id_a in used_ids or id_b in used_ids:
-            continue
-        bundle = compile_discover_combination_bundle(payload)
-        used_ids.add(id_a)
-        used_ids.add(id_b)
-        used_stories.add(payload["story_key"])
-        selected.append(bundle)
-        if len(selected) >= budget:
-            break
-    return selected
+    return [payload for _rank, payload in scored_pairs]

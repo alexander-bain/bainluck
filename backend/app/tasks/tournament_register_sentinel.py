@@ -30,6 +30,12 @@ failure modes are identical:
   neither may do is read as clean (gotcha #53 — an empty answer is a response
   shape, not an absence).
 * Identity only. Reads no probabilities and writes no market data (gotcha #21).
+* It goes quiet when the tournament is over, never blind (#12429). Every market
+  a register pins settles in the last days, so a pinned "live" against a market
+  that settled WITH a result is the ordinary end: it closes the old alarm and is
+  not repeated. Whatever the core leaves to a human (a market that settled with
+  no result above all) keeps the alarm open and names the market; it is said
+  once, not every night.
 * Enrolled in `ENFORCED_TASKS` with a real terminal from birth (#1884), because
   a sentinel that reports success having compared nothing is the exact
   false-green class it exists to catch.
@@ -49,6 +55,7 @@ from app.utils.tournament_register import (
     classify,
     diff_against_inventory,
     load_register,
+    priced_source_blocks,
     us_open_2026_contract,
     validate_register,
 )
@@ -66,6 +73,13 @@ WATCHED: tuple[tuple[str, str], ...] = (("us-open", "2026"),)
 # every red night filed a fresh copy (#8195/#8374/#8570/#8806/#9092).
 MARKER_KEY = "tournament-register-sentinel-fingerprint"
 
+#: What a finished tournament's markets do anyway: settle, with a result. Any
+#: other finding is still somebody's to decide after the last day.
+ORDINARY_END_FINDINGS = frozenset({"UNAMBIGUOUS_SETTLEMENT_DRIFT"})
+
+#: The most markets one alarm names; the rest are counted.
+NAMED_ROWS_CAP = 40
+
 #: Inner deadline, comfortably under the task's soft limit so the run always
 #: reaches its own terminal rather than being SIGKILLed untracked (#966).
 DEADLINE_SECONDS = 180.0
@@ -73,6 +87,27 @@ DEADLINE_SECONDS = 180.0
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def is_over(tournament: str, now: datetime) -> bool:
+    """Whether the calendar says this tournament finished, tail days included.
+
+    The same clock that stops a finished hub's price and match upkeep
+    (`UPKEEP_TAIL_DAYS`), but only its far end: `in_season` is also False BEFORE
+    the window opens, and a register goes live before the first ball. Fails
+    towards watching: no calendar row, or unusable dates, is never "over".
+    """
+    from app.tasks.tournament_price_refresh import RESULT_CALENDAR_SLUGS
+    from app.utils.majors_calendar import (
+        UPKEEP_TAIL_DAYS,
+        calendar_window_state,
+        load_calendar,
+    )
+
+    slug = RESULT_CALENDAR_SLUGS.get(tournament)
+    entry = next((e for e in load_calendar() if slug and e.get("slug") == slug), None)
+    state = calendar_window_state(entry, now, post_settlement_hours=24 * UPKEEP_TAIL_DAYS)
+    return state == "past"
 
 
 def register_age_hours(register: dict[str, Any], now: datetime | None = None) -> float | None:
@@ -126,8 +161,6 @@ async def build_candidates(session, register: dict[str, Any]) -> list[dict[str, 
 
     from app.models.models import FuturesMarket, FuturesOutcome
 
-    from app.utils.tournament_register import priced_source_blocks
-
     # Players AND reach cells (UX-P139). `priced_source_blocks` is the same
     # walk `diff_against_inventory` and `check_freshness` use, imported rather
     # than repeated: an observer that looks at fewer identities than the
@@ -174,10 +207,42 @@ async def build_candidates(session, register: dict[str, Any]) -> list[dict[str, 
             "outcome_id": outcome_id,
             "outcome_name": name,
             "status": "settled" if settled else "live",
-            "terminal_result": ("won" if is_winner else "lost") if settled and is_winner is not None else None,
+            # The register's own two words (`TERMINAL_RESULTS`). This said "lost",
+            # which the core does not know, so every graded loser read as
+            # settled WITHOUT a result and #12429 stayed red from the last day on.
+            "terminal_result": (
+                ("won" if is_winner else "eliminated") if settled and is_winner is not None else None
+            ),
             "season": season,
         })
     return candidates
+
+
+def rows_without_result(register: dict[str, Any], candidates: list[dict[str, Any]]) -> list[str]:
+    """The registered markets behind `SETTLEMENT_WITHOUT_RESULT`, one line each.
+
+    The comparison answers with kinds of finding only, and a person cannot settle
+    a kind. It is asked again one market at a time here, so the markets named are
+    exactly the ones it objects to and there is no second copy of its rule.
+    """
+    observed: dict[tuple, list[dict[str, Any]]] = {}
+    for row in candidates:
+        observed.setdefault((row.get("source"), row.get("market_id"), row.get("outcome_id")), []).append(row)
+
+    named: list[str] = []
+    for owner in [*(register.get("players") or []), *(register.get("reaches") or [])]:
+        for block in priced_source_blocks({"players": [owner]}):
+            rows = observed.get((block.get("source"), block.get("market_id"), block.get("outcome_id")), [])
+            alone = {"season": register.get("season"), "players": [{"sources": [block]}]}
+            if "SETTLEMENT_WITHOUT_RESULT" in diff_against_inventory(alone, rows):
+                field = f"{owner.get('draw')}, " + (
+                    f"reaches {owner['round']}" if owner.get("round") else "wins the title"
+                )
+                named.append(
+                    f"`{block.get('source')}` {field}: market `{block.get('market_id')}`, "
+                    f"outcome `{block.get('outcome_id')}`"
+                )
+    return named
 
 
 def drift_title_prefix(tournament: str, season: str) -> str:
@@ -197,7 +262,8 @@ def build_drift_issue_body(result: dict[str, Any]) -> str:
         f"`{MARKER_KEY}:{result.get('fingerprint')}`  (dedupe key — do not remove)",
         "",
         f"- register version: `{result.get('version')}`",
-        f"- register age: `{result.get('age_hours')}h`",
+        # The age moves every night; an alarm that is said once must read the same.
+        *([] if result.get("over") else [f"- register age: `{result.get('age_hours')}h`"]),
         f"- registered identities compared: `{result.get('registered_count')}`",
         f"- observed in source inventory: `{result.get('candidate_count')}`",
         f"- classification: **{result.get('classification')}**",
@@ -207,6 +273,33 @@ def build_drift_issue_body(result: dict[str, Any]) -> str:
     ]
     for finding in sorted(set(result.get("findings") or [])):
         lines.append(f"- `{finding}`")
+    named = result.get("without_result") or []
+    if named:
+        total = result.get("without_result_count", len(named))
+        lines += [
+            "",
+            f"**Settled with no result: {total} of {result.get('candidate_count')}**",
+            *(f"- {row}" for row in named),
+        ]
+        if total > len(named):
+            lines.append(f"- and {total - len(named)} more")
+        lines += [
+            "",
+            (
+                "Each one needs a person: record its result, or commit a register version "
+                "that marks it settled with one. The outcome number finds its row in "
+                f"`backend/data/tournament_registers/{result['tournament']}-{result['season']}.json`."
+            ),
+        ]
+    if result.get("over"):
+        lines += [
+            "",
+            (
+                "The tournament is over. Markets that settled with a result need nothing "
+                "from anyone. This alarm stays open for the rest and is not repeated "
+                "every night; it says so when something changes."
+            ),
+        ]
     lines += [
         "",
         "This sentinel never republishes the register — it is a committed file, "
@@ -261,9 +354,32 @@ async def _run_tournament(session, tournament: str, season: str, *, directory: P
         result["publish"] = False
         result["publish_suppressed"] = "committed_file_human_reviews"
 
+    if "SETTLEMENT_WITHOUT_RESULT" in findings:
+        named = rows_without_result(register, candidates)
+        result["without_result_count"] = len(named)
+        result["without_result"] = named[:NAMED_ROWS_CAP]
+
     if findings:
         result["fingerprint"] = drift_fingerprint(tournament, season)
     return result
+
+
+def alarm_already_saying(open_issues, result: dict[str, Any], body: str) -> int | None:
+    """The open alarm that already carries exactly this text, or None.
+
+    A finished tournament's finding does not move by itself, so repeating it
+    every night tells nobody anything. An unreadable issue list is None: the
+    filing helper has its own answer for that."""
+    from app.tasks.sentinel_filing import find_matching_issue
+
+    if not open_issues.ok:
+        return None
+    number = find_matching_issue(
+        open_issues.issues, result.get("fingerprint", ""), MARKER_KEY,
+        drift_title_prefix(result["tournament"], result["season"]), accepting_comments=True,
+    )
+    text = next((i.get("body") or "" for i in open_issues.issues if i.get("number") == number), "")
+    return number if number is not None and text.split() == body.split() else None
 
 
 async def _run_tournament_register_sentinel(
@@ -271,13 +387,16 @@ async def _run_tournament_register_sentinel(
     file_issues: bool = True,
     deadline_seconds: float = DEADLINE_SECONDS,
     directory: Path | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Run the drift sentinel across every watched tournament."""
     from app.services.database import async_session_maker
 
     start = _time.monotonic()
+    now = now or _now()
     results: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    finished = [(t, s) for t, s in WATCHED if is_over(t, now)]
 
     async with async_session_maker() as session:
         for tournament, season in WATCHED:
@@ -285,7 +404,8 @@ async def _run_tournament_register_sentinel(
                 errors.append({"tournament": tournament, "error": "deadline_exceeded"})
                 continue
             try:
-                results.append(await _run_tournament(session, tournament, season, directory=directory))
+                result = await _run_tournament(session, tournament, season, directory=directory)
+                results.append({**result, "over": (tournament, season) in finished})
             except Exception as exc:  # one poison tournament cannot spread
                 logger.exception("tournament register sentinel failed for %s", tournament)
                 errors.append({"tournament": tournament, "error": str(exc)[:300]})
@@ -307,6 +427,11 @@ async def _run_tournament_register_sentinel(
 
             red_results = needs_ruling + invalid
             for result in red_results:
+                body = build_drift_issue_body(result)
+                said = alarm_already_saying(open_issues, result, body) if result["over"] else None
+                if said is not None:
+                    filed.append({"action": "left_open_unchanged", "issue": said})
+                    continue
                 filed.append(reconcile_issue(
                     red=True,
                     marker_key=MARKER_KEY,
@@ -315,8 +440,8 @@ async def _run_tournament_register_sentinel(
                         f"{drift_title_prefix(result['tournament'], result['season'])}"
                         f"{result.get('classification')})"
                     ),
-                    body=build_drift_issue_body(result),
-                    red_body=build_drift_issue_body(result),
+                    body=body,
+                    red_body=body,
                     labels=["needs-triage", "area:data-quality", "priority:p2"],
                     title_prefix=drift_title_prefix(result["tournament"], result["season"]),
                     open_issues=open_issues,
@@ -341,6 +466,25 @@ async def _run_tournament_register_sentinel(
                     ),
                     open_issues=open_issues,
                 ))
+
+            # OVER: every market settled with a result, so nothing is left for
+            # anyone. Only then does an alarm from the last days end here.
+            for result in results:
+                if not result["over"] or not result.get("findings"):
+                    continue
+                if not set(result["findings"]) <= ORDINARY_END_FINDINGS:
+                    continue
+                filed.append(reconcile_issue(
+                    red=False,
+                    marker_key=MARKER_KEY,
+                    fingerprint=drift_fingerprint(result["tournament"], result["season"]),
+                    green_comment=(
+                        f"{result['tournament']} {result['season']} is over and every market "
+                        "on its list that settled has a result, so nothing is left for anyone "
+                        "to decide. Its committed list is kept as it was."
+                    ),
+                    open_issues=open_issues,
+                ))
         except Exception as exc:
             logger.exception("tournament register sentinel filing failed")
             errors.append({"tournament": "filing", "error": str(exc)[:300]})
@@ -351,6 +495,7 @@ async def _run_tournament_register_sentinel(
         "needs_ruling": len(needs_ruling),
         "invalid": len(invalid),
         "no_register": sum(1 for r in results if r.get("status") == "no_register"),
+        "finished": [f"{t} {s}" for t, s in finished],
         "errors": errors,
         "filed": filed,
         "results": results,

@@ -10,6 +10,7 @@ import type { FeedItem, FeedEventData, FeedFuturesData, FeedTournamentData, Feed
 import GroupedFeedRenderer from "@/components/GroupedFeedRenderer";
 import FeedCard from "@/components/FeedCard";
 import LeagueChips from "@/components/LeagueChips";
+import SportsDayRow from "@/components/sports/SportsDayRow";
 import OnboardingBanner from "@/components/OnboardingBanner";
 import { SkeletonGrid } from "@/components/SkeletonCard";
 import ErrorMessage from "@/components/ErrorMessage";
@@ -777,6 +778,8 @@ export default function SportsPage() {
         </div>
       )}
 
+      {/* #14515 — the row of days, over the league pills. What is inside is Today. */}
+      <SportsDayRow leaguePills={<LeagueChips />}>
       {/* Error State */}
       {feedError && (
         <ErrorMessage
@@ -784,9 +787,6 @@ export default function SportsPage() {
           onRetry={() => refreshFeed()}
         />
       )}
-
-      {/* League Navigation */}
-      <LeagueChips />
 
       {isAuthenticated && interestsLoadError && (
         <div
@@ -999,6 +999,7 @@ export default function SportsPage() {
           )}
         </>
       )}
+      </SportsDayRow>
     </div>
     </ErrorBoundary>
   );

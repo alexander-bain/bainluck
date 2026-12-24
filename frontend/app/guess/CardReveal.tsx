@@ -436,6 +436,7 @@ function FourReveal({ card, slots }: { card: FourCard; slots: RevealSlot[] }) {
               <span className="inline-flex items-center gap-1 text-lg font-black tabular-nums">
                 {won && <VerdictCircleMark outcome="right" testId="right-row-mark" />}
                 <span>{percent}%</span>
+                {won && <span className="sr-only">right</span>}
               </span>
               <span className="mt-1 flex flex-wrap items-center justify-center gap-0.5">
                 {who.map((s) =>
@@ -453,7 +454,8 @@ function FourReveal({ card, slots }: { card: FourCard; slots: RevealSlot[] }) {
                       title={s.name}
                       className={`flex h-5 w-5 items-center justify-center rounded-full border border-white text-xs font-black text-white ${s.dot}`}
                     >
-                      {initial(s.name)}
+                      <span aria-hidden="true">{initial(s.name)}</span>
+                      <span className="sr-only">{s.name}</span>
                     </span>
                   ),
                 )}

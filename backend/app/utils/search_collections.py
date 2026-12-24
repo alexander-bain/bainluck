@@ -172,6 +172,12 @@ async def attach_search_collections(
     returned card list is a new dict, so a caller that has already written
     ``payload`` to the cache cannot have the cached body altered after the fact.
     """
+    # The common exit for full search, including cache hits. Headline
+    # selection must work independently of collection discovery switches.
+    from app.utils.search_instant_page import promote_market
+
+    if not titles_only:
+        payload = promote_market(payload)
     try:
         if not search_collections_enabled():
             return payload
