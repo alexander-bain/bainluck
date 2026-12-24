@@ -1116,32 +1116,41 @@ def _answer_window(
     return priced[start : start + _LADDER_RUNGS_SENT]
 
 
-_DAY_IN_TITLE_RE = re.compile(r"\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b", re.IGNORECASE)
+_DAY_IN_TITLE_RE = re.compile(
+    r"\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*((?:19|20)\d{2}))?\b", re.IGNORECASE
+)
 
 
 def _rungs_for_card(
     points: list[dict[str, Any]], comparison_theme: str | None, title: str
 ) -> list[dict[str, Any]]:
-    """`_answer_window`, with every date the title could mean.
+    """`_answer_window`, with the date that the title asks for.
+
+    "Will it open by June 30, 2032?" is answered by that date's own price, so that
+    date is always sent. Without it a price that crosses 50% somewhere else moves
+    the window, and the card's answer appears or goes with it.
 
     "Will it open by June 30?" names no year, and a ladder of more than twelve
     months has that day twice. Whoever takes the answer from the card has to see
-    both, or the window decides which year was asked, and a price that crosses
-    50% somewhere else changes it. So two of them are always sent, if need be in
-    the place of the rungs farthest from the answer. Two are enough to tell that
-    the title does not say which.
+    both, or the window decides which year was asked. Two are enough to tell that
+    the title does not say which. They take the place of the rungs farthest from
+    the answer.
     """
     sent = _answer_window(points, comparison_theme)
-    days = {
-        (month, int(day))
-        for word, day in _DAY_IN_TITLE_RE.findall(title)
+    named = [
+        (int(year) if year else None, month, int(day))
+        for word, day, year in _DAY_IN_TITLE_RE.findall(title)
         if (month := _MONTHS.get(word.lower()))
-    }
-    asked = [
-        p for p in points
-        if days and p.get("source") == "date_bucket"
-        and (_parse_date_bucket(p["label"]) or ())[1:] in days
     ]
+
+    def is_asked(point: dict[str, Any]) -> bool:
+        date = _parse_date_bucket(point["label"]) if point.get("source") == "date_bucket" else None
+        return date is not None and any(
+            date[1:] == (month, day) and (year is None or date[0] in (None, year))
+            for year, month, day in named
+        )
+
+    asked = [p for p in points if is_asked(p)] if named else []
     missing = [p for p in asked if p not in sent]
     missing = missing[: max(0, 2 - (len(asked) - len(missing)))]
     excess = len(sent) + len(missing) - _LADDER_RUNGS_SENT

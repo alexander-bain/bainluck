@@ -361,6 +361,36 @@ def test_a_day_that_only_one_month_can_mean_is_sent_too():
     assert asked not in [p["label"] for p in plain["threshold_points"]]
 
 
+@pytest.mark.parametrize("title", ["{} by {} 15, {}?", "{} before {} 15 {}?"])
+@pytest.mark.parametrize("first", [1, 5, 9])
+@pytest.mark.parametrize("count", [28, 33])
+def test_a_day_with_its_year_is_that_day_whatever_the_window(count, first, title):
+    """The Checker's control: only the seventeenth price moves, from 50% to 49%,
+    and with it the third of the days came in and the second one went."""
+    crossing = [0.12 + 0.02 * n for n in range(16)]
+    crossing += [min(0.99, x) for x in (0.5, *(0.54 + 0.02 * n for n in range(count)))]
+    below = [*crossing[:16], 0.49, *crossing[17:]]
+    for asked_after in (0, 12, 24):
+        for chances in (crossing, below):
+            rungs = _months(first, count, chances, year=2030)
+            label, chance = rungs[asked_after]
+            name = title.format(
+                "Will the Lakeside line open", MONTHS[first], label[-4:]
+            )
+            points = _card(rungs, name=name)["threshold_points"]
+            assert {p["label"]: p["probability"] for p in points}[label] == chance
+            assert len(points) == _LADDER_RUNGS_SENT
+            likely = next(label for label, chance in rungs if chance >= 0.5)
+            assert _named(points) == likely
+
+
+def test_a_year_that_the_market_does_not_have_moves_nothing():
+    rungs = _months(1, 28, [0.12 + 0.02 * n for n in range(28)], year=2030)
+    absent = _card(rungs, name="Will the Lakeside line open by February 15, 2041?")
+    plain = _card(rungs, name="When will the Lakeside line open?")
+    assert absent["threshold_points"] == plain["threshold_points"]
+
+
 def test_a_day_of_every_year_leaves_the_window_alone():
     """Two of them are in it already, so nobody can take one for the answer."""
     rungs = [(f"December 31, {2030 + n}", 0.03 * n) for n in range(1, 31)]
