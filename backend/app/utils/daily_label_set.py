@@ -886,11 +886,11 @@ _MONTHS_PATTERN = (
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
 _TITLE_DEADLINE_RE = re.compile(
-    rf"\b(?:by|before|through)\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:,?\s*(\d{{4}}))?\b",
+    rf"\b(by|before|through)\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
     re.IGNORECASE,
 )
 _OUTCOME_DATE_RE = re.compile(
-    rf"^\s*({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:\s*,?\s*(\d{{4}}))?\s*$",
+    rf"^\s*(?:(by|before|through)\s+)?({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{{4}}))?\s*$",
     re.IGNORECASE,
 )
 _AMBIGUOUS_DATE_LEG: Mapping[str, Any] = {"__ambiguous_date_leg__": True}
@@ -949,17 +949,30 @@ def _title_named_date_leg(
                     continue
                 seen_keys.add(p_key)
                 candidates.append({"name": p_label, "probability": pt.get("probability")})
-    key = _month_day_key(named.group(1), named.group(2))
-    title_year = int(named.group(3)) if named.group(3) else None
+    title_prep = named.group(1).lower()
+    key = _month_day_key(named.group(2), named.group(3))
+    title_year = int(named.group(4)) if named.group(4) else None
     md_matches: list[tuple[Mapping[str, Any], int | None]] = []
+    parsed_date_legs = 0
     for candidate in candidates:
         m = _OUTCOME_DATE_RE.match(str(candidate.get("name") or candidate.get("label") or ""))
-        if m and _month_day_key(m.group(1), m.group(2)) == key:
-            cand_year = int(m.group(3)) if m.group(3) else None
+        if not m:
+            continue
+        parsed_date_legs += 1
+        if m.group(1) and m.group(1).lower() != title_prep:
+            continue
+        if _month_day_key(m.group(2), m.group(3)) == key:
+            cand_year = int(m.group(4)) if m.group(4) else None
             md_matches.append((candidate, cand_year))
     has_explicit_year = any(y is not None for _, y in md_matches)
     if title_year is not None and has_explicit_year:
         matches = [c for c, y in md_matches if y == title_year]
+        # Mismatched explicit year against date legs with explicit years -> withhold.
+        if not matches:
+            return _AMBIGUOUS_DATE_LEG
+    elif title_year is not None and not md_matches and parsed_date_legs >= 2:
+        # Date-leg ladder whose legs don't match the requested explicit year -> withhold.
+        return _AMBIGUOUS_DATE_LEG
     else:
         matches = [c for c, _ in md_matches]
     if len(matches) > 1:

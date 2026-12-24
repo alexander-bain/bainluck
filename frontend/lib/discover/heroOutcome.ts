@@ -118,8 +118,8 @@ export function negates(negative: HeroCandidate, affirmative: HeroCandidate): bo
  * reading "September 30" is not a title we can resolve.
  */
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
-const TITLE_DEADLINE = new RegExp(`\\b(?:by|before|through)\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:,?\\s*(\\d{4}))?\\b`, "i");
-const OUTCOME_DATE = new RegExp(`^\\s*(${MONTHS})\\.?\\s+(\\d{1,2})(?:\\s*,?\\s*(\\d{4}))?\\s*$`, "i");
+const TITLE_DEADLINE = new RegExp(`\\b(by|before|through)\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
+const OUTCOME_DATE = new RegExp(`^\\s*(?:(by|before|through)\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?\\s*$`, "i");
 
 function monthDayKey(month: string, day: string): string {
   return `${month.slice(0, 3).toLowerCase()} ${Number(day)}`;
@@ -131,13 +131,16 @@ export function titleNamedDateLeg<T extends HeroCandidate>(
 ): T | undefined {
   const named = TITLE_DEADLINE.exec(title ?? "");
   if (!named) return undefined;
-  const key = monthDayKey(named[1], named[2]);
-  const titleYear = named[3] ? Number(named[3]) : null;
+  const titlePrep = named[1].toLowerCase();
+  const key = monthDayKey(named[2], named[3]);
+  const titleYear = named[4] ? Number(named[4]) : null;
   const mdMatches: Array<{ leg: T; year: number | null }> = [];
   for (const o of outcomes) {
     const m = OUTCOME_DATE.exec(o.name ?? "");
-    if (m && monthDayKey(m[1], m[2]) === key) {
-      mdMatches.push({ leg: o, year: m[3] ? Number(m[3]) : null });
+    if (!m) continue;
+    if (m[1] && m[1].toLowerCase() !== titlePrep) continue;
+    if (monthDayKey(m[2], m[3]) === key) {
+      mdMatches.push({ leg: o, year: m[4] ? Number(m[4]) : null });
     }
   }
   const hasExplicitYear = mdMatches.some((x) => x.year !== null);

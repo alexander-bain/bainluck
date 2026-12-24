@@ -998,6 +998,24 @@ def test_explicit_year_matching_and_ambiguous_yearless_withheld() -> None:
             json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(amb)))))
         ) is None
 
+    # Ordinal suffix ("th") on title or outcome, and compatible "By " prefix on outcome.
+    ord_title_f, ord_title_c = _convert_full_and_cached(_year_cand("Will Harbor open by Nov 10th, 2025?", 0.32))
+    assert ord_title_f["card"]["preview_rows"][0] == {"label": "Will Harbor open by Nov 10th, 2025? · Nov 10, 2025", "percent": 32}
+    assert ord_title_c["card"]["preview_rows"] == ord_title_f["card"]["preview_rows"]
+
+    ord_out_cand = _year_cand("Will Harbor open by Nov 10, 2025?", 0.32)
+    ord_out_cand["card"]["data"]["items"][0]["data"]["discover_card"]["threshold_points"][0]["label"] = "By Nov 10th, 2025"
+    ord_out_f, ord_out_c = _convert_full_and_cached(ord_out_cand)
+    assert ord_out_f["card"]["preview_rows"][0] == {"label": "Will Harbor open by Nov 10, 2025? · By Nov 10th, 2025", "percent": 32}
+    assert ord_out_c["card"]["preview_rows"] == ord_out_f["card"]["preview_rows"]
+
+    # Explicit year matching no leg on a date-leg ladder -> withheld.
+    no_year = _year_cand("Will Harbor open by Nov 10, 2029?", 0.32)
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(no_year))) is None
+    assert feed_candidate_to_triage_card(
+        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(no_year)))))
+    ) is None
+
 
 def test_slate_captured_at_pins_date_ladder_across_utc_midnight(monkeypatch: Any) -> None:
     """Checker #16628#8029684473 & Cloud B #14077#8029372905: UTC midnight never changes displayed card."""

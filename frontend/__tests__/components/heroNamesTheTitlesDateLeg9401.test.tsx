@@ -244,4 +244,29 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     expect(html).toContain("32%");
     expect(html).not.toContain("86%");
   });
+
+  it("matches ordinal date suffixes and compatible 'By' prefix on outcome", () => {
+    const rungs = [
+      { label: "By October 15th, 2027", value: 20271015, probability: 0.32, source: "date_bucket" },
+      { label: "November 15, 2027", value: 20271115, probability: 0.71, source: "date_bucket" },
+      { label: "December 15, 2027", value: 20271215, probability: 0.86, source: "date_bucket" },
+    ];
+    const data = {
+      id: 99003,
+      name: "Will Harbor Film release by October 15th, 2027?",
+      source: "kalshi",
+      sources: ["kalshi"],
+      source_count: 1,
+      status: "open",
+      top_outcomes: rungs.slice().reverse().map((r) => ({ name: r.label, probability: r.probability })),
+      outcome_count: 3,
+      discover_card: { suggested_format: "threshold_heatmap", threshold_points: rungs },
+    } as unknown as FeedFuturesData;
+    const html = renderCompact(data);
+    expect(html).toContain("32%");
+    expect(html).not.toContain("71%");
+    // Incompatible qualifier ("before" vs "By") must not match.
+    const incompatible = { ...data, name: "Will Harbor Film release before October 15th, 2027?" } as unknown as FeedFuturesData;
+    expect(renderCompact(incompatible)).toContain("71%");
+  });
 });
