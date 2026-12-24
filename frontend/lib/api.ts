@@ -2002,12 +2002,24 @@ let _inFlightPreferences: {
 } | null = null;
 
 /**
- * Settles when no save of the levels is on its way any more, 20 seconds at the most (#16633).
- * A save sends the whole list. A page that reads while one is on its way would get the list it
- * replaces, and put it back with its own save.
+ * Settles when no save of the levels is on its way any more; one that never comes back counts for
+ * ten seconds (#16633). A save sends the whole list. So a read must not overtake it, or that page's
+ * next save would put the old list back, and a quick save must not overtake a slow one before it.
  */
 let _levelsLanded: Promise<unknown> = Promise.resolve();
-const LEVELS_WAIT_MS = 20_000;
+const LEVELS_WAIT_MS = 10_000;
+
+/** Resolves when `work` has ended, well or badly, or after `ms`. */
+function settled(work: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const limit = setTimeout(resolve, ms);
+    const done = () => {
+      clearTimeout(limit);
+      resolve();
+    };
+    work.then(done, done);
+  });
+}
 
 /**
  * Fetch the current user's preferences and team favorites
@@ -2115,21 +2127,27 @@ export async function removeFavorite(
 export async function updateSportAffinities(
   affinities: Record<string, number>
 ): Promise<void> {
-  const save = apiMutate<void>("/api/me/preferences/sport-affinities", "PUT", {
-    sport_affinities: affinities,
-  });
-  let limit: ReturnType<typeof setTimeout> | undefined;
-  const landed = Promise.race([
-    save.catch(() => undefined),
-    new Promise((resolve) => {
-      limit = setTimeout(resolve, LEVELS_WAIT_MS);
-    }),
-  ]).then(() => {
-    clearTimeout(limit);
-    // A read that began before this save can still bring the old list. Nobody may join it now.
-    _inFlightPreferences = null;
-  });
-  _levelsLanded = Promise.all([_levelsLanded, landed]);
+  const earlier = _levelsLanded;
+  const getToken = _getAuthToken;
+  const inTurn = async () => {
+    // The account of the tap: when its turn comes, another one may have signed in (#1496).
+    const token = getToken ? await getToken() : null;
+    if (getToken && !token) throw new Error("Authentication required");
+    await earlier;
+    await apiMutate(
+      "/api/me/preferences/sport-affinities",
+      "PUT",
+      { sport_affinities: affinities },
+      token,
+    );
+  };
+  const save = inTurn();
+  _levelsLanded = earlier
+    .then(() => settled(save, LEVELS_WAIT_MS))
+    .then(() => {
+      // A read that began before this save can still bring the old list. Nobody may join it now.
+      _inFlightPreferences = null;
+    });
   await save;
 }
 
