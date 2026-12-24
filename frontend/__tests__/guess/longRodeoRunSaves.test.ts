@@ -3,8 +3,6 @@
  * account. The server refused it every time, so the page said "Not saved. Tap
  * again." for good and the run waited on the device.
  */
-import fs from "fs";
-import path from "path";
 import type { RodeoPlay } from "@/lib/guess/rodeo";
 import {
   buildRodeoRunSyncPayload,
@@ -85,9 +83,8 @@ describe("#15396 row 36: a long Rodeo run is saved to the account", () => {
     expect(bodies.map((b) => b.answers.length)).toEqual([13, 200]);
   });
 
-  it("keeps as many answers as the server does", () => {
-    const server = fs.readFileSync(path.join(__dirname, "../../../backend/app/routes/guess_sync.py"), "utf8");
-    const limit = /answers: list\[GuessUserAnswerIn\] = Field\([^)]*max_length=(\d+)/.exec(server)?.[1];
-    expect(Number(limit)).toBe(SAVED_ANSWERS_PER_GAME);
+  it("sends as many answers as the server takes", () => {
+    // The server's half of this pair: test_rodeo_run_answer_limit_15396.py.
+    expect(SAVED_ANSWERS_PER_GAME).toBe(200);
   });
 });
