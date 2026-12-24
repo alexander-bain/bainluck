@@ -151,7 +151,6 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-import contextvars
 import json
 import logging
 import threading
@@ -159,6 +158,7 @@ import time
 import weakref
 
 from app.utils import single_flight as _single_flight
+from app.utils.background_build import NOBODY_WAITS
 
 logger = logging.getLogger(__name__)
 
@@ -206,18 +206,13 @@ STALE_SERIES_EMPTY_TTL = 24 * 3600
 #: is still open, so one that settled in the quiet hours would come back on a
 #: coming game at its result, and one its provider withdrew at its last price.
 #: An hour is how long a copy was trusted before it could live longer.
+#: Where a page is built behind its reader (`NOBODY_WAITS`) such a copy is not used at
+#: all: the page is saved for up to an hour, so the search runs, as it did before.
 RECHECK_AFTER_SECONDS = 3600
 
 #: The most that look-up may take. After that there is no copy and the reader
 #: runs the scan, as before.
 RECHECK_TIMEOUT_SECONDS = 2.0
-
-#: Set where a page is built behind its reader. Nobody waits there, and the page is
-#: saved for up to an hour, so a copy older than `RECHECK_AFTER_SECONDS` is not used:
-#: the search runs, as it did when no copy lived that long.
-NOBODY_WAITS: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "season_market_discovery_nobody_waits", default=False
-)
 
 #: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
 #: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY` (and inside

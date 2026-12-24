@@ -33438,9 +33438,9 @@ async def _rebuild_related_futures(event_id: int) -> None:
     helper takes a zero-arg coroutine function rather than a coroutine).
     """
     from app.services.database import async_session_maker
-    from app.utils import season_market_discovery as _smd
+    from app.utils.background_build import NOBODY_WAITS
 
-    _smd.NOBODY_WAITS.set(True)  # no list older than an hour here (#12529)
+    NOBODY_WAITS.set(True)  # so no list older than an hour goes into this page (#12529)
     async with async_session_maker() as session:
         response, source_status, market_ids, cacheable = (
             await _build_related_futures(event_id, session)
