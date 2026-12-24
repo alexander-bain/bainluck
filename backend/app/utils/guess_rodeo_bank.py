@@ -1469,6 +1469,29 @@ def _is_not_promoted_market(market: FuturesMarket) -> bool:
     )
 
 
+def _rodeo_market_taste_rank_score(market: FuturesMarket) -> float:
+    """Rank open Rodeo/Showdown candidate markets using taste + discover_llm profile."""
+    from app.utils.live_taste_model import score_standalone_taste
+
+    base = score_standalone_taste(
+        str(market.name or ""),
+        str(market.llm_sport_category or market.category or ""),
+        volume_24h=float(market.volume_24h or 0.0),
+    )
+    raw_meta = market.market_metadata if isinstance(market.market_metadata, dict) else None
+    profile = get_discover_llm_view(raw_meta) if raw_meta is not None else None
+    if isinstance(profile, Mapping):
+        base += 0.06 * (int(profile.get("salience_score") or 3) - 3)
+        scope = str(profile.get("audience_scope") or "").lower()
+        if scope == "broad":
+            base += 0.05
+        elif scope in ("niche", "local"):
+            base -= 0.06
+        if profile.get("junk_flags"):
+            base -= 0.12
+    return round(base, 4)
+
+
 async def scan_rodeo_open_markets(
     db: AsyncSession,
     *,
@@ -1476,6 +1499,7 @@ async def scan_rodeo_open_markets(
 ) -> list[FuturesMarket]:
     """Scan open non-crypto markets in Rodeo's exact volume/tier order, plus Great-flagged fun markets."""
     from app.utils.fun_flag import load_fun_flagged_market_ids
+    from app.utils.live_taste_model import is_live_taste_scoring_enabled
 
     markets = list(
         (
@@ -1519,6 +1543,15 @@ async def scan_rodeo_open_markets(
                 )
             ).all()
             markets.extend(extra)
+    if is_live_taste_scoring_enabled():
+        fun_set = fun_ids or set()
+        markets.sort(
+            key=lambda m: (
+                0 if int(m.id) in fun_set else 1,
+                -_rodeo_market_taste_rank_score(m),
+            )
+        )
+    elif fun_ids:
         markets.sort(key=lambda m: (0 if int(m.id) in fun_ids else 1))
     return [m for m in markets if not _is_not_promoted_market(m)]
 

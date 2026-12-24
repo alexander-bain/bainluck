@@ -851,6 +851,7 @@ def score_daily_candidate_salience(
     *,
     topic: str = "",
     is_fun_flagged: bool = False,
+    market_metadata: Optional[Mapping[str, Any]] = None,
 ) -> float:
     """Pure, zero-LLM, strictly non-fresh cultural salience score for Daily candidate pooling.
 
@@ -883,6 +884,30 @@ def score_daily_candidate_salience(
             score += 14.0
         if _DAILY_BETWEEN_SLICE_RE.search(text_str):
             score -= 18.0
+    from app.utils.live_taste_model import (
+        is_live_taste_scoring_enabled,
+        score_standalone_taste,
+    )
+
+    if is_live_taste_scoring_enabled():
+        outcome_labels = tuple(
+            str(o.get("outcome_name") or o.get("name") or "").strip()
+            for o in outcomes
+            if isinstance(o, Mapping)
+            and str(o.get("outcome_name") or o.get("name") or "").strip()
+        )
+        taste = score_standalone_taste(text_str, topic, outcome_labels=outcome_labels)
+        score += 36.0 * (taste - 0.50)
+        if isinstance(market_metadata, Mapping):
+            from app.utils.discover_llm_view import get_discover_llm_view
+
+            profile = get_discover_llm_view(dict(market_metadata))
+            if isinstance(profile, Mapping):
+                score += 3.5 * (int(profile.get("salience_score") or 3) - 3)
+                if profile.get("junk_flags"):
+                    score -= 10.0
+                if str(profile.get("audience_scope") or "").lower() in ("niche", "local"):
+                    score -= 6.0
     return round(score, 4)
 
 
@@ -963,6 +988,14 @@ def suggest_daily_relational_versus_pairs(
             }
         )
 
+    from app.utils.live_taste_model import (
+        is_live_taste_scoring_enabled,
+        score_pair_taste,
+    )
+
+    taste_enabled = is_live_taste_scoring_enabled()
+    _SYNERGY_BRIDGES = ("reciprocal_cross_mention", "same_subject_foil", "shared_city_bridge")
+
     suggestions: list[dict[str, Any]] = []
     seen_pairs: set[tuple[int, int]] = set()
     for i in range(len(usable)):
@@ -977,6 +1010,13 @@ def suggest_daily_relational_versus_pairs(
             spread = abs(a["pct"] - b["pct"])
             if spread < min_spread_pts or spread > max_spread_pts:
                 continue
+
+            pt: Optional[dict[str, Any]] = None
+            if taste_enabled:
+                pt = score_pair_taste(
+                    {"title": a["title"], "category": a["topic"]},
+                    {"title": b["title"], "category": b["topic"]},
+                )
 
             is_approved = pair_key in approved_set
             shared_entities = sorted(a["entities"] & b["entities"])
@@ -998,13 +1038,26 @@ def suggest_daily_relational_versus_pairs(
                 bridge_kind = "cross_topic_marquee"
                 bridge_bonus = 12.0
                 shared_tokens = []
+            elif pt is not None:
+                matched_synergy = next(
+                    (r for r in pt.get("synergy_reasons", ()) if r in _SYNERGY_BRIDGES),
+                    None,
+                )
+                if matched_synergy is None:
+                    continue
+                bridge_kind = matched_synergy
+                bridge_bonus = 22.0
+                shared_tokens = []
             else:
                 continue
 
             seen_pairs.add(pair_key)
             # Favor crisp ~18pt spread inside 8..30 window
             spread_bonus = max(0.0, 6.0 - 0.3 * abs(spread - 18.0))
-            pair_score = round(bridge_bonus + spread_bonus + 0.5 * (a["salience"] + b["salience"]), 4)
+            pair_score = bridge_bonus + spread_bonus + 0.5 * (a["salience"] + b["salience"])
+            if pt is not None:
+                pair_score += 28.0 * (float(pt["score"]) - 0.50)
+            pair_score = round(pair_score, 4)
             suggestions.append(
                 {
                     "pair_key": pair_key,
@@ -4265,6 +4318,13 @@ def _assemble_day_entry(
             return False
         return True
 
+    from app.utils.live_taste_model import (
+        is_live_taste_scoring_enabled,
+        score_daily_card_taste,
+    )
+
+    taste_enabled = is_live_taste_scoring_enabled()
+
     for step_key in ("easy", "medium", "hard"):
         for target_kind in STEP_DESIRED_KINDS[step_key]:
             allowed = (
@@ -4283,6 +4343,7 @@ def _assemble_day_entry(
                 key=lambda c: (
                     0 if topic_counts.get(str(c.get("topic")), 0) < 3 else 1,
                     topic_counts.get(str(c.get("topic")), 0) - min_tc,
+                    -round(score_daily_card_taste(c), 4) if taste_enabled else 0.0,
                     str(c.get("id") or ""),
                 )
             )
@@ -4345,6 +4406,28 @@ def _assemble_day_entry(
             failure_out["step"] = failed_step
             failure_out["reason"] = plain_reason
         return None
+    if taste_enabled and len(chosen_primaries["easy"]) > 1:
+        easy_cards = chosen_primaries["easy"]
+        opener_taste = score_daily_card_taste(easy_cards[0])
+        ranked_indices = sorted(
+            range(1, len(easy_cards)),
+            key=lambda idx: (-score_daily_card_taste(easy_cards[idx]), idx),
+        )
+        for idx in ranked_indices:
+            if score_daily_card_taste(easy_cards[idx]) <= opener_taste:
+                break
+            trial_easy = list(easy_cards)
+            trial_easy[0], trial_easy[idx] = trial_easy[idx], trial_easy[0]
+            trial_entry = {
+                **candidate_entry,
+                "step_cards": {**chosen_primaries, "easy": trial_easy},
+            }
+            try:
+                build_daily_pack(day_pt, trial_entry, market_details, reference_time)
+            except Exception:
+                continue
+            candidate_entry = trial_entry
+            break
     return candidate_entry
 
 
@@ -5178,6 +5261,7 @@ async def load_candidate_markets_for_writer(
                     pair[1],
                     topic=topic,
                     is_fun_flagged=(int(pair[0].id) in fun_ids),
+                    market_metadata=getattr(pair[0], "market_metadata", None),
                 ),
             )
         )
@@ -5973,6 +6057,7 @@ def _build_choose_messages(
     already_accepted_market_ids: Sequence[int] = (),
     already_accepted_subjects: Sequence[str] = (),
     recent_refused_cards: Sequence[Mapping[str, Any]] = (),
+    approved_pairs: Optional[frozenset[tuple[int, int]]] = None,
 ) -> list[dict[str, str]]:
     """Build Stage-1 `choose` prompt asking ONLY for the day's planned markets (Call 187)."""
     step_list = [s for s in steps if s in ("easy", "medium", "hard")]
@@ -6001,6 +6086,24 @@ def _build_choose_messages(
         )
     if recent_refused_cards:
         user_payload["previous_refused_cards"] = list(recent_refused_cards)[-12:]
+    from app.utils.live_taste_model import is_live_taste_scoring_enabled
+
+    if is_live_taste_scoring_enabled() and "easy" in step_list:
+        pair_suggestions = suggest_daily_relational_versus_pairs(
+            candidates,
+            approved_pairs=approved_pairs,
+            max_pairs=8,
+        )
+        if pair_suggestions:
+            user_payload["suggested_easy_versus_pairs"] = [
+                {
+                    "market_ids": [p["left_market_id"], p["right_market_id"]],
+                    "outcome_names": [p["left_outcome"], p["right_outcome"]],
+                    "spread_pts": p["spread_pts"],
+                    "bridge_kind": p["bridge_kind"],
+                }
+                for p in pair_suggestions
+            ]
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps(user_payload, ensure_ascii=True, separators=(",", ":"))},
@@ -6335,6 +6438,7 @@ async def write_guess_daily_day(
             already_accepted_market_ids=sorted(accepted_market_ids),
             already_accepted_subjects=sorted(accepted_subject_keys),
             recent_refused_cards=refused_cards_feedback,
+            approved_pairs=(frozenset(approved_pairs) if approved_pairs else None),
         )
         choose_efforts: tuple[Optional[str], ...] = (
             WRITER_DEFAULT_EFFORT_ORDER if effort_override is _UNSET else (resolved_writer_effort,)

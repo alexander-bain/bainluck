@@ -243,6 +243,25 @@ def _select_round_cards(
     fresh, fallback = split_by_memory(
         eligible, histories, need=SHOWDOWN_CARDS_PER_ROUND
     )
+    from app.utils.live_taste_model import (
+        is_live_taste_scoring_enabled,
+        score_standalone_taste,
+    )
+
+    if is_live_taste_scoring_enabled() and len(fresh) > 1:
+        fresh = sorted(
+            fresh,
+            key=lambda c: -min(
+                4,
+                int(
+                    score_standalone_taste(
+                        f"{c.get('prompt', '')} {c.get('sub', '')}".strip(),
+                        str(c.get("topic") or ""),
+                    )
+                    * 5.0
+                ),
+            ),
+        )
     chosen = spread_deal(fresh, fallback)[:SHOWDOWN_CARDS_PER_ROUND]
 
     return [_snapshot_card(c) for c in chosen]
