@@ -29,7 +29,7 @@ from app.utils.graded_card import (
     rendered_percent,
 )
 from app.utils.live_taste_model import (
-    has_reciprocal_cross_mention,
+    reciprocal_mention_subjects,
     score_pair_taste,
     score_standalone_taste,
 )
@@ -2201,16 +2201,18 @@ def _rank_relational_pairs(
             shared_entities = sorted(a["entities"] & b["entities"])
             shared_arenas = sorted(a["arenas"] & b["arenas"])
             shared_places = sorted(a["places"] & b["places"])
-            is_reciprocal_mention = has_reciprocal_cross_mention(a["title"], b["title"])
+            recip_subjects = reciprocal_mention_subjects(a["title"], b["title"])
 
             # A true bridge first. A pair that shares a city and a stage is a pair
             # about the city, so Discover does not lose it to the stage (#16373).
-            if is_reciprocal_mention:
-                bridge_names = sorted(a["entities"] | b["entities"])[:2]
-                bridge = " & ".join(bridge_names) if bridge_names else "cross-mention"
+            if recip_subjects is not None:
+                s1, s2 = recip_subjects
+                bridge = f"{s1} & {s2}"
                 generator = "G1_same_entity_fate"
-                story_key = f"story:entity_{_slugify_bridge_key(bridge)}"
-                headline = f"{bridge.title()}: who mentions whom?"
+                story_key = (
+                    f"story:entity_{_slugify_bridge_key(s1)}_{_slugify_bridge_key(s2)}"
+                )
+                headline = f"{bridge}: who mentions whom?"
                 base_priority = 3.2
             elif shared_entities:
                 bridge = shared_entities[0]

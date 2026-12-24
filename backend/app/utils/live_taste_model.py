@@ -116,7 +116,7 @@ _SUB_CRAFT_AWARD_RE = re.compile(
 )
 
 _MENTION_MARKET_RE = re.compile(
-    r"(?:\b(?P<subject>[A-Z][A-Za-z0-9'&.\-]*(?:\s+[A-Z][A-Za-z0-9'&.\-]*){0,2})\s+"
+    r"(?:\b(?:(?:will|does|did|would|could|can|might)\s+)?(?P<subject>[A-Z][A-Za-z0-9'&.\-]*(?:\s+[A-Z][A-Za-z0-9'&.\-]*){0,2})\s+"
     r"(?:mention|mentions|say|says|uttered?|reference|references)\s+"
     r"['\"“”‘’]?(?P<target>[A-Za-z0-9][A-Za-z0-9\s'&.\-]{1,30}?)['\"“”‘’]?"
     r"(?:\s+(?:on|during|in|at)\b|\?|$))"
@@ -317,19 +317,28 @@ def _term_familiarity(term: str) -> float:
     return 0.35
 
 
+def _clean_mention_subject(raw: str) -> str:
+    cleaned = raw.strip(" '’\"“”.,?!:;-—")
+    # Strip leading interrogative verb so "Will Apple mention Google?" yields "Apple".
+    cleaned = re.sub(r"^(?:will|does|did|would|could|can|might)\s+", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip(" '’\"“”.,?!:;-—")
+
+
 def _parse_mention_structure(title: str) -> tuple[str, str] | None:
     """Extract (speaker/host_entity, mentioned_target) if title is a mention market."""
     match = _MENTION_MARKET_RE.search(title)
     if not match:
         return None
     if match.group("subject") and match.group("target"):
-        subj = match.group("subject").strip(" '’\"“”.,?!:;-—")
+        subj = _clean_mention_subject(match.group("subject"))
         targ = match.group("target").strip(" '’\"“”.,?!:;-—")
-        return subj, targ
+        if subj and targ:
+            return subj, targ
     if match.group("lead_subj") and match.group("lead_term"):
-        subj = match.group("lead_subj").strip(" '’\"“”.,?!:;-—")
+        subj = _clean_mention_subject(match.group("lead_subj"))
         targ = match.group("lead_term").strip(" '’\"“”.,?!:;-—")
-        return subj, targ
+        if subj and targ:
+            return subj, targ
     return None
 
 
@@ -428,11 +437,12 @@ def score_standalone_taste(
     source_count: int = 1,
     outcome_labels: Sequence[str] = (),
     include_lexical: bool = True,
+    weights: Mapping[str, Any] | None = None,
 ) -> float:
     """Return learned standalone taste probability in ``[0.0, 1.0]``."""
-    weights = load_weights()
-    fw: Mapping[str, float] = weights.get("feature_weights") or _DEFAULT_WEIGHTS["feature_weights"]
-    lw: Mapping[str, float] = weights.get("lexical_weights") or {}
+    resolved = weights if weights is not None else load_weights()
+    fw: Mapping[str, float] = resolved.get("feature_weights") or _DEFAULT_WEIGHTS["feature_weights"]
+    lw: Mapping[str, float] = resolved.get("lexical_weights") or {}
 
     feats = extract_standalone_features(
         title,
@@ -442,7 +452,7 @@ def score_standalone_taste(
         source_count=source_count,
         outcome_labels=outcome_labels,
     )
-    z = float(weights.get("intercept", _DEFAULT_WEIGHTS["intercept"]))
+    z = float(resolved.get("intercept", _DEFAULT_WEIGHTS["intercept"]))
     for name, value in feats.items():
         z += float(fw.get(name, 0.0)) * value
 
@@ -473,6 +483,8 @@ def _normalize_subject_key(text: str) -> str:
 def score_pair_taste(
     left: Mapping[str, Any],
     right: Mapping[str, Any],
+    *,
+    weights: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Score a pair/comparison with weakest-link anchor + relational synergy lift.
 
@@ -481,8 +493,8 @@ def score_pair_taste(
     - ``Netflix mentions football`` vs. ``Netflix mentions Taylor Swift`` -> high cultural foil lift!
     - ``Eli Lilly mentions 'ESMO'`` vs. ``Mastercard mentions 'Holiday'`` -> low familiarity, ~0 lift!
     """
-    weights = load_weights()
-    pw: Mapping[str, float] = weights.get("pair_weights") or _DEFAULT_WEIGHTS["pair_weights"]
+    resolved = weights if weights is not None else load_weights()
+    pw: Mapping[str, float] = resolved.get("pair_weights") or _DEFAULT_WEIGHTS["pair_weights"]
 
     l_title = str(left.get("title") or left.get("label") or left.get("prompt") or "")
     r_title = str(right.get("title") or right.get("label") or right.get("prompt") or "")
@@ -498,6 +510,7 @@ def score_pair_taste(
         volume_24h=left.get("volume_24h"),
         source_count=int(left.get("source_count") or 1),
         outcome_labels=tuple(left.get("outcome_labels") or ()),
+        weights=resolved,
     )
     right_taste = score_standalone_taste(
         r_title,
@@ -506,6 +519,7 @@ def score_pair_taste(
         volume_24h=right.get("volume_24h"),
         source_count=int(right.get("source_count") or 1),
         outcome_labels=tuple(right.get("outcome_labels") or ()),
+        weights=resolved,
     )
 
     min_t = min(left_taste, right_taste)
@@ -641,12 +655,28 @@ def score_daily_card_taste(card_or_template: Mapping[str, Any]) -> float:
     )
 
 
-def has_reciprocal_cross_mention(left_title: str, right_title: str) -> bool:
-    """True iff two markets form a symmetric cross-mention mirror (e.g., Apple<->Google)."""
+def reciprocal_mention_subjects(left_title: str, right_title: str) -> tuple[str, str] | None:
+    """Return the two sorted reciprocal speaker/target subjects, or ``None``.
+
+    Extracting subjects directly from the parsed mention verb/target avoids any
+    collision caused by shared trailing event phrases (e.g., ``at the Annual Meeting``).
+    """
     lm = _parse_mention_structure(left_title)
     rm = _parse_mention_structure(right_title)
     if not lm or not rm:
-        return False
+        return None
     ls, lt = _normalize_subject_key(lm[0]), _normalize_subject_key(lm[1])
     rs, rt = _normalize_subject_key(rm[0]), _normalize_subject_key(rm[1])
-    return bool(ls and lt and rs and rt and ls == rt and lt == rs and ls != lt)
+    if not (ls and lt and rs and rt and ls == rt and lt == rs and ls != lt):
+        return None
+    s1 = lm[0].strip(" '’\"“”.,?!:;-—")
+    s2 = lm[1].strip(" '’\"“”.,?!:;-—")
+    if not s1 or not s2:
+        return None
+    ordered = sorted((s1, s2), key=str.casefold)
+    return ordered[0], ordered[1]
+
+
+def has_reciprocal_cross_mention(left_title: str, right_title: str) -> bool:
+    """True iff two markets form a symmetric cross-mention mirror (e.g., Apple<->Google)."""
+    return reciprocal_mention_subjects(left_title, right_title) is not None

@@ -2,20 +2,23 @@
 
 Strict evaluation & training hygiene:
 - Requires explicit CLI paths (no machine-specific defaults).
-- Trains standalone Head 1 strictly on **founder-only**, **non-sealed**,
+- Trains standalone Head 1 strictly on **one exact founder grader** (pass
+  ``--grader-id`` when multiple founder aliases exist), **non-sealed**,
   **single-market** ordinal judgments (``is_founder = 1``, ``is_sealed_eval = 0``,
-  ``target_kind = 'single_atom'``) that carry verified non-empty displayed text
-  in ``shown_text_json``. Missing or malformed display records are excluded
-  rather than falling back to raw catalog text.
+  ``target_kind = 'single_atom'``) with verified non-empty displayed wording in
+  ``shown_text_json``.
+- Deduplicates repeat saves per ``atom_id`` target deterministically (keeping the
+  earliest valid save) and drops targets with conflicting repeat saves.
 - Never mixes graders and never explodes pair judgments into standalone rows.
 - Partitions cross-validation folds by Union-Find connected components across
   ``story_cluster_id``, ``atom_id``, and normalized title so related items never
   leak across folds.
-- Evaluates whole pairs deterministically and order-invariantly: verifies batch
-  ID and item matching, filters to ``target_grader_hash`` when supplied, rejects
-  ambiguous multi-grader or conflicting records, and sorts output by ``draft_id``.
-- Separates ``playable`` (Great/Keep vs rest), ``great`` (Great vs rest), and
-  ``great_vs_keep`` metrics explicitly.
+- Evaluates whole pairs strictly against the exact JSON artifact written to
+  ``--output`` (never reloading the default cached path).
+- Enforces batch-wide single-grader integrity on whole pairs: requires non-empty
+  ``item_key == draft_id``, verifies displayed labels when present, rejects
+  ambiguous multi-grader pools or conflicting answers, and stays invariant under
+  row reordering.
 """
 
 from __future__ import annotations
@@ -81,6 +84,31 @@ def _extract_verified_shown_title(shown_text_json: str | None) -> str | None:
     return None
 
 
+def _extract_export_labels(row: dict[str, Any]) -> tuple[str, str] | None:
+    """Extract optional displayed pair labels from an export row for verification."""
+    raw_labels = row.get("shown_labels") or row.get("labels")
+    if isinstance(raw_labels, list) and len(raw_labels) == 2:
+        l0, l1 = str(raw_labels[0] or "").strip(), str(raw_labels[1] or "").strip()
+        return (l0, l1)
+    shown_raw = row.get("shown_text_json")
+    if isinstance(shown_raw, str) and shown_raw.strip():
+        try:
+            st = json.loads(shown_raw)
+        except (ValueError, TypeError):
+            return ("", "")
+        if isinstance(st, dict):
+            pr = st.get("preview_rows")
+            if isinstance(pr, list) and len(pr) == 2:
+                return (
+                    str((pr[0] or {}).get("label") or "").strip(),
+                    str((pr[1] or {}).get("label") or "").strip(),
+                )
+            lbls = st.get("labels")
+            if isinstance(lbls, list) and len(lbls) == 2:
+                return (str(lbls[0] or "").strip(), str(lbls[1] or "").strip())
+    return None
+
+
 def _norm_key(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", text.casefold()))
 
@@ -126,14 +154,27 @@ def assign_connected_component_folds(
     return out
 
 
-def load_founder_single_examples(sqlite_path: Path) -> list[dict[str, Any]]:
-    """Load strictly founder-only, non-sealed, single-market rows with verified display text."""
+def load_founder_single_examples(
+    sqlite_path: Path,
+    *,
+    grader_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Load deduplicated single-market rows for one exact founder grader identity."""
     if not sqlite_path.exists():
         return []
     con = sqlite3.connect(sqlite_path)
     con.row_factory = sqlite3.Row
-    query = """
+    available_cols = {
+        c[1] for c in con.execute("PRAGMA table_info(unified_judgments)").fetchall()
+    }
+    uid_expr = "j.judgment_uid" if "judgment_uid" in available_cols else "''"
+    graded_at_expr = "j.graded_at" if "graded_at" in available_cols else "''"
+    item_key_expr = "j.item_key" if "item_key" in available_cols else "''"
+    query = f"""
         SELECT
+            {uid_expr} AS judgment_uid,
+            {graded_at_expr} AS graded_at,
+            {item_key_expr} AS item_key,
             j.grader_id,
             j.is_founder,
             j.surface,
@@ -153,27 +194,37 @@ def load_founder_single_examples(sqlite_path: Path) -> list[dict[str, Any]]:
           AND j.judgment_type = 'ordinal_5'
           AND j.target_kind = 'single_atom'
     """
-    rows: list[dict[str, Any]] = []
+    raw_valid: list[dict[str, Any]] = []
     for r in con.execute(query):
-        grade = str(r["canonical_grade"] or "").lower()
+        row_grader = str(r["grader_id"] or "").strip()
+        if not row_grader:
+            continue
+        if grader_id is not None and row_grader != grader_id:
+            continue
+        atom_id = str(r["atom_id"] or "").strip()
+        if not atom_id:
+            continue
+        grade = str(r["canonical_grade"] or "").lower().strip()
         if grade not in VALID_GRADES:
             continue
         title = _extract_verified_shown_title(r["shown_text_json"])
         if not title:
-            # Never fall back to raw catalog text when displayed wording is unverifiable.
             continue
         cat = str(r["category"] or r["llm_sport_category"] or "").strip()
-        rows.append(
+        raw_valid.append(
             {
+                "judgment_uid": str(r["judgment_uid"] or ""),
+                "graded_at": str(r["graded_at"] or ""),
+                "item_key": str(r["item_key"] or ""),
                 "title": title,
                 "text_source": "shown_text_json",
-                "grader_id": str(r["grader_id"] or "founder"),
+                "grader_id": row_grader,
                 "category": cat,
                 "top_prob": r["p_market"],
                 "volume_24h": r["volume_24h"],
                 "source_count": 1,
                 "story_cluster_id": str(r["story_cluster_id"] or ""),
-                "atom_id": str(r["atom_id"] or ""),
+                "atom_id": atom_id,
                 "canonical_grade": grade,
                 "y_playable": 1.0 if grade in PLAYABLE_GRADES else 0.0,
                 "y_great": 1.0 if grade in GREAT_GRADES else 0.0,
@@ -183,7 +234,29 @@ def load_founder_single_examples(sqlite_path: Path) -> list[dict[str, Any]]:
             }
         )
     con.close()
-    return assign_connected_component_folds(rows, num_folds=5)
+
+    distinct_graders = {r["grader_id"] for r in raw_valid}
+    if len(distinct_graders) > 1:
+        raise ValueError(
+            "Multiple founder IDs. Pass --grader-id to select one exact identity."
+        )
+
+    # Deduplicate repeat saves per atom_id; drop any target with conflicting grades.
+    by_atom: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in raw_valid:
+        by_atom[r["atom_id"]].append(r)
+
+    deduped: list[dict[str, Any]] = []
+    for atom_id in sorted(by_atom.keys()):
+        group = by_atom[atom_id]
+        grades = {g["canonical_grade"] for g in group}
+        if len(grades) != 1:
+            # Conflicting repeat saves for the same target are excluded completely.
+            continue
+        group.sort(key=lambda g: (g["graded_at"], g["judgment_uid"], g["title"]))
+        deduped.append(group[0])
+
+    return assign_connected_component_folds(deduped, num_folds=5)
 
 
 def load_wave11_whole_pairs(
@@ -193,7 +266,7 @@ def load_wave11_whole_pairs(
     target_grader_hash: str | None = None,
     target_batch_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Load whole pairs deterministically, rejecting ambiguous multi-grader rows.
+    """Load whole pairs deterministically, strictly enforcing ONE grader batch-wide.
 
     Reversing input row order in ``w11_export`` can never change the output.
     """
@@ -212,6 +285,25 @@ def load_wave11_whole_pairs(
     if export_batch and expected_batch and export_batch != expected_batch:
         return []
 
+    batch_labels_by_id: dict[str, tuple[str, str]] = {}
+    batch_cat_by_id: dict[str, str] = {}
+    for d in batch.get("drafts") or []:
+        if not isinstance(d, dict):
+            continue
+        did = str(d.get("draft_id") or "").strip()
+        card = d.get("card") or {}
+        preview_rows = card.get("preview_rows") or []
+        if not did or len(preview_rows) != 2:
+            continue
+        left_lbl = str(preview_rows[0].get("label") or "").strip()
+        right_lbl = str(preview_rows[1].get("label") or "").strip()
+        if not left_lbl or not right_lbl:
+            continue
+        batch_labels_by_id[did] = (left_lbl, right_lbl)
+        batch_cat_by_id[did] = (
+            str(card.get("category") or "").replace("Daily ·", "").strip().lower()
+        )
+
     candidates_by_draft: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for r in exp.get("rows") or []:
         if not isinstance(r, dict):
@@ -221,12 +313,18 @@ def load_wave11_whole_pairs(
             continue
         did = str(r.get("draft_id") or "").strip()
         item_key = str(r.get("item_key") or "").strip()
-        if not did:
+        # Require non-empty matching item_key == draft_id.
+        if not did or not item_key or item_key != did:
             continue
-        if item_key and item_key != did:
-            # Reject mismatched draft_id vs item_key bindings.
+        if did not in batch_labels_by_id:
+            continue
+        # Verify optional displayed labels match the sealed batch verbatim.
+        export_labels = _extract_export_labels(r)
+        if export_labels is not None and export_labels != batch_labels_by_id[did]:
             continue
         grader = str(r.get("grader_hash") or r.get("grader_id") or "").strip()
+        if not grader:
+            continue
         if target_grader_hash is not None and grader != target_grader_hash:
             continue
         ans = str(r.get("answer") or "").lower().strip()
@@ -234,37 +332,22 @@ def load_wave11_whole_pairs(
             continue
         candidates_by_draft[did].append((grader, ans))
 
-    resolved_by_id: dict[str, str] = {}
-    for did, entries in candidates_by_draft.items():
-        graders = {g for g, _ in entries}
+    # Batch-wide single-grader check: NEVER pool distinct drafts from two graders.
+    all_graders = {
+        g for entries in candidates_by_draft.values() for g, _ in entries
+    }
+    if target_grader_hash is None and len(all_graders) > 1:
+        return []
+
+    pairs: list[dict[str, Any]] = []
+    for did in sorted(candidates_by_draft.keys()):
+        entries = candidates_by_draft[did]
         answers = {a for _, a in entries}
-        # Reject any draft with conflicting answers or multiple distinct graders
-        # when no explicit target_grader_hash was provided (order-invariant).
-        if target_grader_hash is None and len(graders) > 1:
-            continue
         if len(answers) != 1:
             continue
-        resolved_by_id[did] = next(iter(answers))
-
-    drafts_sorted = sorted(
-        (d for d in (batch.get("drafts") or []) if isinstance(d, dict)),
-        key=lambda d: str(d.get("draft_id") or ""),
-    )
-    pairs: list[dict[str, Any]] = []
-    for d in drafts_sorted:
-        did = str(d.get("draft_id") or "").strip()
-        ans = resolved_by_id.get(did)
-        if ans is None:
-            continue
-        card = d.get("card") or {}
-        preview_rows = card.get("preview_rows") or []
-        if len(preview_rows) != 2:
-            continue
-        left_lbl = str(preview_rows[0].get("label") or "").strip()
-        right_lbl = str(preview_rows[1].get("label") or "").strip()
-        if not left_lbl or not right_lbl:
-            continue
-        cat = str(card.get("category") or "").replace("Daily ·", "").strip().lower()
+        left_lbl, right_lbl = batch_labels_by_id[did]
+        cat = batch_cat_by_id[did]
+        ans = next(iter(answers))
         pairs.append(
             {
                 "draft_id": did,
@@ -403,6 +486,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Train frozen live_taste_weights_v1.json from explicit local paths."
     )
     parser.add_argument("--sqlite", type=Path, required=True, help="Path to research_warehouse.sqlite")
+    parser.add_argument("--grader-id", type=str, default=None, help="Exact founder grader_id to train on")
     parser.add_argument("--w11-zip", type=Path, default=None, help="Optional sealed pair ZIP for whole-pair evaluation")
     parser.add_argument("--w11-export", type=Path, default=None, help="Optional pair export JSON for whole-pair evaluation")
     parser.add_argument("--grader-hash", type=str, default=None, help="Optional explicit grader_hash filter for pair evaluation")
@@ -413,8 +497,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    examples = load_founder_single_examples(args.sqlite)
-    print(f"Loaded {len(examples)} founder-only non-sealed single_atom rows (verified shown_text_json)")
+    examples = load_founder_single_examples(args.sqlite, grader_id=args.grader_id)
+    print(f"Loaded {len(examples)} deduplicated founder single_atom rows (verified shown_text_json)")
     n_great = sum(1 for r in examples if r["y_great"] >= 0.5)
     n_keep = sum(1 for r in examples if r["y_keep_only"] >= 0.5)
     print(f"  Great: {n_great} | Keep: {n_keep} | Rest: {len(examples) - n_great - n_keep}")
@@ -456,6 +540,7 @@ def main(argv: list[str] | None = None) -> None:
         "version": "live_taste_weights_v1",
         "hash_buckets": HASH_BUCKETS,
         "grader_scope": "founder_only",
+        "grader_id": args.grader_id,
         "text_source": "shown_text_json_only",
         "intercept": round(intercept, 4),
         "feature_weights": {k: round(v, 4) for k, v in w_dense.items()},
@@ -472,6 +557,7 @@ def main(argv: list[str] | None = None) -> None:
         },
         "validation": {
             "grader_scope": "founder_only",
+            "grader_id": args.grader_id,
             "cv_grouping": "connected_components_cluster_atom_title",
             "train_rows_single_atom_non_sealed": len(examples),
             "great_rows": n_great,
@@ -486,9 +572,9 @@ def main(argv: list[str] | None = None) -> None:
     args.output.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
 
     if args.w11_zip and args.w11_export:
-        from app.utils.live_taste_model import load_weights
-
-        load_weights.cache_clear()
+        # Score directly against the exact artifact read back from args.output
+        # (never reloading the default WEIGHTS_PATH cache).
+        written_weights = json.loads(args.output.read_text(encoding="utf-8"))
         w11_pairs = load_wave11_whole_pairs(
             args.w11_zip,
             args.w11_export,
@@ -497,12 +583,17 @@ def main(argv: list[str] | None = None) -> None:
         )
         if w11_pairs:
             p_y = [p["y_playable"] for p in w11_pairs]
-            p_s = [score_pair_taste(p["left"], p["right"])["score"] for p in w11_pairs]
+            p_s = [
+                score_pair_taste(p["left"], p["right"], weights=written_weights)["score"]
+                for p in w11_pairs
+            ]
             w11_auc = _auc(p_y, p_s)
-            artifact["validation"]["wave11_whole_pairs"] = len(w11_pairs)
-            artifact["validation"]["wave11_whole_pair_auc"] = round(w11_auc, 4)
-            args.output.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
-            print(f"Whole-pair AUC (order-invariant, zero explosion): {w11_auc:.4f} (n={len(w11_pairs)})")
+            written_weights["validation"]["wave11_whole_pairs"] = len(w11_pairs)
+            written_weights["validation"]["wave11_whole_pair_auc"] = round(w11_auc, 4)
+            args.output.write_text(
+                json.dumps(written_weights, indent=2) + "\n", encoding="utf-8"
+            )
+            print(f"Whole-pair AUC (exact output file, order-invariant): {w11_auc:.4f} (n={len(w11_pairs)})")
     print(f"Wrote {args.output}")
 
 
