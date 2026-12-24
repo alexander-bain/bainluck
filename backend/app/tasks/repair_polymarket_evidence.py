@@ -67,7 +67,7 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 import httpx
@@ -308,11 +308,12 @@ async def repair(
     started = time.monotonic()
     cap = min(int(limit or APPLY_MARKET_CAP), APPLY_MARKET_CAP)
 
-    params: dict[str, Any] = {"floor": PM_SWEEP_FLOOR.isoformat(), "cap": cap}
+    # Dates, not text: the database driver refuses text where the statement casts to a date.
+    params: dict[str, Any] = {"floor": PM_SWEEP_FLOOR, "cap": cap}
     keyset = ""
     if after_date and after_id:
         keyset = "AND (fm.resolution_date, fm.id) > (CAST(:after_date AS date), :after_id)"
-        params["after_date"] = after_date
+        params["after_date"] = date.fromisoformat(after_date)
         params["after_id"] = int(after_id)
 
     # One row per MARKET: the fetch is addressed per market, so the unit of work

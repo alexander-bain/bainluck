@@ -236,7 +236,7 @@ class TestOrderingAndFloor:
         await rail.repair(s, apply=False)
         sql, params = s.executed[0]
         assert "fm.resolution_date > CAST(:floor AS date)" in sql
-        assert params["floor"] == PM_SWEEP_FLOOR.isoformat()
+        assert params["floor"] == PM_SWEEP_FLOOR  # a date: the driver refuses text
 
     async def test_paging_is_a_keyset_never_an_offset(self, venue):
         """C-CERT-1852's finding, applied at staging rather than after a

@@ -22,7 +22,8 @@ precisely why this script exists rather than a paragraph asserting one of them.
     python3 backend/scripts/probe_polymarket_retention.py
 
 Exit 0 = constants still hold. Exit 1 = a bound moved; go read the output.
-Exit 2 = nothing was measured: the control or a specimen could not be read.
+Exit 2 = nothing to save: the control or a specimen could not be read, or the new trade
+list has no trade for a specimen that exists.
 
 Two things this script does that the obvious version would not:
 
@@ -153,7 +154,7 @@ def main() -> int:
         return 2
     print()
 
-    newest_dead, oldest_alive, unread = None, None, []
+    newest_dead, oldest_alive, unread, silent = None, None, [], []
     print(f"{'resolution':<12} {'clob':<6} {'n_trades':<9} verdict")
     for rd, cid in SPECIMENS:
         status, trades, verdict = probe(cid)
@@ -166,6 +167,8 @@ def main() -> int:
             newest_dead = d if newest_dead is None else max(newest_dead, d)
         else:
             oldest_alive = d if oldest_alive is None else min(oldest_alive, d)
+            if verdict is PMEvidence.CONFIRMED_ZERO:
+                silent.append(rd)
 
     if unread:
         # A specimen left out would move the boundary by itself.
@@ -200,6 +203,15 @@ def main() -> int:
         return 1
 
     print("\nAll bounds hold. No evidence the boundary has moved since first measurement.")
+    if silent:
+        # The market exists and the list is empty: nobody traded, or the list does not go
+        # back that far. Saved, the second would be stored as "nobody traded" (#15227).
+        print(
+            f"But {PM_TRADE_LIST} has no trade for {len(silent)} specimen(s) that exist "
+            f"({', '.join(silent)}). How far back it reaches is not proven. Do not save this "
+            "run: put markets of that age that are known to have traded into SPECIMENS."
+        )
+        return 2
     if PM_BOUNDARY_TRADE_LIST != PM_TRADE_LIST:
         print(
             "Save this run in app/utils/polymarket_evidence.py: PM_BOUNDARY_MEASURED_ON = today "

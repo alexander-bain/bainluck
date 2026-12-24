@@ -214,6 +214,14 @@ def test_the_probe_holds_and_says_what_to_save(script, monkeypatch, capsys):
     assert "All bounds hold" in said and "PM_BOUNDARY_TRADE_LIST = PM_TRADE_LIST" in said
 
 
+def test_a_list_that_may_not_reach_back_does_not_open_the_repair(script, monkeypatch, capsys):
+    """Only the control shows trades; every older market that exists answers with an empty list."""
+    quiet = {"2023-11-03", "2023-11-05", "2024-02-11", "2025-01-03"}
+    assert _probe(script, monkeypatch, quiet=quiet) == 2
+    said = capsys.readouterr().out
+    assert "Do not save this run" in said and "can write after that" not in said
+
+
 def test_a_specimen_nobody_could_read_does_not_move_the_boundary(script, monkeypatch, capsys):
     assert _probe(script, monkeypatch, fails={str(PM_ADDRESSABLE_FROM)}) == 2
     said = capsys.readouterr().out
