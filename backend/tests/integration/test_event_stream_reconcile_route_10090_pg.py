@@ -32,8 +32,10 @@ a dedicated, flushed db 12). Non-DB route controls live in
 NO FIXED WAITS (#14722). Nothing here sleeps for a number of milliseconds and
 then looks: a slow machine is not a fault. Every step waits for its own signal
 (the frame arrived, the stream ended, the read began), and "nothing more came"
-is read after two further heartbeats, which the same loop sends once its
-mailbox is empty. `WAIT_S` only bounds a wait that would otherwise never end.
+is read after seven further heartbeats, which the same loop sends once its
+mailbox is empty: 140 ms here, longer than the fixed waits this replaces (80 and
+120 ms), so a wrong frame that comes late is still seen. `WAIT_S` only bounds a
+wait that would otherwise never end.
 Every wait watches the stream task: a stream that ended first re-raises its own
 error; one still running at the bound is cancelled and awaited before the
 failure is reported.
@@ -96,13 +98,17 @@ async def reconcile_rig(stream_rig):  # noqa: F811
 WAIT_S = 20.0
 
 
+#: How long "nothing more came" is watched for, counted in the stream's own beats.
+QUIET_BEATS = 7
+
+
 async def settled(chunks, task):
-    """Wait until the stream has sent all it owed: two more heartbeats."""
+    """Wait until the stream has sent all it owed: ``QUIET_BEATS`` more heartbeats."""
     beats = len(data(chunks, "heartbeat"))
     await until(
-        lambda: len(data(chunks, "heartbeat")) >= beats + 2,
+        lambda: len(data(chunks, "heartbeat")) >= beats + QUIET_BEATS,
         task,
-        "two more heartbeats",
+        f"{QUIET_BEATS} more heartbeats",
         within=WAIT_S,
     )
 

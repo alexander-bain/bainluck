@@ -95,6 +95,7 @@ CEILINGS: dict[str, int] = {
     "test_clock_bridge_10090.py": 1,
     "test_confirmed_at_10090.py": 8,
     "test_container_machinery_prewarm_and_pin_12288.py": 1,
+    "test_dnpl_alert_monitor_14652.py": 1,  # in #16280, open when this was written
     "test_event_history_cache_load_speed.py": 1,
     "test_events_faceted_speed_14074.py": 1,  # in #15769, open when this was written
     "test_event_history_speed_14074.py": 4,
