@@ -148,7 +148,7 @@ describe("#4118 the source table shows the absence rather than narrating it", ()
 
     // And the wording itself, in case it comes back inline rather than through
     // a helper — which is how deleted prose usually returns.
-    for (const fragment of ["not ranked above", "to measure it", "no outcomes in this group, so"]) {
+    for (const fragment of ["not ranked above", "to measure it", "no outcomes in this cohort, so"]) {
       expect(view).not.toContain(fragment);
     }
   });
@@ -158,7 +158,7 @@ describe("#4118 the source table shows the absence rather than narrating it", ()
     // The deletion above is only honest while this line exists: a screen-reader
     // user is told the row is unranked and why. Delete this and #3650's contract
     // is genuinely gone rather than relocated, and this file must go red.
-    expect(view).toContain("no outcomes in this group, not ranked");
+    expect(view).toContain("no outcomes in this cohort, not ranked");
   });
 
   it("still selects the unrankable rows, because the ordering needs to know", () => {

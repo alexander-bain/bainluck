@@ -292,7 +292,7 @@ nonisolated enum EventAtlasStoryCards11666 {
         let observedText = SourceAge.preciseStamp(detail.observedAt)
         let sourceLabel: String?
         if detail.source == nil && detail.sourceCount > 1 {
-            sourceLabel = "\(detail.sourceCount) sources, not combined"
+            sourceLabel = "\(detail.sourceCount) sources, not blended"
         } else {
             sourceLabel = EventAtlasHeadline11666.sourceAttribution(
                 source: detail.source,
