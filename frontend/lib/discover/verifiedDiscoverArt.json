@@ -537,6 +537,59 @@
       "source_page": "https://www.themoviedb.org/person/579551"
     },
     {
+      "entity_key": "penelope-cruz",
+      "aliases": [
+        "Penélope Cruz",
+        "Penelope Cruz"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 955,
+      "verified_subject": "Penélope Cruz, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/n5SFgmvJSENQt8poE4qYacUnKOi.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/955"
+    },
+    {
+      "entity_key": "john-leguizamo",
+      "aliases": [
+        "John Leguizamo"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 5723,
+      "verified_subject": "John Leguizamo, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/kwYCdxTlDh9zauUCg4mp2XTCQTw.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/5723"
+    },
+    {
+      "entity_key": "sam-rockwell",
+      "aliases": [
+        "Sam Rockwell"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 6807,
+      "verified_subject": "Sam Rockwell, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/afYhNpLwpa65Yy0Q0g00FNFhzx5.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/6807"
+    },
+    {
+      "entity_key": "samantha-morton",
+      "aliases": [
+        "Samantha Morton"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 2206,
+      "verified_subject": "Samantha Morton, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/kHSfnDFbfeKah823y0Gr14lbt31.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/2206"
+    },
+    {
       "entity_key": "adama-barrow",
       "aliases": [
         "Adama Barrow"
