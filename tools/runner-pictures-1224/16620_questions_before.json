@@ -1,1 +1,0 @@
-{"now": "2026-12-24T11:38:30+00:00", "questions-late": {"items": [], "total": 0, "limit": 50, "offset": 0, "has_more": false, "cache": {"status": "miss", "built_at": 1798112310.6228595, "ttl_seconds": 60, "stale_ttl_seconds": 300, "live": false}, "build_quality": "degraded", "degraded_reason": "futures_timeout"}}
