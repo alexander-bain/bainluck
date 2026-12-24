@@ -1058,11 +1058,26 @@ def test_explicit_year_matching_and_ambiguous_yearless_withheld() -> None:
         _prefixed_cand("Will Harbor open before June 30, 2035?", "Prior to"),
         _prefixed_cand("Will Harbor open by June 30, 2030?", "Prior to"),
         _prefixed_cand("Will Harbor open before June 30, 2030?", "On or before"),
+        _prefixed_cand("Will Harbor open prior to June 30, 2031?", "Prior to"),
+        _prefixed_cand("Will Harbor open on or before June 30, 2030?", "Before"),
     ):
         assert feed_candidate_to_triage_card(json.loads(json.dumps(bad_cand))) is None
         assert feed_candidate_to_triage_card(
             json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(bad_cand)))))
         ) is None
+
+    # "on or before" and "prior to" IN THE QUESTION match inclusive/strict outcomes cleanly.
+    f_q_oob, c_q_oob = _convert_full_and_cached(_prefixed_cand("Will Harbor open on or before June 30, 2030?", "On or before"))
+    assert f_q_oob["card"]["preview_rows"][0] == {"label": "Will Harbor open on or before June 30, 2030? · On or before June 30, 2030", "percent": 32}
+    assert c_q_oob["card"]["preview_rows"] == f_q_oob["card"]["preview_rows"]
+
+    f_q_oobb, c_q_oobb = _convert_full_and_cached(_prefixed_cand("Will Harbor open on or before June 30, 2030?", "By"))
+    assert f_q_oobb["card"]["preview_rows"][0] == {"label": "Will Harbor open on or before June 30, 2030? · By June 30, 2030", "percent": 32}
+    assert c_q_oobb["card"]["preview_rows"] == f_q_oobb["card"]["preview_rows"]
+
+    f_q_pt, c_q_pt = _convert_full_and_cached(_prefixed_cand("Will Harbor open prior to June 30, 2030?", "Prior to"))
+    assert f_q_pt["card"]["preview_rows"][0] == {"label": "Will Harbor open prior to June 30, 2030? · Prior to June 30, 2030", "percent": 32}
+    assert c_q_pt["card"]["preview_rows"] == f_q_pt["card"]["preview_rows"]
 
     # 16 monthly dates: repeat in next year sits past [:12] cut, but duplicate_date_month_days catches it before truncation.
     from app.utils.discover_card_archetypes import classify_discover_card_archetype

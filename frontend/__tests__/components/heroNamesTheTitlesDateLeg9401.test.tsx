@@ -337,6 +337,11 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     };
     expect(renderCompact(makePrefixed("Will Harbor open by June 30, 2030?", "On or before"))).toContain("32%");
     expect(renderCompact(makePrefixed("Will Harbor open before June 30, 2030?", "Prior to"))).toContain("32%");
+    expect(renderCompact(makePrefixed("Will Harbor open on or before June 30, 2030?", "On or before"))).toContain("32%");
+    expect(renderCompact(makePrefixed("Will Harbor open on or before June 30, 2030?", "By"))).toContain("32%");
+    expect(renderCompact(makePrefixed("Will Harbor open on or before June 30, 2030?", "Before"))).not.toContain("32%");
+    expect(renderCompact(makePrefixed("Will Harbor open prior to June 30, 2030?", "Prior to"))).toContain("32%");
+    expect(renderCompact(makePrefixed("Will Harbor open prior to June 30, 2031?", "Prior to"))).not.toContain("71%");
     expect(renderCompact(makePrefixed("Will Harbor open by June 30, 2030?", "Prior to"))).not.toContain("71%");
     expect(renderCompact(makePrefixed("Will Harbor open by June 30, 2035?", "On or before"))).not.toContain("71%");
 

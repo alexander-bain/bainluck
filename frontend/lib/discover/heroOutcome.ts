@@ -118,7 +118,7 @@ export function negates(negative: HeroCandidate, affirmative: HeroCandidate): bo
  * reading "September 30" is not a title we can resolve.
  */
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
-const TITLE_DEADLINE = new RegExp(`\\b(by|before|through)\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
+const TITLE_DEADLINE = new RegExp(`\\b(on\\s+or\\s+before|prior\\s+to|before|by|through)\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
 const OUTCOME_DATE = new RegExp(`^\\s*(?:(on\\s+or\\s+before|prior\\s+to|before|by|through)\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?\\s*$`, "i");
 const INCLUSIVE_QUALIFIERS = new Set(["by", "on or before", "through"]);
 const STRICT_QUALIFIERS = new Set(["before", "prior to"]);
@@ -147,7 +147,7 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
 ): { leg: T | undefined; unresolvedExplicitYear: boolean; ambiguous: boolean } {
   const named = TITLE_DEADLINE.exec(title ?? "");
   if (!named) return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
-  const titlePrep = named[1].toLowerCase();
+  const titlePrep = named[1].trim().toLowerCase().replace(/\s+/g, " ");
   const key = monthDayKey(named[2], named[3]);
   const titleYear = named[4] ? Number(named[4]) : null;
   if (

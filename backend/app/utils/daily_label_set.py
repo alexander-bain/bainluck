@@ -886,7 +886,7 @@ _MONTHS_PATTERN = (
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
 _TITLE_DEADLINE_RE = re.compile(
-    rf"\b(by|before|through)\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
+    rf"\b(on\s+or\s+before|prior\s+to|before|by|through)\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
     re.IGNORECASE,
 )
 _OUTCOME_DATE_RE = re.compile(
@@ -962,7 +962,7 @@ def _title_named_date_leg(
                     continue
                 seen_keys.add(p_key)
                 candidates.append({"name": p_label, "probability": pt.get("probability")})
-    title_prep = named.group(1).lower()
+    title_prep = " ".join(named.group(1).lower().split())
     key = _month_day_key(named.group(2), named.group(3))
     title_year = int(named.group(4)) if named.group(4) else None
     dup_md_raw = discover_card.get("duplicate_date_month_days") if isinstance(discover_card, Mapping) else None
