@@ -260,14 +260,7 @@ export default function SportHubPage() {
                 const tournament = sportSlug === "golf" ? findGolfTournament(event.name) : undefined;
 
                 if (tournament && tournament.golfers && tournament.golfers.length > 0) {
-                  const slug = tournament.slug || tournament.key.replace(/_/g, "-");
-                  return (
-                    <TournamentCard
-                      key={event.name}
-                      tournament={tournament}
-                      href={`/sport/${sportSlug}/pga/${slug}`}
-                    />
-                  );
+                  return <TournamentCard key={event.name} tournament={tournament} />;
                 }
 
                 // The hub, the market we hold, or the honest empty card —

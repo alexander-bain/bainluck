@@ -1,6 +1,7 @@
 import { outcomeRowVerdict } from "@/components/futures/OutcomeRow";
 import type { GameMarketsResponse } from "@/lib/api";
 import { renderedPercent } from "@/lib/renderedPercent";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 type Matchup = NonNullable<GameMarketsResponse["matchups"]>[number];
 
@@ -83,8 +84,8 @@ export default function MatchupOutcomes({
                   }}
                 />
               </div>
-              <span className={`text-xs font-bold tabular-nums w-10 text-right ${isLeader ? "text-text-primary" : "text-text-muted"}`}>
-                {pct}%
+              <span className={`text-xs font-bold tabular-nums w-11 text-right ${isLeader ? "text-text-primary" : "text-text-muted"}`}>
+                {formatProbabilityPercent(outcome.probability, { rendered: pct })}
               </span>
             </div>
           );

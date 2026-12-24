@@ -447,7 +447,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
       })()}
 
       {!isLoading && !marketsError && !hasInvalidBrowsePayload && allItems.length === 0 && (
-        <p className="text-xs text-text-muted py-4 text-center">No markets found</p>
+        <p className="text-xs text-text-secondary py-4 text-center">No markets found</p>
       )}
 
       {data?.has_more && !hasInvalidBrowsePayload && !isLoading && (

@@ -17,6 +17,7 @@
  */
 
 import type { RoundName } from "./bracket";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 export type PriceState = "live" | "stale" | "dark";
 
@@ -285,7 +286,7 @@ export function propIncompleteComparison(
 
 export function formatPropProbability(probability: number | null): string {
   if (probability === null || !Number.isFinite(probability)) return "—";
-  return `${Math.round(probability * 100)}%`;
+  return formatProbabilityPercent(probability, { rendered: Math.round(probability * 100) });
 }
 
 /** How many outcomes a field card ranks. Only these contribute to liveness. */

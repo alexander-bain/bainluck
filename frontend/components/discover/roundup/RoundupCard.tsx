@@ -26,7 +26,7 @@ import {
 } from "@/lib/machineryProposals";
 import { admitCollectionRef, rememberThemeCollectionReturn } from "../shared";
 import { RoundupHeader } from "./RoundupHeader";
-import { RoundupRow } from "./RoundupRow";
+import { RoundupResult, RoundupRow } from "./RoundupRow";
 
 /**
  * #10357 — the round-up card ("NFL division front-runners"), to Fable's R4
@@ -196,7 +196,11 @@ export function RoundupCard({
   if (!model) return null;
 
   const label = `${model.title}. ${model.rows
-    .map((r) => `${r.label}, ${r.marker === "<" ? "under " : r.marker === ">" ? "over " : ""}${r.digits}%`)
+    .map((r) =>
+      r.settled
+        ? `${r.label}, ${r.settled.result}`
+        : `${r.label}, ${r.marker === "<" ? "under " : r.marker === ">" ? "over " : ""}${r.digits}%`,
+    )
     .join("; ")}.${model.countLine ? ` ${model.countLine}.` : ""} ${model.footer}`;
 
   const innerContent = (
@@ -230,25 +234,31 @@ export function RoundupCard({
                 </div>
                 <div className="mt-2.5">
                   <div className="flex flex-wrap items-baseline justify-between gap-x-1 gap-y-0.5">
-                    <span className="font-mono text-[18px] font-bold leading-[1.15] tracking-[-0.03em] text-text-primary tabular-nums">
-                      {row.marker}
-                      {row.digits}
-                      <small className="ml-px text-[0.6em] font-medium tracking-normal text-text-secondary">%</small>
-                    </span>
+                    {row.settled ? (
+                      <RoundupResult settled={row.settled} />
+                    ) : (
+                      <span className="font-mono text-[18px] font-bold leading-[1.15] tracking-[-0.03em] text-text-primary tabular-nums">
+                        {row.marker}
+                        {row.digits}
+                        <small className="ml-px text-[0.6em] font-medium tracking-normal text-text-secondary">%</small>
+                      </span>
+                    )}
                     {row.rowMark ? (
                       <PriceAgeMark observedAt={row.observedAt} nowMs={now} cadence={row.cadence} scope="row" />
                     ) : null}
                   </div>
-                  <span
-                    className="mt-1.5 block h-[5px] overflow-hidden rounded-[3px] bg-surface-elevated"
-                    aria-hidden="true"
-                  >
-                    <i
-                      className="block h-full min-w-[3px] rounded-r-[3px] bg-[var(--series-1)]"
-                      style={{ width: `${Math.max(0, Math.min(1, row.fill)) * 100}%` }}
-                      data-testid="roundup-row-bar"
-                    />
-                  </span>
+                  {row.settled ? null : (
+                    <span
+                      className="mt-1.5 block h-[5px] overflow-hidden rounded-[3px] bg-surface-elevated"
+                      aria-hidden="true"
+                    >
+                      <i
+                        className="block h-full min-w-[3px] rounded-r-[3px] bg-[var(--series-1)]"
+                        style={{ width: `${Math.max(0, Math.min(1, row.fill)) * 100}%` }}
+                        data-testid="roundup-row-bar"
+                      />
+                    </span>
+                  )}
                 </div>
               </div>
             ))}

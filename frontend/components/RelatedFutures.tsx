@@ -5,7 +5,7 @@ import Link from "next/link";
 import useSWR from "swr";
 import type { RelatedFuture, RelatedFuturesResponse, TeamProgressionResponse } from "@/lib/types";
 import { fetchRelatedFutures, formatProbability } from "@/lib/api";
-import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { NO_READING, formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { disambiguateLabels } from "@/lib/labelDisambiguation";
 import { teamScopedColumnLabel } from "@/lib/teamScopedColumnLabel";
 import { teamShortName, teamShortNames } from "@/lib/teamShortName";
@@ -1018,7 +1018,7 @@ function StatGauge({
         className="text-[13px] font-bold tabular-nums -mt-1.5"
         style={{ color: pct >= 50 ? (teamTextColor(teamColor) || "var(--text-primary)") : "var(--text-muted)" }}
       >
-        {pct}%
+        {formatProbabilityPercent(probability, { rendered: pct })}
       </span>
     </div>
   );
@@ -1637,7 +1637,7 @@ function PlayoffPathPair({
                   }`}
                   style={stage.isDone ? undefined : { color: pct >= 30 ? undefined : "var(--text-muted)" }}
                 >
-                  {stage.isDone ? "done" : `${pct}%`}
+                  {stage.isDone ? "done" : formatProbabilityPercent(stage.probability, { rendered: pct })}
                 </span>
               </Link>
             );
@@ -1846,7 +1846,7 @@ function WinTotalsGauge({
 
       {/* Interesting line callout */}
       <div className="text-[11px] font-extrabold mb-0.5" style={{ color: teamTextColor(teamColor) || "var(--text-primary)" }}>
-        {interestingLine.value}+ wins: {interestingProb}%
+        {interestingLine.value}+ wins: {formatProbabilityPercent(interestingLine.probability, { rendered: interestingProb })}
       </div>
       <div className="text-[9px] text-text-secondary">The interesting line</div>
 
@@ -1862,7 +1862,6 @@ function WinTotalsGauge({
       <div className="flex flex-wrap gap-1 mt-2 justify-center">
         {sorted.map((t) => {
           const isHot = t === interestingLine;
-          const prob = Math.round(t.probability * 100);
           return (
             <span
               key={t.value}
@@ -1872,7 +1871,7 @@ function WinTotalsGauge({
                   : "bg-surface-elevated text-text-muted"
               }`}
             >
-              {t.value}: {prob}%
+              {t.value}: {formatProbabilityPercent(t.probability)}
             </span>
           );
         })}
@@ -2145,7 +2144,6 @@ function MatchupGrid({
               {/* Ranked rows */}
               {sorted.slice(0, 8).map((f, i) => {
                 const prob = f.probability || 0;
-                const pct = Math.round(prob * 100);
                 const barWidth = maxProb > 0 ? (prob / maxProb) * 100 : 0;
                 const isTop = i === 0;
                 const isFaded = prob < 0.05;
@@ -2193,7 +2191,7 @@ function MatchupGrid({
                         isTop ? "text-amber-600 dark:text-amber-400" : isFaded ? "text-text-muted" : ""
                       }`}
                     >
-                      {pct < 1 && prob > 0 ? "<1" : pct}%
+                      {f.probability == null ? NO_READING : formatProbabilityPercent(prob)}
                     </span>
                   </Link>
                 );
@@ -2377,7 +2375,7 @@ function NoveltyScroll({ futures }: { futures: RelatedFuture[] }) {
               </div>
               <div className="flex items-end justify-between mt-auto">
                 <div className="text-[15px] font-black font-mono text-white">
-                  {pct}%
+                  {f.probability == null ? NO_READING : formatProbabilityPercent(f.probability, { rendered: pct })}
                 </div>
                 {/* L2-52: source-name badge removed (blend-only). */}
               </div>
@@ -2926,7 +2924,7 @@ export default function RelatedFutures({
           {/* #14022: until game markets answer, these rows may be about to be replaced
               by the full props section above, so say so instead of drawing them. */}
           {(visibleHomeStatProps.length > 0 || visibleAwayStatProps.length > 0) && (gameMarketsPending ? (
-            <p role="status" className="text-sm text-text-muted mb-3">Loading game props…</p>
+            <p role="status" className="text-sm text-text-secondary mb-3">Loading game props…</p>
           ) : (
             <div className="space-y-4 mb-3">
               {/* #3417: ONE eyebrow for the pair. It sits on the same gate as the

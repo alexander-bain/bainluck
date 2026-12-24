@@ -87,10 +87,11 @@
 
 import type { SettledOutcome } from "./eventOutcome";
 import { isStoredOpeningChance } from "./probabilityEvidence";
-import { awayIsTheComplement } from "./drawPricedWinner";
+import { awayIsTheComplement, sportPricesADraw } from "./drawPricedWinner";
 import { liveClaimIsUnbacked } from "./eventLivePush";
 import { authoritySourceStoppageLabel, authorityStoppageLabel } from "./gameTimeLabel";
 import { formatProbabilityPercent } from "./probabilityDisplay";
+import { renderedBlendPercents } from "./renderedPercent";
 import { servedDuelPercents } from "./servedDuelPercents";
 import {
   hasNoReportedResult,
@@ -110,6 +111,9 @@ export interface EventShareMetaInput {
   commence_time?: string | null;
   hero_probability_source?: string | null;
   hero_settled_result?: string | null;
+  /** The page hero's own pair. @see shareWinChance */
+  hero_probability?: number | null;
+  hero_probability_away?: number | null;
   current_odds?: {
     home_probability?: number | null;
     away_probability?: number | null;
@@ -285,6 +289,44 @@ export function isFinishedForShare(event: EventShareMetaInput): boolean {
  * function has already judged unprintable.
  */
 /**
+ * #14707: the pair a shared link prints, in its words and in its picture.
+ *
+ * The page's hero prints the served blend, `hero_probability`. A link to that
+ * page read `current_odds`, an older capture of the same game, so during a game
+ * a friend could be sent one number and open another. While the server says the
+ * hero IS the blend, the link prints the blend, rounded by the hero's own rule.
+ *
+ * `current_odds` still answers everywhere else: an opening line standing in for
+ * a hero, a payload from before the hero was served, and a game that can end
+ * level, where the server sends its three numbers together on that object.
+ */
+export function shareWinChance(event: EventShareMetaInput): {
+  away: number | null | undefined;
+  home: number | null | undefined;
+  awayRendered: number | null | undefined;
+  homeRendered: number | null | undefined;
+} {
+  const home = event.hero_probability;
+  if (
+    event.hero_probability_source === "blend" &&
+    typeof home === "number" &&
+    Number.isFinite(home) &&
+    !sportPricesADraw(event.sport_key || event.sport)
+  ) {
+    const served = event.hero_probability_away;
+    const away = typeof served === "number" && Number.isFinite(served) ? served : 1 - home;
+    const [awayRendered, homeRendered] = renderedBlendPercents(away, home);
+    return { away, home, awayRendered, homeRendered };
+  }
+  return {
+    away: event.current_odds?.away_probability,
+    home: event.current_odds?.home_probability,
+    awayRendered: event.current_odds?.away_rendered_percent,
+    homeRendered: event.current_odds?.home_rendered_percent,
+  };
+}
+
+/**
  * Returns the two formatted percents TOGETHER or `null`, using the same served
  * pair / `renderedDuelPercents` rule (`servedDuelPercents` +
  * `formatProbabilityPercent`) as the game page hero and share card so a
@@ -295,8 +337,9 @@ export function shareForecastPercents(
   event: EventShareMetaInput,
 ): { away: string; home: string } | null {
   if (isStoredOpeningChance(event)) return null;
-  const awayProb = event.current_odds?.away_probability;
-  const homeProb = event.current_odds?.home_probability;
+  const chance = shareWinChance(event);
+  const awayProb = chance.away;
+  const homeProb = chance.home;
   if (
     typeof awayProb !== "number" ||
     typeof homeProb !== "number" ||
@@ -310,8 +353,8 @@ export function shareForecastPercents(
   const [awayRendered, homeRendered] = servedDuelPercents(
     awayProb,
     homeProb,
-    event.current_odds?.away_rendered_percent,
-    event.current_odds?.home_rendered_percent,
+    chance.awayRendered,
+    chance.homeRendered,
   );
   if (awayRendered === null || homeRendered === null) return null;
   return {
@@ -381,8 +424,7 @@ export function shareForecastPercents(
  */
 export function hasNoPriceForShare(event: EventShareMetaInput): boolean {
   if (isStoredOpeningChance(event)) return true;
-  const away = event.current_odds?.away_probability;
-  const home = event.current_odds?.home_probability;
+  const { away, home } = shareWinChance(event);
 
   // The home half is what the slot is anchored on. No home number, no forecast.
   if (typeof home !== "number" || Number.isNaN(home)) return true;

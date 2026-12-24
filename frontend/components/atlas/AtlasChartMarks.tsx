@@ -110,7 +110,7 @@ export function AtlasChartMarkKey({
           </span>
         </span>
       )}
-      <span className="text-text-muted">
+      <span className="text-text-secondary">
         Tap any reading for exact time
       </span>
     </div>

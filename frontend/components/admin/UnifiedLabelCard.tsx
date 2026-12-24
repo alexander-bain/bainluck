@@ -4,7 +4,7 @@ import { useState } from "react";
 import { VerdictCircleMark } from "@/app/guess/CardReveal";
 import { QuietFillPercentBox } from "@/components/discover/QuietFillPercentBox";
 import { formatDeclaredOrInstantDate } from "@/lib/gameTimeLabel";
-import { BELOW_ONE_PERCENT } from "@/lib/probabilityDisplay";
+import { BELOW_ONE_PERCENT, ABOVE_NINETY_NINE_PERCENT } from "@/lib/probabilityDisplay";
 import {
   type ClaimTruthCardData,
   type ComparePairCardData,
@@ -138,7 +138,9 @@ function categoryTopBorder(category: string): string {
 }
 
 function formatCardPercent(percent: number): string {
-  return percent < 1 ? BELOW_ONE_PERCENT : `${percent}%`;
+  // The set holds open markets, so neither end is an answer yet (#14703).
+  if (percent < 1) return BELOW_ONE_PERCENT;
+  return percent >= 100 ? ABOVE_NINETY_NINE_PERCENT : `${percent}%`;
 }
 
 export default function UnifiedLabelCard({

@@ -8,6 +8,7 @@ import { flattenFeedBundles } from "@/lib/feedSections";
 import { formatProbability } from "@/lib/api";
 import { servedDuelPercents } from "@/lib/servedDuelPercents";
 import { formatMovementPoints, formatProbabilityPercent, isRenderedMove } from "@/lib/probabilityDisplay";
+import { SettledMark } from "@/components/SettledOutcomeMark";
 import { headlineEchoesReason } from "@/lib/headlineEcho";
 // `servedDuelPercents` for the CURRENT line (LAT-P120: prefer the server's own
 // rendered pair when it publishes one); `renderedDuelPercents` for the OPENING
@@ -945,7 +946,7 @@ function EventFeedCard({
               </span>
             )}
             {isFinished && (
-              <span className="bg-surface-elevated text-text-muted px-1.5 py-0.5 rounded text-[11px] font-semibold flex-shrink-0">
+              <span className="bg-surface-elevated text-text-secondary-strong px-1.5 py-0.5 rounded text-[11px] font-semibold flex-shrink-0">
                 FINAL
               </span>
             )}
@@ -969,7 +970,7 @@ function EventFeedCard({
               personalizationReasons={item.personalization_reasons}
             />
             {leagueName && (
-              <span className="text-[11px] text-text-muted tracking-wide truncate">
+              <span className="text-[11px] text-text-secondary tracking-wide truncate">
                 {sportEmoji && <span className="mr-0.5">{sportEmoji}</span>}
                 {leagueName}
               </span>
@@ -983,7 +984,7 @@ function EventFeedCard({
             const stoppage = calledOffStoppage ?? sourceStoppage;
             const statusNode = isSuspended ? (
               <span
-                className={`text-[11px] text-text-muted font-medium text-right leading-tight ${
+                className={`text-[11px] text-text-secondary font-medium text-right leading-tight ${
                   pin ? "min-w-0" : "max-w-[46%]"
                 }`}
                 data-venue-settled={venueSettledSentence ? "true" : undefined}
@@ -1025,7 +1026,7 @@ function EventFeedCard({
                 {gameTime}
               </span>
             ) : finishedTime ? (
-              <span className="text-[11px] text-text-muted font-medium flex-shrink-0">
+              <span className="text-[11px] text-text-secondary font-medium flex-shrink-0">
                 {finishedTime}
               </span>
             ) : null;
@@ -1072,7 +1073,7 @@ function EventFeedCard({
                 sportKey={data.sport}
                 className={`text-sm truncate hover:underline ${
                   isFinished
-                    ? (awayWon ? "font-semibold text-text-primary" : "text-text-muted")
+                    ? (awayWon ? "font-semibold text-text-primary" : "text-text-secondary")
                     : `font-medium ${displayAwayProb !== null && displayAwayProb >= 0.5 ? "text-text-primary" : "text-text-secondary"}`
                 }`}
               />
@@ -1096,7 +1097,7 @@ function EventFeedCard({
                   data.sport,
                 ) && (
                 <span
-                  className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
+                  className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-secondary"
                   data-testid="feed-card-prematch-away"
                   data-prematch={prematch.awayProbability}
                   data-prematch-source={prematch.source}
@@ -1116,13 +1117,13 @@ function EventFeedCard({
                 sportKey={data.sport}
                 className={`text-sm truncate hover:underline ${
                   isFinished
-                    ? (homeWon ? "font-semibold text-text-primary" : "text-text-muted")
+                    ? (homeWon ? "font-semibold text-text-primary" : "text-text-secondary")
                     : `font-medium ${displayHomeProb !== null && displayHomeProb >= 0.5 ? "text-text-primary" : "text-text-secondary"}`
                 }`}
               />
               {prematch && prematch.homePercent !== null && (
                 <span
-                  className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
+                  className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-secondary"
                   data-testid="feed-card-prematch-home"
                   data-prematch={prematch.homeProbability}
                   data-prematch-source={prematch.source}
@@ -1137,18 +1138,18 @@ function EventFeedCard({
             {hasExplicitThreeWayCurrent && (
               <div className="flex items-center gap-1.5 mt-0.5" data-testid="feed-card-draw-row">
                 <span className="w-5 flex-shrink-0" aria-hidden="true" />
-                <span className="text-xs font-medium text-text-muted">Draw</span>
+                <span className="text-xs font-medium text-text-secondary">Draw</span>
               </div>
             )}
             {isFinished && sportPricesADraw(data.sport) && (prematchDrawPct !== null || isDrawFinal) && (
               <div className="flex items-center gap-1.5 mt-0.5" data-testid="feed-card-draw-row">
                 <span className="w-5 flex-shrink-0" aria-hidden="true" />
-                <span className={`text-xs ${isDrawFinal ? "font-semibold text-text-primary" : "text-text-muted"}`}>
+                <span className={`text-xs ${isDrawFinal ? "font-semibold text-text-primary" : "text-text-secondary"}`}>
                   Draw
                 </span>
                 {prematchDrawPct !== null && (
                   <span
-                    className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
+                    className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-secondary"
                     data-testid="feed-card-prematch-draw"
                     data-prematch={rawPrematchDraw ?? undefined}
                     data-prematch-source={prematch?.source}
@@ -1193,17 +1194,17 @@ function EventFeedCard({
                   <span aria-hidden="true">&nbsp;</span>
                 </div>
               ) : (
-                <div className={`font-mono text-sm font-bold mb-0.5 ${displayAwayProb! >= 0.5 ? "text-text-primary" : "text-text-muted"}`}>
+                <div className={`font-mono text-sm font-bold mb-0.5 ${displayAwayProb! >= 0.5 ? "text-text-primary" : "text-text-secondary"}`}>
                   {formatProbability(displayAwayProb, { rendered: chipAwayPct })}
                 </div>
               )}
               {/* Home prob */}
-              <div className={`font-mono text-sm font-bold ${displayHomeProb >= 0.5 ? "text-text-primary" : "text-text-muted"}`}>
+              <div className={`font-mono text-sm font-bold ${displayHomeProb >= 0.5 ? "text-text-primary" : "text-text-secondary"}`}>
                 {formatProbability(displayHomeProb, { rendered: chipHomePct })}
               </div>
               {hasExplicitThreeWayCurrent && (
                 <div
-                  className="font-mono text-sm font-bold mt-0.5 text-text-muted"
+                  className="font-mono text-sm font-bold mt-0.5 text-text-secondary"
                   data-testid="feed-card-draw-prob"
                 >
                   {formatProbability(rawCurrentDraw, { rendered: drawPct })}
@@ -1217,10 +1218,10 @@ function EventFeedCard({
               this card already had, moved. */}
           {isFinished && (data.away_score != null || data.home_score != null) && (
             <div className="flex-shrink-0 text-right" data-testid="feed-card-final-score">
-              <div className={`font-mono text-sm mb-0.5 ${awayWon ? "font-bold text-text-primary" : "text-text-muted"}`}>
+              <div className={`font-mono text-sm mb-0.5 ${awayWon ? "font-bold text-text-primary" : "text-text-secondary"}`}>
                 {data.away_score ?? "—"}
               </div>
-              <div className={`font-mono text-sm ${homeWon ? "font-bold text-text-primary" : "text-text-muted"}`}>
+              <div className={`font-mono text-sm ${homeWon ? "font-bold text-text-primary" : "text-text-secondary"}`}>
                 {data.home_score ?? "—"}
               </div>
               {sportPricesADraw(data.sport) && (prematchDrawPct !== null || isDrawFinal) && (
@@ -1233,12 +1234,12 @@ function EventFeedCard({
         </div>
 
         {!isFinished && !isSuspended && displayHomeProb !== null && awayWithheld && (
-          <p className="mt-1 text-[11px] text-text-muted" data-testid="feed-card-away-withheld-note">
+          <p className="mt-1 text-[11px] text-text-secondary" data-testid="feed-card-away-withheld-note">
             {unavailableLabel250A}
           </p>
         )}
         {!isFinished && !isSuspended && displayHomeProb === null && (
-          <p className="mt-1.5 text-[11px] text-text-muted" data-testid="feed-card-prob-unavailable">
+          <p className="mt-1.5 text-[11px] text-text-secondary" data-testid="feed-card-prob-unavailable">
             {unavailableLabel250A}
           </p>
         )}
@@ -1357,7 +1358,7 @@ function EventFeedCard({
                   and saying it twice on one card is noise. */}
               {prematch?.label && (
                 <span
-                  className="text-[11px] text-text-muted flex-shrink-0"
+                  className="text-[11px] text-text-secondary flex-shrink-0"
                   data-testid="feed-card-prematch-label"
                   data-prematch-source={prematch.source}
                 >
@@ -1497,6 +1498,10 @@ function FuturesFeedCard({
   // how the two surfaces would have drifted back apart. Same slice (leader-first,
   // 3) and therefore the same answer as the inline form it replaces.
   const heroPercent = renderedLeaderPercent(data.top_outcomes, leader);
+  // A market that is over prints its result, not a number (#14704). Only when the
+  // named winner is one of these rows: otherwise every row would read "Lost".
+  const winnerRow =
+    data.resolved && data.top_outcomes?.some((o) => o.name === data.winner) ? data.winner : null;
 
   // Category emoji
   const catKey = data.llm_sport_category ?? "";
@@ -1610,7 +1615,7 @@ function FuturesFeedCard({
         <div className="flex items-center justify-between gap-2 mb-2">
           <div className="flex items-center gap-1.5 min-w-0">
             {data.resolved && (
-              <span className="bg-surface-elevated text-text-muted px-1.5 py-0.5 rounded text-[11px] font-semibold flex-shrink-0">
+              <span className="bg-surface-elevated text-text-secondary-strong px-1.5 py-0.5 rounded text-[11px] font-semibold flex-shrink-0">
                 RESOLVED
               </span>
             )}
@@ -1662,7 +1667,7 @@ function FuturesFeedCard({
                 yields to it rather than both being cut: the emoji already carries the
                 category, and on /sports the league chips at the top of the page have
                 filtered by it anyway. Same priority order as #4244, one step down. */}
-            <span className="text-[11px] text-text-muted tracking-wide min-w-0 truncate">
+            <span className="text-[11px] text-text-secondary tracking-wide min-w-0 truncate">
               <span className={showHeadlinePill ? undefined : "mr-0.5"}>{catEmoji}</span>
               {showHeadlinePill ? null : catName}
             </span>
@@ -1670,7 +1675,7 @@ function FuturesFeedCard({
 
           <div className="flex items-center gap-1.5 flex-shrink-0">
             {resolvesText && (
-              <span className="text-[11px] text-text-muted">
+              <span className="text-[11px] text-text-secondary">
                 {resolvesText}
               </span>
             )}
@@ -1715,9 +1720,9 @@ function FuturesFeedCard({
                   <span key={i} className="text-xs text-text-secondary">
                     <span className="font-medium text-text-primary">{mo.name}</span>
                     {mo.probability !== null && (
-                      <span className="ml-1 font-mono text-text-muted">
+                      <span className="ml-1 font-mono text-text-secondary">
                         {mo.rank != null && `#${mo.rank} \u00B7 `}
-                        {Math.round(mo.probability * 100)}%
+                        {winnerRow ? <SettledMark won={mo.name === winnerRow} /> : formatProbabilityPercent(mo.probability)}
                       </span>
                     )}
                   </span>
@@ -1735,7 +1740,7 @@ function FuturesFeedCard({
                   summing to 0.99 shows 57% here and 58% one line down. Same
                   `{ rendered }` channel the event card already uses. */}
               <div className="font-mono text-sm font-bold text-text-primary">
-                {formatProbability(leaderProb, { rendered: heroPercent })}
+                {winnerRow ? <SettledMark won={leader.name === winnerRow} /> : formatProbability(leaderProb, { rendered: heroPercent })}
               </div>
               {/* #4245, second half — `truncate` was on this FLEX container, and that
                   never ellipsises. text-overflow applies to the box that owns the text;
@@ -1752,7 +1757,7 @@ function FuturesFeedCard({
                   happens at the END and prints an ellipsis; the cap rises 100 -> 130px so
                   the common case is not cut at all. The main row's other half is
                   `line-clamp-2`, so the 30px comes out of a title that reflows. */}
-              <div className="flex items-center justify-end gap-1 text-[11px] text-text-muted min-w-0 max-w-[130px]">
+              <div className="flex items-center justify-end gap-1 text-[11px] text-text-secondary min-w-0 max-w-[130px]">
                 {collectionCard
                   ? leader && isPersonOutcomeName(leader.name) && (
                       <EntityImage
@@ -1839,6 +1844,7 @@ function FuturesFeedCard({
                       on every card is the same instrument, and the name takes
                       what is left. */}
                   <div
+                    hidden={winnerRow != null}
                     className="w-28 sm:w-44 shrink-0 h-1.5 rounded-full bg-surface-border overflow-hidden"
                     role="progressbar"
                     aria-valuenow={renderedPercent(row.probability) ?? undefined}
@@ -1852,7 +1858,7 @@ function FuturesFeedCard({
                     />
                   </div>
                   <span className="font-mono tabular-nums text-[11px] font-bold text-text-primary w-8 text-right">
-                    {pct}
+                    {winnerRow ? <SettledMark won={row.label === winnerRow} /> : pct}
                   </span>
                 </div>
               );
@@ -1863,7 +1869,7 @@ function FuturesFeedCard({
             {boardRemainder && (
               <div
                 data-row="field-remainder"
-                className="flex items-center text-[11px] text-text-muted"
+                className="flex items-center text-[11px] text-text-secondary"
               >
                 <span className="truncate font-medium">{boardRemainder}</span>
               </div>
@@ -1900,7 +1906,7 @@ function FuturesFeedCard({
                 >
                   {outcome.name}
                 </span>
-                <div className="w-28 sm:w-44 shrink-0 h-1.5 rounded-full bg-surface-border overflow-hidden" role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100} aria-label={`${outcome.name} probability`}>
+                <div hidden={winnerRow != null} className="w-28 sm:w-44 shrink-0 h-1.5 rounded-full bg-surface-border overflow-hidden" role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100} aria-label={`${outcome.name} probability`}>
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${isFavoriteRow ? "bg-accent-brand" : "bg-text-muted/30"}`}
                     style={{ width: `${(outcome.probability ?? 0) * 100}%` }}
@@ -1908,7 +1914,7 @@ function FuturesFeedCard({
                 </div>
                 {pct !== null && pct !== undefined && (
                   <span className="font-mono tabular-nums text-[11px] font-bold text-text-primary w-8 text-right">
-                    {pct}%
+                    {winnerRow ? <SettledMark won={outcome.name === winnerRow} /> : formatProbabilityPercent(outcome.probability ?? pct / 100, { rendered: pct })}
                   </span>
                 )}
               </div>
@@ -1916,7 +1922,7 @@ function FuturesFeedCard({
             })}
             {sumExplanation && (
               <p
-                className="text-[10px] text-text-muted leading-relaxed pt-0.5"
+                className="text-[10px] text-text-secondary leading-relaxed pt-0.5"
                 data-testid="card-sum-explanation"
               >
                 {sumExplanation}
@@ -2017,7 +2023,7 @@ function ConceptFeedCard({ item, data }: { item: FeedItem; data: FeedConceptData
                 hardcoded 🥊, which printed "🥊 CYCLING" over the Vuelta on
                 /sports Live Now. An unmapped domain renders its label alone —
                 no glyph is better than the wrong sport. */}
-            <span className="text-[11px] text-text-muted tracking-wide truncate">
+            <span className="text-[11px] text-text-secondary tracking-wide truncate">
               {conceptDomainEmoji(data.domain) && (
                 <span className="mr-0.5" aria-hidden>
                   {conceptDomainEmoji(data.domain)}
@@ -2078,7 +2084,7 @@ function ConceptFeedCard({ item, data }: { item: FeedItem; data: FeedConceptData
                 {bout.sides[1].percent}%
               </span>
             </div>
-            <p className="text-[11px] text-text-muted mt-1">
+            <p className="text-[11px] text-text-secondary mt-1">
               {[bout.dateLabel, item.reason].filter(Boolean).join(" · ")}
             </p>
           </>
@@ -2094,7 +2100,7 @@ function ConceptFeedCard({ item, data }: { item: FeedItem; data: FeedConceptData
               {leader.name}
             </span>
             <span className="bg-accent-brand/15 text-accent-brand px-1.5 py-0.5 rounded text-[10px] font-bold flex-shrink-0">
-              {Math.round(leader.probability * 100)}%
+              {formatProbabilityPercent(leader.probability)}
             </span>
             {movementLabel && (
               <span className="text-[11px] font-bold text-text-secondary flex-shrink-0">
@@ -2102,7 +2108,7 @@ function ConceptFeedCard({ item, data }: { item: FeedItem; data: FeedConceptData
               </span>
             )}
             {typeof leader.field_size === "number" && leader.field_size > 2 && (
-              <span className="text-[11px] text-text-muted flex-shrink-0">
+              <span className="text-[11px] text-text-secondary flex-shrink-0">
                 of {leader.field_size}
               </span>
             )}

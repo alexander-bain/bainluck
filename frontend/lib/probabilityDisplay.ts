@@ -171,6 +171,40 @@ export function formatProbabilityPercent(
   return joinParts(probabilityParts(prob, options));
 }
 
+/**
+ * A percent on the 0–100 scale (#14703).
+ *
+ * The category pages (/economics, /entertainment, /politics) are served
+ * percents with a decimal, not probabilities. Each of them wrote its own
+ * `Math.round(prob)` and a `%`, so 0.2 printed `0%` and 99.8 printed `100%`:
+ * the boundary rule above, broken in every copy. `rendered` is the integer the
+ * card has already decided, when it has one.
+ */
+export function servedPercentParts(percent: number, rendered?: number | null): ProbabilityParts {
+  return probabilityParts(percent / 100, { rendered });
+}
+
+/** `servedPercentParts` as one string. */
+export function formatServedPercent(percent: number, rendered?: number | null): string {
+  return joinParts(servedPercentParts(percent, rendered));
+}
+
+/**
+ * The one-decimal spelling a few boards keep (the golf cards, the chart's ranked
+ * list). The same rule, a decimal finer: 0.04 reads `<0.1%`, never `0.0%`, and
+ * 99.96 reads `>99.9%`, never `100.0%`. An exact 0 or 100 prints as it is.
+ */
+export function oneDecimalPercentParts(percent: number): ProbabilityParts {
+  if (percent > 0 && percent < 0.05) return { marker: "<", digits: "0.1" };
+  if (percent < 100 && percent >= 99.95) return { marker: ">", digits: "99.9" };
+  return { marker: null, digits: percent.toFixed(1) };
+}
+
+/** `oneDecimalPercentParts` as one string. */
+export function formatOneDecimalPercent(percent: number): string {
+  return joinParts(oneDecimalPercentParts(percent));
+}
+
 /** Grouped rows carry a legacy integer and may carry the unfloored allocation. */
 export function formatGroupedProbability(row: {
   probability?: unknown;

@@ -294,7 +294,7 @@ function Menu({
             <span className="text-4xl">{active.emoji}</span>
             <div>
               <div className="text-xl font-black text-text-primary">Hi, {active.name}!</div>
-              <div className="text-xs text-text-muted" role="status" aria-live="polite">
+              <div className="text-xs text-text-secondary" role="status" aria-live="polite">
                 {poolStatus === "loading" && poolCount === 0
                   ? "Loading cards…"
                   : poolStatus === "error" && poolCount === 0

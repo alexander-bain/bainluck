@@ -8,6 +8,7 @@ import {
   formatOpenShareProbability,
 } from "@/lib/share";
 import { tournamentEventKey, eventPath } from "@/lib/eventKey";
+import { isTournamentDecided } from "@/lib/tournamentLive";
 import { formatTournamentTimingLabel } from "@/lib/gameTimeLabel";
 import { toAcronymSafeKeepingCase } from "@/lib/titleCase";
 import { resolveDiscoverAuxiliaryVisual } from "@/lib/discover/discoverEntityVisual";
@@ -55,13 +56,16 @@ export function TournamentCard({ data, liked, setLiked, onDismiss, onDetailClick
   // L2-159 / #235 Item 4: just-settled marquee tournament (T+36h WHAT-HIT window)
   // leads result-first — the leader is the CHAMPION, live movement is suppressed,
   // settled-means-settled grammar ("cards show results").
-  const whatHit = data.marquee_whathit === true;
+  // #14704: a tournament the server has named a champion for is decided too, and
+  // its result is that champion, not whoever the last prices put first.
+  const whatHit = isTournamentDecided(data);
+  const winnerName = data.champion || leader?.name || null;
   const shareText = buildMarketShareSentence({
     name: title,
     leaderName: leader?.name ?? null,
     percent: leaderProbability,
     resolved: whatHit,
-    winner: whatHit ? leader?.name ?? null : null,
+    winner: whatHit ? winnerName : null,
   });
   // L2-65: route into the event concept page (/event/[key]) — the richer surface
   // (race chart + leaderboard + matchups) — falling back to the sport page.
@@ -114,16 +118,16 @@ export function TournamentCard({ data, liked, setLiked, onDismiss, onDetailClick
         {whatHit && (
           <div className={`absolute top-3 ${dismissCornerBadge(onDismiss)} bg-white/20 text-white text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full`}>🏁 Final</div>
         )}
-        {leader && (
+        {(leader || (whatHit && winnerName)) && (
           <>
-            {whatHit ? (
+            {whatHit || !leader ? (
               <>
-                <div className="text-white text-2xl font-black tracking-tight drop-shadow-lg text-center px-4">{leader.name}</div>
+                <div className="text-white text-2xl font-black tracking-tight drop-shadow-lg text-center px-4">{winnerName}</div>
                 <div className="mt-1.5 bg-white/20 text-white text-[11px] font-bold uppercase tracking-wider px-3 py-1 rounded-full">Champion · Won</div>
               </>
             ) : (
               <>
-                <AnimatedProbability value={leader.rendered_percent ?? Math.round((leader.probability ?? 0) * 100)} className="text-5xl font-black text-white tabular-nums drop-shadow-lg" />
+                <AnimatedProbability value={leader.rendered_percent ?? Math.round((leader.probability ?? 0) * 100)} probability={leader.probability} className="text-5xl font-black text-white tabular-nums drop-shadow-lg" />
                 <div className="text-white/70 text-sm mt-1">{leader.name}</div>
                 {/* #7226 — this badge's own accessible label is "Up N points in
                     the last 24h", so it may only render when the server says

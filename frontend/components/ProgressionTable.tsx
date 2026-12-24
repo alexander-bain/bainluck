@@ -10,6 +10,7 @@
 
 import { motion } from "@/components/motion";
 import { fadeIn } from "@/lib/animations";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 interface ProgressionOutcome {
   id: number;
@@ -70,7 +71,6 @@ export default function ProgressionTable({
         {markets.map((market, idx) => {
           const topOutcome = market.outcomes[0];
           const prob = topOutcome?.probability ?? 0;
-          const pct = (prob * 100).toFixed(0);
 
           return (
             <div
@@ -102,7 +102,7 @@ export default function ProgressionTable({
                       {topOutcome.name}
                     </div>
                     <div className="text-xs font-mono text-[var(--text-secondary)]">
-                      {pct}%
+                      {formatProbabilityPercent(prob)}
                     </div>
                   </div>
                 ) : (

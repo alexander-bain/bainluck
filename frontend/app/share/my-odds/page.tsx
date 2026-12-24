@@ -9,6 +9,7 @@ import { PROBABILITY_SOURCE_LIST } from "@/lib/probabilitySourceCopy";
 import type { TeamFutureItem } from "@/lib/types";
 import { SkeletonGrid } from "@/components/SkeletonCard";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 export default function SharedMyOddsPage() {
   return (
@@ -163,7 +164,7 @@ function SharedMyOddsContent() {
 function SharedFutureRow({ item }: { item: TeamFutureItem }) {
   const prob = item.probability;
   const change = item.probability_change_24h;
-  const probStr = prob !== null ? `${Math.round(prob * 100)}%` : "-";
+  const probStr = prob !== null ? formatProbabilityPercent(prob) : "-";
 
   let changeStr = "";
   let changeColor = "text-text-muted";

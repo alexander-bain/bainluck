@@ -20,6 +20,7 @@ import {
 import { eventPath } from "@/lib/eventKey";
 import type { FeedConceptData } from "@/lib/types";
 import { conceptHeadlineBout } from "@/lib/eventConceptDisplay";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { resolveDiscoverAuxiliaryVisual } from "@/lib/discover/discoverEntityVisual";
 import { DismissBtn, ActionBar, dismissCornerBadge } from "./shared";
 import { conceptDomainLabel, formatConceptMovement } from "./utils";
@@ -239,7 +240,7 @@ export function ConceptCard({
                     "%" into a child span, which would break both the reading and
                     every `toContain("75%")` assertion on this card. */}
                 <div className="text-white text-5xl font-black tabular-nums tracking-tight drop-shadow-lg">
-                  {Math.round(leader.probability * 100)}%
+                  {formatProbabilityPercent(leader.probability)}
                 </div>
                 <div className="mt-1 flex items-center justify-center flex-wrap gap-1.5">
                   <span className="text-white text-sm font-bold drop-shadow">

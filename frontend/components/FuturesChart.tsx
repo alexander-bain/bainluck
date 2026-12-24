@@ -1337,7 +1337,7 @@ export function FuturesChart({
                       {v.name}
                     </span>
                     <span className="text-[11px] font-mono font-bold text-text-primary ml-auto pl-2 flex-shrink-0 whitespace-nowrap">
-                      {Math.round(v.prob * 100)}%
+                      {formatProbabilityPercent(v.prob)}
                     </span>
                   </div>
                 ))}

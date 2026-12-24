@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { resolveMatchupTeamColors, teamTextColor } from "@/lib/teamColors";
 import { teamShortNames } from "@/lib/teamShortName";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 // ── Negative binomial series probability (ported from backend) ──
 
@@ -197,17 +198,17 @@ export default function SeriesProbability({
         {/* Percentage labels inside the bar */}
         <div className="absolute inset-0 flex items-center justify-between px-2">
           <span className="text-xs font-bold font-mono text-white drop-shadow-sm">
-            {homeSeriesPct}%
+            {formatProbabilityPercent(result.homeSeriesProb, { rendered: homeSeriesPct })}
           </span>
           <span className="text-xs font-bold font-mono text-white drop-shadow-sm">
-            {awaySeriesPct}%
+            {formatProbabilityPercent(result.awaySeriesProb, { rendered: awaySeriesPct })}
           </span>
         </div>
       </div>
 
       {/* Context */}
       <p className="text-[10px] text-text-muted mt-2 text-center">
-        Based on {Math.round(homeWinProb * 100)}% game win probability via negative binomial model
+        Based on {formatProbabilityPercent(homeWinProb)} game win probability via negative binomial model
       </p>
     </div>
   );

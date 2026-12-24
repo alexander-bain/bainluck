@@ -7,6 +7,7 @@
 
 import { useState } from "react";
 import { formatProbability } from "@/lib/api";
+import { formatServedPercent } from "@/lib/probabilityDisplay";
 import {
   fieldOrder,
   settledChampion,
@@ -65,7 +66,7 @@ export interface FinishColumnDef {
 
 /** Format a 0–100 point placement probability as a whole-percent, "—" absent. */
 function fmtPts(v: number | null): string {
-  return v == null ? "—" : `${Math.round(v)}%`;
+  return v == null ? "—" : formatServedPercent(v);
 }
 
 /** Colour a placement probability like the win column: confident end bright,

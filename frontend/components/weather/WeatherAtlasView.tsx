@@ -240,7 +240,7 @@ export default function WeatherAtlasView() {
             FEATURED MARKET
           </p>
           {featuredError && !featured ? (
-            <p className="text-sm text-text-muted py-4">Failed to load featured markets</p>
+            <p className="text-sm text-text-secondary py-4">Failed to load featured markets</p>
           ) : featured && ((featured.leader && featured.leader.trim()) || (featured.q && featured.q.trim())) ? (
             <BinaryRow
               meta={{
@@ -277,7 +277,7 @@ export default function WeatherAtlasView() {
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {rainError && !dailyRain ? (
-            <div className="bg-surface-card border border-surface-border rounded-xl p-5 text-sm text-text-muted">
+            <div className="bg-surface-card border border-surface-border rounded-xl p-5 text-sm text-text-secondary">
               Failed to load rain data
             </div>
           ) : dailyRain ? (
@@ -304,7 +304,7 @@ export default function WeatherAtlasView() {
           )}
 
           {rainError && !monthlyRain ? (
-            <div className="bg-surface-card border border-surface-border rounded-xl p-5 text-sm text-text-muted">
+            <div className="bg-surface-card border border-surface-border rounded-xl p-5 text-sm text-text-secondary">
               Failed to load monthly data
             </div>
           ) : monthlyRain ? (
@@ -347,7 +347,7 @@ export default function WeatherAtlasView() {
         </div>
 
         {citiesError && !allCities ? (
-          <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-muted">
+          <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-secondary">
             Failed to load temperature data
           </div>
         ) : !allCities ? (
@@ -410,7 +410,7 @@ export default function WeatherAtlasView() {
         </div>
 
         {eventsError && !eventsPayload ? (
-          <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-muted">
+          <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-secondary">
             Failed to load natural events data
           </div>
         ) : (
@@ -452,7 +452,7 @@ export default function WeatherAtlasView() {
         </div>
 
         {climateError && !climateItems ? (
-          <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-muted">
+          <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-secondary">
             Failed to load climate data
           </div>
         ) : !climateItems ? (
@@ -528,7 +528,7 @@ export default function WeatherAtlasView() {
         </div>
 
         {wildCardsError && !wildCardItems ? (
-          <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-muted">
+          <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-secondary">
             Failed to load wild cards
           </div>
         ) : !wildCardItems ? (

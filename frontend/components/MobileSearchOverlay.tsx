@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { fetchSearchCompletions, fetchTypeahead } from "@/lib/api";
 import type { SearchCompletion, TypeaheadSuggestion } from "@/lib/api";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { buildTeamPageUrl } from "@/lib/teamUrls";
 import { eventPath } from "@/lib/eventKey";
 import { matchCuratedConcepts } from "@/lib/curatedConcepts";
@@ -309,7 +310,8 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
                   return (
                     <div className="text-xs text-text-secondary truncate mt-0.5" data-testid="search-answer">
                       <span className="text-text-primary font-medium">
-                        {leader.name} {outcomePercent(leader)}%
+                        {leader.name}{" "}
+                        {formatProbabilityPercent(leader.probability, { rendered: outcomePercent(leader) })}
                       </span>
                       {isMovementWorthShowing(movement) && (
                         <span className={movement > 0 ? "text-accent-live" : "text-accent-danger"}>
@@ -318,7 +320,8 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
                       )}
                       {second && (
                         <span className="text-text-muted">
-                          {" · "}{second.name} {outcomePercent(second)}%
+                          {" · "}{second.name}{" "}
+                          {formatProbabilityPercent(second.probability, { rendered: outcomePercent(second) })}
                         </span>
                       )}
                     </div>
@@ -344,7 +347,7 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
                           <span className="whitespace-nowrap">
                             {a.label}{" "}
                             <span className="text-text-primary font-medium">
-                              {toPercent(a.probability)}%
+                              {formatProbabilityPercent(a.probability, { rendered: toPercent(a.probability) })}
                             </span>
                           </span>
                         </span>

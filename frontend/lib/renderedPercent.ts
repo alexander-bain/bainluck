@@ -480,6 +480,20 @@ export function renderedComplementPercents(home: number): Array<number | null> {
 }
 
 /**
+ * #14707: the two whole numbers for a served blend (`hero_probability` and its
+ * away side). A side derived as "one minus home" is rounded with its twin; two
+ * independently served sides keep the duel rule. The event page's hero, the
+ * words of a shared link and its picture all ask here, so one game cannot show
+ * two numbers a point apart.
+ */
+export function renderedBlendPercents(away: number, home: number): Array<number | null> {
+  // The server keeps six decimals, so a derived side can differ in the last one.
+  return Math.abs(1 - home - away) < 1e-6
+    ? renderedComplementPercents(home)
+    : renderedDuelPercents(away, home);
+}
+
+/**
  * #13131 / #13597 — mirror `draw_priced_winner.py::rendered_three_way_percents`
  * so a 3-way game card always prints three whole percents summing to 100 even
  * when server `*_rendered_percent` fields are absent.

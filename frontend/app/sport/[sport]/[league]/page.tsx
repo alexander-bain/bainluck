@@ -37,6 +37,7 @@ import { gridCellsToProgression } from "@/lib/gridCellState";
 import { gridSlugToSportKey } from "@/lib/gridSlug";
 import { partitionLeagueMarkets, unreportedRailTitle } from "@/lib/leagueCards";
 import TournamentCard from "@/components/TournamentCard";
+import { isTournamentDecided, isTournamentLive } from "@/lib/tournamentLive";
 import TournamentProgressionTable from "@/components/TournamentProgressionTable";
 import LeagueMarketSection from "@/components/LeagueMarketSection";
 import LeagueBinaryBoard from "@/components/LeagueBinaryBoard";
@@ -155,13 +156,17 @@ function gridToProgression(grid: ChampionshipGridResponse): ProgressionResponse 
 // Helpers
 // ============================================================================
 
+/**
+ * Which list a tournament is filed under. #14704: the card's own deciders
+ * (`lib/tournamentLive`), so a card that says "Final" can never sit under
+ * "Live Now". This used to read the dates alone, and the last day's window
+ * stays open for hours after the winner is known.
+ */
 function tournamentStatus(t: GolfTournament): "live" | "completed" | "upcoming" {
-  const now = new Date();
-  const start = t.start_date ? new Date(t.start_date) : t.commence_time ? new Date(t.commence_time) : null;
+  if (isTournamentDecided(t) || t.schedule_status === "completed") return "completed";
+  if (isTournamentLive(t)) return "live";
   const end = t.resolution_date ? new Date(t.resolution_date) : t.end_date ? new Date(t.end_date) : null;
-
-  if (start && end && now >= start && now <= new Date(end.getTime() + 24 * 3600_000)) return "live";
-  if (end && now > new Date(end.getTime() + 24 * 3600_000)) return "completed";
+  if (end && Date.now() > end.getTime() + 24 * 3600_000) return "completed";
   return "upcoming";
 }
 
@@ -559,7 +564,6 @@ export default function LeagueShowcasePage() {
             <TournamentCard
               tournament={heroTournament}
               leaderboard={leaderboard}
-              href={`/sport/${sportSlug}/${leagueSlug}/${heroTournament.slug || heroTournament.key.replace(/_/g, "-")}`}
             />
           </section>
         )}
@@ -725,7 +729,6 @@ export default function LeagueShowcasePage() {
                   <TournamentCard
                     key={t.key}
                     tournament={t}
-                    href={`/sport/${sportSlug}/${leagueSlug}/${t.slug || t.key.replace(/_/g, "-")}`}
                   />
                 ))}
             </div>
@@ -736,13 +739,12 @@ export default function LeagueShowcasePage() {
         {completedTournaments.length > 0 && (
           <section>
             <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">Recently Completed</h2>
-            <p className="text-text-muted text-sm mb-4">Showing pre-tournament odds</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {completedTournaments.slice(0, 6).map((t: GolfTournament) => (
                 <TournamentCard
                   key={t.key}
                   tournament={t}
-                  href={`/sport/${sportSlug}/${leagueSlug}/${t.slug || t.key.replace(/_/g, "-")}`}
+                  finished
                 />
               ))}
             </div>

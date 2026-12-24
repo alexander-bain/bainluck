@@ -7,7 +7,7 @@ import Link from "next/link";
 import { searchMovie, posterUrl, hasTMDBToken } from "@/lib/tmdb";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { fetchEntertainment, formatProbability } from "@/lib/api";
-import { NO_READING, probabilityParts } from "@/lib/probabilityDisplay";
+import { NO_READING, formatServedPercent, probabilityParts, servedPercentParts } from "@/lib/probabilityDisplay";
 import { renderedDuelPercents } from "@/lib/renderedPercent";
 import { namedPairLabels, twoLegCardPair } from "@/lib/twoLegCardPair";
 import { eventPath } from "@/lib/eventKey";
@@ -314,6 +314,12 @@ function EntProbBar({
   );
 }
 
+/** The number alone, for a cell whose column already says percent: `<1`, `42`, `>99`. */
+function barePercent(percent: number): string {
+  const { marker, digits } = servedPercentParts(percent);
+  return `${marker ?? ""}${digits}`;
+}
+
 function EntHistogram({
   data,
   height = 88,
@@ -350,9 +356,9 @@ function EntHistogram({
               key={i}
               className={isPeak ? s.histBarPeak : s.histBar}
               style={{ height: `${(d.prob / maxV) * 100}%` }}
-              title={`${d.range} · ${Math.round(d.prob * 100)}%`}
+              title={`${d.range} · ${formatServedPercent(d.prob * 100)}`}
             >
-              <span className={s.histVal}>{Math.round(d.prob * 100)}</span>
+              <span className={s.histVal}>{barePercent(d.prob * 100)}</span>
             </div>
           );
         })}
@@ -934,7 +940,7 @@ function StreamingGrid({ markets }: { markets: EntMarketRow[] }) {
                   {m.hook && <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{m.hook}</div>}
                 </div>
                 <span className={s.probNum} style={{ fontSize: 13, color: dirColor }}>
-                  {direction === "up" ? "↑" : direction === "down" ? "↓" : ""} {Math.round(m.prob)}%
+                  {direction === "up" ? "↑" : direction === "down" ? "↓" : ""} {formatServedPercent(m.prob)}
                 </span>
               </div>
             </Link>
@@ -984,8 +990,8 @@ function RTHeatmap({ groups }: { groups: EntThresholdGroup[] }) {
           </div>
           {group.thresholds.map((t, ti) => (
             <Link key={ti} href={`/futures/${t.market_id}`}>
-              <div className={s.heatmapCell} style={{ background: cellColor(t.prob), color: t.prob > 50 ? "#111827" : "#6B7280", borderRight: ti === maxThresholds - 1 ? "none" : undefined, borderBottom: gi === groups.length - 1 ? "none" : undefined }} title={`${group.title} ${t.label}: ${Math.round(t.prob)}%`}>
-                {Math.round(t.prob)}
+              <div className={s.heatmapCell} style={{ background: cellColor(t.prob), color: t.prob > 50 ? "#111827" : "#6B7280", borderRight: ti === maxThresholds - 1 ? "none" : undefined, borderBottom: gi === groups.length - 1 ? "none" : undefined }} title={`${group.title} ${t.label}: ${formatServedPercent(t.prob)}`}>
+                {barePercent(t.prob)}
               </div>
             </Link>
           ))}

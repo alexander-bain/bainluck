@@ -9,6 +9,7 @@
  */
 import type { CrossSourceMatch } from "@/lib/api";
 import { BORDER_COLOR, SourceBadge } from "@/components/politics/atoms";
+import { formatOneDecimalPercent } from "@/lib/probabilityDisplay";
 import s from "@/app/politics/politics.module.css";
 
 export function CrossSourceSpotlight({ matches }: { matches: CrossSourceMatch[] }) {
@@ -124,7 +125,7 @@ export function CrossSourceCard({ market }: { market: CrossSourceMatch }) {
               color: market.kalshi >= market.poly ? "#111827" : "#6B7280",
             }}
           >
-            {market.kalshi.toFixed(1)}%
+            {formatOneDecimalPercent(market.kalshi)}
           </span>
         </div>
         <div className={s.sourceCellPoly}>
@@ -146,7 +147,7 @@ export function CrossSourceCard({ market }: { market: CrossSourceMatch }) {
               color: market.poly >= market.kalshi ? "#111827" : "#6B7280",
             }}
           >
-            {market.poly.toFixed(1)}%
+            {formatOneDecimalPercent(market.poly)}
           </span>
         </div>
       </div>
@@ -163,7 +164,7 @@ export function CrossSourceCard({ market }: { market: CrossSourceMatch }) {
         <span>
           Merged:{" "}
           <b className={s.probNum} style={{ color: "var(--text-primary)" }}>
-            {merged.toFixed(1)}%
+            {formatOneDecimalPercent(merged)}
           </b>
         </span>
         {disagree && (

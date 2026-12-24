@@ -28,6 +28,7 @@ import {
   renderedPercent,
 } from "./renderedPercent";
 import { isPregameStatus, isSettledStatus } from "./settledQuote";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 
 /**
  * The surprise threshold — MEASURED, not tuned.
@@ -957,7 +958,7 @@ function possessive(player: string, matchup?: string): string {
 }
 
 function pct(p: number): string {
-  return `${railPercentPoints(p)}%`;
+  return formatProbabilityPercent(p, { rendered: railPercentPoints(p) });
 }
 
 /**

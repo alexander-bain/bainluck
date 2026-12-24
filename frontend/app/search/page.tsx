@@ -245,7 +245,7 @@ function SearchZeroState({
 
       {/* Example queries — representative of the gold-set classes */}
       <div className="mb-8">
-        <p className="text-xs font-medium text-text-muted uppercase tracking-wide mb-3 text-center">
+        <p className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-3 text-center">
           Try searching for
         </p>
         <div className="flex flex-wrap justify-center gap-2">

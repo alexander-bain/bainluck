@@ -14,6 +14,7 @@ import {
   fetchMyTeamFutures,
 } from "@/lib/api";
 import { sourceHex } from "@/lib/sourceColors";
+import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import type { FeedItem, FeedEventData, FeedFuturesData, FeedTournamentData, TeamFutureItem } from "@/lib/types";
 import FeedCard, { type FeedCardPinBinding } from "@/components/FeedCard";
 import { SkeletonGrid } from "@/components/SkeletonCard";
@@ -1378,8 +1379,6 @@ function AwardsGroup({
 }
 
 function AwardNomineeRow({ nominee }: { nominee: AwardNominee }) {
-  const pct =
-    nominee.probability !== null ? Math.round(nominee.probability * 100) : null;
   const change = nominee.change;
   const showChange =
     change !== null && change !== 0 && Math.abs(change) >= 0.001;
@@ -1410,7 +1409,7 @@ function AwardNomineeRow({ nominee }: { nominee: AwardNominee }) {
         </span>
       )}
       <span className="text-sm font-bold text-text-primary font-mono tabular-nums flex-shrink-0 w-10 text-right">
-        {pct !== null ? `${pct}%` : "-"}
+        {nominee.probability !== null ? formatProbabilityPercent(nominee.probability) : "-"}
       </span>
       <span
         className={`text-[11px] font-medium flex-shrink-0 w-11 text-right ${
@@ -1470,8 +1469,7 @@ function MergedTeamFutureRow({
 
   // Display average probability for multi-source, single probability otherwise
   const displayProb = isMultiSource ? avgProbability : primary.probability;
-  const probPct = displayProb !== null ? Math.round(displayProb * 100) : null;
-  const probStr = probPct !== null ? `${probPct}%` : "-";
+  const probStr = displayProb !== null ? formatProbabilityPercent(displayProb) : "-";
 
   // Movement indicator
   let changeEl: React.ReactNode = null;
@@ -1555,12 +1553,12 @@ function MergedTeamFutureRow({
           )}
         </div>
         {/* Probability bar */}
-        {probPct !== null && (
+        {displayProb !== null && (
           <div className="h-1 rounded-full bg-surface-border mt-1.5 overflow-hidden max-w-[140px]">
             <div
               className="h-full rounded-full transition-all"
               style={{
-                width: `${Math.min(probPct, 100)}%`,
+                width: `${Math.min(displayProb * 100, 100)}%`,
                 backgroundColor: primary.matched_team.primary_color || "var(--accent-futures)",
                 opacity: 0.7,
               }}
@@ -1576,7 +1574,6 @@ function MergedTeamFutureRow({
             {/* Per-source probabilities */}
             <div className="flex items-center gap-1.5">
               {sources.map((s) => {
-                const p = s.probability !== null ? Math.round(s.probability * 100) : null;
                 return (
                   <span
                     key={s.source}
@@ -1584,7 +1581,7 @@ function MergedTeamFutureRow({
                     style={{ color: sourceHex(s.source) }}
                     title={SOURCE_LABELS[s.source] || s.source}
                   >
-                    {p !== null ? `${p}%` : "—"}
+                    {s.probability !== null ? formatProbabilityPercent(s.probability) : "—"}
                   </span>
                 );
               })}

@@ -438,7 +438,7 @@ function DuelBarVisual({
           />
           <span>{draw.name}</span>
           <span className="font-bold tabular-nums text-text-primary">
-            {draw.rendered_percent}%
+            {formatGroupedProbability(draw)}
           </span>
         </div>
       ) : null}
@@ -1077,7 +1077,7 @@ function LeaderBarsRows({
                   ) : null}
                 </div>
                 <span className="shrink-0 whitespace-nowrap text-sm font-bold tabular-nums text-text-primary">
-                  {clampedPct}%
+                  {formatGroupedProbability({ probability: rawProb, rendered_percent: clampedPct })}
                 </span>
               </div>
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">

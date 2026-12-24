@@ -18,6 +18,7 @@
 
 import type { EventConceptCompetitor } from "@/lib/types";
 import EntityImage from "@/components/EntityImage";
+import { formatServedPercent } from "@/lib/probabilityDisplay";
 
 interface BubbleWatchProps {
   competitors: EventConceptCompetitor[];
@@ -194,7 +195,7 @@ function BubbleRow({
         </span>
         <div className="w-24">
           <div className="flex items-center justify-between text-xs mb-0.5">
-            <span className={`font-semibold tabular-nums ${probColor}`}>{Math.round(mc)}%</span>
+            <span className={`font-semibold tabular-nums ${probColor}`}>{formatServedPercent(mc)}</span>
             <span className="text-[9px] text-text-muted">make cut</span>
           </div>
           <div className="h-1.5 bg-surface-elevated rounded-full overflow-hidden">
