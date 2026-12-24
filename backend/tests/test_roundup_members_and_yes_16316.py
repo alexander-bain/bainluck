@@ -781,6 +781,58 @@ def test_date_bucket_ladder_and_title_named_deadline(monkeypatch: Any) -> None:
     ]
     assert cached_a["card"]["preview_rows"] == full_a["card"]["preview_rows"]
 
+    # 1st-position named deadline (Dec 10 at 86%) stays 86% while middle rung (Nov 20) moves 42% -> 54%;
+    # 4th-position named deadline (Nov 10 outside top_outcomes[:3]) tracks 18% -> 32% across by/before/through.
+    def _named_date_film(mid: int, title: str, p_first: float, p_second: float) -> dict[str, Any]:
+        rungs = [
+            ("Nov 10, 2025", 20251110, p_first),
+            ("Nov 20, 2025", 20251120, p_second),
+            ("Nov 30, 2025", 20251130, 0.71),
+            ("Dec 10, 2025", 20251210, 0.86),
+        ]
+        top_desc = sorted(
+            [{"name": lbl, "probability": prob} for lbl, _, prob in rungs],
+            key=lambda o: -o["probability"],
+        )[:3]
+        return {
+            "type": "futures",
+            "data": {
+                "id": mid,
+                "name": title,
+                "llm_sport_category": "entertainment",
+                "top_outcomes": top_desc,
+                "discover_card": {
+                    "suggested_format": "threshold_heatmap",
+                    "threshold_points": [
+                        {"label": lbl, "value": val, "probability": prob, "source": "date_bucket"}
+                        for lbl, val, prob in rungs
+                    ],
+                },
+            },
+        }
+
+    for prep in ("by", "before", "through"):
+        cand_1_lo = _bundle([
+            _named_date_film(997, f"Will Harbor Film release {prep} Dec 10?", 0.18, 0.42),
+            _named_date_film(998, f"Will Beacon Film release {prep} Nov 10?", 0.18, 0.42),
+        ], bundle_id="bundle:named-dates:997-998")
+        cand_1_hi = _bundle([
+            _named_date_film(997, f"Will Harbor Film release {prep} Dec 10?", 0.32, 0.54),
+            _named_date_film(998, f"Will Beacon Film release {prep} Nov 10?", 0.32, 0.54),
+        ], bundle_id="bundle:named-dates:997-998")
+        f_lo, c_lo = _convert_full_and_cached(cand_1_lo)
+        f_hi, c_hi = _convert_full_and_cached(cand_1_hi)
+        assert [(r["label"], r["percent"]) for r in f_lo["card"]["preview_rows"]] == [
+            (f"Will Harbor Film release {prep} Dec 10? · Dec 10, 2025", 86),
+            (f"Will Beacon Film release {prep} Nov 10? · Nov 10, 2025", 18),
+        ]
+        assert [(r["label"], r["percent"]) for r in f_hi["card"]["preview_rows"]] == [
+            (f"Will Harbor Film release {prep} Dec 10? · Dec 10, 2025", 86),
+            (f"Will Beacon Film release {prep} Nov 10? · Nov 10, 2025", 32),
+        ]
+        assert c_lo["card"]["preview_rows"] == f_lo["card"]["preview_rows"]
+        assert c_hi["card"]["preview_rows"] == f_hi["card"]["preview_rows"]
+
 
 def test_negated_restatement_and_shared_half_up_rounding() -> None:
     """Cloud B #14077#8028654140: leading No restatement + graded_card half-up rounding."""

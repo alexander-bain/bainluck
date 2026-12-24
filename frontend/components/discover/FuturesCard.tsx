@@ -14,7 +14,7 @@ import type { LadderKind } from "@/lib/share";
 import { marketEventKey, eventPath } from "@/lib/eventKey";
 import { printsAPercent } from "@/lib/discover/leaderOrder";
 import { boardRowRanks, futuresBoardRemainderLabel, futuresDistributionBoard, futuresDistributionDatesByLabel } from "@/lib/discover/futuresBoard";
-import { heroOutcome } from "@/lib/discover/heroOutcome";
+import { heroOutcome, titleNamedDateLeg } from "@/lib/discover/heroOutcome";
 import type { HeroCandidate } from "@/lib/discover/heroOutcome";
 import { answerIsBareQuantity, answerIsNegative, captionIsAboutAnotherLeg, captionRepeatsAnswer, rowAnswerLabel } from "@/lib/discover/rowAnswerLabel";
 import { titleNamedChoices } from "@/lib/discover/titleNamedChoices";
@@ -1568,6 +1568,30 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   // served first outcome, gives way.
   const now = new Date();
   const hero = heroOutcome(data.top_outcomes, data.name);
+  const topOutcomeKeys = new Set(
+    data.top_outcomes.map((o) => o.name.trim().toLowerCase()),
+  );
+  const extraDateLegs: Array<{ name: string; probability: number | null; movement?: number | null }> = [];
+  const thresholdPoints = (
+    data as FeedFuturesData & {
+      discover_card?: {
+        threshold_points?: Array<{ label?: string; probability?: number | null; movement?: number | null }> | null;
+      } | null;
+    }
+  ).discover_card?.threshold_points;
+  for (const pt of thresholdPoints ?? []) {
+    const label = pt.label?.trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (topOutcomeKeys.has(key)) continue;
+    topOutcomeKeys.add(key);
+    extraDateLegs.push({
+      name: label,
+      probability: pt.probability ?? null,
+      movement: pt.movement ?? null,
+    });
+  }
+  const explicitDateLeg = titleNamedDateLeg([...data.top_outcomes, ...extraDateLegs], data.name);
   const allHeatmapCells = heatmapPricedCells(data);
   const compactLadderCells =
     allHeatmapCells && ladderKind(allHeatmapCells) === "date"
@@ -1576,13 +1600,15 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   const ladderRung = compactLadderCells
     ? compactLadderHeadlineRung(compactLadderCells, hero?.name, now)
     : null;
-  const leader = ladderRung && hero === data.top_outcomes[0]
-    ? data.top_outcomes.find((o) => o.name.trim().toLowerCase() === ladderRung.key) ?? {
-        name: ladderRung.label,
-        probability: ladderRung.probability,
-        movement: ladderRung.movement,
-      }
-    : hero;
+  const leader = explicitDateLeg
+    ? explicitDateLeg
+    : ladderRung && hero === data.top_outcomes[0]
+      ? data.top_outcomes.find((o) => o.name.trim().toLowerCase() === ladderRung.key) ?? {
+          name: ladderRung.label,
+          probability: ladderRung.probability,
+          movement: ladderRung.movement,
+        }
+      : hero;
   // UX-P162 — the same market's headline, so a group row and the full card it
   // expands into cannot print two different numbers for one question. `GroupCard`
   // and `ThemeBundleCard` render this row for markets that ALSO appear as their

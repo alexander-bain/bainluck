@@ -920,16 +920,38 @@ def _month_day_key(month: str, day: str) -> str:
 def _title_named_date_leg(
     outcomes: Sequence[Mapping[str, Any]],
     title: str | None,
+    discover_card: Mapping[str, Any] | None = None,
 ) -> Mapping[str, Any] | None:
     named = _TITLE_DEADLINE_RE.search(str(title or ""))
     if not named:
         return None
+    candidates: list[Mapping[str, Any]] = []
+    seen_keys: set[str] = set()
+    for outcome in outcomes:
+        o_name = str(outcome.get("name") or outcome.get("label") or "").strip()
+        if o_name:
+            seen_keys.add(o_name.lower())
+        candidates.append(outcome)
+    if isinstance(discover_card, Mapping):
+        raw_pts = discover_card.get("threshold_points")
+        if isinstance(raw_pts, (list, tuple)):
+            for pt in raw_pts:
+                if not isinstance(pt, Mapping):
+                    continue
+                p_label = str(pt.get("label") or "").strip()
+                if not p_label:
+                    continue
+                p_key = p_label.lower()
+                if p_key in seen_keys:
+                    continue
+                seen_keys.add(p_key)
+                candidates.append({"name": p_label, "probability": pt.get("probability")})
     key = _month_day_key(named.group(1), named.group(2))
     matches: list[Mapping[str, Any]] = []
-    for outcome in outcomes:
-        m = _OUTCOME_DATE_RE.match(str(outcome.get("name") or outcome.get("label") or ""))
+    for candidate in candidates:
+        m = _OUTCOME_DATE_RE.match(str(candidate.get("name") or candidate.get("label") or ""))
         if m and _month_day_key(m.group(1), m.group(2)) == key:
-            matches.append(outcome)
+            matches.append(candidate)
     if len(matches) != 1:
         return None
     leg = matches[0]
@@ -1148,7 +1170,7 @@ def _bundle_member_hero_outcome(
             has_no = True
     if has_no:
         return None, ""
-    dated = _title_named_date_leg(outcomes, title)
+    dated = _title_named_date_leg(outcomes, title, discover_card=discover_card)
     if dated is not None:
         dated_name = str(dated.get("name") or dated.get("label") or "").strip()
         return dated, dated_name

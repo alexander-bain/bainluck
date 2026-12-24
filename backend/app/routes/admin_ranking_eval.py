@@ -3525,7 +3525,7 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                     if slim_outcomes:
                         s_md["top_outcomes"] = slim_outcomes
                 dc = md.get("discover_card")
-                if isinstance(dc, dict) and dc.get("suggested_format") == "threshold_heatmap":
+                if isinstance(dc, dict):
                     raw_pts = dc.get("threshold_points")
                     if isinstance(raw_pts, list) and raw_pts:
                         slim_pts = [
@@ -3538,10 +3538,10 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                             if isinstance(pt, dict)
                         ]
                         if slim_pts:
-                            s_md["discover_card"] = {
-                                "suggested_format": "threshold_heatmap",
-                                "threshold_points": slim_pts,
-                            }
+                            slim_dc: dict[str, Any] = {"threshold_points": slim_pts}
+                            if dc.get("suggested_format") is not None:
+                                slim_dc["suggested_format"] = dc["suggested_format"]
+                            s_md["discover_card"] = slim_dc
                 slim_member: dict[str, Any] = {"data": s_md}
                 if "type" in member and member["type"] is not None:
                     slim_member["type"] = member["type"]

@@ -40,6 +40,7 @@ jest.mock("@/components/Analytics", () => ({
 }));
 
 import DiscoverCard from "../../components/DiscoverCard";
+import { FuturesCompactRow } from "../../components/discover/FuturesCard";
 
 function bundle(): FeedItem {
   const item = JSON.parse(JSON.stringify(fixture.middle_east)) as FeedItem;
@@ -151,5 +152,67 @@ describe("#9401 — what the title rule refuses", () => {
   it("the UX-P238 negation swap still works with a title passed", () => {
     const pair = [{ name: "No", probability: 0.88 }, { name: "Yes", probability: 0.12 }];
     expect(heroOutcome(pair, "Houthis enter Aden by October 31, 2026?")?.name).toBe("Yes");
+  });
+});
+
+describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", () => {
+  function makeDateRow(title: string, pFirst: number, pSecond: number): FeedFuturesData {
+    const rungs = [
+      { label: "March 31, 2027", value: 20270331, probability: pFirst, source: "date_bucket" },
+      { label: "June 30, 2027", value: 20270630, probability: pSecond, source: "date_bucket" },
+      { label: "September 30, 2027", value: 20270930, probability: 0.71, source: "date_bucket" },
+      { label: "December 31, 2027", value: 20271231, probability: 0.86, source: "date_bucket" },
+    ];
+    const top_outcomes = [...rungs]
+      .sort((a, b) => b.probability - a.probability)
+      .slice(0, 3)
+      .map((r) => ({ name: r.label, probability: r.probability }));
+    return {
+      id: 99001,
+      name: title,
+      source: "kalshi",
+      sources: ["kalshi"],
+      source_count: 1,
+      status: "open",
+      top_outcomes,
+      outcome_count: 4,
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: rungs,
+      },
+    } as unknown as FeedFuturesData;
+  }
+
+  function renderCompact(data: FeedFuturesData): string {
+    const item = { type: "futures", score: 10, data } as unknown as FeedItem;
+    const html = renderToStaticMarkup(<FuturesCompactRow item={item} data={data} />);
+    return html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
+  }
+
+  it.each(["by", "before", "through"])("keeps 1st-position named deadline (%s December 31) at 86%", (prep) => {
+    const lo = renderCompact(makeDateRow(`Will Harbor Film release ${prep} December 31?`, 0.18, 0.42));
+    const hi = renderCompact(makeDateRow(`Will Harbor Film release ${prep} December 31?`, 0.18, 0.54));
+    expect(lo).toContain("86%");
+    expect(lo).not.toContain("71%");
+    expect(hi).toContain("86%");
+    expect(hi).not.toContain("54%");
+  });
+
+  it.each(["by", "before", "through"])("selects 4th-position named deadline (%s March 31) outside top_outcomes", (prep) => {
+    const lo = renderCompact(makeDateRow(`Will Beacon Film release ${prep} March 31?`, 0.18, 0.42));
+    const hi = renderCompact(makeDateRow(`Will Beacon Film release ${prep} March 31?`, 0.32, 0.42));
+    expect(lo).toContain("18%");
+    expect(lo).not.toContain("71%");
+    expect(hi).toContain("32%");
+    expect(hi).not.toContain("71%");
+  });
+
+  it("keeps middle named deadline and unnamed ladder controls", () => {
+    const middle = renderCompact(makeDateRow("Will Cedar Film release by June 30?", 0.18, 0.42));
+    expect(middle).toContain("42%");
+    const unnamedLo = renderCompact(makeDateRow("When will Cedar Film release?", 0.18, 0.42));
+    const unnamedHi = renderCompact(makeDateRow("When will Cedar Film release?", 0.18, 0.54));
+    expect(unnamedLo).toContain("71%");
+    expect(unnamedHi).toContain("54%");
   });
 });

@@ -125,7 +125,7 @@ function monthDayKey(month: string, day: string): string {
   return `${month.slice(0, 3).toLowerCase()} ${Number(day)}`;
 }
 
-function titleNamedDateLeg<T extends HeroCandidate>(
+export function titleNamedDateLeg<T extends HeroCandidate>(
   outcomes: readonly T[],
   title: string | null | undefined,
 ): T | undefined {
