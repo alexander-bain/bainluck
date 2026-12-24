@@ -182,10 +182,26 @@ TTL_SERIES_EMPTY = 180
 #: Bounded SWR stale mirrors (#14074): preserve the 1-5 min fresh clocks
 #: above while ensuring an expired discovery key serves immediately and
 #: refreshes in the background instead of stalling readers on cold 3-4 s scans.
-STALE_FOUND_TTL = 3600
-STALE_EMPTY_TTL = 600
-STALE_SERIES_FOUND_TTL = 3600
-STALE_SERIES_EMPTY_TTL = 1800
+#:
+#: #12529: these say how long a sport may go UNOPENED before its next reader
+#: pays the scan. They were 10 to 60 minutes. Of the 230 builds over 2 s in the
+#: 22 hours to 6:40 PM PT Dec 23, 195 (85%) would have been under 2 s without the
+#: two discovery scans. The warm-up job cannot be what keeps the copies alive:
+#: it shares the background queue, and two of its three runs expire unstarted.
+#:
+#: What an old copy can do to a page is bounded by the refresh every serve
+#: starts: the next build has the new list. Prices are never in it, only ids.
+#:   * finished game: settled markets belong on the page, so a day-old list
+#:     lacks only what was listed that day.
+#:   * coming or live game: a market that settled since is still on the list
+#:     until the next build, so this copy is the shorter one.
+#:   * "none" and the series yes/no: one reader misses a market type that is
+#:     new to the sport today.
+STALE_FOUND_FINAL_TTL = 24 * 3600
+STALE_FOUND_TTL = 6 * 3600
+STALE_EMPTY_TTL = 24 * 3600
+STALE_SERIES_FOUND_TTL = 24 * 3600
+STALE_SERIES_EMPTY_TTL = 24 * 3600
 
 #: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
 #: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY` (and inside
@@ -447,6 +463,13 @@ def ttl_for(market_ids: list[int]) -> int:
     return TTL_FOUND if market_ids else TTL_EMPTY
 
 
+def stale_ttl_for(market_ids: list[int], event_is_finished: bool) -> int:
+    """How long the stale copy of this answer may be served (#12529)."""
+    if not market_ids:
+        return STALE_EMPTY_TTL
+    return STALE_FOUND_FINAL_TTL if event_is_finished else STALE_FOUND_TTL
+
+
 def read(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
     """The cached season-market ids for this sport, or None on any miss.
 
@@ -514,9 +537,31 @@ def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | 
         return None
     decoded = decode_stale(raw)
     if decoded is not None:
-        stale_ttl = STALE_FOUND_TTL if decoded else STALE_EMPTY_TTL
+        stale_ttl = stale_ttl_for(decoded, event_is_finished)
         _l1_write(client, key, decoded, _read_l1_ttl_s(client, key, stale_ttl))
     return decoded
+
+
+def copy_age_seconds(
+    sport_key: str, event_is_finished: bool, rc=None, *, now: float | None = None
+) -> float | None:
+    """Seconds since this slot was last discovered, or None when no copy is held.
+
+    For the warm-up job, so that a run spends its time on the sports that have
+    no copy or an old one. Never raises: a copy that cannot be read counts as none.
+    """
+    client = rc if rc is not None else _client()
+    if client is None:
+        return None
+    try:
+        raw = client.get(stale_cache_key(sport_key, event_is_finished))
+        ids = decode_stale(raw, now=float("inf"))
+        if ids is None:
+            return None
+        written_at = float(json.loads(raw)["stale_after"]) - ttl_for(ids)
+    except Exception:
+        return None
+    return max(0.0, (time.time() if now is None else float(now)) - written_at)
 
 
 def _write_redis(
@@ -539,7 +584,7 @@ def _write_redis(
 def _write_stale_redis(
     client: object, sport_key: str, event_is_finished: bool, market_ids: list[int]
 ) -> None:
-    stale_ttl = STALE_FOUND_TTL if market_ids else STALE_EMPTY_TTL
+    stale_ttl = stale_ttl_for(market_ids, event_is_finished)
     stale_key = stale_cache_key(sport_key, event_is_finished)
     try:
         encoded = json.dumps({
