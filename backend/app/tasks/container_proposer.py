@@ -727,15 +727,27 @@ async def run_nightly_container_proposer(
     }
 
 
-def propose_uncovered_containers(*, max_proposals: int = 50) -> dict[str, Any]:
-    """Synchronous task entrypoint invoking ``run_nightly_container_proposer``."""
-    from app.tasks.base import run_async
+#: The parts of a nightly run that hold whole pages. They live in the preview store; the job
+#: record gets the rest, which is counts, so no page or title stands in it (#15445).
+_PAGES = ("pages", "ranked_audit", "store", "live_collections")
+
+
+async def _nightly_counts(max_proposals: int) -> dict[str, Any]:
     from app.tasks.redis_state import get_redis_client
 
-    redis_client = get_redis_client()
-    return run_async(
-        run_nightly_container_proposer(
-            max_proposals=max_proposals,
-            redis_client=redis_client,
-        )
+    result = await run_nightly_container_proposer(
+        max_proposals=max_proposals,
+        redis_client=get_redis_client(),
     )
+    return {key: value for key, value in result.items() if key not in _PAGES}
+
+
+def propose_uncovered_containers(*, max_proposals: int = 50) -> dict[str, Any]:
+    """The nightly task: propose, store the pages, and leave the counts in the job record.
+
+    Without the record nobody could read how many collections the machine proposed, how
+    many of them readers can open, or whether the job had stopped (#15410, #15445).
+    """
+    from app.tasks import _tracked_run
+
+    return _tracked_run("propose_uncovered_containers", _nightly_counts(max_proposals))
