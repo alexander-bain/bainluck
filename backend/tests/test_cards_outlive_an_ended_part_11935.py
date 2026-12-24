@@ -94,7 +94,12 @@ def _market(
     }
 
 
-def _snapshot(*, closed: tuple[int, ...] = ()) -> dict[str, Any]:
+EIGHT_LEFT = [("Georgia", 0.49), ("Notre Dame", 0.21), ("Texas", 0.09), ("Utah", 0.04)]
+
+
+def _snapshot(
+    *, closed: tuple[int, ...] = (), title: list[tuple[str, float]] = EIGHT_LEFT
+) -> dict[str, Any]:
     def status(mid: int) -> str:
         return "resolved" if mid in closed else "open"
 
@@ -102,7 +107,7 @@ def _snapshot(*, closed: tuple[int, ...] = ()) -> dict[str, Any]:
         _market(
             TITLE,
             "College Football National Championship Winner",
-            [("Georgia", 0.49), ("Notre Dame", 0.21), ("Texas", 0.09), ("Utah", 0.04)],
+            title,
         ),
         _market(
             MATCHUP,
@@ -192,9 +197,23 @@ async def test_card_and_page_stand_after_every_conference_is_decided() -> None:
 async def test_card_stays_when_one_of_the_title_game_markets_is_decided(
     decided: int,
 ) -> None:
-    """The finalists are known a week before the final: the pairing closes first."""
+    """Any one of the three can end first, and the other two still make a part."""
     feed_item, page = await _build(_snapshot(closed=(decided,)))
     assert decided not in {m["id"] for s in page["sections"] for m in s["members"]}
+    assert len(page["sections"]) == 2
+    assert evaluate_machinery_promotion_gate(feed_item, slug=SLUG, now=NOW).public
+
+
+@pytest.mark.asyncio
+async def test_card_stays_when_only_the_two_finalists_have_a_chance() -> None:
+    """The week before the final: the pairing is closed and every beaten team stands at 0."""
+    finalists = [("Georgia", 0.55), ("Texas", 0.45), ("Notre Dame", 0.0), ("Utah", 0.0)]
+    feed_item, page = await _build(_snapshot(closed=(MATCHUP,), title=finalists))
+    rows = feed_item["data"]["roundup"]["rows"]
+    assert [(r["label"], r["rendered_percent"]) for r in rows] == [
+        ("Georgia", 55),
+        ("Texas", 45),
+    ]
     assert len(page["sections"]) == 2
     assert evaluate_machinery_promotion_gate(feed_item, slug=SLUG, now=NOW).public
 
