@@ -22,6 +22,9 @@ CASE = re.compile(
     r"(started|passed|failed|skipped)(?: \(([\d.]+) seconds\))?",
     re.MULTILINE,
 )
+# A compiler's error line: the file's name and line, without its folder or the text.
+COMPILE_ERROR = re.compile(r"^(?:.*/)?([^/:\n]+):(\d+)(?::\d+)?: (?:fatal )?error: ", re.MULTILINE)
+ERRORS_SHOWN = 40
 
 
 def run_step(command, log, seconds, grace_seconds=15):
@@ -70,15 +73,29 @@ def describe(log):
     return lines
 
 
+def describe_build(log):
+    """Where a broken build broke. The job log is public, so it names files and lines only."""
+    places = list(dict.fromkeys(f"{name}:{line}" for name, line in COMPILE_ERROR.findall(log)))
+    lines = [f"The build did not finish: {len(places)} compile error(s)."]
+    lines.extend(f"  error  {place}" for place in places[:ERRORS_SHOWN])
+    if len(places) > ERRORS_SHOWN:
+        lines.append(f"  and {len(places) - ERRORS_SHOWN} more")
+    return [*lines, "The whole log is in this job's saved results (build.log)."]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True, type=Path)
     parser.add_argument("--seconds", type=float)
     parser.add_argument("--describe", action="store_true")
+    parser.add_argument("--describe-build", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.describe:
         print("\n".join(describe(args.log.read_text(errors="replace"))))
+        return
+    if args.describe_build:
+        print("\n".join(describe_build(args.log.read_text(errors="replace"))))
         return
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     raise SystemExit(run_step(command, args.log, args.seconds))

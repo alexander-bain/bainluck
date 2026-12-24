@@ -22,10 +22,9 @@ except ImportError:
 PREPARATION_SECONDS = 30 * 60
 MIN_EXECUTION_SECONDS = 60 * 60
 
-# xcodebuild's line for a failed case, and for the check that failed inside it.
-FAILURE_LINE = re.compile(r"Test Case .* failed|error: ")
-FAILURE_LINES = 40
-GATE_LOG_LINES = 60
+# xcodebuild's line for a failed case: the class and the test, without its target.
+FAILED_CASE = re.compile(r"Test Case '-?\[?(?:\w+\.)?(\w+)[ .](\w+)\]?(?:\(\))?' failed")
+FAILED_CASES_SHOWN = 40
 
 
 def admission(output, stage, now):
@@ -98,28 +97,25 @@ def preserve_execution_failure(output, outcome):
     )
 
 
-def _lines(path):
-    try:
-        return path.read_text(errors="replace").splitlines()
-    except OSError:
-        return []
-
-
-def explain_failure(output, stage_dir, code):
-    """Say in the job log which check failed (#13575).
+def explain_failure(output, stage, code):
+    """Say in the job log which tests failed, and nothing else (#13575).
 
     A gate writes everything to files inside a saved package, so a red job read
-    only "exit code 1" and 17 nights failed with no visible reason. This reads
-    those files and prints; it changes no receipt and no exit code.
+    only "exit code 1" and 17 nights failed with no visible reason. The job log is
+    public, so it names the stage, the exit code and each failed class and test.
+    What a check said, where, and the gate's own log stay in the package.
     """
-    failed = [x for x in _lines(output / "tests.log") if FAILURE_LINE.search(x)]
-    failed = list(dict.fromkeys(failed))
-    print(f"{stage_dir.name}: exit code {code}. {len(failed)} failure line(s) in tests.log:")
-    for line in failed[:FAILURE_LINES]:
-        print("  " + line[:500])
-    print(f"Last lines of {stage_dir.name}/gate-supervisor.log:")
-    for line in _lines(stage_dir / "gate-supervisor.log")[-GATE_LOG_LINES:]:
-        print("  " + line[:500], flush=True)
+    try:
+        log = (output / "tests.log").read_text(errors="replace")
+    except OSError:
+        log = ""
+    failed = list(dict.fromkeys(f"{owner}.{case}" for owner, case in FAILED_CASE.findall(log)))
+    print(f"stage-{stage}: exit code {code}, {len(failed)} failed test(s)")
+    for name in failed[:FAILED_CASES_SHOWN]:
+        print(f"  failed  {name}")
+    if len(failed) > FAILED_CASES_SHOWN:
+        print(f"  and {len(failed) - FAILED_CASES_SHOWN} more")
+    print("What each check said is in this job's saved package (tests.log).", flush=True)
 
 
 def run(output, stage, command):
@@ -141,10 +137,12 @@ def run(output, stage, command):
                     "exit_code": code,
                 },
             )
-            explain_failure(output, stage_dir, code)
+            explain_failure(output, stage, code)
         return code
     except (OSError, ValueError, KeyError) as error:
-        print(f"stage-{stage} did not run: {error}", flush=True)
+        # Our own sentences are safe to print; a file error would name a path.
+        reason = str(error) if isinstance(error, ValueError) else type(error).__name__
+        print(f"stage-{stage} did not run: {reason}", flush=True)
         _write(
             output / "receipt.json",
             {"verdict": "UNPAID", "reason": str(error), "stage": stage},

@@ -112,22 +112,26 @@ class VisibleReasonTests(unittest.TestCase):
             self.assertEqual(stage.run(self.root, "products", command), code)
         return said.getvalue()
 
-    def test_a_failing_stage_prints_the_failed_case_its_check_and_the_gates_last_words(self):
+    def test_a_failing_stage_names_its_failed_test_and_keeps_the_rest_in_the_package(self):
         said = self.stage_log(
             1, self.CASE + " started.", self.CHECK, self.CASE + " failed (12.345 seconds).", self.CHECK
         )
-        self.assertIn(self.CASE + " failed (12.345 seconds).", said)
-        self.assertEqual(said.count(self.CHECK), 1)
-        self.assertNotIn("started.", said)
-        self.assertIn("exit code 1", said)
-        self.assertIn("gate said this last", said)
+        self.assertEqual(
+            said.splitlines()[:2],
+            ["stage-products: exit code 1, 1 failed test(s)", "  failed  CornerTests.testCornerOpensTheGame"],
+        )
+        # The job log is public: no path, no target, no check's text, no gate log.
+        for kept_back in ("/work", ".swift", "SampleUITests", "XCTAssert", "never drew", "gate said", str(self.root)):
+            self.assertNotIn(kept_back, said)
+        self.assertIn(self.CHECK, (self.root / "tests.log").read_text())
         self.assertEqual(json.loads((self.root / "receipt.json").read_text())["exit_code"], 1)
 
     def test_a_long_failure_is_bounded(self):
-        said = self.stage_log(1, *[f"error: check {i}." for i in range(200)])
-        self.assertIn("200 failure line(s)", said)
-        self.assertIn("error: check 39.", said)
-        self.assertNotIn("error: check 40.", said)
+        cases = [f"Test Case 'CornerTests.test{i}()' failed (0.1 seconds)." for i in range(200)]
+        said = self.stage_log(1, *cases)
+        self.assertIn("200 failed test(s)", said)
+        self.assertIn("  failed  CornerTests.test39\n  and 160 more\n", said)
+        self.assertNotIn("test40", said)
 
     def test_a_passing_stage_prints_nothing(self):
         self.assertEqual(self.stage_log(0, self.CASE + " passed (1.0 seconds)."), "")
@@ -136,7 +140,7 @@ class VisibleReasonTests(unittest.TestCase):
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
             self.assertEqual(stage.run(self.root, "execute", [sys.executable, "-c", ""]), 1)
-        self.assertIn("stage-execute did not run", said.getvalue())
+        self.assertEqual(said.getvalue(), "stage-execute did not run: FileNotFoundError\n")
 
 
 class ExecutionGuardTests(unittest.TestCase):

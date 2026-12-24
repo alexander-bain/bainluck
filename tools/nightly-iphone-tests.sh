@@ -124,16 +124,14 @@ if [[ "$TEST_EXIT" -eq 0 ]]; then
     -maximum-test-execution-time-allowance 60
   TEST_EXIT=$?
 else
-  tail -60 "$OUT/build.log" >&2 || true
+  python3 "$ROOT/tools/nightly_iphone_step.py" --describe-build --log "$OUT/build.log"
 fi
 set -e
 
 printf '%s\n' "$TEST_EXIT" > "$OUT/test-exit.txt"
 echo "Setup $((READY_AT / 60)) min, build $(((BUILT_AT - READY_AT) / 60)) min, tests $(((SECONDS - BUILT_AT) / 60)) min; exit code $TEST_EXIT (124: this script's own ${BUDGET_SECONDS} s limit)."
+# The job log is public: it names the failed tests. What each one said stays in tests.log.
 python3 "$ROOT/tools/nightly_iphone_step.py" --describe --log "$OUT/tests.log" | tee "$OUT/slowest-classes.txt"
-if [[ "$TEST_EXIT" -ne 0 ]]; then
-  tail -100 "$OUT/tests.log" >&2 || true
-fi
 
 python3 "$ROOT/tools/watch_iphone_receipt.py" \
   --log "$OUT/tests.log" \

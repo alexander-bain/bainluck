@@ -108,7 +108,7 @@ echo "xcrun $*" >> "$STUB_DIR/calls.txt"
     "xcodebuild": """#!/bin/bash
 echo "xcodebuild $*" >> "$STUB_DIR/calls.txt"
 case "$1" in
-  build-for-testing) echo "building"; exit "${STUB_BUILD_EXIT:-0}" ;;
+  build-for-testing) echo "${STUB_BUILD_SAYS:-building}"; exit "${STUB_BUILD_EXIT:-0}" ;;
   test-without-building) cat "$STUB_DIR/tests.txt"; exit "${STUB_TEST_EXIT:-0}" ;;
 esac
 """,
@@ -163,6 +163,7 @@ def test_a_red_night_names_every_failed_test_in_the_job_log(tmp_path):
         "Test Case '-[BainLuckTests.QuickTests testOne]' started.\n"
         "Test Case '-[BainLuckTests.QuickTests testOne]' passed (0.002 seconds).\n"
         "Test Case '-[BainLuckTests.EarlyTests testTwo]' started.\n"
+        "/work/ios/EarlyTests.swift:12: error: -[BainLuckTests.EarlyTests testTwo] : XCTAssertTrue failed - a made-up reason\n"
         "Test Case '-[BainLuckTests.EarlyTests testTwo]' failed (0.300 seconds).\n"
         + "Test Case '-[BainLuckTests.QuickTests testMany]' started.\n"
         "Test Case '-[BainLuckTests.QuickTests testMany]' passed (0.001 seconds).\n" * 60
@@ -170,7 +171,7 @@ def test_a_red_night_names_every_failed_test_in_the_job_log(tmp_path):
         "Test Case 'LateTests.testThree()' failed (0.400 seconds).\n"
         "Test Case '-[BainLuckTests.LastTests testFour]' started.\n"
     )
-    proc, _, _ = _run_script(tmp_path, log, STUB_TEST_EXIT="65")
+    proc, out, _ = _run_script(tmp_path, log, STUB_TEST_EXIT="65")
     assert proc.returncode != 0
     summary = proc.stdout.splitlines()
     assert [x.split()[1] for x in summary if x.startswith("  failed  ")] == [
@@ -178,6 +179,26 @@ def test_a_red_night_names_every_failed_test_in_the_job_log(tmp_path):
         "LateTests.testThree",
     ]
     assert "Still running when the log ended: LastTests.testFour" in summary
+    # The job log is public: no path, no target, no check's text. The saved file has it all.
+    for kept_back in ("/work", "BainLuckTests.EarlyTests", "XCTAssertTrue", "made-up reason"):
+        assert kept_back not in proc.stdout + proc.stderr
+        assert kept_back in (out / "tests.log").read_text()
+
+
+def test_a_broken_build_names_its_files_and_lines_only(tmp_path):
+    says = (
+        "/work/ios/Bain Luck/CardView.swift:41:9: error: cannot find 'secretName' in scope\n"
+        "/work/ios/Bain Luck/CardView.swift:41:9: error: cannot find 'secretName' in scope\n"
+        "/work/ios/Bain Luck/RowView.swift:7:1: error: expected declaration\n"
+        "** TEST BUILD FAILED **"
+    )
+    proc, out, _ = _run_script(tmp_path, STUB_BUILD_EXIT="65", STUB_BUILD_SAYS=says)
+    summary = proc.stdout.splitlines()
+    at = summary.index("The build did not finish: 2 compile error(s).")
+    assert summary[at + 1 : at + 3] == ["  error  CardView.swift:41", "  error  RowView.swift:7"]
+    for kept_back in ("/work", "secretName", "expected declaration"):
+        assert kept_back not in proc.stdout + proc.stderr
+        assert kept_back in (out / "build.log").read_text()
 
 
 @pytest.mark.parametrize(
