@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import re
 import signal
 from pathlib import Path
 import time
@@ -20,6 +21,11 @@ except ImportError:
 # before the cases. The longest shard (widgets) executes in about 36 min.
 PREPARATION_SECONDS = 30 * 60
 MIN_EXECUTION_SECONDS = 60 * 60
+
+# xcodebuild's line for a failed case, and for the check that failed inside it.
+FAILURE_LINE = re.compile(r"Test Case .* failed|error: ")
+FAILURE_LINES = 40
+GATE_LOG_LINES = 60
 
 
 def admission(output, stage, now):
@@ -92,6 +98,30 @@ def preserve_execution_failure(output, outcome):
     )
 
 
+def _lines(path):
+    try:
+        return path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def explain_failure(output, stage_dir, code):
+    """Say in the job log which check failed (#13575).
+
+    A gate writes everything to files inside a saved package, so a red job read
+    only "exit code 1" and 17 nights failed with no visible reason. This reads
+    those files and prints; it changes no receipt and no exit code.
+    """
+    failed = [x for x in _lines(output / "tests.log") if FAILURE_LINE.search(x)]
+    failed = list(dict.fromkeys(failed))
+    print(f"{stage_dir.name}: exit code {code}. {len(failed)} failure line(s) in tests.log:")
+    for line in failed[:FAILURE_LINES]:
+        print("  " + line[:500])
+    print(f"Last lines of {stage_dir.name}/gate-supervisor.log:")
+    for line in _lines(stage_dir / "gate-supervisor.log")[-GATE_LOG_LINES:]:
+        print("  " + line[:500], flush=True)
+
+
 def run(output, stage, command):
     output.mkdir(parents=True, exist_ok=True)
     try:
@@ -111,8 +141,10 @@ def run(output, stage, command):
                     "exit_code": code,
                 },
             )
+            explain_failure(output, stage_dir, code)
         return code
     except (OSError, ValueError, KeyError) as error:
+        print(f"stage-{stage} did not run: {error}", flush=True)
         _write(
             output / "receipt.json",
             {"verdict": "UNPAID", "reason": str(error), "stage": stage},

@@ -191,8 +191,6 @@ enum RacingFieldPageAdapter10868 {
         case settled(OutcomeVerdict)
         /// Settled, result unknown (`SettledResultDisplay698`).
         case resultUnknown(lastRecorded: Double?)
-        /// Called off by the venue (#12656).
-        case voided
         /// No price and no grade.
         case unpriced
     }
@@ -203,8 +201,6 @@ enum RacingFieldPageAdapter10868 {
             return .settled(verdict)
         case .resultUnknown(let last):
             return .resultUnknown(lastRecorded: last)
-        case .voided:
-            return .voided
         case .none:
             return .unpriced
         case .price(let probability):
@@ -235,7 +231,7 @@ enum RacingFieldPageAdapter10868 {
             value = .recorded(text: text, detail: detail)
         case .stale:
             value = .missing(AllMarketsCatalogView9483.noRecentPrice)
-        case .settled, .resultUnknown, .voided:
+        case .settled, .resultUnknown:
             value = .missing(Words.settledNoChance)
         case .unpriced:
             value = .missing(AllMarketsCatalogView9483.unavailablePrice)
@@ -251,7 +247,6 @@ enum RacingFieldPageAdapter10868 {
         switch reading(outcome, in: market, host: host) {
         case .settled(let verdict): words = verdict.label
         case .resultUnknown: words = Words.resultUnknown
-        case .voided: words = SettledResultDisplay698.voidedWords
         case .chance, .stale, .unpriced: words = Words.notYetConfirmed
         }
         return FieldChooserResult10868(title: Words.resultTitle, words: words)
