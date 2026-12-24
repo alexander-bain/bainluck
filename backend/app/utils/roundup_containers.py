@@ -4865,7 +4865,14 @@ def _find_non_adjacent_roundup_seat(
     candidate_item: Optional[Mapping[str, Any]] = None,
     page_window: int = 20,
 ) -> Optional[int]:
-    """Find the earliest insertion index ``pos >= max(floor_idx, start_idx)`` where neither neighbour is a grouped card (Decision 123-A)."""
+    """Find the earliest insertion index ``pos >= max(floor_idx, start_idx)`` where neither neighbour is a grouped card (Decision 123-A).
+
+    A page holds more cards as a reader scrolls, and Discover orders the whole list
+    again each time, so a seat has to keep the cards apart on the page it lands on and
+    on the next two as well (#12562). If no seat within two pages does that, the first
+    one that holds on its own page is taken, and failing that the first one without a
+    grouped neighbour.
+    """
     start_pos = max(int(floor_idx), int(start_idx))
     n = len(items)
     if start_pos > n:
@@ -4883,22 +4890,32 @@ def _find_non_adjacent_roundup_seat(
 
     item_tags = [_feed_card_tag(it) for it in items]
     cand_tag = _feed_card_tag(candidate_item)
+    page = max(1, int(page_window))
 
     first_raw_non_adjacent: Optional[int] = None
-    pos = start_pos
-    win_floor = int(page_window)
-    while pos <= n:
+    first_on_its_page: Optional[int] = None
+    for pos in range(start_pos, n + 1):
+        if first_on_its_page is not None and pos > first_on_its_page + 2 * page:
+            break
         prev_is_grouped = pos > 0 and item_tags[pos - 1][2][0]
         next_is_grouped = pos < n and item_tags[pos][2][0]
-        if not prev_is_grouped and not next_is_grouped:
-            if first_raw_non_adjacent is None:
-                first_raw_non_adjacent = pos
-            win_end = max(win_floor, pos + 2)
-            window_tags = item_tags[:pos] + [cand_tag] + item_tags[pos : win_end - 1]
-            if not _spaced_tags_have_adjacent_roundup(window_tags):
-                return pos
-        pos += 1
-    return first_raw_non_adjacent
+        if prev_is_grouped or next_is_grouped:
+            continue
+        if first_raw_non_adjacent is None:
+            first_raw_non_adjacent = pos
+        deck = [*item_tags[:pos], cand_tag, *item_tags[pos:]]
+        shown = max(page, pos + 2)
+        if _spaced_tags_have_adjacent_roundup(deck[:shown]):
+            continue
+        if first_on_its_page is None:
+            first_on_its_page = pos
+        next_page = (shown // page + 1) * page
+        later = [end for end in (next_page, next_page + page) if end - page < len(deck)]
+        if shown >= len(deck) or not any(
+            _spaced_tags_have_adjacent_roundup(deck[:end]) for end in later
+        ):
+            return pos
+    return first_on_its_page if first_on_its_page is not None else first_raw_non_adjacent
 
 
 def _roundup_item_slug(item: Mapping[str, Any]) -> str:

@@ -83,22 +83,31 @@ def _ref_has_adjacent_roundup(items) -> bool:
 def _ref_find_non_adjacent_seat(items, start_idx, *, floor_idx, candidate_item=None, page_window=20):
     start_pos = max(int(floor_idx), int(start_idx))
     n = len(items)
-    first_raw = None
-    pos = start_pos
-    while pos <= n:
+    first_raw = first_on_its_page = None
+    for pos in range(start_pos, n + 1):
+        if first_on_its_page is not None and pos > first_on_its_page + 2 * page_window:
+            break
         prev_g = pos > 0 and rc_mod._is_grouped_feed_card(items[pos - 1])
         next_g = pos < n and rc_mod._is_grouped_feed_card(items[pos])
-        if not prev_g and not next_g:
-            if first_raw is None:
-                first_raw = pos
-            if candidate_item is None:
-                return pos
-            trial = [*items[:pos], candidate_item, *items[pos:]]
-            ws = trial[: max(int(page_window), pos + 2)]
-            if not _ref_has_adjacent_roundup(ws):
-                return pos
-        pos += 1
-    return first_raw
+        if prev_g or next_g:
+            continue
+        if first_raw is None:
+            first_raw = pos
+        if candidate_item is None:
+            return pos
+        trial = [*items[:pos], candidate_item, *items[pos:]]
+        shown = max(int(page_window), pos + 2)
+        if _ref_has_adjacent_roundup(trial[:shown]):
+            continue
+        if first_on_its_page is None:
+            first_on_its_page = pos
+        # The two pages after the one it lands on (#12562).
+        full_pages = shown // page_window
+        if not any(
+            _ref_has_adjacent_roundup(trial[: (full_pages + more) * page_window]) for more in (1, 2)
+        ):
+            return pos
+    return first_on_its_page if first_on_its_page is not None else first_raw
 
 
 def test_fast_spacing_and_seat_search_match_reference_and_stay_fast():
