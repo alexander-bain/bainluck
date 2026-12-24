@@ -15,6 +15,7 @@ from app.models import FuturesOutcome as Outcome
 from app.services import get_db
 from app.utils.discover_award_counts import build_award_counts
 from app.utils.discover_comparison_inputs import instant
+from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_ladders import build_ladder_cards
 from app.utils.discover_opening_weekends import build_opening_weekends
 from app.utils.discover_podium import build_podium_cards
@@ -32,6 +33,7 @@ def _quotes(
     extended: bool = False,
     awards: bool = False,
     seasons: bool = False,
+    football: bool = False,
 ):
     # One snapshot. Never limit a parent's outcomes, select a representative
     # group_id or collapse venue contracts that share a canonical market key.
@@ -77,6 +79,7 @@ def _quotes(
         Market.market_type == "field",
         Market.mutually_exclusive.is_(False),
         or_(
+            and_(football, Market.external_id.like("KXNFLWINS-%")),
             Market.external_id.like("KXNBAWINS-%"),
             Market.external_id.like("KXNHLSEASONPTS-%"),
         ),
@@ -132,6 +135,7 @@ def _cards(
     *,
     include_awards: bool = False,
     include_seasons: bool = False,
+    include_football: bool = False,
 ) -> list[dict]:
     if len(quotes) > _MAX_QUOTES:
         # A partial result could omit a favorite or make a crossed curve look valid.
@@ -195,7 +199,8 @@ def _cards(
     awards = build_award_counts(rows, as_of=now) if include_awards else []
     families = (podium, scores, revenue, views, openings, awards)
     seasons = build_season_totals(rows, as_of=now) if include_seasons else []
-    for card in chain.from_iterable((*families, seasons)):
+    football = build_football_wins(rows, as_of=now) if include_football else []
+    for card in chain.from_iterable((*families, seasons, football)):
         ids = card.get("market_ids") or [row["market_id"] for row in card["rows"]]
         markets = [parents[card["source"], mid] for mid in ids]
         if card["kind"] == "podium":
@@ -209,10 +214,10 @@ def _cards(
             for k in ("expiration_time", "resolution_date")
             if m[k] is not None
         ).isoformat()
-        if card["kind"] in ("award_count", "season_total"):
+        if card["kind"] in ("award_count", "season_total", "football_wins"):
             card["expires_at"] = min(card["expires_at"], card.pop("event_cutoff"))
-        if card["kind"] == "season_total":
-            # Builder already stamped the contiguous interval used for pricing.
+        if card["kind"] in ("season_total", "football_wins"):
+            # Builder already stamped the lines used for pricing.
             continue
         stamps = [instant(o["last_updated"]) for m in markets for o in m["outcomes"]]
         card["oldest_quote"] = min(stamps).isoformat() if all(stamps) else None
@@ -221,9 +226,9 @@ def _cards(
     cards = [card for batch in zip_longest(*families) for card in batch if card][
         :_MAX_CARDS
     ]
-    # Reserve up to two extra slots. Preserve the initial trio and never
-    # displace a comparison that a previous client would see.
-    return cards[:3] + seasons + cards[3:]
+    # Preserve all prior cards in order. Separate football from the two
+    # season charts with the next three non-sports comparisons.
+    return cards[:3] + seasons + cards[3:6] + football + cards[6:]
 
 
 @router.get("/comparisons")
@@ -235,6 +240,7 @@ async def discover_comparisons(
     extended: bool = False,
     awards: bool = False,
     seasons: bool = False,
+    football: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -248,6 +254,7 @@ async def discover_comparisons(
         response.headers["Cache-Control"] = "private, no-store"
     # Only send the card kinds the requesting shelf can render.
     include_seasons = extended and seasons
+    include_football = include_seasons and football
     include_awards = extended and awards
     result = await db.execute(
         _quotes(
@@ -255,6 +262,7 @@ async def discover_comparisons(
             extended=extended,
             awards=include_awards,
             seasons=include_seasons,
+            football=include_football,
         )
     )
     now = datetime.now(UTC)
@@ -263,6 +271,7 @@ async def discover_comparisons(
         now,
         include_awards=include_awards,
         include_seasons=include_seasons,
+        include_football=include_football,
     )
     if public:
         ttl = min(
