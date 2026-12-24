@@ -53,7 +53,7 @@ def futures_outcome_source_mark(
     to that decision. An official result still requires an authoritative grade.
     """
     settlement = row.get("settlement_display")
-    if isinstance(settlement, dict) and settlement.get("verdict") == "unknown":
+    if isinstance(settlement, dict) and settlement.get("verdict") in ("unknown", "void"):
         return no_source_mark("result_unknown")
     grade = getattr(outcome, "is_winner", None)
     authority = getattr(outcome, "resolution_source", None)

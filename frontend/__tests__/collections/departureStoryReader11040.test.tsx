@@ -136,8 +136,8 @@ describe("AC-R2 every section says what its markets have in common", () => {
   });
   test("the rules-unknown fallback is honest about it", () => {
     const hub = parseCollection(departurePage([{ class: "departure_rules_unread", members: [OCT31(), DEC31()] }]), SLUG);
-    expect(hub.sections[0]).toMatchObject({ title: "Leaving the job · rules not checked yet" });
-    expect(hub.sections[0].note).toMatch(/hasn't been checked/);
+    expect(hub.sections[0]).toMatchObject({ title: "Leaving the job · rules not compared yet" });
+    expect(hub.sections[0].note).toMatch(/haven't compared how each/);
   });
 });
 
@@ -199,7 +199,7 @@ describe("AC-R5 an old number says how old it is", () => {
     jest.useFakeTimers({ now: new Date("2026-10-15T08:38:28Z") });
     const missing = market(65678074, "Katie Zacharia out as Press Secretary by December 31?", [{ name: "Yes", probability: null }]);
     const html = card(departurePage([{ class: "departure_announced", members: [missing] }]));
-    expect(html).toContain("1 outcome without a price yet");
+    expect(html).toContain("1 outcome without a probability yet");
     expect(html).not.toMatch(/>0%</);
     expect(html).not.toContain("price-age-mark");
   });

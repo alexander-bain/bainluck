@@ -293,7 +293,7 @@ describe("the floor, and what it must not eat", () => {
     // longer measuring the floor at all. The `correctionTitle` arm stays for the
     // ones with no override, which is where the two agree.
     const readerNumbers = [
-      "Two golfers both priced above 80% to win the same event",
+      "Two golfers both given more than 80% to win the same event",
       "Prices we captured in 2026 and never re-read",
       "A price ladder is one forecast, not forty",
       // A live producer title carrying reader numbers AND parentheses — the exact

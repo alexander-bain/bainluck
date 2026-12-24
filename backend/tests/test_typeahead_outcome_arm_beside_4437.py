@@ -14,6 +14,7 @@ double, a connection-bound session, a pool with no free connection, the warmer.
 """
 
 import asyncio
+import contextlib
 import inspect
 
 import pytest
@@ -61,17 +62,56 @@ async def test_a_reader_session_on_an_engine_runs_the_arm_on_another_session(fak
 
 
 @pytest.mark.asyncio
-async def test_the_arm_overlaps_work_done_meanwhile(fake_resolver):
-    """Started, it runs while the request does something else."""
+async def test_the_arm_overlaps_work_done_meanwhile(monkeypatch):
+    """Started, the resolver begins and stays active while request work completes."""
     engine = _engine()
     db = AsyncSession(bind=engine)
-    loop = asyncio.get_running_loop()
-    t0 = loop.time()
-    task = _typeahead_start_outcome_arm_beside(db, ARM, OPEN_NOW, None, "%mid%", None)
-    await asyncio.sleep(0.05)  # the teams and games lookups
-    await task
-    assert loop.time() - t0 < 0.09, "the arm waited for the other chain instead of overlapping it"
-    await engine.dispose()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[dict] = []
+
+    async def _resolve(resolve_db, arm, open_now, deadline, pattern=None, outcome_cond=None):
+        calls.append({
+            "db": resolve_db,
+            "arm": arm,
+            "open_now": open_now,
+            "deadline": deadline,
+            "pattern": pattern,
+            "outcome_cond": outcome_cond,
+        })
+        started.set()
+        await release.wait()
+        return [7, 3]
+
+    async def _teams_and_games_lookup() -> str:
+        await asyncio.sleep(0)
+        return "done"
+
+    monkeypatch.setattr(events_mod, "_resolve_typeahead_outcome_arm", _resolve)
+    task = None
+    try:
+        task = _typeahead_start_outcome_arm_beside(db, ARM, OPEN_NOW, None, "%mid%", None)
+        assert task is not None
+        # Prove the resolver started before task is collected (rejects deferred starts).
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        assert not task.done(), "the arm finished before release instead of waiting on the gate"
+        # Prove the request can advance and finish while the resolver remains blocked.
+        assert await asyncio.wait_for(_teams_and_games_lookup(), timeout=2.0) == "done"
+        assert not task.done(), "the arm completed while the resolver remained blocked"
+        release.set()
+        assert await asyncio.wait_for(task, timeout=2.0) == [7, 3]
+        (call,) = calls
+        assert call["db"] is not db and isinstance(call["db"], AsyncSession)
+        assert (call["arm"], call["open_now"], call["deadline"], call["pattern"], call["outcome_cond"]) == (
+            ARM, OPEN_NOW, None, "%mid%", None
+        )
+    finally:
+        release.set()
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.wait_for(task, timeout=2.0)
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

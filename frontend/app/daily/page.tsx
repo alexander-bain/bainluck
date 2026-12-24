@@ -315,7 +315,7 @@ export default function DailyPage() {
         writeJson(DAILY_STATE_KEY, nextState);
       } catch {
         if (!cancelled) {
-          setLoadError("Daily questions are not available right now.");
+          setLoadError("Daily cards are not available right now.");
         }
       } finally {
         if (!cancelled) setLoading(false);

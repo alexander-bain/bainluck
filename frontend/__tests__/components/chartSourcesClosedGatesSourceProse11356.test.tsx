@@ -170,7 +170,7 @@ describe("sportsbooks-only: a stale edge on the one drawn line keeps its note", 
     const stale = past[Math.floor(past.length / 2)];
     expect(stale.homeDelta ?? null).toBeNull();
     expect(cardText(card(stale.time, null))).toContain(
-      `Sportsbooks last reading ${format(parseISO(lastKept), domain.labelFormat)}, none since`,
+      `Sportsbooks last reading ${format(parseISO(lastKept), domain.labelFormat)} UTC, none since`,
     );
 
     // #11929 — inside the interior hole: a carried number, and no note.

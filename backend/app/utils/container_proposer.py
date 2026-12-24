@@ -30,6 +30,13 @@ from app.utils.kit_container_page_builder import (
     resolve_kicker,
 )
 from app.utils.market_interestingness import score_market_interestingness
+from app.utils.question_template_miner import (
+    extract_question_shape,
+    filter_podium_bundling,
+    mine_question_shapes,
+    podium_contest_and_place,
+    split_podium_contests,
+)
 
 _CATEGORY_MIX_BONUS: dict[str, float] = {
     "entertainment": 18.0,
@@ -225,6 +232,7 @@ class QuestionKindSpec:
     include_re: re.Pattern[str]
     exclude_re: re.Pattern[str] | None = None
     matcher: Any = None
+    allow_single_event: bool = False
 
 
 _DELAY_VERB_RE = re.compile(
@@ -440,6 +448,188 @@ def _matches_award_winners(title: str, _market: Mapping[str, Any]) -> bool:
     )
 
 
+_ALBUM_RELEASE_INCLUDE_RE = re.compile(
+    r"\b(?:release|drop)\s+(?:a|an|new|his|her|their|the)?\s*(?:new\s+)?(?:studio\s+)?album\b"
+    r"|\bnew\s+(?:studio\s+)?album\b",
+    re.IGNORECASE,
+)
+_ALBUM_RELEASE_EXCLUDE_RE = re.compile(
+    r"\b(?:delay(?:ed|s)?|postpon(?:ed|e|es|ement)|pushed\s+back|album\s+of\s+the\s+year|"
+    r"grammy|sales|copies|streams|billboard|chart|photo\s+album|stamp\s+album|"
+    r"wedding\s+album|baby\s+album|scrapbook|sticker\s+album|cancel(?:ed|led)?)\b",
+    re.IGNORECASE,
+)
+_RUSSIA_INCLUDE_RE = re.compile(r"\b(?:russia|russian|kremlin|moscow)\b", re.IGNORECASE)
+_RUSSIA_ACTOR_RE = re.compile(
+    r"^(?:will\s+)?(?:the\s+)?(?:(?:bank\s+of\s+)?(?:russia|kremlin|moscow)|"
+    r"russian\s+(?:central\s+bank|government|parliament|duma|ministry|state))\b",
+    re.IGNORECASE,
+)
+_RUSSIA_COMBAT_EXCLUDE_RE = re.compile(
+    r"\b(?:combat|nato|war|invade|invasion|nuclear|nuke|attacks?|strikes?|airstrikes?|troops|"
+    r"missiles?|rockets?|artillery|ceasefire|military|clash|battlefield|annex|capture|seize|"
+    r"occupy|reclaim|retake|advance|encircle|shelling|bomb(?:ing|s)?|drones?|target(?:s|ed|ing)?|"
+    r"mobilization|conscription|prisoner\s+exchange|cede\s+territory|sovereignty\s+over|"
+    r"coup|plague|out\s+as\s+president|frontline|front\s+line|peace\s+combo)\b"
+    r"|\bwhich\s+cities\s+will\s+russia\s+enter\b"
+    r"|\bwill\s+(?:russia|russian\s+forces?)\s+enter\b",
+    re.IGNORECASE,
+)
+_FESTIVAL_NAMES = (
+    r"coachella|glastonbury|lollapalooza|bonnaroo|governors\s+ball|rolling\s+loud|"
+    r"tomorrowland|primavera(?:\s+sound)?|austin\s+city\s+limits|stagecoach|"
+    r"reading\s+(?:and|&)\s+leeds|electric\s+daisy\s+carnival|music\s+festival"
+)
+_FESTIVAL_INCLUDE_RE = re.compile(
+    rf"\b(?:perform(?:er|s|ing)?|headline(?:r|s|d)?|headlining|lineup|setlist|"
+    rf"open\s+for|play\s+(?:at\s+)?|appear\s+(?:at\s+)?|book(?:ed)?\s+for|sing\s+at|"
+    rf"guest\s+at|reunite\s+at)\b[^?!]{{0,50}}\b(?:{_FESTIVAL_NAMES})\b"
+    rf"|\b(?:{_FESTIVAL_NAMES})\b[^?!]{{0,40}}\b(?:perform(?:er|s|ing|ance)?|"
+    rf"headline(?:r|s|d)?|headlining|lineup|setlist|act|artist|guest)\b",
+    re.IGNORECASE,
+)
+_FESTIVAL_EXCLUDE_RE = re.compile(
+    r"\b(?:super\s+bowl|halftime|film\s+festival|rain|weather|storm|wind|heat|"
+    r"temp(?:erature)?|delay(?:ed)?|cancel(?:ed|led)?|postpon(?:ed)?|attendance|"
+    r"ticket(?:s)?|price|pass(?:es)?|arrest|crime|security)\b",
+    re.IGNORECASE,
+)
+_DOWNGRADE_INCLUDE_RE = re.compile(
+    r"\b(?:credit(?:\s+rating)?|debt|bond|sovereign|stock|equity|analyst|rating|"
+    r"moody'?s|s&p|fitch|investment[\s-]+grade|junk)\b[^?!]{0,40}\bdowngrad(?:ed|e|es|ing)\b"
+    r"|\bdowngrad(?:ed|e|es|ing)\b[^?!]{0,40}\b(?:credit(?:\s+rating)?|rating|debt|bond|stock|"
+    r"outlook|to\s+junk|below\s+investment[\s-]+grade|by\s+(?:moody'?s|s&p|fitch)|notch(?:es)?)\b",
+    re.IGNORECASE,
+)
+_DOWNGRADE_EXCLUDE_RE = re.compile(
+    r"\b(?:firmware|software|windows|ios|android|tropical\s+(?:storm|cyclone)|hurricane|"
+    r"typhoon|depression|weather|storm|warning|advisory|alert|severity|injury|"
+    r"status|questionable|doubtful)\b",
+    re.IGNORECASE,
+)
+_BANKRUPTCY_INCLUDE_RE = re.compile(
+    r"\b(?:file\s+for\s+bankruptcy|declare\s+bankruptcy|announce\s+bankruptcy|go\s+bankrupt|"
+    r"chapter\s+(?:7|11|13)\s+bankruptcy|sovereign\s+default|default\s+on\s+(?:its\s+|their\s+|sovereign\s+)?debt)\b"
+    r"|^will\s+[a-z][a-z\s.'-]{1,40}\s+default(?:\s+(?:before|by|in)\b[^?]*)?\s*\??$",
+    re.IGNORECASE,
+)
+_BANKRUPTCY_EXCLUDE_RE = re.compile(
+    r"\b(?:hearing|trial|lawsuit|court|by\s+default|default\s+setting|delay(?:ed)?|postponed|"
+    r"password|browser|template|option|config|forfeit)\b",
+    re.IGNORECASE,
+)
+_PRESIDENTIAL_RUN_RE = re.compile(
+    r"\b(?:announce\s+(?:a\s+|his\s+|her\s+|their\s+)?(?:20\d{2}\s+)?(?:presidential\s+(?:run|campaign|bid)|run\s+for\s+president|candidacy\s+for\s+president)|"
+    r"launch\s+(?:a\s+|his\s+|her\s+|their\s+)?(?:20\d{2}\s+)?presidential\s+(?:campaign|run|bid)|"
+    r"enter\s+(?:the\s+)?(?:20\d{2}\s+)?presidential\s+race|"
+    r"file\s+(?:paperwork\s+)?to\s+run\s+for\s+president|"
+    r"declare\s+(?:a\s+|his\s+|her\s+|their\s+)?(?:20\d{2}\s+)?(?:presidential\s+run|candidacy\s+for\s+president))\b",
+    re.IGNORECASE,
+)
+_PRESIDENTIAL_RUN_EXCLUDE_RE = re.compile(
+    r"\b(?:board|hoa|club|union|student\s+body|fifa|ioc|company|"
+    r"won't|will\s+not|not\s+to|decline(?:s|d)?|refuse(?:s|d)?|rule(?:s|d)?\s+out|"
+    r"drop(?:s|ped)?\s+out|withdraw(?:s|n|al)?|suspend(?:s|ed)?|quit(?:s)?|"
+    r"end(?:s|ed)?\s+(?:a|the|his|her|their)\s+(?:20\d{2}\s+)?(?:presidential\s+)?(?:bid|campaign|run|race)|"
+    r"campaign\s+ends|"
+    r"exit(?:s|ed)?\s+(?:the\s+)?(?:20\d{2}\s+)?presidential\s+race)\b",
+    re.IGNORECASE,
+)
+_TIME_PERSON_RE = re.compile(r"\btime(?:'s|\u2019s)?\s+person\s+of\s+the\s+year\b", re.IGNORECASE)
+_ACQUISITIONS_RE = re.compile(
+    r"\b(?:acquir(?:e|ed|es|ing)|acquisition\s+of|acquihir(?:e|ed|es|ing))\b",
+    re.IGNORECASE,
+)
+_ACQUISITIONS_CORP_CUE_RE = re.compile(
+    r"\b(?:acquihir(?:e|ed)|be\s+acquir(?:ed|e)|"
+    r"company|corp(?:oration)?|inc\.?|llc|ltd\.?|plc|"
+    r"holdings?|firm|startup|studio|bank|airline|label|platform|network|business|"
+    r"stake|majority\s+stake|subsidiary|brand)\b",
+    re.IGNORECASE,
+)
+_ACQUISITIONS_EXCLUDE_RE = re.compile(
+    r"\b(?:quarterback|coach|pitcher|forward|guard|center|roster|trade\s+deadline|draft\s+pick|"
+    r"free\s+agent|player|painting|artwork|art|sculpture|artifact|fossil|collectible|"
+    r"museum|gallery|collector|mansion|house|home|island|land|real\s+estate|"
+    r"license|patent|visa|citizenship|degree|award|medal|trophy)\b",
+    re.IGNORECASE,
+)
+_RELEGATION_RE = re.compile(r"\brelegat(?:ed|es|e|ing|ion)\b", re.IGNORECASE)
+_RELEGATION_SPORTS_CUE_RE = re.compile(
+    r"\b(?:premier\s+league|la\s+liga|serie\s+a|bundesliga|ligue\s+1|championship|"
+    r"division|league|club|fc|united|city|rovers|wanderers|athletic|hotspur|albion|"
+    r"relegation\s+zone|top\s+flight|drop\s+down)\b",
+    re.IGNORECASE,
+)
+_RELEGATION_EXCLUDE_RE = re.compile(
+    r"\b(?:role|background|committee|footnote|supporting|backup|second\s+fiddle|bench|g-league)\b",
+    re.IGNORECASE,
+)
+_PODIUM_TRIGGER_RE = re.compile(
+    r"\b(?:1st|first|2nd|second|3rd|third)\s+place\b|\bfinish(?:es|ing)?\s+(?:1st|2nd|3rd)\b|"
+    r"\brunner[\s-]+up\b|\b(?:gold|silver|bronze)\s+medal\b",
+    re.IGNORECASE,
+)
+_NON_FINANCIAL_CATEGORIES = frozenset({"weather", "culture", "entertainment", "music", "film", "sports"})
+_NON_CULTURE_CATEGORIES = frozenset({"weather", "sports"})
+
+
+def _market_cats(market: Mapping[str, Any]) -> set[str]:
+    return {
+        str(market.get(k) or "").strip().lower()
+        for k in ("category", "llm_sport_category")
+        if str(market.get(k) or "").strip()
+    }
+
+
+def _matches_what_russia_will_do(title: str, market: Mapping[str, Any]) -> bool:
+    if not _RUSSIA_INCLUDE_RE.search(title):
+        return False
+    if not _RUSSIA_ACTOR_RE.search(title.strip()):
+        return False
+    if _RUSSIA_COMBAT_EXCLUDE_RE.search(title):
+        return False
+    if _market_cats(market) & _RELEASE_SPORTS_CATEGORIES:
+        return False
+    return _passes_scout_taste_and_harm(title, str(market.get("description") or "") or None)
+
+
+def _matches_album_releases(title: str, market: Mapping[str, Any]) -> bool:
+    if not _ALBUM_RELEASE_INCLUDE_RE.search(title) or _ALBUM_RELEASE_EXCLUDE_RE.search(title):
+        return False
+    return not (_market_cats(market) & _NON_CULTURE_CATEGORIES)
+
+
+def _matches_relegation(title: str, market: Mapping[str, Any]) -> bool:
+    if not _RELEGATION_RE.search(title) or _RELEGATION_EXCLUDE_RE.search(title):
+        return False
+    return bool((_market_cats(market) & _RELEASE_SPORTS_CATEGORIES) or _RELEGATION_SPORTS_CUE_RE.search(title))
+
+
+def _matches_festival_performers(title: str, market: Mapping[str, Any]) -> bool:
+    if not _FESTIVAL_INCLUDE_RE.search(title) or _FESTIVAL_EXCLUDE_RE.search(title):
+        return False
+    return "weather" not in _market_cats(market)
+
+
+def _matches_downgrades(title: str, market: Mapping[str, Any]) -> bool:
+    if not _DOWNGRADE_INCLUDE_RE.search(title) or _DOWNGRADE_EXCLUDE_RE.search(title):
+        return False
+    return not (_market_cats(market) & _NON_CULTURE_CATEGORIES)
+
+
+def _matches_acquisitions(title: str, market: Mapping[str, Any]) -> bool:
+    if not _ACQUISITIONS_RE.search(title) or _ACQUISITIONS_EXCLUDE_RE.search(title):
+        return False
+    if _market_cats(market) & _NON_FINANCIAL_CATEGORIES:
+        return False
+    return bool(_ACQUISITIONS_CORP_CUE_RE.search(title))
+
+
+def _matches_podium_chances(title: str, market: Mapping[str, Any]) -> bool:
+    return podium_contest_and_place({"name": title, **dict(market)}) is not None
+
+
 QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
     QuestionKindSpec(
         kind="release_delays",
@@ -519,6 +709,94 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
             r"\b(?:ipo|go\s+public|publicly\s+traded|initial\s+public\s+offering)\b",
             re.IGNORECASE,
         ),
+    ),
+    QuestionKindSpec(
+        kind="album_releases",
+        slug="album-releases",
+        title="Album Releases",
+        kicker="ENTERTAINMENT",
+        include_re=_ALBUM_RELEASE_INCLUDE_RE,
+        exclude_re=_ALBUM_RELEASE_EXCLUDE_RE,
+        matcher=_matches_album_releases,
+    ),
+    QuestionKindSpec(
+        kind="what_russia_will_do",
+        slug="what-russia-will-do",
+        title="What Russia Will Do",
+        kicker="WORLD",
+        include_re=_RUSSIA_INCLUDE_RE,
+        matcher=_matches_what_russia_will_do,
+        allow_single_event=True,
+    ),
+    QuestionKindSpec(
+        kind="relegation",
+        slug="relegation",
+        title="Relegation Outlook",
+        kicker="SPORTS",
+        include_re=_RELEGATION_RE,
+        exclude_re=_RELEGATION_EXCLUDE_RE,
+        matcher=_matches_relegation,
+    ),
+    QuestionKindSpec(
+        kind="festival_performers",
+        slug="festival-performers",
+        title="Festival Performers",
+        kicker="ENTERTAINMENT",
+        include_re=_FESTIVAL_INCLUDE_RE,
+        exclude_re=_FESTIVAL_EXCLUDE_RE,
+        matcher=_matches_festival_performers,
+        allow_single_event=True,
+    ),
+    QuestionKindSpec(
+        kind="downgrades",
+        slug="rating-downgrades",
+        title="Rating Downgrades",
+        kicker="ECONOMICS",
+        include_re=_DOWNGRADE_INCLUDE_RE,
+        exclude_re=_DOWNGRADE_EXCLUDE_RE,
+        matcher=_matches_downgrades,
+    ),
+    QuestionKindSpec(
+        kind="defaults_and_bankruptcies",
+        slug="defaults-and-bankruptcies",
+        title="Default Bankruptcy Watch",
+        kicker="ECONOMICS",
+        include_re=_BANKRUPTCY_INCLUDE_RE,
+        exclude_re=_BANKRUPTCY_EXCLUDE_RE,
+    ),
+    QuestionKindSpec(
+        kind="presidential_run_announcements",
+        slug="presidential-run-announcements",
+        title="Presidential Run Announcements",
+        kicker="POLITICS",
+        include_re=_PRESIDENTIAL_RUN_RE,
+        exclude_re=_PRESIDENTIAL_RUN_EXCLUDE_RE,
+    ),
+    QuestionKindSpec(
+        kind="time_person_of_the_year",
+        slug="time-person-of-the-year",
+        title="Time Person Award",
+        kicker="CULTURE",
+        include_re=_TIME_PERSON_RE,
+        allow_single_event=True,
+    ),
+    QuestionKindSpec(
+        kind="acquisitions",
+        slug="acquisitions",
+        title="Corporate Acquisitions",
+        kicker="ECONOMICS",
+        include_re=_ACQUISITIONS_RE,
+        exclude_re=_ACQUISITIONS_EXCLUDE_RE,
+        matcher=_matches_acquisitions,
+    ),
+    QuestionKindSpec(
+        kind="podium_chances",
+        slug="podium-chances",
+        title="Contest Podium Finishers",
+        kicker="SPORTS",
+        include_re=_PODIUM_TRIGGER_RE,
+        matcher=_matches_podium_chances,
+        allow_single_event=True,
     ),
 )
 
@@ -1036,9 +1314,9 @@ def discover_candidate_families(
             first_created_at=first_dt,
         ))
 
-    # Third pass: cross-event question-kind families (e.g. release_delays, casting,
-    # stat_leaders, league_champions) across uncovered eligible markets spanning >= 3 events.
+    # Third pass: cross-event question-kind families (including 10 new NOW 2.3 kinds + podium bundling).
     kind_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    explicit_kind_ids: set[int] = set()
     for mid_int in sorted(eligible_ids):
         if mid_int in covered_ids:
             continue
@@ -1048,15 +1326,22 @@ def discover_candidate_families(
         spec = classify_question_kind(m)
         if spec is not None:
             kind_buckets[spec.kind].append(m)
+            explicit_kind_ids.add(mid_int)
 
     min_distinct_events = min(3, max(1, int(min_markets)))
     for kind_key, rows in sorted(kind_buckets.items()):
+        spec = QUESTION_KIND_BY_KEY[kind_key]
+        if kind_key == "podium_chances":
+            bundled_rows, _ = split_podium_contests(rows)
+            rows = bundled_rows
+        else:
+            rows = filter_podium_bundling(rows)
         if len(rows) < min_markets:
             continue
-        distinct_events = {_distinct_event_key(r) for r in rows}
-        if len(distinct_events) < min_distinct_events:
-            continue
-        spec = QUESTION_KIND_BY_KEY[kind_key]
+        if not spec.allow_single_event:
+            distinct_events = {_distinct_event_key(r) for r in rows}
+            if len(distinct_events) < min_distinct_events:
+                continue
         members = tuple(sorted(int(r["id"]) for r in rows))
         first_dt = min((_parse_iso_dt(r.get("created_at")) or ref_now) for r in rows)
         candidates.append(
@@ -1069,7 +1354,57 @@ def discover_candidate_families(
             )
         )
 
-    return candidates, normalized
+    # Fourth pass: general template miner across remaining uncovered open markets (#14353 NOW 2.3 grows).
+    template_pool = [
+        normalized[mid_int]
+        for mid_int in sorted(eligible_ids)
+        if mid_int not in covered_ids
+        and mid_int not in explicit_kind_ids
+        and not is_settled_market(normalized[mid_int], ref_now)
+    ]
+    template_groups = mine_question_shapes(
+        template_pool,
+        min_markets=min_markets,
+        min_slots=max(3, min(4, int(min_markets))),
+        min_events=min_distinct_events,
+        distinct_event_fn=_distinct_event_key,
+        kicker_fn=resolve_kicker,
+        now=ref_now,
+    )
+    for tpl in template_groups:
+        fam_tpl = Family(
+            kind="question_template",
+            key=str(tpl["slug"]),
+            label=str(tpl["title"]),
+            member_ids=tuple(tpl["member_ids"]),
+            first_created_at=tpl["first_created_at"],
+        )
+        candidates.append(fam_tpl)
+
+    # Enforce podium bundling across all non-question-kind families as well (2nd/3rd never stand alone).
+    guarded_candidates: list[Family] = []
+    for fam in candidates:
+        if fam.kind == "question_kind":
+            guarded_candidates.append(fam)
+            continue
+        raw_members = [normalized[mid] for mid in fam.member_ids if mid in normalized]
+        safe_members = filter_podium_bundling(raw_members)
+        if len(safe_members) < min_markets:
+            continue
+        if len(safe_members) == len(raw_members):
+            guarded_candidates.append(fam)
+        else:
+            guarded_candidates.append(
+                Family(
+                    kind=fam.kind,
+                    key=fam.key,
+                    label=fam.label,
+                    member_ids=tuple(sorted(int(m["id"]) for m in safe_members)),
+                    first_created_at=fam.first_created_at,
+                )
+            )
+
+    return guarded_candidates, normalized
 
 
 def score_family_interest(
@@ -1115,7 +1450,7 @@ def score_family_interest(
 
     kicker_low = resolve_kicker(members, default="markets").lower()
     mix_bonus = _CATEGORY_MIX_BONUS.get(kicker_low, 4.0)
-    cross_event_bonus = 18.0 if family.kind == "question_kind" else 0.0
+    cross_event_bonus = 18.0 if family.kind in ("question_kind", "question_template") else 0.0
 
     dismissed = {str(k).strip().lower() for k in dismissed_keys if k}
     dismiss_penalty = (
@@ -1165,10 +1500,17 @@ def propose_top_containers(
         (score_family_interest(fam, by_id, now=ref_now, dismissed_keys=dismissed_keys), fam)
         for fam in families
     ]
-    # Kinds first, then strict descending interest score (NEVER size-first)
+    # Kinds first, then discovered templates, then strict descending interest score (NEVER size-first)
+    def _family_priority(fam: Family) -> int:
+        if fam.kind == "question_kind":
+            return 0
+        if fam.kind == "question_template":
+            return 1
+        return 2
+
     scored.sort(
         key=lambda item: (
-            0 if item[1].kind == "question_kind" else 1,
+            _family_priority(item[1]),
             -item[0],
             item[1].fingerprint,
             item[1].label,
@@ -1210,6 +1552,7 @@ def propose_top_containers(
                 now=ref_now,
                 kicker=kicker,
                 family_fingerprint=fam.fingerprint,
+                slug_override=fam.key if fam.kind == "question_template" else None,
             )
 
         for tw in outcome.get("unlinked_twins") or ():
@@ -1235,20 +1578,37 @@ def propose_top_containers(
         if outcome.get("accepted") and len(pages) < max_proposals:
             page = dict(outcome["page"])
             page["interest_score"] = interest
+            page["kind"] = fam.kind
+            if fam.kind == "question_kind":
+                page["question_kind"] = fam.key
+            elif fam.kind == "question_template":
+                # Preserve full template identity instead of truncating to the short headline slug.
+                page["slug"] = fam.key
+                page["template_slug"] = fam.key
             subj_toks = {
                 t.lower() for t in re.findall(r"[A-Za-z0-9]{2,}", str(page.get("title") or ""))
                 if t.lower() not in _subj_noise
             }
-            dup_subj = bool(subj_toks) and any(
-                subj_toks <= prev or prev <= subj_toks
-                for prev in used_subject_tokens
+            dup_subj = (
+                fam.kind != "question_template"
+                and bool(subj_toks)
+                and any(
+                    subj_toks <= prev or prev <= subj_toks
+                    for prev in used_subject_tokens
+                )
             )
             page_slug_low = str(page.get("slug") or "").strip().lower()
+            spec_excluded = False
+            if fam.kind == "question_kind":
+                q_spec = QUESTION_KIND_BY_KEY.get(fam.key)
+                if q_spec is not None and (_spec_kept_aliases(q_spec) & excluded_slug_set):
+                    spec_excluded = True
             if page["slug"] in used_slugs:
                 entry["accepted"] = False
                 entry["refusal_reason"] = "refused_duplicate_page_slug"
             elif (
-                page_slug_low in excluded_slug_set
+                spec_excluded
+                or page_slug_low in excluded_slug_set
                 or f"roundup:machinery-{page_slug_low}" in excluded_slug_set
             ):
                 entry["accepted"] = False
@@ -1259,8 +1619,16 @@ def propose_top_containers(
             else:
                 if fam.kind == "question_kind" and fam.key == "ai_open_math":
                     _attach_math_problem_notes(page, {int(m["id"]): m for m in members if m.get("id") is not None})
+                if fam.kind == "question_template":
+                    for m in members:
+                        ext = extract_question_shape(str(m.get("name") or m.get("title") or ""))
+                        if ext is not None:
+                            page["question_shape"] = ext[0]
+                            entry["question_shape"] = ext[0]
+                            break
                 used_slugs.add(page["slug"])
-                used_subject_tokens.append(subj_toks)
+                if fam.kind != "question_template":
+                    used_subject_tokens.append(subj_toks)
                 pages.append(page)
                 entry["selected_for_preview"] = True
                 entry["slug"] = page["slug"]
@@ -1312,6 +1680,27 @@ def _market_has_price(market: Mapping[str, Any]) -> bool:
     return market.get("probability") is not None or market.get("yes_probability") is not None
 
 
+def _spec_kept_aliases(spec: QuestionKindSpec) -> set[str]:
+    """Return every accepted kept/excluded key form for a question-kind spec.
+
+    Preview proposals derive their page slug from ``spec.title`` (e.g.
+    ``relegation-outlook``), while earlier configs/saved keys used ``spec.slug``
+    (e.g. ``relegation``) or ``spec.kind``. Accept all forms so past and new
+    keys refill identically.
+    """
+    cfg_slug = spec.slug.strip().lower()
+    title_slug = re.sub(r"[^a-z0-9]+", "-", spec.title.strip().lower()).strip("-")
+    aliases = {
+        spec.kind.strip().lower(),
+        cfg_slug,
+        f"roundup:machinery-{cfg_slug}",
+    }
+    if title_slug:
+        aliases.add(title_slug)
+        aliases.add(f"roundup:machinery-{title_slug}")
+    return aliases
+
+
 def build_live_kept_collections(
     markets: Iterable[Any],
     *,
@@ -1331,15 +1720,14 @@ def build_live_kept_collections(
             "collections": [],
         }
 
-    # Match kept specs by kind, slug, or roundup:machinery-{slug}
+    # Match kept specs by kind, configured slug, page title slug, or roundup:machinery-* forms.
     active_specs = [
         spec
         for spec in QUESTION_KIND_SPECS
-        if spec.kind.lower() in kept_set
-        or spec.slug.lower() in kept_set
-        or f"roundup:machinery-{spec.slug.lower()}" in kept_set
+        if _spec_kept_aliases(spec) & kept_set
     ]
-    if not active_specs:
+    has_kept_templates = any("tpl-" in k or k.startswith("roundup:machinery-") for k in kept_set)
+    if not active_specs and not has_kept_templates:
         return {
             "kit_page_version": 1,
             "status": "empty",
@@ -1350,6 +1738,7 @@ def build_live_kept_collections(
 
     by_kind: dict[str, list[dict[str, Any]]] = defaultdict(list)
     active_kinds = {s.kind for s in active_specs}
+    kept_eligible: list[dict[str, Any]] = []
     for raw in markets:
         m = normalize_market_record(raw)
         if m.get("id") is None:
@@ -1368,13 +1757,19 @@ def build_live_kept_collections(
             continue
         if not _market_has_price(m):
             continue
+        kept_eligible.append(m)
         spec = classify_question_kind(m)
         if spec is not None and spec.kind in active_kinds:
             by_kind[spec.kind].append(m)
 
     collections: list[dict[str, Any]] = []
+    used_collection_slugs: set[str] = set()
     for spec in active_specs:
         members = by_kind.get(spec.kind, [])
+        if spec.kind == "podium_chances":
+            members, _ = split_podium_contests(members)
+        else:
+            members = filter_podium_bundling(members)
         if len(members) < min_markets:
             continue
         fam = Family(
@@ -1405,7 +1800,59 @@ def build_live_kept_collections(
         )
         if spec.kind == "ai_open_math":
             _attach_math_problem_notes(page, {int(m["id"]): m for m in members if m.get("id") is not None})
+        used_collection_slugs.add(str(page.get("slug") or ""))
         collections.append(page)
+
+    if has_kept_templates and kept_eligible:
+        min_ev = min(3, max(1, int(min_markets)))
+        for tpl in mine_question_shapes(
+            kept_eligible,
+            min_markets=min_markets,
+            min_slots=max(3, min(4, int(min_markets))),
+            min_events=min_ev,
+            skip_market=lambda mk: classify_question_kind(mk) is not None,
+            distinct_event_fn=_distinct_event_key,
+            kicker_fn=resolve_kicker,
+            now=ref_now,
+        ):
+            tpl_slug = str(tpl["slug"]).lower()
+            # Match kept templates strictly on full template identity, never the truncated headline slug.
+            if not ({tpl_slug, f"roundup:machinery-{tpl_slug}"} & kept_set):
+                continue
+            members = tpl["members"]
+            fam = Family(
+                kind="question_template",
+                key=str(tpl["slug"]),
+                label=str(tpl["title"]),
+                member_ids=tuple(tpl["member_ids"]),
+                first_created_at=ref_now,
+            )
+            outcome = propose_container_page_for_family(
+                str(tpl["title"]),
+                members,
+                now=ref_now,
+                kicker=str(tpl["kicker"]),
+                family_fingerprint=fam.fingerprint,
+                slug_override=str(tpl["slug"]),
+            )
+            if not outcome.get("accepted"):
+                continue
+            page = dict(outcome["page"])
+            page["slug"] = str(tpl["slug"])
+            page["template_slug"] = str(tpl["slug"])
+            if str(page.get("slug") or "") in used_collection_slugs:
+                continue
+            page["state"] = "live"
+            page["kind"] = "question_template"
+            page["question_shape"] = tpl["shape"]
+            page["refilled_at"] = ref_now.isoformat()
+            page["interest_score"] = score_family_interest(
+                fam,
+                {int(m["id"]): m for m in members},
+                now=ref_now,
+            )
+            used_collection_slugs.add(str(page.get("slug") or ""))
+            collections.append(page)
 
     collections.sort(key=lambda p: (-float(p.get("interest_score") or 0.0), str(p.get("slug") or "")))
     return {

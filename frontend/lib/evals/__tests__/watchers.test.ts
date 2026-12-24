@@ -225,3 +225,99 @@ describe("a malformed row drops the section, never one row", () => {
     expect(loadWatchers({ ...RAW, watchers: [...RAW.watchers, row] })).toBeNull();
   });
 });
+
+describe("watcher freshness and overdue health (Call 572)", () => {
+  it("counts recent verdicts as working and stale verdicts as overdue without mutating runAt", () => {
+    const { isWatcherVerdictStale, watcherHealth } = require("@/lib/evals/watchers") as typeof import("@/lib/evals/watchers");
+    const list = loadWatchers()!;
+
+    // Historical Nov 17 snapshot fixture (avoids evaluating December dates on a Nov 17 clock).
+    const novDates: Record<string, string> = {
+      "data-quality-watchdog": "2026-11-17T01:10:36Z",
+      "matching-reconciliation": "2026-11-17T13:28:08Z",
+      "anchor-schedule-sentinel-daily": "2026-11-17T06:44:35Z",
+      "flow-sentinel-daily": "2026-11-17T07:22:17Z",
+      "grid-sentinel-daily": "2026-11-06T07:42:15Z",
+      "tournament-register-sentinel-daily": "2026-11-17T07:46:59Z",
+      "horizon-sentinel-daily": "2026-11-17T07:47:08Z",
+      "board-sentinel-daily": "2026-11-17T07:59:39Z",
+      "schedule-sentinel-daily": "2026-11-17T08:00:40Z",
+    };
+    const novList = {
+      ...list,
+      watchers: list.watchers.map((w) =>
+        w.verdict && novDates[w.id]
+          ? { ...w, verdict: { ...w.verdict, runAt: novDates[w.id] } }
+          : w
+      ),
+    };
+    const freshNow = new Date("2026-11-17T20:00:00Z");
+    const fresh = watcherHealth(novList, freshNow);
+    expect(fresh.working).toBe(8);
+    expect(fresh.foundProblems).toBe(8);
+    expect(fresh.overdue).toBe(1); // 2026-11-06 closed_fixed is >48h old on Nov 17
+    expect(fresh.unknown).toBe(3);
+    expect(fresh.working + fresh.overdue + fresh.stopped + fresh.unknown).toBe(fresh.total);
+
+    const lateNow = new Date("2026-12-23T13:00:00Z");
+    const stale = watcherHealth(list, lateNow);
+    expect(stale.working).toBe(9); // watchdog, matching, anchor, flow, grid, tournament, horizon, board, schedule
+    expect(stale.foundProblems).toBe(9);
+    expect(stale.foundFixed).toBe(0);
+    expect(stale.overdue).toBe(0);
+    expect(stale.unknown).toBe(3);
+    expect(stale.working + stale.overdue + stale.stopped + stale.unknown).toBe(stale.total);
+
+    const gridWatcher = list.watchers.find((w) => w.id === "grid-sentinel-daily")!;
+    expect(isWatcherVerdictStale(gridWatcher.verdict!, lateNow)).toBe(false);
+    expect(gridWatcher.verdict!.state).toBe("red_reporting");
+    expect(gridWatcher.verdict!.runAt).toBe("2026-12-23T07:28:47Z");
+    expect(gridWatcher.verdict!.receipt.href).toBe(
+      "https://github.com/alexander-bain/bainluck/issues/16422"
+    );
+    expect(gridWatcher.verdict!.issues).toEqual([16422]);
+    expect(gridWatcher.verdict!.closed).toEqual([]);
+    const watchdog = list.watchers.find((w) => w.id === "data-quality-watchdog")!;
+    expect(isWatcherVerdictStale(watchdog.verdict!, lateNow)).toBe(false);
+    expect(watchdog.verdict!.runAt).toBe("2026-12-23T07:03:10Z");
+    expect(watchdog.verdict!.receipt.href).toBe(
+      "https://github.com/alexander-bain/bainluck/issues/1132#issuecomment-7983174620"
+    );
+    expect(watchdog.verdict!.issues).toEqual([1132]);
+    const matching = list.watchers.find((w) => w.id === "matching-reconciliation")!;
+    expect(isWatcherVerdictStale(matching.verdict!, lateNow)).toBe(false);
+    expect(matching.verdict!.runAt).toBe("2026-12-23T15:12:06Z");
+    expect(matching.verdict!.receipt.href).toBe(
+      "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7997716988"
+    );
+    const anchor = list.watchers.find((w) => w.id === "anchor-schedule-sentinel-daily")!;
+    expect(isWatcherVerdictStale(anchor.verdict!, lateNow)).toBe(false);
+    expect(anchor.verdict!.runAt).toBe("2026-12-23T06:42:33Z");
+    expect(anchor.verdict!.receipt.href).toBe(
+      "https://github.com/alexander-bain/bainluck/issues/2978#issuecomment-7982624163"
+    );
+    const flow = list.watchers.find((w) => w.id === "flow-sentinel-daily")!;
+    expect(isWatcherVerdictStale(flow.verdict!, lateNow)).toBe(false);
+    expect(flow.verdict!.runAt).toBe("2026-12-23T07:12:52Z");
+    expect(flow.verdict!.issues).toEqual([13834, 16420, 12749]);
+    expect(flow.verdict!.closed).toEqual([16284]);
+    const horizon = list.watchers.find((w) => w.id === "horizon-sentinel-daily")!;
+    expect(isWatcherVerdictStale(horizon.verdict!, lateNow)).toBe(false);
+    expect(horizon.verdict!.runAt).toBe("2026-12-23T07:40:01Z");
+    expect(horizon.verdict!.issues).toEqual([12430, 12431, 15752]);
+    const board = list.watchers.find((w) => w.id === "board-sentinel-daily")!;
+    expect(isWatcherVerdictStale(board.verdict!, lateNow)).toBe(false);
+    expect(board.verdict!.runAt).toBe("2026-12-23T07:57:52Z");
+    expect(board.verdict!.issues).toEqual([1449]);
+    const schedule = list.watchers.find((w) => w.id === "schedule-sentinel-daily")!;
+    expect(isWatcherVerdictStale(schedule.verdict!, lateNow)).toBe(false);
+    expect(schedule.verdict!.runAt).toBe("2026-12-23T08:00:02Z");
+    expect(schedule.verdict!.issues).toEqual([15983]);
+    expect(schedule.verdict!.closed).toEqual([]);
+
+    // Explicit overdue check at 48h+ past anchor-schedule-sentinel-daily.
+    const pastAnchor = new Date("2026-12-25T06:42:34Z");
+    expect(isWatcherVerdictStale(anchor.verdict!, pastAnchor)).toBe(true);
+    expect(watcherHealth(list, pastAnchor).overdue).toBe(1);
+  });
+});

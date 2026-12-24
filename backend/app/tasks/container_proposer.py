@@ -408,6 +408,55 @@ _QUESTION_KIND_SQL_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "ipo_and_launches",
         (r"\m(?:ipo|go\s+public|publicly\s+traded|initial\s+public\s+offering)\M",),
     ),
+    (
+        "album_releases",
+        (r"\malbum\M",),
+    ),
+    (
+        "what_russia_will_do",
+        (r"\m(?:russia|russian|kremlin|moscow)\M",),
+    ),
+    (
+        "relegation",
+        (r"\mrelegat(?:ed|es|e|ing|ion)\M",),
+    ),
+    (
+        "festival_performers",
+        (
+            r"\m(?:coachella|glastonbury|lollapalooza|bonnaroo|governors\s+ball|rolling\s+loud|"
+            r"tomorrowland|primavera(?:\s+sound)?|austin\s+city\s+limits|stagecoach|"
+            r"reading\s+(?:and|&)\s+leeds|electric\s+daisy\s+carnival|music\s+festival|"
+            r"festival)\M",
+        ),
+    ),
+    (
+        "downgrades",
+        (r"\mdowngrad(?:ed|e|es|ing)\M",),
+    ),
+    (
+        "defaults_and_bankruptcies",
+        (r"\m(?:bankrupt(?:cy|cies)?|chapter\s+(?:7|11|13)|default)\M",),
+    ),
+    (
+        "presidential_run_announcements",
+        (r"\m(?:presidential\s+(?:run|campaign|race|bid)|run\s+for\s+president|candidacy\s+for\s+president)\M",),
+    ),
+    (
+        "time_person_of_the_year",
+        (r"\mperson\s+of\s+the\s+year\M",),
+    ),
+    (
+        "acquisitions",
+        (r"\m(?:acquir(?:e|ed|es|ing)|acquisition|acquihir(?:e|ed|es|ing))\M",),
+    ),
+    (
+        "podium_chances",
+        (
+            r"\m(?:(?:1st|first|2nd|second|3rd|third)\s+place|"
+            r"finish(?:es|ing)?\s+(?:1st|2nd|3rd)|runner[\s-]+up|"
+            r"(?:gold|silver|bronze)\s+medal)\M",
+        ),
+    ),
 )
 
 
@@ -491,6 +540,16 @@ async def load_open_markets_snapshot(
     return [normalize_market_record(r) for r in rows]
 
 
+def _stored_live_count(redis_client: Any) -> int | None:
+    """How many live collections the store holds, or None when it cannot say."""
+    try:
+        kept = json.loads(redis_client.get(CONTAINER_LIVE_COLLECTIONS_REDIS_KEY) or "{}")
+        return len(kept.get("collections") or [])
+    except Exception:
+        logger.warning("[container-proposer] stored live collections unreadable", exc_info=True)
+        return None
+
+
 async def run_nightly_container_proposer(
     *,
     session: Any | None = None,
@@ -515,7 +574,7 @@ async def run_nightly_container_proposer(
     snapshot_load_ms = 0.0
     coverage_load_ms = 0.0
     coverage_failed_reads: list[str] = []
-    live_failed_reads: list[str] = []
+    answer_failed_reads: list[str] = []
     resolved_covered: set[int] | frozenset[int] = covered_ids if covered_ids is not None else set()
     resolved_set_names: set[str] | tuple[str, ...] = tuple(covered_public_set_names) if covered_public_set_names is not None else ()
     resolved_answered: set[str] = (
@@ -547,9 +606,9 @@ async def run_nightly_container_proposer(
         if covered_public_set_names is None:
             loaded_names = await load_covered_public_set_names(db_sess, failed_reads=coverage_failed_reads)
         if answered_keys is None:
-            loaded_answered = await load_answered_machinery_proposal_keys(db_sess)
+            loaded_answered = await load_answered_machinery_proposal_keys(db_sess, failed_reads=answer_failed_reads)
         if kept_keys is None:
-            loaded_kept = await load_kept_machinery_proposal_keys(db_sess, failed_reads=live_failed_reads)
+            loaded_kept = await load_kept_machinery_proposal_keys(db_sess, failed_reads=answer_failed_reads)
         return loaded_markets, loaded_covered, loaded_names, loaded_answered, loaded_kept
 
     if markets is None or covered_ids is None or answered_keys is None or kept_keys is None:
@@ -608,6 +667,7 @@ async def run_nightly_container_proposer(
     )
 
     stored_payload: dict[str, Any] | None = None
+    live_refresh, live_stored = "no_store", None
     if redis_client is not None:
         raw_prev = redis_client.get(CONTAINER_PREVIEWS_REDIS_KEY)
         prev_obj = json.loads(raw_prev) if raw_prev else None
@@ -634,7 +694,7 @@ async def run_nightly_container_proposer(
                 serialized,
                 ex=CONTAINER_PREVIEWS_TTL_SECONDS,
             )
-        kept_read_failed = "kept_proposals" in live_failed_reads
+        kept_read_failed = "kept_proposals" in answer_failed_reads
         snapshot_absent = not markets
         if not kept_read_failed and not snapshot_absent:
             redis_client.set(
@@ -642,7 +702,9 @@ async def run_nightly_container_proposer(
                 json.dumps(live_payload),
                 ex=CONTAINER_PREVIEWS_TTL_SECONDS,
             )
+            live_refresh, live_stored = "written", live_payload["count"]
         else:
+            live_refresh, live_stored = "skipped", _stored_live_count(redis_client)
             logger.warning(
                 "[container-proposer] skipped live-collections Redis write (kept_read_failed=%s snapshot_absent=%s)",
                 kept_read_failed,
@@ -660,8 +722,10 @@ async def run_nightly_container_proposer(
         failed_list,
         total_ms,
     )
+    missed_reads = [*failed_list, *dict.fromkeys(answer_failed_reads)]
     return {
-        "status": "partial_coverage" if coverage_partial else "complete",
+        "status": "partial_coverage" if missed_reads else "complete",
+        "failed_reads": missed_reads,
         "snapshot_captured_at": result["snapshot_captured_at"],
         "deck_id": stored_payload.get("deck_id") if stored_payload else compute_deck_id(result["pages"], snapshot_captured_at=result["snapshot_captured_at"]),
         "covered_ids_count": len(resolved_covered),
@@ -674,19 +738,35 @@ async def run_nightly_container_proposer(
         "ranked_audit": result["ranked_audit"],
         "store": stored_payload,
         "live_collections_count": live_payload["count"],
+        # 0 built can mean "nothing is kept" or "I could not look": a skipped refresh leaves
+        # the earlier collections in place, and that number is what readers can open.
+        "live_collections_refresh": live_refresh,
+        "live_collections_stored": live_stored,
         "live_collections": live_payload,
     }
 
 
-def propose_uncovered_containers(*, max_proposals: int = 50) -> dict[str, Any]:
-    """Synchronous task entrypoint invoking ``run_nightly_container_proposer``."""
-    import asyncio
+#: The parts of a nightly run that hold whole pages. They live in the preview store; the job
+#: record gets the rest, which is counts, so no page or title stands in it (#15445).
+_PAGES = ("pages", "ranked_audit", "store", "live_collections")
+
+
+async def _nightly_counts(max_proposals: int) -> dict[str, Any]:
     from app.tasks.redis_state import get_redis_client
 
-    redis_client = get_redis_client()
-    return asyncio.run(
-        run_nightly_container_proposer(
-            max_proposals=max_proposals,
-            redis_client=redis_client,
-        )
+    result = await run_nightly_container_proposer(
+        max_proposals=max_proposals,
+        redis_client=get_redis_client(),
     )
+    return {key: value for key, value in result.items() if key not in _PAGES}
+
+
+def propose_uncovered_containers(*, max_proposals: int = 50) -> dict[str, Any]:
+    """The nightly task: propose, store the pages, and leave the counts in the job record.
+
+    Without the record nobody could read how many collections the machine proposed, how
+    many of them readers can open, or whether the job had stopped (#15410, #15445).
+    """
+    from app.tasks import _tracked_run
+
+    return _tracked_run("propose_uncovered_containers", _nightly_counts(max_proposals))

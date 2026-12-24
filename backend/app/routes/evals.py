@@ -31,6 +31,28 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+_daily_scores: dict[str, Any] = {}
+
+
+@router.get("/evals/daily-ranking")
+async def daily_ranking(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Last seven closed comparisons. No current orders or per-person breakdowns."""
+    from app.services.fun_night import timeline
+    from app.utils.daily_label_set import today_daily_date_str, utc_now
+
+    now = utc_now()
+    today = today_daily_date_str(now)
+    if _daily_scores.get("day") == today and time.monotonic() < _daily_scores["expires"]:
+        return _daily_scores["payload"]
+    try:
+        rows, _ = await timeline(db, now)
+    except Exception:
+        logger.exception("Daily ranking unavailable")
+        raise HTTPException(503, "Daily ranking unavailable") from None
+    payload = {"days": rows}
+    _daily_scores.update(day=today, expires=time.monotonic() + _CACHE_TTL_S, payload=payload)
+    return payload
+
 _CACHE_TTL_S = 300.0
 _REDIS_KEY = "evals:search_summary:v1"
 _GROUPINGS_REDIS_KEY = "evals:groupings_summary:v1"

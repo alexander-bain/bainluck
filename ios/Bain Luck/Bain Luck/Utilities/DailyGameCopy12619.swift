@@ -278,6 +278,55 @@ enum DailyGameCopy12619 {
     static let selfRowLabel = "You"
     static let pureLuckName = "Pure Luck"
     static let firstToPlayToday = "You are the first to play today."
+    static let typedNamesVisibilityCutoffDay = "2026-12-15"
+
+    static func isStandInBoardNickname(_ raw: String?) -> Bool {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty { return true }
+        if trimmed.caseInsensitiveCompare(selfRowLabel) == .orderedSame { return true }
+        return trimmed.range(of: #"^Player\s+\d+$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    static func boardDisplayName(forEntryNickname nickname: String?, isSelf: Bool) -> String {
+        let trimmed = nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard isSelf else {
+            return trimmed.isEmpty ? selfRowLabel : trimmed
+        }
+        if isStandInBoardNickname(trimmed) {
+            return selfRowLabel
+        }
+        return trimmed.isEmpty ? selfRowLabel : trimmed
+    }
+
+    static func dayPossessiveLabel(dayPT: String?, isToday: Bool) -> String {
+        if isToday { return "today's" }
+        let trimmed = dayPT?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return "this game's" }
+        return "\(formattedBoardDay(trimmed))'s"
+    }
+
+    static func typedNamesVisibilitySentence(dayPT: String?, isToday: Bool = true) -> String? {
+        if isToday {
+            return "Your name and score show on today's board."
+        }
+        let trimmed = dayPT?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty, trimmed >= typedNamesVisibilityCutoffDay else {
+            return nil
+        }
+        return "Your name and score show on that day's board."
+    }
+
+    static func firstToPlayLine(dayPT: String?, isToday: Bool) -> String {
+        if isToday { return firstToPlayToday }
+        let trimmed = dayPT?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let dayLabel = trimmed.isEmpty ? "that day" : formattedBoardDay(trimmed)
+        return "You were the first on \(dayLabel)."
+    }
+
+    static func postResultBoardContext(dayPT: String?, isToday: Bool) -> String {
+        if isToday { return postResultBoardSoloContext }
+        return "Your score is on \(dayPossessiveLabel(dayPT: dayPT, isToday: false)) board."
+    }
     static let groupBoardHeading = "Your group"
     static let newCardsMidnightPacificLine = "New cards at midnight Pacific."
     static let pointsSuffix = "pts"
@@ -412,15 +461,37 @@ enum DailyGameCopy12619 {
     static let boardNameSheetBody = "Your name and score show on today's board. Up to 12 characters."
     static let boardNameFieldPlaceholder = "Your name"
     static let boardNameCancelCTA = "Cancel"
-    static let boardAddMyScoreCTA = "Add my score"
+    static let boardAddMyScoreCTA = "Add my game to this board"
     static let boardTryAgainCTA = "Try again"
     static let boardChangeNameCTA = "Change name"
     static let boardSaveNameCTA = "Save name"
+    static let boardRenameSaveCTA = "Save"
+    static let boardRenameSavingCTA = "Saving…"
     static let boardSenderBadge = "sent the link"
     static let boardJoinHeading = "Join a friend's board"
     static let boardJoinPlaceholder = "Paste friend's link or code"
     static let boardJoinCTA = "Join"
     static let boardJoinInvalidError = "Paste a challenge link or group code from a friend."
+    static let alreadyFinishedDayBody = "Add your game to this group's board so everyone here sees your score."
+
+    static func alreadyFinishedDayHeading(playerName: String?) -> String {
+        if let cleaned = DailyGameChallengeLink639A.cleanNickname(playerName),
+           !isStandInBoardNickname(cleaned) {
+            return "You already finished this day's cards as \(cleaned)."
+        }
+        return "You already finished this day's cards."
+    }
+
+    static func unnamedBoardRenameHeading(_ standInName: String) -> String {
+        "You are on this group's board as \(standInName)"
+    }
+
+    static func unnamedBoardRenameSubtitle(dayPT: String?, isToday: Bool) -> String {
+        if let notice = typedNamesVisibilitySentence(dayPT: dayPT, isToday: isToday) {
+            return "\(notice) Up to 12 characters."
+        }
+        return "\(dayPossessiveLabel(dayPT: dayPT, isToday: isToday)) public board assigns a separate name."
+    }
 
     static func boardCurrentNameLine(_ nickname: String) -> String {
         "On today's board as \(nickname)"
@@ -529,8 +600,16 @@ enum DailyGameCopy12619 {
     static let sendNameBody = "Your friend sees this on the invite. Your name and score show on today's board."
     static let sendNamePlaceholder = "Your name"
     static let sendNameSaveCTA = "Save and send"
+    static let sendNameSavingCTA = "Saving…"
     static let sendNameSkipCTA = "Skip"
     static let sendNameInvalidError = "Letters, numbers, spaces, periods, apostrophes, and hyphens only."
+
+    static func sendNameBody(dayPT: String?, isToday: Bool = true) -> String {
+        if let notice = typedNamesVisibilitySentence(dayPT: dayPT, isToday: isToday) {
+            return "Your friend sees this on the invite. \(notice)"
+        }
+        return "Your friend sees this on the invite and the group board."
+    }
 
     // MARK: - You, over time (`#15642` Slice 5)
     static let statsSlotHeading = "You, over time"

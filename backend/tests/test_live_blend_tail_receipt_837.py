@@ -31,6 +31,7 @@ import websockets
 
 import app.tasks.live_blend_refresh as blend_mod
 import app.tasks.polymarket_ws as poly_task
+import app.tasks.ws_admission as ws_admission
 from app.tasks.live_blend_refresh import LiveBlendRefresher, TailReceipts
 from tests.test_live_blend_refresh import (
     _event_and_market,
@@ -418,11 +419,38 @@ class TestTheReceiptIsNeverPartOfThePricePath:
 # ------------------------------------------------ the real consumer ----
 
 
-class _TimedFrames:
-    """Frames with delays, so a second input lands AFTER the first flush."""
+async def _until(ready):
+    while not ready():
+        await asyncio.sleep(0.002)
 
-    def __init__(self, frames):
+
+def _at_once(_refresher):
+    return True
+
+
+def _first_price_stamped(refresher):
+    return EVENT_ID in refresher._last_write_at
+
+
+def _price_held(refresher):
+    return EVENT_ID in refresher.receipts._open
+
+
+class _SteppedFrames:
+    """Frames that wait for the consumer, not for the clock (#992).
+
+    The second price has to arrive after the first is stamped and while the hold
+    lasts. It used to arrive 0.1 s later, inside a hold of 0.5 s. On Dec 23 a busy
+    machine took longer than 0.1 s over the first flush: both prices left together,
+    nothing was held, no receipt was written, and master went red on a good tree. So
+    each frame carries what must be true before it is sent, the hold has no clock of
+    its own, and it ends when every frame has been taken in.
+    """
+
+    def __init__(self, frames, seen):
         self._frames = list(frames)
+        self._sent = 0
+        self._seen = seen
 
     async def send(self, _payload):
         return None
@@ -431,19 +459,25 @@ class _TimedFrames:
         return self
 
     async def __anext__(self):
+        await _until(lambda: "refresher" in self._seen)
+        refresher = self._seen["refresher"]
         if self._frames:
-            delay, frame = self._frames.pop(0)
-            await asyncio.sleep(delay)
+            ready, frame = self._frames.pop(0)
+            await _until(lambda: ready(refresher))
+            self._sent += 1
             return frame
+        await _until(lambda: _price_held(refresher)
+                     and refresher.receipts.stats["inputs"] == self._sent)
+        refresher.min_refresh_interval_s = 0.0  # the hold is over; the next quiet flush stamps
         await asyncio.sleep(3600)
         raise StopAsyncIteration  # pragma: no cover
 
 
-def _install_timed_socket(monkeypatch, frames):
+def _install_stepped_socket(monkeypatch, frames, seen):
     def _connect(*_a, **_kw):
         class _Ctx:
             async def __aenter__(self):
-                return _TimedFrames(frames)
+                return _SteppedFrames(frames, seen)
 
             async def __aexit__(self, *_exc):
                 return False
@@ -453,14 +487,16 @@ def _install_timed_socket(monkeypatch, frames):
     monkeypatch.setattr(websockets, "connect", _connect)
 
 
-async def _run_consumer(monkeypatch, frames, throttle=0.5, recycle=1.5):
+async def _run_consumer(monkeypatch, frames):
     """The REAL consumer and the REAL refresher bookkeeping; only the socket,
-    the slate/price session and the blend batch's database are faked."""
+    the slate/price session and the blend batch's database are faked. The run is
+    recycled as soon as the held price's receipt is written, by the consumer's own
+    admission watch; the 30 s timer is only there so a broken chain fails."""
     seen: dict = {}
 
     class _Recording(LiveBlendRefresher):
         def __init__(self, source, **kw):
-            kw["min_refresh_interval_s"] = throttle
+            kw["min_refresh_interval_s"] = 3600.0
             super().__init__(source, **kw)
             seen["refresher"] = self
 
@@ -478,10 +514,15 @@ async def _run_consumer(monkeypatch, frames, throttle=0.5, recycle=1.5):
             if on_committed is not None:
                 on_committed(event_ids)
 
-    monkeypatch.setattr(poly_task, "SUBSCRIPTION_REFRESH_SECONDS", recycle)
+    async def _recycle_once_receipted(*_a, **_kw):
+        await _until(lambda: seen["refresher"].receipts.stats["logged"] > 0)
+        return frozenset()
+
+    monkeypatch.setattr(ws_admission, "watch_for_unadmitted_live_events", _recycle_once_receipted)
+    monkeypatch.setattr(poly_task, "SUBSCRIPTION_REFRESH_SECONDS", 30.0)
     monkeypatch.setattr(poly_task, "PRICE_FLUSH_SECONDS", 0.02)
     monkeypatch.setattr(blend_mod, "LiveBlendRefresher", _Recording)
-    _install_timed_socket(monkeypatch, frames)
+    _install_stepped_socket(monkeypatch, frames, seen)
     writes: list = []
     _install_slate(monkeypatch, POLY_SLATE, writes,
                    {"fail_writes": 0, "failed": 0})
@@ -495,10 +536,10 @@ class TestTheRealConsumerCarriesTheReceiveMark:
         self, monkeypatch, caplog,
     ):
         frames = [
-            (0.0, _poly_frame("best_bid_ask", YES_TOKEN, best_bid="0.68",
-                              best_ask="0.72", timestamp="1758816000001")),
-            (0.1, _poly_frame("best_bid_ask", NO_TOKEN, best_bid="0.27",
-                              best_ask="0.29", timestamp="1758816000102")),
+            (_at_once, _poly_frame("best_bid_ask", YES_TOKEN, best_bid="0.68",
+                                   best_ask="0.72", timestamp="1758816000001")),
+            (_first_price_stamped, _poly_frame("best_bid_ask", NO_TOKEN, best_bid="0.27",
+                                               best_ask="0.29", timestamp="1758816000102")),
         ]
         r, writes = await _run_consumer(monkeypatch, frames)
 
@@ -518,11 +559,11 @@ class TestTheRealConsumerCarriesTheReceiveMark:
         self, monkeypatch, caplog,
     ):
         frames = [
-            (0.0, _poly_frame("best_bid_ask", YES_TOKEN, best_bid="0.68",
-                              best_ask="0.72")),
-            (0.1, _poly_frame("best_bid_ask", NO_TOKEN, best_bid="0.27",
-                              best_ask="0.29")),
-            (0.1, _poly_frame("last_trade_price", NO_TOKEN, price="0.28")),
+            (_at_once, _poly_frame("best_bid_ask", YES_TOKEN, best_bid="0.68",
+                                   best_ask="0.72")),
+            (_first_price_stamped, _poly_frame("best_bid_ask", NO_TOKEN, best_bid="0.27",
+                                               best_ask="0.29")),
+            (_price_held, _poly_frame("last_trade_price", NO_TOKEN, price="0.28")),
         ]
         await _run_consumer(monkeypatch, frames)
         lines = [x for x in _receipts(caplog) if x["result"] == "stamped"]

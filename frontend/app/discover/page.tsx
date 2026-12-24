@@ -69,8 +69,10 @@ import {
   recordEditionScores,
   runManualRefresh,
 } from "@/lib/discover/editionOrder";
+import { keepRoundupsApart } from "@/lib/discover/roundupsApart";
 import { spaceBySport } from "@/lib/discover/spacedOrder";
 import { feedItemHasRenderableContent, collectSuppressedEnvelopes, feedItemCanBeGuessed } from "@/components/discover/utils";
+import { releaseHeldSentences } from "@/components/discover/shared";
 import FirstRunOrientation from "@/components/discover/FirstRunOrientation";
 import SignInToPersonalizeInvite from "@/components/discover/SignInToPersonalizeInvite";
 import {
@@ -230,8 +232,12 @@ function getSuppressedCategories(profile: DiscoverProfile | null): Set<string> {
   return suppressed;
 }
 
+function leadCard(groupedItem: DiscoverGroupedItem): FeedItem | undefined {
+  return groupedItem.type === "single" ? groupedItem.item : groupedItem.items?.[0];
+}
+
 function getGroupedCategory(groupedItem: DiscoverGroupedItem): string {
-  const item = groupedItem.type === "single" ? groupedItem.item : groupedItem.items?.[0];
+  const item = leadCard(groupedItem);
   return item ? getItemCategory(item) : "other";
 }
 
@@ -464,7 +470,7 @@ export function ChallengeModal({
               key={getItemId(currentItem)}
               item={currentItem}
               onGuessCompleted={onGuessCompleted}
-              nextButtonLabel={isLastQuestion ? "Finish challenge" : "Next question"}
+              nextButtonLabel={isLastQuestion ? "Finish challenge" : "Next card"}
               onNextQuestion={onNextQuestion}
             />
           ) : (
@@ -476,7 +482,7 @@ export function ChallengeModal({
               {/* Ruling 142: say where the challenge gets its questions, not
                   when more will arrive. */}
               <p className="mt-2 text-sm text-text-secondary">
-                The daily challenge draws its questions from the live feed.
+                The daily challenge draws its cards from the live feed.
               </p>
               <Button
                 type="button"
@@ -1551,6 +1557,7 @@ export default function DiscoverPage() {
   // raises the retry notice. See `runManualRefresh`.
   const handleRefreshFeed = useCallback(async () => {
     trackEvent("feed_refresh", { trigger: "manual", new_items_count: 0 });
+    releaseHeldSentences();
     lastFailureKindRef.current = "page-zero";
     clearFeedUnavailable();
     if (typeof window !== "undefined") {
@@ -1889,10 +1896,15 @@ export default function DiscoverPage() {
       const cards = partitionBySection(cooldownSafe, sections, getItemId);
       const envelopes = partitionBySection(collections, sections, (entry) => getItemId(entry.item));
       if (cards.unclassified.length === 0 && envelopes.unclassified.length === 0) {
-        return [...orderList(cards.opening, envelopes.opening), ...orderList(cards.continuation, envelopes.continuation)];
+        const opening = orderList(cards.opening, envelopes.opening);
+        return keepRoundupsApart(
+          [...opening, ...orderList(cards.continuation, envelopes.continuation)],
+          leadCard,
+          opening.length,
+        );
       }
     }
-    return orderList(cooldownSafe, collections);
+    return keepRoundupsApart(orderList(cooldownSafe, collections), leadCard);
   }, [page1Items, allItems, dismissed, sessionDismissed, dismissedOwner, interactionProfile, orderingProfile, learningState, user?.uid, editionEnabled, editionDeck]);
 
   // #5105 — how many processed items are opening: the list above puts every
@@ -2597,9 +2609,9 @@ export default function DiscoverPage() {
 
         {!savedDeckPreview && !feedUnavailable && visibleCount >= processedItems.length && !hasMore && processedItems.length > 0 && (
           <div className="mt-6 mb-2 flex justify-center">
-            {/* #9905 — a collection is not a market; the count names markets. */}
+            {/* #14732 — the count names cards, and a collection is a card. */}
             <EndOfFeedCard
-              count={processedItems.filter((gi) => !(gi.type === "single" && isCollectionItem(gi.item))).length}
+              count={processedItems.length}
               onRefresh={handleRefreshFeed}
               hiddenSportsNotice={data?.hidden_sports_notice}
             />

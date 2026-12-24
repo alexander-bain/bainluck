@@ -90,7 +90,7 @@ function makePayload(params: {
   const built = buildSubmissionPayload({
     split: params.split ?? "sealed",
     role: params.role ?? "primary",
-    rater: params.rater ?? "Alex",
+    rater: params.rater ?? "Casey",
     marketId: params.marketId,
     draft,
   });
@@ -256,14 +256,14 @@ describe("cuLabelingOffline", () => {
 
     // Labeler opens Sealed while online: device keeps remaining cards, stripped of peer answers.
     const initialLoad = await loadQueueWithOfflineFallback({
-      rater: "Alex",
+      rater: "Casey",
       split: "sealed",
       role: "primary",
       scope: "shared_100",
       isOnline: true,
       storage,
       fetchQueue: () =>
-        server.fetchQueue({ split: "sealed", role: "primary", scope: "shared_100", rater: "Alex" }),
+        server.fetchQueue({ split: "sealed", role: "primary", scope: "shared_100", rater: "Casey" }),
     });
     expect(initialLoad.offline).toBe(false);
     expect(initialLoad.queue?.items.map((i) => i.market_id)).toEqual([101, 102, 103]);
@@ -281,7 +281,7 @@ describe("cuLabelingOffline", () => {
     const saveRes = await submitOrQueueLabel({
       split: "sealed",
       role: "primary",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 101,
       title: "Will Market 101 happen?",
       payload: makePayload({ split: "sealed", marketId: 101 }),
@@ -293,7 +293,7 @@ describe("cuLabelingOffline", () => {
 
     expect(saveRes.outcome).toBe("queued_offline");
     expect(server.postSequence).toHaveLength(0);
-    expect(formatPendingCountLabel(getPendingSubmissionsForRater("Alex", storage).length)).toBe(
+    expect(formatPendingCountLabel(getPendingSubmissionsForRater("Casey", storage).length)).toBe(
       "1 answer waiting to send"
     );
 
@@ -347,19 +347,19 @@ describe("cuLabelingOffline", () => {
 
     // Now test full browser reload offline on Sealed set after loading it earlier while online.
     server.online = true;
-    await server.sendLabel(makePayload({ split: "practice", rater: "Alex", marketId: 10 }));
-    await server.sendLabel(makePayload({ split: "practice", rater: "Alex", marketId: 11 }));
-    saveLastSelection({ rater: "Alex", split: "sealed", role: "primary", scope: "shared_100" }, storage);
+    await server.sendLabel(makePayload({ split: "practice", rater: "Casey", marketId: 10 }));
+    await server.sendLabel(makePayload({ split: "practice", rater: "Casey", marketId: 11 }));
+    saveLastSelection({ rater: "Casey", split: "sealed", role: "primary", scope: "shared_100" }, storage);
 
     await loadQueueWithOfflineFallback({
-      rater: "Alex",
+      rater: "Casey",
       split: "sealed",
       role: "primary",
       scope: "shared_100",
       isOnline: true,
       storage,
       fetchQueue: () =>
-        server.fetchQueue({ split: "sealed", role: "primary", scope: "shared_100", rater: "Alex" }),
+        server.fetchQueue({ split: "sealed", role: "primary", scope: "shared_100", rater: "Casey" }),
     });
 
     // Drop offline and save card 201.
@@ -367,56 +367,56 @@ describe("cuLabelingOffline", () => {
     await submitOrQueueLabel({
       split: "sealed",
       role: "primary",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 201,
       title: "Card 201",
-      payload: makePayload({ split: "sealed", rater: "Alex", marketId: 201 }),
+      payload: makePayload({ split: "sealed", rater: "Casey", marketId: 201 }),
       storage,
       isOnline: false,
       sendLabel: (p) => server.sendLabel(p),
     });
 
     // Browser reloads while still offline (`fetchQueue` rejects, `isOnline: false`):
-    const restoredSelection = loadLastSelection("Alex", storage);
+    const restoredSelection = loadLastSelection("Casey", storage);
     expect(restoredSelection).toEqual({
       split: "sealed",
       role: "primary",
       scope: "shared_100",
     });
     const reloaded = await loadQueueWithOfflineFallback({
-      rater: "Alex",
+      rater: "Casey",
       split: restoredSelection!.split,
       role: restoredSelection!.role,
       scope: restoredSelection!.scope,
       isOnline: false,
       storage,
       fetchQueue: () =>
-        server.fetchQueue({ split: "sealed", role: "primary", scope: "shared_100", rater: "Alex" }),
+        server.fetchQueue({ split: "sealed", role: "primary", scope: "shared_100", rater: "Casey" }),
     });
 
     expect(reloaded.offline).toBe(true);
     expect(reloaded.fromDeviceCache).toBe(true);
     expect(reloaded.queue?.items.map((m) => m.market_id)).toEqual([202, 203]);
-    expect(getPendingSubmissionsForRater("Alex", storage)).toHaveLength(1);
+    expect(getPendingSubmissionsForRater("Casey", storage)).toHaveLength(1);
 
     // Labeler fills and saves card 202 too while still offline after reload.
     await submitOrQueueLabel({
       split: "sealed",
       role: "primary",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 202,
       title: "Card 202",
-      payload: makePayload({ split: "sealed", rater: "Alex", marketId: 202 }),
+      payload: makePayload({ split: "sealed", rater: "Casey", marketId: 202 }),
       storage,
       isOnline: false,
       sendLabel: (p) => server.sendLabel(p),
     });
     const filteredAfterSecond = applyPendingOutboxToQueue(
       reloaded.queue!,
-      getPendingSubmissionsForRater("Alex", storage)
+      getPendingSubmissionsForRater("Casey", storage)
     );
     expect(filteredAfterSecond.items.map((m) => m.market_id)).toEqual([203]);
-    expect(formatPendingCountLabel(getPendingSubmissionsForRater("Alex", storage).length)).toBe(
+    expect(formatPendingCountLabel(getPendingSubmissionsForRater("Casey", storage).length)).toBe(
       "2 answers waiting to send"
     );
   });
@@ -497,7 +497,7 @@ describe("cuLabelingOffline", () => {
         ["sealed", [makeQueueItem(401), makeQueueItem(402)]],
       ])
     );
-    await server.sendLabel(makePayload({ split: "practice", rater: "Alex", marketId: 1 }));
+    await server.sendLabel(makePayload({ split: "practice", rater: "Casey", marketId: 1 }));
     server.postSequence = [];
     server.postCountsByKey.clear();
 
@@ -509,13 +509,13 @@ describe("cuLabelingOffline", () => {
 
     // Offline: enqueue card 401 twice (e.g. double submit) + card 402 once.
     server.online = false;
-    const p401 = makePayload({ split: "sealed", rater: "Alex", marketId: 401 });
-    const p402 = makePayload({ split: "sealed", rater: "Alex", marketId: 402 });
+    const p401 = makePayload({ split: "sealed", rater: "Casey", marketId: 401 });
+    const p402 = makePayload({ split: "sealed", rater: "Casey", marketId: 402 });
 
     await submitOrQueueLabel({
       split: "sealed",
       role: "primary",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 401,
       title: "Card 401",
       payload: p401,
@@ -527,7 +527,7 @@ describe("cuLabelingOffline", () => {
     await submitOrQueueLabel({
       split: "sealed",
       role: "primary",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 401,
       title: "Card 401",
       payload: p401,
@@ -539,7 +539,7 @@ describe("cuLabelingOffline", () => {
     await submitOrQueueLabel({
       split: "sealed",
       role: "primary",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 402,
       title: "Card 402",
       payload: p402,
@@ -548,25 +548,25 @@ describe("cuLabelingOffline", () => {
       flusher,
       sendLabel: (p) => server.sendLabel(p),
     });
-    expect(getPendingSubmissionsForRater("Alex", storage)).toHaveLength(2);
+    expect(getPendingSubmissionsForRater("Casey", storage)).toHaveLength(2);
 
     // Reconnect and fire two concurrent flushes (e.g. window "online" + mount effect).
     server.online = true;
     const [r1, r2] = await Promise.all([
-      flusher.flush({ rater: "Alex" }),
-      flusher.flush({ rater: "Alex" }),
+      flusher.flush({ rater: "Casey" }),
+      flusher.flush({ rater: "Casey" }),
     ]);
     expect(r1).toEqual(r2);
     expect(r1.sentMarketIds).toEqual([401, 402]);
     expect(server.postSequence.map((x) => x.marketId)).toEqual([401, 402]);
-    expect(server.postCountsByKey.get("sealed:401:alex:primary")).toBe(1);
-    expect(server.postCountsByKey.get("sealed:402:alex:primary")).toBe(1);
+    expect(server.postCountsByKey.get("sealed:401:casey:primary")).toBe(1);
+    expect(server.postCountsByKey.get("sealed:402:casey:primary")).toBe(1);
 
     // Repeating an already-confirmed submission (offline or online) sends 0 additional POSTs.
     const dupOnline = await submitOrQueueLabel({
       split: "sealed",
       role: "primary",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 401,
       title: "Card 401",
       payload: p401,
@@ -580,7 +580,7 @@ describe("cuLabelingOffline", () => {
     const dupOffline = await submitOrQueueLabel({
       split: "sealed",
       role: "primary",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 401,
       title: "Card 401",
       payload: p401,
@@ -590,10 +590,10 @@ describe("cuLabelingOffline", () => {
       sendLabel: (p) => server.sendLabel(p),
     });
     expect(dupOffline.outcome).toBe("duplicate_ignored");
-    await flusher.flush({ rater: "Alex" });
+    await flusher.flush({ rater: "Casey" });
 
-    expect(server.postCountsByKey.get("sealed:401:alex:primary")).toBe(1);
-    expect(server.postCountsByKey.get("sealed:402:alex:primary")).toBe(1);
+    expect(server.postCountsByKey.get("sealed:401:casey:primary")).toBe(1);
+    expect(server.postCountsByKey.get("sealed:402:casey:primary")).toBe(1);
   });
 
   it("refuses to store tiebreak queues on device and preserves outbox on auth error", async () => {
@@ -602,7 +602,7 @@ describe("cuLabelingOffline", () => {
       split: "sealed",
       role: "tiebreak",
       scope: "shared_100",
-      rater: "Alex",
+      rater: "Casey",
       dataset_file_present: true,
       dataset_file_missing_message: null,
       sealed_locked: false,
@@ -620,7 +620,7 @@ describe("cuLabelingOffline", () => {
     };
     saveDeviceQueue(tiebreakQueue, storage);
     expect(
-      loadDeviceQueue({ rater: "Alex", split: "sealed", role: "tiebreak", scope: "shared_100" }, storage)
+      loadDeviceQueue({ rater: "Casey", split: "sealed", role: "tiebreak", scope: "shared_100" }, storage)
     ).toBeNull();
 
     // Auth 401 during flush keeps waiting submission safe on disk.
@@ -628,10 +628,10 @@ describe("cuLabelingOffline", () => {
     await submitOrQueueLabel({
       split: "sealed",
       role: "primary",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 501,
       title: "Card 501",
-      payload: makePayload({ split: "sealed", rater: "Alex", marketId: 501 }),
+      payload: makePayload({ split: "sealed", rater: "Casey", marketId: 501 }),
       storage,
       isOnline: false,
       sendLabel: (p) => server.sendLabel(p),
@@ -643,10 +643,10 @@ describe("cuLabelingOffline", () => {
       isOnline: () => server.online,
       sendLabel: (p) => server.sendLabel(p),
     });
-    const authRes = await flusher.flush({ rater: "Alex" });
+    const authRes = await flusher.flush({ rater: "Casey" });
     expect(authRes.stoppedReason).toBe("auth_required");
     expect(authRes.remainingCount).toBe(1);
-    expect(getPendingSubmissionsForRater("Alex", storage)).toHaveLength(1);
+    expect(getPendingSubmissionsForRater("Casey", storage)).toHaveLength(1);
   });
 
   it("refuses to report saved when device storage throws while offline", async () => {
@@ -658,10 +658,10 @@ describe("cuLabelingOffline", () => {
     const res = await submitOrQueueLabel({
       split: "sealed",
       role: "helper",
-      rater: "Alex",
+      rater: "Casey",
       marketId: 601,
       title: "Card 601",
-      payload: makePayload({ split: "sealed", rater: "Alex", marketId: 601 }),
+      payload: makePayload({ split: "sealed", rater: "Casey", marketId: 601 }),
       storage: new BrokenStorage(),
       isOnline: false,
       sendLabel: async () => ({ saved: true, label: {} }),
@@ -744,10 +744,10 @@ describe("cuLabelingOffline", () => {
       await submitOrQueueLabel({
         split: "sealed",
         role: "helper",
-        rater: "Alex",
+        rater: "Casey",
         marketId: id,
         title: `Card ${id}`,
-        payload: makePayload({ split: "sealed", rater: "Alex", marketId: id, role: "helper" }),
+        payload: makePayload({ split: "sealed", rater: "Casey", marketId: id, role: "helper" }),
         storage,
         isOnline: false,
         sendLabel: async () => ({ saved: true, label: {} }),
@@ -763,7 +763,7 @@ describe("cuLabelingOffline", () => {
         return { saved: true, label: { market_id: Number(payload.market_id) } };
       },
     });
-    const res = await flusher.flush({ rater: "Alex" });
+    const res = await flusher.flush({ rater: "Casey" });
     expect(res.stoppedReason).toBe("completed");
     expect(res.sentMarketIds).toEqual([802, 803]);
     expect(res.rejectedItems).toHaveLength(1);
@@ -772,7 +772,7 @@ describe("cuLabelingOffline", () => {
     const key801 = res.rejectedItems[0].key;
     clearPendingSubmissionRejection(key801, storage);
     removePendingSubmissionByKey(key801, storage);
-    expect(getPendingSubmissionsForRater("Alex", storage)).toHaveLength(0);
+    expect(getPendingSubmissionsForRater("Casey", storage)).toHaveLength(0);
   });
 
   it("increments own_revision_summary.total_finished alongside completed_by_rater on save", () => {

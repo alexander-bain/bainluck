@@ -8,6 +8,8 @@
  * - When Pure Luck takes the most cards, states so in plain words, shows its 10 guesses,
  *   and names the best person.
  */
+import fs from "fs";
+import path from "path";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -35,19 +37,36 @@ jest.mock("@/lib/guess/rodeoServed", () => ({
 }));
 
 import ShowdownPage from "@/app/guess/showdown/page";
+import { ShowdownSharedResult } from "@/app/guess/showdown/ShowdownSharedResult";
 import {
   bestHumanByCards,
   cardsWonBySeat,
+  finalTiebreakNote,
   placeChancesByCards,
   PURE_LUCK,
   type Seat,
+  sharedCardNote,
   SHOWDOWN_CARD_RULE_LINE,
   SHOWDOWN_CARDS,
+  SHOWDOWN_MISS_RULE_LINE,
   standingsByCards,
   winnersByCards,
 } from "@/lib/guess/showdown";
+import type { ShowdownSubmittedRoundView } from "@/lib/guess/showdownApi";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** Made-up rounds, as [Maya, Devon] guesses. Every answer is 50. */
+const pairs = (count: number, maya: number, devon: number) =>
+  Array.from({ length: count }, (): [number, number] => [maya, devon]);
+const ROUNDS = {
+  // Maya takes five, both miss the sixth by ten, Devon takes four: 6 and 5.
+  shared: [...pairs(5, 40, 20), ...pairs(1, 40, 60), ...pairs(4, 20, 40)],
+  // Five cards each. Maya misses by 225 in all, Devon by 200.
+  tiebreak: [...pairs(5, 40, 10), ...pairs(5, 15, 50)],
+  clear: [...pairs(6, 40, 20), ...pairs(4, 20, 40)],
+  exactTie: [...pairs(5, 40, 20), ...pairs(5, 20, 40)],
+};
 
 function seeded(start: number): () => number {
   let seed = start;
@@ -180,6 +199,37 @@ describe("#15315 Step 6 (743: A) — Showdown cards-won rule", () => {
       expect(bestPerson).not.toContain("Maya");
     });
 
+    it("#16138: a finished round says why the cards won add up to more than ten", async () => {
+      // Pure Luck says 1 on every card and never comes closest.
+      Math.random = jest.fn(() => 0.01);
+      await act(async () => {
+        root!.render(<ShowdownPage />);
+      });
+      await act(async () => {
+        setTextValue(host.querySelector("#showdown-name-0") as HTMLInputElement, "Maya");
+        setTextValue(host.querySelector("#showdown-name-1") as HTMLInputElement, "Devon");
+        (host.querySelector('[data-testid="showdown-start"]') as HTMLButtonElement).click();
+      });
+      for (const [maya, devon] of ROUNDS.shared) {
+        await act(async () => {
+          setRangeValue(host.querySelector("#showdown-slider-0") as HTMLInputElement, maya);
+          setRangeValue(host.querySelector("#showdown-slider-1") as HTMLInputElement, devon);
+          (host.querySelector('[data-testid="showdown-show"]') as HTMLButtonElement).click();
+        });
+        await act(async () => {
+          (host.querySelector('[data-testid="showdown-next"]') as HTMLButtonElement).click();
+        });
+      }
+
+      const finalPanel = host.querySelector('[data-testid="showdown-final"]');
+      expect(finalPanel?.querySelector("h2")?.textContent).toBe("Maya wins with 6 of 10 cards");
+      expect(finalPanel?.querySelector('[data-testid="showdown-shared-card-note"]')?.textContent).toBe(
+        "Cards won add up to 11 because tied closest guesses each earn a card.",
+      );
+      expect(finalPanel?.querySelector('[data-testid="showdown-tiebreak-note"]')).toBeNull();
+      expect(host.querySelector('[data-testid="showdown-miss-rule"]')?.textContent).toBe(SHOWDOWN_MISS_RULE_LINE);
+    });
+
     it("hides Chance 2nd when only 1 player + Pure Luck (2 seats) are playing", async () => {
       Math.random = jest.fn(() => 0.4);
 
@@ -199,6 +249,109 @@ describe("#15315 Step 6 (743: A) — Showdown cards-won rule", () => {
 
       expect(host.querySelector('[data-testid="showdown-board"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="showdown-second-header"]')).toBeNull();
+    });
+  });
+
+  describe("#16138 — the two notes on a finished round", () => {
+    let host: HTMLDivElement;
+    let root: ReturnType<typeof createRoot>;
+
+    beforeEach(() => {
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+    });
+    afterEach(async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    });
+
+    /** Draws the result of a round played by link. Pure Luck says `luck` on every card. */
+    async function openLinkResult(guesses: readonly (readonly [number, number])[], luck = 0) {
+      const round: ShowdownSubmittedRoundView = {
+        round_code: "madeUpRound",
+        share_path: "/guess/showdown/r/madeUpRound",
+        created_at: "2020-01-02T03:00:00Z",
+        expires_at: "2020-01-09T03:00:00Z",
+        seat_count: 2,
+        seats_remaining: 4,
+        viewer_seat: 1,
+        cards: mockCards.slice(0, SHOWDOWN_CARDS),
+        luck_guesses: guesses.map(() => luck),
+        seats: ["Maya", "Devon"].map((nickname, seat) => ({
+          seat_number: seat + 1,
+          nickname,
+          guesses: guesses.map((pair) => pair[seat]),
+          submitted_at: "2020-01-02T03:10:00Z",
+        })),
+        result: { rankings: [], winner_seat_numbers: [], is_tie: false, pure_luck: { total_miss: 0 } },
+        rematch_round_code: null,
+      };
+      await act(async () => root.render(<ShowdownSharedResult round={round} seatToken="" />));
+    }
+    const headline = () => host.querySelector('[data-testid="showdown-final"] h2')?.textContent;
+    const note = (which: "tiebreak" | "shared-card") =>
+      host.querySelector(`[data-testid="showdown-final"] [data-testid="showdown-${which}-note"]`)?.textContent ?? null;
+
+    it("a card two players share is why eleven cards were won out of ten", async () => {
+      await openLinkResult(ROUNDS.shared);
+      expect(headline()).toBe("Maya wins with 6 of 10 cards");
+      expect(note("shared-card")).toBe("Cards won add up to 11 because tied closest guesses each earn a card.");
+      expect(note("tiebreak")).toBeNull();
+    });
+
+    it("five cards each is settled by the smaller total miss, and says both numbers", async () => {
+      await openLinkResult(ROUNDS.tiebreak);
+      expect(headline()).toBe("Devon wins with 5 of 10 cards");
+      expect(note("tiebreak")).toBe("Devon won the tiebreak on total miss (200 vs 225 for Maya).");
+      expect(note("shared-card")).toBeNull();
+    });
+
+    it.each([
+      ["a clear win", ROUNDS.clear, "Maya wins with 6 of 10 cards"],
+      ["an exact tie", ROUNDS.exactTie, "Maya and Devon tie with 5 of 10 cards"],
+    ])("%s needs neither note", async (_name, guesses, says) => {
+      await openLinkResult(guesses);
+      expect(headline()).toBe(says);
+      expect(host.querySelector('[data-testid="showdown-rule-line"]')?.textContent).toBe(SHOWDOWN_CARD_RULE_LINE);
+      expect(note("tiebreak")).toBeNull();
+      expect(note("shared-card")).toBeNull();
+    });
+
+    it("leaves the tiebreak out of a round Pure Luck won, which has a note of its own", async () => {
+      await openLinkResult(ROUNDS.tiebreak, 50);
+      expect(headline()).toBe(`${PURE_LUCK} wins with 10 of 10 cards`);
+      expect(note("tiebreak")).toBeNull();
+      // Devon said 50 five times too, so those five cards were shared with Pure Luck.
+      expect(note("shared-card")).toBe("Cards won add up to 15 because tied closest guesses each earn a card.");
+    });
+
+    it("uses the app's own words", () => {
+      const swift = fs.readFileSync(
+        path.join(__dirname, "../../../ios/Bain Luck/Bain Luck/Utilities/ShowdownCopy14973.swift"),
+        "utf8",
+      );
+      /** The app's line that holds `words`, with each `\(hole)` filled in. */
+      const appSays = (words: string, holes: Record<string, string | number> = {}) => {
+        const lines = swift.split("\n").map((line) => line.match(/"(.*)"$/)?.[1]).filter((line) => line?.includes(words));
+        expect(lines).toHaveLength(1);
+        return lines[0]!.replace(/\\\(([\w.]+)\)/g, (_, hole) => String(holes[hole]));
+      };
+      const row = (name: string, cardsWon: number, totalMiss: number) => ({
+        seat: 0, name, isLuck: false, cardsWon, totalMiss, average: null, last: null, wonLast: false,
+      });
+      const [ana, bo, cy, dee] = [row("Ana", 4, 110), row("Bo", 4, 175), row("Cy", 4, 175), row("Dee", 4, 180)];
+
+      expect(SHOWDOWN_MISS_RULE_LINE).toBe(appSays("Smaller miss is better"));
+      expect(sharedCardNote([ana, bo, cy])).toBe(appSays("Cards won add up to", { totalAwarded: 12 }));
+      expect(finalTiebreakNote([ana, bo, cy], [ana])).toBe(
+        appSays("won the tiebreak on total miss", {
+          winnerNames: "Ana", "top.totalMiss": 110, otherMiss: 175, otherNames: "Bo and Cy",
+        }),
+      );
+      expect(finalTiebreakNote([ana, bo, dee], [ana])).toBe(
+        appSays("won the tiebreak on lower total miss", { winnerNames: "Ana", "top.totalMiss": 110 }),
+      );
     });
   });
 });

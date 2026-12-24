@@ -620,7 +620,9 @@ final class DailyFinishedGroupHoldStill14341Tests: XCTestCase {
                             stepLabels: ["40", "60", "90"],
                             totalTimeSeconds: 30
                         )
-                    ]
+                    ],
+                    entryId: 301,
+                    entryKey: "k-301"
                 )
             },
             playerNumberGenerator: { 4821 }

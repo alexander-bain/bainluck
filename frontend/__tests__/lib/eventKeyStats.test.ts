@@ -275,7 +275,7 @@ describe("resolveProbability — live hero binds to the blend (L2-163 Item 2b)",
     );
     expect(r.homeProb).toBeCloseTo(0.2);
     expect(r.awayProb).toBeCloseTo(0.8);
-    expect(r.probSourceLabel).toBe("Live · Bain Luck blend");
+    expect(r.probSourceLabel).toBe("Live · Combined probability");
   });
 
   test("live hero falls back to current_odds when no blend exists yet", () => {

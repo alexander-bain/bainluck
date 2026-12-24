@@ -1211,7 +1211,11 @@ if sentry_dsn:
     # 2,999 `default`) against a 5,000/MONTH allowance, i.e. the month spent on
     # day 8. The filter existed; it was wired to the one process that does not
     # generate the flood. Shared policy, both entry points.
-    from app.utils.sentry_filter import build_before_send
+    from app.utils.sentry_filter import (
+        build_before_send,
+        redact_breadcrumb,
+        redact_transaction,
+    )
 
     # WE KEEP ZERO SENTRY CRON MONITORS. `monitor_beat_tasks=True` auto-created
     # ONE PAID CRON MONITOR PER BEAT TASK — 129 of them — and consumed the entire
@@ -1232,6 +1236,8 @@ if sentry_dsn:
         traces_sample_rate=0.05,  # 5% of tasks for performance monitoring
         send_default_pii=False,
         before_send=build_before_send(),
+        before_send_transaction=redact_transaction,
+        before_breadcrumb=redact_breadcrumb,
         integrations=[
             build_celery_integration(),
         ],
@@ -2530,6 +2536,31 @@ def clob_resolve_drain(self, limit: int = 300, dry_run: bool = False):
     ))
 
 
+@celery_app.task(bind=True, soft_time_limit=840, time_limit=900, name="app.tasks.clob_never_graded_forward")
+def clob_never_graded_forward(self, limit: int = 300, dry_run: bool = False):
+    """#1912: grade Polymarket markets that settled lately and that nothing graded.
+
+    The Gamma winner job hands every `0x` market to the CLOB rail, and the
+    scheduled drain above only ever picks the OTHER set (heuristically graded
+    ones), so a newly settled market nobody graded had no owner. This run asks
+    the CLOB about up to `limit` markets that resolved in the last 30 days and
+    whose legs all have no grade source, and writes the winner it names under
+    the separate label `clob_never_graded`. Voids and unclear answers stay
+    ungraded. It stops by itself after the first 2,000 markets; every bound is
+    in `clob_resolve.clob_resolve_drain`. The older backlog stays with the
+    attended repair (`repair_pm_never_graded`).
+    """
+    from app.tasks.clob_resolve import (
+        _COHORT_NEVER_GRADED,
+        _DEFAULT_WRITE_TIERS,
+        clob_resolve_drain as _drain,
+    )
+    return _tracked_run("clob_never_graded_forward", _drain(
+        limit=limit, dry_run=dry_run, write_tiers=_DEFAULT_WRITE_TIERS,
+        cohort=_COHORT_NEVER_GRADED,
+    ))
+
+
 # --- Categorization ---
 
 @celery_app.task(bind=True, name="app.tasks.categorize_futures")
@@ -2706,9 +2737,10 @@ def cleanup_bad_espn_matches(self):
 
 @celery_app.task(bind=True, name="app.tasks.backfill_box_scores")
 def backfill_box_scores(self, limit: int = 100, priority_calibration: bool = False):
-    """Fetch ESPN box scores for completed events missing box_score_data."""
-    from app.tasks.espn_sync import _backfill_box_scores
-    return _tracked_run("backfill_box_scores", _backfill_box_scores(limit=limit, priority_calibration=priority_calibration))
+    """Fetch ESPN box scores for completed events missing box_score_data, after
+    one small page of old finals still stored 0 to 0 (#980)."""
+    from app.tasks.zero_final_recheck import run_scheduled_score_job
+    return _tracked_run("backfill_box_scores", run_scheduled_score_job(limit=limit, priority_calibration=priority_calibration))
 
 
 @celery_app.task(bind=True, name="app.tasks.backfill_espn_ids")
@@ -3189,6 +3221,20 @@ def snapshot_discover_candidate_pool(
     return _tracked_run("discover_candidate_snapshot", _snapshot())
 
 
+@celery_app.task(bind=True, name="app.tasks.score_fun_night")
+def score_fun_night(self):
+    """Close the last Pacific day before the next blind deal."""
+    from app.services.database import async_session_maker
+    from app.services.fun_night import nightly
+    from app.utils.daily_label_set import utc_now
+
+    async def run():
+        async with async_session_maker() as db:
+            return await nightly(db, utc_now())
+
+    return _tracked_run("score_fun_night", run())
+
+
 @celery_app.task(bind=True, name="app.tasks.snapshot_ranking_slate")
 def snapshot_ranking_slate(self):
     """#12095: one nightly Discover slate for the ranking eval harness.
@@ -3474,8 +3520,9 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             create_github_issue, format_issue_body, format_issue_title,
             add_to_project_board, is_server_testflight_session_id,
             should_file_individual_issue, compute_fingerprint, comment_on_issue, FRONTEND_URL,
-            resolve_public_report_screen,
+            resolve_public_report_screen, same_report_words,
         )
+        from app.tasks.bug_notifications import BUG_FIXED_EMAIL_STATUSES
         from app.tasks.bug_report_owner_email import send_owner_bug_report_email
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.models.models import BugReport
@@ -3537,10 +3584,11 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 }
 
             # #975: cross-report dedup. If a DIFFERENT report with the same
-            # page+category+diagnosis fingerprint already filed an issue within
-            # the last 7 days, comment on it instead of filing a duplicate (a
-            # recurring bug accretes evidence on one issue, not N). The existing
-            # backlog_ref check only catches the SAME report re-submitted.
+            # page+category+diagnosis fingerprint AND nearly the same words
+            # (#15863) already filed an issue within the last 7 days, comment on
+            # it instead of filing a duplicate (a recurring bug accretes evidence
+            # on one issue, not N). The existing backlog_ref check only catches
+            # the SAME report re-submitted.
             fp = compute_fingerprint(report.app_state, report.category, report.description)
             cutoff = _dt.now(_tz.utc) - _td(days=7)
             recent = await db.execute(
@@ -3559,11 +3607,18 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     continue
                 if compute_fingerprint(prior.app_state, prior.category, prior.description) != fp:
                     continue
+                # #15863: a finished report's issue is closed, so a fault that
+                # comes back opens a new one.
+                if prior.status in BUG_FIXED_EMAIL_STATUSES:
+                    continue
+                if not same_report_words(prior.description, report.description):
+                    continue
                 try:
                     comment_on_issue(
                         int(ref),
                         f"Recurrence: rage-shake report #{report_id} matches this "
-                        f"issue's fingerprint (same page + category + diagnosis). "
+                        f"issue (same page + category + diagnosis, and nearly the "
+                        f"same words). "
                         f"[Admin detail]({FRONTEND_URL}/admin/bug-reports)",
                     )
                 except Exception:
@@ -8303,7 +8358,7 @@ def _run_sports_day_boot_prewarm() -> None:
         from app.tasks.precompute_category_pages import _prewarm_sports_day_upcoming
         from app.utils.task_verdict import FAILED, verdict_for
 
-        summary = asyncio.run(_prewarm_sports_day_upcoming(deadline_s=25.0))
+        summary = run_async(_prewarm_sports_day_upcoming(deadline_s=25.0))
         if isinstance(summary, dict):
             verdict = verdict_for(
                 "precompute_discover_candidate_base",
@@ -9871,6 +9926,12 @@ celery_app.conf.beat_schedule = {
     # #12095 (Decide 37-B): the served Discover slate for the ranking eval
     # harness. 15:15 UTC = 7:15 AM PST (8:15 AM PDT): the opening ten Alex sees
     # in the morning, not a 4 AM deck. Inert unless RANKING_SNAPSHOTS is on.
+    "score-fun-night": {
+        # 00:20 or 01:20 Pacific. Never before the day being scored has closed.
+        "task": "app.tasks.score_fun_night",
+        "schedule": crontab(minute=20, hour=8),
+        "options": {"queue": "background"},
+    },
     "snapshot-ranking-slate-daily": {
         "task": "app.tasks.snapshot_ranking_slate",
         "schedule": crontab(minute=15, hour=15),
@@ -10923,13 +10984,15 @@ celery_app.conf.beat_schedule = {
     # #1586 (queue 355): the cliff drain. HOURLY, deliberately — unlike every
     # other backfill here, the work this one does not do today cannot be done
     # at all: ~7,800 Kalshi markets cross the 86-day retention horizon every
-    # week and their price history is deleted upstream. 400/run x 24 = ~9,600
-    # outcomes/day, comfortably ahead of the ~1,100/day expiry rate, so the
-    # at-risk band is reached before it dies rather than after.
+    # week and their price history is deleted upstream.
+    # #14296: 400 -> 1,600 a run. For 510 runs in a row it stopped at exactly 400,
+    # about 190 of its 780 seconds in, while the 25,000 or more still waiting stayed
+    # flat. Now the deadline is what ends a run that has more to do: it saves its
+    # place and the next hour goes on from there.
     "kalshi-cliff-drain": {
         "task": "app.tasks.kalshi_cliff_drain",
         "schedule": crontab(minute=20),  # hourly, off the :00/:15/:30/:45 crowd
-        "kwargs": {"limit": 400},
+        "kwargs": {"limit": 1600},
         "options": {"queue": "background"},
     },
     # live/035: the nightly chart-completeness sweep. 08:40 UTC = 01:40 PDT —
@@ -11414,6 +11477,16 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"limit": 300, "dry_run": False},
         "options": {"queue": "background"},
     },
+    # #1912: the never-graded half of the rail above, four times a day. :41 on
+    # 2/8/14/20 UTC: no other crontab fires on that minute, and it is clear of
+    # backfill_winners (:45 @ 3,9,15,21) and the Gamma winner job (:45 @
+    # 5,11,17,23).
+    "clob-never-graded-forward": {
+        "task": "app.tasks.clob_never_graded_forward",
+        "schedule": crontab(minute=41, hour="2,8,14,20"),
+        "kwargs": {"limit": 300, "dry_run": False},
+        "options": {"queue": "background"},
+    },
     "backfill-box-scores": {
         "task": "app.tasks.backfill_box_scores",
         "schedule": crontab(minute=15, hour="5,11,17,23"),  # Every 6h, offset from others
@@ -11666,6 +11739,13 @@ celery_app.conf.beat_schedule = {
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
         "schedule": crontab(minute=7, hour=3),
+        "options": {"queue": "heavy"},
+    },
+    # #16641 / #16642: evening recovery checks without intra-task dispatch (7:42 PM & 9:42 PM PT,
+    # after the 7:25 / 9:25 PM prechecks). Skips at $0/0 LLM calls once tomorrow's draft is staged.
+    "write-guess-daily-cards-recovery": {
+        "task": "app.tasks.write_guess_daily_cards",
+        "schedule": crontab(minute=42, hour="3,5"),
         "options": {"queue": "heavy"},
     },
     # #15141 (c7737226608 item 3): night-before live-market build check for tomorrow's PT /guess pack (7:25 PM & 9:25 PM PT).

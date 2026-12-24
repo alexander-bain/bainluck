@@ -96,9 +96,11 @@ DETERMINISTIC_SOURCES: frozenset[str] = frozenset({
 # It lives at tier 1, deliberately BELOW the api_settlement it replaces, so the
 # ordinary Kalshi graders overwrite it the moment the venue declares a real side
 # — the retraction is reversible by evidence and by nothing else. Writing it over
-# a tier-3 badge is therefore a downgrade by `is_downgrade`, and the ONE place
-# that is permitted is `app/tasks/repair_kalshi_fabricated_loss.py`, per leg,
-# licensed by the venue's own answer for that exact ticker.
+# a tier-3 badge is therefore a downgrade by `is_downgrade`, and it is permitted
+# in two places, per leg, licensed by the venue's own answer for that exact leg:
+# `app/tasks/repair_kalshi_fabricated_loss.py`, and the Polymarket winner job's
+# `_record_no_winner` (#11953: a one-leg loss the venue in fact voided). The same
+# job writes the mark on a voided leg that nothing had graded (#6564).
 #
 # It is NOT in OVERWRITABLE_WINNER_SOURCES: the re-resolution HAVING guards ask
 # "may a price-derived crowner supersede this?", and the answer for a row we have

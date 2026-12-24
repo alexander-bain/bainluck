@@ -44,7 +44,7 @@ describe("rangeMovementCaption", () => {
 
   it("dates a same-day range by its clock time", () => {
     const drawn = [line([["2026-11-01T09:05:00Z", 0.25], ["2026-11-01T17:40:00Z", 0.31]])];
-    expect(rangeMovementCaption(RAVENS, drawn, null, "UTC")).toBe("Baltimore Ravens up 6 points since 9:05 AM.");
+    expect(rangeMovementCaption(RAVENS, drawn, null, "UTC")).toBe("Baltimore Ravens up 6 points since 9:05 AM UTC.");
   });
 
   it("reads the line in time order and skips numberless points", () => {

@@ -11,6 +11,7 @@ struct DailyGamePublicBoardCard12619: View {
     let isToday: Bool
     let groupEntryIds: Set<Int>
     let playerScore: Int?
+    let allowServerMeWithoutExplicitId: Bool
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -22,7 +23,8 @@ struct DailyGamePublicBoardCard12619: View {
         reportController: DailyGameBoardReportController15010 = .shared,
         isToday: Bool = true,
         groupEntryIds: Set<Int> = [],
-        playerScore: Int? = nil
+        playerScore: Int? = nil,
+        allowServerMeWithoutExplicitId: Bool = true
     ) {
         self.vm = vm
         self.currentPlayerEntryId = currentPlayerEntryId
@@ -32,6 +34,7 @@ struct DailyGamePublicBoardCard12619: View {
         self.isToday = isToday
         self.groupEntryIds = groupEntryIds
         self.playerScore = playerScore
+        self.allowServerMeWithoutExplicitId = allowServerMeWithoutExplicitId
     }
 
     var body: some View {
@@ -154,7 +157,8 @@ struct DailyGamePublicBoardCard12619: View {
             }
 
         case .loaded(let board):
-            if let me = board.me {
+            let resolvedMe = effectiveMe(for: board)
+            if let me = resolvedMe {
                 Text(DailyGameCopy12619.publicBoardPlaceSummary(rank: me.rank, totalCount: board.totalCount))
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
@@ -183,7 +187,7 @@ struct DailyGamePublicBoardCard12619: View {
             let rows = allRows.filter { row in
                 switch row {
                 case .human(let entry):
-                    let isMine = isCurrentPlayer(entry: entry, me: board.me)
+                    let isMine = isCurrentPlayer(entry: entry, me: resolvedMe)
                     return !reportController.isEntryHidden(
                         entryId: entry.entryId,
                         day: board.day,
@@ -210,8 +214,8 @@ struct DailyGamePublicBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 let resolvedPlayerScore: Int? = {
-                    if let mePoints = board.me?.points { return mePoints }
-                    if let selfEntry = board.entries.first(where: { isCurrentPlayer(entry: $0, me: board.me) }) {
+                    if let mePoints = resolvedMe?.points { return mePoints }
+                    if let selfEntry = board.entries.first(where: { isCurrentPlayer(entry: $0, me: resolvedMe) }) {
                         return selfEntry.points
                     }
                     return playerScore
@@ -219,18 +223,24 @@ struct DailyGamePublicBoardCard12619: View {
                 let tableRows: [DailyGameStepBoardRowModel15642] = rows.map { row in
                     switch row {
                     case .human(let entry):
-                        let isMine = isCurrentPlayer(entry: entry, me: board.me)
+                        let isMine = isCurrentPlayer(entry: entry, me: resolvedMe)
                         let inGroup = !isMine && groupEntryIds.contains(entry.entryId)
                         let canReport = DailyGameBoardReportPayload15010.isReportableRow(
                             isCurrentPlayer: isMine,
                             isHouseRow: false,
                             entryId: entry.entryId
                         )
+                        let isPreTypedDay = board.day < DailyGameCopy12619.typedNamesVisibilityCutoffDay
+                        let isStandInSelf = isMine && (isPreTypedDay || DailyGameCopy12619.isStandInBoardNickname(entry.nickname))
                         return DailyGameStepBoardRowModel15642(
                             id: row.id,
-                            displayName: isMine ? DailyGameCopy12619.selfRowLabel : entry.nickname,
+                            displayName: isStandInSelf
+                                ? DailyGameCopy12619.selfRowLabel
+                                : DailyGameCopy12619.boardDisplayName(forEntryNickname: entry.nickname, isSelf: isMine),
                             subtitle: "#\(entry.rank)",
-                            pillBadge: inGroup ? DailyGameCopy12619.yourGroupRowPill : nil,
+                            pillBadge: isMine
+                                ? (isStandInSelf ? nil : DailyGameCopy12619.publicBoardYouBadge)
+                                : (inGroup ? DailyGameCopy12619.yourGroupRowPill : nil),
                             dotColor: isMine ? DS.blueReadable : DS.textSecondaryReadable,
                             isSelf: isMine,
                             isHouse: false,
@@ -290,14 +300,24 @@ struct DailyGamePublicBoardCard12619: View {
         }
     }
 
+    private func effectiveMe(
+        for board: DailyGamePublicBoardResponse12619
+    ) -> DailyGamePublicBoardEntry12619? {
+        vm.verifiedMe555(
+            for: board,
+            expectedEntryId: currentPlayerEntryId,
+            allowWithoutExplicitId: allowServerMeWithoutExplicitId
+        )
+    }
+
     private func isCurrentPlayer(
         entry: DailyGamePublicBoardEntry12619,
         me: DailyGamePublicBoardEntry12619?
     ) -> Bool {
-        if let currentPlayerEntryId, entry.entryId == currentPlayerEntryId {
+        if let me, entry.entryId == me.entryId {
             return true
         }
-        if let me, entry.entryId == me.entryId {
+        if let currentPlayerEntryId, entry.entryId == currentPlayerEntryId {
             return true
         }
         return false

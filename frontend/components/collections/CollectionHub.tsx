@@ -43,6 +43,9 @@ import {
 } from "@/lib/collections";
 
 const storageKey = (slug: string) => `collection-reading:${slug}`;
+/** #13772: served beside `sets`; absent from an older server, then nothing is drawn. */
+const acrossShowsOf = (res: unknown): PairedMetricSet[] =>
+  (res as { across_shows?: PairedMetricSet[] }).across_shows ?? [];
 
 /**
  * #10090: tells the price stream this member is on screen, so it is re-read
@@ -235,18 +238,25 @@ export default function CollectionHub({
   // #12577: Oscars collection surfaces paired Nominated % + Wins % category cards with posters
   const isOscarsHub = slug === "oscars-2027" || slug === "oscars" || slug === "the-oscars";
   const [oscarsPairedSets, setOscarsPairedSets] = useState<PairedMetricSet[]>([]);
+  // #13772: one award at two shows (a film's Golden Globe chance beside its Oscar chance).
+  const [acrossShowsSets, setAcrossShowsSets] = useState<PairedMetricSet[]>([]);
   useEffect(() => {
     if (!isOscarsHub) {
       setOscarsPairedSets([]);
+      setAcrossShowsSets([]);
       return;
     }
     const ctrl = new AbortController();
     fetchPairedMetricsByCeremony("oscars", ctrl.signal)
       .then((res) => {
-        if (!ctrl.signal.aborted) setOscarsPairedSets(res.sets ?? []);
+        if (ctrl.signal.aborted) return;
+        setOscarsPairedSets(res.sets ?? []);
+        setAcrossShowsSets(acrossShowsOf(res));
       })
       .catch(() => {
-        if (!ctrl.signal.aborted) setOscarsPairedSets([]);
+        if (ctrl.signal.aborted) return;
+        setOscarsPairedSets([]);
+        setAcrossShowsSets([]);
       });
     return () => ctrl.abort();
   }, [isOscarsHub]);
@@ -283,13 +293,16 @@ export default function CollectionHub({
   }, [allowMachineryBlocks, shown?.sections]);
 
   const pairedStreamSets = useMemo(
-    () => [...activePairedSets, ...machineryPairedSets],
-    [activePairedSets, machineryPairedSets],
+    () => [...activePairedSets, ...machineryPairedSets, ...acrossShowsSets],
+    [activePairedSets, machineryPairedSets, acrossShowsSets],
   );
   const refreshPairedSets = useCallback(() => {
     if (isOscarsHub && oscarsPairedSets.length > 0) {
       void fetchPairedMetricsByCeremony("oscars")
-        .then((res) => setOscarsPairedSets(res.sets ?? []))
+        .then((res) => {
+          setOscarsPairedSets(res.sets ?? []);
+          setAcrossShowsSets(acrossShowsOf(res));
+        })
         .catch(() => {
           // Transient paired-metrics refresh failure keeps current served sets.
         });
@@ -630,6 +643,19 @@ export default function CollectionHub({
               surface="collection"
               defaultExpanded={!isOscarsHub && activePairedSets.length === 1}
             />
+          ))}
+        </div>
+      </section>
+    )}
+    {!machineryReadIncomplete && acrossShowsSets.length > 0 && (
+      <section data-testid="collection-across-award-shows" className="space-y-4">
+        <div className="space-y-0.5">
+          <h2 className="text-lg font-semibold text-text-primary">Across the Award Shows</h2>
+          <p className="text-sm text-text-secondary">The same film&apos;s chance at another show, beside its chance at the Oscars.</p>
+        </div>
+        <div className="grid grid-cols-1 gap-4">
+          {acrossShowsSets.map((ps) => (
+            <AwardCategoryPairedCard key={ps.set_id} set={ps} surface="collection" />
           ))}
         </div>
       </section>

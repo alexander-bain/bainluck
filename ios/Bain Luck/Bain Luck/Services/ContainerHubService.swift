@@ -5,6 +5,7 @@ nonisolated protocol ContainerHubLoading: Sendable {
     nonisolated func loadPage(slug: String, cursor: String, revision: Int, limit: Int) async throws -> ContainerHubResponse
     nonisolated func loadMarketPage(slug: String, cursor: String, revision: Int, limit: Int, nextUrl: String?) async throws -> ContainerHubResponse
     nonisolated func loadPairedMetrics(slug: String) async -> [PairedMetricSet]
+    nonisolated func loadLiveCollections() async throws -> LiveSetsEnvelope16165
 }
 
 extension ContainerHubLoading {
@@ -19,6 +20,10 @@ extension ContainerHubLoading {
 
     func loadPairedMetrics(slug: String) async -> [PairedMetricSet] {
         []
+    }
+
+    func loadLiveCollections() async throws -> LiveSetsEnvelope16165 {
+        .empty
     }
 }
 
@@ -94,6 +99,10 @@ nonisolated struct ContainerHubService: ContainerHubLoading {
             return []
         }
         return (try? await client.fetchPairedMetrics(ceremony: "oscars")) ?? []
+    }
+
+    func loadLiveCollections() async throws -> LiveSetsEnvelope16165 {
+        try await client.fetchLiveKeptCollections()
     }
 
     static func path(for slug: String) throws -> String {

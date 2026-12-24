@@ -12,7 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket
 from app.routes.admin_utils import account_access_level, account_user_id
-from app.services import cu_label_inbox as inbox
+from app.services import cu_label_inbox as inbox, fun_night, fun_race
+from app.utils import daily_label_set, fresh_picks
 from app.utils.daily_label_set import (
     is_placeholder_card_text,
     normalize_label_category,
@@ -23,6 +24,11 @@ from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INST
 from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE, _triage_card
 
 PATH = Path(__file__).resolve().parents[2] / "data/labeling/guess_ideas_852.json"
+
+
+# The remaining archive block was offered without a private singles screen.
+# Retire it from the owner queue without deleting a slate or renumbering votes.
+ARCHIVE_CLOSED = frozenset(f"{IDEAS_PREFIX}{i:02d}" for i in range(11, 16))
 
 
 @lru_cache(maxsize=1)
@@ -119,18 +125,34 @@ async def resolve(
     db: AsyncSession, request: Request | None, batch: str, allowed: list[str] | None
 ) -> dict:
     if request is not None and await assigned(db, request):
+        if batch.startswith(fun_race.PREFIX):
+            try:
+                spec = await fun_night.blind_spec(
+                    db, daily_label_set.today_daily_date_str(), allowed
+                )
+            except fresh_picks.Incomplete:
+                raise HTTPException(409, "This set is unavailable.") from None
+            if not spec or batch != spec["batch_id"]:
+                raise HTTPException(404, "No current assignment.")
+            return spec
         match = await specs(db, allowed, batch)
         if match:
             return match[0]
     raise HTTPException(404, "No current assignment.")
 
 
-def window(options: list[dict]) -> list[dict]:
+def window(options: list[dict], *, owner: bool = False) -> list[dict]:
     """Keep one next set within reach without filling the screen with the backlog."""
     waiting = 0
     visible = []
     for option in options:
         if option["batch_id"].startswith(IDEAS_PREFIX):
+            if (
+                owner
+                and option["batch_id"] in ARCHIVE_CLOSED
+                and option["completed_count"] < option["total_items"]
+            ):
+                continue
             if not option["total_items"]:
                 continue
             if option["completed_count"] < option["total_items"]:

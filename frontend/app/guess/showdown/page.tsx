@@ -20,12 +20,13 @@ import {
   hasRodeoCardWords,
   RODEO_TOPICS,
   sanitizeRodeoBank,
+  topicLabel,
   type RodeoCard,
   type RodeoTopic,
 } from "@/lib/guess/rodeo";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
 import { useRodeoDeck, type ServedDeckSourceState } from "@/lib/guess/rodeoServed";
-import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
+import { loadCardsSeenHere, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
 import {
   createShowdownRound,
   fetchShowdownRound,
@@ -77,6 +78,7 @@ import {
   SHOWDOWN_QUIET,
   ShowdownBoard,
   ShowdownChanceChart,
+  ShowdownResultRules,
   ShowdownSharedResult,
   ShowdownSliderList,
 } from "./ShowdownSharedResult";
@@ -248,7 +250,7 @@ function ShowdownGame({
 
   const [seen, setSeen] = useState<string[]>([]);
   useEffect(() => {
-    const remembered = [...loadRodeo().plays.map((p) => p.cardId), ...loadShowdownSeen()];
+    const remembered = loadCardsSeenHere();
     if (remembered.length > 0) setSeen((now) => [...remembered, ...now]);
   }, []);
 
@@ -325,7 +327,7 @@ function ShowdownGame({
     setDealing(true);
     setSubmitError(null);
     try {
-      const created = await createShowdownRound(nextRoundId);
+      const created = await createShowdownRound(nextRoundId, seen);
       if (created.cards.length !== SHOWDOWN_CARDS || created.cards.some((c) => !hasRodeoCardWords(c))) {
         throw new Error("Served round held a card without words.");
       }
@@ -372,7 +374,7 @@ function ShowdownGame({
     } finally {
       setDealing(false);
     }
-  }, [dealing, names, readLabel, rememberShownCard, startLocalRound, typed.length]);
+  }, [dealing, names, readLabel, rememberShownCard, seen, startLocalRound, typed.length]);
 
   const show = useCallback(() => {
     const firstPlayerGuess = guesses[0] ?? PURE_LUCK_GUESS;
@@ -416,6 +418,7 @@ function ShowdownGame({
           nickname: names[sIdx],
           guesses: seatGuesses,
           seatToken: serverRound.seatTokens[sIdx],
+          seenIds: seen,
         });
         if (requestAuthKey !== currentAuthKeyRef.current) return;
         confirmed = sIdx + 1;
@@ -460,7 +463,7 @@ function ShowdownGame({
         setSubmitting(false);
       }
     }
-  }, [auth, authUserKey, guesses, index, names, serverRound, submitting]);
+  }, [auth, authUserKey, guesses, index, names, seen, serverRound, submitting]);
 
   const advanceServerCard = useCallback(() => {
     if (!serverRound) return;
@@ -662,7 +665,7 @@ function ShowdownGame({
           </p>
           <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-card">
             <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
-              {card.topic}
+              {topicLabel(card.topic)}
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
             <p className="text-sm leading-snug text-text-secondary" data-testid="showdown-context">{card.sub}</p>
@@ -788,9 +791,7 @@ function ShowdownGame({
             <h2 className="text-2xl font-black leading-tight text-text-primary">
               {won.map((w) => w.name).join(" and ")} {won.length > 1 ? "tie" : "wins"} with {won[0]?.cardsWon ?? 0} of {SHOWDOWN_CARDS} cards
             </h2>
-            <p className="text-base text-text-primary" data-testid="showdown-rule-line">
-              {SHOWDOWN_CARD_RULE_LINE}
-            </p>
+            <ShowdownResultRules standings={finalRows} winners={won} />
             {luckTookMostCards && (
               <div className="space-y-1.5 rounded-2xl border border-surface-border bg-surface-elevated p-3">
                 <p className="text-sm font-bold text-text-primary" data-testid="showdown-luck-won-note">

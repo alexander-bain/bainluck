@@ -34,7 +34,10 @@
 // pipeline's `cooldownSafe` fallback, and asserted in both directions by
 // `__tests__/lib/sportsFinishedCardGuard.test.ts`.
 
-import { isStale } from "@/lib/discover/feedFreshness";
+import {
+  isStale,
+  scheduledStartHasLapsed,
+} from "@/lib/discover/feedFreshness";
 import type { FeedItem } from "@/lib/types";
 
 export interface FinishedCardGuardResult {
@@ -63,7 +66,9 @@ function isGameItem(item: FeedItem): boolean {
 export function applyFinishedCardGuard(items: FeedItem[]): FinishedCardGuardResult {
   const stale = new Set<FeedItem>();
   for (const item of items) {
-    if (isStale(item)) stale.add(item);
+    // #14732 — a lapsed `scheduled` start is Discover's rule alone (as on the
+    // iPhone). This guard retires finished cards; /sports keeps the others.
+    if (isStale(item) && !scheduledStartHasLapsed(item)) stale.add(item);
   }
   if (stale.size === 0) {
     return { items, agedOut: [], keptToAvoidEmptyGames: false };

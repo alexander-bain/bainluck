@@ -337,7 +337,7 @@ describe("#7718 — the price-basis bullet does not claim a consensus", () => {
     // pinned phrases are therefore the ones that survive that rule.
     const text = toText(basisMarkup(render()));
     expect(text).toContain("we measure each sportsbook separately");
-    expect(text).toContain("its own last price before kickoff");
+    expect(text).toContain("its own last probability before kickoff");
     expect(text).toContain("counts once for each of them");
   });
 
@@ -347,8 +347,8 @@ describe("#7718 — the price-basis bullet does not claim a consensus", () => {
     // bullet that dropped it would silently undo that one.
     const text = toText(basisMarkup(render()));
     expect(text).toContain("Which probability do we use?");
-    expect(text).toContain("closing line prices");
-    expect(text).toContain("opening price after initial trading settles");
+    expect(text).toContain("closing line probabilities");
+    expect(text).toContain("opening probability after initial trading settles");
   });
 
   test("while we label the curve Per-sportsbook, NO text about sportsbooks claims a consensus", () => {

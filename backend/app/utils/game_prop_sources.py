@@ -283,12 +283,22 @@ def blend_nba_prop_rows(
         current = pair
         if is_live and not proved:
             current = recent_live_prop_readings(*pair, movements=live_movements)
+            if not current:
+                for leg in group:
+                    replacements[id(leg)] = None
+                continue
             if len(current) == 1:
                 source_mark = fold_prop_source_marks(leg.get("source_mark") for leg in current)
 
         row = dict(kalshi_row)
         if len(current) == 1:
             row.update(source=current[0]["source"], _market_id=current[0]["_market_id"])
+        row["_untradeable_live_player_book"] = all(
+            bool(leg.get("_untradeable_live_player_book")) for leg in current
+        )
+        row["_verified_live_player_fallback"] = any(
+            bool(leg.get("_verified_live_player_fallback")) for leg in current
+        )
         books = (
             [kalshi_row],
             [poly_row, *(leg for leg in poly if leg is not poly_row)],

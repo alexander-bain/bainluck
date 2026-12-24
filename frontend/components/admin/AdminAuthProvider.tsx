@@ -44,6 +44,8 @@ interface AdminAuthContextValue {
   displayName?: string | null;
   /** Resolved server access level (`reader`..`owner` or `token`), if known. */
   accessLevel?: AdminAccessLevel | null;
+  /** Resolved server user id, if known. */
+  userId?: number | null;
   clearSecret: (opts?: { rejected?: boolean }) => void;
 }
 
@@ -68,6 +70,7 @@ export default function AdminAuthProvider({
   const authUserUid = authCtx?.user?.uid ?? null;
   const authUserEmail = authCtx?.user?.email ?? null;
   const [auth, setAuth] = useState(ADMIN_AUTH_INITIAL);
+  const [verifiedUid, setVerifiedUid] = useState<string | null>(null);
   const [pendingAccount, setPendingAccount] = useState<{
     signedIn: boolean;
     email: string | null;
@@ -138,16 +141,19 @@ export default function AdminAuthProvider({
         if (!cancelled) {
           if (session && accessLevelMeets(session.accessLevel, minLevel)) {
             setPendingAccount({ signedIn: false, email: null });
+            setVerifiedUid(authUserUid);
             setAuth(
               adminAuthAccount(
                 session.token,
                 session.email,
                 session.accessLevel,
-                session.displayName ?? null
+                session.displayName ?? null,
+                session.userId ?? null
               )
             );
           } else {
             const signedIn = Boolean(session || authUserUid);
+            setVerifiedUid(null);
             setPendingAccount({
               signedIn,
               email: session?.email ?? authUserEmail ?? null,
@@ -205,7 +211,9 @@ export default function AdminAuthProvider({
     };
   }, [auth.mode, auth.secret]);
 
-  if (checking) {
+  const identityPending = auth.mode === "account" && verifiedUid !== authUserUid;
+
+  if (checking || identityPending) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-surface-deep">
         <div className="text-sm text-text-muted animate-pulse">
@@ -241,6 +249,7 @@ export default function AdminAuthProvider({
         email: auth.email,
         displayName: auth.displayName ?? null,
         accessLevel: auth.accessLevel ?? null,
+        userId: auth.userId ?? null,
         clearSecret,
       }}
     >

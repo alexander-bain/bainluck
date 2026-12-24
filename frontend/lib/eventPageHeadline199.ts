@@ -58,6 +58,7 @@ import {
 } from "@/lib/teamColors";
 import { teamShortNames } from "@/lib/teamShortName";
 import type { EventDetailResponse } from "@/lib/types";
+import { withReaderZone } from "@/lib/readerClock";
 import {
   HEADLINE_STYLE_199,
   NO_PROBABILITY_YET_250A,
@@ -488,6 +489,7 @@ function extractSoccerThreeWaySnapshot199(opts: {
   nowMs: number;
 }): {
   openShares: SoccerThreeWayShares | null;
+  openSharesFromWinMarket: boolean;
   pregameShares: SoccerThreeWayShares | null;
   confirmedWinner: "home" | "draw" | "away" | null;
 } {
@@ -553,6 +555,7 @@ function extractSoccerThreeWaySnapshot199(opts: {
 
   return {
     openShares: directOpen ?? marketOpen,
+    openSharesFromWinMarket: directOpen === null && marketOpen !== null,
     pregameShares: directPregame ?? marketPregame,
     confirmedWinner,
   };
@@ -601,10 +604,10 @@ function formatPregameStart199(
     target.getFullYear() === now.getFullYear() &&
     target.getMonth() === now.getMonth() &&
     target.getDate() === now.getDate();
-  const timePart = target.toLocaleTimeString("en-US", {
+  const timePart = withReaderZone(target.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), target);
   if (sameLocalDay && deltaSec > 0) {
     return `Today ${timePart}`;
   }
@@ -1129,6 +1132,7 @@ export function resolveEventPageHeadline199(
           columns: suppressed.columns,
           hasAnyColumnValue: suppressed.hasAnyColumnValue,
           rows,
+          chancesFromWinMarket: snap.openSharesFromWinMarket,
           bottomBar: {
             kind: "threeWay",
             homeShare: snap.openShares.home,

@@ -2955,6 +2955,7 @@ PREPARED_EVENT_FIELDS = (
 # not participate in the live reading and must not hydrate/copy on every quote.
 PREPARED_MARKET_FIELDS = (
     "id", "source", "external_id", "event_id", "name", "status", "market_metadata",
+    "llm_sport_category",  # #8814: `market_prices_a_draw`
 )
 PREPARED_OUTCOME_FIELDS = (
     "id", "market_id", "name", "rank", "current_probability", "last_updated", "is_winner",
@@ -6367,7 +6368,8 @@ class LiveBlendRefresher:
         from app.utils.live_blend import MarketOutcomes
         from app.utils.content_understanding import CONTENT_UNDERSTANDING_KEY
         from app.utils.prediction_market_matching import (
-            COMBAT_FIGHT_WINNER_PREFIXES, TENNIS_MATCH_WINNER_PREFIXES,
+            COMBAT_FIGHT_WINNER_PREFIXES, OTHER_MATCH_WINNER_PREFIXES,
+            TENNIS_MATCH_WINNER_PREFIXES,
         )
 
         # One fresh statement snapshot of graph, admission and quotes. No ORM
@@ -6386,6 +6388,7 @@ class LiveBlendRefresher:
                     prefix.endswith("game"),
                     prefix.in_(sorted(
                         COMBAT_FIGHT_WINNER_PREFIXES | TENNIS_MATCH_WINNER_PREFIXES
+                        | OTHER_MATCH_WINNER_PREFIXES
                     )),
                 ),
             )
@@ -11261,17 +11264,21 @@ class LiveBlendRefresher:
             # 01:24Z: a 593 ms claim-lock wait made a 1.4 s receipt wait). Each
             # item is its own atomic ledger call either way; a failure still
             # costs only its own chunk's preview frames.
-            prepared: list = []
+            chunks: list[list] = []
             chunk: list = []
             for item in items:
                 if (len(chunk) >= PREVIEW_PUBLISH_CHUNK
                         and _frame_event(item) != _frame_event(chunk[-1])):
-                    prepared.extend(await self._prepare_ledger_previews(chunk))
+                    chunks.append(chunk)
                     chunk = []
                 chunk.append(item)
             if chunk:
-                prepared.extend(await self._prepare_ledger_previews(chunk))
-            return prepared
+                chunks.append(chunk)
+            if len(chunks) > 1:
+                prepared: list = []
+                for part in chunks:
+                    prepared.extend(await self._prepare_ledger_previews(part))
+                return prepared
         send_before = min((item["send_before"] for item in idle), default=None)
         from app.utils.market_quote_push import _checkout
 
@@ -11312,12 +11319,12 @@ class LiveBlendRefresher:
                                 self._refetch_all_graphs()
                             return retired
                         return await preview.prepare(items, call, self.preview_stats)
-                    except BaseException as exc:
+                    except (Exception, asyncio.CancelledError) as exc:
                         first_error = exc
                         self._redis = None
                         try:
                             await connection.disconnect()
-                        except BaseException as cleanup_error:
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
                             # A shutdown may arrive while cleaning up an ordinary
                             # transport failure. Preserve the first cancellation.
                             if (isinstance(cleanup_error, asyncio.CancelledError)
@@ -11328,7 +11335,9 @@ class LiveBlendRefresher:
                         self._note_claim_hold("led_idle" if idle else "led_settle", held_from, items)
                         try:
                             await pool.release(connection)
-                        except BaseException as cleanup_error:
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            if isinstance(first_error, asyncio.CancelledError):
+                                raise first_error
                             if (isinstance(cleanup_error, asyncio.CancelledError)
                                     and not isinstance(first_error, asyncio.CancelledError)):
                                 first_error = cleanup_error
@@ -11378,16 +11387,20 @@ class LiveBlendRefresher:
             # of hundreds of serial ledger round trips). One event's consecutive
             # frames stay in one chunk; each item is still prepared and sent
             # under the lock, so per-item ordering is unchanged.
+            chunks: list[list] = []
             chunk: list = []
             for frame in frames:
                 if (len(chunk) >= PREVIEW_PUBLISH_CHUNK
                         and _frame_event(frame) != _frame_event(chunk[-1])):
-                    await self._publish_previews(chunk)
+                    chunks.append(chunk)
                     chunk = []
                 chunk.append(frame)
             if chunk:
-                await self._publish_previews(chunk)
-            return
+                chunks.append(chunk)
+            if len(chunks) > 1:
+                for part in chunks:
+                    await self._publish_previews(part)
+                return
         import json
 
         from app.utils.blend_preview import FENCE_PUBLISH_SCRIPT, fence_owner_key
@@ -11428,6 +11441,7 @@ class LiveBlendRefresher:
                                   else "pub_prep" if prepare_frames is not None else "pub_frames")
                     pool = self._client().connection_pool
                     connection = await _checkout(pool)
+                    first_error = None
                     try:
                         if preview.unclaimed(self.source):
                             await self._claim_preview_epoch(connection, preview)
@@ -11477,13 +11491,31 @@ class LiveBlendRefresher:
                             "EVAL", FENCE_PUBLISH_SCRIPT, 1, owner_key, *argv,
                         )
                         published, fenced, owner = await connection.read_response()
-                    except BaseException:
+                    except (Exception, asyncio.CancelledError) as exc:
+                        first_error = exc
                         self._redis = None
-                        await connection.disconnect()
-                        raise
+                        try:
+                            await connection.disconnect()
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            # A shutdown may arrive while cleaning up an ordinary
+                            # transport failure. Preserve the first cancellation.
+                            if (isinstance(cleanup_error, asyncio.CancelledError)
+                                    and not isinstance(first_error, asyncio.CancelledError)):
+                                first_error = cleanup_error
+                        raise first_error
                     finally:
                         self._note_claim_hold(hold_label, held_from, frames)
-                        await pool.release(connection)
+                        try:
+                            await pool.release(connection)
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            if isinstance(first_error, asyncio.CancelledError):
+                                raise first_error
+                            if (isinstance(cleanup_error, asyncio.CancelledError)
+                                    and not isinstance(first_error, asyncio.CancelledError)):
+                                first_error = cleanup_error
+                            if first_error is not None:
+                                raise first_error
+                            raise
             revokes = sum(1 for f in frames if f["preview"]["kind"] == "revoke")
             self.preview_stats["revoked"] += revokes
             self.preview_stats["published"] += int(published) - revokes

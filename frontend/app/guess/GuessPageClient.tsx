@@ -30,6 +30,7 @@ const EDITION_TIMEOUT_MS = 8000;
 
 interface ResolvedEdition {
   pack: GamePack;
+  packVersion?: string | null;
   initialGroupCode: string | null;
   isLegacyPack: boolean;
   isToday: boolean;
@@ -148,6 +149,7 @@ export default function GuessPage({
         !isToday ? `You are viewing ${formatDayLabel(resp.day)}'s cards and board.` : null;
       setEdition({
         pack: resp.pack,
+        packVersion: typeof resp.pack_version === "string" && resp.pack_version.trim() ? resp.pack_version.trim() : null,
         initialGroupCode: effectiveGroup,
         isLegacyPack: false,
         isToday,
@@ -171,6 +173,7 @@ export default function GuessPage({
           const openedLabel = formatDayLabel(todayResp.day || todayResp.pack.id);
           setEdition({
             pack: todayResp.pack,
+            packVersion: typeof todayResp.pack_version === "string" && todayResp.pack_version.trim() ? todayResp.pack_version.trim() : null,
             initialGroupCode: null,
             isLegacyPack: false,
             isToday: todayResp.is_today !== false,
@@ -281,8 +284,10 @@ export default function GuessPage({
       )}
       {edition ? (
         <ChanceGame
-          key={`${edition.pack.id}:${edition.initialGroupCode ?? ""}:${edition.isLegacyPack ? "legacy" : "daily"}`}
+          key={`${edition.pack.id}:${edition.packVersion ?? ""}:${edition.initialGroupCode ?? ""}:${edition.isLegacyPack ? "legacy" : "daily"}`}
           pack={edition.pack}
+          packVersion={edition.packVersion ?? null}
+          onPackChangedRestart={() => void loadEdition()}
           initialGroupCode={edition.initialGroupCode}
           isLegacyPack={edition.isLegacyPack}
           isToday={edition.isToday && !previousEdition}

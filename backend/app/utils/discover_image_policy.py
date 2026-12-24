@@ -677,6 +677,9 @@ def _load_verified_register() -> dict[str, dict[str, str]]:
             norm = _fold_ascii(str(alias))
             if norm and norm not in index:
                 index[norm] = record
+        # Its own name too, for `_SUBJECT_BACKDROPS`. The colon keeps it out of every
+        # title match: a folded title has none.
+        index[f"key:{entry.get('entity_key')}"] = record
     _REGISTER_CACHE.append(index)
     return index
 
@@ -775,7 +778,8 @@ def compute_initials(label: str | None, *, ticker_ok: bool = True) -> str:
 
 
 def _first_meaningful_outcome_name(top_outcomes: list[dict[str, Any]] | None) -> str | None:
-    for out in top_outcomes or []:
+    """The leader's name, or None when the leader is no name of its own ("Other", "Yes", "Above 5")."""
+    for out in (top_outcomes or [])[:1]:
         if not isinstance(out, dict):
             continue
         name = str(out.get("name") or out.get("label") or "").strip()
@@ -862,8 +866,8 @@ def classify_market_visual_subject(
 
     if cat in _TEAM_SPORT_CATS or _TEAM_TITLE_RE.search(title):
         subj = lead_outcome or title
-        if " vs " in subj.lower():
-            subj = re.split(r"\s+vs\.?\s+", subj, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+        # "Georgia vs Texas", "Georgia beats Texas": the side named first.
+        subj = re.split(r"\s+(?:vs\.?|beats?|defeats?)\s+", subj, maxsplit=1, flags=re.IGNORECASE)[0].strip()
         bg, acc = _palette_for(subj, "team")
         return VisualSubject("team", subj, compute_initials(subj, ticker_ok=False), bg, acc)
 
@@ -970,6 +974,35 @@ _TECH_KEYWORD_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: The section's general picture gives way to one that shows the market's subject
+#: (#14080). By section alone, a Mars landing had a server rack, snow in
+#: Philadelphia had lightning over Dallas, and a festival's headliners had the Oscar
+#: statuette, which stands for an award and for nothing else. Per section, read in
+#: order; each name is an `entity_key` of the verified register. A subject without a
+#: fitting verified picture keeps its section's.
+_SPACE = r"mars|moon|lunar|artemis|starship|nasa|astronauts?|asteroids?|spacecraft|space\s+station"
+_GAMES = r"video\s+games?|valve|steam|playstation|nintendo|xbox|gta\s+vi|half-life|elder\s+scrolls"
+_MUSIC = r"headliners?|stagecoach|music\s+festival|concerts?|albums?|songs?|halftime\s+show"
+_SUBJECT_BACKDROPS: dict[str, tuple[tuple[re.Pattern[str], str], ...]] = {
+    section: tuple((re.compile(rf"\b(?:{words})\b"), entity_key) for words, entity_key in subjects)
+    for section, subjects in {
+        "domain-fallback-tech": ((_SPACE, "batch2-space-race"), (_GAMES, "batch4-game-awards-2026")),
+        "domain-fallback-weather": ((r"snows?|snowfall|blizzard", "batch8-climate-water-energy"),),
+        "domain-fallback-economics": (
+            (r"crude\s+oil|oil\s+production|petroleum", "wti-crude-oil-pumpjack"),
+            (r"european\s+central\s+bank|ecb", "team-europe-flag"),
+        ),
+        "domain-fallback-basketball": ((r"baseball", "hanbat-baseball-stadium"),),
+        "domain-fallback-entertainment": (
+            (_GAMES, "batch4-game-awards-2026"),
+            (_MUSIC, "batch8-music-and-grammys-2026"),
+            (r"cast|films?|movies?|sequel|trailer", "batch3-cast-delayed-cancelled"),
+            # Whatever is left: neon light tubes, which claim nothing.
+            (r"\w+", "batch6-pop-culture-oddities"),
+        ),
+    }.items()
+}
+
 
 def _lookup_domain_fallback_entry(
     name: str | None,
@@ -1018,6 +1051,11 @@ def _lookup_domain_fallback_entry(
 
     if not alias:
         return None
+    for subject_re, entity_key in _SUBJECT_BACKDROPS.get(alias, ()):
+        if subject_re.search(title_low) and (entry := reg.get(f"key:{entity_key}")):
+            return entry, False
+    if cat_low == "esports" and (entry := reg.get("key:batch4-game-awards-2026")):
+        return entry, False
     entry = reg.get(_fold_ascii(alias))
     return (entry, False) if entry else None
 
@@ -1054,13 +1092,9 @@ def _lookup_verified_entry(
     reg = _load_verified_register()
     candidates: list[str] = []
     _append_candidate_with_song_parts(candidates, subject.label)
-    for out in (top_outcomes or [])[:4]:
-        if not isinstance(out, dict):
-            continue
-        out_name = str(out.get("name") or out.get("label") or "").strip()
-        if not out_name or _PARTY_OR_BUCKET_OUTCOME_RE.match(out_name):
-            continue
-        _append_candidate_with_song_parts(candidates, out_name)
+    # Only the leader lends its picture (#14080). The card's big number is the
+    # leader's: "Nscale 28%" under the logo of the firm in second place misleads.
+    _append_candidate_with_song_parts(candidates, _first_meaningful_outcome_name((top_outcomes or [])[:4]))
     if name:
         _append_candidate_with_song_parts(candidates, name)
 
@@ -1158,12 +1192,6 @@ def resolve_discover_market_image(
         logo_url = _lookup_team_or_nation_logo(subject.label)
         if not logo_url and name:
             logo_url = _lookup_team_or_nation_logo(name)
-        if not logo_url and top_outcomes:
-            for out in top_outcomes[:3]:
-                if isinstance(out, dict):
-                    logo_url = _lookup_team_or_nation_logo(out.get("name") or out.get("label"))
-                    if logo_url:
-                        break
         if logo_url:
             is_espn_logo = _url_host_matches(logo_url, "espncdn.com")
             return {
@@ -1208,12 +1236,8 @@ def resolve_discover_market_image(
         )
         if is_sports_context:
             any_team_logo = _lookup_team_or_nation_logo(name)
-            if not any_team_logo and top_outcomes:
-                for out in top_outcomes[:3]:
-                    if isinstance(out, dict):
-                        any_team_logo = _lookup_team_or_nation_logo(out.get("name") or out.get("label"))
-                        if any_team_logo:
-                            break
+            if not any_team_logo:
+                any_team_logo = _lookup_team_or_nation_logo(_first_meaningful_outcome_name((top_outcomes or [])[:3]))
             if any_team_logo and _url_host_matches(any_team_logo, "espncdn.com"):
                 return {
                     "image_url": any_team_logo,
@@ -1257,7 +1281,8 @@ def resolve_discover_market_image(
                 "image_url": url,
                 "image_width": None,
                 "image_height": None,
-                "image_presentation": "backdrop",
+                # A flag is shown whole, like every other flag.
+                "image_presentation": "logo" if fallback_entry["presentation"] == "logo" else "backdrop",
                 "image_monogram": None,
             }
 

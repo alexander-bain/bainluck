@@ -429,12 +429,12 @@ struct KitNumberMarkView366B: View {
     @Environment(\.kitNow366B) private var kitNow
 
     private var displayedText: String {
-        guard mark.unit == .days,
-              let deadline = mark.deadlineIso,
-              let days = KitCountdownClock366B.daysLeft(from: deadline, now: kitNow) else {
-            return mark.display
+        if mark.unit == .days,
+           let deadline = mark.deadlineIso,
+           let days = KitCountdownClock366B.daysLeft(from: deadline, now: kitNow) {
+            return days <= 0 ? "Today" : "\(days)"
         }
-        return days <= 0 ? "Today" : "\(days)"
+        return mark.safeDisplayText
     }
 
     private var frameAlignment: Alignment {
@@ -472,7 +472,12 @@ struct KitNumberMarkView366B: View {
     var body: some View {
         Text(displayedText)
             .font(font)
-            .foregroundStyle(KitTones366B.textColor(for: mark.tone, scheme: colorScheme))
+            .foregroundStyle(
+                KitTones366B.textColor(
+                    for: mark.isSanitizedNoReading ? .muted : mark.tone,
+                    scheme: colorScheme
+                )
+            )
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .frame(minWidth: minWidth, alignment: frameAlignment)

@@ -16,8 +16,10 @@ import type { Event } from "@/lib/types";
 import {
   describeMachineryOutcomeDisplay,
 } from "@/lib/machineryOutcomeDisplay";
+import { oneInNRows } from "@/lib/oneInN";
 import { formatGroupedProbability } from "@/lib/probabilityDisplay";
 import { renderedPercent } from "@/lib/renderedPercent";
+import { withReaderZone } from "@/lib/readerClock";
 
 export function isMachinerySlice1Enabled(): boolean {
   return process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1 === "true";
@@ -52,6 +54,8 @@ export interface MachineryHistoryChartItem {
 export interface MachineryCardContract {
   slug: string;
   form_id: string;
+  /** The set's own look for its plain rows: "bars" unless it names another (#13551). */
+  look?: string;
   kicker: string;
   title: string;
   subtitle: string;
@@ -206,11 +210,11 @@ function formatShortKickoff(iso: string): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString("en-US", {
+  return withReaderZone(d.toLocaleDateString("en-US", {
     weekday: "short",
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), d);
 }
 
 function formatShortSpanDate(iso: string): string {
@@ -1261,6 +1265,8 @@ export function MachineryDiscoverCard({ card }: { card: MachineryCardContract })
     !isEventCard &&
     !card.scale_ordered &&
     cardOutcomeRows.some((r) => Boolean((r.art as MachinerySubjectArt | undefined)?.url));
+  const longChances =
+    card.look === "one_in_n" && !isEventCard ? oneInNRows(cardOutcomeRows) : null;
 
   return (
     <Link
@@ -1365,6 +1371,37 @@ export function MachineryDiscoverCard({ card }: { card: MachineryCardContract })
             </div>
           );
         })()
+      ) : longChances ? (
+        <div className="mt-3 divide-y divide-surface-border">
+          {cardOutcomeRows.map((r, idx) => {
+            const name = String(r.name ?? "");
+            return (
+              <div
+                key={`${String(r.outcome_id ?? idx)}:${name}`}
+                data-testid="machinery-one-in-n-row"
+                className="flex items-center gap-2.5 py-2.5"
+              >
+                {anyCardOutcomeArt && (
+                  <SubjectAvatar
+                    art={r.art as MachinerySubjectArt | undefined}
+                    label={name}
+                    sizeClass="h-8 w-8"
+                    reserveSlotWhenMissing
+                  />
+                )}
+                <span className="min-w-0 flex-1 break-words text-sm font-medium leading-snug text-text-primary">
+                  {name}
+                </span>
+                <span className="shrink-0 whitespace-nowrap text-lg font-extrabold leading-none tabular-nums text-kit-accent">
+                  {longChances[idx].odds}
+                </span>
+                <span className="w-8 shrink-0 text-right text-xs font-semibold tabular-nums text-kit-muted">
+                  {longChances[idx].percent}
+                </span>
+              </div>
+            );
+          })}
+        </div>
       ) : (
       <div className="mt-3 divide-y divide-surface-border">
         {isEventCard

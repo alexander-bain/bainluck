@@ -638,7 +638,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 width: 320,
                 size: .accessibility4,
                 staggerPublicFirst: false,
-                expectedHeadline: "You won your group.",
+                expectedHeadline: "Maya won your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
                     DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 165, stepPoints: [30, 55, 80], stepLabels: ["30", "55", "80"], totalTimeSeconds: 28),
@@ -660,7 +660,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 width: 320,
                 size: .accessibility4,
                 staggerPublicFirst: false,
-                expectedHeadline: "Devon, You and Quinn tied for first in your group.",
+                expectedHeadline: "Devon, Maya and Quinn tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
                     DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 28),
@@ -672,7 +672,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 width: 390,
                 size: .accessibility4,
                 staggerPublicFirst: false,
-                expectedHeadline: "Alexandria Montgomery and You tied for first in your group.",
+                expectedHeadline: "Alexandria Montgomery and Maya tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
                     DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Alexandria Montgomery", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 25),
@@ -695,7 +695,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 width: 320,
                 size: .accessibility5,
                 staggerPublicFirst: false,
-                expectedHeadline: "Devon, You and Quinn tied for first in your group.",
+                expectedHeadline: "Devon, Maya and Quinn tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
                     DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 28),
@@ -707,7 +707,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 width: 390,
                 size: .accessibility5,
                 staggerPublicFirst: false,
-                expectedHeadline: "Alexandria Montgomery and You tied for first in your group.",
+                expectedHeadline: "Alexandria Montgomery and Maya tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
                     DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Alexandria Montgomery", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 25),
@@ -719,7 +719,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 width: 390,
                 size: .accessibility5,
                 staggerPublicFirst: true,
-                expectedHeadline: "Devon, You and Quinn tied for first in your group.",
+                expectedHeadline: "Devon, Maya and Quinn tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
                     DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 28),
@@ -731,7 +731,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 width: 390,
                 size: .accessibility5,
                 staggerPublicFirst: false,
-                expectedHeadline: "Alexandria Montgomery, Bartholomew, You and Quinn tied for first in your group.",
+                expectedHeadline: "Alexandria Montgomery, Bartholomew, Maya and Quinn tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
                     DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Alexandria Montgomery", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 25),
@@ -744,7 +744,7 @@ final class PureLuckFacesHoldStillSweepCall406Tests: XCTestCase {
                 width: 390,
                 size: .large,
                 staggerPublicFirst: false,
-                expectedHeadline: "Devon, You and Quinn tied for first in your group.",
+                expectedHeadline: "Devon, Maya and Quinn tied for first in your group.",
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Maya", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 30),
                     DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Devon", points: 190, stepPoints: [40, 60, 90], stepLabels: ["40", "60", "90"], totalTimeSeconds: 28),

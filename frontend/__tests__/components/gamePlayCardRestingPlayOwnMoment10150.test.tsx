@@ -94,7 +94,7 @@ describe("#10150 an earlier play at rest names its own moment", () => {
   it("falls back to the play's time of day when it names no period or clock", () => {
     const bare: ScoringPlay = { ...boswell, period: null, clock: null };
     const [m] = moments(render({ lastPoint: { ...resting, scoringPlay: bare } }));
-    expect(m).toMatch(/^\d{1,2}:\d{2} [AP]M · $/);
+    expect(m).toMatch(/^\d{1,2}:\d{2} [AP]M UTC · $/);
   });
 
   it("carries the moment on the type line when there is no sentence", () => {

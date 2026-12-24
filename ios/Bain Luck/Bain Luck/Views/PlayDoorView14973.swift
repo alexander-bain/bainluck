@@ -87,6 +87,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     private let examplesStore: PlayDoorExamplesStore14966
     let sharePlayEnabled: Bool
     let isEligibleForSharePlayOverride: Bool?
+    private let showdownLinkService: any ShowdownLinkRoundServiceProtocol15350
+    private let showdownLinkShareObserver: ((String) -> Void)?
     @ViewBuilder let dailyDestination: () -> DailyContent
     @ViewBuilder let rodeoDestination: () -> RodeoContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
@@ -128,6 +130,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         sharePlayEnabled: Bool = ShowdownSharePlayFeature15250.isEnabled,
         isEligibleForSharePlay: Bool? = nil,
         sharePlayCoordinator: ShowdownSharePlayCoordinator15250 = .shared,
+        showdownLinkService: any ShowdownLinkRoundServiceProtocol15350 = APIClient.shared,
+        showdownLinkShareObserver: ((String) -> Void)? = nil,
         @ViewBuilder dailyDestination: @escaping () -> DailyContent,
         @ViewBuilder rodeoDestination: @escaping () -> RodeoContent,
         @ViewBuilder showdownDestination: @escaping () -> ShowdownContent
@@ -150,6 +154,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.examplesStore = examplesStore
         self.sharePlayEnabled = sharePlayEnabled
         self.isEligibleForSharePlayOverride = isEligibleForSharePlay
+        self.showdownLinkService = showdownLinkService
+        self.showdownLinkShareObserver = showdownLinkShareObserver
         _sharePlayCoordinator = ObservedObject(wrappedValue: sharePlayCoordinator)
         let initial = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
         self._lockedExamplesForAppearance = State(initialValue: initial)
@@ -242,7 +248,12 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
             case .showdown:
                 showdownDestination()
             case .showdownLink(let roundCode):
-                ShowdownLinkRoundView15350(roundCode: roundCode)
+                ShowdownLinkRoundView15350(
+                    roundCode: roundCode,
+                    service: showdownLinkService,
+                    onShareOpened: showdownLinkShareObserver
+                )
+                .id(roundCode)
             }
         }
         .navigationDestination(isPresented: $showSharePlayShowdown) {

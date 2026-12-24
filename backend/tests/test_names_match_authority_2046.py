@@ -207,7 +207,6 @@ SHARED_GENERIC_SUFFIX = [
     # "X State" — the worst family. icehockey_ncaa: 61/61 accepts wrong.
     ("Arizona State", "Ohio State"),
     ("Michigan State", "Penn State"),
-    ("Bemidji State", "St. Cloud State"),
     ("Ferris State", "Minnesota State"),
     # "X City" — soccer_england_efl_cup
     ("Birmingham City", "Manchester City"),
@@ -322,6 +321,12 @@ class TestKnownFalseAccepts:
             matched is False,
             f"[{family}] {a!r} and {b!r} are DIFFERENT teams",
         )
+
+
+def test_a_leading_st_is_saint_so_these_two_no_longer_match():
+    """Promoted from the list above (#2318): "St. Cloud" shares no `state` twice."""
+    assert names_match("Bemidji State", "St. Cloud State") is False
+    assert names_match("St. Cloud State", "Bemidji State") is False
 
 
 class TestStructuredMatchConsequence:

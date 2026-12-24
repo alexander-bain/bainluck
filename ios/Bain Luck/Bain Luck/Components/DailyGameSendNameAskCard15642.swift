@@ -7,9 +7,31 @@ struct DailyGameSendNameAskCard15642: View {
     @Binding var draft: String
     let isBusy: Bool
     let serverError: String?
+    let dayPT: String?
+    let isToday: Bool
     let onClearError: () -> Void
     let onSaveAndSend: () -> Void
     let onSkip: () -> Void
+
+    init(
+        draft: Binding<String>,
+        isBusy: Bool,
+        serverError: String?,
+        dayPT: String? = nil,
+        isToday: Bool = true,
+        onClearError: @escaping () -> Void,
+        onSaveAndSend: @escaping () -> Void,
+        onSkip: @escaping () -> Void
+    ) {
+        self._draft = draft
+        self.isBusy = isBusy
+        self.serverError = serverError
+        self.dayPT = dayPT
+        self.isToday = isToday
+        self.onClearError = onClearError
+        self.onSaveAndSend = onSaveAndSend
+        self.onSkip = onSkip
+    }
 
     private var cleanedName: String? {
         DailyGameChallengeLink639A.cleanNickname(draft)
@@ -39,7 +61,7 @@ struct DailyGameSendNameAskCard15642: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dailyGame15642.sendName.heading")
 
-            Text(DailyGameCopy12619.sendNameBody)
+            Text(DailyGameCopy12619.sendNameBody(dayPT: dayPT, isToday: isToday))
                 .font(.caption)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
@@ -77,7 +99,7 @@ struct DailyGameSendNameAskCard15642: View {
                 Button {
                     onSaveAndSend()
                 } label: {
-                    Text(DailyGameCopy12619.sendNameSaveCTA)
+                    Text(isBusy ? DailyGameCopy12619.sendNameSavingCTA : DailyGameCopy12619.sendNameSaveCTA)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(isSaveDisabled ? DS.textSecondaryReadable : DS.textOnAccent)
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -109,7 +131,6 @@ struct DailyGameSendNameAskCard15642: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .disabled(isBusy)
                 .accessibilityIdentifier("dailyGame15642.sendName.skip")
             }
         }

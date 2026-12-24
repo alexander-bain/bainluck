@@ -1720,6 +1720,11 @@ actor APIClient {
         try await fetch("/api/containers/sets", query: ["limit": "\(limit)"], requiresNetwork: true)
     }
 
+    /// NOW 2.3 (#16165) — live owner-kept question-kind collections (`GET /api/containers/live-sets`).
+    func fetchLiveKeptCollections() async throws -> LiveSetsEnvelope16165 {
+        try await fetch("/api/containers/live-sets", requiresNetwork: true)
+    }
+
     // MARK: - Paired-Metric Award & Stage Cards (#12577 / #12849)
 
     private nonisolated struct PairedMetricByMarketEnvelope: Decodable {
@@ -2664,5 +2669,38 @@ extension APIClient: ShowdownLinkRoundServiceProtocol15350 {
         } catch {
             throw ShowdownLinkError15350.decoding
         }
+    }
+
+    // MARK: - Taste Arena & Clover Companion
+
+    func fetchTasteArenaState() async throws -> TasteArenaStateResponse {
+        return try await fetch("/api/admin/taste-arena/state", cacheTTL: nil)
+    }
+
+    /// The server answers a repeated `clientRequestId` with the pair it already dealt (#16313).
+    func fetchTasteArenaNextDuel(freePlay: Bool = false, clientRequestId: String) async throws -> TasteArenaNextDuelResponse {
+        var query = ["client_request_id": clientRequestId]
+        if freePlay { query["free_play"] = "true" }
+        return try await fetch("/api/admin/taste-arena/next-duel", query: query, cacheTTL: nil)
+    }
+
+    func submitTasteArenaTurn(_ body: TasteArenaTurnRequest) async throws -> TasteArenaTurnResponse {
+        return try await postEncodable("/api/admin/taste-arena/turn", body: body)
+    }
+
+    func undoTasteArenaTurn(_ body: TasteArenaUndoRequest = TasteArenaUndoRequest(duelId: nil)) async throws -> TasteArenaUndoResponse {
+        return try await postEncodable("/api/admin/taste-arena/undo", body: body)
+    }
+
+    func fetchTasteArenaOwnerOverview() async throws -> TasteArenaOwnerOverviewResponse {
+        return try await fetch("/api/admin/taste-arena/owner/overview", cacheTTL: nil)
+    }
+
+    func updateTasteArenaHelperRate(_ body: TasteArenaHelperRateRequest) async throws -> TasteArenaStatusReply {
+        return try await postEncodable("/api/admin/taste-arena/owner/helper-rate", body: body)
+    }
+
+    func markTasteArenaHelperPaid(_ body: TasteArenaMarkPaidRequest) async throws -> TasteArenaStatusReply {
+        return try await postEncodable("/api/admin/taste-arena/owner/mark-paid", body: body)
     }
 }

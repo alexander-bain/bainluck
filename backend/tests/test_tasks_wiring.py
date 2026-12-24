@@ -366,6 +366,7 @@ class TestBeatScheduleCompleteness:
         "snapshot-discover-label-eval-run-daily",
         "snapshot-discover-candidate-pool-daily",
         "snapshot-ranking-slate-daily",
+        "score-fun-night",
         "probability-publication-coverage",
         "import-external-curator-ground-truth-daily",
         "check-ground-truth-health-daily",
@@ -549,6 +550,8 @@ class TestBeatScheduleCompleteness:
         "backfill-espn-win-prob-oldest",
         "backfill-polymarket-winners",
         "clob-resolve-drain",
+        # #1912 — grades newly settled Polymarket markets nobody graded.
+        "clob-never-graded-forward",
         # #2077 (queue 419) — the nightly settlement-capture sweep. Gotcha #12:
         # this allowlist is the reason a new beat entry cannot land silently.
         "settlement-capture-sweep-nightly",
@@ -586,6 +589,8 @@ class TestBeatScheduleCompleteness:
         "guess-daily-maintenance",
         # #14482 (574: A) — nightly model writer for upcoming daily /guess cards (draft row only).
         "write-guess-daily-cards",
+        # #16641 / #16642 — evening recovery checks at 7:42 & 9:42 PM PT (skip at $0 when staged).
+        "write-guess-daily-cards-recovery",
         # #12221 / Decision 386: A — nightly uncovered-family Kit container
         # page preview builder (Redis preview only, never auto-published).
         "propose-uncovered-containers-nightly",

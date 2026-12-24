@@ -28,6 +28,10 @@ nonisolated enum DailyGameScoreCurveCopy704A {
     static func markerLabel(playerScore: Int) -> String {
         "You · \(playerScore)"
     }
+
+    static let noScoresCurveMessage = "No score curve yet. No saved scores to chart."
+    static let missingDataCurveMessage = "No score curve yet. Saved totals aren't ready."
+    static let failedLoadCurveMessage = "Score curve didn't load. Retry the board below."
 }
 
 nonisolated struct DailyGameScoreCurveBinPoint704A: Identifiable, Equatable, Sendable {
@@ -384,5 +388,29 @@ struct DailyGameScoreCurvePlaceholderCard704A: View {
         )
         .accessibilityElement(children: .ignore)
         .accessibilityHidden(true)
+    }
+}
+
+/// Compact explanation shown in expanded `More details` when the score curve cannot render
+/// because no scores are saved, score totals are unavailable, or the public board failed to load
+/// (`#16138`, Call 474). Reuses `DailyGamePublicBoardCard12619`'s existing retry button below.
+struct DailyGameScoreCurveNoticeCard704A: View {
+    let message: String
+
+    var body: some View {
+        Text(message)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(DS.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DS.cardBg)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(DS.border, lineWidth: 1)
+            )
+            .accessibilityIdentifier("dailyGame.scoreCurveNotice")
     }
 }

@@ -121,7 +121,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
   it("keeps locally saved /guess days older than 30 days alongside recent days and legacy sets (470: A)", () => {
     const olderPack: GamePack = { ...GUESS_PACK, id: "2026-10-15", code: "p001" };
     const recentPack: GamePack = { ...GUESS_PACK, id: "2026-11-15", code: "p084" };
-    const entry = { ...emptyEntry(DAILY_PACK, "Alex", "here"), guesses: DAILY_PACK.cards.map((c) => fullGuess(c)) };
+    const entry = { ...emptyEntry(DAILY_PACK, "Casey", "here"), guesses: DAILY_PACK.cards.map((c) => fullGuess(c)) };
 
     saveGame({ packId: olderPack.id, phase: "results", index: 14, turn: 0, here: [entry], link: [] });
     saveGame({ packId: recentPack.id, phase: "results", index: 14, turn: 0, here: [entry], link: [] });
@@ -274,7 +274,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
     const entries24 = Array.from({ length: 24 }, (_, idx) => ({
       entry_id: 100 + idx,
       rank: idx + 1,
-      nickname: idx === 13 ? "Alex" : `Player ${idx + 1}`,
+      nickname: idx === 13 ? "Casey" : `Player ${idx + 1}`,
       points: 225 - idx * 3,
       step_points: [50, 75, 100 - idx * 3],
       step_labels: ["5 of 5", "5 of 5", String(100 - idx * 3)],
@@ -330,7 +330,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
           entries: [
             {
               entry_id: 113,
-              nickname: "Alex",
+              nickname: "Casey",
               answers: mePlayer.guesses,
               step_times: [10, 12, 14],
               points: entries24[13].points,
@@ -358,7 +358,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
     allowSave = true;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(renameInput, "Alex");
+      setter?.call(renameInput, "Casey");
       renameInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const saveBtn = host.querySelector('[data-testid="conflict-save-button"]') as HTMLButtonElement;
@@ -413,7 +413,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
       "Zoë",
       "Søren",
       "Daphné",
-      "Alex B.",
+      "Casey Q.",
       "Matt Watson",
       "Scott Watts",
       "Christopher",
@@ -434,7 +434,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
       expect({ ok, allowed: isAllowedNicknameChars(ok) }).toEqual({ ok, allowed: true });
       expect(cleanDailyNickname(ok)).toBe(ok);
     }
-    for (const bad of ["Alex!", "bad_name", "...", "---", "ƒuck", "ƒ", "ꜰᴜᴄᴋ", "fᴜck", "ɐɓɔ"]) {
+    for (const bad of ["Casey!", "bad_name", "...", "---", "ƒuck", "ƒ", "ꜰᴜᴄᴋ", "fᴜck", "ɐɓɔ"]) {
       expect({ bad, allowed: isAllowedNicknameChars(bad) }).toEqual({ bad, allowed: false });
     }
 
@@ -620,8 +620,8 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
       BACKEND_AUTH_KEY,
       JSON.stringify({
         uid: "admin-1",
-        email: "alex@bainluck.com",
-        displayName: "Alex",
+        email: "owner@example.com",
+        displayName: "Test Admin",
         photoURL: null,
         idToken: "admin-jwt-446b",
         expiresAt: Date.now() + 3_600_000,
@@ -691,7 +691,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
       {
         entry_id: 320,
         rank: 21,
-        nickname: "Alex B.",
+        nickname: "Casey Q.",
         points: 115,
         step_points: [40, 45, 30],
         step_labels: ["4 of 5", "3 of 5", "30"],
@@ -761,10 +761,10 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
       nextBtn.click();
     });
     await waitForCondition(
-      () => host.querySelector('[data-testid="public-board"]')?.textContent?.includes("Alex B.") ?? false,
+      () => host.querySelector('[data-testid="public-board"]')?.textContent?.includes("Casey Q.") ?? false,
     );
 
-    expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("Alex B.");
+    expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("Casey Q.");
     expect(host.querySelector('[data-testid="public-board-row-me"]')).toBeNull();
 
     const hideToggle = host.querySelector('[data-testid="start-board-toggle"]') as HTMLButtonElement;

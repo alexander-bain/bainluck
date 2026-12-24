@@ -1982,6 +1982,29 @@ def espn_board_date(moment) -> str:
     return moment.astimezone(ESPN_BOARD_TIMEZONE).strftime("%Y%m%d")
 
 
+#: A start before this Eastern hour may be on the board of the day BEFORE (#1132).
+ESPN_LATE_NIGHT_ENDS_HOUR = 6
+
+
+def espn_board_days(commence_time) -> tuple[str, ...]:
+    """Every board day a game with this start may be filed under, likeliest first.
+
+    One day for almost every game. Two for a start from midnight to 5:59 AM Eastern,
+    because a 7 PM tip-off in Honolulu is midnight in New York and ESPN keeps it with
+    the evening's games (#1132): both Hawai'i home games of Dec 12 and Dec 22 2026 were
+    read until 05:10Z, when the undated board rolled over, and never again. Their own
+    Eastern day's board, the only one asked for, did not hold them.
+
+    The own day stays in the answer: a morning match in Asia may be filed there. Rows
+    are looked up by ``espn_id``, so a board without the game changes nothing.
+    """
+    local = commence_time.astimezone(ESPN_BOARD_TIMEZONE)
+    own_day = local.strftime("%Y%m%d")
+    if local.hour >= ESPN_LATE_NIGHT_ENDS_HOUR:
+        return (own_day,)
+    return ((local.date() - timedelta(days=1)).strftime("%Y%m%d"), own_day)
+
+
 def authority_board_day_has_rolled(commence_time, now) -> bool:
     """Has ESPN's undated board moved on from the day this match is filed under?
 
@@ -2021,8 +2044,12 @@ def authority_board_day_has_rolled(commence_time, now) -> bool:
     Asking the wrong day is safe by construction — the straggler pass matches on
     ``espn_id`` only, so a board that does not contain the row is a no-op rather
     than a mismatch.
+
+    #1132: a game that starts just after Eastern midnight is on the board of the day
+    before, so for it the undated board has rolled as soon as that evening's has.
     """
-    return espn_board_date(commence_time) != espn_board_date(now)
+    today = espn_board_date(now)
+    return any(day != today for day in espn_board_days(commence_time))
 
 
 # A source captured something this recently ⇒ the game is still being played, so

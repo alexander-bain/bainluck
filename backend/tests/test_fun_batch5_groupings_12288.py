@@ -148,7 +148,7 @@ def test_batch5_definitions_are_public_non_politics_with_verified_art_and_zero_n
             )
 
     expected_counts = {
-        "machinery-march-madness-2027": 9,
+        "machinery-march-madness-2027": 8,
         "machinery-ai-model-leaderboard-2026": 7,
         "machinery-big-tech-deals-hardware": 8,
         "machinery-nhl-100-point-club": 7,
@@ -223,7 +223,7 @@ async def test_batch5_four_public_sets_build_with_crests_headshots_wording_and_p
         res = await produce_container_machinery(db, defn, now=NOW)
         assert res.machinery_card["stage"] == "public"
         if slug == "machinery-march-madness-2027":
-            assert res.machinery_card["form_id"] == "contender_spotlight"
+            assert res.machinery_card["form_id"] == "benchmark_strip"
             assert res.machinery_card.get("image_url") is None
         else:
             assert res.machinery_card["image_url"] == defn["rule"]["card_image_url"]
@@ -243,14 +243,18 @@ async def test_batch5_four_public_sets_build_with_crests_headshots_wording_and_p
         assert len(card_rows) == 3
 
         if slug == "machinery-march-madness-2027":
-            assert [r["name"] for r in card_rows] == ["Houston", "Duke", "Michigan St."]
+            assert [r["name"] for r in card_rows] == [
+                "Duke reaches the 2027 Final Four",
+                "Florida reaches the 2027 Final Four",
+                "UConn reaches the 2027 Final Four",
+            ]
             for r in card_rows:
                 art = r.get("art") or {}
                 assert art.get("kind") == "team_logo"
                 assert "/teamlogos/ncaa/500/" in str(art.get("url") or "")
-            assert cp["sections"][0]["visual_block"]["form_id"] == "contender_spotlight"
-            assert cp["sections"][1]["visual_block"]["form_id"] == "benchmark_strip"
-            for sec_item in cp["sections"][1]["visual_block"]["items"]:
+            assert len(cp["sections"]) == 1
+            assert cp["sections"][0]["visual_block"]["form_id"] == "benchmark_strip"
+            for sec_item in cp["sections"][0]["visual_block"]["items"]:
                 art = sec_item["outcomes"][0]["art"]
                 assert art.get("kind") == "team_logo"
                 assert "/teamlogos/ncaa/500/" in str(art.get("url") or "")
@@ -447,7 +451,7 @@ async def test_march_madness_and_nhl_100_point_build_when_lifetime_volume_is_mis
     }
 
     for slug, sec_idx, dropped_id in (
-        ("machinery-march-madness-2027", 1, 68954775),
+        ("machinery-march-madness-2027", 0, 68954775),
         ("machinery-nhl-100-point-club", 0, 63218767),
     ):
         defn = load_machinery_definition(paths_by_slug[slug])

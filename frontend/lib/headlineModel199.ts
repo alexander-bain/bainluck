@@ -81,6 +81,11 @@ export interface HeadlineModel199 {
   columns: HeadlineColumnSpec199[];
   hasAnyColumnValue: boolean;
   rows: HeadlineCompetitorRow199[];
+  /**
+   * #9470 — true when the printed chances are the game's win market's and not the
+   * event's own number, whose reading time then says nothing about them.
+   */
+  chancesFromWinMarket?: boolean;
   bottomBar: HeadlineBottomBar199 | null;
   livePregameSummary: HeadlineLivePregameSummary199 | null;
   scoreUnavailableNotice?: string | null;

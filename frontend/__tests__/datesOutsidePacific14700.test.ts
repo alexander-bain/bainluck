@@ -29,6 +29,7 @@ function transpileAndRunInZone(tz: "America/New_York" | "America/Los_Angeles") {
 
   const modules = {
     "lib/publicationJourney.ts": compile("lib/publicationJourney.ts"),
+    "lib/readerClock.ts": compile("lib/readerClock.ts"),
     "lib/gameTimeLabel.ts": compile("lib/gameTimeLabel.ts"),
     "components/atlas/atlasStateCopy.ts": compile("components/atlas/atlasStateCopy.ts"),
     "components/searchFamilyDisplay.ts": compile("components/searchFamilyDisplay.ts"),
@@ -45,6 +46,7 @@ function transpileAndRunInZone(tz: "America/New_York" | "America/Los_Angeles") {
       const origLoad = m.require.bind(m);
       m.require = (req) => {
         if (req === "@/lib/gameTimeLabel") return loadMod("lib/gameTimeLabel.ts");
+        if (req === "@/lib/readerClock") return loadMod("lib/readerClock.ts");
         if (req === "@/lib/marketMapUtils") return {};
         if (req === "@/lib/probabilityDisplay") return { formatProbabilityPercent: (p) => Math.round(p * 100) + "%" };
         if (req === "@/lib/searchSuggestionDisplay") return { stripSeasonYear: (s) => s };
@@ -126,6 +128,29 @@ describe("#14700 — Dates and times outside Pacific", () => {
     }
     // Real non-midnight resolution instants keep their Pacific clock.
     expect(ny.instantDetail).toBe("Dec 6, 2026, 10:30 AM PT");
+  });
+
+  test("Row 3: the older golf tournament page prints midnight-UTC days unchanged in New York and Los Angeles", () => {
+    const src = fs.readFileSync(
+      path.join(FRONTEND_ROOT, "app/sport/[sport]/[league]/[slug]/page.tsx"),
+      "utf8",
+    );
+    // Run the page's own two date expressions under each reader timezone.
+    const expressions = src.match(/new Date\(t\.(?:start|end)_date\)\.toLocaleDateString\([^)]*\)/g) ?? [];
+    expect(expressions).toHaveLength(2);
+
+    for (const tz of ["America/New_York", "America/Los_Angeles"]) {
+      const stdout = execFileSync(
+        process.execPath,
+        [
+          "-e",
+          `const t = { start_date: "2026-12-03T00:00:00+00:00", end_date: "2026-12-06T00:00:00+00:00" };
+           process.stdout.write(JSON.stringify([${expressions.join(",")}]));`,
+        ],
+        { env: { ...process.env, TZ: tz }, encoding: "utf8" },
+      );
+      expect(JSON.parse(stdout)).toEqual(["Dec 3", "Dec 6, 2026"]);
+    }
   });
 
   test("Class guard: declared-day formatters go through the shared helper rather than raw local date formatting", () => {

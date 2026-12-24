@@ -71,16 +71,16 @@ describe("gamePropContextLine — the three specimens name the Oct 3 game", () =
     ["1st-5 spread", F5_SPREAD],
     ["team total", TEAM_TOTAL],
   ])("%s → matchup from the same-instant game + its kickoff", (_, m) => {
-    expect(gamePropContextLine(m, GAMES, NOW)).toBe("Braves @ Dodgers · Today 8:00 PM");
+    expect(gamePropContextLine(m, GAMES, NOW)).toBe("Braves @ Dodgers · Today 8:00 PM UTC");
   });
 
   it("a title that already names both sides gets the date only", () => {
-    expect(gamePropContextLine(TITLED, GAMES, NOW)).toBe("Today 8:00 PM");
+    expect(gamePropContextLine(TITLED, GAMES, NOW)).toBe("Today 8:00 PM UTC");
   });
 
   it("without the page's games: a spread names its sides from its rows, a team total is dated only", () => {
-    expect(gamePropContextLine(SPREAD, [], NOW)).toBe("Braves vs Dodgers · Today 8:00 PM");
-    expect(gamePropContextLine(TEAM_TOTAL, [], NOW)).toBe("Today 8:00 PM");
+    expect(gamePropContextLine(SPREAD, [], NOW)).toBe("Braves vs Dodgers · Today 8:00 PM UTC");
+    expect(gamePropContextLine(TEAM_TOTAL, [], NOW)).toBe("Today 8:00 PM UTC");
   });
 
   it("an unlinked market (no kickoff served) gets no line at all", () => {
@@ -164,7 +164,7 @@ describe("FuturesCard renders it", () => {
 
   it("the spread card names the game, labels both sides, and drops the bare '2'", () => {
     const html = render({ ...SPREAD, event_commence_time: soon });
-    expect(contextOf(html)).toMatch(/^Braves @ Dodgers · (Today|Tomorrow) \d{1,2}:\d{2}\s?[AP]M$/);
+    expect(contextOf(html)).toMatch(/^Braves @ Dodgers · (Today|Tomorrow) \d{1,2}:\d{2}\s?[AP]M UTC$/);
     expect(labels(html)).toEqual(["Atlanta Braves +2.5", "Los Angeles Dodgers -2.5"]);
     expect(cornerCount(html)).toBeNull();
   });

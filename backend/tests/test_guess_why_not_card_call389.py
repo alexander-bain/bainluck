@@ -111,6 +111,7 @@ class _ScriptedDB:
         market: SimpleNamespace | None,
         outcomes: list[SimpleNamespace] | None = None,
         daily_ahead: int = 0,
+        daily_global_ahead: int = 0,
         rodeo_ahead: int = 0,
         past_editions: list[dict] | None = None,
         rodeo_cards: list[SimpleNamespace] | None = None,
@@ -119,6 +120,7 @@ class _ScriptedDB:
         self.market = market
         self.outcomes = outcomes or []
         self.daily_ahead = daily_ahead
+        self.daily_global_ahead = daily_global_ahead
         self.rodeo_ahead = rodeo_ahead
         self.past_editions = past_editions or []
         self.rodeo_cards = rodeo_cards or []
@@ -126,8 +128,12 @@ class _ScriptedDB:
 
     async def execute(self, stmt, *_a, **_kw):
         sql = str(stmt)
-        if "FROM futures_markets" in sql and "count(" in sql.lower():
-            val = self.daily_ahead if "coalesce(" in sql.lower() else self.rodeo_ahead
+        sql_low = sql.lower()
+        if "FROM futures_markets" in sql and "count(" in sql_low:
+            if "over (" in sql_low:
+                val = self.daily_global_ahead
+            else:
+                val = self.daily_ahead if "coalesce(" in sql_low else self.rodeo_ahead
             return SimpleNamespace(scalar_one=lambda v=val: v)
         if "FROM futures_markets" in sql:
             return SimpleNamespace(scalar_one_or_none=lambda: self.market)
@@ -367,3 +373,76 @@ def test_call389_volume_cuts_match_writer_constants() -> None:
     assert DAILY_PER_KIND_VOLUME_CUT == DAILY_WRITER_PER_KIND_LIMIT == 40
     assert DAILY_GLOBAL_VOLUME_CUT == DAILY_WRITER_POOL_LIMIT == 1500
     assert RODEO_GLOBAL_VOLUME_CUT == RODEO_MARKET_SCAN_LIMIT == 1500
+
+
+@pytest.mark.asyncio
+async def test_call421_daily_global_pool_cut_drops_when_per_kind_rank_passes(monkeypatch) -> None:
+    """A market passing per-kind cut still drops if displaced past the global pool limit."""
+    import app.utils.guess_why_not_card as mod
+
+    async def _no_withheld(*_a, **_kw):
+        return {}
+
+    async def _no_blocks(*_a, **_kw):
+        return {}
+
+    async def _no_retired(*_a, **_kw):
+        return set()
+
+    monkeypatch.setattr(mod, "withheld_price_outcome_ids_for_markets", _no_withheld)
+    monkeypatch.setattr(mod, "_load_grade_block_entries", _no_blocks)
+    monkeypatch.setattr(mod, "_load_thumbs_down_retired_card_ids", _no_retired)
+    monkeypatch.setattr(
+        "app.utils.guess_rodeo_bank.set_committed_value",
+        lambda obj, key, val: setattr(obj, key, val),
+    )
+
+    db = _ScriptedDB(
+        market=_make_market(9021),
+        outcomes=[_make_outcome(21, 9021, "Yes", 0.45)],
+        daily_ahead=2,  # place 3 <= per-kind cut 6
+        daily_global_ahead=18,  # global place 19 > global cut 18
+        rodeo_ahead=0,
+    )
+    res = await diagnose_market_why_not_card(
+        db,
+        9021,
+        now_utc=FIXED_NOW,
+        daily_per_kind_limit=6,
+        daily_pool_limit=18,
+    )
+    assert res["daily"]["eligible"] is False
+    assert res["daily"]["first_drop"] == "volume_rank"
+    assert res["daily"]["first_reason"] == "below_volume_cut"
+    assert res["daily"]["steps"]["volume_rank"] == {
+        "status": "dropped",
+        "reason": "below_volume_cut",
+        "place": 19,
+        "cut": 18,
+    }
+
+    # Fun-flagged market stays eligible even when displaced past global limit.
+    async def _async_val(v):
+        return v
+
+    async def _no_fun_cap(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(mod, "load_fun_flagged_market_ids", lambda _db: _async_val({9021}))
+    monkeypatch.setattr(mod, "_daily_fun_cap_drop_reason", _no_fun_cap)
+
+    res_fun = await diagnose_market_why_not_card(
+        db,
+        9021,
+        now_utc=FIXED_NOW,
+        daily_per_kind_limit=6,
+        daily_pool_limit=18,
+    )
+    assert res_fun["daily"]["steps"]["volume_rank"] == {
+        "status": "passed",
+        "reason": "skipped_cut_fun_flag",
+        "place": 3,
+        "cut": 6,
+        "global_place": 19,
+        "global_cut": 18,
+    }

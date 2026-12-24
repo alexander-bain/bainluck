@@ -29,6 +29,7 @@ from app.models import (
     Sport,
     Team,
 )
+from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db, OddsAPIService
 from app.services.futures_chart_cache import (
     LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD,
@@ -80,8 +81,10 @@ from app.utils.event_awards import (
 from app.utils.observed_span_steps import add_history_steps, add_timeline_steps
 from app.utils.settlement_display import (
     VERDICT_UNKNOWN as SETTLEMENT_VERDICT_UNKNOWN,
+    VERDICT_VOID as SETTLEMENT_VERDICT_VOID,
     applies_to_market as settlement_display_applies,
     settlement_display,
+    voided_market_display,
 )
 from app.utils.feed_market_quality import (
     FEED_EXCLUSIVE_SUM_MIN,
@@ -680,7 +683,13 @@ def _detail_withholds_result(market, outcome) -> bool:
     (`applies_to_market`: resolved Polymarket); every other market answers
     False and both freeze arms behave exactly as before. A withheld line ends
     on its own last observed point, like any ungraded line.
+
+    #12656: and a market the venue voided. A grader of our own may have picked a
+    side from the score, and that pick would end its line at 100% and print "Won"
+    in the chart, on a page that says neither side won.
     """
+    if voided_market_display(market, market.outcomes or []) is not None:
+        return True
     if not settlement_display_applies(market):
         return False
     verdict = settlement_display(
@@ -974,12 +983,13 @@ async def debug_sport_mapping(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/available")
-async def get_available_futures():
+async def get_available_futures(request: Request):
     """
     Get list of sports with futures markets available from The Odds API.
 
-    Useful for discovering what futures can be tracked.
+    Requires admin auth (makes a direct Odds API call).
     """
+    _check_admin_secret(request=request)
     try:
         service = OddsAPIService()
         sports = await service.get_sports_with_outrights()
@@ -998,7 +1008,7 @@ async def get_available_futures():
             "count": len(sports),
         }
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Error fetching from Odds API: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"Error fetching from Odds API: {type(e).__name__}")
 
 
 # ── /movers: why "Biggest Movers" cost 11 s of database time to produce ten
@@ -1768,13 +1778,15 @@ async def get_futures_movers(
 @router.get("/live/{sport_key}")
 async def get_live_futures(
     sport_key: str,
+    request: Request,
 ):
     """
-    Fetch live futures odds directly from The Odds API.
+    Fetch live futures odds directly from The Odds API. Requires admin auth.
 
     Bypasses the database for real-time data. Useful for debugging
     or when you need the absolute latest odds.
     """
+    _check_admin_secret(request=request)
     try:
         service = OddsAPIService()
         api_response = await service.get_futures_odds(sport_key)
@@ -1801,7 +1813,7 @@ async def get_live_futures(
             "bookmaker_count": len(markets),
         }
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Error fetching from Odds API: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"Error fetching from Odds API: {type(e).__name__}")
 
 
 @router.get("/canonical-keys")
@@ -5777,7 +5789,77 @@ async def get_futures_market(
         )
         if member_rps:
             apply_board_member_rendered_percents(served_outcomes, member_rps)
+    # #15292: the board Search folded under this one, so the page can link it.
+    related_board = await _related_next_team_board(db, market)
+    if related_board is not None:
+        detail["related_board"] = related_board
     return detail
+
+
+async def _related_next_team_board(
+    db: AsyncSession, market: FuturesMarket, *, now: datetime | None = None
+) -> dict | None:
+    """Another venue's open next-team board for the same player, else ``None`` (#15292).
+
+    Search shows one row per player when two venues each list such a board (Call
+    260), so this page is the only place a reader can learn the other exists. The
+    two are never blended: they can close on different days and can treat "he
+    stays" differently. Returned as ``{"id": int, "closes": ISO instant or None}``,
+    the earliest to close first.
+
+    THE TEST IS SEARCH'S, IMPORTED AND NOT RE-SPELLED, so the page never names a
+    board Search would not have folded. It compares whole normalized names
+    ("Luka Doncic" is "Luka Dončić"), which SQL cannot, so the read asks only for
+    open next-team boards. Any other market issues no read. FAILS OPEN under a
+    savepoint: an error costs the line, never the page.
+    """
+    # events.py imports this module at load time, so the reverse import is lazy.
+    from app.routes.events import _search_next_team_key
+
+    player = _search_next_team_key(market)
+    if player is None:
+        return None
+    current = now or datetime.now(timezone.utc)
+    savepoint = await db.begin_nested()
+    try:
+        rows = (
+            await db.execute(
+                select(
+                    FuturesMarket.id,
+                    FuturesMarket.name,
+                    FuturesMarket.source,
+                    FuturesMarket.status,
+                    FuturesMarket.market_type,
+                    FuturesMarket.mutually_exclusive,
+                    FuturesMarket.resolution_date,
+                )
+                .where(
+                    FuturesMarket.name.ilike("%next team%"),
+                    FuturesMarket.market_type == "field",
+                    FuturesMarket.mutually_exclusive.is_(True),
+                    FuturesMarket.status.in_(("open", "active")),
+                    FuturesMarket.source != market.source,
+                    or_(
+                        FuturesMarket.resolution_date.is_(None),
+                        FuturesMarket.resolution_date > current,
+                    ),
+                )
+                .order_by(
+                    FuturesMarket.resolution_date.asc().nullslast(),
+                    FuturesMarket.id.asc(),
+                )
+            )
+        ).all()
+    except Exception:
+        await savepoint.rollback()
+        logger.warning("related next-team board read failed; no link", exc_info=True)
+        return None
+    await savepoint.commit()
+    for row in rows:
+        if _search_next_team_key(row) == player:
+            closes = row.resolution_date
+            return {"id": int(row.id), "closes": closes.isoformat() if closes else None}
+    return None
 
 
 async def _container_member_parent_ladder(
@@ -5884,6 +5966,7 @@ def _verified_title_facts(row) -> MarketFacts:
         mutually_exclusive=row.mutually_exclusive,
         resolution_date=row.resolution_date,
         metadata=meta if isinstance(meta, dict) else {},
+        expiration_time=getattr(row, "expiration_time", None),
     )
 
 
@@ -5965,6 +6048,7 @@ def _verified_title_candidates_stmt(spec, edition: str, exclude_id: int):
         FuturesMarket.status,
         FuturesMarket.mutually_exclusive,
         FuturesMarket.resolution_date,
+        FuturesMarket.expiration_time,
         FuturesMarket.market_metadata,
     ).where(
         FuturesMarket.id != exclude_id,
@@ -6207,6 +6291,10 @@ _VERIFIED_TITLE_CACHE: dict[int, tuple[float, object]] = {}
 #: a handful of venue rows), so this is a backstop, never a working limit.
 _VERIFIED_TITLE_CACHE_MAX = 256
 
+#: Refusals that are the right answer: not a title at all, or a title that is over.
+#: Any other one leaves an open title on a single source, so it is logged (#12540).
+_EXPECTED_TITLE_REFUSALS = frozenset({"not_a_title_question", "not_open"})
+
 
 def _verified_title_cache_seconds() -> float:
     """``VERIFIED_TITLE_CACHE_SECONDS`` (default 60): how long one verdict serves.
@@ -6261,6 +6349,12 @@ async def _resolve_verified_title(db: AsyncSession, market: FuturesMarket):
             exc_info=True,
         )
         return Refusal("resolver_error")
+    if isinstance(verdict, Refusal) and verdict.reason not in _EXPECTED_TITLE_REFUSALS:
+        # Once per cache period: a held verdict returned above.
+        logger.warning(
+            "verified_title refused market_id=%s source=%s reason=%s",
+            key, getattr(market, "source", None), verdict.reason,
+        )
     if ttl > 0 and key is not None:
         now = _time.monotonic()
         entries = {key: verdict}
@@ -13079,6 +13173,7 @@ def _format_market_detail(
     from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         assign_display_ranks,
+        chance_order_key,
         is_field_outcome,
         is_placeholder_outcome_name,
         ladder_rungs_out_of_order,
@@ -13156,12 +13251,18 @@ def _format_market_detail(
     # <1%" read as a live chance with all five clubs eliminated; the venue's graded
     # divisions carry no price, but this one kept its last quote until graded.
     valid_outcomes = drop_out_division_legs(valid_outcomes, out_division_labels)
+    # #16369: on an open board tied options go in id order, so the page and the card
+    # name one leader. A settled board prints results, not a leader: its tied rows keep
+    # the order they came in, as #698 and #2077 pin.
+    is_open = getattr(market, "status", None) == "open"
     sorted_outcomes = sorted(
         valid_outcomes,
-        key=lambda o: o.current_probability or 0,
-        reverse=True
+        key=chance_order_key if is_open else lambda o: chance_order_key(o)[0],
     )
     targets_settlement_display = settlement_display_applies(market)
+    # #12656 (175: A): the venue voided the whole market, so one verdict covers
+    # every row. None on every other market.
+    void_display = voided_market_display(market, market.outcomes or [])
 
     # `is not None`, NOT a truth test, and this is #6081's whole fix (nine served
     # sites in this file carried the falsy form; only the predicate input at
@@ -13415,13 +13516,14 @@ def _format_market_detail(
             # from "older server". Rules and their limits: `utils/settlement_display`.
             **(
                 {
-                    "settlement_display": settlement_display(
+                    "settlement_display": void_display
+                    or settlement_display(
                         is_winner=o.is_winner,
                         resolution_source=o.resolution_source,
                         stored_probability=o.current_probability,
                     )
                 }
-                if targets_settlement_display
+                if targets_settlement_display or void_display
                 else {}
             ),
         }
@@ -13743,6 +13845,11 @@ def _format_market_detail(
     # withdrawal never established that the competition finished. Every leg is
     # withheld; the rows, names and history stay.
     if _board_status == WITHDRAWN_STATUS:
+        withheld = withheld | {o.id for o in sorted_outcomes}
+
+    # #12656 (175: A): neither side won, so no row keeps a chance. What is stored
+    # is the last quote, or the price the venue paid everyone back at.
+    if void_display and void_display["verdict"] == SETTLEMENT_VERDICT_VOID:
         withheld = withheld | {o.id for o in sorted_outcomes}
 
     lone_market_page_quote = _lone_market_page_quote(
@@ -14285,21 +14392,23 @@ def _format_market_detail(
     # 2027 edition (provider commence 2027-06-17). The provider's own retained
     # event names the edition; read only through the verified-title reader, so
     # a missing, malformed or stale anchor serves no year and makes no claim.
+    # #12540: the same reader the blend uses, so the title names the edition
+    # whose number the page prints.
     edition_instant = None
+    edition_year = None
     if (market.source or "").lower() == "odds_api":
         try:
-            from app.utils.futures_verified_title import read_odds_api_anchor
+            from app.utils.futures_verified_title import read_odds_api_edition
 
-            anchor_read = read_odds_api_anchor(
+            edition_read = read_odds_api_edition(
                 getattr(market, "market_metadata", None),
                 market.external_id,
                 datetime.now(timezone.utc),
             )
-            if isinstance(anchor_read, tuple):
-                edition_instant = anchor_read[0]
+            if isinstance(edition_read, tuple):
+                edition_year, edition_instant, _polled = edition_read
         except Exception:
-            edition_instant = None
-    edition_year = str(edition_instant.year) if edition_instant else None
+            edition_year = edition_instant = None
     resolved_sport_key = resolved_futures_sport_key(market)
     try:
         from app.utils.concept_links import (

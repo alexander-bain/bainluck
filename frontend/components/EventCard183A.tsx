@@ -59,6 +59,7 @@ import {
 } from "@/lib/eventState";
 import { shippableCrestBadge, teamShortNames } from "@/lib/teamShortName";
 import { cleanDiscoverGameReason } from "@/lib/gameCard183AFlag";
+import { withReaderZone } from "@/lib/readerClock";
 import { PinIcon, pinTitle } from "@/components/PinButton";
 import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 
@@ -841,10 +842,10 @@ export function formatPregameKickoff(
     nowDate.getDate(),
   ).getTime();
   const dayDiff = Math.round((startDay - todayDay) / 86_400_000);
-  const timeStr = dt.toLocaleTimeString("en-US", {
+  const timeStr = withReaderZone(dt.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), dt);
   if (dayDiff === 0) {
     return `Today ${timeStr}`;
   }

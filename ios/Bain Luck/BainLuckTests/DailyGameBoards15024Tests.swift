@@ -298,7 +298,9 @@ final class DailyGameBoards15024Tests: XCTestCase {
                 groupCode: code,
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5)
-                ]
+                ],
+                entryId: 1,
+                entryKey: "k-1"
             )
         }
         let boardVM = DailyGameGroupBoardViewModel12619(
@@ -366,25 +368,34 @@ final class DailyGameBoards15024Tests: XCTestCase {
         XCTAssertTrue(viewSubmittedNicknames.first?.hasPrefix("Player ") == true)
         XCTAssertNotEqual(viewSubmittedNicknames.first, "Alex")
 
-        var changeNameControl: NSObject?
-        let foundChangeName = await pumpUntil {
-            changeNameControl = Self.findAccessibilityElement(id: "dailyGame12619.groupBoard.changeName", in: host.view)
-                ?? Self.findAccessibilityElement(id: DailyGameCopy12619.boardChangeNameCTA, in: host.view)
-            return changeNameControl != nil
+        var inlineField: UITextField?
+        let foundInlineField = await pumpUntil {
+            inlineField = Self.findFirstTextField(in: host.view)
+            return inlineField?.accessibilityIdentifier == "dailyGame15642.unnamedRename.input"
+                || DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ").contains("You are on this group's board as")
         }
-        XCTAssertTrue(foundChangeName)
-        XCTAssertTrue(try XCTUnwrap(changeNameControl).accessibilityActivate())
+        XCTAssertTrue(foundInlineField)
+        if let tf = Self.findTextField(id: "dailyGame15642.unnamedRename.input", in: host.view) {
+            XCTAssertEqual(tf.text, "", "Inline stand-in rename field starts blank, never prefilled with account name")
+        }
 
-        let openedSheet = await pumpUntil { host.presentedViewController != nil }
-        XCTAssertTrue(openedSheet)
-        let sheetVC = try XCTUnwrap(host.presentedViewController)
-        var textField: UITextField?
-        let foundField = await pumpUntil {
-            textField = Self.findFirstTextField(in: sheetVC.view)
-            return textField != nil
+        // Tapping Send challenge opens inline "What should we call you?" prefilled with first-word "Alex".
+        var sendControl: NSObject?
+        let foundSend = await pumpUntil {
+            sendControl = Self.findAccessibilityElement(id: "dailyGame12619.challenge.send", in: host.view)
+                ?? Self.findAccessibilityElement(id: DailyGameCopy12619.challengeShareCTA, in: host.view)
+            return sendControl != nil
         }
-        XCTAssertTrue(foundField)
-        XCTAssertEqual(try XCTUnwrap(textField).text, "Alex")
+        XCTAssertTrue(foundSend)
+        XCTAssertTrue(try XCTUnwrap(sendControl).accessibilityActivate())
+
+        var sendInput: UITextField?
+        let openedAsk = await pumpUntil {
+            sendInput = Self.findTextField(id: "dailyGame15642.sendName.input", in: host.view)
+            return sendInput != nil
+        }
+        XCTAssertTrue(openedAsk)
+        XCTAssertEqual(try XCTUnwrap(sendInput).text, "Alex")
         #endif
     }
 
@@ -531,6 +542,14 @@ final class DailyGameBoards15024Tests: XCTestCase {
         if let tf = view as? UITextField { return tf }
         for subview in view.subviews {
             if let found = findFirstTextField(in: subview) { return found }
+        }
+        return nil
+    }
+
+    private static func findTextField(id target: String, in view: UIView) -> UITextField? {
+        if let tf = view as? UITextField, tf.accessibilityIdentifier == target { return tf }
+        for subview in view.subviews {
+            if let found = findTextField(id: target, in: subview) { return found }
         }
         return nil
     }

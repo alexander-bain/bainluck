@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, case, or_, select
+from sqlalchemy import and_, case, extract, func, or_, select
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,14 @@ MAX_WARMS_PER_RUN = 20
 DEADLINE_SECONDS = 35.0
 PER_EVENT_TIMEOUT_SECONDS = 10.0
 SCHEDULED_REFRESH_AGE_SECONDS = 240.0
+
+#: #12529 — sport-level market lists (`season_market_discovery`). The step used to
+#: take 25 sports in no order and redo every list older than 5 minutes, so each
+#: run spent its last seconds on the same few and the other sports had no copy at
+#: all. Now: every sport with a game nearby, the nearest game first, and only the
+#: lists that are missing or older than an hour (a copy is served for 6 to 24 h).
+MAX_DISCOVERY_SPORTS = 200
+DISCOVERY_REFRESH_AGE_SECONDS = 3600.0
 
 
 def _needs_warm(event_status: str, cached_body: Any, cache_state: str) -> bool:
@@ -43,6 +51,22 @@ def _needs_warm(event_status: str, cached_body: Any, cache_state: str) -> bool:
     return age is None or age >= SCHEDULED_REFRESH_AGE_SECONDS
 
 
+def _sports_nearest_game_first(sport_model: Any, event_model: Any, now: datetime) -> Any:
+    """Every sport with a game within two weeks, the one with the nearest game first."""
+    nearest_game = func.min(func.abs(extract("epoch", event_model.commence_time - now)))
+    return (
+        select(sport_model.key)
+        .join(event_model, event_model.sport_id == sport_model.id)
+        .where(
+            event_model.commence_time >= now - timedelta(days=14),
+            event_model.commence_time <= now + timedelta(days=14),
+        )
+        .group_by(sport_model.key)
+        .order_by(nearest_game, sport_model.key)
+        .limit(MAX_DISCOVERY_SPORTS)
+    )
+
+
 async def _warm_related_futures(
     *,
     deadline_s: float = DEADLINE_SECONDS,
@@ -54,7 +78,9 @@ async def _warm_related_futures(
     from app.routes import events as events_route
     from app.tasks.base import get_task_session
     from app.utils import related_futures_cache as rfc
+    from app.utils import season_market_discovery as smd
 
+    smd.NOBODY_WAITS.set(True)  # no list older than an hour for the pages built here
     started = time.monotonic()
     now = datetime.now(timezone.utc)
     sync_rc = rc if rc is not None else await asyncio.to_thread(rfc.get_client)
@@ -159,6 +185,7 @@ async def _warm_related_futures(
             )
 
     discovery_warmed = 0
+    discovery_skipped_fresh = 0
     if not budget_exhausted:
         remaining = deadline_s - (time.monotonic() - started)
         if remaining >= 3.0:
@@ -167,16 +194,7 @@ async def _warm_related_futures(
 
                 async with get_task_session() as sport_db:
                     sport_rows = (
-                        await sport_db.execute(
-                            select(Sport.key)
-                            .join(Event, Event.sport_id == Sport.id)
-                            .where(
-                                Event.commence_time >= now - timedelta(days=14),
-                                Event.commence_time <= now + timedelta(days=14),
-                            )
-                            .distinct()
-                            .limit(25)
-                        )
+                        await sport_db.execute(_sports_nearest_game_first(Sport, Event, now))
                     ).all()
                     sport_keys = [
                         row.key
@@ -189,6 +207,12 @@ async def _warm_related_futures(
                         if remaining < 2.0:
                             budget_exhausted = True
                             break
+                        copy_age = await asyncio.to_thread(
+                            smd.copy_age_seconds, sport_key, is_finished, rc=sync_rc
+                        )
+                        if copy_age is not None and copy_age < DISCOVERY_REFRESH_AGE_SECONDS:
+                            discovery_skipped_fresh += 1
+                            continue
                         try:
                             async with get_task_session() as disc_db:
                                 async with asyncio.timeout(min(PER_EVENT_TIMEOUT_SECONDS, remaining)):
@@ -217,6 +241,7 @@ async def _warm_related_futures(
         "candidates": len(candidates),
         "warmed": warmed,
         "discovery_warmed": discovery_warmed,
+        "discovery_skipped_fresh": discovery_skipped_fresh,
         "skipped_fresh": skipped_fresh,
         "skipped_uncacheable": skipped_uncacheable,
         "failed": failed,

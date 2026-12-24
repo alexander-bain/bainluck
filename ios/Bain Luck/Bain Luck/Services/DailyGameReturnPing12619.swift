@@ -43,17 +43,20 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         let answers: [Int?]
         let timedOutIndices: [Int]
         let stepTimes: [Int]?
+        let packVersion: String?
 
         init(
             dayPT: String,
             answers: [Int?],
             timedOutIndices: [Int],
-            stepTimes: [Int]? = nil
+            stepTimes: [Int]? = nil,
+            packVersion: String? = nil
         ) {
             self.dayPT = dayPT
             self.answers = answers
             self.timedOutIndices = timedOutIndices
             self.stepTimes = stepTimes
+            self.packVersion = packVersion
         }
     }
 
@@ -198,13 +201,17 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         defaults.set(data, forKey: StorageKey.inProgress)
     }
 
-    func loadInProgress(for pack: DailyGamePack12619) -> CompletionSnapshot? {
+    func loadInProgress(
+        for pack: DailyGamePack12619,
+        expectedPackVersion: String? = nil
+    ) -> CompletionSnapshot? {
         lock.lock()
         defer { lock.unlock() }
         guard let data = defaults.data(forKey: StorageKey.inProgress),
               let saved = try? JSONDecoder().decode(InProgress.self, from: data),
               saved.snapshot.dayPT == pack.id,
               saved.cardIDs == pack.cards.map(\.id),
+              saved.snapshot.packVersion == expectedPackVersion,
               !saved.snapshot.answers.isEmpty,
               saved.snapshot.answers.count < pack.cards.count else { return nil }
         return saved.snapshot
@@ -227,6 +234,23 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         lock.unlock()
         guard storedDay == dayPT, let data else { return nil }
         return try? JSONDecoder().decode(CompletionSnapshot.self, from: data)
+    }
+
+    /// Clears only the specified day's stale local completion and in-progress snapshot
+    /// (e.g. after a `409 daily_pack_changed` when starting a fresh run), leaving prior days'
+    /// played history untouched.
+    func clearLocalCompletion(for dayPT: String) {
+        lock.lock()
+        if defaults.string(forKey: StorageKey.localAnswersDayPT) == dayPT {
+            defaults.removeObject(forKey: StorageKey.localAnswersDayPT)
+            defaults.removeObject(forKey: StorageKey.localAnswersData)
+        }
+        if let data = defaults.data(forKey: StorageKey.inProgress),
+           let saved = try? JSONDecoder().decode(InProgress.self, from: data),
+           saved.snapshot.dayPT == dayPT {
+            defaults.removeObject(forKey: StorageKey.inProgress)
+        }
+        lock.unlock()
     }
 
     var hasAnsweredBetCheck: Bool {

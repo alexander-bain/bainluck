@@ -22,6 +22,8 @@ import { buildHeroSrcSet, HERO_IMAGE_SIZES } from "@/lib/discover/heroSrcSet";
 import { resolveDiscoverFuturesVisual } from "@/lib/discover/discoverEntityVisual";
 import { posterImageIdentityKey, verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
 import { FilmPosterThumb } from "./FilmPosterThumb";
+import { RowTeamLogo } from "./RowTeamLogo";
+import { teamBarColor, teamLogoUrl } from "@/lib/discover/rankedRowArt";
 import { formatProbabilityPercent, formatMovementPointsLikeSentence, movementPoints } from "@/lib/probabilityDisplay";
 import { renderedLeaderPercent } from "@/lib/renderedPercent";
 import { twoOutcomePair } from "@/lib/twoOutcomeDisplay";
@@ -480,15 +482,16 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
     // /categories and 60/40 on /discover — the disagreement this ship exists to
     // end, reintroduced by the ship itself.
     const { rows: shownRows, remainingCount, rowPercents: racePairPercents } = board;
-    const rowPosterKeys = new Set(
+    const anyRowHasPoster = shownRows.some((r) => Boolean(verifiedFilmPosterUrl(r.art)));
+    const rowPictureKeys = new Set(
       shownRows
-        .map((r) => posterImageIdentityKey(verifiedFilmPosterUrl(r.art)))
+        .map((r) => posterImageIdentityKey(verifiedFilmPosterUrl(r.art) ?? teamLogoUrl(r.art)))
         .filter((k): k is string => Boolean(k)),
     );
-    const anyRowHasPoster = rowPosterKeys.size > 0;
+    const anyRowHasPicture = rowPictureKeys.size > 0;
     const effectiveHeaderKey = posterImageIdentityKey(effectiveImageUrl);
     const hideDuplicateHeaderBadge = Boolean(
-      effectiveHeaderKey && rowPosterKeys.has(effectiveHeaderKey),
+      effectiveHeaderKey && rowPictureKeys.has(effectiveHeaderKey),
     );
     // #8112 — the podium is earned, not taken by index. Rows printing the same
     // percentage share a rank, so a dead heat gets two co-leaders rather than an
@@ -620,15 +623,19 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
                     {drawsRankDigits && (
                       <span className="font-mono text-xs font-semibold tabular-nums text-text-muted" title={`Rank ${rank} by probability`} aria-label={`Rank ${rank}`}>{rank}</span>
                     )}
-                    {anyRowHasPoster ? (
+                    {anyRowHasPicture ? (
                       <div className="flex min-w-0 items-center gap-2">
-                        <FilmPosterThumb
-                          art={row.art}
-                          widthClass="w-7"
-                          heightClass="h-[42px]"
-                          testId="distribution-row-poster"
-                          reserveSlot
-                        />
+                        {anyRowHasPoster ? (
+                          <FilmPosterThumb
+                            art={row.art}
+                            widthClass="w-7"
+                            heightClass="h-[42px]"
+                            testId="distribution-row-poster"
+                            reserveSlot
+                          />
+                        ) : (
+                          <RowTeamLogo art={row.art} name={row.label} testId="distribution-row-team-logo" />
+                        )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start gap-1.5">
                             <span className={`min-w-0 break-words text-xs leading-tight text-text-primary ${leads ? "font-bold" : "font-semibold"}`} title={row.label}>{displayName}</span>
@@ -637,7 +644,7 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
                           <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-surface-border">
                             <div
                               className={`h-full rounded-full transition-all duration-500 ${leads ? "bg-accent-brand" : "bg-text-muted/35"}`}
-                              style={{ width: `${width}%` }}
+                              style={{ width: `${width}%`, backgroundColor: teamBarColor(row.art) }}
                             />
                           </div>
                         </div>
@@ -1140,6 +1147,8 @@ type HeatmapRow = {
   source: string | null;
   /** Resolved calendar deadline (`YYYY-MM-DD`) when the rung carries a date (#13722). */
   dateIso: string | null;
+  /** The one date that the market's title asks for (#13422). */
+  askedByTitle: boolean;
 };
 
 /**
@@ -1299,6 +1308,7 @@ function buildHeatmapRows(data: FeedFuturesData): HeatmapRow[] {
       // duplicate label cannot quietly change the ladder's kind.
       source: existing?.source ?? point.source ?? null,
       dateIso,
+      askedByTitle: existing?.askedByTitle || point.asked_by_title === true,
     });
   }
 
@@ -1364,6 +1374,10 @@ const HEATMAP_MAX_RUNGS = 8;
  * Rungs drawn on the full card (#8713): date ladders longer than 8 rungs
  * window around `betterThanEvenRung` (centered, clamped to bounds) so the
  * named rung always appears on the card. Non-date ladders keep the first 8.
+ *
+ * A title that names one of the dates ("by February 15, 2032?") is answered by
+ * that date's own number. The server marks that rung, and it is drawn too, in the
+ * place of the drawn rung farthest from the answer (#13422).
  */
 export function heatmapShownCells(
   data: FeedFuturesData,
@@ -1374,17 +1388,20 @@ export function heatmapShownCells(
   if (priced.length <= HEATMAP_MAX_RUNGS || ladderKind(priced) !== "date") {
     return priced.slice(0, HEATMAP_MAX_RUNGS);
   }
+  const asked = priced.findIndex((row) => row.askedByTitle);
   const { betterThanEvenRung } = ladderMarks(priced, now);
-  if (!betterThanEvenRung) {
-    return priced.slice(0, HEATMAP_MAX_RUNGS);
-  }
-  const anchor = priced.indexOf(betterThanEvenRung);
+  const anchor = betterThanEvenRung ? priced.indexOf(betterThanEvenRung) : asked;
   if (anchor < 0) {
     return priced.slice(0, HEATMAP_MAX_RUNGS);
   }
   const halfWindow = Math.floor(HEATMAP_MAX_RUNGS / 2);
   const start = Math.min(Math.max(0, anchor - halfWindow), priced.length - HEATMAP_MAX_RUNGS);
-  return priced.slice(start, start + HEATMAP_MAX_RUNGS);
+  const last = start + HEATMAP_MAX_RUNGS - 1;
+  const farthest = anchor - start >= last - anchor ? start : last;
+  const askedIsOutside = asked >= 0 && (asked < start || asked > last);
+  return priced.filter((_, i) =>
+    i === asked || (i >= start && i <= last && !(askedIsOutside && i === farthest)),
+  );
 }
 
 /**

@@ -195,6 +195,10 @@ function retainedMarketFence(incoming: FeedItem, held: FeedItem, previous?: Mark
 // with it too (#12279), so the preview overlay judges the sentence it is shown.
 const PRICE_LEAF_COPY = ['headline', 'reason', 'context_summary', 'live_claim_percent'] as const;
 
+const CARD_PICTURE = ['image_url', 'image_width', 'image_height', 'image_presentation', 'image_monogram',
+  'image_credit', 'image_author', 'image_license', 'image_source_page'] as const;
+const leader = (data: Record<string, unknown>) => (data as Partial<MarketQuote>).top_outcomes?.[0]?.name;
+
 function withPriceBody(held: FeedItem, fresh: FeedItem, withdrawn = isHeldFieldCoverageNotice(fresh)): FeedItem {
   // Keep editorial identity/copy and image treatment while replacing the whole
   // normalized source/price body. Never manufacture a standalone group price.
@@ -204,8 +208,13 @@ function withPriceBody(held: FeedItem, fresh: FeedItem, withdrawn = isHeldFieldC
   const fieldCopyIsPriceBound = fresh.type === 'futures' &&
     (typeof data.field_price_coverage_incomplete === 'boolean' ||
      typeof old.field_price_coverage_incomplete === 'boolean');
-  for (const key of ['name', 'image_url', 'image_width', 'image_height']) {
+  // #14080: the picture stays with the card, and with it how it is shown. Only when another name
+  // leads does the card take the new one: a logo belongs to the name with the big number.
+  const leads = leader(data);
+  const newLeader = Boolean(leads && leads !== leader(old) && (data.image_url || data.image_monogram));
+  for (const key of newLeader ? ['name'] : ['name', ...CARD_PICTURE]) {
     if (key in old) data[key] = old[key];
+    else delete data[key];
   }
   if (!fieldCopyIsPriceBound && 'hook_description' in old) data.hook_description = old.hook_description;
   const keepsOpenFuturesCoverageNotice = Boolean(

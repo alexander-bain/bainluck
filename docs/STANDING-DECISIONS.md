@@ -1,6 +1,6 @@
 # Standing decisions, by subject
 
-*A finder, not the record. The record is the decision log, issue #12538 (decisions 1 to 88: #12537). Brought up to date Wed Dec 16, 2026, through decision 837 and Call 397. If a line here disagrees with the log, the log is right and this line is the bug.*
+*A finder, not the record. The record is the decision log, issue #12538 (decisions 1 to 88: #12537). Brought up to date Wed Dec 16, 2026, through decision 837 and Call 397, plus 870: A (Fri Dec 18, 2026). If a line here disagrees with the log, the log is right and this line is the bug.*
 
 **How to read a number.** "590: A" is the owner's choice A on decision 590. A number with no letter was ruled in his own words. "Call N" is the coordinator's call, which the owner can reverse with "undo N". Rulings from before November 2026 are in [`PRODUCT-BRAIN.md`](PRODUCT-BRAIN.md) and `docs/rulings/`; the eight standing rulings at the top of the product brain still hold.
 
@@ -19,6 +19,7 @@
 | 795 | A Search change ships when, on a sealed round, it puts more right results first than what readers are served, and no more wrong ones first |
 | 799: A, 805: A | The retired small OpenAI model stops Jan 14, 2027; task groups move to its replacement on their own evidence by Thu Jan 7, 2027. The config switch is the owner's own line |
 | 834: A | Content Understanding with a low-cost decision model starts as a narrow Search trial (five dimensions, two models × two runs on 200 markets); wide rollout waits on results; spending and key are the owner's own lines |
+| 870: A | GitHub Issues are the work record (lead, priority, evidence, next step, completion test); the launch Project is the planning view; NOW (#11852) is the short active summary where active priorities appear. Three teams (Players: C, E, F; Discovery & Intelligence: B, Daily; Reliability & Data: Speed, Atlas) plus independent Checker; review gates and owner-only lines hold. Keep an enduring evaluation guide (`docs/EVALUATIONS.md`), measuring singles and combinations separately with verified entity links, tracking #14083 areas with dated evidence, and keeping unmeasured areas visible |
 
 ## What we say Bain Luck is
 
@@ -77,7 +78,7 @@
 | Dec 2, his words | A roast never ends with "the world said ..." |
 | 588: A | A roast is rated once, by the five faces a player taps to go on. The card keeps its thumbs |
 | 606: A, 609: A | A first-time player sees "Chance you're back tomorrow", and it settles the next day. It belongs to the first run, not to every day |
-| 607: A | A cold open of the app lands on today's game |
+| 836: A | A new iPhone player's first screen is the checklist, and "Play today's game" is its first row (replaces 607) |
 | 613: A | The website's game shows card one first. Start works with no name |
 | 757 | The reveal shows the miss beside the points, and a finished Daily says when new cards arrive |
 | 728 | Under the curve the game asks "Back tomorrow?". A yes opens a short checklist: sign in, get the app, challenge a friend |

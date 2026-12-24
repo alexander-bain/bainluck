@@ -15,6 +15,7 @@ import { isStoredOpeningChance } from "@/lib/probabilityEvidence";
 // UX-P053 (#1717) — the ONE formatter for "Resolves <date>", shared with the
 // tournament card rather than reimplemented here. See `resolvesLabel` below.
 import { formatResolvesLabel } from "@/lib/gameTimeLabel";
+import { withReaderZone } from "@/lib/readerClock";
 
 // L2-175 Item 1: the single detail destination for a feed card, mirroring each leaf
 // card's own <Link href>. Used for whole-card tap navigation so the hero (which is
@@ -984,7 +985,7 @@ export function feedExpandedContext(item: FeedItem): string {
   return snippet;
 }
 
-const CONTEXT_PREVIEW_CHARS = 145;
+export const CONTEXT_PREVIEW_CHARS = 145;
 
 export function sentencePreview(text: string, maxChars = CONTEXT_PREVIEW_CHARS): string {
   const trimmed = text.trim().replace(/\s+/g, " ");
@@ -993,7 +994,9 @@ export function sentencePreview(text: string, maxChars = CONTEXT_PREVIEW_CHARS):
   if (sentenceEnd >= 64) return trimmed.slice(0, sentenceEnd + 1);
   const cut = trimmed.slice(0, maxChars);
   const wordBoundary = cut.lastIndexOf(" ");
-  return `${cut.slice(0, wordBoundary > 80 ? wordBoundary : maxChars).trim()}...`;
+  // A shorter limit (#14341) still ends on a whole word: "18%" must never read "1...".
+  const earliest = Math.min(80, maxChars * 0.6);
+  return `${cut.slice(0, wordBoundary > earliest ? wordBoundary : maxChars).trim()}...`;
 }
 
 export function getSessionId(): string {
@@ -1165,7 +1168,7 @@ export function pregameSlotLabel(commenceTime: string, nowMs: number = Date.now(
   const ms = d.getTime();
   if (Number.isNaN(ms)) return "";
   const diffH = (ms - nowMs) / 36e5;
-  if (diffH <= 0) return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  if (diffH <= 0) return withReaderZone(d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }), d);
   if (diffH < 1) return `${Math.max(1, Math.ceil(diffH * 60))}m`;
   if (diffH < 24) return `${Math.round(diffH)}h`;
   if (diffH < 48) return "Tomorrow";

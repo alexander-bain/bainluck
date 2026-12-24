@@ -40,6 +40,6 @@ function decode(value: unknown): unknown {
 }
 
 /** A valid numeric feed keeps its objects; decimal text is decoded once. */
-export function normalizeFeedNumbers(page: FeedResponse): FeedResponse {
-  return decode(page) as FeedResponse;
+export function normalizeFeedNumbers<T extends Pick<FeedResponse, "items">>(page: T): T {
+  return decode(page) as T;
 }

@@ -166,7 +166,7 @@ describe("ux/1034 A3 — why a finished row has no pre-match number", () => {
       expect(
         prematchAbsenceNote({ withPrior: 8, total: 10, untied: 0, heldWithoutOpening: 2 })
       ).toBe(
-        "Of the rest, 2 are matches we hold but caught no price on before play " +
+        "Of the rest, 2 are matches we hold but caught no probability on before play " +
           "started — neither is a statement about whether a venue listed one."
       );
     });

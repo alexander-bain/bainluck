@@ -203,6 +203,7 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                     mid,
                     now_utc=now,
                     daily_per_kind_limit=per_kind_cut,
+                    daily_pool_limit=daily_pool_cut,
                     rodeo_scan_limit=rodeo_scan_cut,
                 )
                 d = diag["daily"]
@@ -214,6 +215,103 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
 
                 r = diag["rodeo"]
                 assert bool(r["eligible"]) == (mid in rodeo_eligible_ids), (mid, r)
+
+            # Phase 2 (Call 421): seed 5 mature-kind ("championship", _maturity_rank=0) open
+            # markets like Call 393's leak plus padded category/type, all-space llm_sport_category
+            # (falls back to category), and internal double-space llm_sport_category controls,
+            # and verify global-pool displacement matches the writer.
+            prior_daily_kept_ids = set(daily_kept_ids)
+            phase2_ext_by_mid: dict[int, str] = {}
+            phase2_specs = [
+                ("championship", None, "futures", None, f"CALL421-PG-{c_idx}")
+                for c_idx in range(5)
+            ] + [
+                (" championship ", None, "futures", 1.0, "CALL421-PG-PAD-CAT"),
+                ("championship", None, " single_game ", 1.0, "CALL421-PG-PAD-TYPE"),
+                ("championship", "   ", "futures", 5.0, "CALL421-PG-SPACE-A"),
+                ("championship", "   ", "futures", 50.0, "CALL421-PG-SPACE-B"),
+                ("championship", "alpha  beta", "futures", 5.0, "CALL421-PG-DBLSPACE-A"),
+                ("championship", "alpha  beta", "futures", 50.0, "CALL421-PG-DBLSPACE-B"),
+            ]
+            for c_idx, (cat_val, llm_cat_val, mtype_val, vol_val, ext_id) in enumerate(phase2_specs):
+                res_dt = now + timedelta(days=30)
+                out_updated = now - timedelta(hours=1)
+                m_name = f"Will Harbor Squad C421-{c_idx} win the 2026 event?"
+                m = FuturesMarket(
+                    source="kalshi",
+                    external_id=ext_id,
+                    name=m_name,
+                    category=cat_val,
+                    llm_sport_category=llm_cat_val,
+                    market_type=mtype_val,
+                    status="open",
+                    volume_24h=vol_val,
+                    market_tier=None,
+                    resolution_date=res_dt,
+                    market_metadata={
+                        "discover_llm": {
+                            "schema_version": 1,
+                            "topic": "Sports",
+                            "audience_scope": "broad",
+                            "breadth": 5,
+                            "junk_flags": [],
+                        }
+                    },
+                )
+                db.add(m)
+                await db.flush()
+                mid = int(m.id)
+                created_market_ids.append(mid)
+                phase2_ext_by_mid[mid] = ext_id
+                markets_by_mid[mid] = {
+                    "name": m_name,
+                    "resolution_date": res_dt.isoformat(),
+                }
+                outcomes_by_mid[mid] = [
+                    {
+                        "name": "Yes",
+                        "probability": 0.45,
+                        "last_updated": out_updated.isoformat(),
+                    }
+                ]
+                db.add(
+                    FuturesOutcome(
+                        market_id=mid,
+                        external_id=f"{ext_id}-OUT",
+                        name="Yes",
+                        current_probability=0.45,
+                        last_updated=out_updated,
+                    )
+                )
+            await db.commit()
+
+            daily_pool_c421, _ = await load_candidate_markets_for_writer(
+                db,
+                reference_time=now,
+                target_day=target_day,
+                limit=daily_pool_cut,
+                per_kind_limit=per_kind_cut,
+            )
+            daily_kept_c421_ids = {int(c["id"]) for c in daily_pool_c421}
+            displaced_ids = prior_daily_kept_ids - daily_kept_c421_ids
+            assert displaced_ids, "expected mature-kind rows to displace prior markets past global limit"
+
+            for mid in created_market_ids:
+                diag = await diagnose_market_why_not_card(
+                    db,
+                    mid,
+                    now_utc=now,
+                    daily_per_kind_limit=per_kind_cut,
+                    daily_pool_limit=daily_pool_cut,
+                    rodeo_scan_limit=rodeo_scan_cut,
+                )
+                d = diag["daily"]
+                assert bool(d["eligible"]) == (mid in daily_kept_c421_ids), (mid, d)
+                if mid in displaced_ids:
+                    assert d["first_drop"] == "volume_rank", (mid, d)
+                    assert d["first_reason"] == "below_volume_cut", (mid, d)
+                if phase2_ext_by_mid.get(mid) in ("CALL421-PG-SPACE-A", "CALL421-PG-DBLSPACE-A"):
+                    assert d["steps"]["volume_rank"]["place"] == 2, (phase2_ext_by_mid[mid], d)
     finally:
         if created_market_ids:
             async with maker() as db:

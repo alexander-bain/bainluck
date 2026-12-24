@@ -330,7 +330,7 @@ describe("#14212 Part 2 — /events/[id]/models omits methodology, formulas, and
     for (const term of FORBIDDEN) {
       expect(text).not.toContain(term);
     }
-    expect(html).toContain("Betting Odds");
+    expect(html).toContain("Sportsbooks");
     expect(html).toContain("ESPN");
     expect(html).toContain("55.0%");
     expect(html).toContain("54.0%");

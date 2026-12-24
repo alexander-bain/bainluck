@@ -112,12 +112,12 @@ function tickBoxes(html: string): TickBox[] {
 }
 
 /**
- * `Aug 24, 1:16 PM`. Anchored at both ends so a label that merely CONTAINS a
+ * `Aug 24, 1:16 PM`, and ` UTC` after the last one (#14670). Anchored at both ends so a label that merely CONTAINS a
  * date (`1:16 PM Aug 24`, or a stray prefix) cannot satisfy it.
  */
-const DATED_CLOCK = /^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M$/;
+const DATED_CLOCK = /^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M(?: UTC)?$/;
 /** `1:16 PM` — the bare clock the defect printed. */
-const BARE_CLOCK = /^\d{1,2}:\d{2} [AP]M$/;
+const BARE_CLOCK = /^\d{1,2}:\d{2} [AP]M(?: UTC)?$/;
 
 describe("#8135 — a four-week-old burst dates its own axis", () => {
   it("emits the ticks this guard is about", () => {
@@ -134,6 +134,11 @@ describe("#8135 — a four-week-old burst dates its own axis", () => {
       );
       expect(box.label).not.toMatch(BARE_CLOCK);
     }
+  });
+
+  it("names the zone once, on the last tick (#14670)", () => {
+    const labels = tickBoxes(render(BURST_START)).map((box) => box.label);
+    expect(labels.filter((label) => label.endsWith(" UTC"))).toEqual(labels.slice(-1));
   });
 
   it("CONTROL — the same six points ending now keep their bare clock", () => {

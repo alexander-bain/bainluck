@@ -272,7 +272,7 @@ nonisolated struct KitV1NumberMark: Codable, Equatable, Sendable {
         case secondary
     }
 
-    let value: Double
+    let value: Double?
     let display: String
     /// Meaning-carrying: unknown `unit` throws -> card fails closed.
     let unit: Unit?
@@ -283,7 +283,7 @@ nonisolated struct KitV1NumberMark: Codable, Equatable, Sendable {
     let width: KitV1Width?
 
     init(
-        value: Double,
+        value: Double?,
         display: String,
         unit: Unit? = nil,
         deadlineIso: String? = nil,
@@ -304,8 +304,8 @@ nonisolated struct KitV1NumberMark: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        value = try c.decode(Double.self, forKey: .value)
-        display = try c.decode(String.self, forKey: .display)
+        value = try c.decodeIfPresent(Double.self, forKey: .value)
+        display = try c.decodeIfPresent(String.self, forKey: .display) ?? ""
         unit = try c.decodeIfPresent(Unit.self, forKey: .unit)
         let rawDeadline = try c.decodeIfPresent(String.self, forKey: .deadlineIso)
         if let rawDeadline {
@@ -327,6 +327,36 @@ nonisolated struct KitV1NumberMark: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case value, display, unit, deadlineIso, tone, prominence, align, width
     }
+
+    var isSanitizedNoReading: Bool {
+        guard let value, value.isFinite else { return true }
+        if unit == .percent && (value < 0 || value > 100) {
+            return true
+        }
+        return false
+    }
+
+    var safeDisplayText: String {
+        guard let value, value.isFinite else { return "—" }
+        if unit == .percent && (value < 0 || value > 100) {
+            return "—"
+        }
+        let raw = display.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty {
+            return raw
+        }
+        if unit == .percent {
+            return DiscoverRoundupCardModel.probabilityText(probability: value / 100.0, renderedPercent: nil)
+        }
+        if value.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(value))"
+        }
+        return String(value)
+    }
+}
+
+nonisolated struct KitV1Provenance: Codable, Equatable, Sendable {
+    let marketId: Int?
 }
 
 /// Meaning-carrying adaptive color pair (`{"light": "#rrggbb", "dark": "#rrggbb"}`).
@@ -522,6 +552,7 @@ nonisolated struct KitV1DotMark: Codable, Equatable, Sendable {
     let colorDark: String?
     let inBand: Bool?
     let picture: KitV1PictureMark?
+    let provenance: KitV1Provenance?
 }
 
 nonisolated struct KitV1LinePoint: Codable, Equatable, Sendable {
@@ -611,7 +642,7 @@ nonisolated enum KitV1Mark: Codable, Equatable, Sendable {
         case .word(let w):
             return !w.text.isEmpty
         case .number(let n):
-            return n.value.isFinite && !n.display.isEmpty
+            return !n.safeDisplayText.isEmpty
         case .bar(let b):
             switch b.barStyle {
             case .single:
@@ -650,6 +681,7 @@ nonisolated struct KitV1StackItem: Codable, Equatable, Sendable {
     let marks: [KitV1Mark]
     let subMarks: [KitV1Mark]?
     let route: KitV1Route?
+    let provenance: KitV1Provenance?
     let dividerAfter: KitV1StackDivider?
 }
 
@@ -729,6 +761,7 @@ nonisolated struct KitV1GridCell: Codable, Equatable, Sendable {
     let columnKey: String
     let marks: [KitV1Mark]
     let route: KitV1Route?
+    let provenance: KitV1Provenance?
 }
 
 nonisolated struct KitV1GridRow: Codable, Equatable, Sendable {

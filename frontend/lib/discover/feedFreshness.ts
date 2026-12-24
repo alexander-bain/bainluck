@@ -5,6 +5,7 @@
 //   • market_status closed/resolved              → stale (authoritative)
 //   • resolution_date in the past                → stale (deterministic date age)
 //   • linked event completed/closed (age policy) → stale (authoritative)
+//   • event still `scheduled` long past its start → off Discover (#14732)
 //   • a near-certain but OPEN market             → NOT stale (price is not authority)
 //
 // Removed (Queue L2-214): the old price-only heuristics that hid any card whose
@@ -13,6 +14,7 @@
 // settlement from price alone produced false "stale" hides. Unknown authority
 // stays unknown (i.e. surfaces), it is never inferred settled.
 
+import { UPCOMING_GRACE_MS } from "@/lib/eventState";
 import type { FeedItem, FeedEventData, FeedFuturesData } from "@/lib/types";
 
 /** Hours a completed/closed linked event may still show before it is aged out. */
@@ -86,7 +88,29 @@ export function finishedEventAgeAnchor(ed: FeedEventData): string | null {
   return ed.ended_at || ed.commence_time || null;
 }
 
+/**
+ * #14732 — the grace when `commence_time` is a placeholder (`start_is_tbd`,
+ * #8841): the day is real and the clock is not, so the card keeps a whole day.
+ */
+export const PLACEHOLDER_START_GRACE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * #14732 — still `scheduled` although its start passed longer ago than the
+ * grace, so Discover must not go on showing it as upcoming. An admission rule,
+ * not a result. Same edges as the iPhone's `scheduledKickoffHasLapsed`:
+ * `scheduled` only, an unreadable start keeps the card, and strict `>`.
+ */
+export function scheduledStartHasLapsed(item: FeedItem): boolean {
+  if (item.type !== "event") return false;
+  const ed = item.data as FeedEventData;
+  if (ed.status !== "scheduled") return false;
+  const grace =
+    ed.start_is_tbd === true ? PLACEHOLDER_START_GRACE_MS : UPCOMING_GRACE_MS;
+  return Date.now() - new Date(ed.commence_time).getTime() > grace;
+}
+
 export function isStale(item: FeedItem): boolean {
+  if (scheduledStartHasLapsed(item)) return true;
   if (item.type === "futures") {
     const fd = item.data as FeedFuturesData;
     // Authoritative lifecycle: the market itself reports it is done.
