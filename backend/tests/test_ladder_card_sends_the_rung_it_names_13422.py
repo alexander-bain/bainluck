@@ -1,0 +1,328 @@
+"""#13422: a ladder card is always sent the rung that is its answer.
+
+The card names one rung: the earliest date, or the last level it draws, at 50%
+or more; with none, the likeliest rung. The server sent the first twelve rungs and
+the website draws the first eight levels it gets, so on a longer ladder the card
+named the last rung it happened to have.
+
+`named_by_the_website` is the website's rule (`ladderMarks` and
+`heatmapShownCells` in FuturesCard.tsx) and `named_by_the_iphone` the iPhone's
+(`heatMapBetterThanEvenIndex`), written out here so that the test reads what a
+person would read. All markets and numbers are invented.
+"""
+
+import random
+import re
+from pathlib import Path
+
+import pytest
+
+from app.utils.discover_card_archetypes import (
+    _LADDER_RUNGS_DRAWN,
+    _LADDER_RUNGS_SENT,
+    classify_discover_card_archetype,
+)
+
+
+def _card(rungs, name="How high will Acme (ACM) finish the week?"):
+    return classify_discover_card_archetype(
+        name=name,
+        outcomes=[{"name": label, "probability": chance} for label, chance in rungs],
+        outcome_count=len(rungs),
+        group_id="group",
+        status="open",
+    )
+
+
+def _priced(points):
+    return [p for p in points if p["probability"] is not None]
+
+
+def _named(points):
+    over_even = [p for p in points if p["probability"] >= 0.5]
+    if not over_even:
+        return max(points, key=lambda p: p["probability"])["label"]
+    if all(p["source"] == "date_bucket" for p in points):
+        return over_even[0]["label"]
+    return over_even[-1]["label"]
+
+
+def named_by_the_website(card):
+    points = _priced(card["threshold_points"])
+    if all(p["source"] == "date_bucket" for p in points):
+        return _named(points)
+    return _named(points[:_LADDER_RUNGS_DRAWN])
+
+
+def named_by_the_iphone(card):
+    return _named(_priced(card["threshold_points"]))
+
+
+def _levels(first, chances):
+    return [(f"${first + step}", chance) for step, chance in enumerate(chances)]
+
+
+THIRTEEN = _levels(
+    199, [0.96, 0.95, 0.94, 0.93, 0.88, 0.86, 0.81, 0.71, 0.59, 0.44, 0.31, 0.21, 0.12]
+)
+#: Twenty-six levels: twenty all but certain ones, then the fall.
+LONG = _levels(
+    500, [0.99] * 16 + [0.97, 0.95, 0.9, 0.82, 0.68, 0.52, 0.36, 0.2, 0.1, 0.04]
+)
+
+
+@pytest.mark.parametrize(
+    "rungs, answer",
+    [
+        pytest.param(THIRTEEN, "$207", id="thirteen levels, the ninth is the answer"),
+        pytest.param(LONG, "$521", id="twenty-six levels"),
+        pytest.param(
+            _levels(10, [0.99] * 11 + [0.9]), "$21", id="the last level is still likely"
+        ),
+        pytest.param(
+            [
+                (f"Above {n}", c)
+                for n, c in zip(
+                    range(40, 60), [0.98] * 14 + [0.7, 0.55, 0.4, 0.3, 0.2, 0.1]
+                )
+            ],
+            "Above 55",
+            id="levels written with a word",
+        ),
+        pytest.param(
+            [
+                (f"${n}-${n + 5}", c)
+                for n, c in zip(
+                    range(100, 155, 5),
+                    [0.01, 0.01, 0.02, 0.03, 0.04, 0.05, 0.07, 0.09, 0.15, 0.36, 0.17],
+                )
+            ],
+            "$145-$150",
+            id="price ranges, none over even: the favourite",
+        ),
+    ],
+)
+def test_the_card_names_the_rung_that_is_the_answer(rungs, answer):
+    card = _card(rungs)
+    assert card["suggested_format"] == "threshold_heatmap"
+    assert named_by_the_website(card) == answer
+    assert named_by_the_iphone(card) == answer
+    assert (
+        len(_priced(card["threshold_points"])[:_LADDER_RUNGS_DRAWN])
+        == _LADDER_RUNGS_DRAWN
+    )
+    assert len(card["threshold_points"]) <= _LADDER_RUNGS_SENT
+
+
+def test_the_rungs_stay_in_order_and_have_no_gap():
+    sent = [p["label"] for p in _card(THIRTEEN)["threshold_points"]]
+    labels = [label for label, _ in THIRTEEN]
+    start = labels.index(sent[0])
+    assert sent == labels[start : start + len(sent)]
+    # Four rungs below the answer, as the website centres a date ladder.
+    assert sent.index("$207") == 4
+
+
+DATES = [
+    f"{month} {day}, 2031"
+    for month, day in [
+        ("January", 31),
+        ("February", 28),
+        ("March", 31),
+        ("April", 30),
+        ("May", 31),
+        ("June", 30),
+        ("July", 31),
+        ("August", 31),
+        ("September", 30),
+        ("October", 31),
+        ("November", 30),
+        ("December", 31),
+    ]
+] + ["March 31, 2032", "June 30, 2032", "December 31, 2032"]
+
+
+def test_a_long_date_ladder_reaches_its_first_likely_date():
+    chances = [
+        0.01,
+        0.02,
+        0.03,
+        0.05,
+        0.07,
+        0.1,
+        0.13,
+        0.17,
+        0.2,
+        0.25,
+        0.3,
+        0.36,
+        0.44,
+        0.53,
+        0.8,
+    ]
+    card = _card(list(zip(DATES, chances)), name="When will Acme list its shares?")
+    assert all(p["source"] == "date_bucket" for p in card["threshold_points"])
+    assert len(card["threshold_points"]) == _LADDER_RUNGS_SENT
+    assert named_by_the_website(card) == named_by_the_iphone(card) == "June 30, 2032"
+
+
+@pytest.mark.parametrize(
+    "rungs, name",
+    [
+        pytest.param(
+            THIRTEEN[5:], "How high will Acme finish the week?", id="eight levels"
+        ),
+        pytest.param(
+            THIRTEEN[7:10], "How high will Acme finish the week?", id="three levels"
+        ),
+        pytest.param(
+            _levels(
+                199, [0.7, 0.4, 0.3, 0.2, 0.1, 0.08, 0.06, 0.05, 0.04, 0.03, 0.02, 0.01]
+            ),
+            "How high will Acme finish the week?",
+            id="twelve levels, the answer is among the first",
+        ),
+        pytest.param(
+            list(zip(DATES[:12], [0.05 * n for n in range(1, 13)])),
+            "When will Acme list its shares?",
+            id="twelve dates: the apps centre those themselves",
+        ),
+    ],
+)
+def test_a_card_that_already_showed_its_answer_is_unchanged(rungs, name):
+    card = _card(rungs, name=name)
+    assert [p["label"] for p in card["threshold_points"]] == [
+        label for label, _ in rungs
+    ]
+
+
+def _or_lower(chances):
+    return [(f"${100 + step} or lower", chance) for step, chance in enumerate(chances)]
+
+
+def test_a_rising_ladder_that_draws_its_answer_is_left_as_it_was():
+    # "or lower": the first rung over even is the answer, and it is among the eight.
+    rungs = _or_lower(
+        [0.05, 0.1, 0.2, 0.3, 0.4, 0.55, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97, 0.98, 0.99]
+    )
+    sent = [p["label"] for p in _card(rungs)["threshold_points"]]
+    assert sent == [label for label, _ in rungs[:12]]
+
+
+def test_a_rising_ladder_ends_with_its_tightest_likely_level():
+    # The other direction of the same fault: eight rungs at 1% to 30%, and the answer above.
+    card = _card(
+        _or_lower([0.01] * 5 + [0.03, 0.08, 0.15, 0.3, 0.45, 0.62, 0.8, 0.93, 0.98])
+    )
+    assert named_by_the_website(card) == named_by_the_iphone(card) == "$110 or lower"
+    assert len(card["threshold_points"]) == _LADDER_RUNGS_DRAWN
+
+
+@pytest.mark.parametrize(
+    "chances, answer",
+    [
+        pytest.param(
+            [0.985, 0.99, 0.992, 0.99, 0.993, 0.991, 0.99, 0.992, 0.99, 0.991, 0.03, 0.01],
+            "$209",
+            id="near its close: all but certain, then nothing",
+        ),
+        pytest.param(
+            [0.98, 0.95, 0.9, 0.8, 0.6, 0.4, 0.3, 0.2, 0.1, 0.05, 0.03, 0.02, 0.55],
+            "$204",
+            id="a stray quote far above the answer",
+        ),
+        pytest.param(
+            [0.99] * 9 + [0.7, 0.3, 0.05, 0.01, 0.55, 0.01],
+            "$209",
+            id="a stray quote just above the window",
+        ),
+        pytest.param(
+            [0.3, 0.98, 0.97, 0.95, 0.92, 0.9, 0.88, 0.8, 0.7, 0.59, 0.4, 0.2, 0.1],
+            "$209",
+            id="a stray quote below a likely ladder",
+        ),
+        pytest.param(
+            [0.3, 0.2, 0.1, 0.05, 0.04, 0.03, 0.02, 0.02, 0.01, 0.01, 0.55],
+            "$200",
+            id="an unlikely ladder with one stray quote",
+        ),
+        pytest.param(
+            [0.01] * 9 + [0.95, 0.02, 0.01],
+            "$209",
+            id="price ranges near their close",
+        ),
+    ],
+)
+def test_noise_and_stray_quotes_do_not_move_the_answer(chances, answer):
+    assert named_by_the_website(_card(_levels(200, chances))) == answer
+
+
+def test_every_shape_of_a_long_ladder_shows_its_answer():
+    rng = random.Random(13422)
+    checked = {"falls": 0, "rises": 0, "ranges": 0}
+    for _ in range(600):
+        size = rng.randint(9, 40)
+        middle, width = rng.uniform(0, size), rng.choice([0.05, 0.4, 1.5, 4])
+        steepness = [max(-9, min(9, (step - middle) / width)) for step in range(size)]
+        curve = [1 / (1 + 10**x) for x in steepness]
+        shape = rng.choice(list(checked))
+        if shape == "falls":  # with a wobble where every price is all but certain
+            chances = [c - rng.uniform(0, 0.008) if c > 0.97 else c for c in curve]
+            likely = [i for i, c in enumerate(chances) if c >= 0.5]
+            answer, rungs = (likely or [0])[-1], _levels(300, chances)
+        elif shape == "rises":
+            chances = curve[::-1]
+            likely = [i for i, c in enumerate(chances) if c >= 0.5]
+            if likely and likely[0] < _LADDER_RUNGS_DRAWN:
+                continue  # drawn already, see above
+            answer, rungs = (likely or [size - 1])[0], _or_lower(chances)
+        else:
+            edges = [1.0, *curve, 0.0]
+            chances = [low - high for low, high in zip(edges, edges[1:])]
+            answer = chances.index(max(chances))
+            if chances[0] - chances[max(0, answer - 1)] > 0.05:
+                continue  # two hills: left as it was
+            rungs = [(f"${10 * n}-${10 * n + 10}", c) for n, c in enumerate(chances, 1)]
+        card = _card(rungs)
+        assert named_by_the_website(card) == rungs[answer][0], (shape, chances)
+        assert named_by_the_iphone(card) == rungs[answer][0], (shape, chances)
+        checked[shape] += 1
+    assert min(checked.values()) > 80
+
+
+def test_film_scores_keep_the_rungs_their_group_compares():
+    rungs = [
+        (f"Above {n}", c)
+        for n, c in zip(
+            range(45, 100, 5),
+            [0.99, 0.98, 0.97, 0.96, 0.94, 0.9, 0.84, 0.75, 0.6, 0.3, 0.1],
+        )
+    ]
+    card = _card(rungs, name="The Examples · Rotten Tomatoes score")
+    assert card["comparison_theme"] == "rotten_tomatoes_scores"
+    assert [p["label"] for p in card["threshold_points"]] == [
+        label for label, _ in rungs
+    ]
+
+
+def test_levels_without_a_price_take_up_no_place():
+    unpriced = [(f"${n}", None) for n in range(180, 199)]
+    card = _card(unpriced + THIRTEEN)
+    assert named_by_the_website(card) == named_by_the_iphone(card) == "$207"
+    # A short priced part behind many unpriced levels is sent too.
+    short = _card(unpriced + THIRTEEN[6:11])
+    assert named_by_the_website(short) == "$207"
+    # One price is no ladder: the card keeps deciding that for itself.
+    lone = _card(unpriced[:4] + THIRTEEN[8:9])
+    assert len(lone["threshold_points"]) == 5
+
+
+def test_the_website_still_draws_eight_levels():
+    card = (
+        Path(__file__).resolve().parents[2]
+        / "frontend/components/discover/FuturesCard.tsx"
+    )
+    if not card.exists():
+        pytest.skip("the website's files are not in this checkout")
+    drawn = re.search(r"const HEATMAP_MAX_RUNGS = (\d+);", card.read_text())
+    assert drawn and int(drawn.group(1)) == _LADDER_RUNGS_DRAWN

@@ -1037,6 +1037,85 @@ def _comparison_theme(name: str, category: str | None) -> str | None:
     return None
 
 
+#: How many rungs a ladder card is sent, and how many of a LEVEL ladder the
+#: website draws (`HEATMAP_MAX_RUNGS` in `FuturesCard.tsx`, always the first ones).
+#: A date ladder is centred by the website and the iPhone themselves.
+_LADDER_RUNGS_SENT = 12
+_LADDER_RUNGS_DRAWN = 8
+
+#: Two prices of one ladder may cross by about this much without meaning anything.
+_LADDER_NOISE = 0.05
+
+
+def _likely_run(chances: list[float]) -> tuple[int, int]:
+    """First and last index of the first unbroken run at 50% or more.
+
+    The likeliest rung, twice, when none gets there.
+    """
+    first = next((i for i, chance in enumerate(chances) if chance >= 0.5), None)
+    if first is None:
+        likeliest = chances.index(max(chances))
+        return likeliest, likeliest
+    last = first
+    while last + 1 < len(chances) and chances[last + 1] >= 0.5:
+        last += 1
+    return first, last
+
+
+def _rungs_for_card(
+    points: list[dict[str, Any]], comparison_theme: str | None = None
+) -> list[dict[str, Any]]:
+    """The rungs a card is sent, always with the one that is its answer (#13422).
+
+    WHAT A READER SAW, Dec 23 2026. "How high will Palantir (PLTR) finish the
+    week" has thirteen prices. The first twelve were sent and the website drew
+    the first eight, so its line read "More likely than not: $206" while $207
+    stood at 59%, not on the card at all. A longer ladder was further off: the
+    first eight of thirty prices are the eight that are all but certain.
+
+    Both apps name the rung by one rule: the earliest date, or the last level
+    they draw, at 50% or more; with none, the likeliest. So a ladder that is
+    longer than its card is cut to a window in which that rule finds the answer:
+
+    * chances FALL with the level ("Above $200"): the answer ends the first run
+      of likely rungs, and the card starts four rungs below it. The run and not
+      the last likely rung, because one stray quote far up is no answer; the
+      window stops below it.
+    * chances RISE ("$200 or lower"): the answer is the first likely rung, the
+      tightest one, so a card that would not reach it ends with it.
+    * price ranges: the favourite.
+
+    What is not clearly one of these is sent as before, the lowest rungs. So are
+    film scores: they are compared on the rungs the films share
+    (`rottenTomatoesComparison.ts`), and each film has to keep the same ones.
+    Rungs without a price are not drawn anywhere and take up no place.
+    """
+    lowest = points[:_LADDER_RUNGS_SENT]
+    if comparison_theme == "rotten_tomatoes_scores":
+        return lowest
+    priced = [p for p in points if p.get("probability") is not None]
+    is_date = all(p.get("source") == "date_bucket" for p in points)
+    reach = _LADDER_RUNGS_SENT if is_date else _LADDER_RUNGS_DRAWN
+    if len(priced) <= reach:
+        all_fit = len(points) <= _LADDER_RUNGS_SENT or len(priced) < 2
+        return lowest if all_fit else priced
+    chances = [float(p["probability"]) for p in priced]
+    first, last = _likely_run(chances)
+    if is_date:
+        answer = first
+    elif first < last == len(chances) - 1 and chances[last] - chances[0] > _LADDER_NOISE:
+        return lowest if first < reach else priced[first + 1 - reach : first + 1]
+    elif first == last and first > 1 and chances[0] - chances[first - 1] > _LADDER_NOISE:
+        return lowest  # the rungs below it fall away from it: one quote, not a favourite
+    else:
+        answer = last
+        stray = next((i for i in range(last + 1, len(chances)) if chances[i] >= 0.5), None)
+        if stray is not None and stray >= reach:
+            priced = priced[:stray]
+    start = min(max(0, answer - _LADDER_RUNGS_DRAWN // 2), len(priced) - reach)
+    return priced[start : start + _LADDER_RUNGS_SENT]
+
+
 def classify_discover_card_archetype(
     *,
     name: str | None,
@@ -1173,7 +1252,7 @@ def classify_discover_card_archetype(
         "suggested_format": suggested_format,
         "bundle_candidate": bundle_candidate,
         "comparison_theme": comparison_theme,
-        "threshold_points": threshold_points[:12],
+        "threshold_points": _rungs_for_card(threshold_points, comparison_theme),
         # CERT-2456 — TRAVELS TO THE RENDERER, because the renderer is where the
         # refusal is finally honoured or lost. `FuturesCard.tsx` draws the
         # distribution only at four rows; a refused three-rung ladder classified
