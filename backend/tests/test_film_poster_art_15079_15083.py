@@ -10,7 +10,12 @@ from app.utils.field_leaders import (
     _NormalizedBucket,
     _build_box_office_card_payload,
 )
-from app.utils.film_poster_art import FilmPosterCandidate, lookup_film_poster_art
+from app.utils.film_poster_art import (
+    FilmPosterCandidate,
+    _is_tmdb_poster_url,
+    _load_film_poster_index,
+    lookup_film_poster_art,
+)
 
 
 def _sample_box_office_member(
@@ -138,11 +143,8 @@ def test_film_distribution_card_attaches_sure_posters_and_skips_unmatched():
         "kind": "tmdb_poster",
         "detail": "2026",
     }
-    assert rows["Avengers: Doomsday"]["art"] == {
-        "url": "https://image.tmdb.org/t/p/w780/rObL4of4eFA8yWaN9pRFo9aOVNi.jpg",
-        "kind": "tmdb_poster",
-        "detail": "2026",
-    }
+    # #15166: the list holds only a wide still for this film, so its slot stays empty.
+    assert "art" not in rows["Avengers: Doomsday"]
     assert rows["Obsession"]["art"] == {
         "url": "https://image.tmdb.org/t/p/w342/bRwnj8WEKBCvmfeUNOukJPwB43K.jpg",
         "kind": "tmdb_poster",
@@ -193,3 +195,51 @@ def test_film_poster_lookup_uses_no_network_calls(monkeypatch: pytest.MonkeyPatc
 
     assert lookup_film_poster_art("The Odyssey", year=2026) is not None
     assert lookup_film_poster_art("Unknown Film 2026", year=2026) is None
+
+
+def test_no_film_poster_candidate_has_a_wide_picture_address_15166():
+    index = _load_film_poster_index()
+    urls = {candidate.url for candidates in index.values() for candidate in candidates}
+    assert len(urls) > 20, "the vetted list did not load"
+    assert [url for url in urls if "/w780/" in url or "/w1280/" in url] == []
+    # An award show's stage picture is not a film's poster either.
+    assert lookup_film_poster_art("Oscars") is None
+
+
+@pytest.mark.parametrize(
+    "url,upright",
+    [
+        ("https://image.tmdb.org/t/p/w342/madeUpPoster.jpg", True),
+        ("https://image.tmdb.org/t/p/w500/madeUpPoster.jpg", True),
+        ("https://image.tmdb.org/t/p/w780/madeUpStill.jpg", False),
+        ("https://image.tmdb.org/t/p/w1280/madeUpStill.jpg", False),
+        ("https://image.tmdb.org/t/p/original/madeUpStill.jpg", False),
+        ("https://image.tmdb.org/madeUpPoster.jpg", False),
+        ("http://image.tmdb.org/t/p/w342/madeUpPoster.jpg", False),
+        ("https://example.com/t/p/w342/madeUpPoster.jpg", False),
+    ],
+)
+def test_only_an_upright_poster_size_is_accepted_15166(url: str, upright: bool):
+    assert _is_tmdb_poster_url(url) is upright
+
+
+def test_franchise_prefix_matches_a_long_title_but_never_a_short_one_15166():
+    def _poster(name: str, year: int | None = None) -> tuple[FilmPosterCandidate, ...]:
+        url = f"https://image.tmdb.org/t/p/w342/{name}.jpg"
+        return (FilmPosterCandidate(url=url, year=year, detail=""),)
+
+    index = {
+        "the long road home": _poster("road", 2020),
+        "the debut": _poster("debut"),
+        "star saga the return": _poster("return"),
+    }
+    found = lookup_film_poster_art("Star Saga: The Long Road Home", index=index)
+    assert found is not None and found["url"].endswith("/road.jpg")
+    # The year still has to agree, and an exact title still wins.
+    assert lookup_film_poster_art("Star Saga: The Long Road Home (1984)", index=index) is None
+    exact = lookup_film_poster_art("Star Saga: The Return", index=index)
+    assert exact is not None and exact["url"].endswith("/return.jpg")
+    # A short, common title is another film's title too often to be trusted.
+    assert lookup_film_poster_art("Star Saga: The Debut", index=index) is None
+    # Words after a colon are looked up, words before it never are.
+    assert lookup_film_poster_art("The Long Road Home: Part Two", index=index) is None

@@ -7,6 +7,8 @@ import re
 import sqlite3
 import unicodedata
 
+from .contract_keys import contract_keys
+
 QUESTION_START_RE = re.compile(
     r"^(?:will|does|do|is|can|has|are|would|have|could|should|might|may)\s+(?:the\s+)?", re.IGNORECASE
 )
@@ -100,7 +102,7 @@ def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str
         ):
             held.add(story)
         for tag, token in (
-            ("venue", (source, external) if source and external else None),
+            *(("venue", key) for key in contract_keys(source, external)),
             ("market", market),
             ("twin", twin),
             ("ladder", rung),

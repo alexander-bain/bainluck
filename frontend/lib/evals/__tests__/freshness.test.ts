@@ -16,7 +16,7 @@ import { loadScoreboard } from "@/lib/evals/scoreboard";
 import { loadWatchers, watcherHealth, type WatcherList } from "@/lib/evals/watchers";
 
 describe("evals freshness registry (Call 572)", () => {
-  const PINNED_NOW = new Date("2026-12-23T01:00:00Z");
+  const PINNED_NOW = new Date("2026-12-23T13:00:00Z");
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -103,20 +103,32 @@ describe("evals freshness registry (Call 572)", () => {
   it("recovers cleanly when late data arrives with a newer evidence date", () => {
     const list = loadWatchers()!;
     const current = watcherHealth(list, PINNED_NOW);
-    expect(current.working).toBe(8); // watchdog, matching, anchor, flow, tournament, horizon, board, schedule
-    expect(current.foundProblems).toBe(8);
-    expect(current.overdue).toBe(1);
+    expect(current.working).toBe(9); // all 9 dated watchers refreshed Dec 23 UTC
+    expect(current.foundProblems).toBe(9);
+    expect(current.overdue).toBe(0);
     expect(current.unknown).toBe(3);
 
-    const recoveredList: WatcherList = {
+    const staleList: WatcherList = {
       ...list,
       watchers: list.watchers.map((w) =>
+        w.id === "grid-sentinel-daily" && w.verdict
+          ? { ...w, verdict: { ...w.verdict, runAt: "2026-12-13T07:28:50Z" } }
+          : w
+      ),
+    };
+    const stale = watcherHealth(staleList, PINNED_NOW);
+    expect(stale.working).toBe(8);
+    expect(stale.overdue).toBe(1);
+
+    const recoveredList: WatcherList = {
+      ...staleList,
+      watchers: staleList.watchers.map((w) =>
         w.verdict
           ? {
               ...w,
               verdict: {
                 ...w.verdict,
-                runAt: "2026-12-22T12:00:00Z",
+                runAt: "2026-12-23T07:28:47Z",
               },
             }
           : w
@@ -129,11 +141,13 @@ describe("evals freshness registry (Call 572)", () => {
 
   it("keeps programRows and watcherHealth in exact agreement on overdue counts", () => {
     const watchers = loadWatchers()!;
-    const health = watcherHealth(watchers, PINNED_NOW);
+    const staleNow = new Date("2026-12-25T07:00:00Z");
+    const health = watcherHealth(watchers, staleNow);
+    expect(health.overdue).toBeGreaterThan(0);
     const rows = buildAdminEvalRows({
       forward: { status: "unavailable" },
       watchers,
-      now: PINNED_NOW,
+      now: staleNow,
     });
     const codeRow = rows.find((r) => r.id === "code-checks")!;
     expect(codeRow.status).toBe("missed");
@@ -143,20 +157,20 @@ describe("evals freshness registry (Call 572)", () => {
     expect(watcherItem.note).toContain(`${health.overdue} overdue`);
   });
 
-  it("tracks all 17 committed /evals files and marks partial watcher refresh overdue", () => {
+  it("tracks all 19 committed /evals files and keeps watcher group unavailable while 3 lack receipts", () => {
     const report = evaluateEvalsFreshness(PINNED_NOW, buildDefaultEvalSources());
-    expect(report.counts.total).toBe(17);
-    expect(report.counts.unavailable).toBe(0);
-    // Partial refresh (8 fresh, 1 overdue, 3 missing) must stay overdue at group level.
-    expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("overdue");
-    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T05:42:03Z");
+    expect(report.counts.total).toBe(19);
+    expect(report.counts.unavailable).toBe(1); // watchers: 9 fresh, 0 overdue, 3 missing
+    // Partial coverage (9 fresh, 0 overdue, 3 missing) must stay unavailable at group level.
+    expect(report.entries.find((e) => e.id === "watchers")?.status).toBe("unavailable");
+    expect(report.entries.find((e) => e.id === "watchers")?.evidenceDate).toBe("2026-12-23T15:12:06Z");
     expect(report.watcherSummary).toMatchObject({
       total: 12,
-      fresh: 8,
-      overdue: 1,
+      fresh: 9,
+      overdue: 0,
       stopped: 0,
       missing: 3,
-      status: "overdue",
+      status: "unavailable",
     });
     expect(report.entries.find((e) => e.id === "scoreboard")?.status).toBe("overdue");
     expect(report.entries.find((e) => e.id === "speed")?.ownerLane).toBe("Builder E");
@@ -164,25 +178,20 @@ describe("evals freshness registry (Call 572)", () => {
     expect(report.entries.find((e) => e.id === "combinations-study")?.status).toBe("dated_study");
   });
 
-  it("flips matching-reconciliation and data-quality-watchdog at exact elapsed 48 hours and catches the 71-hour control", () => {
-    // At Dec 24, 10:12:06 AM PT (Checker's explicit check), matching and watchdog both remain fresh.
-    const atDec24Morning = new Date("2026-12-24T18:12:06Z");
-    const dec24Morning = evaluateEvalsFreshness(atDec24Morning, buildDefaultEvalSources());
-    expect(dec24Morning.watcherSummary).toMatchObject({ fresh: 2, overdue: 7, missing: 3, status: "overdue" });
+  it("flips anchor-schedule-sentinel-daily and matching-reconciliation at exact elapsed 48 hours and catches the 71-hour control", () => {
+    const atAnchor48h = new Date("2026-12-25T06:42:33Z");
+    const anchorExact = evaluateEvalsFreshness(atAnchor48h, buildDefaultEvalSources());
+    expect(anchorExact.watcherSummary).toMatchObject({ fresh: 9, overdue: 0, missing: 3, status: "unavailable" });
 
-    const atWatchdog48h = new Date("2026-12-25T00:47:31Z");
-    const watchdogExact = evaluateEvalsFreshness(atWatchdog48h, buildDefaultEvalSources());
-    expect(watchdogExact.watcherSummary).toMatchObject({ fresh: 2, overdue: 7, missing: 3, status: "overdue" });
+    const pastAnchor48h = new Date("2026-12-25T06:42:34Z");
+    const anchorPast = evaluateEvalsFreshness(pastAnchor48h, buildDefaultEvalSources());
+    expect(anchorPast.watcherSummary).toMatchObject({ fresh: 8, overdue: 1, missing: 3, status: "overdue" });
 
-    const pastWatchdog48h = new Date("2026-12-25T00:47:32Z");
-    const watchdogPast = evaluateEvalsFreshness(pastWatchdog48h, buildDefaultEvalSources());
-    expect(watchdogPast.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" }); // matching alone remains
-
-    const atMatching48h = new Date("2026-12-25T05:42:03Z");
+    const atMatching48h = new Date("2026-12-25T15:12:06Z");
     const matchingExact = evaluateEvalsFreshness(atMatching48h, buildDefaultEvalSources());
     expect(matchingExact.watcherSummary).toMatchObject({ fresh: 1, overdue: 8, missing: 3, status: "overdue" });
 
-    const pastMatching48h = new Date("2026-12-25T05:42:04Z");
+    const pastMatching48h = new Date("2026-12-25T15:12:07Z");
     const matchingPast = evaluateEvalsFreshness(pastMatching48h, buildDefaultEvalSources());
     expect(matchingPast.watcherSummary).toMatchObject({ fresh: 0, overdue: 9, missing: 3, status: "overdue" });
 
@@ -222,13 +231,17 @@ describe("evals freshness registry (Call 572)", () => {
     const script = path.resolve(process.cwd(), "scripts", "check-evals-freshness.mjs");
     const out = execFileSync(
       process.execPath,
-      [script, "--as-of", "2026-12-22T17:00:00-08:00", "--json", "--skip-scoreboard-diff"],
+      [script, "--as-of", "2026-12-23T05:00:00-08:00", "--json", "--skip-scoreboard-diff"],
       { encoding: "utf8" }
     );
     const parsed = JSON.parse(out);
-    expect(parsed.entries.find((e: { id: string }) => e.id === "watchers").status).toBe("overdue");
+    // The script keeps its own copy of the list: same records, same dates.
+    expect(
+      parsed.entries.map((e: { id: string; evidenceDate: string }) => [e.id, e.evidenceDate]).sort()
+    ).toEqual(buildDefaultEvalSources().map((e) => [e.id, e.evidenceDate]).sort());
+    expect(parsed.entries.find((e: { id: string }) => e.id === "watchers").status).toBe("unavailable");
     expect(parsed.entries.find((e: { id: string }) => e.id === "speed").ownerLane).toBe("Builder E");
-    expect(parsed.watcherSummary).toMatchObject({ fresh: 8, overdue: 1, missing: 3, status: "overdue" });
+    expect(parsed.watcherSummary).toMatchObject({ fresh: 9, overdue: 0, missing: 3, status: "unavailable" });
 
     // Confirm Pacific inventoryDate matches 2026-12-22 even though UTC is 2026-12-23T01:00:00Z,
     // and reconciled scoreboard inventory stays IN SYNC while lastResultDate remains overdue Nov 3.
@@ -256,9 +269,24 @@ describe("evals freshness registry (Call 572)", () => {
       watchers,
       now: PINNED_NOW,
     });
-    expect(withBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    // pages-open-fast was measured on Dec 23 PT (PINNED_NOW's date); the other two are older recorded.
+    expect(withBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday).map((r) => r.id)).toEqual([
+      "pages-open-fast",
+    ]);
     expect(withBoth.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(2);
     expect(withBoth.find((r) => r.id === "code-checks")?.status).toBe("missed");
+
+    // Next day (Dec 24 PT): none of the committed readings count as measured today.
+    const nextDay = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      latency: null,
+      guessSummary: null,
+      scoreboard,
+      watchers,
+      now: new Date("2026-12-24T13:00:00Z"),
+    });
+    expect(nextDay.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(nextDay.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(3);
 
     // Losing the watcher source while keeping 40/40 scoreboard must stay Missed.
     const withoutWatchers = buildAdminEvalRows({
@@ -275,9 +303,11 @@ describe("evals freshness registry (Call 572)", () => {
     expect(codeMissingWatchers.breakdown!.items.find((i) => i.label === "Live site watchers")?.value).toBe(
       "Unavailable"
     );
-    expect(withoutWatchers.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(withoutWatchers.filter((r) => r.status !== "unmeasured" && r.measuredToday).map((r) => r.id)).toEqual([
+      "pages-open-fast",
+    ]);
 
-    // Losing both scoreboard and watchers leaves only source coverage (older recorded).
+    // Losing both scoreboard and watchers leaves source coverage (older recorded) and speed (Dec 23 PT).
     const withoutBoth = buildAdminEvalRows({
       forward: { status: "unavailable" },
       latency: null,
@@ -287,7 +317,9 @@ describe("evals freshness registry (Call 572)", () => {
       now: PINNED_NOW,
     });
     expect(withoutBoth.find((r) => r.id === "code-checks")?.status).toBe("unmeasured");
-    expect(withoutBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday)).toHaveLength(0);
+    expect(withoutBoth.filter((r) => r.status !== "unmeasured" && r.measuredToday).map((r) => r.id)).toEqual([
+      "pages-open-fast",
+    ]);
     expect(withoutBoth.filter((r) => r.status !== "unmeasured" && !r.measuredToday)).toHaveLength(1);
   });
 

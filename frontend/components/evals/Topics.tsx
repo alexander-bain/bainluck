@@ -634,6 +634,7 @@ export function ReviewerPicture({ results, study }: { results: ReviewerResults; 
   const tally = reviewerTally(results, study);
   const truth: FigureTruth = { kind: "last_run", asOf: results.asOf, source: results.receipt };
   const C = TOPIC_COPY.reviewer;
+  const noResult = results.planned - results.results.length;
   const n = (value: number, className = "") => (
     <Figure truth={truth} value={String(value)} className={className}>
       {String(value)}
@@ -650,6 +651,12 @@ export function ReviewerPicture({ results, study }: { results: ReviewerResults; 
         ) : (
           TOP_COPY.reviewerNoneChecked
         )}
+        {tally.harmless.reviewed > 0 && (
+          <>
+            . {C.passedBefore} {n(tally.harmless.right, "text-title-3")} {C.passedOf}{" "}
+            {n(tally.harmless.reviewed, "text-title-3")} {C.passedAfter}
+          </>
+        )}
       </p>
       <ReviewerMarks results={results} study={study} large />
       <p className="text-caption text-text-secondary">
@@ -658,6 +665,12 @@ export function ReviewerPicture({ results, study }: { results: ReviewerResults; 
           {String(results.planned / study.cases.length)}
         </Figure>{" "}
         {C.legendAfter}
+        {noResult > 0 && (
+          <>
+            {" "}
+            {n(noResult)} {TOP_COPY.reviewerNoResultOf} {n(results.planned)} {TOP_COPY.reviewerNoResultAfter}
+          </>
+        )}
       </p>
     </PictureCard>
   );

@@ -219,6 +219,29 @@ class TestTeamSeeded:
         assert body["futures_unavailable"] is True
         assert "futures_partial" not in body
 
+    async def test_any_other_failed_futures_read_flags_the_section_too(self, client, mock_db):
+        # #13604: only a timed-out price screen used to be named. Any other failure
+        # was served as a bare empty list, which reads as "this team has none".
+        team = _mock_team()
+        mock_db.execute.side_effect = [
+            _scalars_result([team]),
+            _scalars_result([]),
+            _scalars_result([]),
+            _scalars_result([]),
+            _scalars_result([]),
+        ]
+        with patch(
+            "app.routes.user._query_team_futures",
+            AsyncMock(side_effect=RuntimeError("db hiccup")),
+        ):
+            resp = await client.get("/api/teams/lakers")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["team"]["name"]
+        assert body["futures"] == []
+        assert body["futures_unavailable"] is True
+        assert "futures_partial" not in body
+
     async def test_incomplete_price_screen_with_survivors_sets_partial_and_omitted_count(self, client, mock_db):
         team = _mock_team()
         mock_db.execute.side_effect = [

@@ -218,7 +218,14 @@ def _golf_status(tournament: dict, now: datetime | None = None) -> str:
     field. Grace windows mirror _filter_stale_tournaments (routes/golf.py). We do
     NOT trust resolution_date here alone — it can carry a FUTURE Kalshi close-time
     artifact (gotcha #14); it is only consulted when no start/end date exists.
+
+    #14704: a named champion is asked first. ESPN names one only when it calls the
+    tournament final, hours before the tour's own schedule moves off
+    "in-progress", and in those hours this page listed live chances for a field
+    whose winner the card beside it already named.
     """
+    if tournament.get("champion"):
+        return "settled"
     raw = (tournament.get("schedule_status") or "").lower().replace("-", "_")
     if raw in ("in_progress", "live", "active"):
         return "live"
@@ -1178,6 +1185,22 @@ def build_golf_props_script(
     return marks
 
 
+def _golf_competitors(golfers: list[dict], champion: str | None) -> list[dict]:
+    """The field, with the named champion's own row marked as the winner (#14704).
+
+    The route spells the champion as that golfer's row does
+    (`_name_champion_as_the_card_does`), so an exact match is enough. A champion
+    with no row of their own marks nobody: the page then waits for the result
+    rather than crown whoever the last prices put first.
+    """
+    if not champion:
+        return golfers
+    return [
+        {**golfer, "won": True} if golfer.get("name") == champion else golfer
+        for golfer in golfers
+    ]
+
+
 def golf_detail_to_envelope(key: str, slug: str, data: dict) -> dict:
     """Map get_golf_tournament()'s output into the generic event envelope.
 
@@ -1256,7 +1279,9 @@ def golf_detail_to_envelope(key: str, slug: str, data: dict) -> dict:
         "primary": {
             "kind": "winner_field",  # golf is always a winner-field (leaderboard)
             "label": "Winner",
-            "competitors": data.get("golfers", []) or [],
+            "competitors": _golf_competitors(
+                data.get("golfers", []) or [], t.get("champion")
+            ),
             **(
                 {"overflow_outcomes": data["overflow_outcomes"]}
                 if data.get("overflow_outcomes")

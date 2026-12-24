@@ -20,13 +20,13 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/data_quality_watchdog.py",
       "verdict": {
         "state": "red_reporting",
-        "run_at": "2026-12-23T00:47:31Z",
+        "run_at": "2026-12-23T07:03:10Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/12833#issuecomment-7973913880"
+          "href": "https://github.com/alexander-bain/bainluck/issues/1132#issuecomment-7983174620"
         },
         "issues": [
-          12833
+          1132
         ],
         "closed": [],
         "fix": null,
@@ -45,10 +45,10 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/matching_reconciliation.py",
       "verdict": {
         "state": "red_reporting",
-        "run_at": "2026-12-23T05:42:03Z",
+        "run_at": "2026-12-23T15:12:06Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7981103167"
+          "href": "https://github.com/alexander-bain/bainluck/issues/10523#issuecomment-7997716988"
         },
         "issues": [
           10523
@@ -70,10 +70,10 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/__init__.py",
       "verdict": {
         "state": "red_reporting",
-        "run_at": "2026-12-22T06:43:07Z",
+        "run_at": "2026-12-23T06:42:33Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/2978#issuecomment-7940130301"
+          "href": "https://github.com/alexander-bain/bainluck/issues/2978#issuecomment-7982624163"
         },
         "issues": [
           2978
@@ -95,15 +95,19 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/__init__.py",
       "verdict": {
         "state": "red_reporting",
-        "run_at": "2026-12-22T07:12:43Z",
+        "run_at": "2026-12-23T07:12:52Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/12749#issuecomment-7940905620"
+          "href": "https://github.com/alexander-bain/bainluck/issues/13834#issuecomment-7983437312"
         },
         "issues": [
+          13834,
+          16420,
           12749
         ],
-        "closed": [],
+        "closed": [
+          16284
+        ],
         "fix": null,
         "earlier": 11960
       }
@@ -119,16 +123,16 @@
       },
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/__init__.py",
       "verdict": {
-        "state": "closed_fixed",
-        "run_at": "2026-12-13T07:28:50Z",
+        "state": "red_reporting",
+        "run_at": "2026-12-23T07:28:47Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/13927#issuecomment-7668203900"
+          "href": "https://github.com/alexander-bain/bainluck/issues/16422"
         },
-        "issues": [],
-        "closed": [
-          13927
+        "issues": [
+          16422
         ],
+        "closed": [],
         "fix": null,
         "earlier": 11959
       }
@@ -157,10 +161,10 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/__init__.py",
       "verdict": {
         "state": "red_reporting",
-        "run_at": "2026-12-22T07:36:02Z",
+        "run_at": "2026-12-23T07:36:01Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/12429#issuecomment-7941621662"
+          "href": "https://github.com/alexander-bain/bainluck/issues/12429#issuecomment-7984053531"
         },
         "issues": [
           12429
@@ -182,14 +186,15 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/__init__.py",
       "verdict": {
         "state": "red_reporting",
-        "run_at": "2026-12-22T07:40:01Z",
+        "run_at": "2026-12-23T07:40:01Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/12430#issuecomment-7941749721"
+          "href": "https://github.com/alexander-bain/bainluck/issues/12430#issuecomment-7984159696"
         },
         "issues": [
           12430,
-          12431
+          12431,
+          15752
         ],
         "closed": [],
         "fix": null,
@@ -232,10 +237,10 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/__init__.py",
       "verdict": {
         "state": "red_reporting",
-        "run_at": "2026-12-22T07:59:59Z",
+        "run_at": "2026-12-23T07:57:52Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/1449#issuecomment-7942370723"
+          "href": "https://github.com/alexander-bain/bainluck/issues/1449#issuecomment-7984638131"
         },
         "issues": [
           1449
@@ -257,17 +262,15 @@
       "source": "https://github.com/alexander-bain/bainluck/blob/80b7a1605c/backend/app/tasks/__init__.py",
       "verdict": {
         "state": "red_reporting",
-        "run_at": "2026-12-22T08:00:17Z",
+        "run_at": "2026-12-23T08:00:02Z",
         "receipt": {
           "label": "The run's first post on GitHub",
-          "href": "https://github.com/alexander-bain/bainluck/issues/15983#issuecomment-7942379928"
+          "href": "https://github.com/alexander-bain/bainluck/issues/15983#issuecomment-7984695520"
         },
         "issues": [
           15983
         ],
-        "closed": [
-          16270
-        ],
+        "closed": [],
         "fix": null,
         "earlier": null
       }

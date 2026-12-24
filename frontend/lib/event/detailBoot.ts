@@ -247,6 +247,15 @@ function bootClock(): number {
 
 /** `/events/123` (same origin, nothing after the id) → 123; anything else → null. */
 export function eventIdFromHref(href: string | null | undefined, origin: string): number | null {
+  return detailIdFromHref(href, origin, "events");
+}
+
+/** The same for either page a card opens: a game's (`/events/`) or a market's (`/futures/`). */
+export function detailIdFromHref(
+  href: string | null | undefined,
+  origin: string,
+  page: "events" | "futures",
+): number | null {
   if (!href) return null;
   let url: URL;
   try {
@@ -255,9 +264,9 @@ export function eventIdFromHref(href: string | null | undefined, origin: string)
     return null;
   }
   if (url.origin !== origin) return null;
-  const match = /^\/events\/(\d+)\/?$/.exec(url.pathname);
-  if (!match) return null;
-  const id = Number.parseInt(match[1], 10);
+  const match = /^\/(events|futures)\/(\d+)\/?$/.exec(url.pathname);
+  if (!match || match[1] !== page) return null;
+  const id = Number.parseInt(match[2], 10);
   return Number.isFinite(id) && id > 0 ? id : null;
 }
 

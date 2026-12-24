@@ -5,7 +5,11 @@ import Figure from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { EvalsGroupingsState } from "@/components/evals/useEvalsGroupings";
+import type { EvalsSearchState } from "@/components/evals/useEvalsSearch";
+import { GROUPS_KEPT_BAR_PCT, SEARCH_RIGHT_FIRST_BAR_PCT, gradeShare } from "@/lib/evals/bars";
 import { NEEDS_LIST_COPY as COPY, STORY_COPY } from "@/lib/evals/copy";
+import { gapOwner } from "@/lib/evals/gaps";
+import { MATCHING_AUDIT } from "@/lib/evals/matchingAudit";
 import { libraryTruth, type Scoreboard } from "@/lib/evals/scoreboard";
 import {
   siblingFamilyExamTruth,
@@ -16,6 +20,15 @@ import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import { issueRef, pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
 import { examTruth, PASSES, type TwinExam } from "@/lib/evals/twinExam";
+
+/** A number in a status line: always a `Figure`, printed the way the page prints counts. */
+function N({ truth, value, plain = false }: { truth: FigureTruth; value: number | string; plain?: boolean }) {
+  return (
+    <Figure truth={truth} value={String(value)} className={plain ? "" : "font-semibold text-text-primary"}>
+      {typeof value === "number" ? value.toLocaleString("en-US") : value}
+    </Figure>
+  );
+}
 
 function UnmeasuredLine({ issues }: { issues: readonly number[] }) {
   return (
@@ -43,10 +56,6 @@ function MatchingStatus({
   exam: TwinExam | null;
   board: Scoreboard | null;
 }) {
-  if (!exam && !board) {
-    return <UnmeasuredLine issues={[11951, 12516]} />;
-  }
-
   const matcherTruth = exam ? examTruth(exam) : null;
   const tries = exam ? PASSES.map((p) => exam.perPass[p].test) : [];
   const found = tries.length > 0 ? tries[0].perRelation.twin.recall.k : 0;
@@ -110,9 +119,79 @@ function MatchingStatus({
             {COPY.matchingListAfter}
           </span>
           <TruthChip truth={boardTruth} />
-          <RepoRefLink repoRef={issueRef(12516)} />
         </div>
       )}
+      <MatchingAuditLine />
+    </div>
+  );
+}
+
+/** The dated check of games and the markets on their pages (#12516). */
+function MatchingAuditLine() {
+  const a = MATCHING_AUDIT;
+  return (
+    <div
+      data-evals-matching-audit=""
+      data-truth-scope={a.truth.kind}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1"
+    >
+      <span>
+        {COPY.matchingAuditBefore} <N truth={a.truth} value={a.games} /> {COPY.matchingAuditGames}{" "}
+        <N truth={a.truth} value={a.twoOrMoreSources} /> {COPY.matchingAuditTwo}{" "}
+        <N truth={a.truth} value={a.oneSource} /> {COPY.matchingAuditOne}{" "}
+        <N truth={a.truth} value={a.noSource} /> {COPY.matchingAuditNone} {COPY.matchingAuditLinkBefore}{" "}
+        <N truth={a.truth} value={a.pagesChecked} plain /> {COPY.matchingAuditLinkMiddle}{" "}
+        <N truth={a.truth} value={a.pagesWithMarket} /> {COPY.matchingAuditLinkAfter} {COPY.matchingAuditLinkBefore}{" "}
+        <N truth={a.truth} value={a.seasonChecked} plain /> {COPY.matchingAuditLinkMiddle}{" "}
+        <N truth={a.truth} value={a.seasonComplete} /> {COPY.matchingAuditSeasonAfter} {COPY.matchingAuditKindsBefore}{" "}
+        <N truth={a.truth} value={a.kindsChecked} plain /> {COPY.matchingAuditKindsMiddle}{" "}
+        <N truth={a.truth} value={a.kindsComplete} /> {COPY.matchingAuditKindsAfter}
+      </span>
+      <TruthChip truth={a.truth} />
+      <RepoRefLink repoRef={issueRef(12516)} />
+    </div>
+  );
+}
+
+const SEARCH_EVALS_SOURCE = {
+  label: "Live Search grades",
+  href: "https://api.bainluck.com/api/evals/search",
+} as const;
+
+/** The live graded reading: how often the right result came first, by how often each search is typed. */
+function SearchStatus({ state }: { state?: EvalsSearchState }) {
+  if (!state || (state.status === "unavailable" && state.reason === "incomplete")) {
+    return <UnmeasuredLine issues={[14073]} />;
+  }
+  if (state.status !== "ready") {
+    return (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-secondary">
+        <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
+        <span>{state.status === "loading" ? COPY.searchLoading : COPY.searchUnavailable}</span>
+        <RepoRefLink repoRef={issueRef(14073)} />
+      </div>
+    );
+  }
+  const { practice, as_of } = state.data;
+  const truth: FigureTruth = {
+    kind: state.refreshError ? "last_run" : "live",
+    asOf: as_of,
+    source: SEARCH_EVALS_SOURCE,
+  };
+  const { share } = gradeShare(practice.right_first, practice.total_weight, SEARCH_RIGHT_FIRST_BAR_PCT);
+  return (
+    <div
+      data-truth-scope={truth.kind}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-secondary"
+    >
+      <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
+      <span>
+        {COPY.searchBefore} <N truth={truth} value={practice.graded} plain /> {COPY.searchOf}{" "}
+        <N truth={truth} value={practice.searches} plain /> {COPY.searchMiddle} <N truth={truth} value={share} />{" "}
+        {COPY.searchAfter}
+      </span>
+      <TruthChip truth={truth} />
+      <RepoRefLink repoRef={issueRef(14073)} />
     </div>
   );
 }
@@ -149,7 +228,10 @@ function GroupingsStatus({
   const liveDay = liveReady
     ? pacificDayLabel(groupingsState.data.as_of) ?? groupingsState.data.as_of
     : null;
-  const keepPct = liveReady ? Math.round(groupingsState.data.keep_rate * 100) : 0;
+  // The same number, words and verdict as the groups row on the owner's page.
+  const liveGrade = liveReady
+    ? gradeShare(groupingsState.data.keep, groupingsState.data.total, GROUPS_KEPT_BAR_PCT)
+    : null;
 
   return (
     <div className="space-y-1.5 text-caption text-text-secondary">
@@ -177,37 +259,17 @@ function GroupingsStatus({
           <RepoRefLink repoRef={issueRef(14077)} />
         </div>
       )}
-      {liveReady && liveTruth && liveDay ? (
+      {liveReady && liveTruth && liveDay && liveGrade ? (
         <div
           data-truth-scope={liveTruth.kind}
           className="flex flex-wrap items-center gap-x-2 gap-y-1"
         >
           <span className="font-semibold text-text-primary">Owner Keep/Kill:</span>
           <span>
-            <Figure
-              truth={liveTruth}
-              value={String(groupingsState.data.keep)}
-              className="font-semibold text-text-primary"
-            >
-              {String(groupingsState.data.keep)}
-            </Figure>{" "}
-            kept of{" "}
-            <Figure
-              truth={liveTruth}
-              value={String(groupingsState.data.total)}
-              className="font-semibold text-text-primary"
-            >
-              {String(groupingsState.data.total)}
-            </Figure>{" "}
-            proposed groupings (
-            <Figure
-              truth={liveTruth}
-              value={`${keepPct}%`}
-              className="font-semibold text-text-primary"
-            >
-              {`${keepPct}%`}
-            </Figure>
-            )
+            <N truth={liveTruth} value={groupingsState.data.keep} /> {COPY.groupingsOf}{" "}
+            <N truth={liveTruth} value={groupingsState.data.total} /> {COPY.groupingsKept} (
+            <N truth={liveTruth} value={liveGrade.share} />).{" "}
+            {liveGrade.status === "no_bar" ? COPY.groupingsNoBar : `${liveGrade.verdict}.`}
           </span>
           <time dateTime={groupingsState.data.as_of} className="text-micro text-text-secondary">
             {liveDay}
@@ -343,11 +405,12 @@ function CoverageStatus() {
 
 function SpeedStatus() {
   const sample = SPEED_LOG_SAMPLE;
+  const seven = sample.sevenDay;
   const measuredDay = pacificDayLabel(sample.truth.asOf) ?? sample.truth.asOf;
   const groups = [
-    { label: COPY.speedDiscoverLabel, group: sample.discover },
-    { label: COPY.speedSearchLabel, group: sample.search },
-    { label: COPY.speedRelatedMarketsLabel, group: sample.relatedMarkets },
+    { label: COPY.speedDiscoverLabel, group: sample.discover, misses: false },
+    { label: COPY.speedSearchLabel, group: sample.search, misses: false },
+    { label: COPY.speedRelatedMarketsLabel, group: sample.relatedMarkets, misses: seven.relatedMarketsMissesBar },
   ] as const;
 
   return (
@@ -357,7 +420,40 @@ function SpeedStatus() {
     >
       <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
       <span>
-        {COPY.speedLeadBefore}{" "}
+        {COPY.speedSevenDayBefore}{" "}
+        <Figure
+          truth={sample.truth}
+          value={`${seven.sharePct.toFixed(1)}%`}
+          className="font-semibold text-text-primary"
+        >
+          {`${seven.sharePct.toFixed(1)}%`}
+        </Figure>{" "}
+        (
+        <Figure
+          truth={sample.truth}
+          value={String(seven.overTwoSec)}
+          className="font-semibold text-text-primary"
+        >
+          {seven.overTwoSec.toLocaleString("en-US")}
+        </Figure>{" "}
+        {COPY.speedOf}{" "}
+        <Figure
+          truth={sample.truth}
+          value={String(seven.reads)}
+          className="font-semibold text-text-primary"
+        >
+          {seven.reads.toLocaleString("en-US")}
+        </Figure>
+        , {COPY.speedHighestDayLabel}{" "}
+        <Figure
+          truth={sample.truth}
+          value={`${seven.maxDaySharePct.toFixed(1)}%`}
+          className="font-semibold text-text-primary"
+        >
+          {`${seven.maxDaySharePct.toFixed(1)}%`}
+        </Figure>
+        ) · {COPY.speedClearedFirstStep} (<time dateTime={seven.windowStart}>Dec 16</time> to{" "}
+        <time dateTime={seven.windowEnd}>Dec 23</time>). {COPY.speedLeadBefore}{" "}
         {groups.map((item, idx) => (
           <span key={item.group.key}>
             {idx > 0 ? "; " : ""}
@@ -408,9 +504,10 @@ function SpeedStatus() {
                 </Figure>
               </>
             )}
+            {item.misses ? ` (${COPY.speedRelatedMissesNote})` : ""}
           </span>
         ))}
-        . {COPY.coverageSourceBefore} {sample.truth.source.label}.
+        . {COPY.speedCoverageNote} {COPY.coverageSourceBefore} {sample.truth.source.label}.
       </span>
       <time dateTime={sample.truth.asOf} className="text-micro text-text-secondary">
         {measuredDay}
@@ -426,17 +523,19 @@ export default function NeedsListSection({
   siblingExam,
   board,
   groupingsState,
+  searchEvalState,
 }: {
   exam: TwinExam | null;
   siblingExam: SiblingFamilyExam | null;
   board: Scoreboard | null;
   groupingsState?: EvalsGroupingsState;
+  searchEvalState?: EvalsSearchState;
 }) {
   const rows = [
     {
       id: "search",
       ...COPY.items.search,
-      status: <UnmeasuredLine issues={[14073]} />,
+      status: <SearchStatus state={searchEvalState} />,
     },
     {
       id: "card-quality",
@@ -451,7 +550,7 @@ export default function NeedsListSection({
     {
       id: "discover-order",
       ...COPY.items.discoverOrder,
-      status: <UnmeasuredLine issues={[11937]} />,
+      status: <UnmeasuredLine issues={[gapOwner("biggest-first").issue]} />,
     },
     {
       id: "grouping-creativity",

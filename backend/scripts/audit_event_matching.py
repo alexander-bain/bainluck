@@ -21,6 +21,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -60,53 +61,94 @@ GAME_TICKER_PREFIXES: dict[str, list[str]] = {
 }
 
 
+# A self-check makes up to 19 public reads, so space them out.
+MIN_SECONDS_BETWEEN_READS = 6.0
+
+
+@dataclass
+class ReadSpacer:
+    """Starts a public read no sooner than ``seconds`` after the last one ended."""
+
+    seconds: float = MIN_SECONDS_BETWEEN_READS
+    last_ended: float | None = None
+
+    def __enter__(self) -> "ReadSpacer":
+        if self.last_ended is not None:
+            wait = self.seconds - (time.monotonic() - self.last_ended)
+            if wait > 0:
+                time.sleep(wait)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.last_ended = time.monotonic()
+
+
+PUBLIC_READS = ReadSpacer()
+
+
 def api_get(path: str) -> dict:
     url = f"{API_BASE}{path}"
     req = Request(url, headers=tagged(url))
-    with urlopen(req, timeout=30) as resp:
+    with PUBLIC_READS, urlopen(req, timeout=30) as resp:
         return json.loads(resp.read())
 
 
-def get_feed_events(sport: str | None = None) -> list[dict]:
-    """Get today's game events from the feed.
+# The signed-out Discover feed stopped listing single games on Nov 20, 2026, so
+# the audit read it, found no game and printed zeros. Games live on this one.
+GAMES_FEED_PATH = "/api/feed?mode=sports&limit=200"
 
-    The Discover feed returns a nested `items[].data` shape with a `type`
+
+class NoGamesInFeed(RuntimeError):
+    """The feed answered, but with no game in it: nothing was measured."""
+
+
+def get_feed_events(sport: str | None = None) -> list[dict]:
+    """Get today's game events from the Sports feed.
+
+    The feed returns a nested `items[].data` shape with a `type`
     discriminator: 'event' (games), 'futures', 'tournament', 'concept'. Only
     'event' cards carry game fields (home_team/away_team/sport); the others have
     sport=None (or no sport key at all) and no teams. Iterating every item and
     reading ev.get("sport") on non-event cards is what rendered every row as
     `? @ ?` and broke the L1-L4 self-check (CLAUDE.md matching-table freshness
     note). Filter to type == 'event' so the layers see real games.
+
+    Raises `NoGamesInFeed` when the feed holds no game at all: a receipt full of
+    zeros reads like a clean result. A `sport` that is simply not playing today
+    still returns an empty list.
     """
-    data = api_get("/api/feed?limit=200")
-    events = []
+    data = api_get(GAMES_FEED_PATH)
+    games = []
     for item in data.get("items", []):
         if item.get("type") != "event":
             continue
-        ev = item.get("data", {})
-        ev_sport = ev.get("sport") or ""
-        if sport and ev_sport != sport:
-            continue
-        status = ev.get("status", "")
-        if status in ("live", "scheduled", "open", "completed"):
-            events.append(ev)
-    return events
+        ev = item.get("data") or {}
+        if ev.get("status", "") in ("live", "scheduled", "open", "completed"):
+            games.append(ev)
+    if not games:
+        raise NoGamesInFeed(
+            f"{GAMES_FEED_PATH} answered with no games, so there is nothing to measure."
+        )
+    return [ev for ev in games if not sport or (ev.get("sport") or "") == sport]
+
+
+def _get_or_empty(path: str) -> dict:
+    """A failed read is an empty payload (its own status) and says why on stderr."""
+    try:
+        return api_get(path)
+    except Exception as exc:
+        print(f"read failed: {path}: {exc}", file=sys.stderr)
+        return {}
 
 
 def get_game_markets(event_id: int) -> dict:
     """Get game markets for an event."""
-    try:
-        return api_get(f"/api/events/{event_id}/game-markets")
-    except Exception:
-        return {}
+    return _get_or_empty(f"/api/events/{event_id}/game-markets")
 
 
 def get_related_futures(event_id: int) -> dict:
     """Get related futures for an event."""
-    try:
-        return api_get(f"/api/events/{event_id}/related-futures")
-    except Exception:
-        return {}
+    return _get_or_empty(f"/api/events/{event_id}/related-futures")
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +191,7 @@ COVERAGE_SOURCES: frozenset[str] = MARKET_SOURCES | MODEL_SOURCES
 # L1 full coverage: at least this many independent sources on the card.
 L1_FULL_COVERAGE_MIN_SOURCES = 2
 
-# L4 section types a LIVE game of each sport is expected to carry.
+# L4 section types a game of each sport is expected to carry (see layer4_games).
 L4_EXPECTED_SECTIONS: dict[str, tuple[str, ...]] = {
     "baseball_mlb": ("player_props", "totals", "spreads"),
     "basketball_nba": ("player_props", "totals", "spreads"),
@@ -376,7 +418,7 @@ def kalshi_types_in_payload(gm: dict) -> set[str]:
 
 
 def evaluate_layer4_event(event: dict, gm: dict) -> dict:
-    """L4 — is a LIVE game showing every market type it should?"""
+    """L4 — is this game showing every market type it should?"""
     sport = event.get("sport") or ""
     if not gm:
         return {"status": "endpoint_failed", "missing_sections": [], "missing_kalshi_types": []}
@@ -389,6 +431,26 @@ def evaluate_layer4_event(event: dict, gm: dict) -> dict:
         "missing_sections": missing_sections,
         "missing_kalshi_types": missing_types,
     }
+
+
+def layer4_games(events: list[dict], limit: int) -> tuple[str, list[dict]]:
+    """The games L4 looks at, and which kind they are.
+
+    Games being played come first. When none is, the next ones to start stand in:
+    `run_l4_deep` holds a scheduled game to the same Kalshi types as a live one,
+    and a morning run would otherwise leave the fourth layer empty. The receipt
+    says which it was, because a game that has not started can also lack a market
+    the venue has not opened yet.
+    """
+    ours = [e for e in events if e.get("sport") in L4_EXPECTED_SECTIONS]
+    live = [e for e in ours if e.get("status") == "live"]
+    if live:
+        return "live", live[:limit]
+    soon = sorted(
+        (e for e in ours if e.get("status") == "scheduled"),
+        key=lambda e: str(e.get("commence_time") or ""),
+    )
+    return ("next_to_start", soon[:limit]) if soon else ("none", [])
 
 
 def build_four_layer_receipt(
@@ -412,10 +474,7 @@ def build_four_layer_receipt(
 
     l2_events = [e for e in events if e.get("sport") in GAME_TICKER_PREFIXES][:l2_sample]
     l3_events = [e for e in events if e.get("sport") in EXPECTED_MARKET_TYPES][:l3_sample]
-    l4_events = [
-        e for e in events
-        if e.get("sport") in L4_EXPECTED_SECTIONS and e.get("status") == "live"
-    ][:l4_sample]
+    l4_kind, l4_events = layer4_games(events, l4_sample)
 
     gm_cache: dict = {}
 
@@ -452,6 +511,7 @@ def build_four_layer_receipt(
         },
         "layer4_market_completeness": {
             **_counts(l4, ("complete", "incomplete", "endpoint_failed"), len(l4_events)),
+            "games": l4_kind,
             "missing_sections": dict(
                 Counter(s for r in l4_rows for s in r["missing_sections"])
             ),
@@ -665,7 +725,8 @@ def run_self_check(sport: str | None = None, as_json: bool = False) -> dict:
          ("linked", "unlinked", "mislinked", "endpoint_failed")),
         ("LAYER 3 — RELATED FUTURES", "layer3_futures_surfacing",
          ("complete", "missing", "leak", "endpoint_failed")),
-        ("LAYER 4 — MARKET COMPLETENESS (live only)", "layer4_market_completeness",
+        (f"LAYER 4 — MARKET COMPLETENESS ({receipt['layer4_market_completeness']['games']})",
+         "layer4_market_completeness",
          ("complete", "incomplete", "endpoint_failed")),
     ):
         layer = receipt[key]
@@ -1069,6 +1130,13 @@ def main():
     # so the override never reached `api_get`.
     API_BASE = args.api_base
 
+    try:
+        _run(args, parser)
+    except NoGamesInFeed as exc:
+        sys.exit(f"Nothing measured: {exc}")
+
+
+def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if args.self_check:
         run_self_check(args.sport, as_json=args.json)
     elif args.layer2_only:

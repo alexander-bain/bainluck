@@ -6367,7 +6367,8 @@ class LiveBlendRefresher:
         from app.utils.live_blend import MarketOutcomes
         from app.utils.content_understanding import CONTENT_UNDERSTANDING_KEY
         from app.utils.prediction_market_matching import (
-            COMBAT_FIGHT_WINNER_PREFIXES, TENNIS_MATCH_WINNER_PREFIXES,
+            COMBAT_FIGHT_WINNER_PREFIXES, OTHER_MATCH_WINNER_PREFIXES,
+            TENNIS_MATCH_WINNER_PREFIXES,
         )
 
         # One fresh statement snapshot of graph, admission and quotes. No ORM
@@ -6386,6 +6387,7 @@ class LiveBlendRefresher:
                     prefix.endswith("game"),
                     prefix.in_(sorted(
                         COMBAT_FIGHT_WINNER_PREFIXES | TENNIS_MATCH_WINNER_PREFIXES
+                        | OTHER_MATCH_WINNER_PREFIXES
                     )),
                 ),
             )

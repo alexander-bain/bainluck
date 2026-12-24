@@ -9,6 +9,7 @@ import { SkeletonGrid } from "@/components/SkeletonCard";
 import ErrorMessage from "@/components/ErrorMessage";
 import { FailedReadNotice } from "@/components/FailedReadNotice";
 import { gridCellsToProgression } from "@/lib/gridCellState";
+import { gridSlugToSportKey } from "@/lib/gridSlug";
 import { conferenceSectionHeadings } from "@/lib/playoffConferenceSections";
 import { formatMovementPointsLikeSentence } from "@/lib/probabilityDisplay";
 import { PROBABILITY_SOURCE_LIST } from "@/lib/probabilitySourceCopy";
@@ -93,7 +94,11 @@ function teamsToProgression(
   });
 
   return {
-    sport: sportLabel,
+    // #11492: the table links each team name from `sport`, and the link
+    // builder is keyed on sport keys. `sportLabel` is the grid's slug ("mlb"),
+    // which it cannot read, so no team name on any grid was a link. Golf has
+    // no sport key and keeps "golf", which the table reads for its own layout.
+    sport: gridSlugToSportKey(sportLabel) ?? sportLabel,
     tournament_name: tournamentName,
     stages,
     participants,

@@ -252,20 +252,25 @@ export default function CalibrationPage() {
   // sample the real outcomes inside it (reader-trust: verify any bucket yourself).
   const [drillIn, setDrillIn] = useState<DrillInState | null>(null);
   const openDrillIn = async (source: string, bucketLabel: string, bucketIdx: number) => {
-    setDrillIn({ source, bucketLabel, bucketIdx, loading: true, error: false, examples: [] });
+    const asked: DrillInState = { source, bucketLabel, bucketIdx, loading: true, error: false, examples: [] };
+    setDrillIn(asked);
+    // #11527: an answer belongs to the tap that asked for it. A tap that stalled
+    // must not put its error line over the point the reader tapped next, nor
+    // open a box they have closed.
+    const settle = (next: DrillInState) => setDrillIn(current => (current === asked ? next : current));
     try {
       // The API's `well_traded` flag is a wire contract with the backend and is
       // not renamed here; what it selects is the same `price_moved !== false`
       // cohort this page shows.
       const res = await fetchCalibrationExamples(source, bucketIdx, !includeNeverMoved);
-      setDrillIn({
+      settle({
         source, bucketLabel, bucketIdx,
         loading: false, error: false,
         examples: res.examples, note: res.note ?? null,
         sampling: res.sampling ?? null,
       });
     } catch {
-      setDrillIn({ source, bucketLabel, bucketIdx, loading: false, error: true, examples: [] });
+      settle({ source, bucketLabel, bucketIdx, loading: false, error: true, examples: [] });
     }
   };
 

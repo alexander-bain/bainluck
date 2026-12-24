@@ -705,7 +705,15 @@ def _draft_item_to_duel_card(
     item_key = str(item.get("item_key") or "").strip()
     if not item_key:
         return None
-    title = str(card.get("headline") or card.get("title") or "").strip()
+    raw_headline = str(card.get("headline") or "").strip()
+    raw_title = str(card.get("title") or "").strip()
+    raw_subtitle = str(card.get("subtitle") or "").strip()
+    if raw_headline:
+        title = raw_headline
+        subtitle = raw_title or raw_subtitle or None
+    else:
+        title = raw_title
+        subtitle = raw_subtitle or None
     if not title:
         return None
     raw_rows = list(card.get("preview_rows") or [])
@@ -754,12 +762,12 @@ def _draft_item_to_duel_card(
         kind = "binary"
     else:
         kind = "multi"
-    category = str(card.get("category") or "Discover").strip()[:40]
-    date_line = str(card.get("date_line") or "Open market").strip()[:40]
-    footer_note = str(card.get("footer_note") or "").strip()[:400] or None
-    return {
+    category = str(card.get("category") or "Discover").strip()[:60]
+    date_line = str(card.get("date_line") or "Open market").strip()[:80]
+    footer_note = str(card.get("footer_note") or "").strip()[:600] or None
+    record: dict[str, Any] = {
         "id": _draft_card_id(batch_id, item_key),
-        "title": title[:160],
+        "title": title[:500],
         "category": category,
         "date_line": date_line,
         "kind": kind,
@@ -768,6 +776,9 @@ def _draft_item_to_duel_card(
         "draft_batch_id": batch_id,
         "draft_item_key": item_key,
     }
+    if subtitle:
+        record["subtitle"] = subtitle[:700]
+    return record
 
 
 def _build_card_record_from_market(
@@ -887,7 +898,7 @@ def _build_card_record_from_market(
 
 def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
     """Ensure NO probabilities leave the server before the player guesses."""
-    return {
+    payload: dict[str, Any] = {
         "id": int(card["id"]),
         "title": str(card["title"]),
         "category": str(card["category"]),
@@ -902,6 +913,10 @@ def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
             for idx, opt in enumerate(card["options"])
         ],
     }
+    subtitle = str(card.get("subtitle") or "").strip()
+    if subtitle:
+        payload["subtitle"] = subtitle
+    return payload
 
 
 async def _load_staged_draft_cards(
@@ -1521,15 +1536,467 @@ def _extract_non_arena_grade_refs(
                     direct_ids.add(int(m_id))
 
 
+async def _collect_non_arena_practice_exclusions(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    excluded_ids: set[int],
+    excluded_titles: set[str],
+) -> set[tuple[str, str]]:
+    """Collect per-grader non-Arena Practice exclusions including venue keys and Fun pairs.
+
+    Strictly for Practice exclusion — never converts a pair judgment into single grades.
+    """
+    non_arena_res = await db.execute(
+        select(RankingGrade.item_key, RankingGrade.served_card_json).where(
+            RankingGrade.surface != TASTE_ARENA_SURFACE,
+            RankingGrade.grader == f"user:{int(user_id)}",
+        )
+    )
+    venue_ext_pairs: set[tuple[str, str]] = set()
+    fun_pair_keys: list[str] = []
+    for key, served in non_arena_res.all():
+        raw_key = str(key or "").strip()
+        if raw_key.startswith("fun-"):
+            fun_pair_keys.append(raw_key)
+        _extract_non_arena_grade_refs(
+            key, served, excluded_ids, venue_ext_pairs, excluded_titles
+        )
+    if fun_pair_keys:
+        # Resolve hashed Fun-pair keys back to stable (venue, external_id)
+        # member identities strictly for Practice exclusion so venue title
+        # refreshes never reopen a previously judged pair or its members.
+        _singles, manifest_pairs = fun_manifest()
+        pair_key_map = {
+            fun_item_key(left, right): (left, right) for left, right in manifest_pairs
+        }
+        for fp_key in fun_pair_keys:
+            matched_pair = pair_key_map.get(fp_key)
+            if matched_pair is None:
+                continue
+            left, right = matched_pair
+            venue_ext_pairs.add((str(left[0]).strip().lower(), str(left[1]).strip()))
+            venue_ext_pairs.add((str(right[0]).strip().lower(), str(right[1]).strip()))
+    if venue_ext_pairs:
+        fm_res = await db.execute(
+            select(FuturesMarket.id, FuturesMarket.name).where(
+                tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(
+                    sorted(venue_ext_pairs)
+                )
+            )
+        )
+        for fm_id, fm_name in fm_res.all():
+            if fm_id is not None:
+                excluded_ids.add(int(fm_id))
+            _collect_title_key(fm_name, excluded_titles)
+    return venue_ext_pairs
+
+
+def _normalize_offer_request_key(value: Optional[str]) -> Optional[str]:
+    """Normalize an optional client request key for idempotent offer recovery."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return None
+    return text[:80]
+
+
+def dealt_draft_keys(profile: dict[str, Any], batch_id: str) -> tuple[set[str], bool]:
+    """Item keys of one draft set that this profile was ever dealt (#16355).
+
+    The flag is False when the list has reached its limit, so an older deal may
+    have dropped off the end.
+    """
+    offered = profile.get("offered_draft_keys")
+    offered = offered if isinstance(offered, list) else []
+    found = {str(k) for k in offered}
+    served = profile.get("served_duels")
+    for offer in served.values() if isinstance(served, dict) else ():
+        if isinstance(offer, dict):
+            _collect_draft_key_from_card(offer.get("card_a"), found)
+            _collect_draft_key_from_card(offer.get("card_b"), found)
+    last_turn = profile.get("last_turn")
+    if isinstance(last_turn, dict):
+        _collect_draft_key_from_card(last_turn.get("card_a_full"), found)
+        _collect_draft_key_from_card(last_turn.get("card_b_full"), found)
+    prefix = f"{batch_id}:"
+    return (
+        {k.removeprefix(prefix) for k in found if k.startswith(prefix)},
+        len(offered) < _MAX_OFFERED_DRAFT_KEYS,
+    )
+
+
+async def _record_offer_first_shown(
+    db: AsyncSession, *, user_id: int, card_a: dict[str, Any], card_b: dict[str, Any]
+) -> None:
+    """Stamp the first time each staged draft in an offer is shown (#16355).
+
+    It is the inbox's own write-once record, so whichever place shows a card
+    first sets the time, and offering the same pair again never moves it. If the
+    record cannot be written the pair is not sent: a card shown with no time
+    could later look as if it had been sealed before its first look. The offer
+    is already saved, so asking again with the same key returns this pair.
+    """
+    keys_by_batch: dict[str, list[str]] = {}
+    for card in (card_a, card_b):
+        bid = str(card.get("draft_batch_id") or "").strip()
+        ik = str(card.get("draft_item_key") or "").strip()
+        if bid and ik:
+            keys_by_batch.setdefault(bid, []).append(ik)
+    if not keys_by_batch:
+        return
+    from app.services import private_card_drafts as drafts_svc
+
+    try:
+        for bid, keys in keys_by_batch.items():
+            await drafts_svc._record_first_shown(
+                db, int(user_id), bid, keys, in_arena=True
+            )
+    except Exception as exc:  # noqa: BLE001 — private detail stays out of the reply
+        logger.warning("taste_arena first-shown write failed: %s", type(exc).__name__)
+        raise DurableWriteError("Could not save Taste Arena duel offer") from exc
+
+
+_WAVE_COUNT_KEYS = (
+    "completed_cards",
+    "answered_cards",
+    "offered_unanswered_cards",
+    "unpaired_cards",
+    "total_cards",
+    "remaining_cards",
+)
+
+
+async def _wave_counts_now(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    level: str,
+    profile: dict[str, Any],
+    deck: dict[str, Any],
+    pair_ids: set[int],
+    pair_draft_keys: set[str],
+) -> dict[str, Any]:
+    """The wave's progress today, for a pair dealt earlier that comes back (#16313).
+
+    Cards answered elsewhere since then are counted. The pair itself counts as
+    open, as it did when it was dealt. Empty when the wave cannot be read or has
+    moved on, and the pair then keeps the counts it was dealt with.
+    """
+    seen_ids = {
+        int(raw)
+        for name in ("seen_card_ids", "offered_card_ids")
+        for raw in profile.get(name) or []
+        if str(raw).isdigit()
+    }
+    offered = {str(key) for key in profile.get("offered_draft_keys") or []}
+    _cards, now = await _load_staged_draft_cards(
+        db,
+        user_id=user_id,
+        level=level,
+        seen_ids=seen_ids - pair_ids,
+        prior_offered_draft_keys=offered - pair_draft_keys,
+    )
+    if now is None or now.get("wave_label") != deck.get("wave_label"):
+        return {}
+    return {key: now[key] for key in _WAVE_COUNT_KEYS}
+
+
+async def _find_recoverable_offer(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    level: str,
+    profile: dict[str, Any],
+    req_key: str,
+    free_play: bool,
+) -> Optional[dict[str, Any]]:
+    """Recover an unanswered, unwithheld offer matching ``req_key`` for this grader.
+
+    Fail-closed: returns ``None`` if the offer was already saved (in ``last_turn``
+    or ``RankingGrade``), if either card was answered/withheld in Arena or Classic,
+    if a staged batch was archived/removed, or if any verification read fails.
+    """
+    served_duels = profile.get("served_duels")
+    if not isinstance(served_duels, dict) or not served_duels:
+        return None
+    candidate_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for raw_id in reversed(profile.get("served_duel_order") or []):
+        did = str(raw_id)
+        if did in served_duels and did not in seen_ids:
+            candidate_ids.append(did)
+            seen_ids.add(did)
+    for raw_id in served_duels:
+        did = str(raw_id)
+        if did not in seen_ids:
+            candidate_ids.append(did)
+            seen_ids.add(did)
+
+    matched_id: Optional[str] = None
+    matched_offer: Optional[dict[str, Any]] = None
+    for did in candidate_ids:
+        offer = served_duels.get(did)
+        if not isinstance(offer, dict):
+            continue
+        if offer.get("client_request_id") != req_key:
+            continue
+        offer_free_play = (
+            bool(offer["requested_free_play"])
+            if "requested_free_play" in offer
+            else bool(offer.get("is_practice", False))
+        )
+        if offer_free_play != bool(free_play):
+            continue
+        matched_id = did
+        matched_offer = offer
+        break
+    if matched_id is None or matched_offer is None:
+        return None
+
+    card_a = matched_offer.get("card_a")
+    card_b = matched_offer.get("card_b")
+    if not isinstance(card_a, dict) or not isinstance(card_b, dict):
+        return None
+    try:
+        card_a_id = int(card_a.get("id", -1))
+        card_b_id = int(card_b.get("id", -1))
+    except (TypeError, ValueError):
+        return None
+    if card_a_id <= 0 or card_b_id <= 0:
+        return None
+
+    last_turn = profile.get("last_turn")
+    if isinstance(last_turn, dict) and str(last_turn.get("duel_id") or "") == matched_id:
+        return None
+
+    try:
+        uid = int(user_id)
+        existing_row = await _find_existing_grade_row(db, duel_id=matched_id, user_id=uid)
+        if existing_row is not None:
+            return None
+
+        target_cids = {card_a_id, card_b_id}
+        target_draft_keys: set[str] = set()
+        staged_batch_to_keys: dict[str, set[str]] = {}
+        for side_card in (card_a, card_b):
+            bid = str(side_card.get("draft_batch_id") or "").strip()
+            ik = str(side_card.get("draft_item_key") or "").strip()
+            if bid and ik:
+                target_draft_keys.add(f"{bid}:{ik}")
+                staged_batch_to_keys.setdefault(bid, set()).add(ik)
+
+        a_res = await db.execute(
+            select(RankingGrade.item_key, RankingGrade.served_card_json).where(
+                RankingGrade.surface == TASTE_ARENA_SURFACE
+            )
+        )
+        for item_key, served in a_res.all():
+            include_row = False
+            if not isinstance(served, dict) or served.get("user_id") is None:
+                include_row = True
+            else:
+                try:
+                    if int(served["user_id"]) == uid:
+                        include_row = True
+                except (TypeError, ValueError):
+                    include_row = True
+            if not include_row:
+                continue
+            if item_key:
+                for part in str(item_key).split(":"):
+                    if part.isdigit() and int(part) in target_cids:
+                        return None
+            if isinstance(served, dict):
+                for cid_key in ("card_a_id", "card_b_id"):
+                    raw_cid = served.get(cid_key)
+                    if not isinstance(raw_cid, bool) and (
+                        isinstance(raw_cid, int)
+                        or (isinstance(raw_cid, str) and raw_cid.isdigit())
+                    ):
+                        if int(raw_cid) in target_cids:
+                            return None
+                for b_key, k_key in (
+                    ("draft_batch_a", "draft_key_a"),
+                    ("draft_batch_b", "draft_key_b"),
+                ):
+                    b_val = str(served.get(b_key) or "").strip()
+                    k_val = str(served.get(k_key) or "").strip()
+                    if b_val and k_val and f"{b_val}:{k_val}" in target_draft_keys:
+                        return None
+
+        deck_mode = str(matched_offer.get("deck_mode") or "live_pool")
+        if staged_batch_to_keys or deck_mode == "staged_wave":
+            from app.services import private_card_drafts as drafts_svc
+
+            owner_grader_tag = f"user:{uid}"
+            if staged_batch_to_keys:
+                g_res = await db.execute(
+                    select(
+                        RankingGrade.slate_id,
+                        RankingGrade.item_key,
+                        RankingGrade.grader,
+                    ).where(
+                        RankingGrade.surface == drafts_svc.SURFACE,
+                        RankingGrade.slate_id.in_(sorted(staged_batch_to_keys)),
+                    )
+                )
+                for slate_id, item_key, grader in g_res.all():
+                    sb = str(slate_id or "")
+                    ik = str(item_key or "").strip()
+                    if sb not in staged_batch_to_keys or ik not in staged_batch_to_keys[sb]:
+                        continue
+                    grader_str = str(grader or "").strip()
+                    if (
+                        grader_str == owner_grader_tag
+                        or not grader_str
+                        or not grader_str.startswith("user:")
+                    ):
+                        return None
+
+            if deck_mode == "staged_wave":
+                if (
+                    str(level or "").strip().lower() != "owner"
+                    or uid <= 0
+                    or not drafts_svc.designated(uid)
+                    or len(staged_batch_to_keys) == 0
+                ):
+                    return None
+                batches_identity = drafts_svc._identity(uid)
+                batches_res = await read_snapshot(
+                    db,
+                    batches_identity,
+                    expected_version=drafts_svc.VERSION,
+                    max_age_s=float("inf"),
+                )
+                if (
+                    batches_res.missing
+                    or not batches_res.ok
+                    or batches_res.envelope is None
+                    or batches_res.envelope.identity != batches_identity
+                    or not isinstance(batches_res.envelope.payload, dict)
+                ):
+                    return None
+                batches = batches_res.envelope.payload
+                archive_identity = drafts_svc._archive_identity(uid)
+                arch_res = await read_snapshot(
+                    db,
+                    archive_identity,
+                    expected_version=drafts_svc.ARCHIVE_VERSION,
+                    max_age_s=float("inf"),
+                )
+                if arch_res.missing:
+                    archived_keys: set[str] = set()
+                elif (
+                    arch_res.ok
+                    and arch_res.envelope is not None
+                    and arch_res.envelope.identity == archive_identity
+                    and isinstance(arch_res.envelope.payload, dict)
+                    and isinstance(arch_res.envelope.payload.get("archived"), dict)
+                ):
+                    archived_keys = {str(k) for k in arch_res.envelope.payload["archived"]}
+                else:
+                    return None
+                for bid in staged_batch_to_keys:
+                    if bid in archived_keys or not isinstance(batches.get(bid), list):
+                        return None
+        else:
+            target_title_keys = {
+                tk
+                for tk in (
+                    _normalize_arena_title_key(card_a.get("title")),
+                    _normalize_arena_title_key(card_b.get("title")),
+                )
+                if tk
+            }
+            target_venue_ext: set[tuple[str, str]] = set()
+            for side_card in (card_a, card_b):
+                c_src = str(side_card.get("source") or side_card.get("venue") or "").strip().lower()
+                c_ext = str(side_card.get("external_id") or "").strip()
+                if c_src and c_ext:
+                    target_venue_ext.add((c_src, c_ext))
+            excluded_ids: set[int] = set()
+            excluded_titles: set[str] = set()
+            excluded_venue_ext = await _collect_non_arena_practice_exclusions(
+                db,
+                user_id=uid,
+                excluded_ids=excluded_ids,
+                excluded_titles=excluded_titles,
+            )
+            if excluded_ids:
+                names_res = await db.execute(
+                    select(FuturesMarket.name).where(
+                        FuturesMarket.id.in_(sorted(excluded_ids))
+                    )
+                )
+                for (fm_name,) in names_res.all():
+                    _collect_title_key(fm_name, excluded_titles)
+            if not target_cids.isdisjoint(excluded_ids):
+                return None
+            if target_title_keys and not target_title_keys.isdisjoint(excluded_titles):
+                return None
+            if target_venue_ext and not target_venue_ext.isdisjoint(excluded_venue_ext):
+                return None
+    except Exception:  # noqa: BLE001 — fail closed so saved/unverifiable offers never replay
+        return None
+
+    # An offer saved before first looks were kept may already have been on screen,
+    # so bringing it back must not pass for its first look (#16355).
+    if matched_offer.get("first_shown_kept") is True:
+        await _record_offer_first_shown(
+            db, user_id=user_id, card_a=card_a, card_b=card_b
+        )
+    is_practice = bool(matched_offer.get("is_practice", False))
+    _store_pending_duel(
+        matched_id,
+        {
+            "card_a": deepcopy(card_a),
+            "card_b": deepcopy(card_b),
+            "is_check": bool(matched_offer.get("is_check", False)),
+            "deck_mode": str(matched_offer.get("deck_mode") or "live_pool"),
+            "is_practice": is_practice,
+            "user_id": int(user_id),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    response: dict[str, Any] = {
+        "duel_id": matched_id,
+        "card_a": _strip_odds_for_client(card_a),
+        "card_b": _strip_odds_for_client(card_b),
+    }
+    deck = matched_offer.get("deck")
+    if isinstance(deck, dict):
+        response["deck"] = deepcopy(deck)
+        if deck_mode == "staged_wave":
+            response["deck"].update(
+                await _wave_counts_now(
+                    db,
+                    user_id=uid,
+                    level=level,
+                    profile=profile,
+                    deck=deck,
+                    pair_ids=target_cids,
+                    pair_draft_keys=target_draft_keys,
+                )
+            )
+    return response
+
+
 async def build_next_duel(
     db: AsyncSession,
     *,
     user_id: int,
     level: str = "labeler",
     free_play: bool = False,
+    client_request_id: Optional[str] = None,
 ) -> dict[str, Any]:
     day = today_pt_str()
+    req_key = _normalize_offer_request_key(client_request_id)
     eligibility_known = True
+    pre_profile: Optional[dict[str, Any]] = None
     profile_seen: set[int] = set()
     seen_title_keys: set[str] = set()
     prior_offered_draft_keys: set[str] = set()
@@ -1574,6 +2041,18 @@ async def build_next_duel(
     except Exception:  # noqa: BLE001 — fail closed for private staged drafts and practice pool
         eligibility_known = False
 
+    if req_key and eligibility_known and isinstance(pre_profile, dict):
+        recovered = await _find_recoverable_offer(
+            db,
+            user_id=user_id,
+            level=level,
+            profile=pre_profile,
+            req_key=req_key,
+            free_play=free_play,
+        )
+        if recovered is not None:
+            return recovered
+
     graded_ids: set[int] = set(profile_seen)
     try:
         res = await db.execute(
@@ -1609,48 +2088,12 @@ async def build_next_duel(
                 _collect_title_key(served.get("card_a_title"), seen_title_keys)
                 _collect_title_key(served.get("card_b_title"), seen_title_keys)
 
-        non_arena_res = await db.execute(
-            select(RankingGrade.item_key, RankingGrade.served_card_json).where(
-                RankingGrade.surface != TASTE_ARENA_SURFACE,
-                RankingGrade.grader == f"user:{int(user_id)}",
-            )
+        await _collect_non_arena_practice_exclusions(
+            db,
+            user_id=user_id,
+            excluded_ids=graded_ids,
+            excluded_titles=seen_title_keys,
         )
-        venue_ext_pairs: set[tuple[str, str]] = set()
-        fun_pair_keys: list[str] = []
-        for key, served in non_arena_res.all():
-            raw_key = str(key or "").strip()
-            if raw_key.startswith("fun-"):
-                fun_pair_keys.append(raw_key)
-            _extract_non_arena_grade_refs(
-                key, served, graded_ids, venue_ext_pairs, seen_title_keys
-            )
-        if fun_pair_keys:
-            # Resolve hashed Fun-pair keys back to stable (venue, external_id)
-            # member identities strictly for Practice exclusion so venue title
-            # refreshes never reopen a previously judged pair or its members.
-            _singles, manifest_pairs = fun_manifest()
-            pair_key_map = {
-                fun_item_key(left, right): (left, right) for left, right in manifest_pairs
-            }
-            for fp_key in fun_pair_keys:
-                matched_pair = pair_key_map.get(fp_key)
-                if matched_pair is None:
-                    continue
-                left, right = matched_pair
-                venue_ext_pairs.add((str(left[0]).strip().lower(), str(left[1]).strip()))
-                venue_ext_pairs.add((str(right[0]).strip().lower(), str(right[1]).strip()))
-        if venue_ext_pairs:
-            fm_res = await db.execute(
-                select(FuturesMarket.id, FuturesMarket.name).where(
-                    tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(
-                        sorted(venue_ext_pairs)
-                    )
-                )
-            )
-            for fm_id, fm_name in fm_res.all():
-                if fm_id is not None:
-                    graded_ids.add(int(fm_id))
-                _collect_title_key(fm_name, seen_title_keys)
 
         if graded_ids:
             names_res = await db.execute(
@@ -1742,19 +2185,35 @@ async def build_next_duel(
     # durable registration cannot persist safely.
     deck_mode = str((deck_meta or {}).get("mode") or "live_pool")
     is_practice = bool(free_play or deck_mode == "live_pool")
-    compact_offer = {
+    compact_offer: dict[str, Any] = {
         "card_a": deepcopy(card_a),
         "card_b": deepcopy(card_b),
         "is_check": bool(is_check),
         "deck_mode": deck_mode,
         "is_practice": is_practice,
+        "requested_free_play": bool(free_play),
+        "deck": deepcopy(deck_meta),
+        "first_shown_kept": True,
     }
+    if req_key:
+        compact_offer["client_request_id"] = req_key
     persisted = False
     async with _get_user_lock(user_id):
         for _attempt in range(_CAS_MAX_RETRIES):
             profile, expected_gen = await load_profile_with_generation(
                 db, user_id, today_str=day
             )
+            if req_key:
+                recovered_locked = await _find_recoverable_offer(
+                    db,
+                    user_id=user_id,
+                    level=level,
+                    profile=profile,
+                    req_key=req_key,
+                    free_play=free_play,
+                )
+                if recovered_locked is not None:
+                    return recovered_locked
             served_duels = dict(profile.get("served_duels") or {})
             raw_order = [
                 str(k)
@@ -1839,6 +2298,7 @@ async def build_next_duel(
             break
     if not persisted:
         raise DurableWriteError("Concurrent conflict while dealing duel; please retry")
+    await _record_offer_first_shown(db, user_id=user_id, card_a=card_a, card_b=card_b)
 
     _store_pending_duel(
         duel_id,
@@ -2175,6 +2635,26 @@ async def _find_existing_grade_row(
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+def _first_answered_at(existing_row: Any, now: datetime) -> Optional[str]:
+    """When this turn was first answered; a revision keeps it (#16355).
+
+    ``graded_at`` moves with every revision. A turn saved before this was kept
+    gives its ``graded_at`` only if it was never revised, and ``None`` otherwise.
+    """
+    if existing_row is None:
+        return now.isoformat()
+    prior = getattr(existing_row, "served_card_json", None)
+    prior = prior if isinstance(prior, dict) else {}
+    if prior.get("first_answered_at"):
+        return str(prior["first_answered_at"])
+    graded_at = getattr(existing_row, "graded_at", None)
+    if prior.get("revised") or not isinstance(graded_at, datetime):
+        return None
+    if graded_at.tzinfo is None:
+        graded_at = graded_at.replace(tzinfo=timezone.utc)
+    return graded_at.isoformat()
 
 
 async def undo_last_duel_turn(
@@ -2629,6 +3109,7 @@ async def submit_duel_turn(
                 "is_practice": turn_is_practice,
                 "earned_cents": original_earned_cents,
                 "revised": is_revision,
+                "first_answered_at": _first_answered_at(existing_row, now_dt),
             }
             if card_a.get("draft_batch_id"):
                 served_card_payload["draft_batch_a"] = str(card_a["draft_batch_id"])

@@ -1117,7 +1117,9 @@ def test_d5a_digest_and_market_moves_state_the_dated_move(monkeypatch) -> None:
 
 def test_d5b_d5c_an_undated_poll_delta_is_not_served_but_kalshi_is_unchanged(monkeypatch) -> None:
     """A DataGolf leg with a stored 0.05 and nothing banked is not a mover on
-    either surface; the same stored 0.05 on a Kalshi market is served as before."""
+    either surface; the same stored 0.05 on a Kalshi market is served as before in
+    the market moves. The morning email prints the site's movers list (#12652),
+    where a move of any venue needs a dated reading."""
     dg = {
         "tour": "pga", "market_type": "win", "market_tier": 1,
         "deltas": {JORDAN: 0.05},
@@ -1128,9 +1130,7 @@ def test_d5b_d5c_an_undated_poll_delta_is_not_served_but_kalshi_is_unchanged(mon
     asyncio.run(_reset_and_seed([dg, kalshi]))
 
     digest = asyncio.run(_digest())
-    names = {m["outcome"]: m["change"] for m in digest["movers"]}
-    assert "Matthew Jordan" not in names, digest["movers"]
-    assert abs(names["Player 2001"] - 0.05) < 1e-6, digest["movers"]
+    assert digest["movers"] == []
 
     moves = {i["outcome_name"]: i["change_24h"] for i in _market_moves(monkeypatch)}
     assert "Matthew Jordan" not in moves, moves
@@ -1138,7 +1138,7 @@ def test_d5b_d5c_an_undated_poll_delta_is_not_served_but_kalshi_is_unchanged(mon
 
 
 def _push(monkeypatch, seed):
-    """Run the REAL `_send_big_move_alerts` with FCM captured, one pinned user."""
+    """Run the REAL `_send_big_move_alerts` with FCM captured, one pinned user who asked for it."""
     import app.tasks.base as base_mod
     import app.tasks.push_notifications as push
 
@@ -1152,7 +1152,7 @@ def _push(monkeypatch, seed):
         engine = _engine()
         maker = async_sessionmaker(engine, expire_on_commit=False)
         async with maker() as session:
-            user = User()
+            user = User(push_preferences={"big_moves": True})
             session.add(user)
             await session.flush()
             for mid in market_ids.values():
@@ -1420,3 +1420,63 @@ def test_d5_snippet_angle_reads_the_dated_move(monkeypatch) -> None:
     assert seen.get("Matthew Jordan") is not None, seen
     assert abs(float(seen["Matthew Jordan"]) - 0.13) < 1e-6, seen
     assert abs(float(seen["Player 2001"]) - 0.05) < 1e-6, seen
+
+
+# ---------------------------------------------------------------------------
+# #13985: the same tournament, played again the next year
+# ---------------------------------------------------------------------------
+
+
+async def _fetch(sql: str) -> list:
+    from sqlalchemy import text
+
+    engine = _engine()
+    try:
+        async with engine.connect() as conn:
+            return (await conn.execute(text(sql))).all()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "writer, day", [("_poll_datagolf_markets", -2), ("_poll_datagolf_live", 1)]
+)
+def test_a_returning_tournament_is_stored_and_graded_beside_last_years(
+    monkeypatch, writer, day
+) -> None:
+    """On Postgres: the real unique id, real time zones, the settlement SQL.
+
+    `tests/test_datagolf_returning_tournament_13985.py` tells the story in full on
+    SQLite, and its made-up 2020 and 2021 tournaments are the ones played here."""
+    from tests import test_datagolf_returning_tournament_13985 as two_years
+
+    def poll(name, now, year, field):
+        schedule = [two_years._event(two_years.FIRST_DAY[year])]
+        two_years._poll(monkeypatch, None, name, now, schedule, field, db=_Ctx())
+
+    markets = "SELECT * FROM futures_markets WHERE external_id LIKE 'datagolf:pga:14:%'"
+    asyncio.run(_reset_and_seed([]))
+    poll("_poll_datagolf_markets", two_years._day(2020, 4, 7), 2020, {"A": 0.3, "B": 0.2})
+    final = two_years._day(2020, 4, 12, 23)
+    poll("_poll_datagolf_live", final, 2020, {"A": 1.0, "B": 0.0})
+    last_year = asyncio.run(_fetch(markets))
+    assert {row.status for row in last_year} == {"resolved"} and len(last_year) == 5
+
+    now = two_years.FIRST_DAY[2021] + timedelta(days=day)
+    for hour, chance in enumerate((0.4, 0.5)):
+        poll(writer, now + timedelta(hours=hour), 2021, {"A": 0.1, "B": chance})
+    assert asyncio.run(_fetch(markets)) == last_year
+    rows = asyncio.run(_fetch("SELECT external_id, status FROM futures_markets"))
+    assert {row.external_id for row in rows if row.status == "open"} == {
+        *two_years._ids(2021)
+    }
+    assert len(rows) == 10
+
+    two_years._settle(monkeypatch, _Ctx())
+    assert [
+        row for row in asyncio.run(_fetch(two_years.GRADES)) if row[0] == two_years.DATED
+    ] == []
+    over = two_years._day(2021, 4, 12, 1)
+    poll("_poll_datagolf_live", over, 2021, {"A": 0.0, "B": 1.0})
+    two_years._settle(monkeypatch, _Ctx())
+    assert sorted(asyncio.run(_fetch(two_years.GRADES))) == two_years.SETTLED
