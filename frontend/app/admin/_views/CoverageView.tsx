@@ -1,15 +1,36 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import useSWR from "swr";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { FUN_CHOICE, FUN_SURFACE } from "@/components/admin/FunChoice";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
-import { batchesPath, type InboxSlot } from "@/lib/ranking/unifiedLabelSession";
+import {
+  OTHER_GRADING_PROBE_TIMEOUT_MS,
+  loadWaitingAdminGradingRows,
+  type OtherGradingRow,
+} from "@/lib/ranking/otherGradingInbox373";
+import {
+  GRADER_NAME_STORAGE_KEY,
+  batchesPath,
+  type InboxSlot,
+} from "@/lib/ranking/unifiedLabelSession";
+import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
+import { sanitizeSearchEvalItems, type SearchEvalBatchResponse } from "@/lib/searchEval";
 import PageHeader from "@/components/admin/PageHeader";
 import PickResults from "@/components/admin/PickResults";
+
+const KNOWN_LINK_META: Record<string, { title: string; href: string }> = {
+  morning: { title: "Morning card grade", href: "/grade?morning=1" },
+  pair: { title: "Side-by-side pairs", href: "/grade/pair" },
+  groupings: { title: "Groupings", href: "/grade/groupings" },
+  scout: { title: "Scout", href: "/grade/scout" },
+  "sets-v2": { title: "Sets blind 40", href: "/grade/sets-v2" },
+  "size-pairs": { title: "Size pairs", href: "/grade/size-pairs" },
+  searches: { title: "Searches", href: "/grade/search" },
+};
 
 interface LabelBatchRow {
   batch_id: string;
@@ -28,17 +49,142 @@ interface LabelBatchesAnswer {
 }
 
 function YourGradingQueue() {
-  const { secret, mode, accessLevel } = useAdminAuth();
+  const { secret, mode, accessLevel, email, displayName } = useAdminAuth();
   const isOwner = accessLevel === "owner";
+  const isAdminOrOwner = accessLevel === "admin" || isOwner;
   const isAccountLabeler = mode === "account";
   const canCompare = isAccountLabeler && isOwner;
   const canReviewDiscover = isAccountLabeler && isOwner && Boolean(secret);
+
+  const [searchEvalCounts, setSearchEvalCounts] = useState<{
+    total: number;
+    graded: number;
+    held: number;
+  } | null>(null);
+  const [searchEvalSettled, setSearchEvalSettled] = useState(
+    () => !(isOwner && Boolean(secret)),
+  );
+  const [searchEvalFailed, setSearchEvalFailed] = useState(false);
+
+  const [otherGradingRows, setOtherGradingRows] = useState<OtherGradingRow[]>([]);
+  const [otherGradingSettled, setOtherGradingSettled] = useState(
+    () => !(isAdminOrOwner && Boolean(secret)),
+  );
+  const [otherGradingFailedCount, setOtherGradingFailedCount] = useState(0);
+
+  useEffect(() => {
+    if (!isOwner || !secret) {
+      setSearchEvalCounts(null);
+      setSearchEvalFailed(false);
+      setSearchEvalSettled(true);
+      return;
+    }
+    let cancelled = false;
+    let settled = false;
+    setSearchEvalSettled(false);
+    setSearchEvalFailed(false);
+    const timer = setTimeout(() => {
+      if (cancelled || settled) return;
+      settled = true;
+      setSearchEvalFailed(true);
+      setSearchEvalSettled(true);
+    }, OTHER_GRADING_PROBE_TIMEOUT_MS);
+
+    adminFetchJSON<SearchEvalBatchResponse>("/api/admin/ranking/search-eval", secret)
+      .then((res) => {
+        if (cancelled || settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (
+          Number.isSafeInteger(res?.total) &&
+          res.total > 0 &&
+          Number.isSafeInteger(res.graded) &&
+          res.graded >= 0 &&
+          res.graded <= res.total
+        ) {
+          const { items, refusedQueryCount } = sanitizeSearchEvalItems(res.items);
+          const held =
+            refusedQueryCount +
+            items.filter((item) => !item.cards.length && (item.refusedCardCount ?? 0) > 0).length;
+          setSearchEvalCounts({ total: res.total, graded: res.graded, held });
+        } else {
+          setSearchEvalCounts(null);
+        }
+        setSearchEvalSettled(true);
+      })
+      .catch(() => {
+        if (cancelled || settled) return;
+        settled = true;
+        clearTimeout(timer);
+        setSearchEvalCounts(null);
+        setSearchEvalFailed(true);
+        setSearchEvalSettled(true);
+      });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOwner, secret]);
+
+  useEffect(() => {
+    if (!isAdminOrOwner || !secret) {
+      setOtherGradingRows([]);
+      setOtherGradingFailedCount(0);
+      setOtherGradingSettled(true);
+      return;
+    }
+    let cancelled = false;
+    setOtherGradingSettled(false);
+    setOtherGradingFailedCount(0);
+    let storedName = "";
+    try {
+      storedName = localStorage.getItem(GRADER_NAME_STORAGE_KEY) || "";
+    } catch {
+      storedName = "";
+    }
+    const probeName = resolveWhoIsGrading({
+      mode,
+      displayName,
+      email,
+      storedName,
+      fallbackName: "Helper",
+    });
+    void loadWaitingAdminGradingRows(secret, accessLevel, probeName, undefined, {
+      mode,
+      accessLevel,
+      email,
+    }).then((res) => {
+      if (cancelled) return;
+      setOtherGradingRows(res.rows);
+      setOtherGradingFailedCount(res.failedCount);
+      setOtherGradingSettled(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdminOrOwner, accessLevel, secret, mode, displayName, email]);
+
+  const searchHeld = isOwner ? searchEvalCounts?.held ?? 0 : 0;
+  const searchRemaining =
+    isOwner && searchEvalCounts
+      ? Math.max(0, searchEvalCounts.total - searchEvalCounts.graded - searchHeld)
+      : null;
+  const links = otherGradingRows.map(({ id, remaining }) => ({ id, remaining }));
+  if (searchRemaining !== null && (searchRemaining > 0 || searchHeld === 0)) {
+    links.push({ id: "searches", remaining: searchRemaining });
+  }
+  const query = new URLSearchParams();
+  const waitingLinks = links.filter((row) => row.remaining !== 0).map((row) => row.id);
+  const finishedLinks = links.filter((row) => row.remaining === 0).map((row) => row.id);
+  if (canCompare) query.set("fun_compare", "1");
+  if (waitingLinks.length) query.set("waiting_links", waitingLinks.join(","));
+  if (finishedLinks.length) query.set("finished_links", finishedLinks.join(","));
   const listPath =
-    batchesPath(isAccountLabeler) +
-    (isAccountLabeler && canCompare ? "&fun_compare=1" : "");
+    batchesPath(isAccountLabeler) + (isAccountLabeler && query.size ? `&${query}` : "");
+  const linksReady = otherGradingSettled && searchEvalSettled;
 
   const { data, error, isLoading } = useSWR<LabelBatchesAnswer>(
-    secret ? ["your-grading-queue", secret, listPath] : null,
+    secret && linksReady ? ["your-grading-queue", secret, listPath] : null,
     () => adminFetchJSON<LabelBatchesAnswer>(listPath, secret),
   );
 
@@ -63,7 +209,13 @@ function YourGradingQueue() {
       id.startsWith("label-triage-daily-"));
 
   const byId = new Map(batches.map((b) => [b.batch_id, b]));
+  const otherById = new Map(otherGradingRows.map((row) => [row.id, row]));
   const remaining = new Map<string, number>();
+  for (const row of links) {
+    if (typeof row.remaining === "number") {
+      remaining.set(row.id, Math.max(0, row.remaining));
+    }
+  }
   for (const b of batches) {
     remaining.set(b.batch_id, Math.max(0, (b.total_items ?? 0) - (b.completed_count ?? 0)));
   }
@@ -73,28 +225,54 @@ function YourGradingQueue() {
   if (discoverSlot?.title && typeof discoverSlot.finished === "boolean") {
     remaining.set("discover", discoverSlot.finished ? 0 : 1);
   }
+  for (const slot of inboxOrder ?? []) {
+    if (
+      !byId.has(slot.id) &&
+      slot.id !== "discover" &&
+      !slot.record_only &&
+      KNOWN_LINK_META[slot.id] &&
+      !remaining.has(slot.id) &&
+      (slot.start_here || slot.finished === false)
+    ) {
+      remaining.set(slot.id, 1);
+    }
+  }
   const order: Array<Pick<InboxSlot, "id" | "title" | "finished"> & { record_only?: boolean; start_here?: boolean }> =
-    inboxOrder ??
-    batches.map((b) => ({
-      id: b.batch_id,
-      record_only: b.record_only,
-      start_here: b.start_here,
-    }));
+    inboxOrder ?? [
+      ...batches.map((b) => ({
+        id: b.batch_id,
+        record_only: b.record_only,
+        start_here: b.start_here,
+      })),
+      ...links.map((row) => ({
+        id: row.id,
+        record_only: false,
+        start_here: false,
+      })),
+    ];
   const visible = order.filter((slot) => remaining.has(slot.id));
   const unfinished = visible.filter(
     (slot) => !slot.record_only && (remaining.get(slot.id) ?? 0) !== 0,
   );
   const waitingRows = unfinished.filter((slot) => !isSecondary(slot.id));
   const optionalRows = unfinished.filter((slot) => isSecondary(slot.id));
+  const probeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
+  const queueChecking = !linksReady || isLoading;
 
   const statusText =
     waitingRows.length > 0
-      ? waitingRows.length === 1 && waitingRows[0].id === "discover"
-        ? "1 review waiting"
-        : `${waitingRows.length} ${waitingRows.length === 1 ? "batch" : "batches"} waiting`
+      ? waitingRows.length === 1
+        ? byId.has(waitingRows[0].id)
+          ? "1 batch waiting"
+          : "1 review waiting"
+        : waitingRows.every((slot) => byId.has(slot.id))
+          ? `${waitingRows.length} batches waiting`
+          : `${waitingRows.length} reviews waiting`
       : heldComparison
         ? "Comparison set unavailable"
-        : "All caught up";
+        : probeFailures > 0
+          ? "Check grading inbox"
+          : "All caught up";
 
   return (
     <section
@@ -104,31 +282,33 @@ function YourGradingQueue() {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-bold text-text-primary">Your grading queue</h2>
-        {!isLoading && !error && (
+        {!queueChecking && !error && (
           <span className="text-xs font-medium text-text-secondary">
             {statusText}
           </span>
         )}
       </div>
 
-      {isLoading && <p className="text-sm text-text-muted">Checking your assigned batches…</p>}
+      {queueChecking && <p className="text-sm text-text-muted">Checking your assigned batches…</p>}
       {error && !data && (
         <p role="alert" className="text-sm text-accent-danger">
           Could not check your grading queue. {adminErrorSummary(error)}
         </p>
       )}
 
-      {data && waitingRows.length === 0 && (
+      {!queueChecking && data && waitingRows.length === 0 && (
         <p className="text-sm text-text-secondary-strong">
           {heldComparison
             ? "We couldn’t restore today’s comparisons. Open the grading inbox to try again."
-            : optionalRows.length > 0
-              ? "You’re caught up. Extra grading is optional."
-              : "You’re all caught up — no assigned batches waiting on you."}
+            : probeFailures > 0
+              ? `Assigned batches are caught up. Couldn’t check ${probeFailures} other review ${probeFailures === 1 ? "screen" : "screens"} — open the grading inbox to verify.`
+              : optionalRows.length > 0
+                ? "You’re caught up. Extra grading is optional."
+                : "You’re all caught up — no assigned batches or reviews waiting on you."}
         </p>
       )}
 
-      {waitingRows.length > 0 && (
+      {!queueChecking && waitingRows.length > 0 && (
         <ul className="divide-y divide-surface-border rounded-lg border border-surface-border bg-surface-elevated">
           {waitingRows.map((slot) => {
             if (slot.id === "discover") {
@@ -156,25 +336,55 @@ function YourGradingQueue() {
               );
             }
             const batch = byId.get(slot.id);
-            if (!batch) return null;
-            const total = batch.total_items ?? 0;
-            const done = batch.completed_count ?? 0;
-            const left = Math.max(0, total - done);
+            if (batch) {
+              const total = batch.total_items ?? 0;
+              const done = batch.completed_count ?? 0;
+              const left = Math.max(0, total - done);
+              return (
+                <li
+                  key={batch.batch_id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-text-primary truncate">
+                      {batch.title || batch.batch_id}
+                    </p>
+                    <p className="text-xs text-text-secondary">
+                      {left} left ({done} of {total} done)
+                    </p>
+                  </div>
+                  <Link
+                    href={`/grade/label?batch=${encodeURIComponent(batch.batch_id)}`}
+                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg bg-accent-brand/10 px-3 text-xs font-semibold text-kit-accent hover:bg-surface-card transition-colors"
+                  >
+                    Grade now
+                  </Link>
+                </li>
+              );
+            }
+            const otherRow = otherById.get(slot.id);
+            const fallbackMeta = KNOWN_LINK_META[slot.id];
+            const title = otherRow?.title ?? fallbackMeta?.title ?? slot.id;
+            const href = otherRow?.href ?? fallbackMeta?.href ?? "/grade/label";
+            const sub =
+              slot.id === "searches" && searchRemaining !== null
+                ? `${searchRemaining} left`
+                : otherRow?.badge ?? "Waiting in grading";
             return (
               <li
-                key={batch.batch_id}
+                key={slot.id}
                 className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
               >
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-text-primary truncate">
-                    {batch.title || batch.batch_id}
+                    {title}
                   </p>
                   <p className="text-xs text-text-secondary">
-                    {left} left ({done} of {total} done)
+                    {sub}
                   </p>
                 </div>
                 <Link
-                  href={`/grade/label?batch=${encodeURIComponent(batch.batch_id)}`}
+                  href={href}
                   className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg bg-accent-brand/10 px-3 text-xs font-semibold text-kit-accent hover:bg-surface-card transition-colors"
                 >
                   Grade now

@@ -23,6 +23,7 @@ jest.mock("@/components/admin/PickResults", () => () => (
 
 import CoverageView from "@/app/admin/_views/CoverageView";
 import { accessLevelMeets, type AdminAccessLevel } from "@/lib/adminAccountSession";
+import { batchFromSearch } from "@/lib/ranking/unifiedLabelSession";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -30,47 +31,86 @@ let host: HTMLDivElement;
 let root: Root;
 
 const settle = async () => {
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 10; i += 1) {
     await act(async () => new Promise((r) => setTimeout(r, 0)));
   }
 };
 
-function mockFetch(batches: unknown[], inboxOrder?: unknown[]) {
+function okJson(payload: unknown): Response {
+  const body = JSON.stringify(payload);
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers({ "content-type": "application/json" }),
+    text: async () => body,
+    json: async () => payload,
+  } as Response;
+}
+
+function notFoundJson(): Response {
+  const body = JSON.stringify({ detail: "not found" });
+  return {
+    ok: false,
+    status: 404,
+    headers: new Headers({ "content-type": "application/json" }),
+    text: async () => body,
+    json: async () => ({ detail: "not found" }),
+  } as Response;
+}
+
+function mockFetch(
+  batches: unknown[],
+  inboxOrder?: unknown[] | ((url: string) => unknown[] | undefined),
+  overrides?: (url: string) => Response | undefined,
+) {
   global.fetch = jest.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.includes("/api/admin/ranking/label/batches")) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          batches,
-          ...(inboxOrder ? { inbox_order: inboxOrder } : {}),
-        }),
-      } as Response;
+    const overridden = overrides?.(url);
+    if (overridden) return overridden;
+    if (url.includes("/api/admin/ranking/search-eval")) {
+      return okJson({ total: 0, graded: 0, items: [] });
     }
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({
-        window: "all",
-        total_reviewed: 200,
-        by_stratum: [],
-        by_verdict: { love: 10, fine: 20, bad: 5, kill: 2, skip: 1 },
-        by_category: {},
-        reviewer_progress: [],
-        queue_health: [
-          {
-            stratum: "top_feed_like",
-            total_candidates: 200,
-            reviewed: 14,
-            unreviewed: 186,
-            exhausted: false,
-          },
-        ],
-        insufficient_strata: ["discover_round"],
-        generated_at: new Date().toISOString(),
-      }),
-    } as Response;
+    if (url.includes("surface=grade_sets_v2_deck")) {
+      return okJson({
+        judgments: Array.from({ length: 40 }, (_, i) => ({ market_name: `m-${i}` })),
+      });
+    }
+    if (
+      url.includes("/api/admin/ranking/grade-deck") ||
+      url.includes("/api/admin/ranking/pair") ||
+      url.includes("/api/admin/ranking/scout-deck") ||
+      url.includes("/api/admin/ranking/size-pairs") ||
+      url.includes("/api/containers/preview/kit-pages") ||
+      url.includes("/api/admin/ranking/game-nuggets/deck")
+    ) {
+      return notFoundJson();
+    }
+    if (url.includes("/api/admin/ranking/label/batches")) {
+      const order = typeof inboxOrder === "function" ? inboxOrder(url) : inboxOrder;
+      return okJson({
+        batches,
+        ...(order ? { inbox_order: order } : {}),
+      });
+    }
+    return okJson({
+      window: "all",
+      total_reviewed: 200,
+      by_stratum: [],
+      by_verdict: { love: 10, fine: 20, bad: 5, kill: 2, skip: 1 },
+      by_category: {},
+      reviewer_progress: [],
+      queue_health: [
+        {
+          stratum: "top_feed_like",
+          total_candidates: 200,
+          reviewed: 14,
+          unreviewed: 186,
+          exhausted: false,
+        },
+      ],
+      insufficient_strata: ["discover_round"],
+      generated_at: new Date().toISOString(),
+    });
   });
 }
 
@@ -246,6 +286,143 @@ describe("CoverageView grading queue CTAs and retired diagnostics", () => {
       String(url).includes("/api/admin/ranking/label/batches"),
     );
     expect(String(batchCall?.[0])).not.toContain("fun_compare=1");
+  });
+
+  it("shows a waiting linked pair review instead of All caught up when batches are finished", async () => {
+    mockFetch(
+      [
+        {
+          batch_id: "label-drafts-done-1",
+          title: "Wave 11",
+          total_items: 50,
+          completed_count: 50,
+        },
+      ],
+      (url) => {
+        if (url.includes("waiting_links=pair")) {
+          return [
+            { id: "pair", place: 1, start_here: true, record_only: false },
+            { id: "label-drafts-done-1", place: 2, start_here: false, record_only: false },
+            { id: "discover", title: "Discover cards", finished: true, place: 3, start_here: false, record_only: false },
+          ];
+        }
+        return [
+          { id: "label-drafts-done-1", place: 1, start_here: false, record_only: false },
+        ];
+      },
+      (url) => {
+        if (url.includes("/api/admin/ranking/pair-picks")) {
+          return okJson({ picks: [] });
+        }
+        if (url.includes("/api/admin/ranking/pair")) {
+          return okJson({
+            slate_id: "pair-slate-1",
+            pair: "p1",
+            captured_at: new Date().toISOString(),
+            left: [{ id: 1 }],
+            right: [{ id: 2 }],
+          });
+        }
+        return undefined;
+      },
+    );
+    await renderCoverage();
+
+    const batchCall = (global.fetch as jest.Mock).mock.calls.find(([url]) =>
+      String(url).includes("/api/admin/ranking/label/batches"),
+    );
+    expect(String(batchCall?.[0])).toContain("waiting_links=pair");
+
+    const queue = host.querySelector('[data-testid="your-grading-queue"]');
+    expect(queue?.textContent).not.toContain("All caught up");
+    expect(queue?.textContent).toContain("1 review waiting");
+    expect(queue?.textContent).toContain("Side-by-side pairs");
+    const cta = queue?.querySelector('a[href="/grade/pair"]');
+    expect(cta?.textContent).toContain("Grade now");
+  });
+
+  it("shows a waiting linked Searches review instead of All caught up when batches are finished", async () => {
+    mockFetch(
+      [
+        {
+          batch_id: "label-drafts-done-1",
+          title: "Wave 11",
+          total_items: 50,
+          completed_count: 50,
+        },
+      ],
+      (url) => {
+        if (url.includes("waiting_links=searches")) {
+          return [
+            { id: "searches", place: 1, start_here: true, record_only: false },
+            { id: "label-drafts-done-1", place: 2, start_here: false, record_only: false },
+          ];
+        }
+        return [{ id: "label-drafts-done-1", place: 1, start_here: false, record_only: false }];
+      },
+      (url) => {
+        if (url.includes("/api/admin/ranking/search-eval")) {
+          return okJson({
+            total: 4,
+            graded: 1,
+            items: [
+              { query: "nba", cards: [{ id: "c1", title: "Card 1" }] },
+            ],
+          });
+        }
+        return undefined;
+      },
+    );
+    await renderCoverage();
+
+    const batchCall = (global.fetch as jest.Mock).mock.calls.find(([url]) =>
+      String(url).includes("/api/admin/ranking/label/batches"),
+    );
+    expect(String(batchCall?.[0])).toContain("waiting_links=searches");
+
+    const queue = host.querySelector('[data-testid="your-grading-queue"]');
+    expect(queue?.textContent).not.toContain("All caught up");
+    expect(queue?.textContent).toContain("1 review waiting");
+    expect(queue?.textContent).toContain("Searches");
+    expect(queue?.textContent).toContain("3 left");
+    const cta = queue?.querySelector('a[href="/grade/search"]');
+    expect(cta?.textContent).toContain("Grade now");
+  });
+
+  it("preserves underscore draft batch IDs from Coverage Grade now links through batchFromSearch", async () => {
+    expect(batchFromSearch("?batch=label-drafts-second_set")).toBe("label-drafts-second_set");
+    expect(batchFromSearch("?batch=-leading")).toBeNull();
+    expect(batchFromSearch("?batch=bad/slash")).toBeNull();
+
+    mockFetch(
+      [
+        {
+          batch_id: "label-drafts-first-set",
+          title: "First draft set",
+          total_items: 3,
+          completed_count: 0,
+        },
+        {
+          batch_id: "label-drafts-second_set",
+          title: "Second draft set",
+          total_items: 3,
+          completed_count: 1,
+        },
+      ],
+      [
+        { id: "label-drafts-first-set", place: 1, start_here: true, record_only: false },
+        { id: "label-drafts-second_set", place: 2, start_here: false, record_only: false },
+      ],
+    );
+    await renderCoverage();
+
+    const queue = host.querySelector('[data-testid="your-grading-queue"]');
+    const secondLink = queue?.querySelector('a[href="/grade/label?batch=label-drafts-second_set"]');
+    expect(secondLink).not.toBeNull();
+    expect(secondLink?.textContent).toContain("Grade now");
+    expect(batchFromSearch(new URL(secondLink!.getAttribute("href")!, "https://bainluck.com").search)).toBe(
+      "label-drafts-second_set",
+    );
   });
 });
 
