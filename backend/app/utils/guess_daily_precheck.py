@@ -111,32 +111,6 @@ def _step_summary(
     return out
 
 
-def _broken_day_rules(
-    day_str: str,
-    source: str,
-    entry: Mapping[str, Any],
-    details: Mapping[int, Mapping[str, Any]],
-) -> list[str]:
-    """The writers' countable rules this set breaks, by slot (#15070).
-
-    A playable set can still break them. Counting is a remark beside the live-market
-    check, so a fault in the count never costs that check its answer.
-    """
-    try:
-        faults = day_rule_faults(entry, details)
-    except Exception:
-        logger.exception("Daily rules could not be counted for %s PT", day_str)
-        return []
-    if faults:
-        logger.warning(
-            "Daily set for %s PT breaks the writers' rules (source=%s): %s",
-            day_str,
-            source,
-            "; ".join(faults),
-        )
-    return faults
-
-
 def _format_issue_body(
     *,
     day_str: str,
@@ -178,11 +152,37 @@ def _format_issue_body(
     elif fallback_ready is False:
         lines.append(f"\n**Call 116 stock fallback check:** ALSO failing (`{fallback_error or 'unavailable'}`).")
     if rule_faults:
-        lines.extend(["", "**Writing rules broken in the set that would be served:**"])
+        lines.extend(["", "**Writing rules broken in the set that would be served, as it is written:**"])
         lines.extend(f"- `{fault}`" for fault in rule_faults)
     lines.append("")
     lines.append(f"`{_PRECHECK_MARKER}:{fingerprint}`  (dedupe key for `{day_str}` PT daily precheck)")
     return "\n".join(lines)
+
+
+def _broken_day_rules(
+    day_str: str,
+    source: str,
+    entry: Mapping[str, Any],
+    details: Mapping[int, Mapping[str, Any]],
+) -> list[str]:
+    """The writers' countable rules this set breaks, by slot (#15070).
+
+    A playable set can still break them. Counting is a remark beside the live-market
+    check, so a fault in the count never costs that check its answer.
+    """
+    try:
+        faults = day_rule_faults(entry, details)
+    except Exception:
+        logger.exception("Daily rules could not be counted for %s PT", day_str)
+        return []
+    if faults:
+        logger.warning(
+            "Daily set for %s PT breaks the writers' rules (source=%s): %s",
+            day_str,
+            source,
+            "; ".join(faults),
+        )
+    return faults
 
 
 async def precheck_tomorrow_daily_pack(
@@ -327,9 +327,6 @@ async def precheck_tomorrow_daily_pack(
             )
             build_daily_pack(day, kept_draft_entry, draft_details, freeze_at)
             fallback_ready = True
-            rule_faults = _broken_day_rules(
-                day_str, "written_draft", kept_draft_entry, draft_details
-            )
         except GuessEditionUnavailableError as draft_exc:
             fallback_error = f"written_draft:{draft_exc}"
 
@@ -356,12 +353,18 @@ async def precheck_tomorrow_daily_pack(
                 )
                 build_daily_pack(day, bank_entry, bank_details, freeze_at)
                 fallback_ready = True
-                rule_faults = _broken_day_rules(
-                    day_str, "stock_bank", bank_entry, bank_details
-                )
             except GuessEditionUnavailableError as bank_exc:
                 fallback_ready = False
                 fallback_error = str(bank_exc)
+
+    if fallback_ready:
+        # Midnight takes the writer's set when it builds, else the stock's.
+        from_draft = kept_draft_entry is not None and source == "schedule"
+        rule_faults = (
+            _broken_day_rules(day_str, "written_draft", kept_draft_entry, draft_details)
+            if from_draft and fallback_error is None
+            else _broken_day_rules(day_str, "stock_bank", bank_entry, bank_details)
+        )
 
     builder_step = _step_from_builder_error(error)
     short_steps = [s for s in _STEP_KEYS if (step_counts.get(s) or {}).get("short_by", 0) > 0]
