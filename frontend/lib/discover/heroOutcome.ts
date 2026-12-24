@@ -125,7 +125,9 @@ const MONTH_NUM_ABBR = ["", "jan", "feb", "mar", "apr", "may", "jun", "jul", "au
 const TITLE_DEADLINE_ISO = new RegExp(`\\b(${PREPS})\\s+(${YEAR_TOKEN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\\d|3[01])\\b`, "i");
 const TITLE_DEADLINE_DAY = new RegExp(`\\b(${PREPS})\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
 const TITLE_DEADLINE_DAY_FIRST = new RegExp(`\\b(${PREPS})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTHS})\\.?(?:,?\\s*(${YEAR_TOKEN}))?\\b`, "i");
-const TITLE_DEADLINE_SLASH = new RegExp(`\\b(${PREPS})\\s+(\\d{1,2})/(\\d{1,2})(?:/(${YEAR_TOKEN}))?(?!\\s*%)(?![/\\d])\\b`, "i");
+const YEAR_FLEX = "(?:19|20)\\d{2}|\\d{2}";
+const TITLE_DEADLINE_SLASH = new RegExp(`\\b(${PREPS})\\s+(\\d{1,2})/(\\d{1,2})(?:/(${YEAR_FLEX}))?(?!\\s*%)(?![/\\d])\\b`, "i");
+const TITLE_DEADLINE_NUM_HYPHEN = new RegExp(`\\b(${PREPS})\\s+(\\d{1,2})-(\\d{1,2})-(${YEAR_FLEX})(?![-\\d])\\b`, "i");
 const TITLE_DEADLINE_ISO_YM = new RegExp(`\\b(${PREPS})\\s+(${YEAR_TOKEN})-(0?[1-9]|1[0-2])(?![-/]\\d)\\b`, "i");
 const TITLE_DEADLINE_MONTH = new RegExp(`\\b(${PREPS})\\s+(${MONTHS})\\.?(?:,?\\s*(${YEAR_TOKEN}))?(?!\\s+\\d{1,2}\\b)\\b`, "i");
 const TITLE_DEADLINE_YEAR = new RegExp(`\\b(${PREPS})\\s+(${YEAR_TOKEN})(?![-/]\\d)\\b`, "i");
@@ -133,7 +135,8 @@ const TITLE_DEADLINE_YEAR = new RegExp(`\\b(${PREPS})\\s+(${YEAR_TOKEN})(?![-/]\
 const OUTCOME_DATE_ISO = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${YEAR_TOKEN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\\d|3[01])(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_DAY = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_DAY_FIRST = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTHS})\\.?(?:\\s*,?\\s*(${YEAR_TOKEN}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
-const OUTCOME_DATE_SLASH = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(\\d{1,2})/(\\d{1,2})(?:/(${YEAR_TOKEN}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
+const OUTCOME_DATE_SLASH = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(\\d{1,2})/(\\d{1,2})(?:/(${YEAR_FLEX}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
+const OUTCOME_DATE_NUM_HYPHEN = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(\\d{1,2})-(\\d{1,2})-(${YEAR_FLEX})(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_ISO_YM = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${YEAR_TOKEN})-(0?[1-9]|1[0-2])(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_MONTH = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${MONTHS})\\.?(?:\\s*,?\\s*(${YEAR_TOKEN}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_YEAR = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${YEAR_TOKEN})(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
@@ -175,6 +178,12 @@ function monthAbbr(month: string): string {
 
 function monthDayKey(month: string, day: string): string {
   return `${monthAbbr(month)} ${Number(day)}`;
+}
+
+function expandYear(raw: string): number {
+  const n = Number(raw);
+  if (raw.length === 2) return n <= 69 ? 2000 + n : 1900 + n;
+  return n;
 }
 
 function parseSlashParts(rawA: string, rawB: string): { month: number; day: number } | null {
@@ -231,7 +240,20 @@ function parseTitleDeadline(title: string | null | undefined): ParsedDeadline | 
         key: `${MONTH_NUM_ABBR[slash.month]} ${slash.day}`,
         month: slash.month,
         day: slash.day,
-        year: m[4] ? Number(m[4]) : null,
+        year: m[4] ? expandYear(m[4]) : null,
+      };
+    }
+  }
+  m = TITLE_DEADLINE_NUM_HYPHEN.exec(s);
+  if (m) {
+    const slash = parseSlashParts(m[2], m[3]);
+    if (slash) {
+      return {
+        prep: m[1],
+        key: `${MONTH_NUM_ABBR[slash.month]} ${slash.day}`,
+        month: slash.month,
+        day: slash.day,
+        year: expandYear(m[4]),
       };
     }
   }
@@ -309,7 +331,21 @@ function parseOutcomeDate(name: string | null | undefined): ParsedDeadline | nul
         key: `${MONTH_NUM_ABBR[slash.month]} ${slash.day}`,
         month: slash.month,
         day: slash.day,
-        year: m[4] ? Number(m[4]) : null,
+        year: m[4] ? expandYear(m[4]) : null,
+      };
+    }
+  }
+  m = OUTCOME_DATE_NUM_HYPHEN.exec(s);
+  if (m) {
+    const slash = parseSlashParts(m[2], m[3]);
+    if (slash) {
+      return {
+        prep: m[1],
+        tail: m[5],
+        key: `${MONTH_NUM_ABBR[slash.month]} ${slash.day}`,
+        month: slash.month,
+        day: slash.day,
+        year: expandYear(m[4]),
       };
     }
   }

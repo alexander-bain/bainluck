@@ -1540,7 +1540,7 @@ def test_iso_day_first_and_slash_date_notations() -> None:
             {"label": f"{out_prefix} 2032", "value": 20320100, "probability": 0.82, "source": "date_bucket"},
         ]
         top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(pts[-3:])]
-        for date_str in ("April 15, 2031", "2031-04-15", "15 April 2031", "15th April 2031", "4/15/2031", "04/15/2031"):
+        for date_str in ("April 15, 2031", "2031-04-15", "15 April 2031", "15th April 2031", "4/15/2031", "04/15/2031", "4/15/31", "04/15/31", "15/4/31", "4-15-31"):
             title = f"Will Northern Clock premiere {prep} {date_str}?"
             leg = _title_named_date_leg(top3, title, {"threshold_points": pts}, outcome_count=6)
             assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG
@@ -1561,14 +1561,27 @@ def test_iso_day_first_and_slash_date_notations() -> None:
         {"label": "Before 2031-04-15", "value": 20310415, "probability": 0.33, "source": "date_bucket"},
         {"label": "Before 15 June 2031", "value": 20310615, "probability": 0.45, "source": "date_bucket"},
         {"label": "Before 9/30/2031", "value": 20310930, "probability": 0.63, "source": "date_bucket"},
+        {"label": "Before 4/15/31", "value": 20310415, "probability": 0.33, "source": "date_bucket"},
+        {"label": "Before 15/4/31", "value": 20310415, "probability": 0.33, "source": "date_bucket"},
     ]
-    alt_top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(alt_out_pts)]
+    alt_top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(alt_out_pts[:3])]
     for title, exp in (
         ("Will Northern Clock premiere before April 15, 2031?", 0.33),
         ("Will Northern Clock premiere before June 15, 2031?", 0.45),
         ("Will Northern Clock premiere before September 30, 2031?", 0.63),
     ):
-        leg = _title_named_date_leg(alt_top3, title, {"threshold_points": alt_out_pts}, outcome_count=3)
+        leg = _title_named_date_leg(alt_top3, title, {"threshold_points": alt_out_pts[:3]}, outcome_count=3)
+        assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG and leg["probability"] == exp
+
+    short_out_pts = [
+        {"label": "Before 4/15/31", "value": 20310415, "probability": 0.33, "source": "date_bucket"},
+        {"label": "Before 15/6/31", "value": 20310615, "probability": 0.45, "source": "date_bucket"},
+    ]
+    for title, exp in (
+        ("Will Northern Clock premiere before April 15, 2031?", 0.33),
+        ("Will Northern Clock premiere before June 15, 2031?", 0.45),
+    ):
+        leg = _title_named_date_leg(short_out_pts, title, {"threshold_points": short_out_pts}, outcome_count=2)
         assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG and leg["probability"] == exp
 
     # Malformed ISO must NOT partially match "Before 2031" (12%).

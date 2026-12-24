@@ -904,8 +904,13 @@ _TITLE_DEADLINE_DAY_FIRST_RE = re.compile(
     rf"\b({_PREPS_PATTERN})\s+(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTHS_PATTERN})\.?(?:,?\s*({_YEAR_TOKEN_PATTERN}))?\b",
     re.IGNORECASE,
 )
+_YEAR_FLEX_PATTERN = r"(?:19|20)\d{2}|\d{2}"
 _TITLE_DEADLINE_SLASH_RE = re.compile(
-    rf"\b({_PREPS_PATTERN})\s+(\d{{1,2}})/(\d{{1,2}})(?:/({_YEAR_TOKEN_PATTERN}))?(?!\s*%)(?![/\d])\b",
+    rf"\b({_PREPS_PATTERN})\s+(\d{{1,2}})/(\d{{1,2}})(?:/({_YEAR_FLEX_PATTERN}))?(?!\s*%)(?![/\d])\b",
+    re.IGNORECASE,
+)
+_TITLE_DEADLINE_NUM_HYPHEN_RE = re.compile(
+    rf"\b({_PREPS_PATTERN})\s+(\d{{1,2}})-(\d{{1,2}})-({_YEAR_FLEX_PATTERN})(?![-\d])\b",
     re.IGNORECASE,
 )
 _TITLE_DEADLINE_ISO_YM_RE = re.compile(
@@ -933,7 +938,11 @@ _OUTCOME_DATE_DAY_FIRST_RE = re.compile(
     re.IGNORECASE,
 )
 _OUTCOME_DATE_SLASH_RE = re.compile(
-    rf"^\s*(?:({_PREPS_PATTERN})\s+)?(\d{{1,2}})/(\d{{1,2}})(?:/({_YEAR_TOKEN_PATTERN}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?(\d{{1,2}})/(\d{{1,2}})(?:/({_YEAR_FLEX_PATTERN}))?(?:\s+(or\s+earlier|or\s+before))?\s*$",
+    re.IGNORECASE,
+)
+_OUTCOME_DATE_NUM_HYPHEN_RE = re.compile(
+    rf"^\s*(?:({_PREPS_PATTERN})\s+)?(\d{{1,2}})-(\d{{1,2}})-({_YEAR_FLEX_PATTERN})(?:\s+(or\s+earlier|or\s+before))?\s*$",
     re.IGNORECASE,
 )
 _OUTCOME_DATE_ISO_YM_RE = re.compile(
@@ -996,6 +1005,13 @@ def _month_day_key(month: str, day: str) -> str:
     return f"{month[:3].lower()} {int(day)}"
 
 
+def _expand_year(raw: str) -> int:
+    n = int(raw)
+    if len(raw) == 2:
+        return 2000 + n if n <= 69 else 1900 + n
+    return n
+
+
 def _parse_slash_parts(raw_a: str, raw_b: str) -> tuple[int, int] | None:
     a, b = int(raw_a), int(raw_b)
     if 1 <= a <= 12 and 1 <= b <= 31:
@@ -1045,7 +1061,19 @@ def _parse_title_deadline(title: str | None) -> dict[str, Any] | None:
                 "key": f"{_MONTH_NUM_ABBR[month]} {day}",
                 "month": month,
                 "day": day,
-                "year": int(m.group(4)) if m.group(4) else None,
+                "year": _expand_year(m.group(4)) if m.group(4) else None,
+            }
+    m = _TITLE_DEADLINE_NUM_HYPHEN_RE.search(s)
+    if m:
+        slash = _parse_slash_parts(m.group(2), m.group(3))
+        if slash is not None:
+            month, day = slash
+            return {
+                "prep": m.group(1),
+                "key": f"{_MONTH_NUM_ABBR[month]} {day}",
+                "month": month,
+                "day": day,
+                "year": _expand_year(m.group(4)),
             }
     m = _TITLE_DEADLINE_ISO_YM_RE.search(s)
     if m:
@@ -1111,7 +1139,20 @@ def _parse_outcome_date(name: Any) -> dict[str, Any] | None:
                 "key": f"{_MONTH_NUM_ABBR[month]} {day}",
                 "month": month,
                 "day": day,
-                "year": int(m.group(4)) if m.group(4) else None,
+                "year": _expand_year(m.group(4)) if m.group(4) else None,
+            }
+    m = _OUTCOME_DATE_NUM_HYPHEN_RE.match(s)
+    if m:
+        slash = _parse_slash_parts(m.group(2), m.group(3))
+        if slash is not None:
+            month, day = slash
+            return {
+                "prep": m.group(1),
+                "tail": m.group(5),
+                "key": f"{_MONTH_NUM_ABBR[month]} {day}",
+                "month": month,
+                "day": day,
+                "year": _expand_year(m.group(4)),
             }
     m = _OUTCOME_DATE_ISO_YM_RE.match(s)
     if m:

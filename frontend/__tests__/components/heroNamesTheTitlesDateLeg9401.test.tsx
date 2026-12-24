@@ -640,7 +640,7 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
           discover_card: { suggested_format: "threshold_heatmap", threshold_points: p },
         }) as unknown as FeedFuturesData;
 
-      for (const dateStr of ["April 15, 2031", "2031-04-15", "15 April 2031", "15th April 2031", "4/15/2031", "04/15/2031"]) {
+      for (const dateStr of ["April 15, 2031", "2031-04-15", "15 April 2031", "15th April 2031", "4/15/2031", "04/15/2031", "4/15/31", "04/15/31", "15/4/31", "4-15-31"]) {
         const title = `Will Northern Clock premiere ${prep} ${dateStr}?`;
         const priced = renderCompact(mk(title, pts));
         expect(priced).toContain("33%");
@@ -678,6 +678,22 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     expect(renderCompact(mkAlt("Will Northern Clock premiere before April 15, 2031?"))).toContain("33%");
     expect(renderCompact(mkAlt("Will Northern Clock premiere before June 15, 2031?"))).toContain("45%");
     expect(renderCompact(mkAlt("Will Northern Clock premiere before September 30, 2031?"))).toContain("63%");
+
+    const shortOutPts = [
+      { label: "Before 4/15/31", value: 20310415, probability: 0.33, source: "date_bucket" },
+      { label: "Before 15/6/31", value: 20310615, probability: 0.45, source: "date_bucket" },
+    ];
+    const mkShortAlt = (title: string) =>
+      ({
+        id: 99043,
+        name: title,
+        category: "entertainment",
+        outcome_count: 2,
+        top_outcomes: shortOutPts.slice().reverse().map((r) => ({ name: r.label, probability: r.probability })),
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: shortOutPts },
+      }) as unknown as FeedFuturesData;
+    expect(renderCompact(mkShortAlt("Will Northern Clock premiere before April 15, 2031?"))).toContain("33%");
+    expect(renderCompact(mkShortAlt("Will Northern Clock premiere before June 15, 2031?"))).toContain("45%");
 
     // Malformed ISO must NOT partially match "Before 2031" (12%).
     const badIso = {
