@@ -8,11 +8,17 @@ job that prepares the page, and a late reader gets that one first.
 """
 
 import json
+import os
+import random
+import shutil
+import subprocess
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
+import redis as redis_client
 
 import app.utils.request_cache as rc
 from app.tasks.precompute_category_pages import (
@@ -23,10 +29,12 @@ from app.utils.feed_cache import (
     FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
     FEED_PAGE_BASE_BUILT_AT_FIELD,
     FEED_PAGE_BASE_LAST_GOOD_SUFFIX,
+    KEEP_NEWER_SPARE_LUA,
     base_from_last_good,
     encode_base_last_good,
     feed_machinery_page_base_key,
     feed_page_base_last_good_key,
+    keep_newer_spare,
 )
 from app.utils.principal_independent_cache import wire_decode
 from app.utils.roundup_containers import ROUNDUP_PRODUCERS, _redis_cache_key
@@ -257,56 +265,27 @@ def test_a_grouping_whose_game_has_started_leaves_the_spare():
     assert [item["data"]["id"] for item in served["items"]] == [1, 3]
 
 
-@pytest.mark.parametrize(
-    "held_age_s, stays",
-    [
-        pytest.param(None, False, id="no-spare-yet"),
-        pytest.param(600, False, id="an-older-spare"),
-        pytest.param(-5, True, id="stored-while-this-page-was-being-built"),
-    ],
-)
-async def test_a_slow_build_never_puts_older_groupings_over_newer_ones(
-    monkeypatch, rig, held_age_s, stays
-):
-    """A reader's own full build stores the spare too, and can finish after the job."""
-    _complete, _redis, _dyno, plain_key = await _durable_copy_after_a_complete_build(
-        monkeypatch, [_upcoming(i) for i in PLAIN_IDS]
-    )
-    spare_key = feed_page_base_last_good_key(
-        feed_machinery_page_base_key(plain_key[: -len(FEED_PAGE_BASE_LAST_GOOD_SUFFIX)])
-    )
-    held = None if held_age_s is None else _spare(GROUPED_IDS, age_s=held_age_s)
-    redis = _StoreRedis({} if held is None else {spare_key: held})
-    grouping = json.loads(_stored_grouping("machinery-made-up", time.time()))[
-        "feed_item"
-    ]
-
-    async def _with_a_grouping(_db, items, *, include_machinery, **_kwargs):
-        return [*items, grouping] if include_machinery else items
-
-    containers = "app.utils.roundup_containers"
-    monkeypatch.setattr(f"{containers}.roundup_feed_enabled", lambda **_kwargs: True)
-    monkeypatch.setattr(f"{containers}.add_roundup_feed_items", _with_a_grouping)
-    db = _StageSession([_upcoming(i) for i in PLAIN_IDS])
-    await _get(
-        monkeypatch, db, redis, path=WITH_GROUPINGS, score=_score(db), enrich=_enrich
-    )
-    await _drain()
-
-    if stays:
-        assert redis.store[spare_key] == held
-    else:
-        stored = json.loads(wire_decode(redis.store[spare_key]))
-        assert _slugs(stored["items"]) == {"machinery-made-up"}
-
-
 # ── the job that prepares the page writes the spare ─────────────────────────
 
 
+def _keep_newer(store: dict, ttls: dict, script, numkeys, key, origin_key, *args):
+    """The script, for a store in memory. `test_the_script_on_a_real_redis` runs it itself."""
+    assert (script, numkeys) == (KEEP_NEWER_SPARE_LUA, 2)
+    origin, ttl, spare = args
+    if key in store and float(store.get(origin_key, "-inf")) > float(origin):
+        return 0
+    store[key], store[origin_key] = spare, origin
+    ttls[key] = ttls[origin_key] = ttl
+    return 1
+
+
 class _JobRedis:
-    def __init__(self):
-        self.store: dict = {}
+    def __init__(self, store: dict | None = None):
+        self.store: dict = {} if store is None else store
         self.ttls: dict = {}
+
+    def eval(self, *args):
+        return _keep_newer(self.store, self.ttls, *args)
 
     def get(self, key):
         return self.store.get(key)
@@ -323,9 +302,9 @@ class _JobRedis:
         return True
 
 
-def _stored_grouping(slug: str, now: float) -> str:
+def _stored_grouping(slug: str, now: float, lead: float = 0.5) -> str:
     seen = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
-    chances = [0.5, 0.45, 0.4]
+    chances = [lead, 0.45, 0.4]
     markets = [
         {
             "type": "futures",
@@ -392,37 +371,30 @@ def _game(event_id: int, *, status: str, starts_in: timedelta) -> dict:
     }
 
 
-def test_the_job_keeps_a_spare_of_the_page_with_groupings(monkeypatch):
+SLUG = "machinery-made-up"
+
+
+@pytest.fixture
+def groupings_on(monkeypatch):
     monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
     monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
     monkeypatch.setattr(
         "app.utils.roundup_containers.ensure_optional_roundup_candidates", lambda: None
     )
-    now = time.time()
-    slug = "machinery-made-up"
-    redis = _JobRedis()
-    redis.store[_redis_cache_key(slug)] = _stored_grouping(slug, now)
-    page = [
-        {
-            "type": "futures",
-            "score": 80.0 - i,
-            "data": {"id": 5000 + i, "name": f"M{i}", "status": "open"},
-        }
-        for i in range(10)
-    ] + [
-        _game(601, status="in_progress", starts_in=timedelta(hours=-1)),
-        _game(602, status="scheduled", starts_in=timedelta(hours=5)),
-    ]
-    plain_key = "feed:pagebase:v1:made-up"
 
+
+def _run_the_job(redis, page, plain_key, *, lead=0.5, origin=None):
+    """The scheduled job's last step: the page, the page's older copy, the spare."""
+    now = time.time()
+    redis.store[_redis_cache_key(SLUG)] = _stored_grouping(SLUG, now, lead)
     with patch.dict(ROUNDUP_PRODUCERS, {}, clear=True):
-        ROUNDUP_PRODUCERS[slug] = _dummy_prod(slug, "Made-up grouping")
-        result = _publish_machinery_feed_from_prewarm_base(
+        ROUNDUP_PRODUCERS[SLUG] = _dummy_prod(SLUG, "Made-up grouping")
+        return _publish_machinery_feed_from_prewarm_base(
             redis,
             mach_base={
                 "page_base_body": {"items": page, "total": len(page)},
                 "page_base_key": plain_key,
-                "age_origin": now,
+                "age_origin": now if origin is None else origin,
                 "opening_seating": False,
                 "limit": 20,
                 "offset": 0,
@@ -437,13 +409,36 @@ def test_the_job_keeps_a_spare_of_the_page_with_groupings(monkeypatch):
             killed_slugs=frozenset(),
         )
 
+
+def _questions(count: int) -> list[dict]:
+    return [
+        {
+            "type": "futures",
+            "score": 80.0 - i,
+            "data": {"id": 5000 + i, "name": f"M{i}", "status": "open"},
+        }
+        for i in range(count)
+    ]
+
+
+def test_the_job_keeps_a_spare_of_the_page_with_groupings(groupings_on):
+    now = time.time()
+    redis = _JobRedis()
+    page = _questions(10) + [
+        _game(601, status="in_progress", starts_in=timedelta(hours=-1)),
+        _game(602, status="scheduled", starts_in=timedelta(hours=5)),
+    ]
+    plain_key = "feed:pagebase:v1:made-up"
+
+    result = _run_the_job(redis, page, plain_key)
+
     assert result["outcome"] == "ok"
     grouped_key = feed_machinery_page_base_key(plain_key)
     spare_key = feed_page_base_last_good_key(grouped_key)
     page_now = json.loads(redis.store[grouped_key])
     spare = json.loads(wire_decode(redis.store[spare_key]))
 
-    assert _slugs(spare["items"]) == _slugs(page_now["items"]) == {slug}
+    assert _slugs(spare["items"]) == _slugs(page_now["items"]) == {SLUG}
     # Everything but the game that is being played, so its score can never be old.
     assert [i for i in page_now["items"] if i["data"]["id"] != 601] == spare["items"]
     assert spare["total"] == len(spare["items"]) == len(page_now["items"]) - 1
@@ -454,5 +449,202 @@ def test_the_job_keeps_a_spare_of_the_page_with_groupings(monkeypatch):
     )
     # What the late page reads is what the job wrote.
     served, origin = base_from_last_good(redis.store[spare_key], now=now + 300)
-    assert _slugs(served["items"]) == {slug}
+    assert _slugs(served["items"]) == {SLUG}
     assert origin == pytest.approx(now, abs=5)
+
+
+def test_the_page_goes_out_also_when_the_spare_cannot_be_kept(groupings_on):
+    redis = _JobRedis()
+    redis.eval = lambda *_args: (_ for _ in ()).throw(ConnectionError("made up"))
+    plain_key = "feed:pagebase:v1:made-up"
+
+    result = _run_the_job(redis, _questions(10), plain_key)
+
+    assert result["outcome"] == "ok"
+    grouped_key = feed_machinery_page_base_key(plain_key)
+    assert _slugs(json.loads(redis.store[grouped_key])["items"]) == {SLUG}
+    assert feed_page_base_last_good_key(grouped_key) not in redis.store
+
+
+# ── the job and a reader's own build write the same spare ───────────────────
+
+OLD_CHANCE, NEW_CHANCE = 0.54, 0.62
+
+
+class _SharedStore(_StoreRedis):
+    """The same store for the reader's build (async) and for the job (`self.job`)."""
+
+    def __init__(self):
+        super().__init__()
+        self.job = _JobRedis(self.store)
+        self.before_the_spare = None
+        self.spares_written_by_builds: list = []
+
+    async def eval(self, *args):
+        self.spares_written_by_builds.append(args[2])
+        if self.before_the_spare is not None:
+            step, self.before_the_spare = self.before_the_spare, None
+            step()
+        return _keep_newer(self.store, self.ttls, *args)
+
+
+def _member_chance(redis, spare_key) -> float:
+    [grouping] = [
+        item
+        for item in json.loads(wire_decode(redis.store[spare_key]))["items"]
+        if item["type"] == "bundle"
+    ]
+    return grouping["data"]["items"][0]["data"]["probability"]
+
+
+@pytest.mark.parametrize("gap_s", [1, 5, 30])
+@pytest.mark.parametrize(
+    "order",
+    [
+        "the older build, then the newer job",
+        "the older job, then the newer build",
+        "the newer job, then the older build",
+        "the newer build, then the older job",
+        "the newer job, between the older build's other writes and its spare",
+    ],
+)
+async def test_the_later_page_stays_whoever_finishes_last(
+    monkeypatch, rig, groupings_on, order, gap_s
+):
+    """One market in the grouping moved from 54% to 62%. Title, slug and count did not."""
+    _complete, _redis, _dyno, plain_key = await _durable_copy_after_a_complete_build(
+        monkeypatch, [_upcoming(i) for i in PLAIN_IDS]
+    )
+    plain_key = plain_key[: -len(FEED_PAGE_BASE_LAST_GOOD_SUFFIX)]
+    spare_key = feed_page_base_last_good_key(feed_machinery_page_base_key(plain_key))
+    redis = _SharedStore()
+    build_is_newer = "newer build" in order
+    build_chance = NEW_CHANCE if build_is_newer else OLD_CHANCE
+
+    def the_job():
+        chance = OLD_CHANCE if build_is_newer else NEW_CHANCE
+        origin = time.time() + (-gap_s if build_is_newer else gap_s)
+        result = _run_the_job(
+            redis.job,
+            _questions(10),
+            plain_key,
+            lead=chance,
+            origin=origin,
+        )
+        assert result["outcome"] == "ok"
+
+    async def the_build():
+        grouping = json.loads(_stored_grouping(SLUG, time.time(), build_chance))[
+            "feed_item"
+        ]
+
+        async def _with_a_grouping(_db, items, *, include_machinery, **_kwargs):
+            return [*items, grouping] if include_machinery else items
+
+        containers = "app.utils.roundup_containers"
+        monkeypatch.setattr(f"{containers}.roundup_feed_enabled", lambda **_: True)
+        monkeypatch.setattr(f"{containers}.add_roundup_feed_items", _with_a_grouping)
+        db = _StageSession([_upcoming(i) for i in PLAIN_IDS])
+        await _get(
+            monkeypatch,
+            db,
+            redis,
+            path=WITH_GROUPINGS,
+            score=_score(db),
+            enrich=_enrich,
+        )
+        await _drain()
+
+    if order.endswith("its spare"):
+        redis.before_the_spare = the_job
+        await the_build()
+        assert redis.before_the_spare is None
+    elif order.split(", then")[0].endswith("job"):
+        the_job()
+        # The page on time has lapsed, or the reader would get it and build nothing.
+        for key in [k for k in redis.store if ":last_good" not in k]:
+            del redis.store[key]
+        await the_build()
+    else:
+        await the_build()
+        the_job()
+
+    # Both wrote the same spare, so the order was put to the test.
+    assert redis.spares_written_by_builds == [spare_key]
+    assert _member_chance(redis, spare_key) == NEW_CHANCE
+
+
+@pytest.fixture
+def real_redis(tmp_path):
+    """A private server, as the hosted tests have it (#10090)."""
+    binary = os.environ.get("EVENT_FRAME_REDIS_SERVER") or shutil.which("redis-server")
+    if not binary:
+        if os.environ.get("EVENT_FRAME_REDIS_REQUIRED"):
+            pytest.fail(
+                "EVENT_FRAME_REDIS_REQUIRED is set but there is no redis-server"
+            )
+        pytest.skip("no redis-server on this machine")
+    sock = tmp_path / "redis.sock"
+    server = subprocess.Popen(
+        [binary, "--port", "0", "--unixsocket", str(sock), "--save", ""],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        for _ in range(500):
+            if sock.exists():
+                break
+            time.sleep(0.01)
+        yield redis_client.Redis(unix_socket_path=str(sock))
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
+
+
+def test_the_script_on_a_real_redis(real_redis):
+    def keep(origin, chance, ttl_s=900):
+        return keep_newer_spare(
+            real_redis, "made-up", json.dumps(chance), origin=origin, ttl_s=ttl_s
+        )
+
+    key = feed_page_base_last_good_key("made-up")
+
+    def held():
+        return json.loads(wire_decode(real_redis.get(key)))
+
+    now = time.time()
+    assert keep(now, NEW_CHANCE) == 1 and held() == NEW_CHANCE
+    assert keep(now - 0.001, OLD_CHANCE) == 0 and held() == NEW_CHANCE
+    assert keep(now + 0.001, OLD_CHANCE, ttl_s=60) == 1 and held() == OLD_CHANCE
+    assert 0 < real_redis.ttl(key) <= 60 and 0 < real_redis.ttl(f"{key}:origin") <= 60
+    # A spare from before this change has no moment beside it: it is replaced.
+    real_redis.delete(f"{key}:origin")
+    assert keep(now - 600, NEW_CHANCE) == 1 and held() == NEW_CHANCE
+    # A moment without its spare holds nobody back.
+    real_redis.set(f"{key}:origin", repr(now + 600))
+    real_redis.delete(key)
+    assert keep(now, OLD_CHANCE) == 1 and held() == OLD_CHANCE
+
+
+def test_of_many_writers_at_once_the_latest_page_stays(real_redis):
+    now = time.time()
+    origins = [now + n / 1000 for n in range(400)]
+    random.Random(16613).shuffle(origins)
+
+    def write(mine):
+        for origin in mine:
+            keep_newer_spare(
+                real_redis, "made-up", json.dumps(origin), origin=origin, ttl_s=900
+            )
+
+    writers = [
+        threading.Thread(target=write, args=(origins[n::8],), daemon=True)
+        for n in range(8)
+    ]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join(timeout=30)
+
+    stored = real_redis.get(feed_page_base_last_good_key("made-up"))
+    assert json.loads(wire_decode(stored)) == max(origins)

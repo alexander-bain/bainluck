@@ -308,9 +308,9 @@ from app.utils.feed_cache import (
     feed_response_cache_ttl,
     feed_response_cache_ttls,
     get_user_feed_prefs_revision,
-    spare_is_newer,
     strip_live_and_started_items_for_last_good,
     inert_principal_share_enabled,
+    keep_newer_spare,
     live_stale_ceiling_seconds,
     live_total_age_headroom_s,
     payload_contains_live_event,
@@ -8709,19 +8709,13 @@ async def get_feed(
                             await _rc.bounded_redis_call(
                                 lambda: _client.setex(f"{_key}:stale", _stale_ttl, _json)
                             )
-                            _held = await _rc.bounded_redis_call(
-                                lambda: _client.get(feed_page_base_last_good_key(_key))
-                            )
-                            if spare_is_newer(
-                                getattr(_held, "value", None), _origin, now=time.time()
-                            ):
-                                return
-                            _mach_lg_wire = encode_base_last_good(_lg_json)
                             await _rc.bounded_redis_call(
-                                lambda: _client.setex(
-                                    feed_page_base_last_good_key(_key),
-                                    _last_good_ttl,
-                                    _mach_lg_wire,
+                                lambda: keep_newer_spare(
+                                    _client,
+                                    _key,
+                                    _lg_json,
+                                    origin=_origin,
+                                    ttl_s=_last_good_ttl,
                                 )
                             )
 

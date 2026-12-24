@@ -3080,9 +3080,9 @@ def _publish_machinery_feed_from_prewarm_base(
     from app.utils.feed_cache import (
         FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
         dumps_feed_cache,
-        encode_base_last_good,
-        feed_page_base_last_good_key,
+        feed_page_base_built_at,
         feed_page_base_last_good_max_age_s,
+        keep_newer_spare,
         payload_contains_live_event,
         strip_live_and_started_items_for_last_good,
     )
@@ -3293,25 +3293,31 @@ def _publish_machinery_feed_from_prewarm_base(
         write_entries.append(
             (bundle["manifest_key"], int(bundle["manifest_ttl"]), bundle["manifest_json"])
         )
+    _redis_setex_batch(rc, write_entries)
+
     # #16613: the spare a late reader gets. Without it such a reader got the plain
     # page's spare and lost every grouping. Live and started games are taken out, as
-    # in the plain one.
+    # in the plain one. The page itself is out already, so a failure here is only a
+    # late reader without groupings.
     spare_body = strip_live_and_started_items_for_last_good(
         json.loads(bundle["page_base_json"]), now=now_ts
     )
-    write_entries.append(
-        (
-            feed_page_base_last_good_key(bundle["page_base_key"]),
-            min(
-                FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
-                feed_page_base_last_good_max_age_s(
-                    live=payload_contains_live_event(spare_body)
-                ),
-            ),
-            encode_base_last_good(dumps_feed_cache(spare_body)),
-        )
+    spare_ttl = min(
+        FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
+        feed_page_base_last_good_max_age_s(live=payload_contains_live_event(spare_body)),
     )
-    _redis_setex_batch(rc, write_entries)
+    spare_origin = feed_page_base_built_at(spare_body)
+    if spare_origin is not None:
+        try:
+            keep_newer_spare(
+                rc,
+                bundle["page_base_key"],
+                dumps_feed_cache(spare_body),
+                origin=spare_origin,
+                ttl_s=spare_ttl,
+            )
+        except Exception:
+            logger.warning("No spare kept of machinery Discover %s", label, exc_info=True)
 
     public_kind_count = len(producers) + int(leaders_licensed)
     if clean_empty_slugs:

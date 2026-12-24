@@ -915,14 +915,32 @@ def base_from_last_good(
     return base, origin
 
 
-def spare_is_newer(held: Any, than: float, *, now: float) -> bool:
-    """Whether the spare already stored holds a later page than one built at ``than`` (#16613).
+#: KEYS: the spare, the moment its page is from. ARGV: that moment, seconds to keep, the spare.
+#: The moment has a key of its own because the spare is compressed.
+KEEP_NEWER_SPARE_LUA = """
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  local held = tonumber(redis.call('GET', KEYS[2]) or '')
+  if held and held > tonumber(ARGV[1]) then return 0 end
+end
+redis.call('SETEX', KEYS[1], ARGV[2], ARGV[3])
+redis.call('SETEX', KEYS[2], ARGV[2], ARGV[1])
+return 1
+"""
 
-    Two writers share the key: the job, and a reader's own full build. A slow build must not
-    put its older groupings over the ones the job stored in the meantime.
+
+def keep_newer_spare(client: Any, base_key: str, spare_json: str, *, origin: float, ttl_s: int):
+    """Store the spare of the page with groupings, unless the one there is of a later page (#16613).
+
+    Two writers share it: the job, and a reader's own full build. Either can finish after the
+    other with an older page, and then one market in a grouping would go back to its old
+    chance. So the comparison and the write are one step on the Redis server. Returns what the
+    client returns: 1 or 0, or the awaitable of an async client.
     """
-    _base, origin = base_from_last_good(held, now=now)
-    return origin is not None and origin > than
+    key = feed_page_base_last_good_key(base_key)
+    wire = encode_base_last_good(spare_json)
+    return client.eval(
+        KEEP_NEWER_SPARE_LUA, 2, key, f"{key}:origin", repr(float(origin)), int(ttl_s), wire
+    )
 
 
 # --- D1 clause (a) / #4110: the edition token ----------------------------------
