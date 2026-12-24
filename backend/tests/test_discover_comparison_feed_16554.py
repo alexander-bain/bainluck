@@ -116,10 +116,14 @@ def test_sql_preserves_sibling_contracts_and_filters_closed_markets():
             market_id, id, name, current_probability, current_yes_bid, current_yes_ask,
             last_updated, is_winner, resolution_source)""")
         inserted = set()
-        for q in podium() + [
-            dict(q, id=q["id"] + 10, outcome_id=q["outcome_id"] + 100)
-            for q in daily_views()
-        ]:
+        for q in (
+            podium()
+            + list(globe_quotes())
+            + [
+                dict(q, id=q["id"] + 10, outcome_id=q["outcome_id"] + 100)
+                for q in daily_views()
+            ]
+        ):
             if q["id"] not in inserted:
                 db.exec_driver_sql(
                     """INSERT INTO futures_markets VALUES
@@ -150,6 +154,14 @@ def test_sql_preserves_sibling_contracts_and_filters_closed_markets():
             db.execute(feed._quotes(NOW, extended=True)).mappings().all(), NOW
         )
         assert len(preview) == 2
+        expanded = feed._cards(
+            db.execute(feed._quotes(NOW, extended=True, awards=True)).mappings().all(),
+            NOW,
+            include_awards=True,
+        )
+        assert expanded[:2] == preview
+        assert expanded[2]["measure"] == "golden_globe_wins"
+        assert [r["market_id"] for r in expanded[2]["rows"]] == ["21", "22", "23"]
         assert preview[1]["measure"] == "peak daily youtube views"
 
         def read():
@@ -387,3 +399,41 @@ def test_expired_or_partially_settled_family(family):
     rows = family()
     rows[-1]["resolution_source"] = "settled"
     assert not feed._cards(rows, NOW)
+
+
+def globe_quotes():
+    for mid in (21, 22, 23):
+        name = f"How many awards will Film {mid} win at the 87th Golden Globe Awards?"
+        for n, q in enumerate(quotes(mid, name), 1):
+            yield dict(
+                q,
+                external_id=f"KXGGCOUNT-02JAN30F{mid}",
+                category="entertainment",
+                outcome_name=f"At least {n}",
+            )
+
+
+def test_awards_require_client_support_and_end_before_late_settlement(monkeypatch):
+    app = FastAPI()
+    app.include_router(feed.router)
+    monkeypatch.setenv("NEXT_PUBLIC_DISCOVER_COMPARISONS", "1")
+    result = Mock()
+    result.mappings.return_value.all.return_value = list(globe_quotes())
+    db = Mock(execute=AsyncMock(return_value=result))
+    app.dependency_overrides[feed.get_db] = lambda: db
+    clock = Mock(spec=datetime)
+    cutoff = NOW + timedelta(days=1)
+    clock.now.return_value = cutoff - timedelta(seconds=15)
+    monkeypatch.setattr(feed, "datetime", clock)
+    with TestClient(app) as client:
+        path = "/comparisons?kit=1"
+        for suffix in ("", "&extended=1", "&awards=1"):
+            assert client.get(path + suffix).json() == {"cards": []}
+        path += "&extended=1&awards=1"
+        response = client.get(path)
+        (card,) = response.json()["cards"]
+        assert card["measure"] == "golden_globe_wins"
+        assert card["expires_at"] == cutoff.isoformat()
+        assert response.headers["Cache-Control"].endswith("s-maxage=15")
+        clock.now.return_value = cutoff
+        assert client.get(path).json() == {"cards": []}

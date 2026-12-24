@@ -1,0 +1,17 @@
+.awards li a {
+  padding-block: 7px;
+}
+.awards b {
+  color: var(--kit-primary);
+  font-size: 13px;
+}
+.ticks {
+  position: relative;
+  height: 16px;
+  margin-inline: 3px;
+}
+.ticks span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+}
