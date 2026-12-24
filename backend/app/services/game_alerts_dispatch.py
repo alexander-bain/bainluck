@@ -33,12 +33,13 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import logging
 import math
 import re
 from typing import Awaitable, Callable, Literal, Protocol
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.activitykit import ActivityKitRegistration
@@ -70,6 +71,8 @@ from app.utils.game_alert_title import (
 )
 from app.utils.game_state import normalize_live_game_state
 from app.utils.graded_card import rendered_percent
+
+logger = logging.getLogger(__name__)
 
 _DEVICES = PushDevice.__table__
 _REG = ActivityKitRegistration.__table__
@@ -770,7 +773,10 @@ class AlertTransportFactory(Protocol):
 
 @dataclass(frozen=True)
 class GameAlertDispatchSummary:
+    #: ``matched`` is counted BEFORE the 50-game cut, ``scanned`` after it (#14245).
+    live_events_matched: int = 0
     live_events_scanned: int = 0
+    final_events_matched: int = 0
     final_events_scanned: int = 0
     attempted: int = 0
     accepted: int = 0
@@ -788,13 +794,26 @@ class GameAlertDispatchSummary:
     failed: int = 0
     title_not_fitted: int = 0
 
+    @property
+    def live_events_truncated(self) -> int:
+        return max(0, self.live_events_matched - self.live_events_scanned)
+
+    @property
+    def final_events_truncated(self) -> int:
+        return max(0, self.final_events_matched - self.final_events_scanned)
+
     def as_dict(self) -> dict[str, int | str]:
-        terminal = "partial" if self.failed > 0 else "ok"
+        cut = self.live_events_truncated + self.final_events_truncated
+        terminal = "partial" if self.failed > 0 or cut > 0 else "ok"
         return {
             "status": terminal,
             "terminal": terminal,
+            "live_events_matched": self.live_events_matched,
             "live_events_scanned": self.live_events_scanned,
+            "live_events_truncated": self.live_events_truncated,
+            "final_events_matched": self.final_events_matched,
             "final_events_scanned": self.final_events_scanned,
+            "final_events_truncated": self.final_events_truncated,
             "attempted": self.attempted,
             "accepted": self.accepted,
             "start_accepted": self.start_accepted,
@@ -957,18 +976,40 @@ def build_final_alert_event_ids_query(
     )
 
 
+async def _ids_and_matched(db: AsyncSession, query) -> tuple[list[int], int]:
+    """``(event ids, how many matched before the LIMIT)``, from one statement (#14245)."""
+    rows = (
+        await db.execute(query.add_columns(func.count().over().label("total_matched")))
+    ).all()
+    return [int(row[0]) for row in rows], int(rows[0][1]) if rows else 0
+
+
+async def find_live_alert_candidates(
+    db: AsyncSession, *, now: datetime, limit: int = MAX_EVENTS_PER_BEAT
+) -> tuple[list[int], int]:
+    return await _ids_and_matched(
+        db, build_live_alert_event_ids_query(now=now, limit=limit)
+    )
+
+
+async def find_final_alert_candidates(
+    db: AsyncSession, *, now: datetime, limit: int = MAX_EVENTS_PER_BEAT
+) -> tuple[list[int], int]:
+    return await _ids_and_matched(
+        db, build_final_alert_event_ids_query(now=now, limit=limit)
+    )
+
+
 async def find_live_alert_event_ids(
     db: AsyncSession, *, now: datetime, limit: int = MAX_EVENTS_PER_BEAT
 ) -> list[int]:
-    query = build_live_alert_event_ids_query(now=now, limit=limit)
-    return list((await db.execute(query)).scalars().all())
+    return (await find_live_alert_candidates(db, now=now, limit=limit))[0]
 
 
 async def find_final_alert_event_ids(
     db: AsyncSession, *, now: datetime, limit: int = MAX_EVENTS_PER_BEAT
 ) -> list[int]:
-    query = build_final_alert_event_ids_query(now=now, limit=limit)
-    return list((await db.execute(query)).scalars().all())
+    return (await find_final_alert_candidates(db, now=now, limit=limit))[0]
 
 
 async def find_bootstrap_final_alert_event_ids(
@@ -1132,18 +1173,29 @@ async def dispatch_game_alerts(
     clock = clock.astimezone(timezone.utc)
 
     reader = detail_reader or _canonical_detail_reader
-    find_live = live_finder or (lambda db, ts: find_live_alert_event_ids(db, now=ts))
-    find_final = final_finder or (lambda db, ts: find_final_alert_event_ids(db, now=ts))
     bootstrapped = await dedup.is_finals_bootstrapped()
 
     light_live_states: dict[int, _LightLiveState] = {}
     bootstrap_claimed = 0
+    final_matched = 0
     async with sessions() as db:
-        live_event_ids = await find_live(db, clock)
+        # An injected finder answers with its whole list, so nothing was cut from it.
+        if live_finder is not None:
+            live_event_ids = await live_finder(db, clock)
+            live_matched = len(live_event_ids)
+        else:
+            live_event_ids, live_matched = await find_live_alert_candidates(
+                db, now=clock, limit=MAX_EVENTS_PER_BEAT
+            )
         if detail_reader is None and live_event_ids:
             light_live_states = await _load_light_live_states(db, live_event_ids)
-        if bootstrapped:
-            final_event_ids = await find_final(db, clock)
+        if bootstrapped and final_finder is not None:
+            final_event_ids = await final_finder(db, clock)
+            final_matched = len(final_event_ids)
+        elif bootstrapped:
+            final_event_ids, final_matched = await find_final_alert_candidates(
+                db, now=clock, limit=MAX_EVENTS_PER_BEAT
+            )
         else:
             bootstrap_ids = (
                 await final_finder(db, clock)
@@ -1308,8 +1360,21 @@ async def dispatch_game_alerts(
         except Exception:
             counters["failed"] += 1
 
-    return GameAlertDispatchSummary(
+    summary = GameAlertDispatchSummary(
+        live_events_matched=live_matched,
         live_events_scanned=len(live_event_ids),
+        final_events_matched=final_matched,
         final_events_scanned=len(final_event_ids),
         **counters,
     )
+    if summary.live_events_truncated or summary.final_events_truncated:
+        # #14245: the games cut here wait for a later pass, and nothing else says so.
+        logger.warning(
+            "Game alerts pass was cut at %d games: live %d of %d, final %d of %d",
+            MAX_EVENTS_PER_BEAT,
+            summary.live_events_scanned,
+            summary.live_events_matched,
+            summary.final_events_scanned,
+            summary.final_events_matched,
+        )
+    return summary
