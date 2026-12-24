@@ -3547,6 +3547,15 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                             dup_md = dc.get("duplicate_date_month_days")
                             if isinstance(dup_md, list):
                                 slim_dc["duplicate_date_month_days"] = list(dup_md)
+                            dist_out = dc.get("distribution_outcomes")
+                            if isinstance(dist_out, list) and dist_out:
+                                slim_dist = [
+                                    {dk: d[dk] for dk in ("name", "label") if dk in d}
+                                    for d in dist_out
+                                    if isinstance(d, dict) and (d.get("name") is not None or d.get("label") is not None)
+                                ]
+                                if slim_dist:
+                                    slim_dc["distribution_outcomes"] = slim_dist
                             s_md["discover_card"] = slim_dc
                 slim_member: dict[str, Any] = {"data": s_md}
                 if "type" in member and member["type"] is not None:

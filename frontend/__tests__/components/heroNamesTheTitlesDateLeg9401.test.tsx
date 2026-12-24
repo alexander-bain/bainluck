@@ -840,4 +840,84 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     } as unknown as FeedFuturesData;
     expect(renderCompact(exactData)).toContain("68%");
   });
+
+  test("end-of, parenthesized year, distribution_outcomes year evidence, and open-ended interval", () => {
+    const pts = [
+      { label: "By April 15, 2030", value: 20300415, probability: 0.12, source: "date_bucket" },
+      { label: "By April 15, 2031", value: 20310415, probability: 0.33, source: "date_bucket" },
+      { label: "By April 2030", value: 20300400, probability: 0.25, source: "date_bucket" },
+      { label: "By 2030", value: 20300100, probability: 0.18, source: "date_bucket" },
+      { label: "By December 31, 2031", value: 20311231, probability: 0.85, source: "date_bucket" },
+    ];
+    const mk = (title: string, p: typeof pts, extra?: Record<string, unknown>) =>
+      ({
+        id: 99070,
+        name: title,
+        category: "entertainment",
+        outcome_count: p.length,
+        top_outcomes: [
+          { name: p[p.length - 1].label, probability: p[p.length - 1].probability },
+          { name: p[1]?.label ?? p[0].label, probability: p[1]?.probability ?? p[0].probability },
+        ],
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: p, ...(extra ?? {}) },
+      }) as unknown as FeedFuturesData;
+
+    expect(renderCompact(mk("Will Harbor open by the end of April 2030?", pts))).toContain("25%");
+    expect(renderCompact(mk("Will Harbor open by the end of 2030?", pts))).toContain("18%");
+    expect(renderCompact(mk("Will Harbor open by end of April 15, 2031?", pts))).toContain("33%");
+    expect(renderCompact(mk("Will Harbor open by April 15 (2031)?", pts))).toContain("33%");
+    expect(renderCompact(mk("Will Harbor open by April 15 (2030)?", pts))).toContain("12%");
+
+    const missing2031 = pts.filter((p) => !p.label.includes("April 15, 2031"));
+    expect(renderCompact(mk("Will Harbor open by April 15 (2031)?", missing2031))).not.toContain("12%");
+
+    // Tied 3rd/4th 17-rung ladder: only explicit year in distribution_outcomes
+    const first12 = ["January", "February", "March", "April", "May", "June"].flatMap((m, i) => [
+      { label: `By ${m} 10`, value: 20300000 + (i + 1) * 100 + 10, probability: 0.10 + i * 0.08, source: "date_bucket" },
+      { label: `By ${m} 20`, value: 20300000 + (i + 1) * 100 + 20, probability: 0.14 + i * 0.08, source: "date_bucket" },
+    ]);
+    const tiedData = {
+      id: 99071,
+      name: "Will Northern Clock premiere by March 20, 2031?",
+      category: "entertainment",
+      outcome_count: 17,
+      top_outcomes: [
+        { name: "By December 20", probability: 0.74 },
+        { name: "By November 20", probability: 0.74 },
+        { name: "By October 20", probability: 0.74 },
+      ],
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: first12,
+        threshold_points_truncated: true,
+        duplicate_date_month_days: [],
+        distribution_outcomes: [
+          { name: "By December 20" },
+          { name: "By November 20" },
+          { name: "By October 20" },
+          { name: "By January 15, 2031" },
+        ],
+      },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(tiedData)).not.toContain("30%");
+    expect(renderCompact(tiedData)).not.toContain("74%");
+    expect(renderCompact({ ...tiedData, name: "Will Northern Clock premiere by March 20, 2030?" } as unknown as FeedFuturesData)).toContain("30%");
+
+    // Open-ended final interval anchors earlier yearless rungs to 2030
+    const openPts = [
+      { label: "By March 20", value: 20300320, probability: 0.25, source: "date_bucket" },
+      { label: "By June 20", value: 20300620, probability: 0.45, source: "date_bucket" },
+      { label: "After December 2030", value: 20310100, probability: 0.75, source: "date_bucket" },
+    ];
+    const openData = {
+      id: 99072,
+      name: "Will Northern Clock premiere by March 20, 2031?",
+      category: "entertainment",
+      outcome_count: 3,
+      top_outcomes: openPts.slice().reverse().map((r) => ({ name: r.label, probability: r.probability })),
+      discover_card: { suggested_format: "threshold_heatmap", threshold_points: openPts },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(openData)).not.toContain("25%");
+    expect(renderCompact(openData)).not.toContain("75%");
+  });
 });

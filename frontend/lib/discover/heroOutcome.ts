@@ -119,18 +119,20 @@ export function negates(negative: HeroCandidate, affirmative: HeroCandidate): bo
  */
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
 const PREPS = "on\\s+or\\s+before|prior\\s+to|before|by|through";
+const TITLE_LEAD = `(${PREPS})\\s+(?:(?:the\\s+)?end\\s+of\\s+)?`;
 const YEAR_TOKEN = "(?:19|20)\\d{2}";
+const EXPLICIT_YEAR_RE = /\b(?:19|20)\d{2}\b/;
 const MONTH_NUM_ABBR = ["", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
-const TITLE_DEADLINE_ISO = new RegExp(`\\b(${PREPS})\\s+(${YEAR_TOKEN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\\d|3[01])\\b`, "i");
-const TITLE_DEADLINE_DAY = new RegExp(`\\b(${PREPS})\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
-const TITLE_DEADLINE_DAY_FIRST = new RegExp(`\\b(${PREPS})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTHS})\\.?(?:,?\\s*(${YEAR_TOKEN}))?\\b`, "i");
+const TITLE_DEADLINE_ISO = new RegExp(`\\b${TITLE_LEAD}(${YEAR_TOKEN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\\d|3[01])\\b`, "i");
+const TITLE_DEADLINE_DAY = new RegExp(`\\b${TITLE_LEAD}(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
+const TITLE_DEADLINE_DAY_FIRST = new RegExp(`\\b${TITLE_LEAD}(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTHS})\\.?(?:,?\\s*(${YEAR_TOKEN}))?\\b`, "i");
 const YEAR_FLEX = "(?:19|20)\\d{2}|\\d{2}";
-const TITLE_DEADLINE_SLASH = new RegExp(`\\b(${PREPS})\\s+(\\d{1,2})/(\\d{1,2})(?:/(${YEAR_FLEX}))?(?!\\s*%)(?![/\\d])\\b`, "i");
-const TITLE_DEADLINE_NUM_HYPHEN = new RegExp(`\\b(${PREPS})\\s+(\\d{1,2})-(\\d{1,2})-(${YEAR_FLEX})(?![-\\d])\\b`, "i");
-const TITLE_DEADLINE_ISO_YM = new RegExp(`\\b(${PREPS})\\s+(${YEAR_TOKEN})-(0?[1-9]|1[0-2])(?![-/]\\d)\\b`, "i");
-const TITLE_DEADLINE_MONTH = new RegExp(`\\b(${PREPS})\\s+(${MONTHS})\\.?(?:,?\\s*(${YEAR_TOKEN}))?(?!\\s+\\d{1,2}\\b)\\b`, "i");
-const TITLE_DEADLINE_YEAR = new RegExp(`\\b(${PREPS})\\s+(${YEAR_TOKEN})(?![-/]\\d)\\b`, "i");
+const TITLE_DEADLINE_SLASH = new RegExp(`\\b${TITLE_LEAD}(\\d{1,2})/(\\d{1,2})(?:/(${YEAR_FLEX}))?(?!\\s*%)(?![/\\d])\\b`, "i");
+const TITLE_DEADLINE_NUM_HYPHEN = new RegExp(`\\b${TITLE_LEAD}(\\d{1,2})-(\\d{1,2})-(${YEAR_FLEX})(?![-\\d])\\b`, "i");
+const TITLE_DEADLINE_ISO_YM = new RegExp(`\\b${TITLE_LEAD}(${YEAR_TOKEN})-(0?[1-9]|1[0-2])(?![-/]\\d)\\b`, "i");
+const TITLE_DEADLINE_MONTH = new RegExp(`\\b${TITLE_LEAD}(${MONTHS})\\.?(?:,?\\s*(${YEAR_TOKEN}))?(?!\\s+\\d{1,2}\\b)\\b`, "i");
+const TITLE_DEADLINE_YEAR = new RegExp(`\\b${TITLE_LEAD}(${YEAR_TOKEN})(?![-/]\\d)\\b`, "i");
 
 const OUTCOME_DATE_ISO = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${YEAR_TOKEN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\\d|3[01])(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
 const OUTCOME_DATE_DAY = new RegExp(`^\\s*(?:(${PREPS})\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?(?:\\s+(or\\s+earlier|or\\s+before))?\\s*$`, "i");
@@ -161,6 +163,7 @@ export interface TitleDateMeta {
   outcomeCount?: number | null;
   hasDateBucketLadder?: boolean | null;
   thresholdPoints?: readonly TitleDateThresholdPoint[] | null;
+  distributionOutcomes?: ReadonlyArray<{ name?: string | null; label?: string | null }> | null;
 }
 
 interface ParsedDeadline {
@@ -195,7 +198,7 @@ function parseSlashParts(rawA: string, rawB: string): { month: number; day: numb
 }
 
 function parseTitleDeadline(title: string | null | undefined): ParsedDeadline | null {
-  const s = title ?? "";
+  const s = (title ?? "").replace(/\s*\(\s*((?:19|20)\d{2})\s*\)/g, " $1");
   let m = TITLE_DEADLINE_ISO.exec(s);
   if (m) {
     const year = Number(m[2]);
@@ -466,20 +469,34 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     Number.isFinite(meta.outcomeCount) &&
     meta.outcomeCount > outcomes.length;
   const thresholdPoints = meta?.thresholdPoints;
+  const distributionOutcomes = meta?.distributionOutcomes;
   let hasAnyExplicitYearInLadder = false;
   for (const o of outcomes) {
-    const p = parseOutcomeDate(o.name);
-    if (p && p.year !== null) {
+    if (EXPLICIT_YEAR_RE.test(o.name ?? "")) {
       hasAnyExplicitYearInLadder = true;
       break;
     }
   }
-  if (!hasAnyExplicitYearInLadder && thresholdPoints) {
-    for (const pt of thresholdPoints) {
-      const p = parseOutcomeDate(pt.label);
-      if (p && p.year !== null) {
+  if (!hasAnyExplicitYearInLadder && distributionOutcomes) {
+    for (const d of distributionOutcomes) {
+      if (EXPLICIT_YEAR_RE.test(d.name ?? d.label ?? "")) {
         hasAnyExplicitYearInLadder = true;
         break;
+      }
+    }
+  }
+  if (!hasAnyExplicitYearInLadder && thresholdPoints) {
+    for (const pt of thresholdPoints) {
+      if (EXPLICIT_YEAR_RE.test(pt.label ?? "")) {
+        hasAnyExplicitYearInLadder = true;
+        break;
+      }
+      if (pt.source === "date_bucket") {
+        const tuple = extractValueDateTuple(pt.value);
+        if (tuple && tuple[0] !== 2000) {
+          hasAnyExplicitYearInLadder = true;
+          break;
+        }
       }
     }
   }

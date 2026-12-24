@@ -886,43 +886,45 @@ _MONTHS_PATTERN = (
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
 _PREPS_PATTERN = r"on\s+or\s+before|prior\s+to|before|by|through"
+_TITLE_LEAD_PATTERN = rf"({_PREPS_PATTERN})\s+(?:(?:the\s+)?end\s+of\s+)?"
 _YEAR_TOKEN_PATTERN = r"(?:19|20)\d{2}"
+_EXPLICIT_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 _MONTH_NUM_ABBR = ("", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _MONTH_INDEX_MAP = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
     "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
 }
 _TITLE_DEADLINE_ISO_RE = re.compile(
-    rf"\b({_PREPS_PATTERN})\s+({_YEAR_TOKEN_PATTERN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])\b",
+    rf"\b{_TITLE_LEAD_PATTERN}({_YEAR_TOKEN_PATTERN})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])\b",
     re.IGNORECASE,
 )
 _TITLE_DEADLINE_DAY_RE = re.compile(
-    rf"\b({_PREPS_PATTERN})\s+({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
+    rf"\b{_TITLE_LEAD_PATTERN}({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s*(\d{{4}}))?\b",
     re.IGNORECASE,
 )
 _TITLE_DEADLINE_DAY_FIRST_RE = re.compile(
-    rf"\b({_PREPS_PATTERN})\s+(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTHS_PATTERN})\.?(?:,?\s*({_YEAR_TOKEN_PATTERN}))?\b",
+    rf"\b{_TITLE_LEAD_PATTERN}(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTHS_PATTERN})\.?(?:,?\s*({_YEAR_TOKEN_PATTERN}))?\b",
     re.IGNORECASE,
 )
 _YEAR_FLEX_PATTERN = r"(?:19|20)\d{2}|\d{2}"
 _TITLE_DEADLINE_SLASH_RE = re.compile(
-    rf"\b({_PREPS_PATTERN})\s+(\d{{1,2}})/(\d{{1,2}})(?:/({_YEAR_FLEX_PATTERN}))?(?!\s*%)(?![/\d])\b",
+    rf"\b{_TITLE_LEAD_PATTERN}(\d{{1,2}})/(\d{{1,2}})(?:/({_YEAR_FLEX_PATTERN}))?(?!\s*%)(?![/\d])\b",
     re.IGNORECASE,
 )
 _TITLE_DEADLINE_NUM_HYPHEN_RE = re.compile(
-    rf"\b({_PREPS_PATTERN})\s+(\d{{1,2}})-(\d{{1,2}})-({_YEAR_FLEX_PATTERN})(?![-\d])\b",
+    rf"\b{_TITLE_LEAD_PATTERN}(\d{{1,2}})-(\d{{1,2}})-({_YEAR_FLEX_PATTERN})(?![-\d])\b",
     re.IGNORECASE,
 )
 _TITLE_DEADLINE_ISO_YM_RE = re.compile(
-    rf"\b({_PREPS_PATTERN})\s+({_YEAR_TOKEN_PATTERN})-(0?[1-9]|1[0-2])(?![-/]\d)\b",
+    rf"\b{_TITLE_LEAD_PATTERN}({_YEAR_TOKEN_PATTERN})-(0?[1-9]|1[0-2])(?![-/]\d)\b",
     re.IGNORECASE,
 )
 _TITLE_DEADLINE_MONTH_RE = re.compile(
-    rf"\b({_PREPS_PATTERN})\s+({_MONTHS_PATTERN})\.?(?:,?\s*({_YEAR_TOKEN_PATTERN}))?(?!\s+\d{{1,2}}\b)\b",
+    rf"\b{_TITLE_LEAD_PATTERN}({_MONTHS_PATTERN})\.?(?:,?\s*({_YEAR_TOKEN_PATTERN}))?(?!\s+\d{{1,2}}\b)\b",
     re.IGNORECASE,
 )
 _TITLE_DEADLINE_YEAR_RE = re.compile(
-    rf"\b({_PREPS_PATTERN})\s+({_YEAR_TOKEN_PATTERN})(?![-/]\d)\b",
+    rf"\b{_TITLE_LEAD_PATTERN}({_YEAR_TOKEN_PATTERN})(?![-/]\d)\b",
     re.IGNORECASE,
 )
 _OUTCOME_DATE_ISO_RE = re.compile(
@@ -1022,7 +1024,7 @@ def _parse_slash_parts(raw_a: str, raw_b: str) -> tuple[int, int] | None:
 
 
 def _parse_title_deadline(title: str | None) -> dict[str, Any] | None:
-    s = str(title or "")
+    s = re.sub(r"\s*\(\s*((?:19|20)\d{2})\s*\)", r" \1", str(title or ""))
     m = _TITLE_DEADLINE_ISO_RE.search(s)
     if m:
         year, month, day = int(m.group(2)), int(m.group(3)), int(m.group(4))
@@ -1288,10 +1290,28 @@ def _title_named_date_leg(
         and not isinstance(outcome_count, bool)
         and outcome_count > len(candidates)
     )
+    raw_dist = discover_card.get("distribution_outcomes") if isinstance(discover_card, Mapping) else None
     has_any_explicit_year_in_ladder = any(
-        (p := _parse_outcome_date(c.get("name") or c.get("label"))) is not None and p["year"] is not None
+        _EXPLICIT_YEAR_RE.search(str(c.get("name") or c.get("label") or ""))
         for c in candidates
     )
+    if not has_any_explicit_year_in_ladder and isinstance(raw_dist, (list, tuple)):
+        has_any_explicit_year_in_ladder = any(
+            isinstance(d, Mapping) and _EXPLICIT_YEAR_RE.search(str(d.get("name") or d.get("label") or ""))
+            for d in raw_dist
+        )
+    if not has_any_explicit_year_in_ladder and threshold_points:
+        for pt in threshold_points:
+            if not isinstance(pt, Mapping):
+                continue
+            if _EXPLICIT_YEAR_RE.search(str(pt.get("label") or "")):
+                has_any_explicit_year_in_ladder = True
+                break
+            if pt.get("source") == "date_bucket":
+                pt_tuple = _extract_value_date_tuple(pt.get("value"))
+                if pt_tuple is not None and pt_tuple[0] != 2000:
+                    has_any_explicit_year_in_ladder = True
+                    break
     md_matches: list[tuple[Mapping[str, Any], int | None]] = []
     parsed_date_legs = 0
     incompatible_md_matches = 0

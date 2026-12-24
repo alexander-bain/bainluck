@@ -1706,3 +1706,97 @@ def test_long_truncated_and_filtered_lists_withhold_yearless_and_omitted_13th_da
         outcome_count=15,
     )
     assert exact_leg is not None and exact_leg is not _AMBIGUOUS_DATE_LEG and exact_leg["probability"] == 0.68
+
+
+def test_end_of_parenthesized_year_and_full_year_evidence() -> None:
+    """Coordinator #8036006297, #8036212851, Cloud B #8036069872, Checker #8036209851."""
+    from app.utils.daily_label_set import _AMBIGUOUS_DATE_LEG, _title_named_date_leg
+
+    # 1. "the end of" / "end of" + parenthesized year in title
+    pts = [
+        {"label": "By April 15, 2030", "value": 20300415, "probability": 0.12, "source": "date_bucket"},
+        {"label": "By April 15, 2031", "value": 20310415, "probability": 0.33, "source": "date_bucket"},
+        {"label": "By April 2030", "value": 20300400, "probability": 0.25, "source": "date_bucket"},
+        {"label": "By 2030", "value": 20300100, "probability": 0.18, "source": "date_bucket"},
+        {"label": "By December 31, 2031", "value": 20311231, "probability": 0.85, "source": "date_bucket"},
+    ]
+    top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in (pts[4], pts[1], pts[2])]
+    for title, exp in (
+        ("Will Harbor open by the end of April 2030?", 0.25),
+        ("Will Harbor open by the end of 2030?", 0.18),
+        ("Will Harbor open by end of April 15, 2031?", 0.33),
+        ("Will Harbor open by April 15 (2031)?", 0.33),
+        ("Will Harbor open by April 15 (2030)?", 0.12),
+    ):
+        leg = _title_named_date_leg(top3, title, {"threshold_points": pts}, outcome_count=5)
+        assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG and leg["probability"] == exp, (title, leg)
+
+    # Parenthesized explicit year with missing target -> withhold (never fall back to 2030)
+    missing_2031 = [pt for pt in pts if "April 15, 2031" not in pt["label"]]
+    top3_no_2031 = [x for x in top3 if "April 15, 2031" not in x["name"]]
+    assert (
+        _title_named_date_leg(top3_no_2031, "Will Harbor open by April 15 (2031)?", {"threshold_points": missing_2031}, outcome_count=4)
+        is _AMBIGUOUS_DATE_LEG
+    )
+
+    # 2. Cloud B #8036069872: tied 3rd/4th 17-rung ladder where only written year ("January 15, 2031")
+    # sits in distribution_outcomes outside top_outcomes[:3] and threshold_points[:12].
+    first12_tied = [
+        {"label": f"By {m} {d}", "value": 20300000 + (i + 1) * 100 + d, "probability": p, "source": "date_bucket"}
+        for i, m in enumerate(("January", "February", "March", "April", "May", "June"))
+        for d, p in ((10, 0.10 + i * 0.10), (20, 0.14 + i * 0.10))
+    ][:12]
+    tied_top3 = [
+        {"name": "By December 20", "probability": 0.74},
+        {"name": "By November 20", "probability": 0.74},
+        {"name": "By October 20", "probability": 0.74},
+    ]
+    tied_cand = _bundle([
+        {
+            "type": "futures",
+            "data": {
+                "id": 1080,
+                "name": "Will Northern Clock premiere by March 20, 2031?",
+                "outcome_count": 17,
+                "top_outcomes": tied_top3,
+                "discover_card": {
+                    "suggested_format": "threshold_heatmap",
+                    "threshold_points": first12_tied,
+                    "threshold_points_truncated": True,
+                    "duplicate_date_month_days": [],
+                    "distribution_outcomes": [
+                        {"name": "By December 20", "probability": 0.74},
+                        {"name": "By November 20", "probability": 0.74},
+                        {"name": "By October 20", "probability": 0.74},
+                        {"name": "By January 15, 2031", "probability": 0.74},
+                    ],
+                },
+            },
+        },
+        _yes_no_member(1081, "Beacon Street", 55, sort_desc=True, with_rendered=True),
+    ])
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(tied_cand))) is None
+    assert feed_candidate_to_triage_card(
+        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(tied_cand)))))
+    ) is None
+
+    # Requesting 2030 still matches March 20 (value 20300320)
+    march_2030_leg = _title_named_date_leg(
+        tied_top3,
+        "Will Northern Clock premiere by March 20, 2030?",
+        tied_cand["card"]["data"]["items"][0]["data"]["discover_card"],
+        outcome_count=17,
+    )
+    assert march_2030_leg is not None and march_2030_leg is not _AMBIGUOUS_DATE_LEG
+
+    # 3. Checker #8036209851: open-ended final interval anchors earlier yearless rungs to 2030
+    open_pts = [
+        {"label": "By March 20", "value": 20300320, "probability": 0.25, "source": "date_bucket"},
+        {"label": "By June 20", "value": 20300620, "probability": 0.45, "source": "date_bucket"},
+        {"label": "After December 2030", "value": 20310100, "probability": 0.75, "source": "date_bucket"},
+    ]
+    open_top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(open_pts)]
+    assert (
+        _title_named_date_leg(open_top3, "Will Northern Clock premiere by March 20, 2031?", {"threshold_points": open_pts}, outcome_count=3)
+        is _AMBIGUOUS_DATE_LEG
+    )
