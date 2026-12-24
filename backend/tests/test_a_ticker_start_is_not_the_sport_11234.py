@@ -4,8 +4,8 @@ Our ticker map answers by how a ticker STARTS. "KXVAL" was registered for
 Valorant, so two council elections (Valladolid, Valencia) were filed under
 esports. Naming those two series closed the two cases and left the next one open.
 
-On 2026-12-23 the venue's complete list of sports series (4,489) was compared
-with our answer. Of the 2,056 series that our map claims, 13 carry another
+The venue's complete list of sports series (4,489 of them) was compared with our
+answer when this was written. Of the 2,056 series that our map claims, 13 carry another
 sport's tag at the venue. They are WRONG_BEFORE below, with the venue's own tag.
 The names of teams and players here are made up.
 """
