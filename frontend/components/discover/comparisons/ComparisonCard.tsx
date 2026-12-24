@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowUpRight, ChartColumn, Clapperboard, ListOrdered } from "lucide-react";
+import { ArrowUpRight, ChartColumn, Clapperboard, ListOrdered, PlayCircle } from "lucide-react";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { readerStamp } from "@/lib/readerClock";
 import styles from "./comparisons.module.css";
@@ -15,6 +15,13 @@ type Podium = Base & {
   market_ids: string[];
   rows: { name: string; outcome_ids: string[]; probabilities: number[] }[];
 };
+type OpeningWeekend = Base & {
+  kind: "opening_weekend";
+  period: string;
+  films: [string, string];
+  market_ids: [string, string];
+  rows: { low: number; high: number; outcome_ids: string[]; probabilities: number[] }[];
+};
 type Subject = { name: string; market_id: string; low: number; high: number };
 type Ladder = Base & {
   kind: "shared_ladder";
@@ -22,12 +29,13 @@ type Ladder = Base & {
   axis: [number, number];
 } & (
   | { measure: "rotten tomatoes score"; method: "peak_quoted_bin"; rows: (Subject & { band_probability: number })[] }
+  | { measure: "peak daily youtube views"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
   | { measure: "revenue"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
 );
-export type Comparison = Podium | Ladder;
+export type Comparison = Podium | Ladder | OpeningWeekend;
 
 export function comparisonId(card: Comparison) {
-  const ids = card.kind === "podium" ? card.market_ids : card.rows.map(row => row.market_id);
+  const ids = "market_ids" in card ? card.market_ids : card.rows.map(row => row.market_id);
   return [card.source, ...ids].join("/");
 }
 
@@ -72,7 +80,49 @@ function RankTable({ card }: { card: Podium }) {
   );
 }
 
-// Values from the server are in millions of USD. Keep each chart on one unit.
+function WeekendTable({ card }: { card: OpeningWeekend }) {
+  const best = card.market_ids.map((_, col) => Math.max(...card.rows.map(row => row.probabilities[col])));
+  return (
+    <table className={styles.table + " " + styles.weekend} aria-label="Opening weekend by film">
+      <thead>
+        <tr>
+          <th scope="col">US dollars</th>
+          {card.films.map((film, col) => (
+            <th scope="col" key={card.market_ids[col]}>
+              <Link prefetch={false} href={`/futures/${card.market_ids[col]}`}>{film}</Link>
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {card.rows.map(row => {
+          const label = `$${row.low}M–$${row.high}M`;
+          return (
+            <tr key={row.outcome_ids.join("/")}>
+              <th scope="row">{label}</th>
+              {row.probabilities.map((p, col) => (
+                <td key={row.outcome_ids[col]}>
+                  <Link
+                    href={`/futures/${card.market_ids[col]}`}
+                    prefetch={false}
+                    aria-label={`${card.films[col]}, ${label}, ${formatProbabilityPercent(p)}`}
+                    className={p > 0 && p === best[col] ? styles.leader : undefined}
+                  >{formatProbabilityPercent(p)}</Link>
+                </td>
+              ))}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function views(count: number) {
+  return (count / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 }) + "M";
+}
+
+// Revenue is in millions of USD.
 function dollars(value: number) {
   // Drop interpolation noise before rounding a $5M midpoint to $10M.
   // Keep the original unrounded values for positioning on the axis.
@@ -82,6 +132,7 @@ function dollars(value: number) {
 
 function LadderChart({ card }: { card: Ladder }) {
   const scores = card.method === "peak_quoted_bin";
+  const format = card.measure === "peak daily youtube views" ? views : dollars;
   const [min, max] = card.axis;
   const pos = (x: number) => ((x - min) / (max - min)) * 100;
   return (
@@ -95,13 +146,13 @@ function LadderChart({ card }: { card: Ladder }) {
           const score = "band_probability" in row;
           const range = score
             ? (row.low === row.high ? `${row.low}%` : `${row.low}–${row.high}%`)
-            : `${dollars(row.low)} – ${dollars(row.high)}`;
+            : `${format(row.low)} – ${format(row.high)}`;
           return (
             <li key={row.market_id}>
               <Link prefetch={false} href={`/futures/${row.market_id}`}>
                 <span className={styles.subject}>{row.name} <ArrowUpRight size={13} aria-hidden /></span>
                 <span className={styles.range}>{range}</span>
-                <strong>{score ? formatProbabilityPercent(row.band_probability) : dollars(row.median)}</strong>
+                <strong>{score ? formatProbabilityPercent(row.band_probability) : format(row.median)}</strong>
                 <span className={styles.track} aria-hidden>
                   <span className={styles.band} style={{ left: pos(row.low) + "%", right: 100 - pos(row.high) + "%" }} />
                   {!score && <span className={styles.dot} style={{ left: pos(row.median) + "%" }} />}
@@ -112,31 +163,47 @@ function LadderChart({ card }: { card: Ladder }) {
         })}
       </ul>
       <div className={styles.axis} aria-hidden>
-        {[min, (min + max) / 2, max].map(n => <span key={n}>{scores ? n + "%" : dollars(n)}</span>)}
+        {[min, (min + max) / 2, max].map(n => <span key={n}>{scores ? n + "%" : format(n)}</span>)}
       </div>
     </>
   );
 }
 
+function heading(card: Comparison) {
+  if (card.kind === "podium") {
+    return { Icon: ListOrdered, section: "Podium", title: card.title,
+      detail: "Chance of finishing first, second or third." };
+  }
+  if (card.kind === "opening_weekend") {
+    return { Icon: Clapperboard, section: "Movies", title: "Opening weekend box office",
+      detail: "Shared ranges only · Settles in " + month.format(new Date(card.period + "-01T00:00:00Z")) };
+  }
+  if (card.measure === "peak daily youtube views") {
+    return { Icon: PlayCircle, section: "Music", title: "Peak daily YouTube views",
+      detail: card.period[0].toUpperCase() + card.period.slice(1) + " · Estimated views in one day" };
+  }
+  if (card.method === "peak_quoted_bin") {
+    return { Icon: Clapperboard, section: "Movies", title: "Rotten Tomatoes scores",
+      detail: "Settles in " + month.format(new Date(card.period + "-01T00:00:00Z")) };
+  }
+  return { Icon: ChartColumn, section: "Earnings", title: "Quarterly revenue",
+    detail: card.period.toUpperCase() + " · Estimated in US dollars" };
+}
+
 export function ComparisonCard({ card }: { card: Comparison }) {
-  const podium = card.kind === "podium";
-  const scores = !podium && card.method === "peak_quoted_bin";
+  const { Icon, section, title, detail } = heading(card);
   const oldest = card.oldest_quote ? new Date(card.oldest_quote) : null;
-  const Icon = podium ? ListOrdered : scores ? Clapperboard : ChartColumn;
-  const title = podium ? card.title : scores ? "Rotten Tomatoes scores" : "Quarterly revenue";
   return (
     <article className={styles.card} aria-label={title}>
       <div className={styles.caption}>
-        <span><Icon size={16} aria-hidden />{podium ? "Podium" : scores ? "Movies" : "Earnings"}</span>
+        <span><Icon size={16} aria-hidden />{section}</span>
         {card.source === "kalshi" ? "Kalshi" : "Polymarket"}
       </div>
       <h3>{title}</h3>
-      <p className={styles.detail}>
-        {podium ? "Chance of finishing first, second or third."
-          : scores ? `Settles in ${month.format(new Date(card.period + "-01T00:00:00Z"))}`
-          : `${card.period.toUpperCase()} · Estimated in US dollars`}
-      </p>
-      {podium ? <RankTable card={card} /> : <LadderChart card={card} />}
+      <p className={styles.detail}>{detail}</p>
+      {card.kind === "podium" ? <RankTable card={card} />
+        : card.kind === "opening_weekend" ? <WeekendTable card={card} />
+        : <LadderChart card={card} />}
       <footer>
         {oldest && Number.isFinite(oldest.getTime())
           ? `Oldest update · ${readerStamp(oldest)}`

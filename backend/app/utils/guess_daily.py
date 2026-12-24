@@ -42,6 +42,10 @@ from app.models.models import (
 )
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.guess_sheet_v3_pairings import validate_daily_versus_reveal
+from app.utils.live_taste_model import (
+    is_live_taste_scoring_enabled,
+    score_daily_card_taste,
+)
 from app.utils.market_staleness import is_title_implied_stale
 
 PT_TZ = ZoneInfo("America/Los_Angeles")
@@ -1966,6 +1970,62 @@ def _deterministic_rank(day_str: str, fp: str) -> str:
     return hashlib.sha256(f"{day_str}:{fp}".encode("utf-8")).hexdigest()
 
 
+def _daily_taste_bucket(tmpl: Mapping[str, Any]) -> int:
+    """Bucket templates into three natural taste tiers for Daily bank rotation.
+
+    Tier 0 (``>= 0.52``) preserves the broad-appeal pool (observed range
+    0.552..1.000), tier 1 (``0.35..0.52``) holds mild technical/craft cards,
+    and tier 2 (``< 0.35``) holds obscure stat/earnings-call mention props.
+    Placing discrete buckets ahead of ``_deterministic_rank`` keeps day-over-day
+    variety high and Easy <50/>50 balance intact while pushing obscure props
+    below broad-appeal storylines (without hard bans).
+    """
+    if not is_live_taste_scoring_enabled():
+        return 0
+    taste = score_daily_card_taste(tmpl)
+    if taste >= 0.52:
+        return 0
+    if taste >= 0.35:
+        return 1
+    return 2
+
+
+def _promote_best_easy_opener(
+    chosen: list[tuple[str, dict[str, Any]]],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Ensure Card #1 (slot 0) leads with the highest-taste ``side`` opener in Easy.
+
+    Swaps only among ``side`` slots that preserve the ``ours`` non-adjacency rule
+    and the ``(side, versus, side, versus, side)`` cadence.
+    """
+    if not is_live_taste_scoring_enabled():
+        return chosen
+    if len(chosen) < 3 or str(chosen[0][1].get("kind") or "") != "side":
+        return chosen
+    best_idx = 0
+    best_taste = score_daily_card_taste(chosen[0][1])
+    for idx in range(1, len(chosen)):
+        tmpl = chosen[idx][1]
+        if str(tmpl.get("kind") or "") != "side":
+            continue
+        trial = list(chosen)
+        trial[0], trial[idx] = trial[idx], trial[0]
+        if any(
+            bool(a[1].get("ours")) and bool(b[1].get("ours"))
+            for a, b in zip(trial, trial[1:])
+        ):
+            continue
+        cand_taste = score_daily_card_taste(tmpl)
+        if cand_taste > best_taste + 0.02:
+            best_taste = cand_taste
+            best_idx = idx
+    if best_idx == 0:
+        return chosen
+    reordered = list(chosen)
+    reordered[0], reordered[best_idx] = reordered[best_idx], reordered[0]
+    return reordered
+
+
 def _pick_step_primaries(
     day_str: str,
     step_key: str,
@@ -2002,7 +2062,7 @@ def _pick_step_primaries(
 
         min_topic_count = min(topic_counts.get(t, 0) for t in topics)
 
-        def _sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, int, str]:
+        def _sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, int, int, str]:
             fp, tmpl = item
             recent_penalty = 1 if fp in recent_fps else 0
             topic = str(tmpl.get("topic") or "")
@@ -2010,7 +2070,13 @@ def _pick_step_primaries(
             # Strongly favor topics below the 3-card floor, then keep topics balanced.
             under_floor = 0 if tc < 3 else 1
             spread_penalty = 0 if tc == min_topic_count else tc - min_topic_count
-            return (recent_penalty, under_floor, spread_penalty, _deterministic_rank(day_str, fp))
+            return (
+                recent_penalty,
+                under_floor,
+                spread_penalty,
+                _daily_taste_bucket(tmpl),
+                _deterministic_rank(day_str, fp),
+            )
 
         picked_fp, picked_tmpl = min(candidates, key=_sort_key)
         used_fps.add(picked_fp)
@@ -2019,6 +2085,8 @@ def _pick_step_primaries(
         if picked_topic in topic_counts:
             topic_counts[picked_topic] += 1
 
+    if step_key == "easy":
+        chosen = _promote_best_easy_opener(chosen)
     return chosen
 
 
@@ -2063,6 +2131,7 @@ def _fill_short_slots_from_bank(
             key=lambda item: (
                 0 if item[1].get("topic") in day_topics else 1,
                 1 if item[0] in recent_fps else 0,
+                _daily_taste_bucket(item[1]),
                 _deterministic_rank(day_str, item[0]),
             )
         )
@@ -2165,6 +2234,7 @@ def synthesize_daily_schedule_day(
         remaining.sort(
             key=lambda item: (
                 1 if item[0] in last_recent else 0,
+                _daily_taste_bucket(item[1]),
                 _deterministic_rank(day_str, item[0]),
             )
         )

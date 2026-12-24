@@ -6,6 +6,7 @@ LLM calls so they are safe on request paths and in offline/cloud batch jobs.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from dataclasses import replace
@@ -28,6 +29,14 @@ from app.utils.graded_card import (
     rendered_card_percents,
     rendered_percent,
 )
+from app.utils.live_taste_model import (
+    is_live_taste_scoring_enabled,
+    reciprocal_mention_details,
+    score_pair_taste,
+    score_standalone_taste,
+)
+
+logger = logging.getLogger(__name__)
 
 PLAYABLE_CARD_MODES: frozenset[str] = frozenset(
     {"game_hidden_odds", "game_with_reveal", "discover"}
@@ -1828,17 +1837,35 @@ def compute_non_fresh_salience_boost(
         score += 2.5
 
     # Positive volume boost (0..3.0).
+    vol_for_taste: float | None = None
     if volume_24h is not None and not isinstance(volume_24h, (bool, _VolumeNotGiven)):
         try:
             vol_f = float(volume_24h)
         except (TypeError, ValueError):
             vol_f = 0.0
         if math.isfinite(vol_f) and vol_f > 0.0:
+            vol_for_taste = vol_f
             score += min(3.0, math.log10(1.0 + vol_f) * 0.6)
 
     # Explicit fun-flagged lift (0..4.0).
     if is_fun_flagged is True:
         score += 4.0
+
+    # Continuous learned taste modulation (soft downrank of obscure jargon / sub-craft
+    # awards; soft lift for recognizable cultural/headline stories — zero hard bans).
+    if is_live_taste_scoring_enabled():
+        taste_prob = score_standalone_taste(
+            title,
+            category,
+            top_prob=top_prob,
+            volume_24h=vol_for_taste,
+            outcome_labels=outcome_labels,
+            include_lexical=False,
+        )
+        # Multiplier ranges smoothly from 0.25 (very low taste) to 1.25 (high taste),
+        # preserving phrasing invariance and the [0.0, 18.0] contract.
+        taste_multiplier = 0.25 + 1.00 * taste_prob
+        score = score * taste_multiplier
 
     return round(min(18.0, max(0.0, score)), 4)
 
@@ -1983,6 +2010,7 @@ def discover_relational_pair_bundles(
     max_bundles: int = 4,
     min_spread_pts: int = 8,
     max_spread_pts: int = 30,
+    subject_aliases: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Pair open non-junk headline markets that share a subject or a place.
 
@@ -1999,6 +2027,7 @@ def discover_relational_pair_bundles(
         verified_pairs=verified_pairs,
         min_spread_pts=min_spread_pts,
         max_spread_pts=max_spread_pts,
+        subject_aliases=subject_aliases,
     )
     return _disjoint_pair_cards(
         (
@@ -2017,6 +2046,7 @@ def relational_pair_cards(
     max_cards: int = 4,
     min_spread_pts: int = 8,
     max_spread_pts: int = 30,
+    subject_aliases: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The same pairs for the Daily and the Rodeo, with none held back.
 
@@ -2027,6 +2057,7 @@ def relational_pair_cards(
         verified_pairs=verified_pairs,
         min_spread_pts=min_spread_pts,
         max_spread_pts=max_spread_pts,
+        subject_aliases=subject_aliases,
     )
     return _disjoint_pair_cards(_compile_each(pairs), max_cards)
 
@@ -2071,6 +2102,7 @@ def _rank_relational_pairs(
     verified_pairs: Mapping[tuple[str, str], bool] | None,
     min_spread_pts: int,
     max_spread_pts: int,
+    subject_aliases: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Every verified pair with something in common, best first, ready to compile."""
     if len(candidates) < 2 or not verified_pairs:
@@ -2133,6 +2165,17 @@ def _rank_relational_pairs(
         pct_int = int(rendered_percent(prob) or 0)
         places = _extract_place_bridges(raw_title)
         arenas = _extract_arena_bridges(raw_title)
+        raw_explicit: list[str] = []
+        raw_ents_field = entry.get("entities")
+        if isinstance(raw_ents_field, Sequence) and not isinstance(raw_ents_field, (str, bytes)):
+            for ent in raw_ents_field:
+                clean_ent = _collapse_ws(ent)
+                if clean_ent:
+                    raw_explicit.append(clean_ent)
+        single_ent_field = _collapse_ws(entry.get("entity"))
+        if single_ent_field:
+            raw_explicit.append(single_ent_field)
+        explicit_entities: tuple[str, ...] | None = tuple(raw_explicit) if raw_explicit else None
         entities = _subjects_only(
             _extract_relational_entities(entry, raw_title), places, arenas
         )
@@ -2149,6 +2192,7 @@ def _rank_relational_pairs(
                 "atom_id_key": atom_id_key,
                 "group_id": group_id,
                 "entities": entities,
+                "explicit_entities": explicit_entities,
                 "places": places,
                 "arenas": arenas,
                 "canonical_id": market_id_key or atom_id_key or cleaned_label.lower(),
@@ -2179,10 +2223,31 @@ def _rank_relational_pairs(
             shared_entities = sorted(a["entities"] & b["entities"])
             shared_arenas = sorted(a["arenas"] & b["arenas"])
             shared_places = sorted(a["places"] & b["places"])
+            recip_details = (
+                reciprocal_mention_details(
+                    a["title"],
+                    b["title"],
+                    left_entities=a["explicit_entities"],
+                    right_entities=b["explicit_entities"],
+                    subject_aliases=subject_aliases,
+                )
+                if is_live_taste_scoring_enabled()
+                else None
+            )
 
             # A true bridge first. A pair that shares a city and a stage is a pair
             # about the city, so Discover does not lose it to the stage (#16373).
-            if shared_entities:
+            if recip_details is not None:
+                (k1, k2), (s1, s2) = recip_details
+                bridge = f"{s1} & {s2}"
+                generator = "G1_same_entity_fate"
+                # Use distinct prefix + '--' boundary delimiter (slugify emits single '_').
+                story_key = (
+                    f"story:reciprocal_{_slugify_bridge_key(k1)}--{_slugify_bridge_key(k2)}"
+                )
+                headline = f"{bridge}: who mentions whom?"
+                base_priority = 3.2
+            elif shared_entities:
                 bridge = shared_entities[0]
                 generator = "G1_same_entity_fate"
                 story_key = f"story:entity_{_slugify_bridge_key(bridge)}"
@@ -2214,7 +2279,42 @@ def _rank_relational_pairs(
                 1.0, abs(float(spread) - target_spread) / max(1.0, target_spread)
             )
             vol_score = min(1.0, math.log10(1.0 + a["vol"] + b["vol"]) / 6.0)
-            pair_score = base_priority + cross_cat_bonus + spread_score + vol_score
+            taste_bonus = 0.0
+            if is_live_taste_scoring_enabled():
+                try:
+                    pair_taste = score_pair_taste(
+                        {
+                            "title": a["title"],
+                            "category": a["category"],
+                            "probability": a["prob"],
+                            "volume_24h": a["vol"],
+                            "entities": a["explicit_entities"],
+                        },
+                        {
+                            "title": b["title"],
+                            "category": b["category"],
+                            "probability": b["prob"],
+                            "volume_24h": b["vol"],
+                            "entities": b["explicit_entities"],
+                        },
+                        subject_aliases=subject_aliases,
+                    )
+                except Exception:
+                    logger.warning(
+                        "score_pair_taste failed for (%s, %s); falling back to neutral 0.5",
+                        a["canonical_id"],
+                        b["canonical_id"],
+                        exc_info=True,
+                    )
+                    pair_taste = {"score": 0.5}
+                taste_bonus = 2.0 * float(pair_taste["score"])
+            pair_score = (
+                base_priority
+                + cross_cat_bonus
+                + spread_score
+                + vol_score
+                + taste_bonus
+            )
 
             id_pair = sorted([a["canonical_id"], b["canonical_id"]])
             canon_pair_key = (id_pair[0], id_pair[1])

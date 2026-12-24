@@ -98,6 +98,15 @@
 }
 .table td a { background: var(--kit-track); }
 .table td a.leader { background: var(--kit-accent); color: var(--kit-inverse); font-weight: 750; }
+.weekend th:first-child { width: 33%; }
+.weekend thead a {
+  padding: 4px 3px 8px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+  color: var(--kit-primary);
+}
+.weekend tbody th { font-size: 13px; }
 .table a:hover { text-decoration: underline; }
 .labels { padding-bottom: 7px; font-weight: 600; }
 .rows { display: flex; flex: 1; flex-direction: column; list-style: none; margin: 0; padding: 0; }

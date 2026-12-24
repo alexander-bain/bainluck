@@ -129,7 +129,7 @@ it("mounts all seven comparisons with separate links for all three placements an
       row => ({ ...row, market_id: "1" + row.market_id }),
     ) }, second, revenue(6), revenue(9),
   ]);
-  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1");
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1");
   expect(host.querySelectorAll("article")).toHaveLength(7);
   expect(Array.from(host.querySelectorAll("tbody tr:first-child a"), a => a.getAttribute("href")))
     .toEqual(["/futures/21", "/futures/22", "/futures/23"]);
@@ -144,7 +144,7 @@ it("mounts all seven comparisons with separate links for all three placements an
 it("supports a build-time rollout without a query string", async () => {
   process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS = "1";
   await mount("", [podium]);
-  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1", { credentials: "omit" });
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1", { credentials: "omit" });
   expect(host.querySelectorAll("article")).toHaveLength(1);
 });
 
@@ -190,4 +190,37 @@ it("retires a visible comparison when its first contract closes between price re
   } finally {
     jest.useRealTimers();
   }
+});
+
+it("keeps view estimates out of dollars and each film on its own contract", async () => {
+  const views: Comparison = {
+    ...base, kind: "shared_ladder", measure: "peak daily youtube views", method: "linear_quartiles",
+    period: "january 2030", axis: [1e6, 3e6],
+    rows: [1, 2, 3].map(i => ({
+      name: "Artist " + i, market_id: String(i), low: 1e6, median: 1.25e6, high: 3e6,
+    })),
+  };
+  const weekend: Comparison = {
+    ...base, source: "polymarket", kind: "opening_weekend", period: "2030-01",
+    films: ["Moon", "Valley"], market_ids: ["4", "5"],
+    rows: [
+      { low: 20, high: 30, outcome_ids: ["41", "52"], probabilities: [.15, .46] },
+      { low: 30, high: 40, outcome_ids: ["42", "53"], probabilities: [.46, .25] },
+    ],
+  };
+  await mount("kit=1", [views, weekend]);
+  const [music, films] = Array.from(host.querySelectorAll("article"));
+  expect(music.textContent).toContain("Peak daily YouTube views");
+  expect(music.textContent).toContain("January 2030");
+  expect(music.textContent).toContain("1.25M");
+  expect(music.textContent).not.toMatch(/revenue|\$/i);
+  expect(films.textContent).toContain("Shared ranges only");
+  expect(films.textContent).toContain("$20M–$30M");
+  expect(films.textContent).not.toMatch(/median|middle 50/i);
+  expect(comparisonId(weekend)).toBe("polymarket/4/5");
+  expect(Array.from(films.querySelectorAll("a"), a => [a.textContent, a.getAttribute("href")])).toEqual([
+    ["Moon", "/futures/4"], ["Valley", "/futures/5"],
+    ["15%", "/futures/4"], ["46%", "/futures/5"],
+    ["46%", "/futures/4"], ["25%", "/futures/5"],
+  ]);
 });
