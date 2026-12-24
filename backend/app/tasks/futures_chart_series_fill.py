@@ -889,18 +889,24 @@ async def fill_market_series(
         session, market,
         kalshi_service=kalshi_service, polymarket_service=polymarket_service,
     )
+    stats = payload["stats"]
+    unreadable = stats.get("unreadable_points", 0)
     settled = (market.status or "").lower() in {"settled", "closed", "resolved"}
     written = False
     if not dry_run:
-        written = write_cached_series(market_id, payload, settled=settled)
+        # Points nobody could read are not a finished market's last word (#15963):
+        # that series is kept as long as an open market's, then asked again.
+        written = write_cached_series(market_id, payload, settled=settled and not unreadable)
         if written:
             note_fill(market_id)
     return {
         "market_id": market_id,
-        "status": "built" if payload["stats"]["outcomes_built"] else "empty",
-        "outcomes_built": payload["stats"]["outcomes_built"],
-        "outcomes_empty": payload["stats"]["outcomes_empty"],
-        "legs": payload["stats"]["legs"],
+        "status": "built" if stats["outcomes_built"] else "empty",
+        "outcomes_built": stats["outcomes_built"],
+        "outcomes_empty": stats["outcomes_empty"],
+        "unreadable_points": unreadable,
+        "errors": list(stats.get("errors") or [])[:5],
+        "legs": stats["legs"],
         "cached": written,
         "reach": {
             key: series_reach_summary(
@@ -970,6 +976,31 @@ async def eligible_market_ids(session, *, limit: int, now: Optional[datetime] = 
     return list(rows)
 
 
+def _how_it_ended(results: Sequence[dict]) -> dict:
+    """``terminal`` and ``errors`` of one run, in ``task_verdict``'s words (#15963).
+
+    A market counts against the run when its fill broke, or when a venue sent points
+    and none could be read. A venue that holds nothing is an answer, and one request
+    that failed beside a series that was built stays in that market's own stats.
+    """
+    asked = [r for r in results if r.get("status") != "not_found"]
+    hurt = [r for r in asked if r.get("status") == "error" or r.get("unreadable_points")]
+    errors = [
+        f"market:{r['market_id']}: {note}"
+        for r in hurt
+        for note in (r.get("errors") or [r.get("error")])
+    ]
+    if not asked:
+        terminal = "no_work"
+    elif not hurt:
+        terminal = "complete"
+    elif len(hurt) == len(asked) and not any(r.get("outcomes_built") for r in hurt):
+        terminal = "failed"
+    else:
+        terminal = "partial"
+    return {"terminal": terminal, "errors": errors[:20]}
+
+
 async def run_futures_chart_series_fill(
     market_ids: Optional[Sequence[int]] = None,
     *,
@@ -1003,6 +1034,7 @@ async def run_futures_chart_series_fill(
                 })
     built = sum(1 for r in results if r.get("status") == "built")
     return {
+        **_how_it_ended(results),
         "markets_attempted": len(results),
         "markets_built": built,
         "selection": "explicit" if market_ids else "eligible",
