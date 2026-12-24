@@ -111,6 +111,36 @@ final class PlayableGameLabelCard16316Tests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
     }
 
+    /// The tests below look a button up by its identifier. That must find it while it is drawn, and
+    /// must find nothing when it is not.
+    func testAButtonIsFoundByItsIdentifierOnlyWhileItIsDrawn() {
+        struct Page: View {
+            let hasButton: Bool
+            var body: some View {
+                VStack {
+                    Text("Made-up card")
+                    if hasButton { Button("Open it") {}.accessibilityIdentifier("made-up-button-16314") }
+                }
+            }
+        }
+        for hasButton in [true, false] {
+            let host = hostForMeasurement(Page(hasButton: hasButton))
+            let frame = CGRect(x: 0, y: 0, width: 390, height: 400)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+            window.frame = frame
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            settle(host)
+            defer { window.isHidden = true }
+            let words = DailyGameAXTreeCall227.text(in: host)
+            XCTAssertTrue(words.contains("Made-up card"), words)
+            let found = DailyGameAXTreeCall227.element(identifiedBy: "made-up-button-16314", in: host)
+            XCTAssertEqual(found != nil, hasButton, words)
+            XCTAssertNil(DailyGameAXTreeCall227.element(identifiedBy: "made-up-other-16314", in: host), words)
+        }
+    }
+
     func testNoChanceIsOnScreenUntilAGuessAndEveryChoiceCanBeReached() throws {
         for kind in ["keep_fix_drop", "assigned_card"] { try playFourTeams(kind: kind) }
     }

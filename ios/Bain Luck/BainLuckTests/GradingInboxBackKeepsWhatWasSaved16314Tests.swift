@@ -855,6 +855,10 @@ final class GradingInboxBackKeepsWhatWasSaved16314Tests: XCTestCase {
         XCTAssertTrue(button.accessibilityActivate())
         await settle(shown.host)
         XCTAssertEqual(vm.currentItem?.itemKey, "card-1")
+        XCTAssertNil(
+            DailyGameAXTreeCall227.element(identifiedBy: "daily-labeling-open-unsaved-1-16314", in: shown.host),
+            "the line leaves the screen once its card is open"
+        )
         XCTAssertTrue(try isSelected("daily-labeling-choice-keep-14562", in: shown.host))
     }
 }
