@@ -289,13 +289,27 @@ def _tokens(text: str) -> list[str]:
     return [t for t in re.findall(r"[a-z0-9']+", text.casefold()) if t not in _STOP_WORDS]
 
 
-def hashed_lexical_features(text: str, *, buckets: int = HASH_BUCKETS) -> dict[int, float]:
-    """Signed hashing trick over unigrams and bigrams (train/serve identical)."""
-    toks = _tokens(text)[:36]
+def hashed_lexical_features(
+    text: str,
+    *,
+    buckets: int = HASH_BUCKETS,
+    use_char_ngrams: bool = False,
+) -> dict[int, float]:
+    """Signed hashing trick over unigrams, bigrams, and optional char 3–4 grams."""
+    if use_char_ngrams:
+        toks = re.findall(r"[a-z0-9]+", str(text or "").casefold())[:40]
+    else:
+        toks = _tokens(text)[:36]
     if not toks:
         return {}
     grams = list(toks)
     grams.extend(f"{toks[i]}_{toks[i + 1]}" for i in range(len(toks) - 1))
+    if use_char_ngrams:
+        for w in toks:
+            padded = f"<{w}>"
+            for n in (3, 4):
+                for i in range(len(padded) - n + 1):
+                    grams.append(f"c:{padded[i : i + n]}")
     vec: dict[int, float] = {}
     for g in grams:
         digest = hashlib.blake2b(g.encode("utf-8"), digest_size=4).digest()
@@ -475,12 +489,17 @@ def score_standalone_taste(
 
     if include_lexical and lw:
         lex_scale = float(fw.get("lexical_scale", 0.55))
+        lex_buckets = int(resolved.get("hash_buckets", HASH_BUCKETS))
+        use_char = bool(resolved.get("use_char_ngrams", False))
+        lex_clamp = float(resolved.get("lexical_clamp", 2.5))
         lex_dot = 0.0
-        for bucket, val in hashed_lexical_features(title).items():
+        for bucket, val in hashed_lexical_features(
+            title, buckets=lex_buckets, use_char_ngrams=use_char
+        ).items():
             w = lw.get(str(bucket))
             if w:
                 lex_dot += float(w) * val
-        z += lex_scale * max(-2.5, min(2.5, lex_dot))
+        z += lex_scale * max(-lex_clamp, min(lex_clamp, lex_dot))
 
     return round(_sigmoid(z), 4)
 
