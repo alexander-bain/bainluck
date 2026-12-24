@@ -6155,6 +6155,9 @@ async def export_unified_label_answers_with_keys(
         prev_idx = deduped_indices.get(dedupe_key)
         if prev_idx is not None:
             if not is_check_key:
+                prev_first = exported[prev_idx].get("first_answered_at")
+                if prev_first is not None:
+                    entry["first_answered_at"] = prev_first
                 exported[prev_idx] = entry
         else:
             deduped_indices[dedupe_key] = len(exported)
