@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useAuthContext } from "@/components/AuthProvider";
-import { fetchUserPreferences, updateSportAffinities } from "@/lib/api";
+import { fetchUserPreferences, updateSportAffinities as sendLevels } from "@/lib/api";
 import { resolveScope, type ClientScope } from "@/lib/clientPrincipal";
 import { bucketKeyFor, reconcileLegacyBucket, browserStore } from "@/lib/principalStorage";
 import {
@@ -88,6 +88,22 @@ interface OwnedInterests {
   interests: Interests;
 }
 
+/**
+ * The list that is on its way to the account (#16633). A page that opens now starts from it: the
+ * account still answers with the list it replaces, and that page's next save would put it back.
+ */
+let onItsWay: OwnedInterests | null = null;
+
+function saveLevels(list: OwnedInterests): Promise<void> {
+  const save = sendLevels(list.interests);
+  const settled = () => {
+    if (onItsWay === list) onItsWay = null;
+  };
+  onItsWay = list;
+  save.then(settled, settled);
+  return save;
+}
+
 export function useCategoryInterests() {
   const { isAuthenticated, isLoading: authLoading, user } = useAuthContext();
   const uid = user?.uid ?? null;
@@ -124,8 +140,8 @@ export function useCategoryInterests() {
   const interests = state.bucket === bucket && bucket !== null ? state.interests : {};
 
   // Cancel any save that no longer belongs to the current owner. This runs on
-  // every identity change, which is the account-switch guard; the unmount
-  // cleanup covers navigating away mid-debounce.
+  // every identity change, which is the account-switch guard. Navigating away
+  // mid-debounce sends the save at once: the last tap is a choice too (#16633).
   useEffect(() => {
     const debouncer = debouncerRef.current;
     debouncer.retarget(scope.kind === "principal" ? scope.principal : null);
@@ -133,7 +149,7 @@ export function useCategoryInterests() {
 
   useEffect(() => {
     const debouncer = debouncerRef.current;
-    return () => debouncer.cancel();
+    return () => debouncer.flush();
   }, []);
 
   // Load for the current owner.
@@ -153,6 +169,13 @@ export function useCategoryInterests() {
 
     if (scope.kind === "anonymous") {
       publish({ bucket: key, interests: parseInterests(store?.getItem(key) ?? null) });
+      setLoadError(false);
+      setIsLoading(false);
+      return;
+    }
+
+    if (onItsWay?.bucket === key) {
+      publish(onItsWay);
       setLoadError(false);
       setIsLoading(false);
       return;
@@ -192,6 +215,7 @@ export function useCategoryInterests() {
 
       const current = stateRef.current.bucket === bucket ? stateRef.current.interests : {};
       const updated = { ...current, [category]: value };
+      const updateSportAffinities = (levels: Interests) => saveLevels({ bucket, interests: levels });
       publish({ bucket, interests: updated });
       clearFeedRestore();
       clearFirstDeck();
