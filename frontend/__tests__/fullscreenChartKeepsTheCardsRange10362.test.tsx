@@ -22,9 +22,6 @@ import { join } from "path";
 import OddsChart from "@/components/OddsChart";
 import { AnalyticsProvider } from "@/components/Analytics";
 
-// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
-jest.setTimeout(30_000);
-
 jest.mock("recharts", () => {
   const actual = jest.requireActual("recharts");
   return {

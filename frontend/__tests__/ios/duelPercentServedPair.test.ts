@@ -37,9 +37,6 @@ import { renderedDuelPercents } from "@/lib/renderedPercent";
 
 import { swiftCode, swiftCodeKeepingStrings } from "../helpers/swiftSource";
 
-// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
-jest.setTimeout(30_000);
-
 const REPO_ROOT = join(__dirname, "../../..");
 const IOS_ROOT = join(REPO_ROOT, "ios");
 const APP_ROOT = join(IOS_ROOT, "Bain Luck/Bain Luck");

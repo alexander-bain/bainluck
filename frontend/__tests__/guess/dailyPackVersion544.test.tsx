@@ -79,9 +79,6 @@ import {
 import { buildDailySyncPayload } from "@/lib/guess/sync";
 import type { GamePack } from "@/lib/guess/types";
 
-// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
-jest.setTimeout(30_000);
-
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const PACK_DAY: GamePack = { ...GUESS_PACK, id: "2020-05-12", code: "t544" };

@@ -26,9 +26,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
-jest.setTimeout(30_000);
-
 const FRONTEND = path.resolve(__dirname, "../..");
 const TESTS_DIR = path.join(FRONTEND, "__tests__");
 const REPO_ROOT = path.resolve(FRONTEND, "..");

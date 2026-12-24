@@ -10,9 +10,6 @@ import ts from "typescript";
 import * as chart from "@/lib/liveChartHistory";
 import * as pin from "@/lib/chartEdgePin";
 
-// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
-jest.setTimeout(30_000);
-
 const page = fs.readFileSync(path.join(__dirname, "../../app/events/[id]/page.tsx"), "utf8");
 const tree = ts.createSourceFile("page.tsx", page, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let memo: string | undefined;

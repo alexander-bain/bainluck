@@ -15,9 +15,6 @@ import * as gameState from "@/lib/chartGameState";
 import * as timestampMs from "@/lib/chartTimestampMs";
 import OddsChart from "@/components/OddsChart";
 
-// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
-jest.setTimeout(30_000);
-
 jest.mock("@/components/Analytics/AnalyticsProvider", () => ({
   useAnalyticsContext: () => ({ track() {} }),
 }));

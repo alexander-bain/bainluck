@@ -41,9 +41,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import OddsChart from "@/components/OddsChart";
 import { computeSharedChartDomain } from "@/lib/eventKeyStats";
-
-// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
-jest.setTimeout(30_000);
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { AnalyticsProvider } = require("@/components/Analytics");
 
