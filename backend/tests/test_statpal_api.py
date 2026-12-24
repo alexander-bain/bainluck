@@ -978,12 +978,12 @@ class TestSyncHelpers:
     def test_fixture_match_key(self):
         from app.tasks.statpal_sync import _fixture_match_key
         key = _fixture_match_key("Boston Celtics", "Los Angeles Lakers")
-        assert key == "boston celtics|los angeles lakers"
+        assert key == "bostonceltics|losangeleslakers"
 
     def test_fixture_match_key_strips_whitespace(self):
         from app.tasks.statpal_sync import _fixture_match_key
         key = _fixture_match_key("  Boston Celtics  ", "  Lakers  ")
-        assert key == "boston celtics|lakers"
+        assert key == "bostonceltics|lakers"
 
     def test_get_set_statpal_id(self):
         from app.tasks.statpal_sync import _get_statpal_id, _set_statpal_id

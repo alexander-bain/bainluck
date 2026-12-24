@@ -453,8 +453,12 @@ def by_name(payload, name, key="outcomes"):
     return next(o for o in payload[key] if o["name"] == name)
 
 
+@pytest.mark.parametrize("feed_query", ["", "&mode=discover", "&mode=sports"])
 @pytest.mark.usefixtures("opening_seating_off")
-async def test_sports_feed_and_saved_pin_read_the_same_title_13500(monkeypatch, caplog):
+async def test_every_feed_and_saved_pin_read_the_same_title_13500(
+    feed_query, monkeypatch, caplog
+):
+    """#14071: Discover showed the sportsbooks' number beside the page's combined one."""
     from unittest.mock import AsyncMock
 
     from fastapi import FastAPI
@@ -507,7 +511,7 @@ async def test_sports_feed_and_saved_pin_read_the_same_title_13500(monkeypatch, 
     monkeypatch.setattr(futures_routes, "_verified_title_cache_seconds", lambda: 30)
     request_cache._reset_last_good_for_tests()
     futures_page_cache._reset_for_tests()
-    feed_url = "/api/feed?limit=50&offset=0&mode=sports"
+    feed_url = "/api/feed?limit=50&offset=0" + feed_query
     detail_url = f"/api/futures/{ODDS_ID}"
 
     def top(payload):

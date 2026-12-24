@@ -73,6 +73,8 @@ from typing import Any, Optional
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.unplayable_listings import unplayable_on_page
+
 #: No team starts two games this few minutes apart. See the module docstring.
 ONE_GAME_MINUTES = 60
 
@@ -174,16 +176,21 @@ async def same_instant_refuted_on_page(
 
     Costs nothing on a page with no candidates: the gate is pure, and every
     scored, completed, id-held or upcoming row fails it, so no query is issued.
+
+    A coming game whose team has already been put out is on no page either
+    (#16536, `unplayable_listings`): there the pair is the game that is played
+    instead and the game that settled it.
     """
     now = now or datetime.now(timezone.utc)
+    gone = await unplayable_on_page(session, events, now)
     candidates = [int(e.id) for e in events if is_refutation_candidate_row(e, now)]
     if not candidates:
-        return {}
+        return gone
     result = await session.execute(
         _SAME_INSTANT_REFUTATION,
         {"event_ids": candidates, "now": now, "one_game": ONE_GAME_MINUTES},
     )
-    return {
+    return gone | {
         int(row._mapping["event_id"]): (
             int(row._mapping["home_refuter"]),
             int(row._mapping["away_refuter"]),

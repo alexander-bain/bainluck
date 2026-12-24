@@ -3926,7 +3926,6 @@ async def _load_snapshot_from_db(
     )
     from app.services.paired_metric_register import fold_outcome_key, load_live_paired_metric_sets
     from app.utils.aggregation import newest_source_reading_time
-    from app.utils.hero_probability import resolve_hero
 
     sections_cfg = (definition.get("rule") or {}).get("sections") or ()
     events_out: list[dict[str, Any]] = []
@@ -3972,14 +3971,28 @@ async def _load_snapshot_from_db(
             ).order_by(Event.commence_time.asc())
             rows_by_id.update((ev.id, ev) for ev in (await db.execute(fixture_query)).scalars().all())
 
-        from app.utils.draw_priced_winner import sport_prices_a_draw
-        from app.utils.settled_hero import is_finished_status, settled_current_chance
+        from app.utils.unified_game_read import (
+            load_unified_game_reads,
+            resolve_unified_card_chance,
+        )
 
-        rows = rows_by_id.values()
-        for ev in rows:
-            # Slice 6 Item 2b: use resolve_hero (same authority as GET /api/events/{id})
-            hero = resolve_hero(ev)
-            if hero is None:
+        # #13611: the same twin fold and sportsbook read as GET /api/events/{id}, so a
+        # card in a grouped container prints the number, mark and book count its page
+        # does. Two rows of one game fold into one card.
+        unified = await load_unified_game_reads(
+            db,
+            list(rows_by_id.values()),
+            collapse_in_page=True,
+            include_same_league_external=True,
+            include_odds=True,
+            fault_tolerant_external=True,
+            fault_tolerant_odds=True,
+            now=now_dt,
+        )
+        fixture_ids = {key for _sport, keys in schedule_groups for key in keys}
+        for ev in unified.events:
+            uread = unified.by_id.get(int(ev.id))
+            if uread is None:
                 continue
             sport_obj = getattr(ev, "sport", None)
             if isinstance(sport_obj, str):
@@ -3991,28 +4004,38 @@ async def _load_snapshot_from_db(
             else:
                 sport_key_val = ""
                 sport_name_val = ""
-            dp: Optional[float] = None
-            draw_pct: Optional[int] = None
-            if is_finished_status(ev.status):
-                _sc = settled_current_chance(hero, sport_key=sport_key_val)
-                if not _sc.resolved:
-                    # #13172 Option B: final_unresolved never serves a live price.
-                    continue
-                hp = float(_sc.home_probability)
-                ap = float(_sc.away_probability)
-                home_pct = int(_sc.home_rendered_percent)
-                away_pct = int(_sc.away_rendered_percent)
-                if sport_prices_a_draw(sport_key_val):
-                    dp = _sc.draw_probability
-                    draw_pct = _sc.draw_rendered_percent
-            else:
-                hp = float(hero.home_probability)
-                ap = float(hero.away_probability)
-                # Exact same two lines as GET /api/events/{id} (`routes/events.py:20829-20837`).
-                canonical_ap = printable_away(ap, hp, sport_key_val)
-                away_pct_raw, home_pct_raw = rendered_duel_percents(canonical_ap, hp)
-                away_pct = int(away_pct_raw) if away_pct_raw is not None else _half_up_pct(ap)
-                home_pct = int(home_pct_raw) if home_pct_raw is not None else _half_up_pct(hp)
+            chance = resolve_unified_card_chance(
+                uread, sport_key=sport_key_val, served_status=ev.status
+            )
+            # #13172 Option B: a finished game with no verified result has no chance here,
+            # so it never serves its last live price.
+            if chance.home_probability is None or chance.away_probability is None:
+                continue
+            hero_source = chance.effective_hero.source if chance.effective_hero else "betting"
+            hp = float(chance.home_probability)
+            ap = float(chance.away_probability)
+            dp = chance.draw_probability
+            draw_pct = chance.draw_rendered_percent
+            home_pct = (
+                int(chance.home_rendered_percent)
+                if chance.home_rendered_percent is not None
+                else _half_up_pct(hp)
+            )
+            away_pct = (
+                int(chance.away_rendered_percent)
+                if chance.away_rendered_percent is not None
+                else _half_up_pct(ap)
+            )
+            # A dated schedule matches its games by ESPN id, which the surviving row of a
+            # folded pair may not carry itself.
+            espn_id = next(
+                (
+                    row.espn_id
+                    for row in (ev, *uread.absorbed_rows)
+                    if getattr(row, "espn_id", None) in fixture_ids
+                ),
+                getattr(ev, "espn_id", None),
+            )
             home_team_obj = getattr(ev, "home_team", None)
             away_team_obj = getattr(ev, "away_team", None)
             home_team_str = str(
@@ -4038,15 +4061,16 @@ async def _load_snapshot_from_db(
                 "away_probability": ap,
                 "away_rendered_percent": away_pct,
                 "home_rendered_percent": home_pct,
+                "bookmaker_count": chance.bookmaker_count,
             }
             if dp is not None:
                 ev_current_odds["draw_probability"] = dp
                 ev_current_odds["draw_rendered_percent"] = draw_pct
             computed_tags = _computed_event_tags(ev, sport_key_val)
-            hero_obs = newest_source_reading_time(ev)
+            hero_obs = newest_source_reading_time(uread.blend_view)
             ev_dict: dict[str, Any] = {
                 "id": ev.id,
-                **({"espn_id": ev.espn_id} if schedule_groups else {}),
+                **({"espn_id": espn_id} if schedule_groups else {}),
                 "sport": sport_key_val,
                 "sport_name": sport_name_val,
                 "home_team": home_team_str,
@@ -4058,9 +4082,14 @@ async def _load_snapshot_from_db(
                 "hero_probability": hp,
                 "hero_probability_away": ap,
                 **({"hero_probability_draw": dp} if dp is not None else {}),
-                "hero_source": hero.source,
+                "hero_source": hero_source,
                 **({"hero_probability_observed_at": hero_obs.isoformat()} if hero_obs is not None else {}),
-                "has_sportsbook": _event_has_sportsbook(ev, hero_source=hero.source),
+                "source_mark": chance.source_mark,
+                "away_source_mark": chance.away_source_mark,
+                "has_sportsbook": (
+                    chance.bookmaker_count > 0
+                    or _event_has_sportsbook(uread.blend_view, hero_source=hero_source)
+                ),
                 "current_odds": ev_current_odds,
                 "member_page_numbers": {
                     "away_pct": away_pct,
@@ -4479,6 +4508,7 @@ async def _load_snapshot_from_db(
                 img_by_oid = {o.id: getattr(o, "image_url", None) for o in (fm.outcomes or ())}
                 win_by_oid = {o.id: getattr(o, "is_winner", None) for o in (fm.outcomes or ())}
                 upd_by_oid = {o.id: getattr(o, "last_updated", None) for o in (fm.outcomes or ())}
+                rsrc_by_oid = {o.id: getattr(o, "resolution_source", None) for o in (fm.outcomes or ())}
                 newest_live_upd: Optional[datetime] = None
                 for idx, row in enumerate(d_outs):
                     prob = row.get("probability")
@@ -4509,6 +4539,7 @@ async def _load_snapshot_from_db(
                     o_upd_dt = _parse_iso_dt_utc(upd_by_oid.get(oid))
                     if o_upd_dt is not None and (newest_live_upd is None or o_upd_dt > newest_live_upd):
                         newest_live_upd = o_upd_dt
+                    verdict_source = row.get("resolution_source", rsrc_by_oid.get(oid))
                     formatted_outs.append(
                         {
                             "id": oid,
@@ -4520,6 +4551,9 @@ async def _load_snapshot_from_db(
                             "image_url": img_by_oid.get(oid),
                             "is_winner": row.get("is_winner", win_by_oid.get(oid)),
                             "last_updated": o_upd_dt.isoformat() if o_upd_dt is not None else None,
+                            # A venue can settle one answer No while the row keeps its last price.
+                            # Only this says that the price is no chance any more (Call 581).
+                            **({"resolution_source": verdict_source} if verdict_source else {}),
                             **(
                                 {"kalshi_no_bid": row["kalshi_no_bid"]}
                                 if "kalshi_no_bid" in row else {}
@@ -4530,7 +4564,6 @@ async def _load_snapshot_from_db(
                 if fm.id in division_race_mids:
                     fmt_by_oid = {int(fo["id"]): fo for fo in formatted_outs}
                     win_by_oid = {o.id: getattr(o, "is_winner", None) for o in (fm.outcomes or ())}
-                    rsrc_by_oid = {o.id: getattr(o, "resolution_source", None) for o in (fm.outcomes or ())}
                     seen_div_oids: set[int] = set()
                     division_all_outs = []
                     for row in d_outs:

@@ -65,7 +65,9 @@ import { EventCard } from "@/components/discover/EventCard";
 import { FuturesCard, FuturesCompactRow } from "@/components/discover/FuturesCard";
 import { ComparisonCard } from "@/components/discover/ComparisonCard";
 import { GuessCard } from "@/components/discover/GuessCard";
+import { KitPreviewCard, readKitAnswer } from "@/components/discover/kit/KitPreviewCard";
 import type { FeedItem, FeedEventData, FeedFuturesData } from "@/lib/types";
+import INVENTED_KIT_CARDS from "../fixtures/kitDiscover13551.json";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // The three reader states every path is rendered in.
@@ -344,6 +346,20 @@ const RENDER_PATHS: {
     render: (p) => {
       const data = plainFuturesData(5150);
       return renderToStaticMarkup(<FuturesCompactRow item={futuresItem(data, p)} data={data} />);
+    },
+  },
+  {
+    // #13551 — the kit look of a theme bundle, whose rows today are the
+    // `FuturesCompactRow` above. One member is personalized, as in the feed.
+    name: "KitPreviewCard (the owner's kit look of a grouped card)",
+    marker: 'data-testid="kit-preview-card"',
+    render: (p) => {
+      const { item, answer } = INVENTED_KIT_CARDS.cards.find((c) => c.case === "tiles")!;
+      const bundle = JSON.parse(JSON.stringify(item));
+      Object.assign(bundle.data.items[1], p);
+      return renderToStaticMarkup(
+        <KitPreviewCard item={bundle} spec={readKitAnswer(answer)!} onOpenAll={() => {}} />,
+      );
     },
   },
 ];

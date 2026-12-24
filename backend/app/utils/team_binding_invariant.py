@@ -94,6 +94,8 @@ import re
 import unicodedata
 from typing import Optional
 
+from app.utils.event_merge_invariant import fold_participant_name
+
 logger = logging.getLogger(__name__)
 
 CROSS_CLUB = "cross_club"
@@ -232,6 +234,25 @@ def event_team_names_equivalent(name_a: Optional[str], name_b: Optional[str]) ->
     # Only bridge an omitted club-type affix when exactly one side carries one;
     # conflicting or opposite-edge affixes refuse (#14879 review).
     return has_affix_a != has_affix_b
+
+
+def club_own_spelling(said: Optional[str], team) -> Optional[str]:
+    """The club's own spelling, when a feed wrote the same name with other dots or spaces.
+
+    #7021. StatPal writes "St.Louis Cardinals". A game it creates, or whose names it
+    takes over from the Odds API, printed that on every card and in search, one line
+    under a card that says "St. Louis Cardinals". The club was found; only the spelling
+    on the row was the feed's.
+
+    ``fold_participant_name`` is the merge rail's rule for it: dots, hyphens, spaces and
+    capitals are not a participant, words, digits and accents are. So this never turns
+    one club into another, and "Montreal" stays "Montreal". ``None``: nothing to change.
+    """
+    own = getattr(team, "name", None)
+    if not said or not own or said == own:
+        return None
+    folded = fold_participant_name(said)
+    return own if folded and folded == fold_participant_name(own) else None
 
 
 def binding_defect(

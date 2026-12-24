@@ -824,12 +824,26 @@ function useIsLargeRootText(): boolean {
   return isLarge;
 }
 
+/** A bar, then a fixed room for its words and number: every bar gets the same width. */
+function AlignedSeriesMarks({ marks }: { marks: KitV1Mark[] }) {
+  return (
+    <div className="flex items-center gap-2">
+      {marks.map((m, idx) => m.mark === "bar" && <KitMarkView key={`b-${idx}`} mark={m} />)}
+      <div className="flex w-[100px] shrink-0 items-center justify-end gap-2">
+        {marks.map((m, idx) => m.mark !== "bar" && <KitMarkView key={`r-${idx}`} mark={m} />)}
+      </div>
+    </div>
+  );
+}
+
 function AxisLayout({
   body,
   forceLargeText = false,
+  alignScale = false,
 }: {
   body: KitV1AxisBody;
   forceLargeText?: boolean;
+  alignScale?: boolean;
 }) {
   const { scale, highlight_band: band } = body;
   const isLargeText = useIsLargeRootText() || forceLargeText;
@@ -986,15 +1000,23 @@ function AxisLayout({
                   ))}
                 </div>
               )}
-              <div className="flex items-center gap-2">
-                {s.marks.map((sm, mIdx) => (
-                  <KitMarkView key={`${s.id}-m-${mIdx}`} mark={sm} />
-                ))}
-              </div>
+              {alignScale ? (
+                <AlignedSeriesMarks marks={s.marks} />
+              ) : (
+                <div className="flex items-center gap-2">
+                  {s.marks.map((sm, mIdx) => (
+                    <KitMarkView key={`${s.id}-m-${mIdx}`} mark={sm} />
+                  ))}
+                </div>
+              )}
             </div>
           ))}
           {dots.length === 0 && lines.length === 0 && scale.ticks.length > 0 && (
-            <div className="flex justify-between border-t border-surface-border pt-1 text-[10px] tabular-nums text-kit-muted">
+            <div
+              className={`flex justify-between border-t border-surface-border pt-1 text-[10px] tabular-nums text-kit-muted${
+                alignScale ? " mr-[108px]" : ""
+              }`}
+            >
               {scale.ticks.map((t) => (
                 <span key={`st-${t.x}-${t.label}`}>{t.label}</span>
               ))}
@@ -1039,9 +1061,15 @@ function AxisLayout({
 export function KitCardRenderer({
   spec,
   forceLargeText = false,
+  alignScale = false,
+  note,
 }: {
   spec: KitV1CardSpec;
   forceLargeText?: boolean;
+  /** Ends the scale under the bars where the bars end. The Discover preview asks for it. */
+  alignScale?: boolean;
+  /** Goes under the heading. The Discover preview says here why a card is in the feed. */
+  note?: React.ReactNode;
 }) {
   const parsed = parseKitCardV1(spec);
   if (!parsed || !parsed.layout || !parsed.body) {
@@ -1083,6 +1111,7 @@ export function KitCardRenderer({
           {parsed.stat_caption}
         </p>
       )}
+      {note}
 
       <div className="mt-3">
         {parsed.layout === "stack" && (
@@ -1095,7 +1124,11 @@ export function KitCardRenderer({
           <CalendarLayout body={parsed.body as KitV1CalendarBody} />
         )}
         {parsed.layout === "axis" && (
-          <AxisLayout body={parsed.body as KitV1AxisBody} forceLargeText={forceLargeText} />
+          <AxisLayout
+            body={parsed.body as KitV1AxisBody}
+            forceLargeText={forceLargeText}
+            alignScale={alignScale}
+          />
         )}
       </div>
 

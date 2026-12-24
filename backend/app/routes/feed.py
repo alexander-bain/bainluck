@@ -106,6 +106,7 @@ from app.models.models import (
     Team,
 )
 from app.services import get_db, get_db_rw
+from app.services.unplayable_listings import without_unplayable
 from app.utils.discover_final_seating import seat_marquee_finals
 from app.utils.live_first_page import hoist_live_events_into_first_page
 from app.utils.surface_rank import (
@@ -386,6 +387,7 @@ from app.utils.sport_keys import (
     sport_family_key,
 )
 from app.utils.outcome_display import (
+    chance_order_key,
     display_rank_order,
     drop_dominant_field_outcomes,
     drop_incoherent_ladder_outcomes,
@@ -4843,9 +4845,10 @@ async def get_feed(
             )
 
             items = await project_registered_futures_cards(payload["items"])
-            if (mode or "").lower() == "sports":
-                wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-                items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
+            # On every feed, not only Sports: the market's page and the price
+            # refresh serve this number too (#14071).
+            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
             items = await filter_available_read_time_roundups(
                 items,
                 db,
@@ -11422,10 +11425,7 @@ def _top_outcomes_for_trace(
     # reader hunting a row the feed no longer serves.
     sorted_outcomes = sorted(
         drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-        key=lambda o: (
-            float(o.current_probability) if o.current_probability is not None else 0
-        ),
-        reverse=True,
+        key=chance_order_key,
     )
     outcomes_data = []
     for outcome in sorted_outcomes[:10]:
@@ -14358,6 +14358,9 @@ async def _score_events(
                 )
             _mark_event_stage("query")
 
+        if events and price_refresh_events is None:
+            # A coming game whose team was put out in the round before (#16536).
+            events = await without_unplayable(db, events)
         if not events:
             return []
 
@@ -16112,14 +16115,11 @@ async def _score_sports_mode_futures(
         # all rendering 0% — the "No" is the `_yes`/`_no` leg of ONE of those
         # people's own sub-markets, duplicating a bare rung this market already
         # holds. Dropped before the sort, so it can never win the leader pick.
-        # #4679: this one stays truthy on purpose. It is a SORT KEY, and `0.0`
-        # and `0` sort identically, so the `is not None` sweep that fixed the ten
-        # `else None` reads below would change nothing here. Its twin in
-        # `_score_futures` is the same call for the same reason.
+        # #16369: options at the same chance stay in id order, the order the hook
+        # writer reads them in. `_score_futures` and the trace use the same key.
         sorted_outcomes = sorted(
             drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-            key=lambda o: float(o.current_probability) if o.current_probability else 0,
-            reverse=True,
+            key=chance_order_key,
         )
         # #11493: the twin of `_score_futures`' out-division drop.
         sorted_outcomes = drop_out_division_legs(
@@ -18136,12 +18136,10 @@ async def _score_futures(
             # Q480: one condition, one outcome — see the sibling call in the card
             # builder. This is the SCORING half of the same market, so the leg must
             # go here too or the card and its score disagree about what is on it.
-            # #4679: sort key — see the sibling in the sports-mode serializer.
-            # Truthy is correct here and only here.
+            # #16369: the same key as the sibling in the sports-mode serializer.
             sorted_outcomes = sorted(
                 drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-                key=lambda o: float(o.current_probability) if o.current_probability else 0,
-                reverse=True,
+                key=chance_order_key,
             )
             # #11493: a division the grid has put out leaves the card the way
             # the venue's graded divisions already do ("AL Central <1%" read as
