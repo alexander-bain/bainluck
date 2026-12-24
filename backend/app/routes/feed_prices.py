@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 from app.models import Event, FuturesMarket
 from app.services import get_db
 from app.utils.aggregation import newest_source_reading_time
+from app.utils.discover_image_policy import apply_discover_image_policy_in_place
 from app.utils.draw_priced_winner import printable_away
 from app.utils.futures_market_snapshot import from_plain, to_plain
 from app.utils.game_state import normalize_live_game_state
@@ -213,6 +214,9 @@ async def _market_cards(db, ids, now):
     )
     by_id = {market.id: market for market in snapshots}
     for item in items:
+        # #14080: the picture the list would show now. The page takes it when another
+        # name leads, so the old leader's logo never stands beside the new one's number.
+        apply_discover_image_policy_in_place(item)
         data = item["data"]
         market = by_id[data["id"]]
         clocks = clocks_by_id[market.id]

@@ -8,10 +8,13 @@ logo of a name that was not leading.
 """
 
 import copy
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.routes import feed, feed_prices
 from app.utils import discover_image_policy as policy
+from tests import test_feed_price_cards_9515 as price_cards
 
 SPACE = "Earthrise"
 SNOW = "Snow_mountain"
@@ -141,6 +144,12 @@ def test_only_the_leader_lends_its_picture():
     )
     assert "CoreWeave" in first["image_url"]
 
+    # "Other" has the big number, so nobody's logo stands beside it.
+    other = with_names(
+        "Which AI companies default before 2098?", "tech", "Other", "CoreWeave"
+    )
+    assert "CoreWeave" not in other["image_url"]
+
     college = "College Football National Championship Winner"
     crest = "https://a.espncdn.com/i/teamlogos/ncaa/500/61.png"
     assert (
@@ -149,6 +158,33 @@ def test_only_the_leader_lends_its_picture():
     assert (
         with_names(college, "football", "Harbor State", "Georgia")["image_url"] != crest
     )
+
+
+async def test_new_prices_bring_the_picture_of_the_name_that_leads_now(monkeypatch):
+    """An open page asks for new prices only. It got no picture with them, so the
+    first leader's logo stayed beside the next one's number."""
+    for name in ("_query_canonical_source_counts", "_team_names_by_id"):
+        empty = ({}, {}) if name.startswith("_query") else {}
+        monkeypatch.setattr(feed, name, AsyncMock(return_value=empty))
+    monkeypatch.setattr(
+        feed, "withheld_price_outcome_ids_for_markets", AsyncMock(return_value={})
+    )
+    market = price_cards.market()
+    market.name = "Which AI company defaults first?"
+    market.llm_sport_category = "tech"
+    market.outcomes[0].name, market.outcomes[1].name = "CoreWeave", "Example Compute"
+    db = AsyncMock()
+    db.execute.return_value = price_cards.result([market])
+
+    before, _ = await feed_prices._market_cards(db, [1], price_cards.NOW)
+    market.outcomes[0].current_probability = 0.3
+    market.outcomes[1].current_probability = 0.7
+    after, _ = await feed_prices._market_cards(db, [1], price_cards.NOW)
+
+    assert before[0]["data"]["top_outcomes"][0]["name"] == "CoreWeave"
+    assert "CoreWeave" in before[0]["data"]["image_url"]
+    assert after[0]["data"]["top_outcomes"][0]["name"] == "Example Compute"
+    assert "CoreWeave" not in (after[0]["data"]["image_url"] or "")
 
 
 @pytest.mark.parametrize(

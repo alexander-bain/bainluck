@@ -778,7 +778,8 @@ def compute_initials(label: str | None, *, ticker_ok: bool = True) -> str:
 
 
 def _first_meaningful_outcome_name(top_outcomes: list[dict[str, Any]] | None) -> str | None:
-    for out in top_outcomes or []:
+    """The leader's name, or None when the leader is no name of its own ("Other", "Yes", "Above 5")."""
+    for out in (top_outcomes or [])[:1]:
         if not isinstance(out, dict):
             continue
         name = str(out.get("name") or out.get("label") or "").strip()
