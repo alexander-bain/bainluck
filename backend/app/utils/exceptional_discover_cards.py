@@ -29,7 +29,7 @@ from app.utils.graded_card import (
     rendered_percent,
 )
 from app.utils.live_taste_model import (
-    reciprocal_mention_subjects,
+    reciprocal_mention_details,
     score_pair_taste,
     score_standalone_taste,
 )
@@ -2005,6 +2005,7 @@ def discover_relational_pair_bundles(
     max_bundles: int = 4,
     min_spread_pts: int = 8,
     max_spread_pts: int = 30,
+    subject_aliases: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Pair open non-junk headline markets that share a subject or a place.
 
@@ -2021,6 +2022,7 @@ def discover_relational_pair_bundles(
         verified_pairs=verified_pairs,
         min_spread_pts=min_spread_pts,
         max_spread_pts=max_spread_pts,
+        subject_aliases=subject_aliases,
     )
     return _disjoint_pair_cards(
         (
@@ -2039,6 +2041,7 @@ def relational_pair_cards(
     max_cards: int = 4,
     min_spread_pts: int = 8,
     max_spread_pts: int = 30,
+    subject_aliases: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The same pairs for the Daily and the Rodeo, with none held back.
 
@@ -2049,6 +2052,7 @@ def relational_pair_cards(
         verified_pairs=verified_pairs,
         min_spread_pts=min_spread_pts,
         max_spread_pts=max_spread_pts,
+        subject_aliases=subject_aliases,
     )
     return _disjoint_pair_cards(_compile_each(pairs), max_cards)
 
@@ -2093,6 +2097,7 @@ def _rank_relational_pairs(
     verified_pairs: Mapping[tuple[str, str], bool] | None,
     min_spread_pts: int,
     max_spread_pts: int,
+    subject_aliases: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Every verified pair with something in common, best first, ready to compile."""
     if len(candidates) < 2 or not verified_pairs:
@@ -2155,6 +2160,17 @@ def _rank_relational_pairs(
         pct_int = int(rendered_percent(prob) or 0)
         places = _extract_place_bridges(raw_title)
         arenas = _extract_arena_bridges(raw_title)
+        raw_explicit: list[str] = []
+        raw_ents_field = entry.get("entities")
+        if isinstance(raw_ents_field, Sequence) and not isinstance(raw_ents_field, (str, bytes)):
+            for ent in raw_ents_field:
+                clean_ent = _collapse_ws(ent)
+                if clean_ent:
+                    raw_explicit.append(clean_ent)
+        single_ent_field = _collapse_ws(entry.get("entity"))
+        if single_ent_field:
+            raw_explicit.append(single_ent_field)
+        explicit_entities: tuple[str, ...] | None = tuple(raw_explicit) if raw_explicit else None
         entities = _subjects_only(
             _extract_relational_entities(entry, raw_title), places, arenas
         )
@@ -2171,6 +2187,7 @@ def _rank_relational_pairs(
                 "atom_id_key": atom_id_key,
                 "group_id": group_id,
                 "entities": entities,
+                "explicit_entities": explicit_entities,
                 "places": places,
                 "arenas": arenas,
                 "canonical_id": market_id_key or atom_id_key or cleaned_label.lower(),
@@ -2201,16 +2218,23 @@ def _rank_relational_pairs(
             shared_entities = sorted(a["entities"] & b["entities"])
             shared_arenas = sorted(a["arenas"] & b["arenas"])
             shared_places = sorted(a["places"] & b["places"])
-            recip_subjects = reciprocal_mention_subjects(a["title"], b["title"])
+            recip_details = reciprocal_mention_details(
+                a["title"],
+                b["title"],
+                left_entities=a["explicit_entities"],
+                right_entities=b["explicit_entities"],
+                subject_aliases=subject_aliases,
+            )
 
             # A true bridge first. A pair that shares a city and a stage is a pair
             # about the city, so Discover does not lose it to the stage (#16373).
-            if recip_subjects is not None:
-                s1, s2 = recip_subjects
+            if recip_details is not None:
+                (k1, k2), (s1, s2) = recip_details
                 bridge = f"{s1} & {s2}"
                 generator = "G1_same_entity_fate"
+                # Use distinct prefix + '--' boundary delimiter (slugify emits single '_').
                 story_key = (
-                    f"story:entity_{_slugify_bridge_key(s1)}_{_slugify_bridge_key(s2)}"
+                    f"story:reciprocal_{_slugify_bridge_key(k1)}--{_slugify_bridge_key(k2)}"
                 )
                 headline = f"{bridge}: who mentions whom?"
                 base_priority = 3.2
@@ -2246,20 +2270,26 @@ def _rank_relational_pairs(
                 1.0, abs(float(spread) - target_spread) / max(1.0, target_spread)
             )
             vol_score = min(1.0, math.log10(1.0 + a["vol"] + b["vol"]) / 6.0)
-            pair_taste = score_pair_taste(
-                {
-                    "title": a["title"],
-                    "category": a["category"],
-                    "probability": a["prob"],
-                    "volume_24h": a["vol"],
-                },
-                {
-                    "title": b["title"],
-                    "category": b["category"],
-                    "probability": b["prob"],
-                    "volume_24h": b["vol"],
-                },
-            )
+            try:
+                pair_taste = score_pair_taste(
+                    {
+                        "title": a["title"],
+                        "category": a["category"],
+                        "probability": a["prob"],
+                        "volume_24h": a["vol"],
+                        "entities": a["explicit_entities"],
+                    },
+                    {
+                        "title": b["title"],
+                        "category": b["category"],
+                        "probability": b["prob"],
+                        "volume_24h": b["vol"],
+                        "entities": b["explicit_entities"],
+                    },
+                    subject_aliases=subject_aliases,
+                )
+            except Exception:
+                pair_taste = {"score": 0.5}
             pair_score = (
                 base_priority
                 + cross_cat_bonus

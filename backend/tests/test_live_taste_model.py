@@ -340,7 +340,7 @@ def test_discover_salience_boost_and_reciprocal_pair_bundle() -> None:
     ]
     bundles = discover_relational_pair_bundles(candidates, verified_pairs={("101", "102"): True, ("201", "202"): True}, max_bundles=5)
     assert len(bundles) == 2
-    assert bundles[0]["story_key"] == "story:entity_apple_google"
+    assert bundles[0]["story_key"] == "story:reciprocal_apple--google"
     assert "Apple" in bundles[0]["headline"] and "Google" in bundles[0]["headline"]
 
 
@@ -762,3 +762,159 @@ def test_wrong_displayed_wording_rejected_before_repeat_or_conflict_resolution(
     con.close()
     assert se_len == 7
     assert len(trainer.load_founder_single_examples(legit_db, grader_id="synth_grader")) == 7
+
+
+def test_pair_subject_boundaries_144_and_single_subject_collision_432() -> None:
+    """Cloud B 8023948958 (144/144) & Checker 06:55:29Z (432/432): distinct keys never collide."""
+    triples = [
+        ("Alder", "Birch", "Cedar"),
+        ("Delta", "Echo", "Foxtrot"),
+        ("Granite", "Harbor", "Iris"),
+        ("Jasper", "Kestrel", "Linden"),
+        ("Maple", "Nectar", "Opal"),
+        ("Quartz", "River", "Slate"),
+    ]
+    # 1. Cloud B 144/144: ("A B" <-> "C") and ("A" <-> "B C") never collide.
+    c_144 = 0
+    for a, b, c in triples:
+        ab, bc = f"{a} {b}", f"{b} {c}"
+        candidates = [
+            {"market_id": 1, "group_id": "g1", "title": f"Will {ab} mention {c}?", "entities": [ab, c], "category": "tech", "probability": 0.48, "volume_24h": 5000, "status": "open"},
+            {"market_id": 2, "group_id": "g2", "title": f"Will {c} mention {ab}?", "entities": [c, ab], "category": "tech", "probability": 0.60, "volume_24h": 5000, "status": "open"},
+            {"market_id": 3, "group_id": "g3", "title": f"Will {a} mention {bc}?", "entities": [a, bc], "category": "tech", "probability": 0.48, "volume_24h": 5000, "status": "open"},
+            {"market_id": 4, "group_id": "g4", "title": f"Will {bc} mention {a}?", "entities": [bc, a], "category": "tech", "probability": 0.60, "volume_24h": 5000, "status": "open"},
+        ]
+        verified = {("1", "2"): True, ("3", "4"): True}
+        for perm in itertools.permutations(candidates):
+            bundles = discover_relational_pair_bundles(perm, verified_pairs=verified, max_bundles=4)
+            cards = relational_pair_cards(perm, verified_pairs=verified, max_cards=4)
+            assert len(bundles) == 2
+            assert len(cards) == 2
+            assert bundles[0]["story_key"] != bundles[1]["story_key"]
+            assert bundles[0]["data"]["id"] != bundles[1]["data"]["id"]
+            c_144 += 1
+    assert c_144 == 144
+
+    # 2. Checker 432/432: reciprocal ("A B" <-> "C") and single-entity ("A B C") never collide.
+    c_432 = 0
+    for a, b, c in triples:
+        ab = f"{a} {b}"
+        abc = f"{a} {b} {c}"
+        for v1, v2 in ((5000, 5000), (50000, 5000), (5000, 50000)):
+            candidates = [
+                {"market_id": 1, "group_id": "g1", "title": f"Will {ab} mention {c}?", "entities": [ab, c], "category": "tech", "probability": 0.48, "volume_24h": v1, "status": "open"},
+                {"market_id": 2, "group_id": "g2", "title": f"Will {c} mention {ab}?", "entities": [c, ab], "category": "tech", "probability": 0.60, "volume_24h": v1, "status": "open"},
+                {"market_id": 3, "group_id": "g3", "title": f"{abc} launches product this year?", "entities": [abc], "category": "tech", "probability": 0.48, "volume_24h": v2, "status": "open"},
+                {"market_id": 4, "group_id": "g4", "title": f"{abc} files for IPO this year?", "entities": [abc], "category": "tech", "probability": 0.60, "volume_24h": v2, "status": "open"},
+            ]
+            verified = {("1", "2"): True, ("3", "4"): True}
+            for perm in itertools.permutations(candidates):
+                bundles = discover_relational_pair_bundles(perm, verified_pairs=verified, max_bundles=4)
+                cards = relational_pair_cards(perm, verified_pairs=verified, max_cards=4)
+                assert len(bundles) == 2
+                assert len(cards) == 2
+                assert bundles[0]["story_key"] != bundles[1]["story_key"]
+                c_432 += 1
+    assert c_432 == 432
+
+    # True duplicate reciprocal pair still collapses to 1 card.
+    dup = [
+        {"market_id": 1, "group_id": "g1", "title": "Will Alder Birch mention Cedar?", "entities": ["Alder Birch", "Cedar"], "category": "tech", "probability": 0.48, "volume_24h": 5000, "status": "open"},
+        {"market_id": 2, "group_id": "g2", "title": "Will Cedar mention Alder Birch?", "entities": ["Cedar", "Alder Birch"], "category": "tech", "probability": 0.60, "volume_24h": 5000, "status": "open"},
+        {"market_id": 3, "group_id": "g3", "title": "Will Alder Birch mention Cedar on Q4 call?", "entities": ["Alder Birch", "Cedar"], "category": "tech", "probability": 0.48, "volume_24h": 5000, "status": "open"},
+        {"market_id": 4, "group_id": "g4", "title": "Will Cedar mention Alder Birch on Q4 call?", "entities": ["Cedar", "Alder Birch"], "category": "tech", "probability": 0.60, "volume_24h": 5000, "status": "open"},
+    ]
+    assert len(discover_relational_pair_bundles(dup, verified_pairs={("1", "2"): True, ("3", "4"): True}, max_bundles=4)) == 1
+
+
+def test_namesake_false_reciprocals_72_aliases_36_and_city_displacement_108() -> None:
+    """Cloud B 8023948958 (72/72, 36/36) & Checker 06:55:29Z (108/108): identity never uses familiarity."""
+    word_pairs = [
+        ("Apple", "Google"),
+        ("Netflix", "Disney"),
+        ("Tesla", "Nvidia"),
+        ("OpenAI", "Meta"),
+        ("Amazon", "Microsoft"),
+        ("Uber", "TikTok"),
+    ]
+    cities = ("New York", "Chicago", "Austin")
+
+    # 1. Cloud B 72/72: namesakes sharing one household word are NEVER reciprocal.
+    c_72 = 0
+    c_36 = 0
+    for w1, w2 in word_pairs:
+        f1a, f2a = f"{w1} North", f"{w2} East"
+        f1b, f2b = f"{w1} South", f"{w2} West"
+        for city in cities:
+            for replace_both in (False, True):
+                m_left = {
+                    "market_id": 1, "group_id": "g1",
+                    "title": f"Will {f1a} mention {f2a} in {city}?",
+                    "entities": [f1a, f2a], "category": "tech", "probability": 0.48, "volume_24h": 5000, "status": "open",
+                }
+                t_subj = f2b
+                t_targ = f1b if replace_both else f1a
+                m_right = {
+                    "market_id": 2, "group_id": "g2",
+                    "title": f"Will {t_subj} mention {t_targ} in {city}?",
+                    "entities": [t_subj, t_targ], "category": "tech", "probability": 0.60, "volume_24h": 5000, "status": "open",
+                }
+                verified = {("1", "2"): True}
+                pair_fwd = score_pair_taste(m_left, m_right)
+                pair_rev = score_pair_taste(m_right, m_left)
+                assert pair_fwd["archetype"] != "reciprocal_cross_mention"
+                assert pair_rev["archetype"] != "reciprocal_cross_mention"
+
+                b_fwd = discover_relational_pair_bundles([m_left, m_right], verified_pairs=verified, max_bundles=2)
+                b_rev = discover_relational_pair_bundles([m_right, m_left], verified_pairs=verified, max_bundles=2)
+                assert len(b_fwd) == len(b_rev) == 1
+                assert "who mentions whom" not in b_fwd[0]["headline"]
+                assert b_fwd[0]["headline"] == b_rev[0]["headline"]
+                assert b_fwd[0]["data"]["id"] == b_rev[0]["data"]["id"]
+                c_72 += 2
+                c_36 += 1
+    assert c_72 == 72 and c_36 == 36
+
+    # 2. Cloud B explicit alias table: 36/36 alias orders & 36/36 exact-name orders preserve link.
+    for w1, w2 in word_pairs:
+        for city in cities:
+            for use_alias in (False, True):
+                alias_map = {f"{w1} Labs": w1, f"{w2} Holdings": w2} if use_alias else None
+                r_subj = f"{w2} Holdings" if use_alias else w2
+                r_targ = f"{w1} Labs" if use_alias else w1
+                m1 = {
+                    "market_id": 1, "group_id": "g1",
+                    "title": f"Will {w1} mention {w2} in {city}?",
+                    "entities": [w1, w2], "category": "tech", "probability": 0.48, "volume_24h": 5000, "status": "open",
+                }
+                m2 = {
+                    "market_id": 2, "group_id": "g2",
+                    "title": f"Will {r_subj} mention {r_targ} in {city}?",
+                    "entities": [r_subj, r_targ], "category": "tech", "probability": 0.60, "volume_24h": 5000, "status": "open",
+                }
+                verified = {("1", "2"): True}
+                b_fwd = discover_relational_pair_bundles([m1, m2], verified_pairs=verified, subject_aliases=alias_map)
+                b_rev = discover_relational_pair_bundles([m2, m1], verified_pairs=verified, subject_aliases=alias_map)
+                assert b_fwd[0]["story_key"] == b_rev[0]["story_key"]
+                assert b_fwd[0]["data"]["id"] == b_rev[0]["data"]["id"]
+                assert b_fwd[0]["headline"] == b_rev[0]["headline"]
+                assert "who mentions whom" in b_fwd[0]["headline"]
+
+    # 3. Checker 108/108: city link to busy namesake never displaces true reciprocal pair.
+    for vol3 in (50_000, 5_000):
+        c_108 = 0
+        for w1, w2 in word_pairs:
+            a1, b1 = f"{w1} Alpha", f"{w2} Alpha"
+            a2, b2 = f"{w1} Beta", f"{w2} Beta"
+            for city in cities:
+                m1 = {"market_id": 1, "group_id": "g1", "title": f"Will {a1} mention {b1} in {city}?", "entities": [a1, b1], "category": "tech", "probability": 0.48, "volume_24h": 5_000, "status": "open"}
+                m2 = {"market_id": 2, "group_id": "g2", "title": f"Will {b1} mention {a1} in {city}?", "entities": [b1, a1], "category": "tech", "probability": 0.60, "volume_24h": 5_000, "status": "open"}
+                m3 = {"market_id": 3, "group_id": "g3", "title": f"Will {b2} mention {a2} in {city}?", "entities": [b2, a2], "category": "tech", "probability": 0.60, "volume_24h": vol3, "status": "open"}
+                verified = {("1", "2"): True, ("1", "3"): True}
+                for perm in itertools.permutations((m1, m2, m3)):
+                    bundles = discover_relational_pair_bundles(perm, verified_pairs=verified, max_bundles=1)
+                    assert len(bundles) == 1
+                    assert {m["market_id"] for m in bundles[0]["members"]} == {1, 2}
+                    assert "who mentions whom" in bundles[0]["headline"]
+                    c_108 += 1
+        assert c_108 == 108

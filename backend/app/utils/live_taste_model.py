@@ -473,11 +473,74 @@ def _extract_city_bridges(text: str) -> set[str]:
     return {c for c in _CITY_BRIDGE_TERMS if re.search(rf"\b{re.escape(c)}\b", low)}
 
 
-def _normalize_subject_key(text: str) -> str:
-    ent = _matched_household_entities(text)
-    if len(ent) == 1:
-        return next(iter(ent))
+# Whole-name corporate suffix aliases only (never substring/familiarity matching).
+_EXPLICIT_SUBJECT_ALIASES: dict[str, str] = {
+    "apple inc": "apple",
+    "google llc": "google",
+    "alphabet inc": "alphabet",
+    "meta platforms": "meta",
+    "meta platforms inc": "meta",
+    "microsoft corp": "microsoft",
+    "microsoft corporation": "microsoft",
+    "nvidia corp": "nvidia",
+    "nvidia corporation": "nvidia",
+    "tesla inc": "tesla",
+    "netflix inc": "netflix",
+    "amazon com": "amazon",
+}
+
+
+def _normalize_subject_words(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", text.casefold()))
+
+
+def _build_alias_map(subject_aliases: Mapping[str, str] | None = None) -> dict[str, str]:
+    merged = dict(_EXPLICIT_SUBJECT_ALIASES)
+    if subject_aliases:
+        for raw_src, raw_dst in subject_aliases.items():
+            src = _normalize_subject_words(str(raw_src))
+            dst = _normalize_subject_words(str(raw_dst))
+            if src and dst and src != dst:
+                merged[src] = dst
+    return merged
+
+
+def _normalize_subject_key(
+    text: str,
+    *,
+    subject_aliases: Mapping[str, str] | None = None,
+) -> str:
+    """Return full word-normalized entity key using exact whole-name aliases only."""
+    norm = _normalize_subject_words(text)
+    if not norm:
+        return ""
+    alias_map = _build_alias_map(subject_aliases)
+    seen: set[str] = {norm}
+    for _ in range(4):
+        nxt = alias_map.get(norm)
+        if not nxt or nxt in seen:
+            break
+        seen.add(nxt)
+        norm = nxt
+    return norm
+
+
+def _normalized_explicit_entity_set(
+    raw_entities: Any,
+    *,
+    subject_aliases: Mapping[str, str] | None = None,
+) -> set[str] | None:
+    if raw_entities is None:
+        return None
+    if isinstance(raw_entities, Sequence) and not isinstance(raw_entities, (str, bytes)):
+        out = {
+            _normalize_subject_key(str(e), subject_aliases=subject_aliases)
+            for e in raw_entities
+            if str(e or "").strip()
+        }
+        out.discard("")
+        return out or None
+    return None
 
 
 def score_pair_taste(
@@ -485,6 +548,7 @@ def score_pair_taste(
     right: Mapping[str, Any],
     *,
     weights: Mapping[str, Any] | None = None,
+    subject_aliases: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Score a pair/comparison with weakest-link anchor + relational synergy lift.
 
@@ -530,30 +594,57 @@ def score_pair_taste(
 
     l_mention = _parse_mention_structure(l_title)
     r_mention = _parse_mention_structure(r_title)
+    l_exp = _normalized_explicit_entity_set(
+        left.get("entities"), subject_aliases=subject_aliases
+    )
+    r_exp = _normalized_explicit_entity_set(
+        right.get("entities"), subject_aliases=subject_aliases
+    )
     synergy_lift = 0.0
     archetype = "unpaired"
 
-    if l_mention and r_mention:
-        ls, lt = _normalize_subject_key(l_mention[0]), _normalize_subject_key(l_mention[1])
-        rs, rt = _normalize_subject_key(r_mention[0]), _normalize_subject_key(r_mention[1])
+    recip_details = reciprocal_mention_details(
+        l_title,
+        r_title,
+        left_entities=left.get("entities"),
+        right_entities=right.get("entities"),
+        subject_aliases=subject_aliases,
+    )
+    if recip_details is not None and l_mention and r_mention:
         pair_fam = min(
             _term_familiarity(l_mention[0]),
             _term_familiarity(l_mention[1]),
             _term_familiarity(r_mention[0]),
             _term_familiarity(r_mention[1]),
         )
-        if ls and lt and rs and rt and ls == rt and lt == rs and ls != lt:
-            # Reciprocal mirror: "Apple mentions Google" vs "Google mentions Apple"
-            synergy_lift = float(pw.get("reciprocal_cross_mention_lift", 0.42)) * pair_fam
-            archetype = "reciprocal_cross_mention"
-        elif ls and rs and ls == rs and lt != rt:
+        # Reciprocal mirror: "Apple mentions Google" vs "Google mentions Apple"
+        synergy_lift = float(pw.get("reciprocal_cross_mention_lift", 0.42)) * pair_fam
+        archetype = "reciprocal_cross_mention"
+    elif l_mention and r_mention:
+        ls = _normalize_subject_key(l_mention[0], subject_aliases=subject_aliases)
+        lt = _normalize_subject_key(l_mention[1], subject_aliases=subject_aliases)
+        rs = _normalize_subject_key(r_mention[0], subject_aliases=subject_aliases)
+        rt = _normalize_subject_key(r_mention[1], subject_aliases=subject_aliases)
+        speaker_verified = (l_exp is None or ls in l_exp) and (
+            r_exp is None or rs in r_exp
+        )
+        if ls and rs and ls == rs and lt != rt and speaker_verified:
+            pair_fam = min(
+                _term_familiarity(l_mention[0]),
+                _term_familiarity(l_mention[1]),
+                _term_familiarity(r_mention[0]),
+                _term_familiarity(r_mention[1]),
+            )
             # Same-host cultural foil: "Netflix mentions football" vs "Netflix mentions Taylor Swift"
             synergy_lift = float(pw.get("same_subject_foil_lift", 0.34)) * pair_fam
             archetype = "same_subject_cultural_foil"
     else:
-        l_ents = _matched_household_entities(l_title)
-        r_ents = _matched_household_entities(r_title)
-        shared_ents = l_ents & r_ents
+        if l_exp is not None and r_exp is not None:
+            shared_ents = l_exp & r_exp
+        else:
+            shared_ents = _matched_household_entities(l_title) & _matched_household_entities(
+                r_title
+            )
         if shared_ents and l_title.casefold() != r_title.casefold():
             # Same-subject contrasting fate (e.g., OpenAI IPO vs Sam Altman leaving OpenAI)
             synergy_lift = float(pw.get("same_subject_foil_lift", 0.34)) * min(
@@ -567,6 +658,14 @@ def score_pair_taste(
                     0.45 + 0.55 * min_t
                 )
                 archetype = "shared_city_bridge"
+
+    if archetype == "unpaired":
+        shared_cities = _extract_city_bridges(l_title) & _extract_city_bridges(r_title)
+        if shared_cities:
+            synergy_lift = float(pw.get("shared_city_bridge_lift", 0.22)) * (
+                0.45 + 0.55 * min_t
+            )
+            archetype = "shared_city_bridge"
 
     # Competitive spread shaping (8-30 pts sweet spot; gentle on high-familiarity 31-50 pts).
     if l_prob is not None and r_prob is not None:
@@ -655,28 +754,91 @@ def score_daily_card_taste(card_or_template: Mapping[str, Any]) -> float:
     )
 
 
-def reciprocal_mention_subjects(left_title: str, right_title: str) -> tuple[str, str] | None:
-    """Return the two sorted reciprocal speaker/target subjects, or ``None``.
+def reciprocal_mention_details(
+    left_title: str,
+    right_title: str,
+    *,
+    left_entities: Any = None,
+    right_entities: Any = None,
+    subject_aliases: Mapping[str, str] | None = None,
+) -> tuple[tuple[str, str], tuple[str, str]] | None:
+    """Return ``((key1, key2), (label1, label2))`` for true reciprocal mentions.
 
-    Extracting subjects directly from the parsed mention verb/target avoids any
-    collision caused by shared trailing event phrases (e.g., ``at the Annual Meeting``).
+    Uses full word-normalized identities (and optional whole-name aliases) plus
+    explicit entity validation when supplied. Never collapses distinct namesakes
+    sharing one familiar word, and returns an order-invariant canonical pair.
     """
     lm = _parse_mention_structure(left_title)
     rm = _parse_mention_structure(right_title)
     if not lm or not rm:
         return None
-    ls, lt = _normalize_subject_key(lm[0]), _normalize_subject_key(lm[1])
-    rs, rt = _normalize_subject_key(rm[0]), _normalize_subject_key(rm[1])
+    ls = _normalize_subject_key(lm[0], subject_aliases=subject_aliases)
+    lt = _normalize_subject_key(lm[1], subject_aliases=subject_aliases)
+    rs = _normalize_subject_key(rm[0], subject_aliases=subject_aliases)
+    rt = _normalize_subject_key(rm[1], subject_aliases=subject_aliases)
     if not (ls and lt and rs and rt and ls == rt and lt == rs and ls != lt):
         return None
-    s1 = lm[0].strip(" '’\"“”.,?!:;-—")
-    s2 = lm[1].strip(" '’\"“”.,?!:;-—")
-    if not s1 or not s2:
+
+    l_exp = _normalized_explicit_entity_set(left_entities, subject_aliases=subject_aliases)
+    if l_exp is not None and not ({ls, lt} <= l_exp):
         return None
-    ordered = sorted((s1, s2), key=str.casefold)
-    return ordered[0], ordered[1]
+    r_exp = _normalized_explicit_entity_set(right_entities, subject_aliases=subject_aliases)
+    if r_exp is not None and not ({rs, rt} <= r_exp):
+        return None
+
+    trim_chars = " '’\"“”.,?!:;-—"
+    c_lm0 = lm[0].strip(trim_chars)
+    c_lm1 = lm[1].strip(trim_chars)
+    c_rm0 = rm[0].strip(trim_chars)
+    c_rm1 = rm[1].strip(trim_chars)
+    if not (c_lm0 and c_lm1 and c_rm0 and c_rm1):
+        return None
+
+    surfaces: dict[str, list[str]] = {
+        ls: [c_lm0, c_rm1],
+        lt: [c_lm1, c_rm0],
+    }
+    k1, k2 = sorted((ls, lt))
+    s1 = min(surfaces[k1], key=lambda s: (s.casefold(), s))
+    s2 = min(surfaces[k2], key=lambda s: (s.casefold(), s))
+    return (k1, k2), (s1, s2)
 
 
-def has_reciprocal_cross_mention(left_title: str, right_title: str) -> bool:
+def reciprocal_mention_subjects(
+    left_title: str,
+    right_title: str,
+    *,
+    left_entities: Any = None,
+    right_entities: Any = None,
+    subject_aliases: Mapping[str, str] | None = None,
+) -> tuple[str, str] | None:
+    """Return the two sorted reciprocal speaker/target labels, or ``None``."""
+    details = reciprocal_mention_details(
+        left_title,
+        right_title,
+        left_entities=left_entities,
+        right_entities=right_entities,
+        subject_aliases=subject_aliases,
+    )
+    return details[1] if details is not None else None
+
+
+def has_reciprocal_cross_mention(
+    left_title: str,
+    right_title: str,
+    *,
+    left_entities: Any = None,
+    right_entities: Any = None,
+    subject_aliases: Mapping[str, str] | None = None,
+) -> bool:
     """True iff two markets form a symmetric cross-mention mirror (e.g., Apple<->Google)."""
-    return reciprocal_mention_subjects(left_title, right_title) is not None
+    return (
+        reciprocal_mention_details(
+            left_title,
+            right_title,
+            left_entities=left_entities,
+            right_entities=right_entities,
+            subject_aliases=subject_aliases,
+        )
+        is not None
+    )
