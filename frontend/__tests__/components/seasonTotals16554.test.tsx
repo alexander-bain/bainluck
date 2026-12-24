@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ComparisonCard, comparisonId } from "@/components/discover/comparisons/ComparisonCard";
 import type { SeasonTotal } from "@/components/discover/comparisons/SeasonTotalsCard";
+import { seasonClub } from "@/components/discover/comparisons/seasonClubs";
 
 jest.mock("next/link", () => ({
   __esModule: true,
@@ -27,14 +28,15 @@ function fixture(nba: boolean): SeasonTotal {
 
 const flags = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 const originalAct = flags.IS_REACT_ACT_ENVIRONMENT;
-let root: Root;
+let root: Root | undefined;
 
 beforeEach(() => {
   jest.useFakeTimers({ now: new Date("2030-01-03T12:00:00Z") });
 });
 
 afterEach(() => {
-  act(() => root.unmount());
+  act(() => root?.unmount());
+  root = undefined;
   jest.useRealTimers();
   flags.IS_REACT_ACT_ENVIRONMENT = originalAct;
 });
@@ -43,7 +45,7 @@ function render(card: SeasonTotal) {
   flags.IS_REACT_ACT_ENVIRONMENT = true;
   const host = document.createElement("div");
   root = createRoot(host);
-  act(() => root.render(<ComparisonCard card={card} />));
+  act(() => root?.render(<ComparisonCard card={card} />));
   return host;
 }
 
@@ -77,4 +79,43 @@ it("uses hockey units and keeps the common target marked on a wide scale", () =>
   expect(el.querySelector(".ticks b")?.textContent).toBe("100+");
   expect(el.querySelectorAll(".ticks span").length).toBeLessThanOrEqual(7);
   expect(el.textContent).not.toContain("wins");
+});
+
+it.each([
+  ["nba_wins", "Los Angeles L", "Los Angeles Lakers", "nba/500/13.png"],
+  ["nba_wins", "Los Angeles C", "Los Angeles Clippers", "nba/500/12.png"],
+  ["nba_wins", "Boston", "Boston Celtics", "nba/500/2.png"],
+  ["nhl_points", "Bruins", "Boston Bruins", "nhl/500/1.png"],
+  ["nhl_points", "Sabres", "Buffalo Sabres", "nhl/500/2.png"],
+  ["nhl_points", "Mammoth", "Utah Mammoth", "nhl/500/129764.png"],
+] as const)("resolves the exact %s label %s", (measure, label, name, path) => {
+  const club = seasonClub(measure, label);
+  expect(club?.name).toBe(name);
+  expect(club?.logo).toContain("/i/teamlogos/" + path);
+  expect(seasonClub(measure === "nba_wins" ? "nhl_points" : "nba_wins", label)).toBeNull();
+});
+
+it("leaves ambiguous, near and unknown names unillustrated", () => {
+  for (const label of ["Los Angeles", "Los Angeles LC", "Boston Jr.", "Sabres B", "constructor"]) {
+    expect(seasonClub("nba_wins", label)).toBeNull();
+    expect(seasonClub("nhl_points", label)).toBeNull();
+  }
+  expect(render(fixture(true)).querySelector("img")).toBeNull();
+});
+
+it("keeps the team, odds and link available after a crest fails", () => {
+  const card = fixture(true);
+  card.rows[0].name = "Philadelphia";
+  const el = render(card);
+  const link = el.querySelector("a")!;
+  const img = link.querySelector("img")!;
+  expect(img.src).toContain("/i/teamlogos/nba/500/20.png");
+  expect(img.alt).toBe("");
+  expect(el.querySelectorAll("img")).toHaveLength(1);
+  act(() => { img.dispatchEvent(new Event("error")); });
+  expect(img.hidden).toBe(true);
+  expect(link.textContent).toContain("Philadelphia 76ers");
+  expect(link.getAttribute("aria-label")).toContain("Philadelphia 76ers, 31% chance");
+  expect(link.getAttribute("href")).toBe("/futures/10");
+  expect(link.querySelector("strong")?.textContent).toBe(">99%");
 });
