@@ -221,7 +221,7 @@ it("goes from a link to a finished round, and saves only what belongs to an acco
   expect(text()).toContain("Sign in to save your picks");
   await press("Continue with Google");
   expect(mockProviders).toEqual(["google"]);
-  expect(calls[2]).toEqual({ path: "join", body: { code: CODE, seen: [91, 92] }, token: "token-of-someone" });
+  expect(calls[2]).toEqual({ path: "join", body: { token: CODE, seen: [91, 92] }, token: "token-of-someone" });
 
   const verdicts = [
     ["A", "a_better"],
@@ -437,7 +437,7 @@ it("says what to do when signing in does not finish, and keeps the link", async 
   expect(paths()).toEqual(["open", "warm-up"]);
   mockSignIn = async () => signedIn();
   await press("Continue with Apple");
-  expect(calls.at(-1)).toMatchObject({ path: "join", body: { code: CODE } });
+  expect(calls.at(-1)).toMatchObject({ path: "join", body: { token: CODE } });
   expect(text()).toContain("Pair 1 of 6");
 });
 

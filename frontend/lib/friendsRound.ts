@@ -114,11 +114,12 @@ async function send<T>(path: string, body: unknown, token?: string | null): Prom
 
 const BASE = "/api/auth/friends";
 
-export const openLink = (code: string) => send<WarmUpPair>(`${BASE}/open`, { code });
+// A link's code is sent as `token`, a name the server's error reporter always removes.
+export const openLink = (code: string) => send<WarmUpPair>(`${BASE}/open`, { token: code });
 
 export const answerWarmUp = (code: string, pair: WarmUpPair, picks: Record<Side, string>) =>
   send<Answers>(`${BASE}/warm-up`, {
-    code,
+    token: code,
     a: { market_id: pair.a.market_id, option: picks.a },
     b: { market_id: pair.b.market_id, option: picks.b },
   });
@@ -147,7 +148,7 @@ const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 export async function joinRound(token: string, code: string, seen: number[]): Promise<RoundPage> {
   for (let wait = 400; ; wait *= 2) {
     try {
-      return await send<RoundPage>(`${BASE}/join`, { code, seen }, token);
+      return await send<RoundPage>(`${BASE}/join`, { token: code, seen }, token);
     } catch (err) {
       if (!(err instanceof RoundError) || err.status !== 401) throw err;
       if (wait > 1600) throw new RoundError("Your account is not ready yet. Try again in a minute.", 503);

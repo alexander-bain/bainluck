@@ -25,7 +25,9 @@ from app.services import get_db, get_db_rw
 
 router = APIRouter(prefix="/friends", tags=["Friends Round"])
 
-Code = Field(min_length=8, max_length=64)
+#: The secret part of a link. It is called ``token`` on the wire because that is a name
+#: the error reporter removes. It keeps the rest of a request's body, for one in ten.
+Code = Field(alias="token", min_length=8, max_length=64)
 OptionId = Field(min_length=1, max_length=24)
 T = TypeVar("T")
 

@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import HTTPException, Request
+from sentry_sdk.scrubber import EventScrubber
 from sqlalchemy import create_engine, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.compiler import compiles
@@ -34,7 +35,7 @@ from sqlalchemy.pool import StaticPool
 from app.dependencies.auth import get_current_user
 from app.main import app
 from app.models.models import Base, RankingGrade, User
-from app.routes import admin_utils
+from app.routes import admin_utils, friends_round
 from app.services import friends_round_service as rounds
 from app.services import get_db, get_db_rw, grader_invites
 from app.services import taste_arena_service as arena
@@ -280,7 +281,7 @@ async def post(client, path: str, body: dict | None = None, who: str | None = No
 
 
 async def join(client, who: str, code: str = CODE, seen=()) -> dict:
-    res = await post(client, "join", {"code": code, "seen": list(seen)}, who)
+    res = await post(client, "join", {"token": code, "seen": list(seen)}, who)
     assert res.status_code == 200, res.text
     return res.json()
 
@@ -314,7 +315,7 @@ async def play_round(client, who: str) -> dict:
 async def test_a_link_opens_a_warm_up_pair_that_needs_no_account_and_saves_nothing(
     client, world
 ):
-    res = await post(client, "open", {"code": CODE})
+    res = await post(client, "open", {"token": CODE})
     assert res.status_code == 200, res.text
     assert "percent" not in res.text and "probability" not in res.text
     pair = res.json()
@@ -326,7 +327,7 @@ async def test_a_link_opens_a_warm_up_pair_that_needs_no_account_and_saves_nothi
         }
         for side in ("a", "b")
     }
-    res = await post(client, "warm-up", {"code": CODE, **picks})
+    res = await post(client, "warm-up", {"token": CODE, **picks})
     assert res.status_code == 200, res.text
     for side in ("a", "b"):
         live = world.live[pair[side]["market_id"]]
@@ -337,7 +338,7 @@ async def test_a_link_opens_a_warm_up_pair_that_needs_no_account_and_saves_nothi
 
 @pytest.mark.asyncio
 async def test_a_warm_up_card_that_closes_meanwhile_is_still_answered(client, world):
-    pair = (await post(client, "open", {"code": CODE})).json()
+    pair = (await post(client, "open", {"token": CODE})).json()
     gone = pair["a"]["market_id"]
     dealt_at = {o["id"]: o["percent"] for o in world.live.pop(gone)["options"]}
     picks = {
@@ -347,7 +348,7 @@ async def test_a_warm_up_card_that_closes_meanwhile_is_still_answered(client, wo
         }
         for side in ("a", "b")
     }
-    res = await post(client, "warm-up", {"code": CODE, **picks})
+    res = await post(client, "warm-up", {"token": CODE, **picks})
     assert res.status_code == 200, res.text
     assert {o["id"]: o["percent"] for o in res.json()["a"]["options"]} == dealt_at
 
@@ -356,7 +357,7 @@ async def test_a_warm_up_card_that_closes_meanwhile_is_still_answered(client, wo
 @pytest.mark.parametrize("path", ["join", "round", "guesses", "pick"])
 async def test_nothing_past_the_warm_up_works_without_an_account(client, world, path):
     body = {
-        "code": CODE,
+        "token": CODE,
         "pair_id": "pair_1",
         "a": "yes",
         "b": "no",
@@ -373,9 +374,9 @@ async def test_nothing_past_the_warm_up_works_without_an_account(client, world, 
 async def test_a_link_lets_a_new_account_in_with_nobody_approving_it(client, world):
     assert (await post(client, "round", who="mom")).status_code == 403
 
-    warm_up = (await post(client, "open", {"code": CODE})).json()
+    warm_up = (await post(client, "open", {"token": CODE})).json()
     seen = {warm_up["a"]["market_id"], warm_up["b"]["market_id"]}
-    res = await post(client, "join", {"code": CODE, "seen": list(seen)}, "mom")
+    res = await post(client, "join", {"token": CODE, "seen": list(seen)}, "mom")
 
     assert res.status_code == 200, res.text
     assert world.level("mom") == "friend"
@@ -393,8 +394,8 @@ async def test_a_link_lets_a_new_account_in_with_nobody_approving_it(client, wor
 @pytest.mark.parametrize("code", ["never-was-a-real-code", CODE])
 async def test_a_wrong_or_switched_off_code_lets_nobody_in(client, world, code):
     world.invites[0]["active"] = False
-    assert (await post(client, "open", {"code": code})).status_code == 410
-    assert (await post(client, "join", {"code": code}, "mom")).status_code == 410
+    assert (await post(client, "open", {"token": code})).status_code == 410
+    assert (await post(client, "join", {"token": code}, "mom")).status_code == 410
     assert world.level("mom") == "reader" and world.documents == {}
 
 
@@ -414,7 +415,7 @@ async def test_an_account_the_owner_took_off_cannot_come_back_by_its_link(
     await join(client, "mom")
     world.set_level("mom", "reader")
     assert (await post(client, "round", who="mom")).status_code == 403
-    res = await post(client, "join", {"code": CODE}, "mom")
+    res = await post(client, "join", {"token": CODE}, "mom")
     assert res.status_code == 403, res.text
     assert world.level("mom") == "reader"
 
@@ -638,7 +639,7 @@ async def test_rounds_that_cannot_be_read_are_never_a_fresh_start(client, world)
     await join(client, "mom")
     before = dict(world.documents)
     world.unreadable = True
-    for path, body in (("round", {}), ("join", {"code": CODE})):
+    for path, body in (("round", {}), ("join", {"token": CODE})):
         res = await post(client, path, body, "mom")
         assert res.status_code == 503, res.text
     assert world.documents == before
@@ -652,7 +653,7 @@ async def test_no_cards_at_all_is_our_fault_and_never_you_have_played_them_all(
 ):
     monkeypatch.setattr(rounds, "_pool", (time.monotonic(), []))
     for path, who in (("open", None), ("join", "mom")):
-        res = await post(client, path, {"code": CODE}, who)
+        res = await post(client, path, {"token": CODE}, who)
         assert res.status_code == 503, res.text
         assert "no_cards" not in res.text
 
@@ -706,11 +707,20 @@ async def test_no_card_comes_back_until_every_good_one_is_played(client, world):
     assert page["round"] is None and page["no_cards"] is True
 
 
+def test_the_code_of_a_link_reaches_no_error_report():
+    """The error reporter stores request bodies, less the names it knows are secret."""
+    event = {"request": {"data": {"token": CODE, "seen": [1, 2]}}}
+    EventScrubber().scrub_event(event)
+    assert CODE not in str(event)
+    for body in (friends_round.OpenIn, friends_round.WarmUpIn, friends_round.JoinIn):
+        assert body.model_fields["code"].alias == "token"
+
+
 @pytest.mark.asyncio
 async def test_the_code_of_a_link_reaches_no_log(client, world, caplog):
     with caplog.at_level(logging.DEBUG):
-        await post(client, "open", {"code": CODE})
+        await post(client, "open", {"token": CODE})
         await join(client, "mom")
-        await post(client, "open", {"code": "never-was-a-real-code"})
+        await post(client, "open", {"token": "never-was-a-real-code"})
     assert "joined by link inv-mom" in caplog.text
     assert CODE not in caplog.text and "never-was-a-real-code" not in caplog.text
