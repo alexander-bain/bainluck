@@ -6,6 +6,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import SignInProviderButtons from "@/app/guess/SignInProviderButtons";
 import { CloverSvg } from "@/components/grade/CloverCompanion";
 import { AnswerTile, PlayCard, points } from "@/components/grade/RoundCards";
+import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
 import { useFriendsRound, type FriendsRound as Round, type Step } from "@/hooks/useFriendsRound";
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
 import { preloadFirebaseAuth } from "@/lib/firebase";
@@ -327,6 +328,9 @@ function Done({ result, round }: { result: RoundResult; round: Round }) {
         ))}
       </dl>
       <p className="font-semibold text-text-primary">{result.line}</p>
+      {/* #16662: how far this round took the next edition of their radar. This screen
+          is shown only once the last pick is saved, so one read on arrival is current. */}
+      <RadarProgressStrip surface="grade" />
       <div className="space-y-3">
         <button type="button" className={PRIMARY} onClick={round.playAgain}>
           Play again

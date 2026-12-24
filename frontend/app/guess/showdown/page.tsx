@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
+import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { isServedRodeoCardId, readerSafeRoundActionError } from "@/lib/guess/api";
@@ -120,6 +121,8 @@ function ShowdownGame({
     return valid.length > 0 ? valid : sanitizeRodeoBank(RODEO_BANK);
   }, [bank]);
   const auth = useOptionalAuthContext();
+  /** Rounds saved to the account on this page, so the radar's bar reads again after each. */
+  const [savedRounds, setSavedRounds] = useState(0);
   const authUserKey = auth?.user?.uid ?? null;
   const freshAnswers = useMemo(() => playableBank.map((c) => c.answer), [playableBank]);
   const [saved] = useState(() => loadShowdownRound(authUserKey, playableBank));
@@ -227,6 +230,7 @@ function ShowdownGame({
       getToken: auth.getToken,
     });
     setAccountSyncPending(res.remaining.length > 0);
+    if (res.remaining.length === 0) setSavedRounds((n) => n + 1);
   }, [auth, authUserKey]);
 
   useEffect(() => {
@@ -448,6 +452,7 @@ function ShowdownGame({
         ).then((res) => {
           if (requestAuthKey === currentAuthKeyRef.current) {
             setAccountSyncPending(!res.saved);
+            if (res.saved) setSavedRounds((n) => n + 1);
           }
         });
       }
@@ -502,6 +507,7 @@ function ShowdownGame({
           { getToken: auth.getToken },
         ).then((res) => {
           setAccountSyncPending(!res.saved);
+          if (res.saved) setSavedRounds((n) => n + 1);
         });
       }
       setPhase("final");
@@ -847,6 +853,12 @@ function ShowdownGame({
           />
           <ShowdownChanceChart series={chanceSeries} />
         </>
+      )}
+
+      {/* #16662: how far this round took the next edition of their radar. It reads
+          again once the round is saved to the account. */}
+      {phase === "final" && auth?.isAuthenticated && (
+        <RadarProgressStrip surface="game" refreshKey={savedRounds} />
       )}
 
       <p className="text-sm text-text-secondary" data-testid="showdown-footnote">

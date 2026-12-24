@@ -28,6 +28,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
+import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
 import BainLuckMark from "@/components/BainLuckMark";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
@@ -8747,6 +8748,15 @@ export default function ChanceGame({
             onNoThanks={() => answerNotifyChannel("dont")}
           />
         )}
+
+        {/* #16662: how far this game took the next edition of their radar. It waits
+            until this day's game is in their saved record, so somebody who has just
+            finished the Daily is never told to go and finish the Daily. */}
+        {!isLegacyPack &&
+          auth?.isAuthenticated &&
+          myStats?.recent_plays?.some((play) => play.day === pack.id) && (
+            <RadarProgressStrip surface="game" refreshKey={`${pack.id}:${myStats.days_played}`} />
+          )}
 
         {!isLegacyPack && effectiveReturnStage === "first_session" && (
           <ReturnForecastCard
