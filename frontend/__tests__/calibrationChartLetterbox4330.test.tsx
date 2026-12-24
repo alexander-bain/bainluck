@@ -60,7 +60,7 @@ import CalibrationChart from "../components/CalibrationChart";
 const WIDE_AND_SHORT: ReadonlyArray<readonly [string, number, number, number]> = [
   // label,                              width, height, drawn height at a 324px container
   ["By Category", 700, 340, 157.4],
-  ["Does a price that moves predict better?", 700, 400, 185.1],
+  ["Does a probability that moves predict better?", 700, 400, 185.1],
 ] as const;
 
 const CONTAINER_PX = 324; // the real inner width of a /calibration card at 390px

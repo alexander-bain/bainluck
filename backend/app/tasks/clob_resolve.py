@@ -48,7 +48,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import text
 
@@ -102,6 +102,39 @@ _ORDINAL_WRITTEN_KEY = "clob_resolve:ordinal_written"
 _CONCURRENCY = 2
 _CURSOR_KEY = "clob_resolve:cursor_max_id"
 _DATE_TOLERANCE_DAYS = 14
+
+# --- #1912: the scheduled never-graded writer -------------------------------
+#
+# The dropped cohort's cursor and label stay exactly as they were. The
+# never-graded cohort walks its own cursor, writes its own label, and only ever
+# looks at markets whose resolution date is inside the last
+# `_NEVER_GRADED_FLOOR_DAYS` days: everything older is the attended repair's
+# (`repair_pm_never_graded`), which passes no window and is unchanged.
+_CURSOR_KEY_NEVER_GRADED = "clob_resolve:never_graded:cursor_max_id"
+_NEVER_GRADED_FLOOR_DAYS = 30
+#: Markets this writer may grade in total before it stops by itself. Raising it
+#: is a code change, made after the sample check (`clob_never_graded_batch0`)
+#: has been read. Counted in Redis, as the ordinal tier's first batch is.
+_NEVER_GRADED_FIRST_BATCH_CAP = 2000
+_NEVER_GRADED_WRITTEN_KEY = "clob_resolve:never_graded_written"
+#: The window's own backlog count stops here, so a deep window is cheap to size.
+_NEVER_GRADED_BACKLOG_CAP = 5000
+#: Bound on the page read. A slow plan fails this run instead of holding a slot.
+_NEVER_GRADED_PAGE_TIMEOUT_MS = 60_000
+
+#: The write. It re-states what the page read: this market, both legs still
+#: without any grade source, neither crowned. Anything another writer graded in
+#: between makes it match fewer than two rows, and the caller rolls back.
+_NEVER_GRADED_WRITE_SQL = """
+    UPDATE futures_outcomes
+    SET is_winner = (id = :win_id),
+        resolution_source = :src,
+        last_updated = now()
+    WHERE id IN (:win_id, :lose_id)
+      AND market_id = :market_id
+      AND resolution_source IS NULL
+      AND is_winner IS NOT TRUE
+"""
 
 
 def _norm(s: str) -> str:
@@ -351,6 +384,46 @@ async def owned_backlog(session) -> tuple[int | None, str]:
         return None, f"unmeasured:{str(e)[:80]}"
 
 
+#: Both bounds, spelled once: the page and the backlog count must agree.
+_WINDOW_CLAUSE = """
+          AND fm.resolution_date >= :resolved_since
+          AND fm.resolution_date <= :resolved_until"""
+
+
+async def never_graded_backlog(session, window: tuple) -> tuple[int | None, str]:
+    """``(count, reason)`` of never-graded markets inside ``window``, capped.
+
+    The whole-population census above has timed out on every scheduled run, so
+    it cannot say whether this writer keeps up. This one asks only about the
+    writer's own window and stops at the cap. Same contract: an unmeasured
+    count is ``None``, never 0.
+    """
+    from app.tasks.repair_pm_never_graded import POPULATION_EXISTS_SQL
+
+    try:
+        await session.execute(
+            text(f"SET LOCAL statement_timeout = {_BACKLOG_TIMEOUT_MS}")
+        )
+        row = (await session.execute(text(f"""
+            SELECT count(*) FROM (
+                SELECT fm.id FROM futures_markets fm
+                WHERE fm.source = 'polymarket' AND fm.status = 'resolved'
+                  AND fm.external_id LIKE '0x%' {_WINDOW_CLAUSE}
+                  AND {POPULATION_EXISTS_SQL}
+                LIMIT :cap
+            ) owned
+        """), {"resolved_since": window[0], "resolved_until": window[1],
+               "cap": _NEVER_GRADED_BACKLOG_CAP})).scalar()
+        return (int(row) if row is not None else None), "measured"
+    except Exception as e:  # noqa: BLE001 — an absent count must not stop the writer
+        logger.warning("clob_resolve: never-graded window count unavailable: %s", e)
+        try:
+            await session.rollback()
+        except Exception:  # the count is only reported; the run goes on without it
+            pass
+        return None, f"unmeasured:{str(e)[:80]}"
+
+
 def _cohort_having(cohort: str) -> str:
     """The HAVING predicate selecting `cohort`, sharing every other candidate rule.
 
@@ -375,8 +448,19 @@ def _cohort_params(cohort: str) -> dict:
 
 
 async def _load_cohort(session, limit: int, before_id: int | None,
-                       cohort: str = _COHORT_DROPPED) -> list:
+                       cohort: str = _COHORT_DROPPED,
+                       window: tuple[datetime, datetime] | None = None) -> list:
+    """One page of `cohort`, newest market id first.
+
+    `window` = (since, until) keeps the page to markets whose resolution date is
+    inside it. Only the scheduled never-graded writer passes one (#1912); the
+    attended repair walks the whole cohort and passes none.
+    """
     clause = "AND fm.id < :before" if before_id else ""
+    window_params: dict = {}
+    if window is not None:
+        clause += _WINDOW_CLAUSE
+        window_params = {"resolved_since": window[0], "resolved_until": window[1]}
     rows = (await session.execute(text(f"""
         SELECT fm.id, fm.external_id AS cond_id, LEFT(fm.name, 100) AS market_name,
                fm.resolution_date, fm.created_at, (fm.event_id IS NOT NULL) AS event_linked
@@ -388,7 +472,7 @@ async def _load_cohort(session, limit: int, before_id: int | None,
         {_cohort_having(cohort)}
         ORDER BY fm.id DESC
         LIMIT :lim
-    """), {"lim": limit, **_cohort_params(cohort),
+    """), {"lim": limit, **_cohort_params(cohort), **window_params,
            **({"before": before_id} if before_id else {})})).all()
     return rows
 
@@ -729,7 +813,16 @@ async def clob_resolve_drain(
     nothing on either side reported the size of "there", so the handoff and a
     no-op were the same observation. The terminal is computed from that number,
     so a page that wrote 0 against a five-figure backlog reads NOT-GREEN
-    instead of ``health: healthy``."""
+    instead of ``health: healthy``.
+
+    #1912 — the never-graded cohort is now ON A SCHEDULE of its own
+    (``app.tasks.clob_never_graded_forward``), and this function is what bounds
+    it, whoever calls it: only markets that resolved in the last
+    ``_NEVER_GRADED_FLOOR_DAYS`` days, its own cursor, its own label, only the
+    two confident tiers, only a market of exactly two legs that are both still
+    ungraded at the moment of the write, and a total of
+    ``_NEVER_GRADED_FIRST_BATCH_CAP`` markets until the sample check is read.
+    The dropped cohort's page, cursor, label and write are unchanged."""
     from app.tasks.base import get_task_session
     from app.services.polymarket_api import PolymarketAPIService
     from app.tasks.redis_state import get_redis_client
@@ -739,6 +832,15 @@ async def clob_resolve_drain(
         clob_terminal,
     )
 
+    forward = cohort == _COHORT_NEVER_GRADED
+    cursor_key = _CURSOR_KEY_NEVER_GRADED if forward else _CURSOR_KEY
+    window: tuple[datetime, datetime] | None = None
+    if forward:
+        write_tiers = tuple(t for t in write_tiers if t in _DEFAULT_WRITE_TIERS)
+        enable_ordinal = False
+        now = datetime.now(timezone.utc)
+        window = (now - timedelta(days=_NEVER_GRADED_FLOOR_DAYS), now)
+
     ordinal_write = enable_ordinal and "resolved_ordinal" in write_tiers
     out: dict = {"dry_run": dry_run, "write_tiers": list(write_tiers),
                  "enable_ordinal": enable_ordinal, "cohort": cohort,
@@ -747,6 +849,11 @@ async def clob_resolve_drain(
                  "errors": [], "cursor_reset": False}
     for k in _COUNTERS:
         out[k] = 0
+    if forward:
+        out.update({"floor_days": _NEVER_GRADED_FLOOR_DAYS,
+                    "first_batch_cap": _NEVER_GRADED_FIRST_BATCH_CAP,
+                    "written_total": None, "not_a_pair": 0,
+                    "changed_meanwhile": 0, "held_by_cap": 0})
 
     def _finish(o: dict) -> dict:
         """Stamp the terminal on every exit path, including the early ones.
@@ -765,6 +872,24 @@ async def clob_resolve_drain(
         )
         o["terminal"] = terminal
         o["terminal_reason"] = reason
+        if forward:
+            if o.get("cap_reached"):
+                o["terminal"] = "partial"
+                o["terminal_reason"] = (
+                    f"first_batch_cap_reached={_NEVER_GRADED_FIRST_BATCH_CAP}"
+                )
+            logger.info(
+                "clob never-graded writer: %s (%s) — checked %d, graded %d "
+                "(total %s of %d), void %d, unclear %d, refused %d, "
+                "not a pair %d, changed meanwhile %d, held by cap %d, "
+                "waiting in the last %d days %s, errors %d",
+                o["terminal"], o["terminal_reason"], o["checked"], o["written"],
+                o["written_total"], _NEVER_GRADED_FIRST_BATCH_CAP, o["void"],
+                o["ambiguous_skipped"], o["integrity_skipped"], o["not_a_pair"],
+                o["changed_meanwhile"], o["held_by_cap"],
+                _NEVER_GRADED_FLOOR_DAYS, o.get("owned_backlog"),
+                len(o["errors"]),
+            )
         return o
 
     before_id: int | None = None
@@ -772,29 +897,48 @@ async def clob_resolve_drain(
     ordinal_written_total = 0
     try:
         redis = get_redis_client()
-        raw = redis.get(_CURSOR_KEY)
+        raw = redis.get(cursor_key)
         if raw:
             before_id = int(raw)
         if ordinal_write:
             ov = redis.get(_ORDINAL_WRITTEN_KEY)
             ordinal_written_total = int(ov) if ov else 0
+        if forward:
+            fv = redis.get(_NEVER_GRADED_WRITTEN_KEY)
+            out["written_total"] = int(fv) if fv else 0
     except Exception as e:
         logger.warning("clob_resolve_drain: redis unavailable: %s", e)
+    if forward and not dry_run and out["written_total"] is None:
+        # The cap cannot be enforced without its count, so nothing is written.
+        out["errors"].append("first-batch count unreadable: nothing asked or written")
+        out["owned_backlog"] = None
+        return _finish(out)
 
     async with get_task_session() as session:
         # The census FIRST, and in its own statement-timeout scope, so a page
         # that later dies on the venue still reports what the rail is sitting
         # on. `SET LOCAL` is transaction-scoped; the reads below are unaffected.
-        backlog, backlog_reason = await owned_backlog(session)
+        backlog, backlog_reason = (
+            await never_graded_backlog(session, window)
+            if window is not None else await owned_backlog(session)
+        )
         out["owned_backlog"] = backlog
         out["owned_backlog_reason"] = backlog_reason
 
-        rows = await _load_cohort(session, limit, before_id, cohort=cohort)
+        if forward:
+            if not dry_run and out["written_total"] >= _NEVER_GRADED_FIRST_BATCH_CAP:
+                out["cap_reached"] = True
+                return _finish(out)
+            await session.execute(
+                text(f"SET LOCAL statement_timeout = {_NEVER_GRADED_PAGE_TIMEOUT_MS}")
+            )
+        rows = await _load_cohort(session, limit, before_id, cohort=cohort,
+                                  window=window)
         if not rows and before_id:
             out["cursor_reset"] = True
             if redis:
                 try:
-                    redis.delete(_CURSOR_KEY)
+                    redis.delete(cursor_key)
                 except Exception:
                     pass
             return _finish(out)
@@ -836,6 +980,37 @@ async def clob_resolve_drain(
                     # first-batch cap (Amendment cond 5)
                     if ordinal_written_total >= ordinal_cap:
                         continue
+                if forward:
+                    if len(outcomes_by_market.get(mid, [])) != 2:
+                        out["not_a_pair"] += 1
+                        continue
+                    if out["written_total"] >= _NEVER_GRADED_FIRST_BATCH_CAP:
+                        out["held_by_cap"] += 1
+                        continue
+                    try:
+                        result = await wsession.execute(
+                            text(_NEVER_GRADED_WRITE_SQL),
+                            {"win_id": res["winner_id"], "lose_id": res["loser_id"],
+                             "market_id": mid, "src": _WRITE_SOURCE_NEVER_GRADED})
+                        if result.rowcount != 2:
+                            # Another writer graded a leg since the page was read.
+                            await wsession.rollback()
+                            out["changed_meanwhile"] += 1
+                            continue
+                        await wsession.commit()
+                    except Exception as e:
+                        await wsession.rollback()
+                        out["errors"].append(f"write m{mid}: {str(e)[:100]}")
+                        continue
+                    out["written"] += 1
+                    out["written_total"] += 1
+                    try:
+                        redis.set(_NEVER_GRADED_WRITTEN_KEY, str(out["written_total"]))
+                    except Exception as e:
+                        # An unsaved count would let the next run pass the cap.
+                        out["errors"].append(f"first-batch count not saved: {str(e)[:80]}")
+                        break
+                    continue
                 src = _WRITE_SOURCE_ORDINAL if is_ordinal else _WRITE_SOURCE
                 try:
                     await wsession.execute(text("""
@@ -866,14 +1041,21 @@ async def clob_resolve_drain(
         out["ordinal_cap"] = ordinal_cap
 
     out["errored"] = len(error_ids)
-    if redis and min_id_seen is not None:
+    if forward and out["written_total"] is not None and (
+        out["written_total"] >= _NEVER_GRADED_FIRST_BATCH_CAP
+    ):
+        out["cap_reached"] = True
+    # A dry run, or a page the cap cut short, leaves the writer's place alone:
+    # the markets it did not write are still to be done.
+    stay = forward and (dry_run or out["held_by_cap"] > 0)
+    if redis and min_id_seen is not None and not stay:
         op, value = _next_cursor_decision(min_id_seen, error_ids, len(rows), limit)
         try:
             if op == "delete":
-                redis.delete(_CURSOR_KEY)
+                redis.delete(cursor_key)
                 out["cursor_reset"] = True
             elif op == "set":
-                redis.set(_CURSOR_KEY, str(value))
+                redis.set(cursor_key, str(value))
                 out["next_cursor"] = value
                 if error_ids:
                     out["cursor_held_for_retry"] = True

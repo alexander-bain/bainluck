@@ -135,6 +135,9 @@ class _FakeSession:
         self.committed = 0
         self.bound_params = []
         self.at_risk_queries = 0
+        # #683: outcomes past the 86-day line. Empty unless a test asks for them.
+        self.older_rows = []
+        self.older_queries = 0
 
     def _typecheck(self, params):
         if not params:
@@ -176,6 +179,16 @@ class _FakeSession:
             return _FakeResult(rows=[self._crossed_7d])
         if "/* at_risk_pass_count */" in sql:
             return _FakeResult(rows=[self._at_risk_count])
+        if "/* older_pass */" in sql:
+            self.older_queries += 1
+            place = (params["cursor_date"], params["cursor_id"])
+            page = [
+                r for r in self.older_rows
+                if r.resolution_date >= params["slice_start"]
+                and (r.resolution_date, r.outcome_id) < place
+            ]
+            page.sort(key=lambda r: (r.resolution_date, r.outcome_id), reverse=True)
+            return _FakeResult(rows=page[: params["limit"]])
         if "/* at_risk_pass */" in sql:
             self.at_risk_queries += 1
             return _FakeResult(rows=self._at_risk_rows)
@@ -189,6 +202,9 @@ class _FakeSession:
 
     async def commit(self):
         self.committed += 1
+
+    async def rollback(self):
+        pass
 
 
 class _FakeService:
@@ -1384,10 +1400,13 @@ class TestSplitAtRiskAndDiagnosticProbes:
         )
         # time.monotonic calls (when include_diagnostics=True):
         # 1: started; 2: loop check (drains 1 row before deadline);
-        # 3: count_deadline now_m (=790 -> deadline+90=870 caps remaining window to 80s);
-        # 4: expiring rem; 5: ahead rem; 6: historical rem; 7: remaining rem;
-        # 8: band1 rem; 9+: band2 exhausted
-        clock_a = iter([0.0, 779.0, 790.0, 790.0, 810.0, 825.0, 840.0, 865.0, 880.0])
+        # 3: the older pass asks for time (#683): 1 s is left, so it does not run;
+        # 4: count_deadline now_m (=790 -> deadline+90=870 caps remaining window to 80s);
+        # 5: expiring rem; 6: ahead rem; 7: historical rem; 8: remaining rem;
+        # 9: band1 rem; 10+: band2 exhausted
+        clock_a = iter(
+            [0.0, 779.0, 779.0, 790.0, 790.0, 810.0, 825.0, 840.0, 865.0, 880.0]
+        )
         monkeypatch.setattr(drain, "_monotonic", lambda: next(clock_a, 880.0))
 
         res_a = await drain.run_cliff_drain(
@@ -1550,6 +1569,160 @@ class TestSplitAtRiskAndDiagnosticProbes:
         assert degraded["terminal"] == "partial"
         assert degraded["crossed_7d"]["total_crossed"] is None
         assert "error" in degraded["crossed_7d"]
+
+
+def _archive(ts=1_577_836_800, price="0.4200"):
+    return [{"end_period_ts": ts, "price": {"close": price}}]
+
+
+class TestOlderPass683:
+    """Outcomes that settled before the 86-day line get their history from the
+    venue's archive, newest first, in the time the other two passes left."""
+
+    @pytest.fixture(autouse=True)
+    def _no_waiting(self, monkeypatch):
+        monkeypatch.setattr(drain, "HISTORICAL_PACING_S", 0.0)
+
+    def _fakes(self, monkeypatch, ages, *, state=None, errors=None, main=(), archive=None):
+        now = datetime.now(timezone.utc)
+        rows = [_Row(oid, f"KX-{oid}", now - timedelta(days=age)) for oid, age in ages]
+        if archive is None:
+            archive = {r.ticker: _archive() for r in rows}
+        fakes = _install_fakes(
+            monkeypatch, rows=list(main), candles_by_ticker={}, markets={}, state=state,
+            historical_candles_by_ticker=archive, historical_errors=errors,
+        )
+        fakes["session"].older_rows = rows
+        return fakes
+
+    @staticmethod
+    def _asked(fakes):
+        return [call[0] for call in fakes["service"].historical_candle_calls]
+
+    @pytest.mark.asyncio
+    async def test_an_outcome_from_200_days_ago_is_read_from_the_archive_once(
+        self, monkeypatch
+    ):
+        state = {}
+        for _ in range(drain.OLDER_MAX_SLICES):
+            fakes = self._fakes(monkeypatch, [(5001, 200)], state=state)
+            result = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+            state = fakes["state"]
+            if self._asked(fakes):
+                break
+        assert self._asked(fakes) == ["KX-5001"]
+        assert fakes["service"].candle_calls == []
+        assert result["older"]["outcomes_seen"] == result["older"]["with_history"] == 1
+        assert result["older"]["snapshots_created"] == 1
+        assert result["cumulative"]["older_with_history"] == 1
+
+        again = self._fakes(monkeypatch, [(5001, 200)], state=state)
+        await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        assert self._asked(again) == []
+
+    @pytest.mark.asyncio
+    async def test_it_walks_back_newest_first_and_never_repeats_a_row(self, monkeypatch):
+        monkeypatch.setattr(drain, "OLDER_LIMIT", 2)
+        ages = [(1, 87), (2, 88), (3, 90), (4, 101), (5, 102)]
+        state, asked = {}, []
+        for _ in range(6):
+            fakes = self._fakes(monkeypatch, ages, state=state)
+            await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+            state = fakes["state"]
+            asked += self._asked(fakes)
+        assert asked == ["KX-1", "KX-2", "KX-3", "KX-4", "KX-5"]
+
+    @pytest.mark.asyncio
+    async def test_it_is_skipped_when_too_little_time_is_left(self, monkeypatch):
+        fakes = self._fakes(
+            monkeypatch, [(5001, 87)], main=_cohort([(1, "KX-MAIN")])
+        )
+        deadline = drain._monotonic() + drain.OLDER_MIN_TIME_LEFT_S - 1
+        result = await drain.run_cliff_drain(
+            limit=10, at_risk_limit=0, deadline=deadline
+        )
+        assert fakes["session"].older_queries == 0
+        assert result["older"]["stopped"] == "no_time_left"
+        assert result["run"]["outcomes_seen"] == 1
+
+    @pytest.mark.asyncio
+    async def test_its_counts_stay_out_of_the_main_numbers(self, monkeypatch):
+        self._fakes(monkeypatch, [(5001, 87), (5002, 88)])
+        result = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        assert result["run"]["older_outcomes_seen"] == 2
+        for key in ("outcomes_seen", "outcomes_with_history", "snapshots_created",
+                    "historical_tier_outcomes"):
+            assert result["run"][key] == 0, key
+        assert result["saturation"]["cap_bound"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_is_asked_again_and_then_passed(self, monkeypatch):
+        """KX-9 always fails while the main pass is answered; KX-8 waits behind it.
+        (The main pass's own row is old enough to be read from the archive too.)"""
+        state, asked = {}, []
+        for _ in range(drain.OLDER_MAX_TRIES + 1):
+            fakes = self._fakes(
+                monkeypatch, [(9, 87), (8, 88)], state=state,
+                main=_cohort([(1, "KX-MAIN")]),
+                errors={"KX-9": RuntimeError("bad request")},
+                archive={"KX-8": []},
+            )
+            result = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+            state = fakes["state"]
+            asked.append(self._asked(fakes))
+            assert result["terminal"] != "failed"
+        held = ["KX-MAIN", "KX-9", "KX-8"]
+        assert asked == [held] * drain.OLDER_MAX_TRIES + [["KX-MAIN"]]
+
+    @pytest.mark.asyncio
+    async def test_an_outage_never_makes_it_step_over_an_outcome(self, monkeypatch):
+        state = {}
+        down = {f"KX-{oid}": RuntimeError("503") for oid in (9, 8, 7, 6)}
+        for _ in range(drain.OLDER_MAX_TRIES * 2):
+            fakes = self._fakes(
+                monkeypatch, [(9, 87), (8, 88), (7, 89), (6, 90)], state=state,
+                errors=dict(down),
+            )
+            result = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+            state = fakes["state"]
+            assert self._asked(fakes) == ["KX-9", "KX-8", "KX-7"]
+            assert result["older"]["stopped"] == "venue_errors"
+        back = self._fakes(monkeypatch, [(9, 87)], state=state)
+        await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        assert self._asked(back) == ["KX-9"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_page_keeps_its_place_and_the_runs_verdict(self, monkeypatch):
+        fakes = self._fakes(
+            monkeypatch, [(5001, 87)], main=_cohort([(1, "KX-MAIN")])
+        )
+        fakes["session"]._fail_markers = {"/* older_pass */": RuntimeError("timeout")}
+        result = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        assert result["older"]["stopped"] == "error"
+        assert result["terminal"] == "partial" and result["errors"] == []
+        assert fakes["state"]["older_cursor_date"] is None
+        assert fakes["state"]["cursor_id"] == 1
+
+    @pytest.mark.asyncio
+    async def test_it_ends_when_it_reaches_the_start_of_the_archive(self, monkeypatch):
+        state = {"older_cursor_date": "2021-05-30T00:00:00+00:00", "older_cursor_id": 0}
+        fakes = self._fakes(monkeypatch, [(5001, 87)], state=state)
+        result = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        assert fakes["session"].older_queries == 0
+        assert result["older"]["exhausted"] is True
+
+    def test_it_starts_at_the_line_and_never_at_the_epoch(self):
+        line = datetime(2020, 6, 1, tzinfo=timezone.utc)
+        start = {"cursor_date": line, "cursor_id": 0}
+        assert drain._older_cursor_params(drain._default_state(), line) == start
+        assert drain._older_cursor_params({"older_cursor_date": "junk"}, line) == start
+
+    def test_only_settled_kalshi_outcomes_without_prices_before_the_line(self):
+        sql = " ".join(drain._OLDER_SQL.split())
+        assert "fm.source = 'kalshi' AND fm.status = 'resolved'" in sql
+        assert "fm.resolution_date < now() - make_interval(days => :purge_days)" in sql
+        assert "NOT EXISTS ( SELECT 1 FROM futures_odds_snapshots" in sql
+        assert "ORDER BY fm.resolution_date DESC, sub.id DESC" in sql
 
 
 class TestHistoricalCutoffRouting14296:

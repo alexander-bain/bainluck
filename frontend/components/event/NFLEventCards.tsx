@@ -369,7 +369,7 @@ function readoutText(card: MilestoneCard, rung: MilestoneRung, atlasMode = false
     card.basis === "pregamePrice"
       ? atlasMode
         ? ATLAS_STATE_COPY.noRecentPrice
-        : "No recent price"
+        : "No recent probability"
       : "No pregame chance";
   return `${targetLabel(rung.threshold)} · ${rung.chance !== null ? formatProbability(rung.chance) : none}`;
 }
@@ -407,7 +407,7 @@ function MilestoneProfileChart({
       <p
         className={`flex items-center justify-center text-sm text-text-secondary ${expanded ? "min-h-[120px]" : "min-h-[60px]"}`}
       >
-        {atlasMode ? ATLAS_STATE_COPY.noRecentPrice : "No recent prices"}
+        {atlasMode ? ATLAS_STATE_COPY.noRecentPrice : "No recent probabilities"}
       </p>
     );
   }
@@ -648,7 +648,7 @@ export function selectedLadderIndex(card: LadderCard, selection: CardSelection):
 function ladderReadout(card: LadderCard, p: LadderPoint, atlasMode = false): { main: string; sub: string } {
   // Before tip-off a missing dot is a stale price; afterwards the caption already
   // says the pregame chance is unavailable, so the readout does not repeat it.
-  const noPriceLabel = atlasMode ? ATLAS_STATE_COPY.noRecentPrice : "No recent price";
+  const noPriceLabel = atlasMode ? ATLAS_STATE_COPY.noRecentPrice : "No recent probability";
   const main =
     p.chance !== null
       ? `${p.label} · ${formatProbability(p.chance)}`

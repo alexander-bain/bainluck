@@ -6,6 +6,7 @@ import CompactMarketMap from "./event/CompactMarketMap";
 import MarketMap, { ladderGraded } from "./MarketMap";
 import type { MarketMapMarker, MarketMapLadderRow } from "./MarketMap";
 import type { GameMarketsResponse } from "@/lib/api";
+import { atLeastLine } from "@/lib/atLeastLine";
 import type { PlayedLinescore, SportScoringVocab } from "@/lib/marketMapUtils";
 import {
   parseSpreadRungs,
@@ -1792,7 +1793,13 @@ export default function MarketMapSection({
         quotesAPreGameLine && densityDrawsShape(effectiveDensity, TOTAL_ACCENT);
       const effectiveMid = railNumber((effectiveMin + effectiveMax) / 2);
 
-      const headlineVal = isDone || closed ? "" : `O/U ${railNumber(ouLine.threshold)}`;
+      // #14670: the line in plain words ("At least 25 points"), never "O/U 24.5". With no
+      // unit declared for the sport there is nothing to count, so the line stays a number.
+      const lineWords = vocab.unit
+        ? atLeastLine(ouLine.threshold, vocab.unit, vocab.unitSingular)
+        : `more than ${railNumber(ouLine.threshold)}`;
+      const headlineVal =
+        isDone || closed ? "" : lineWords.charAt(0).toUpperCase() + lineWords.slice(1);
 
       maps.push({
         key: `total-${halfKey}`,

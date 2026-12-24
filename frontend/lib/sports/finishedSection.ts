@@ -51,9 +51,11 @@
  */
 
 import type { FeedEventData, FeedItem, SportHierarchy } from "@/lib/types";
+import { isFinishedStatus, venueSettledSummary } from "@/lib/eventState";
 import { feedEventSectionKey } from "@/lib/feedSections";
 import { finishedDayOffset } from "@/lib/gameTimeLabel";
 import { headlineBand } from "@/lib/sports/headline";
+import { isTuckedGame } from "@/lib/sports/tuckedGames";
 
 /**
  * How many finals the section shows before it declares a cap.
@@ -83,6 +85,8 @@ export type FinishedDropReason =
   | "finished_older_than_yesterday"
   /** No trustworthy finish date, so no day to file it under (gotcha #14). */
   | "finished_undated"
+  /** A small league's game that ended with nobody reporting how (#14727). */
+  | "finished_small_league_no_result"
   /** In the window, cut by the cap. The "more" links lead to these. */
   | "finished_section_cap";
 
@@ -207,6 +211,22 @@ export function buildFinishedSection(
 
   for (const item of finished) {
     const data = item.data as FeedEventData;
+    // #14727 (645) — nothing we read reports a final for some small leagues, so
+    // their games end here with "No result reported". That is not a result, and
+    // nobody came looking for it: it takes no row. A small league's real final
+    // still has its place, after every other league's (`headlineBand`).
+    if (
+      isTuckedGame(item) &&
+      !isFinishedStatus(data.status) &&
+      venueSettledSummary(
+        data.venue_settled,
+        data.venue_settled_result,
+        data.venue_closed_no_winner,
+      ) === null
+    ) {
+      dropped.push({ item, reason: "finished_small_league_no_result" });
+      continue;
+    }
     // The DAY is the day it ENDED, not the day it started — a game that kicks
     // off at 9pm and ends after midnight belongs under the day a reader would
     // look for its result.

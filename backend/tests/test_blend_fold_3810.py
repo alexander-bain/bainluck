@@ -591,13 +591,25 @@ class TestTheRealRoute:
         assert payload["hero_probability"] == 0.24
         assert set(payload["win_probability_sources"]) == {"betting"}
 
-    def test_a_swapped_twin_reaches_the_real_route_not_at_all(self, serve):
-        """Orientation, through the route. An inverted twin must contribute
-        nothing — a single confident percentage under the wrong player's name is
-        the one failure mode nothing downstream would catch."""
+    def test_a_swapped_twin_reaches_the_real_route_turned_round(self, serve):
+        """Orientation, through the route. The twin lists the same two players the
+        other way round, so its 31% is Alcaraz's and Shelton's is 69% (#16534; until
+        then the twin was left out). As it stands it would be a single confident
+        percentage under the wrong player's name, the one failure mode nothing
+        downstream would catch."""
+        payload, _ = serve(
+            _route_event(sources=None),
+            [(GHOST_ID, "Alcaraz", "Shelton", {"kalshi": 0.31})],
+        )
+
+        assert payload["win_probability_sources"]["kalshi"]["value"] == 0.69
+        assert payload["hero_probability"] == 0.69
+
+    def test_a_swapped_twin_with_one_name_proven_reaches_it_not_at_all(self, serve):
+        """Both names must say so. One is a guess, and a guess can be backwards."""
         payload, _ = serve(
             _route_event(sources={"betting": 0.24}),
-            [(GHOST_ID, "Alcaraz", "Shelton", {"kalshi": 0.31})],
+            [(GHOST_ID, "Alcaraz", "B. Shelton", {"kalshi": 0.31})],
         )
 
         assert set(payload["win_probability_sources"]) == {"betting"}

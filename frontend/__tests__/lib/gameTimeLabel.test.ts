@@ -32,11 +32,11 @@ const LAST_WEEK_GAME = "2026-08-04T23:05:00Z";
 
 describe("formatFinishedGameLabel — relative style (FeedCard + Discover)", () => {
   test("yesterday's game is named as yesterday, with the time", () => {
-    expect(formatFinishedGameLabel(YESTERDAY_GAME, NOW, "relative")).toBe("Yesterday 8:10 PM");
+    expect(formatFinishedGameLabel(YESTERDAY_GAME, NOW, "relative")).toBe("Yesterday 8:10 PM UTC");
   });
 
   test("a game earlier today is named as today", () => {
-    expect(formatFinishedGameLabel(TODAY_GAME, NOW, "relative")).toBe("Today 1:40 AM");
+    expect(formatFinishedGameLabel(TODAY_GAME, NOW, "relative")).toBe("Today 1:40 AM UTC");
   });
 
   test("older than yesterday falls back to a weekday + date, not a bare time", () => {

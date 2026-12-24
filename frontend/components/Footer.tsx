@@ -150,7 +150,7 @@ export default function Footer() {
 
         <div className="mt-8 pt-6 border-t border-surface-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
           <p className="text-micro text-text-muted">
-            © 2026 Bain Luck. For information and entertainment only — not betting advice.
+            © 2026 Bain Luck. For information and entertainment only. No betting.
           </p>
           <Link
             href="/about"

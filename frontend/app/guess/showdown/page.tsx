@@ -20,6 +20,7 @@ import {
   hasRodeoCardWords,
   RODEO_TOPICS,
   sanitizeRodeoBank,
+  topicLabel,
   type RodeoCard,
   type RodeoTopic,
 } from "@/lib/guess/rodeo";
@@ -77,6 +78,7 @@ import {
   SHOWDOWN_QUIET,
   ShowdownBoard,
   ShowdownChanceChart,
+  ShowdownResultRules,
   ShowdownSharedResult,
   ShowdownSliderList,
 } from "./ShowdownSharedResult";
@@ -663,7 +665,7 @@ function ShowdownGame({
           </p>
           <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-card">
             <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
-              {card.topic}
+              {topicLabel(card.topic)}
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
             <p className="text-sm leading-snug text-text-secondary" data-testid="showdown-context">{card.sub}</p>
@@ -789,9 +791,7 @@ function ShowdownGame({
             <h2 className="text-2xl font-black leading-tight text-text-primary">
               {won.map((w) => w.name).join(" and ")} {won.length > 1 ? "tie" : "wins"} with {won[0]?.cardsWon ?? 0} of {SHOWDOWN_CARDS} cards
             </h2>
-            <p className="text-base text-text-primary" data-testid="showdown-rule-line">
-              {SHOWDOWN_CARD_RULE_LINE}
-            </p>
+            <ShowdownResultRules standings={finalRows} winners={won} />
             {luckTookMostCards && (
               <div className="space-y-1.5 rounded-2xl border border-surface-border bg-surface-elevated p-3">
                 <p className="text-sm font-bold text-text-primary" data-testid="showdown-luck-won-note">

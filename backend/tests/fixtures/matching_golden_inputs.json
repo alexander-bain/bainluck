@@ -1,7 +1,9 @@
 {
  "amended_market_ids": [
+  25926130,
   59172944,
   59172945,
+  59172948,
   59172963,
   59172975,
   59173074,
@@ -66,7 +68,7 @@
   "market_gone": 0
  },
  "golden_pairs": 709,
- "negative_pairs": 495,
+ "negative_pairs": 493,
  "pairs": [
   {
    "correct_event_id": 15300763,
@@ -19841,7 +19843,7 @@
    "venue": "polymarket"
   },
   {
-   "correct_event_id": null,
+   "correct_event_id": 14793386,
    "events": [
     {
      "away_team_name": "Stanford",
@@ -20013,7 +20015,7 @@
    "venue": "kalshi"
   },
   {
-   "correct_event_id": null,
+   "correct_event_id": 14793426,
    "events": [
     {
      "away_team_name": "UNLV Rebels",
@@ -84156,6 +84158,6 @@
    "venue": "kalshi"
   }
  ],
- "positive_pairs": 214,
+ "positive_pairs": 216,
  "source_file": "MATCHING-GOLDEN-2026-09-02.json"
 }

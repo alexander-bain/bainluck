@@ -379,9 +379,25 @@ export function AwardCategoryPairedCard({
       {/* Traceable source market links + TMDB attribution */}
       <div className="mt-3 space-y-2 border-t border-surface-border pt-2.5 text-xs text-text-muted">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span>Several contenders are nominated; one wins.</span>
+          <span>
+            {set.compares_shows
+              ? "Each show picks its own winner."
+              : "Several contenders are nominated; one wins."}
+          </span>
           <div className="flex flex-wrap items-center gap-3 font-semibold text-accent-brand">
-            {stage2Id && currentMarketId !== stage2Id && (
+            {set.market_links
+              ?.filter((link) => link.id !== currentMarketId)
+              .map((link) => (
+                <Link
+                  key={link.id}
+                  href={`/futures/${link.id}`}
+                  data-testid="paired-card-market-link"
+                  className="hover:underline"
+                >
+                  {link.label} ›
+                </Link>
+              ))}
+            {!set.market_links && stage2Id && currentMarketId !== stage2Id && (
               <Link
                 href={`/futures/${stage2Id}`}
                 data-testid="paired-card-winner-market-link"
@@ -390,7 +406,7 @@ export function AwardCategoryPairedCard({
                 {set.stage_2_label} market ›
               </Link>
             )}
-            {stage1Id && currentMarketId !== stage1Id && (
+            {!set.market_links && stage1Id && currentMarketId !== stage1Id && (
               <Link
                 href={`/futures/${stage1Id}`}
                 data-testid="paired-card-nominee-market-link"

@@ -15,6 +15,8 @@
  *   first-open Pacific calendar date stored on device (`569: A`).
  */
 
+import type { AccountPitchMoment } from "./accountPitchMoments";
+
 export type FunnelDoor = "G" | "S" | "E";
 export type WebFunnelDoor = "G" | "E";
 
@@ -90,6 +92,14 @@ export const FUNNEL_STEPS = [
   "check_in_difficulty_easier",
   "check_in_difficulty_right",
   "check_in_difficulty_harder",
+  "account_yes_first_pin",
+  "account_yes_first_guess_finish",
+  "account_yes_discover_like",
+  "account_yes_my_stuff",
+  "account_no_first_pin",
+  "account_no_first_guess_finish",
+  "account_no_discover_like",
+  "account_no_my_stuff",
 ] as const;
 
 export type FunnelStep = (typeof FUNNEL_STEPS)[number];
@@ -545,6 +555,33 @@ export function recordFirstFollowOnce(
     // Ignore storage read errors.
   }
   return sentFollow;
+}
+
+/** The door this device first came in by: the game or a shared game page, else null. */
+function firstWebDoor(): WebFunnelDoor | null {
+  try {
+    const opened = (["G", "E"] as const)
+      .map((door) => ({ door, day: window.localStorage?.getItem(`${FIRST_OPEN_PREFIX}_${door}`) }))
+      .filter((entry): entry is { door: "G" | "E"; day: string } => Boolean(entry.day))
+      .sort((a, b) => a.day.localeCompare(b.day));
+    if (opened.length > 0) return opened[0].door;
+  } catch {
+    // Storage is blocked: go by the page.
+  }
+  return inferWebFunnelDoor();
+}
+
+/**
+ * One answer to "Make Bain Luck yours", with the moment that asked (#15210). It
+ * counts under the door the person came in by, so a campaign's row can show it. A
+ * visitor who came in by neither door has no row in that table and is not counted.
+ */
+export function recordAccountAnswer(moment: AccountPitchMoment, answer: "yes" | "no"): boolean {
+  if (typeof window === "undefined") return false;
+  const door = firstWebDoor();
+  if (!door) return false;
+  recordFunnelStep(door, `account_${answer}`);
+  return recordFunnelStep(door, `account_${answer}_${moment}`, { flushImmediately: true });
 }
 
 export function _resetFunnelQueueForTest(): void {

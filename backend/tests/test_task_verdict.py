@@ -336,6 +336,10 @@ class TestEnforcementScope:
             "kalshi_fresh_grades",
             "polymarket_winners",
             "clob_resolve_drain",
+            # #1912: the same drain over the never-graded cohort, on its own
+            # schedule. Its terminal is `clob_terminal`'s, so a run that wrote
+            # nothing against a full window reads NOT-GREEN too.
+            "clob_never_graded_forward",
             # #1866 (LAT-P067): Option D's typeahead index builder and its D4
             # sentinel. Enrolled at BIRTH, joining kalshi_cliff_drain as the
             # second and third members to be added before an incident rather
@@ -623,6 +627,8 @@ class TestEnforcementScope:
             # #15871 / Call 392: generic market history fills must fail loudly
             # (never silent empty fill on HTTP 410 / venue unavailability).
             "generic_market_history",
+            # #15963: the same for the tournament charts' job.
+            "futures_chart_series",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

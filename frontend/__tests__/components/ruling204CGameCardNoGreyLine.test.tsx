@@ -367,16 +367,16 @@ describe("Ruling 204-C — buildUnifiedCardFromTeamGame & EventCard183A flag-gat
     it("1. Dates: prints Today on the same day, weekday alone within 6 days, and weekday + month day beyond 6 days", () => {
       // Jest pins TZ=UTC
       const nowMs = Date.parse("2026-11-16T15:00:00Z"); // Mon Nov 16
-      expect(formatPregameKickoff("2026-11-16T22:15:00Z", false, nowMs)).toBe("Today 10:15 PM");
-      expect(formatPregameKickoff("2026-11-22T18:00:00Z", false, nowMs)).toBe("Sun 6:00 PM"); // +6d
+      expect(formatPregameKickoff("2026-11-16T22:15:00Z", false, nowMs)).toBe("Today 10:15 PM UTC");
+      expect(formatPregameKickoff("2026-11-22T18:00:00Z", false, nowMs)).toBe("Sun 6:00 PM UTC"); // +6d
       expect(formatPregameKickoff("2026-11-26T18:00:00Z", false, nowMs)).toBe(
-        "Thu Nov 26, 6:00 PM",
+        "Thu Nov 26, 6:00 PM UTC",
       ); // +10d
       expect(formatPregameKickoff("2026-12-06T18:00:00Z", false, nowMs)).toBe(
-        "Sun Dec 6, 6:00 PM",
+        "Sun Dec 6, 6:00 PM UTC",
       ); // +20d
       expect(formatPregameKickoff("2026-12-13T18:00:00Z", false, nowMs)).toBe(
-        "Sun Dec 13, 6:00 PM",
+        "Sun Dec 13, 6:00 PM UTC",
       ); // +27d
     });
 

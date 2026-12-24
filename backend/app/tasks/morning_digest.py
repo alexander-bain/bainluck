@@ -7,7 +7,7 @@ interestingness scores already cached in Redis by ``precompute_interestingness``
 path; gotcha #39: Redis access is routed through the bounded ``get_redis_client``).
 
 Opt-in model: a device's user must have ``push_preferences["morning_digest"] is
-True`` (explicit opt-in — unlike daily_challenge/big_moves which are opt-out).
+True`` (explicit opt-in, as for every other push: 172-A, 525).
 This keeps v1 a dogfood surface (Alex first) rather than a broadcast.
 """
 

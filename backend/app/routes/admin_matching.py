@@ -4200,6 +4200,7 @@ async def get_matching_review(
 
 @router.post("/matching-review/{league_slug}/override")
 async def add_matching_override(
+    request: Request,
     league_slug: str,
     override_type: str = Query(..., description="team_alias, team_exclude, team_include, market_column, source_trust, dismiss"),
     source_name: str = Query(..., description="The name/id to override"),

@@ -34,6 +34,7 @@ import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import type { PeriodBoundary } from "@/lib/periodMarkers";
 import { observedPlayStartMs } from "@/lib/observedPlayStart";
 import { servedBeforeFinish } from "@/lib/eventState";
+import { withReaderZone } from "@/lib/readerClock";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -586,11 +587,10 @@ export function formatEventStartLabel(
   });
   if (state === "pending") return day;
   if (state === "tbd") return `${day} · TBD`;
-  const clock = at.toLocaleTimeString("en-US", {
+  const clock = withReaderZone(at.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
-    timeZoneName: "short",
-  });
+  }), at);
   return `${day} · ${clock}`;
 }
 
@@ -601,10 +601,10 @@ export function formatStartTime(commenceTime: string): string {
   const tomorrow = new Date(today);
   tomorrow.setDate(tomorrow.getDate() + 1);
 
-  const timeStr = date.toLocaleTimeString("en-US", {
+  const timeStr = withReaderZone(date.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), date);
 
   if (date.toDateString() === today.toDateString()) {
     return `Today at ${timeStr}`;
@@ -1107,7 +1107,7 @@ export function resolveProbability(
       // is already saying how old it is.
       probSourceLabel = !isLive && !noReportedResult
         ? scheduledCaption
-        : blendIsStale || !isLive ? "Bain Luck blend" : "Live · Bain Luck blend";
+        : blendIsStale || !isLive ? "Combined probability" : "Live · Combined probability";
       // 🔴 #2085 — `fromCurrentOdds` stays FALSE here on purpose. This pair is
       // the BLEND (`hero_probability` / `hero_probability_away`), which the
       // backend derives as `round(1 - agg, 6)` and serves with no rendered

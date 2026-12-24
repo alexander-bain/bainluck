@@ -612,15 +612,13 @@ async def _head_from_query_log(session, limit: int) -> list[str]:
 #:   are literally gold-set entries.** So this arm's guaranteed half is elected
 #:   by our own nightly checklist.
 #:
-#:   IT IS STILL NOT REMOVED, AND THAT IS A FINDING RATHER THAN AN OMISSION. On
-#:   a site with ~13 real searches a month there is no demand signal to replace
-#:   it with: the attested head is **7 queries**, several of them (`orenburg`,
-#:   `bridesmaid`, `pregnancy`) other harnesses' probes, so filtering this arm to
-#:   attested rows would cut it 20 -> ~7 and — because `_blend_heads`' share is a
-#:   FLOOR and the zset arm reads empty in production — would warm FEWER terms
-#:   than today. The gold set is, by accident, a defensible warm list: it was
-#:   chosen to be representative user intents. Parked P117-2 with the numbers;
-#:   do not "fix" this without a demand signal to put in its place.
+#:   THAT ENDED WITH #12031 (2026-12-23). The sentinel names itself on every
+#:   request now, so `/search` no longer writes its 33 queries as a reader's, and
+#:   as the old rows leave the 30-day window this half is elected by what people
+#:   searched for. It had been left in on purpose while the list held 40 terms and
+#:   ~13 real searches a month could not fill it. W-1 cut the list to 8, and
+#:   `_fill_up` gives any slot that is still empty to the same gold-set terms, so
+#:   the pass never gets shorter.
 #: * `search:trending:24h` is written by `/typeahead`, which the warmer DOES call
 #:   — it was a closed loop until the suppression in `routes/events.py` landed.
 #:   Its scores were also all-time rather than 24h, because the route
@@ -1218,6 +1216,16 @@ def flow_sentinel_gold_terms() -> list[str]:
     return out
 
 
+def _fill_up(head: list[str], limit: int) -> list[str]:
+    """`head`, with the slots nobody's searches claimed given to the gold-set terms.
+
+    The pass keeps the indexes' hot pages resident, so it has to stay `limit` terms
+    long also in a month in which few people searched (#12031).
+    """
+    spare = [q for q in flow_sentinel_gold_terms() if q not in head]
+    return head + spare[: max(0, limit - len(head))]
+
+
 async def _warm_typeahead(
     queries: list[str] | None = None,
     head_size: int = DEFAULT_HEAD_SIZE,
@@ -1320,6 +1328,7 @@ async def _warm_typeahead(
 
             if queries is None:
                 head, source = await resolve_head(sessions[0], head_size)
+                head = _fill_up(head, head_size)
             else:
                 head, source = [q.strip().lower() for q in queries], "explicit"
 

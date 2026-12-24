@@ -226,7 +226,7 @@ describe("#10346 render", () => {
 
   it("dates values in the reader's own zone, named, through the one precise-stamp formatter", () => {
     for (const iso of ["2026-09-29T23:50:23.519Z", "2026-09-30T03:55:42.969Z"]) {
-      expect(formatRecordedAt(iso)).toBe(`${preciseObservedAt(iso)} UTC`);
+      expect(formatRecordedAt(iso)).toBe(preciseObservedAt(iso));
     }
     expect(formatRecordedAt("2026-09-30T03:55:42.969Z")).toBe("30 Sep, 3:55 AM UTC");
     // No ballpark zone hard-coded anywhere in the pilot: the reader's zone is the default zone.

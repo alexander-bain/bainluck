@@ -36,23 +36,19 @@ import os as _bl_os
 import sys as _bl_sys
 _bl_sys.path.insert(0, _bl_os.path.dirname(_bl_os.path.dirname(_bl_os.path.abspath(__file__))))
 
+from app.services.polymarket_api import TRADES_PAGE
 from app.utils.agent_origin import tagged
+from app.utils.polymarket_fills import FillsUnavailable, read_fills_now
 
 GAMMA_MARKETS = "https://gamma-api.polymarket.com/markets"
 
-#: The TRADE TAPE — a different endpoint measuring a different thing. Gamma's
-#: volume fields are computed aggregates it may omit; this is the list of trades
-#: that actually happened. It is the second signal gotcha #53 asks for before
-#: reading an absence as a zero, and banking it beside the books is what lets a
-#: test re-check that reading without a network call.
-DATA_API_TRADES = "https://data-api.polymarket.com/trades"
-
-#: How many trades to ask for per market. Only two questions are asked of the
-#: answer — "any at all?" and "any in the last day?" — and 100 is far above the
-#: busiest of these markets, so the sample is never the binding constraint.
-#: A market that hit the cap is recorded as having hit it rather than silently
-#: summarised (no silent caps).
-TRADES_LIMIT = 100
+# The TRADE TAPE (``read_fills_now``) — a different endpoint measuring a different
+# thing. Gamma's volume fields are computed aggregates it may omit; this is the list
+# of trades that actually happened. It is the second signal gotcha #53 asks for before
+# reading an absence as a zero, and banking it beside the books is what lets a test
+# re-check that reading without a network call. One page is asked for: only "any at
+# all?" and "any in the last day?" are read from it, and a market with a full page is
+# recorded as such (no silent caps).
 
 #: Gamma's page limit is generous but the URL is not — 25 ids per request keeps
 #: the query string well inside anything a proxy might truncate.
@@ -147,32 +143,36 @@ def fetch_live(condition_ids: list[str]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def fetch_tape(condition_ids: list[str], *, now: float) -> dict[str, dict[str, Any]]:
-    """condition_id → what the trade tape says, independent of Gamma's volume.
+def fetch_tape(
+    condition_ids: list[str], *, now: float
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """``(condition_id → what the trade tape says, condition_id → why it could not be read)``.
+
+    Independent of Gamma's volume. A tape that could not be read is in the second
+    map and never in the first (#15227): it is not a market without trades.
 
     ``now`` is passed in rather than read here so the whole pull is stamped
     against one instant and a re-run is reproducible from the fixture.
     """
     out: dict[str, dict[str, Any]] = {}
+    failed: dict[str, str] = {}
     for index, condition_id in enumerate(condition_ids, 1):
-        url = f"{DATA_API_TRADES}?market={urllib.parse.quote(condition_id)}&limit={TRADES_LIMIT}"
         try:
-            trades = _get_json(url)
-        except (urllib.error.URLError, TimeoutError) as exc:
+            page = read_fills_now(condition_id)
+        except FillsUnavailable as exc:
             print(f"  tape {condition_id[:12]}… failed: {exc}", file=sys.stderr)
+            failed[condition_id] = str(exc)
             continue
-        if not isinstance(trades, list):
-            continue
-        stamps = sorted(float(t.get("timestamp") or 0) for t in trades)
+        stamps = [fill.at for fill in page.fills]
         out[condition_id] = {
-            "trades_sampled": len(trades),
-            "trades_sample_hit_cap": len(trades) >= TRADES_LIMIT,
+            "trades_sampled": len(stamps),
+            "trades_sample_hit_cap": page.full,
             "trades_in_24h": sum(1 for s in stamps if now - s <= 86400),
-            "newest_trade_age_h": (now - stamps[-1]) / 3600.0 if stamps else None,
+            "newest_trade_age_h": (now - max(stamps)) / 3600.0 if stamps else None,
         }
         if index % 50 == 0:
             print(f"  tape {index}/{len(condition_ids)}", file=sys.stderr)
-    return out
+    return out, failed
 
 
 def fetch_stored(condition_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -251,7 +251,7 @@ def main() -> int:
 
     pulled_at = time.time()
     live = fetch_live(condition_ids)
-    tape = {} if args.no_tape else fetch_tape(condition_ids, now=pulled_at)
+    tape, tape_failed = ({}, {}) if args.no_tape else fetch_tape(condition_ids, now=pulled_at)
     stored = {} if args.no_stored else fetch_stored(condition_ids)
 
     banked: dict[str, dict[str, Any]] = {}
@@ -287,10 +287,12 @@ def main() -> int:
         "pulled_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(pulled_at)),
         "condition_ids": len(condition_ids),
         "live_served": sum(1 for v in banked.values() if v.get("live_present")),
-        "trades_limit": TRADES_LIMIT,
+        "trades_limit": TRADES_PAGE,
+        "tape_failed": tape_failed,
         "note": (
-            "Live half: Gamma /markets. Tape half: data-api /trades, the "
-            "independent instrument that makes an absent volume field readable. "
+            "Live half: Gamma /markets. Tape half: data-api /v2/trades, the "
+            "independent instrument that makes an absent volume field readable; a "
+            "market under tape_failed was not read and is not one without trades. "
             "Stored half: production Postgres via admin db-query. Produced by "
             "backend/scripts/pull_ladder_books.py."
         ),
@@ -300,6 +302,13 @@ def main() -> int:
         json.dump(banked, handle, indent=2, sort_keys=True)
         handle.write("\n")
     print(f"wrote {args.out}", file=sys.stderr)
+    if tape_failed:
+        print(
+            f"{len(tape_failed)} of {len(condition_ids)} trade tapes could not be read; the "
+            "file names them under _meta.tape_failed",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

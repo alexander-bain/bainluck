@@ -157,7 +157,9 @@ from app.utils.score_source_availability import score_source_unavailable_fields
 from app.utils.event_props_matrix import (
     blend_mean,
     build_during_player_props,
+    live_player_book_is_untradeable,
     live_prop_movements,
+    resolve_live_nba_prop_books,
 )
 from app.utils.prop_expectation_actual import build_after_player_props
 from app.utils.event_question_matrix import (
@@ -26720,6 +26722,8 @@ _PROP_NAME_STAT_COMBOS = [
     ("rebounds + assists", ["rebounds", "assists"]),
     # #12633: otherwise the singles path below grades this from blocks alone.
     ("steals + blocks", ["steals", "blocks"]),
+    # #16616: Polymarket's words for the count the box score calls "three pointers".
+    ("3-pointers made", ["three pointers"]),
 ]
 # Outcome names that are a SIDE, never a person. Looking these up in the box
 # score is the miss that made a settled game report 12 ungradeable rungs.
@@ -30364,11 +30368,39 @@ async def _build_game_markets(
         # market type, and every live, ungraded, period, foreign-unit or
         # unresolvable-club leg, is dropped exactly as before.
         _price_withheld_ids: set = set()
+        _live_nba_empty_midpoint_ids: set = set()
         _price_refused = [
             o for o in market_outcomes
             if id(o) in _empty_book_outcome_objs
             or _leg_price_refuted_by_its_book(market, o)
         ]
+        if (
+            _price_refused
+            and event_is_live
+            and sport_key == "basketball_nba"
+            and market.status == "open"
+        ):
+            _price_mtype = _classify_game_market(market.name, external_id=market.external_id)
+            if _price_mtype in ("player_prop", "team_total"):
+                # #16549: keep live open NBA empty-book midpoint rows out of
+                # `_refused_ids` with their midpoint price withheld so
+                # `resolve_live_nba_prop_books` can preserve a prior verified quote
+                # and original clock (or emit `unavailable` when never verified)
+                # without ever exposing the 0.50 midpoint. Covers both Polymarket
+                # (`player_prop`) and Kalshi (`team_total` + player-named leg).
+                _live_nba_empty_midpoint_ids = {
+                    o.id
+                    for o in _price_refused
+                    if id(o) in _empty_book_outcome_objs
+                    and o.is_winner is not True
+                    and o.resolution_source is None
+                    and not _is_team_stat_line(market.name, o.name)
+                    and (
+                        _price_mtype == "player_prop"
+                        or _leg_names_its_own_subject(o.name)
+                    )
+                }
+                _price_withheld_ids |= _live_nba_empty_midpoint_ids
         if (
             _price_refused
             and event_is_finished
@@ -30497,19 +30529,41 @@ async def _build_game_markets(
         empty_live_player_ids: set[int] = set()
         if (
             event_is_live
-            and market_type == "player_prop"
-            and market.source == "polymarket"
             and market.status == "open"
             and market.event_id in market_event_ids
+            and (
+                (market_type == "player_prop" and market.source == "polymarket")
+                or (sport_key == "basketball_nba" and market_type == "team_total")
+            )
         ):
+            # #16549: include live open ungraded NBA Kalshi player-named legs
+            # under `team_total` (and Polymarket `player_prop`) when stored as
+            # `prob=None` with any observed untradeable book — empty `(0, 1)`,
+            # one-sided `(0, 0.74)` / `(None, 0.74)` / `(0.25, None)`, crossed,
+            # or wide — while leaving missed reads `(None, None)` untouched, so
+            # `resolve_live_nba_prop_books` can preserve the last verified quote
+            # with its original clock (or emit `unavailable` on first visit).
+            # Real team totals are excluded by `_leg_names_its_own_subject` and
+            # `not _is_team_stat_line`.
             empty_live_player_ids = {
                 o.id for o in market_outcomes
                 if o.current_probability is None
                 and o.is_winner is not True
                 and o.resolution_source is None
-                and getattr(o, "current_yes_bid", None) == 0
-                and getattr(o, "current_yes_ask", None) == 1
+                and live_player_book_is_untradeable(
+                    getattr(o, "current_yes_bid", None),
+                    getattr(o, "current_yes_ask", None),
+                )
+                and (
+                    market_type == "player_prop"
+                    or (
+                        _leg_names_its_own_subject(o.name)
+                        and not _is_team_stat_line(market.name, o.name)
+                    )
+                )
             }
+        if _live_nba_empty_midpoint_ids:
+            empty_live_player_ids |= _live_nba_empty_midpoint_ids
         _team_total_proved_ids: set = set()
         if (
             _no_real_price
@@ -30610,7 +30664,8 @@ async def _build_game_markets(
                     event, event_is_finished, sport_key, market, o, _grade,
                 ):
                     _grade = {**_grade, _SCORE_PROVED_KEY: True}
-                if prob is None and not _verdict_is_provable(
+                empty_live_book = o.id in empty_live_player_ids
+                if prob is None and not empty_live_book and not _verdict_is_provable(
                     _grade, market.id in markets_with_a_winner,
                 ):
                     continue
@@ -30634,7 +30689,7 @@ async def _build_game_markets(
                     # #10965 readmits priceless legs for the totals ladder only; a
                     # player-shaped leg keeps today's behaviour (no row without a
                     # price) — its grade path is `_grade_settled_prop`, not this.
-                    if prob is None:
+                    if prob is None and not empty_live_book:
                         continue
                     if _is_team_stat_line(market.name, o.name):
                         _append_other_market(market, o, prob, preserve_zero_prob=True)
@@ -30652,10 +30707,10 @@ async def _build_game_markets(
                     pp = {
                         "market_name": market.name,
                         "outcome_name": o.name,
-                        "observed_at": _observed(o),
+                        "observed_at": None if empty_live_book else _observed(o),
                         "contributor_outcome_ids": [o.id],
                         "threshold": threshold,
-                        "over_probability": round(over_prob, 4),
+                        "over_probability": round(over_prob, 4) if over_prob is not None else None,
                         "opening_over_probability": tt_opening_over,
                         # #5509: the event's own commence_time decides whether
                         # the pin is pregame — a pin stamped after first pitch
@@ -30666,9 +30721,10 @@ async def _build_game_markets(
                         # i.e. its sibling's. THE SCRIPT renders the row under
                         # this leg's own name and needs to know that.
                         "_inverted": bool(is_under and not is_over),
+                        "_empty_live_player_book": empty_live_book,
                         "source": market.source,
-                        "movement": round(float(o.current_probability) - _tt_op, 4)
-                            if _tt_op is not None and o.current_probability is not None else None,
+                        "movement": round(prob - _tt_op, 4)
+                            if _tt_op is not None and prob is not None else None,
                         "_market_id": market.id,
                     }
                     pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -30800,8 +30856,12 @@ async def _build_game_markets(
                 threshold = _extract_threshold(o.name)
                 if threshold is None:
                     threshold = market_threshold
-                prob = float(o.current_probability) if o.current_probability is not None else None
                 empty_live_book = o.id in empty_live_player_ids
+                prob = (
+                    None
+                    if empty_live_book
+                    else (float(o.current_probability) if o.current_probability is not None else None)
+                )
                 if prob is None and not empty_live_book:
                     continue
                 if _is_team_stat_line(market.name, o.name):
@@ -30848,8 +30908,8 @@ async def _build_game_markets(
                     "_inverted": bool(is_under and not is_over),
                     "_empty_live_player_book": empty_live_book,
                     "source": market.source,
-                    "movement": round(float(o.current_probability) - _pp_op, 4)
-                        if _pp_op is not None and o.current_probability is not None else None,
+                    "movement": round(prob - _pp_op, 4)
+                        if _pp_op is not None and prob is not None else None,
                     "_market_id": market.id,
                 }
                 pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -31834,6 +31894,17 @@ async def _build_game_markets(
     _after_prop_candidates: Optional[list[dict]] = None
     _pregame_mark_by_market_id: dict = {}
     if event_is_live:
+        if sport_key == "basketball_nba":
+            from app.utils.game_prop_sources import _nba_count_key
+
+            resolve_live_nba_prop_books(
+                player_props,
+                event_id=event.id,
+                commence_time=event.commence_time,
+                market_map=market_map,
+                source_legs=_source_legs,
+                group_key_fn=_nba_count_key,
+            )
         _during_prop_candidates = deepcopy(player_props)
     elif event_is_finished:
         _after_prop_candidates = deepcopy(player_props)
@@ -31870,6 +31941,17 @@ async def _build_game_markets(
         is_live=_during_prop_candidates is not None,
         live_movements=_live_prop_movements,
     )
+    player_props = [
+        row
+        for row in player_props
+        if not (
+            row.get("_untradeable_live_player_book")
+            and not row.get("_verified_live_player_fallback")
+        )
+    ]
+    for _row in player_props:
+        _row.pop("_untradeable_live_player_book", None)
+        _row.pop("_verified_live_player_fallback", None)
 
     # 9. Filter out boring player props where neither side is interesting
     # (e.g., "2+ home runs: 98%" — the "over" is a near-certainty)
@@ -33438,7 +33520,9 @@ async def _rebuild_related_futures(event_id: int) -> None:
     helper takes a zero-arg coroutine function rather than a coroutine).
     """
     from app.services.database import async_session_maker
+    from app.utils.background_build import NOBODY_WAITS
 
+    NOBODY_WAITS.set(True)  # so no list older than an hour goes into this page (#12529)
     async with async_session_maker() as session:
         response, source_status, market_ids, cacheable = (
             await _build_related_futures(event_id, session)
@@ -34229,12 +34313,17 @@ async def _build_related_futures(
     season_market_ids = (
         None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)
     )
-    _season_served_from_stale = False
+    _season_served_from_stale = _list_is_old = False
     if season_market_ids is None and not debug:
         season_market_ids = await asyncio.to_thread(
             _smd.read_stale, event_sport_key, event_is_finished
         )
         _season_served_from_stale = season_market_ids is not None
+        # #12529: a list older than an hour serves this one reader. The page is not saved
+        # with it, so the next reader's page has the list that is being fetched now.
+        _list_is_old = _season_served_from_stale and (
+            await asyncio.to_thread(_smd.copy_age_seconds, event_sport_key, event_is_finished) or 0
+        ) > _smd.RECHECK_AFTER_SECONDS
     # #2316: only a genuine MISS may wait for a peer's build. A slot rejected
     # by the competition-scope re-check below must rebuild here, because the
     # wait would re-read and return the same rejected ids.
@@ -34249,7 +34338,7 @@ async def _build_related_futures(
         )
         if {row.id for row in _scope_result.all()} != set(season_market_ids):
             season_market_ids = None
-            _season_served_from_stale = False
+            _season_served_from_stale = _list_is_old = False
     if _season_served_from_stale and season_market_ids is not None and not debug:
         _serve_stale_and_refresh(
             f"season_disc:{event_sport_key}:{1 if event_is_finished else 0}",
@@ -35879,6 +35968,8 @@ async def _build_related_futures(
             "away_patterns": away_team_patterns,
         }
 
+    if _list_is_old:
+        return resp, event.status or "", [], False  # shown to this reader, not saved
     # Caching is the caller's job now (`_publish_related_futures`), so that a
     # build reached through the stale-refresh path publishes through exactly the
     # same writer as one reached through a request. Two writers for one tier is
@@ -39181,6 +39272,8 @@ async def get_event_odds_history(
         folded_series_event_ids,
         oriented_series_event_ids,
         series_row_for_each_source,
+        turned_series_event_ids,
+        turned_series_rows,
     )
 
     # #3391 — plus the rows a serve-time fold absorbed into this one: the
@@ -39195,6 +39288,11 @@ async def get_event_odds_history(
         db, event
     )
     series_event_ids = await folded_series_event_ids(db, event_id, absorbed)
+    # #16534 — and the labelled rows that list a tennis match's two players the
+    # other way round. Their points are read with the rest, and each one is
+    # turned before anything looks at it (`turned_series_rows`, twice below).
+    turned_ids = await turned_series_event_ids(db, event) - set(series_event_ids)
+    series_event_ids = [*series_event_ids, *sorted(turned_ids)]
 
     # ── #10090: the revision vector a FRESH build can certify, read HERE ──────
     #
@@ -39227,6 +39325,9 @@ async def get_event_odds_history(
         swapped_twin_ids = await swapped_score_twin_ids(
             db, event, oriented_series_ids
         )
+        # A reversed row's score stands the other way round too: no score line and
+        # no ESPN line from it, and a stored chart that lacks it is built again.
+        swapped_twin_ids |= turned_ids
 
     # Get snapshots within time range
     # For completed/closed events, return ALL snapshots (no time window)
@@ -39576,6 +39677,7 @@ async def get_event_odds_history(
                 event_id=_series_single_id,
                 end_cap=end_cap,
             )
+    snapshots = turned_series_rows(snapshots, turned_ids)
     # #11105: where the read above may have lost rows, a per-minute book count
     # cannot be trusted. Asked of the rows as read, before the series filter.
     snapshot_read_complete_until = _snapshot_read_complete_until(
@@ -39917,6 +40019,7 @@ async def get_event_odds_history(
         # wins rather than the canonical.
         from app.utils.proven_duplicates import is_espn_source
 
+        wp_snapshots = turned_series_rows(wp_snapshots, turned_ids)
         series_row = series_row_for_each_source(
             Counter(
                 (s.source, s.event_id)
