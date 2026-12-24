@@ -44,8 +44,10 @@ from tests.test_feed_review_stage_budget_10530 import (
 )
 from tests.test_feed_review_stage_budget_10530 import rig as _rig_10530
 from tests.test_feed_shared_last_good_11259 import (
+    _drain,
     _durable_copy_after_a_complete_build,
     _reset_spies,
+    _StoreRedis,
     _upcoming,
 )
 from tests.test_machinery_groupings_on_in_code_14353 import _dummy_prod
@@ -139,6 +141,71 @@ async def test_the_plain_spare_is_still_there_behind_it(
     )
 
     assert _ids(body) == PLAIN_IDS
+
+
+def test_a_grouping_whose_game_has_started_leaves_the_spare():
+    """The copy still says "scheduled", with the chance from before the game."""
+    now = time.time()
+
+    def grouping(number: int, starts_in: timedelta) -> dict:
+        game = _game(600 + number, status="scheduled", starts_in=starts_in)
+        return {"type": "bundle", "data": {"id": number, "items": [game]}}
+
+    items = [
+        _upcoming(1),
+        grouping(2, timedelta(minutes=-2)),
+        grouping(3, timedelta(hours=5)),
+    ]
+    page = {"items": items, "total": 3, FEED_PAGE_BASE_BUILT_AT_FIELD: now - 300}
+
+    served, _origin = base_from_last_good(
+        encode_base_last_good(json.dumps(page)), now=now
+    )
+
+    assert [item["data"]["id"] for item in served["items"]] == [1, 3]
+
+
+@pytest.mark.parametrize(
+    "held_age_s, stays",
+    [
+        pytest.param(None, False, id="no-spare-yet"),
+        pytest.param(600, False, id="an-older-spare"),
+        pytest.param(-5, True, id="stored-while-this-page-was-being-built"),
+    ],
+)
+async def test_a_slow_build_never_puts_older_groupings_over_newer_ones(
+    monkeypatch, rig, held_age_s, stays
+):
+    """A reader's own full build stores the spare too, and can finish after the job."""
+    _complete, _redis, _dyno, plain_key = await _durable_copy_after_a_complete_build(
+        monkeypatch, [_upcoming(i) for i in PLAIN_IDS]
+    )
+    spare_key = feed_page_base_last_good_key(
+        feed_machinery_page_base_key(plain_key[: -len(FEED_PAGE_BASE_LAST_GOOD_SUFFIX)])
+    )
+    held = None if held_age_s is None else _spare(GROUPED_IDS, age_s=held_age_s)
+    redis = _StoreRedis({} if held is None else {spare_key: held})
+    grouping = json.loads(_stored_grouping("machinery-made-up", time.time()))[
+        "feed_item"
+    ]
+
+    async def _with_a_grouping(_db, items, *, include_machinery, **_kwargs):
+        return [*items, grouping] if include_machinery else items
+
+    containers = "app.utils.roundup_containers"
+    monkeypatch.setattr(f"{containers}.roundup_feed_enabled", lambda **_kwargs: True)
+    monkeypatch.setattr(f"{containers}.add_roundup_feed_items", _with_a_grouping)
+    db = _StageSession([_upcoming(i) for i in PLAIN_IDS])
+    await _get(
+        monkeypatch, db, redis, path=WITH_GROUPINGS, score=_score(db), enrich=_enrich
+    )
+    await _drain()
+
+    if stays:
+        assert redis.store[spare_key] == held
+    else:
+        stored = json.loads(wire_decode(redis.store[spare_key]))
+        assert _slugs(stored["items"]) == {"machinery-made-up"}
 
 
 # ── the job that prepares the page writes the spare ─────────────────────────

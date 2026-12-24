@@ -784,10 +784,15 @@ def base_has_started_scheduled_game(base: Any, *, now: float) -> bool:
     if not isinstance(items, list):
         return False
     for item in items:
-        if not isinstance(item, dict) or item.get("type") != "event":
+        if not isinstance(item, dict) or item.get("type") not in ("event", "bundle"):
             continue
         data = item.get("data")
         if not isinstance(data, dict):
+            continue
+        if item["type"] == "bundle":
+            # A grouping holds games of its own, and they start too (#16613).
+            if base_has_started_scheduled_game(data, now=now):
+                return True
             continue
         if str(data.get("status") or "").strip().lower() != "scheduled":
             continue
@@ -908,6 +913,16 @@ def base_from_last_good(
         filtered = {**base, "items": kept, "total": len(kept)}
         return filtered, origin
     return base, origin
+
+
+def spare_is_newer(held: Any, than: float, *, now: float) -> bool:
+    """Whether the spare already stored holds a later page than one built at ``than`` (#16613).
+
+    Two writers share the key: the job, and a reader's own full build. A slow build must not
+    put its older groupings over the ones the job stored in the meantime.
+    """
+    _base, origin = base_from_last_good(held, now=now)
+    return origin is not None and origin > than
 
 
 # --- D1 clause (a) / #4110: the edition token ----------------------------------
