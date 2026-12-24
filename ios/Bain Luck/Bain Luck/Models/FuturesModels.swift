@@ -588,7 +588,8 @@ nonisolated struct ProbabilityTimelineResponse: Decodable, Sendable {
     /// `var` only so `VerifiedTitleHistory.drawing(_:over:)` can put `/history`'s
     /// consensus lines on a copy (#10244), with the coverage keys measured off them.
     var timeline: [TimelineEntry]
-    let outcomes: [TimelineOutcomeMeta]
+    /// `var` so a newer read's numbers can sit on a longer history (#14007).
+    var outcomes: [TimelineOutcomeMeta]
 
     /// How much of the requested window this market was ACTUALLY observed for,
     /// and on how many distinct instants (#7077, live/399's producer half).
@@ -617,6 +618,12 @@ nonisolated struct ProbabilityTimelineResponse: Decodable, Sendable {
     /// much of the venue's record was recovered (`EvolutionFullRange683.swift`).
     /// `var` so a verified chart can carry `/history`'s block with its lines.
     @LenientDecode var historyRange: FuturesHistoryRange? = nil
+    /// #14007 — only on a SHORTER chart sent because the one asked for was not ready: the hours
+    /// it does reach back, whether the rest is being prepared, and how long to wait before asking
+    /// again. `var` for the same reason as `historyRange`.
+    @LenientDecode var servedHours: Int? = nil
+    @LenientDecode var preparingFullRange: Bool? = nil
+    @LenientDecode var retryAfterSeconds: Double? = nil
     /// #12633 — what `/probability-timeline` says about its own venue-history block.
     /// When `scale == "venue_yes_probability_raw"` and `pointsServed > 0`, raw venue
     /// YES points sit on an unnormalized footing that can disagree with a normalized
