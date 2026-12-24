@@ -184,19 +184,23 @@ final class DailyGame12619Tests: XCTestCase {
         let appRoot = root.appendingPathComponent("ios/Bain Luck/Bain Luck")
         let fm = FileManager.default
         let enumerator = fm.enumerator(at: appRoot, includingPropertiesForKeys: nil)
-        var nonGameViewReferences: [String] = []
+        var screensThatBuildTheGame: [String] = []
         while let url = enumerator?.nextObject() as? URL {
             guard url.pathExtension == "swift" else { continue }
             let name = url.lastPathComponent
             if name.contains("12619") || name == "ReleaseSurfaces.swift" { continue }
             let text = try String(contentsOf: url, encoding: .utf8)
             if text.contains("DailyGameView12619") || text.contains("DailyGameViewModel12619") {
-                nonGameViewReferences.append(name)
+                screensThatBuildTheGame.append(name)
             }
         }
-        XCTAssertTrue(
-            nonGameViewReferences.isEmpty,
-            "DailyGameView12619 must not be wired into shipped screens yet: \(nonGameViewReferences)"
+        // The game has shipped. The Play tab and the Mac window open it through `DailyGameTabHost12619`;
+        // the first step of the first-run checklist (836: A) is the one screen that builds it itself.
+        // One name more is a door nobody decided on (an old quiz screen, for instance), one less a lost door.
+        XCTAssertEqual(
+            screensThatBuildTheGame.sorted(),
+            ["FirstRunChecklistRootView364A.swift"],
+            "The screens that build the Daily themselves have changed"
         )
 
         // Condition 4: old held quiz files stay intact on disk for now.

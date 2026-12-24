@@ -1293,6 +1293,9 @@ struct EventCardView: View {
     ) -> some View {
         let displayName = side == .away ? shortTeamNames.away : shortTeamNames.home
         let isLoser = isFinished && !won && outcome != .draw
+        let nameTakesWholeRow = usesAccessibilityGrowth466A && GameCardAXLayout466A.nameNeedsWholeRow(
+            displayName, fontSize: nameFontSize, cardWidth: measuredCardWidth
+        )
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
                 TeamLogoView(
@@ -1326,7 +1329,9 @@ struct EventCardView: View {
                             .accessibilityHidden(true)
                     }
                 }
-                Spacer(minLength: 0)
+                if !nameTakesWholeRow {
+                    Spacer(minLength: 0)
+                }
             }
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Spacer(minLength: 0)

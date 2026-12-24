@@ -66,12 +66,18 @@ final class ProjectedPointsParity10549Tests: XCTestCase {
     }
 
     func testThePageAsksOnceAndGatesBothCardsAndTheAbsenceNoteOnIt() throws {
-        let page = try Self.source("Bain Luck/Views/EventDetailView.swift").filter { !$0.isWhitespace }
+        let source = try Self.source("Bain Luck/Views/EventDetailView.swift")
+        let page = source.filter { !$0.isWhitespace }
         XCTAssertEqual(page.components(separatedBy: "ProjectedFinalPointsMount.input(").count - 1, 1,
                        "one admission, read by both cards")
         XCTAssertTrue(page.contains("letprojectionReplacesDifferential=ProjectedFinalPointsMount.replacesScoreDifferential(projectedInput)"))
-        XCTAssertTrue(page.contains("iflethistory=vm.history,(isLive||isFinished),event.scoreSourceUnavailable!=true,!projectionReplacesDifferential{ScoreDifferentialChartView("),
-                      "the differential steps aside on the shared decision")
+        let differentialGate = try XCTUnwrap(ProjectTree.conditions(wrapping: "ScoreDifferentialChartView(", in: source),
+                                             "the differential has no plain gate of its own, or is mounted more than once")
+        XCTAssertTrue(differentialGate.contains("!projectionReplacesDifferential"),
+                      "the differential steps aside on the shared decision: \(differentialGate)")
+        for clause in ["lethistory=vm.history", "(isLive||isFinished)", "event.scoreSourceUnavailable!=true"] {
+            XCTAssertTrue(differentialGate.contains(clause), "the differential lost the condition \(clause): \(differentialGate)")
+        }
         XCTAssertTrue(page.contains("ifprojectionReplacesDifferential,letprojectedInput{ProjectedFinalPointsChartView("))
         XCTAssertTrue(page.contains("letabsenceStatedAbove=!projectionReplacesDifferential&&vm.history.map{"),
                       "a differential that was not drawn stated nothing for the market maps")

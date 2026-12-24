@@ -12,7 +12,7 @@ private let leagueGridSlugToSportKey: [String: String] = [
     "nhl": "icehockey_nhl",
     "wnba": "basketball_wnba",
     "ncaa-basketball": "basketball_ncaab",
-    "ncaa-women-basketball": "basketball_ncaab",
+    "ncaa-women-basketball": "basketball_wncaab",
     "ncaa-football": "americanfootball_ncaaf",
     "epl": "soccer_epl",
     "mls": "soccer_usa_mls",

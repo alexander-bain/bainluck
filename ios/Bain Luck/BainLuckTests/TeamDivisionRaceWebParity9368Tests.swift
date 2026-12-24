@@ -568,4 +568,30 @@ final class TeamDivisionRaceWebParity9368Tests: XCTestCase {
             XCTAssertTrue(web.contains("\"\(suffix)\""), suffix)
         }
     }
+
+    /// The league page finds its games and markets by a table of its own. It has to name the same leagues
+    /// as the table above: the women's college page asked for the men's games (#12982).
+    @MainActor
+    func testEachLeaguePageAsksForTheGamesOfItsOwnLeague() async {
+        final class AskedFor: @unchecked Sendable {
+            private let lock = NSLock()
+            private var keys: [String] = []
+            var all: [String] { lock.withLock { keys } }
+            func add(_ key: String) { lock.withLock { keys.append(key) } }
+        }
+        for (sportKey, slug) in TeamDivisionRace.gridSlugMap {
+            let askedFor = AskedFor()
+            let page = LeagueGridViewModel(
+                slug: slug,
+                useSharedCache: false,
+                gridFetch: { _ in throw URLError(.notConnectedToInternet) },
+                leagueMarketsFetch: { key in
+                    askedFor.add(key)
+                    throw URLError(.notConnectedToInternet)
+                }
+            )
+            await page.load()
+            XCTAssertEqual(askedFor.all, [sportKey], "the league page \(slug) asks for another league's games")
+        }
+    }
 }
