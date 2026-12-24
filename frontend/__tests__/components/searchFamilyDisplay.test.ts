@@ -181,6 +181,25 @@ describe("familyRowTitles (#4136)", () => {
     }
   });
 
+  test("#14642: a line said in plain words is never cut inside its claim", () => {
+    const cards: [string[], string][] = [
+      [["Dana Harlowe: at least 12 rebounds", "Dana Harlowe: at least 21 points"], "Dana Harlowe"],
+      [["Elm Town vs. Oak Town: more than 7 runs", "Elm Town vs. Oak Town: more than 8 runs"], "Elm Town vs. Oak Town"],
+      [
+        ["Elm Town vs. Oak Town: 1st half, at least 2 goals", "Elm Town vs. Oak Town: 1st half, at least 3 goals"],
+        "Elm Town vs. Oak Town: 1st half",
+      ],
+    ];
+    for (const [names, subject] of cards) {
+      const t = familyRowTitles(names);
+      expect(familySharedHead(t)).toBe(subject);
+      t.forEach((row, i) => {
+        expect(row.tail).toMatch(/^(at least|more than) \d/);
+        expect(row.head + row.tail).toBe(names[i]);
+      });
+    }
+  });
+
   test("#8705: an ordinal is not a bare number — `9th Inning Winner` is unchanged", () => {
     const t = familyRowTitles([
       "Colorado Rockies vs. New York Yankees - 8th Inning Winner",

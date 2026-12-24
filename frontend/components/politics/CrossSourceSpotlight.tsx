@@ -1,5 +1,10 @@
-/** The cross-source spotlight: the one surface on /politics that deliberately
- *  shows two sources side by side instead of the blend.
+/** RETIRED (#11949, S: A): no page draws this. One outcome has one number, and a
+ *  gap between sources is a data fault to fix, not a feature to show. The file
+ *  stays only while the two tests that read its banked rows are named in the CI
+ *  list `.github/ci-backend-to-frontend-tests.txt`; delete all of it together.
+ *
+ *  It was the one surface on /politics that deliberately showed two sources side
+ *  by side instead of the blend.
  *
  *  Lifted verbatim out of `app/politics/page.tsx` by UX-P187 (a Next.js route
  *  file may only export the reserved names, so nothing inside one can be

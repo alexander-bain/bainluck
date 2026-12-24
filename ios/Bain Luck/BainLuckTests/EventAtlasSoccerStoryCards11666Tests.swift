@@ -171,7 +171,7 @@ final class EventAtlasSoccerStoryCards11666Tests: XCTestCase {
         XCTAssertEqual(pregameDetails.primaryReadingValue, "56%")
         XCTAssertNil(pregameDetails.pregameBaseline)
 
-        // Multi-source card with nil leg source reports "2 sources, not blended"
+        // Multi-source card with nil leg source reports "2 sources, not combined"
         let multiSourceCard = EventAtlasSoccerCards11666.BothTeamsToScoreCard(
             phase: .after,
             legs: [
@@ -206,7 +206,7 @@ final class EventAtlasSoccerStoryCards11666Tests: XCTestCase {
         let yesDetails = EventAtlasSoccerCards11666.detailsModel(for: multiSourceCard.legs[0], card: multiSourceCard)
         XCTAssertEqual(yesDetails.primaryReadingValue, EventAtlasStates11666.wonWithCheck)
         XCTAssertEqual(yesDetails.pregameBaseline, "55%")
-        XCTAssertEqual(yesDetails.sourceLabel, "2 sources, not blended")
+        XCTAssertEqual(yesDetails.sourceLabel, "2 sources, not combined")
 
         let noDetails = EventAtlasSoccerCards11666.detailsModel(for: multiSourceCard.legs[1], card: multiSourceCard)
         XCTAssertEqual(noDetails.primaryReadingValue, EventAtlasStates11666.resultNotConfirmed)

@@ -193,6 +193,11 @@ from app.utils.market_display_name import (
     fill_market_display_name_blank,
     futures_reader_name,
 )
+from app.utils.plain_total_title import (
+    plain_total_lead_id,
+    plain_total_title,
+    total_title_sport,
+)
 from app.utils.event_rails import live_scheduled_settled_order
 from app.utils.event_twin_fold import fold_twin_events
 from app.utils.lifecycle import served_event_status
@@ -5789,7 +5794,77 @@ async def get_futures_market(
         )
         if member_rps:
             apply_board_member_rendered_percents(served_outcomes, member_rps)
+    # #15292: the board Search folded under this one, so the page can link it.
+    related_board = await _related_next_team_board(db, market)
+    if related_board is not None:
+        detail["related_board"] = related_board
     return detail
+
+
+async def _related_next_team_board(
+    db: AsyncSession, market: FuturesMarket, *, now: datetime | None = None
+) -> dict | None:
+    """Another venue's open next-team board for the same player, else ``None`` (#15292).
+
+    Search shows one row per player when two venues each list such a board (Call
+    260), so this page is the only place a reader can learn the other exists. The
+    two are never blended: they can close on different days and can treat "he
+    stays" differently. Returned as ``{"id": int, "closes": ISO instant or None}``,
+    the earliest to close first.
+
+    THE TEST IS SEARCH'S, IMPORTED AND NOT RE-SPELLED, so the page never names a
+    board Search would not have folded. It compares whole normalized names
+    ("Luka Doncic" is "Luka Dončić"), which SQL cannot, so the read asks only for
+    open next-team boards. Any other market issues no read. FAILS OPEN under a
+    savepoint: an error costs the line, never the page.
+    """
+    # events.py imports this module at load time, so the reverse import is lazy.
+    from app.routes.events import _search_next_team_key
+
+    player = _search_next_team_key(market)
+    if player is None:
+        return None
+    current = now or datetime.now(timezone.utc)
+    savepoint = await db.begin_nested()
+    try:
+        rows = (
+            await db.execute(
+                select(
+                    FuturesMarket.id,
+                    FuturesMarket.name,
+                    FuturesMarket.source,
+                    FuturesMarket.status,
+                    FuturesMarket.market_type,
+                    FuturesMarket.mutually_exclusive,
+                    FuturesMarket.resolution_date,
+                )
+                .where(
+                    FuturesMarket.name.ilike("%next team%"),
+                    FuturesMarket.market_type == "field",
+                    FuturesMarket.mutually_exclusive.is_(True),
+                    FuturesMarket.status.in_(("open", "active")),
+                    FuturesMarket.source != market.source,
+                    or_(
+                        FuturesMarket.resolution_date.is_(None),
+                        FuturesMarket.resolution_date > current,
+                    ),
+                )
+                .order_by(
+                    FuturesMarket.resolution_date.asc().nullslast(),
+                    FuturesMarket.id.asc(),
+                )
+            )
+        ).all()
+    except Exception:
+        await savepoint.rollback()
+        logger.warning("related next-team board read failed; no link", exc_info=True)
+        return None
+    await savepoint.commit()
+    for row in rows:
+        if _search_next_team_key(row) == player:
+            closes = row.resolution_date
+            return {"id": int(row.id), "closes": closes.isoformat() if closes else None}
+    return None
 
 
 async def _container_member_parent_ladder(
@@ -9593,7 +9668,7 @@ async def get_probability_timeline(
                 market,
                 {
                     "market_id": market_id,
-                    "market_name": market.name,
+                    "market_name": plain_total_title(market.name, total_title_sport(market)),
                     "hours": hours,
                     "actual_hours": hours,
                     "top": top,
@@ -9896,7 +9971,7 @@ async def get_probability_timeline(
             db,
             lambda: _finish_verified_timeline(db, market, {
                 "market_id": market_id,
-                "market_name": market.name,
+                "market_name": plain_total_title(market.name, total_title_sport(market)),
                 "hours": requested_hours,
                 "actual_hours": actual_hours,
                 "top": top,
@@ -10226,7 +10301,7 @@ async def get_probability_timeline(
 
     payload = {
         "market_id": market_id,
-        "market_name": market.name,
+        "market_name": plain_total_title(market.name, total_title_sport(market)),
         "sport_category": correct_rate_decision_category(
             market.name, market.llm_sport_category
         ),
@@ -14306,6 +14381,9 @@ def _format_market_detail(
         from app.utils.ladder_headline import ladder_headline_outcome_id
 
         lead_outcome_id = ladder_headline_outcome_id(outcomes, market.name)
+        if lead_outcome_id is None:
+            # #14642: "at least 12 rebounds" is Over's claim, so it leads with Over.
+            lead_outcome_id = plain_total_lead_id(outcomes, market.name)
 
     # B7 (L2-91): the up-link mesh. Resolve this market's event-concept key
     # (`event:<domain>:<slug>`, richer per-event page) and its competition hub slug
@@ -14391,14 +14469,19 @@ def _format_market_detail(
         # the clients that interpret this key (frontend `marketEventKey`,
         # `conceptDisplayLabel`) already receive the cleaned string from the feed
         # card payload, so the two surfaces now agree rather than diverge.
-        "name": (
-            fill_market_display_name_blank(
-                futures_reader_name(market),
-                leader_name,
-                outcome_count=len(outcomes),
-            )
-            if outcomes
-            else clean_market_display_name(futures_reader_name(market))
+        # #14642: a betting line is said in plain words, as on the card and in the
+        # dropdown that lead here.
+        "name": plain_total_title(
+            (
+                fill_market_display_name_blank(
+                    futures_reader_name(market),
+                    leader_name,
+                    outcome_count=len(outcomes),
+                )
+                if outcomes
+                else clean_market_display_name(futures_reader_name(market))
+            ),
+            total_title_sport(market),
         ),
         "description": market.description,
         "sport": resolved_sport_key,

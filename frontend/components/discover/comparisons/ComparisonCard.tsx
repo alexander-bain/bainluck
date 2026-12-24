@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowUpRight, ChartColumn, Clapperboard, ListOrdered } from "lucide-react";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { readerStamp } from "@/lib/readerClock";
 import styles from "./comparisons.module.css";
 
 type Base = {
@@ -31,9 +32,6 @@ export function comparisonId(card: Comparison) {
 }
 
 const month = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
-const stamp = new Intl.DateTimeFormat("en-US", {
-  month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC", hourCycle: "h23",
-});
 
 function RankTable({ card }: { card: Podium }) {
   const best = card.market_ids.map((_, col) => Math.max(...card.rows.map(row => row.probabilities[col])));
@@ -123,6 +121,7 @@ function LadderChart({ card }: { card: Ladder }) {
 export function ComparisonCard({ card }: { card: Comparison }) {
   const podium = card.kind === "podium";
   const scores = !podium && card.method === "peak_quoted_bin";
+  const oldest = card.oldest_quote ? new Date(card.oldest_quote) : null;
   const Icon = podium ? ListOrdered : scores ? Clapperboard : ChartColumn;
   const title = podium ? card.title : scores ? "Rotten Tomatoes scores" : "Quarterly revenue";
   return (
@@ -139,7 +138,9 @@ export function ComparisonCard({ card }: { card: Comparison }) {
       </p>
       {podium ? <RankTable card={card} /> : <LadderChart card={card} />}
       <footer>
-        {card.oldest_quote ? `Earliest price check · ${stamp.format(new Date(card.oldest_quote))} UTC` : "Quote times unavailable"}
+        {oldest && Number.isFinite(oldest.getTime())
+          ? `Oldest update · ${readerStamp(oldest)}`
+          : "Update time unavailable"}
       </footer>
     </article>
   );

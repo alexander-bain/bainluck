@@ -21,8 +21,8 @@ ADMIN_KEY = "-".join(["admin", "key", "for", "11996", "tests"])
 READONLY_KEY = "-".join(["readonly", "token", "for", "fable", "ruling", "552", "11996"])
 assert len(READONLY_KEY) >= admin_utils.READONLY_TOKEN_MIN_LENGTH
 
-ALEX_UID = "firebase-alex-11996"
-ALEX_EMAIL = "alex.bain@gmail.com"
+ALEX_UID = "firebase-casey-11996"
+ALEX_EMAIL = "owner@example.com"
 ALEX_USER_ID = 364
 
 
@@ -358,7 +358,7 @@ async def test_admin_token_and_account_levels_unchanged(monkeypatch, method, pat
         "app.services.firebase_auth.verify_id_token",
         lambda _t: {"uid": ALEX_UID, "email": ALEX_EMAIL},
     )
-    req_admin = _request("firebase-id-alex", method=method, path=path)
+    req_admin = _request("firebase-id-casey", method=method, path=path)
     admin_db = SimpleNamespace(
         execute=lambda _stmt: __import__("asyncio").sleep(
             0, result=_FakeResult(scalar_val=SimpleNamespace(id=ALEX_USER_ID, email=ALEX_EMAIL, deletion_retry_at=None))
