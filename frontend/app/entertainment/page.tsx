@@ -791,7 +791,7 @@ function MusicSection({ data }: { data: EntThemeMusic }) {
       )}
       {tab === "billboard" && (
         data.billboard_groups && data.billboard_groups.length > 0
-          ? <RTHeatmap groups={data.billboard_groups} />
+          ? <RTHeatmap groups={data.billboard_groups} heading="Song" />
           : hasBillboard
             ? <BillboardHeatmap markets={data.billboard_watch} />
             : <MarketFallback markets={data.side_markets} />
@@ -958,7 +958,8 @@ function cellColor(p: number): string {
   return `rgba(16, 185, 129, ${(intensity * 0.7 + 0.05).toFixed(2)})`;
 }
 
-function RTHeatmap({ groups }: { groups: EntThresholdGroup[] }) {
+/** One row per movie or song, one column per threshold; `heading` says which it lists. */
+function RTHeatmap({ groups, heading }: { groups: EntThresholdGroup[]; heading: "Movie" | "Song" }) {
   if (groups.length === 0) return null;
 
   const maxThresholds = Math.max(...groups.map((g) => g.thresholds.length));
@@ -968,7 +969,7 @@ function RTHeatmap({ groups }: { groups: EntThresholdGroup[] }) {
     <div className={s.heatmapWrap}>
       <div style={{ display: "grid", gridTemplateColumns: `minmax(180px, 1.3fr) repeat(${maxThresholds}, minmax(48px, 1fr))`, borderBottom: "1px solid #E5E7EB" }}>
         <div className={s.heatmapHeader} style={{ justifyContent: "flex-start", borderRight: "1px solid #E5E7EB" }}>
-          Movie
+          {heading}
         </div>
         {thresholdLabels.map((label, i) => (
           <div key={i} className={s.heatmapHeader} style={{ textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", borderRight: i === maxThresholds - 1 ? "none" : "1px solid #E5E7EB", fontFamily: "var(--font-mono, monospace)", fontSize: 11 }}>
@@ -1075,7 +1076,7 @@ function MoviesTVSection({ data }: { data: EntThemeMoviesTV }) {
 
       {tab === "rt" && (
         data.rt_groups && data.rt_groups.length > 0
-          ? <RTHeatmap groups={data.rt_groups} />
+          ? <RTHeatmap groups={data.rt_groups} heading="Movie" />
           : data.rt_markets.length > 0
             ? <MarketList markets={data.rt_markets} />
             : <MarketFallback markets={data.side_markets} />

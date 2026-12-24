@@ -394,7 +394,7 @@ struct DiscoverView: View {
     /// claimed it since.
     @State private var footerRefreshGeneration = 0
 
-    /// How long "Checked just now" stays true enough to keep saying.
+    /// How long "Up to date" stays true enough to keep saying.
     ///
     /// A success confirmation that never expires becomes a lie by sitting still;
     /// only `.refreshed` decays, because `.failed` is the reader's sole notice of

@@ -42,9 +42,9 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
   });
 
   it("merges stored, link, and local entries into strictly one row per nickname", () => {
-    const p1 = { ...emptyEntry(GUESS_PACK, "Alex", "here"), guesses: GUESS_PACK.cards.map((c) => fullGuess(c)) };
+    const p1 = { ...emptyEntry(GUESS_PACK, "Casey", "here"), guesses: GUESS_PACK.cards.map((c) => fullGuess(c)) };
     const storedSame = groupEntryToPlayerEntry(GUESS_PACK, {
-      nickname: "alex",
+      nickname: "casey",
       answers: GUESS_PACK.cards.map((c) => fullGuess(c)),
       step_times: [10, 12, 14],
       points: 250,
@@ -63,7 +63,7 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
     const fromLinkNew = { ...emptyEntry(GUESS_PACK, "Jo", "link"), guesses: GUESS_PACK.cards.map((c) => fullGuess(c)) };
 
     const merged = mergeGroupPlayers([p1], [storedSame, storedOther], [fromLinkDup, fromLinkNew]);
-    expect(merged.map((p) => `${p.name}:${p.from}`)).toEqual(["Alex:here", "Sam:server", "Jo:link"]);
+    expect(merged.map((p) => `${p.name}:${p.from}`)).toEqual(["Casey:here", "Sam:server", "Jo:link"]);
   });
 
   it("keeps both Point 1 link orders without forcing a finished player to replay", () => {
@@ -116,20 +116,20 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
 
     const dailyPack = { ...GUESS_PACK, id: "2026-11-27", code: "p096" };
     const earlierPack = { ...GUESS_PACK, id: "2026-11-26", code: "p095" };
-    const entryA = { ...emptyEntry(dailyPack, "Alex", "here"), guesses: dailyPack.cards.map((c) => fullGuess(c)) };
+    const entryA = { ...emptyEntry(dailyPack, "Casey", "here"), guesses: dailyPack.cards.map((c) => fullGuess(c)) };
     const entryB = { ...emptyEntry(earlierPack, "Sam", "here"), guesses: earlierPack.cards.map((c) => fullGuess(c)) };
 
     saveGame({ packId: dailyPack.id, groupCode: "grp27aaaa", joinedGroups: ["grp27aaaa"], phase: "results", index: 14, turn: 0, here: [entryA], link: [] });
     saveGame({ packId: earlierPack.id, groupCode: "grp26bbbb", joinedGroups: ["grp26bbbb"], phase: "play", index: 3, turn: 0, here: [entryB], link: [] });
 
     expect(store[`bainluck_guess_v1:${dailyPack.id}`]).toBeTruthy();
-    expect(loadGame(dailyPack)?.here[0].name).toBe("Alex");
+    expect(loadGame(dailyPack)?.here[0].name).toBe("Casey");
     expect(loadGame(dailyPack)?.joinedGroups).toEqual(["grp27aaaa"]);
     expect(loadGame(earlierPack)?.here[0].name).toBe("Sam");
 
     clearGame(earlierPack.id);
     expect(loadGame(earlierPack)).toBeNull();
-    expect(loadGame(dailyPack)?.here[0].name).toBe("Alex");
+    expect(loadGame(dailyPack)?.here[0].name).toBe("Casey");
 
     clearGame(dailyPack.id);
     expect(loadGame(dailyPack)).toBeNull();
