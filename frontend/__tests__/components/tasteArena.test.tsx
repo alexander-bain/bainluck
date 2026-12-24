@@ -767,8 +767,10 @@ describe("OwnerArenaCockpit", () => {
     await renderNode(<TasteArenaPage />);
     await flush();
 
-    // Initial staged wave request keeps exact path without ?free_play=true.
-    expect(requestedUrls.some((u) => u.endsWith("/api/admin/taste-arena/next-duel"))).toBe(true);
+    // The first staged wave request carries its key (#16313) and never free_play=true.
+    const firstDeal = requestedUrls.find((u) => u.includes("/api/admin/taste-arena/next-duel"));
+    expect(firstDeal).toContain("/next-duel?client_request_id=next-");
+    expect(firstDeal).not.toContain("free_play");
     const progress = container.querySelector('[data-testid="arena-wave-progress"]');
     expect(progress?.textContent).toContain("Wave 9 · Combos");
     expect(progress?.textContent).toContain("2 of 10 answered · 8 pairable");
