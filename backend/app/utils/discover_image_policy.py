@@ -814,6 +814,34 @@ def _looks_like_person_name(text: str | None) -> bool:
     return all(t[0].isupper() for t in tokens if t[0].isalpha())
 
 
+_PERSON_SUFFIX = re.compile(r"\b(?:jr|sr|ii|iii|iv|junior|senior)\b", re.IGNORECASE)
+_QUESTION_NAME = re.compile(
+    rf"^Will\s+({_PERSON_TOKEN}(?:\s+{_PERSON_TOKEN}){{1,5}}"
+    rf"(?:\s+(?i:{_PERSON_SUFFIX.pattern})\.?)?)(?=\s+[a-z]|\?)"
+)
+
+
+def _question_portrait_name(title: str) -> str | None:
+    """Protect a registered name even when the verb has no headline template."""
+    match = _QUESTION_NAME.match(title)
+    if not match:
+        return None
+    label = match[1]
+    registry = _load_verified_register()
+    folded = _fold_ascii(label)
+    # A title can be about a company or a work, even if its name contains
+    # a person's full name. Preserve exact non-person matches.
+    if entry := registry.get(folded):
+        return label if entry["kind"] == "person" else None
+    # "Morgan Jamie Hale" cannot borrow the picture of "Jamie Hale".
+    # Check whole words and skip single surnames and reverse lookup keys.
+    padded = f" {folded} "
+    for alias, entry in registry.items():
+        if " " in alias and entry["kind"] == "person" and f" {alias} " in padded:
+            return label
+    return None
+
+
 def classify_market_visual_subject(
     name: str | None,
     category: str | None = None,
@@ -836,6 +864,11 @@ def classify_market_visual_subject(
                 person_raw = "Vladimir Putin"
             bg, acc = _palette_for(person_raw, "person")
             return VisualSubject("person", person_raw, compute_initials(person_raw, ticker_ok=False), bg, acc)
+
+    # A name in the question outranks the leading outcome.
+    if person_raw := _question_portrait_name(title):
+        bg, acc = _palette_for(person_raw, "person")
+        return VisualSubject("person", person_raw, compute_initials(person_raw, ticker_ok=False), bg, acc)
 
     # 2. Song / music / album / chart / music festival
     if _MUSIC_TITLE_RE.search(title):
@@ -1085,9 +1118,6 @@ def _append_candidate_with_song_parts(candidates: list[str], value: str | None) 
         for part in (song_part.strip(), artist_part.strip()):
             if part and part not in candidates:
                 candidates.append(part)
-
-
-_PERSON_SUFFIX = re.compile(r"\b(?:jr|sr|ii|iii|iv|junior|senior)\b", re.IGNORECASE)
 
 
 def _named_person(subject: VisualSubject, name: str | None) -> str | None:

@@ -124,3 +124,71 @@ def test_suffix_protects_identity_but_does_not_replace_surname_initial(portraits
     result = picture("Will Jamie Hale Jr. win best actor?")
     assert result["image_monogram"]["label"] == "Jamie Hale Jr."
     assert result["image_monogram"]["initials"] == "JH"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "Morgan Jamie Hale",
+        "Jamie Hale jr.",
+        "Jamie Hale-Lee",
+        "Jamie Hale III",
+        "Ana De'Anna May",
+        "Lea Téo Bell Jr.",
+    ],
+)
+@pytest.mark.parametrize(
+    "predicate", ["become a judge", "direct a film", "receive a nomination"]
+)
+def test_unfamiliar_predicate_does_not_license_a_partial_name(
+    portraits, other, predicate
+):
+    title = f"Will {other} {predicate}?"
+    assert picture(title)["image_url"] is None
+    shorter = next(name for name in portraits if name in other)
+    cached = picture(
+        title,
+        image_url=portraits[shorter],
+        image_credit="Old credit",
+        image_source_page="https://example.test/old",
+        image_width=200,
+        image_height=300,
+    )
+    assert cached["image_url"] is None
+    assert "image_credit" not in cached and "image_source_page" not in cached
+    assert cached["image_width"] is cached["image_height"] is None
+    assert picture(**cached)["image_url"] is None
+
+
+def test_preserve_full_name_after_will_even_when_verb_changes(portraits):
+    for name, url in portraits.items():
+        assert picture(f"Will {name} become a judge?")["image_url"] == url
+    assert (
+        picture("Will Morgan Jamie Hale become a judge?")["image_monogram"]["label"]
+        == "Morgan Jamie Hale"
+    )
+    assert (
+        picture("Will Teo Bell Jr. direct a film?")["image_url"]
+        == portraits["Téo Bell Jr."]
+    )
+
+
+def test_partial_leader_match_cannot_override_a_longer_name(portraits):
+    title = "Will Morgan Jamie Hale become the next CEO of Example Holdings?"
+    result = picture(
+        title,
+        image_url=portraits["Jamie Hale"],
+        top_outcomes=[{"name": "Jamie Hale"}],
+    )
+    assert result["image_url"] is None
+    assert result["image_monogram"]["label"] == "Morgan Jamie Hale"
+    assert result["image_monogram"]["initials"] == "MH"
+
+
+def test_subject_with_no_person_match_keeps_its_original_kind(portraits):
+    title = "Will Plum Lane Airport become a hub?"
+    assert policy.classify_market_visual_subject(title).kind == "topic"
+    assert (
+        policy.classify_market_visual_subject("Will Example Holdings IPO?").kind
+        == "organization"
+    )
