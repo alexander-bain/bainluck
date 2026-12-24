@@ -4,8 +4,10 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import useSWR from "swr";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import { FUN_CHOICE, FUN_SURFACE } from "@/components/admin/FunChoice";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
+import { batchesPath, type InboxSlot } from "@/lib/ranking/unifiedLabelSession";
 import PageHeader from "@/components/admin/PageHeader";
 import PickResults from "@/components/admin/PickResults";
 
@@ -15,33 +17,84 @@ interface LabelBatchRow {
   total_items?: number;
   completed_count?: number;
   record_only?: boolean;
+  start_here?: boolean;
+  surface?: string | null;
   unavailable_reason?: string | null;
 }
 
 interface LabelBatchesAnswer {
   batches?: LabelBatchRow[];
+  inbox_order?: InboxSlot[];
 }
 
 function YourGradingQueue() {
-  const { secret } = useAdminAuth();
+  const { secret, mode, accessLevel } = useAdminAuth();
+  const isOwner = accessLevel === "owner";
+  const isAccountLabeler = mode === "account";
+  const canCompare = isAccountLabeler && isOwner;
+  const canReviewDiscover = isAccountLabeler && isOwner && Boolean(secret);
+  const listPath =
+    batchesPath(isAccountLabeler) +
+    (isAccountLabeler && canCompare ? "&fun_compare=1" : "");
+
   const { data, error, isLoading } = useSWR<LabelBatchesAnswer>(
-    secret ? ["your-grading-queue", secret] : null,
-    () =>
-      adminFetchJSON<LabelBatchesAnswer>(
-        "/api/admin/ranking/label/batches?cu_inbox=1&fun_compare=1",
-        secret,
-      ),
+    secret ? ["your-grading-queue", secret, listPath] : null,
+    () => adminFetchJSON<LabelBatchesAnswer>(listPath, secret),
   );
 
-  const waiting = (data?.batches ?? []).filter(
+  const listedBatches = (data?.batches ?? []).filter(
     (b) =>
       b &&
-      !b.record_only &&
-      !b.unavailable_reason &&
+      typeof b.batch_id === "string" &&
       typeof b.total_items === "number" &&
-      b.total_items > 0 &&
-      (b.completed_count ?? 0) < b.total_items,
+      (b.total_items > 0 || (b.batch_id === FUN_CHOICE && Boolean(b.unavailable_reason))) &&
+      (b.batch_id === FUN_CHOICE ? canCompare && b.surface === FUN_SURFACE : b.surface !== FUN_SURFACE),
   );
+  const heldComparison = listedBatches.find(
+    (b) => b.batch_id === FUN_CHOICE && Boolean(b.unavailable_reason),
+  );
+  const batches = listedBatches.filter((b) => b !== heldComparison && !b.unavailable_reason);
+  const inboxOrder = Array.isArray(data?.inbox_order) ? data.inbox_order : undefined;
+  const isSecondary = (id: string) =>
+    canCompare &&
+    Boolean(inboxOrder) &&
+    (id === "label-game-cards-v1" ||
+      id === "label-outside-test-100-v1" ||
+      id.startsWith("label-triage-daily-"));
+
+  const byId = new Map(batches.map((b) => [b.batch_id, b]));
+  const remaining = new Map<string, number>();
+  for (const b of batches) {
+    remaining.set(b.batch_id, Math.max(0, (b.total_items ?? 0) - (b.completed_count ?? 0)));
+  }
+  const discoverSlot = canReviewDiscover
+    ? inboxOrder?.find((slot) => slot.id === "discover")
+    : undefined;
+  if (discoverSlot?.title && typeof discoverSlot.finished === "boolean") {
+    remaining.set("discover", discoverSlot.finished ? 0 : 1);
+  }
+  const order: Array<Pick<InboxSlot, "id" | "title" | "finished"> & { record_only?: boolean; start_here?: boolean }> =
+    inboxOrder ??
+    batches.map((b) => ({
+      id: b.batch_id,
+      record_only: b.record_only,
+      start_here: b.start_here,
+    }));
+  const visible = order.filter((slot) => remaining.has(slot.id));
+  const unfinished = visible.filter(
+    (slot) => !slot.record_only && (remaining.get(slot.id) ?? 0) !== 0,
+  );
+  const waitingRows = unfinished.filter((slot) => !isSecondary(slot.id));
+  const optionalRows = unfinished.filter((slot) => isSecondary(slot.id));
+
+  const statusText =
+    waitingRows.length > 0
+      ? waitingRows.length === 1 && waitingRows[0].id === "discover"
+        ? "1 review waiting"
+        : `${waitingRows.length} ${waitingRows.length === 1 ? "batch" : "batches"} waiting`
+      : heldComparison
+        ? "Comparison set unavailable"
+        : "All caught up";
 
   return (
     <section
@@ -53,9 +106,7 @@ function YourGradingQueue() {
         <h2 className="text-lg font-bold text-text-primary">Your grading queue</h2>
         {!isLoading && !error && (
           <span className="text-xs font-medium text-text-secondary">
-            {waiting.length === 0
-              ? "All caught up"
-              : `${waiting.length} ${waiting.length === 1 ? "batch" : "batches"} waiting`}
+            {statusText}
           </span>
         )}
       </div>
@@ -67,15 +118,45 @@ function YourGradingQueue() {
         </p>
       )}
 
-      {data && waiting.length === 0 && (
+      {data && waitingRows.length === 0 && (
         <p className="text-sm text-text-secondary-strong">
-          You’re all caught up — no assigned batches waiting on you.
+          {heldComparison
+            ? "We couldn’t restore today’s comparisons. Open the grading inbox to try again."
+            : optionalRows.length > 0
+              ? "You’re caught up. Extra grading is optional."
+              : "You’re all caught up — no assigned batches waiting on you."}
         </p>
       )}
 
-      {waiting.length > 0 && (
+      {waitingRows.length > 0 && (
         <ul className="divide-y divide-surface-border rounded-lg border border-surface-border bg-surface-elevated">
-          {waiting.map((batch) => {
+          {waitingRows.map((slot) => {
+            if (slot.id === "discover") {
+              if (!discoverSlot?.title) return null;
+              return (
+                <li
+                  key="discover"
+                  className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-text-primary truncate">
+                      {discoverSlot.title}
+                    </p>
+                    <p className="text-xs text-text-secondary">
+                      Open in grading inbox
+                    </p>
+                  </div>
+                  <Link
+                    href="/grade/label"
+                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg bg-accent-brand/10 px-3 text-xs font-semibold text-kit-accent hover:bg-surface-card transition-colors"
+                  >
+                    Grade now
+                  </Link>
+                </li>
+              );
+            }
+            const batch = byId.get(slot.id);
+            if (!batch) return null;
             const total = batch.total_items ?? 0;
             const done = batch.completed_count ?? 0;
             const left = Math.max(0, total - done);
@@ -111,12 +192,14 @@ function YourGradingQueue() {
         >
           Play a live pair round
         </Link>
-        <Link
-          href="/admin/access"
-          className="inline-flex min-h-[36px] items-center rounded-lg border border-surface-border bg-surface-elevated px-3 text-xs font-medium text-text-primary hover:bg-surface-card transition-colors"
-        >
-          Invite Friends &amp; Family
-        </Link>
+        {isOwner && (
+          <Link
+            href="/admin/access"
+            className="inline-flex min-h-[36px] items-center rounded-lg border border-surface-border bg-surface-elevated px-3 text-xs font-medium text-text-primary hover:bg-surface-card transition-colors"
+          >
+            Invite Friends &amp; Family
+          </Link>
+        )}
         <Link
           href="/grade/label"
           className="inline-flex min-h-[36px] items-center rounded-lg border border-surface-border px-3 text-xs font-medium text-text-secondary hover:bg-surface-elevated transition-colors"

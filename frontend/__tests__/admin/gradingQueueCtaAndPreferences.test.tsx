@@ -3,8 +3,18 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { SWRConfig } from "swr";
 
+let mockAdminAuth: {
+  secret: string;
+  mode: "account" | "secret";
+  accessLevel: AdminAccessLevel | null;
+} = {
+  secret: "owner-token",
+  mode: "account",
+  accessLevel: "owner",
+};
+
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
-  useAdminAuth: () => ({ secret: "owner-token" }),
+  useAdminAuth: () => mockAdminAuth,
 }));
 
 jest.mock("@/components/admin/PickResults", () => () => (
@@ -25,14 +35,17 @@ const settle = async () => {
   }
 };
 
-function mockFetch(batches: unknown[]) {
+function mockFetch(batches: unknown[], inboxOrder?: unknown[]) {
   global.fetch = jest.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/api/admin/ranking/label/batches")) {
       return {
         ok: true,
         status: 200,
-        json: async () => ({ batches }),
+        json: async () => ({
+          batches,
+          ...(inboxOrder ? { inbox_order: inboxOrder } : {}),
+        }),
       } as Response;
     }
     return {
@@ -55,7 +68,7 @@ function mockFetch(batches: unknown[]) {
           },
         ],
         insufficient_strata: ["discover_round"],
-        generated_at: "2026-12-24T21:00:00Z",
+        generated_at: new Date().toISOString(),
       }),
     } as Response;
   });
@@ -73,6 +86,11 @@ async function renderCoverage() {
 }
 
 beforeEach(() => {
+  mockAdminAuth = {
+    secret: "owner-token",
+    mode: "account",
+    accessLevel: "owner",
+  };
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -144,6 +162,90 @@ describe("CoverageView grading queue CTAs and retired diagnostics", () => {
     const cta = queue?.querySelector('a[href="/grade/label?batch=label-drafts-w12-open"]');
     expect(cta).not.toBeNull();
     expect(cta?.textContent).toContain("Grade now");
+  });
+
+  it("treats optional secondary game cards as caught up when inbox_order is present for owner", async () => {
+    mockFetch(
+      [
+        {
+          batch_id: "label-game-cards-v1",
+          title: "Extra cards",
+          total_items: 3,
+          completed_count: 1,
+          start_here: true,
+        },
+        {
+          batch_id: "completed",
+          title: "Old cards",
+          total_items: 3,
+          completed_count: 3,
+        },
+      ],
+      [
+        { id: "label-game-cards-v1", place: 1, start_here: true, record_only: false },
+        { id: "completed", place: 2, start_here: false, record_only: false },
+      ],
+    );
+    await renderCoverage();
+
+    const queue = host.querySelector('[data-testid="your-grading-queue"]');
+    expect(queue?.textContent).toContain("All caught up");
+    expect(queue?.textContent).toContain("You’re caught up. Extra grading is optional.");
+    expect(queue?.textContent).not.toContain("1 batch waiting");
+    expect(queue?.textContent).not.toContain("2 left");
+    expect(queue?.textContent).not.toContain("Grade now");
+  });
+
+  it("shows an open Discover review from inbox_order for owner even when all batches are finished", async () => {
+    mockFetch(
+      [
+        {
+          batch_id: "label-drafts-done-1",
+          title: "Wave 11",
+          total_items: 50,
+          completed_count: 50,
+        },
+      ],
+      [
+        { id: "discover", title: "Discover review", finished: false, place: 1, start_here: true, record_only: false },
+        { id: "label-drafts-done-1", place: 2, start_here: false, record_only: false },
+      ],
+    );
+    await renderCoverage();
+
+    const queue = host.querySelector('[data-testid="your-grading-queue"]');
+    expect(queue?.textContent).toContain("1 review waiting");
+    expect(queue?.textContent).toContain("Discover review");
+    expect(queue?.textContent).not.toContain("All caught up");
+    const cta = queue?.querySelector('a[href="/grade/label"]');
+    expect(cta?.textContent).toContain("Grade now");
+  });
+
+  it("hides the owner-only Invite Friends & Family link from non-owner admins", async () => {
+    mockAdminAuth = {
+      secret: "admin-token",
+      mode: "account",
+      accessLevel: "admin",
+    };
+    mockFetch([
+      {
+        batch_id: "label-drafts-done-1",
+        title: "Wave 11",
+        total_items: 50,
+        completed_count: 50,
+      },
+    ]);
+    await renderCoverage();
+
+    const queue = host.querySelector('[data-testid="your-grading-queue"]');
+    expect(queue?.querySelector('a[href="/admin/access"]')).toBeNull();
+    expect(queue?.querySelector('a[href="/grade"]')).not.toBeNull();
+    expect(queue?.querySelector('a[href="/grade/label"]')).not.toBeNull();
+
+    const batchCall = (global.fetch as jest.Mock).mock.calls.find(([url]) =>
+      String(url).includes("/api/admin/ranking/label/batches"),
+    );
+    expect(String(batchCall?.[0])).not.toContain("fun_compare=1");
   });
 });
 
