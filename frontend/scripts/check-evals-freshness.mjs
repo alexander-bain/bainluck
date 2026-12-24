@@ -92,6 +92,7 @@ function buildEntries() {
   const cuRepeat = readJson("lib/evals/data/cu-repeatability.json");
   const cuCoverage = readJson("lib/evals/data/cu-coverage.json");
   const gapTargets = readJson("lib/evals/data/gap-targets.json");
+  const matchingAudit = readJson("lib/evals/data/matching-audit-2026-12-23.json");
   const reviewerResults = readJson("lib/evals/data/reviewer-results-2026-11-06.json");
   const reviewerStudy = readJson("lib/evals/data/reviewer-study-2026-11-05.json");
   const combinations = readJson("lib/evals/data/combinations-study-2026-12-21.json");
@@ -180,6 +181,26 @@ function buildEntries() {
       evidenceDate: readTsAsOf("lib/evals/speed.ts"),
       cadenceDays: 7,
       sourceIssue: 14074,
+      ownerLane: "Builder E",
+    },
+    {
+      id: "chance-failures",
+      label: "Main-branch chance failures",
+      file: "frontend/lib/evals/chanceFailures.ts",
+      kind: "recurring",
+      evidenceDate: readTsAsOf("lib/evals/chanceFailures.ts"),
+      cadenceDays: 14,
+      sourceIssue: 12518,
+      ownerLane: "Builder E",
+    },
+    {
+      id: "matching-audit",
+      label: "Full matching check",
+      file: "frontend/lib/evals/data/matching-audit-2026-12-23.json",
+      kind: "recurring",
+      evidenceDate: matchingAudit?.measured_at ?? null,
+      cadenceDays: 14,
+      sourceIssue: 12516,
       ownerLane: "Builder E",
     },
     {

@@ -138,7 +138,10 @@ CLOSED_PERMISSION_LEVELS: frozenset[str] = frozenset(
 CLOSED_GROUPING_STAGES: frozenset[str] = frozenset({"public", "preview"})
 
 #: Closed list of visual looks for computed groupings (Alex 1:18 PM PT / #13097).
-CLOSED_GROUPING_LOOKS: frozenset[str] = frozenset({"bars", "map", "faces"})
+#: ``one_in_n`` prints "1 in 8" beside each percent, for sets of long chances; it passed
+#: the owner's blind sort on Nov 28 (#13551, 363: A). A card whose rows do not all fit it
+#: is drawn with bars.
+CLOSED_GROUPING_LOOKS: frozenset[str] = frozenset({"bars", "map", "faces", "one_in_n"})
 
 #: Rule keys that select members by query/pattern/window (Decide 73-A).
 SELECTOR_RULE_KEYS: tuple[str, ...] = (

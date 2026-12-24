@@ -19,7 +19,7 @@ import {
   SETTLED_QUOTE_PREFIX,
 } from "@/lib/settledQuote";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
-import { renderedOutcomeRowPercents } from "@/lib/renderedPercent";
+import { shareTwoSidedQuestions } from "@/lib/twoSidedQuestion";
 import { PriceAgeMark } from "@/components/event/PriceAgeMark";
 import { oldestSourceStamp, sourceIsStale } from "@/lib/sourceAge";
 import { outcomeRowVerdict } from "@/components/futures/OutcomeRow";
@@ -456,14 +456,12 @@ function PropMiniCard({
   // No 94% · Yes 7%" on the same night's NFL page. The pair contract (#2831)
   // prints 53 / 47, and leaves a pair outside the complement band on exactly
   // the two roundings it printed before. Atomic: both rows or neither.
-  const pairPercents =
-    item.outcomes.length === 2 ? renderedOutcomeRowPercents(item.outcomes.map((o) => o.prob)) : [];
-  const pairRendered = pairPercents.length === 2 && pairPercents.every((p) => p !== null);
-  const renderedFor = (index: number): number | null =>
-    pairRendered ? pairPercents[index] : null;
+  // #4189 — and two rows that ARE the two sides of one question share 100%
+  // however far apart they were quoted (`60% / 42%` for one set).
+  const { outcomes, rendered } = shareTwoSidedQuestions(item.outcomes);
 
-  const shown = item.outcomes.slice(0, MAX_OUTCOMES_PER_CARD);
-  const rest = item.outcomes.slice(MAX_OUTCOMES_PER_CARD);
+  const shown = outcomes.slice(0, MAX_OUTCOMES_PER_CARD);
+  const rest = outcomes.slice(MAX_OUTCOMES_PER_CARD);
 
   return (
     <div className="border border-surface-border rounded-lg p-3">
@@ -493,7 +491,7 @@ function PropMiniCard({
             settled={settled}
             showAge={live && !cardSpeaksForAll}
             voided={voided}
-            rendered={renderedFor(i)}
+            rendered={rendered[i]}
           />
         ))}
       </div>
@@ -503,7 +501,7 @@ function PropMiniCard({
             {rest.length} more
           </summary>
           <div className="space-y-1.5 pt-1.5">
-            {rest.map((o) => (
+            {rest.map((o, i) => (
               <OutcomeBar
                 key={o.label}
                 outcome={o}
@@ -511,6 +509,7 @@ function PropMiniCard({
                 settled={settled}
                 showAge={live && !cardSpeaksForAll}
                 voided={voided}
+                rendered={rendered[MAX_OUTCOMES_PER_CARD + i]}
               />
             ))}
           </div>

@@ -43,6 +43,9 @@ _PERSON_AWARD_RE = re.compile(
 )
 
 
+_MIN_WORDS_WITHOUT_PREFIX = 4
+
+
 @dataclass(frozen=True)
 class FilmPosterCandidate:
     url: str
@@ -79,11 +82,20 @@ def _strip_trailing_year(title: str) -> tuple[str, int | None]:
     return stripped[: m.start()].strip(), int(m.group(1))
 
 
+#: The picture sizes TMDB makes for upright posters only. `w780` is also its size for
+#: wide stills, so that address cannot promise an upright picture: the film card drew one
+#: 780 by 439 still as a cropped strip beside real posters (#15166).
+_UPRIGHT_POSTER_SIZES = frozenset({"w92", "w154", "w185", "w342", "w500"})
+
+
 def _is_tmdb_poster_url(url: Any) -> bool:
     if not isinstance(url, str):
         return False
     parsed = urlparse(url.strip())
-    return parsed.scheme == "https" and (parsed.hostname or "").lower() == "image.tmdb.org"
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() != "image.tmdb.org":
+        return False
+    folder = parsed.path.split("/")  # /t/p/<size>/<file>
+    return len(folder) == 5 and folder[3].lower() in _UPRIGHT_POSTER_SIZES
 
 
 def _add_candidate(
@@ -200,6 +212,15 @@ def lookup_film_poster_art(
 
     active_index = index if index is not None else _load_film_poster_index()
     candidates = tuple(active_index.get(folded_key, ()))
+    if not candidates:
+        # #15166: a market's row may put the franchise first ("Star Saga: The Long Road
+        # Home") where the list has the film's own title. Only a title of four words or
+        # more is looked up without its prefix, so a short common one ("The Debut") never
+        # borrows another film's poster.
+        _prefix, colon, own_title = clean_title.partition(":")
+        own_key = _fold_film_title(own_title) if colon else ""
+        if len(own_key.split()) >= _MIN_WORDS_WITHOUT_PREFIX:
+            candidates = tuple(active_index.get(own_key, ()))
     if not candidates:
         return None
 

@@ -1,0 +1,47 @@
+{
+  "audit": "event_matching_four_layer",
+  "layer1_event_existence": {
+    "by_source_count": {
+      "0": 3,
+      "1": 58,
+      "2": 39,
+      "3": 28
+    },
+    "events": 128,
+    "full_coverage": 67,
+    "no_market_source": 4,
+    "partial_coverage": 61
+  },
+  "layer2_market_linkage": {
+    "endpoint_failed": 0,
+    "linked": 10,
+    "mislinked": 0,
+    "sampled": 10,
+    "unlinked": 0
+  },
+  "layer3_futures_surfacing": {
+    "complete": 2,
+    "endpoint_failed": 0,
+    "leak": 0,
+    "missing": 3,
+    "missing_by_type": {
+      "conference": 3,
+      "division": 3
+    },
+    "sampled": 5
+  },
+  "layer4_market_completeness": {
+    "complete": 0,
+    "endpoint_failed": 0,
+    "games": "next_to_start",
+    "incomplete": 3,
+    "missing_kalshi_types": {
+      "spread": 3,
+      "total_runs": 3
+    },
+    "missing_sections": {},
+    "sampled": 3
+  },
+  "measured_at": "2026-12-23T14:49Z",
+  "source": "public read-only payloads"
+}

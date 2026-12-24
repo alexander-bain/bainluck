@@ -762,6 +762,14 @@ async def test_answers_export_deduplicates_across_all_filters_and_outside_100(mo
                 assert by_set_key[(batch_id, ord_row["item_key"])]["note"] == "edit-5"
                 assert by_set_key[(batch_id, planted_row["item_key"])]["answer"] == "keep"
                 assert by_set_key[("label-outside-test-100-v1", "outside-ord-1")]["note"] == "rev"
+                assert (
+                    by_set_key[("label-outside-test-100-v1", "outside-ord-1")]["first_answered_at"]
+                    == "2025-03-14T18:00:01+00:00"
+                )
+                assert (
+                    by_set_key[("label-outside-test-100-v1", "outside-ord-1")]["answered_at"]
+                    == "2025-03-14T18:00:05+00:00"
+                )
 
             # Outside-100 batch-filtered export -> 1 row (revised).
             r_out = await client.get(
@@ -772,6 +780,8 @@ async def test_answers_export_deduplicates_across_all_filters_and_outside_100(mo
             out_data = r_out.json()
             assert out_data["count"] == 1
             assert out_data["rows"][0]["note"] == "rev"
+            assert out_data["rows"][0]["first_answered_at"] == "2025-03-14T18:00:01+00:00"
+            assert out_data["rows"][0]["answered_at"] == "2025-03-14T18:00:05+00:00"
     finally:
         app.dependency_overrides.clear()
         routes._reset_label_l1_caches_for_tests()

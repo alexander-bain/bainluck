@@ -170,13 +170,17 @@ async def build(rig, consumer, monkeypatch, *, trace: bool, lock_ms: int):
         )
         assert stage_trace is not None
 
-    # Every actual window release (an observer only: it calls the original).
-    releases: list[tuple[float, frozenset]] = []
+    # Every actual window release (an observer only: it calls the original):
+    # the clock as the call began, its events, and the clock as it returned.
+    releases: list[tuple[float, frozenset, float]] = []
     original_release = blend._FreshAdmission.release
 
     def recorded_release(self, event_ids):
-        releases.append((time.monotonic(), frozenset(event_ids)))
-        return original_release(self, event_ids)
+        called = time.monotonic()
+        try:
+            return original_release(self, event_ids)
+        finally:
+            releases.append((called, frozenset(event_ids), time.monotonic()))
 
     monkeypatch.setattr(blend._FreshAdmission, "release", recorded_release)
 
@@ -359,9 +363,13 @@ def wrote_at(t, oid, value) -> float:
     return next(started for started, values in t.writes if values.get(oid) == value)
 
 
-def released_at(t, event_id, after) -> float:
-    """The window's first actual release of `event_id` at or after `after`."""
-    return next(at for at, ids in t.releases if event_id in ids and at >= after)
+def release_call(t, event_id, after) -> tuple[float, float]:
+    """The window's first actual release of `event_id` at or after `after`:
+    when that call began and when it returned."""
+    return next(
+        (called, returned) for called, ids, returned in t.releases
+        if event_id in ids and called >= after
+    )
 
 
 def published_at(t, event_id, value) -> float:
@@ -432,7 +440,7 @@ async def run_held_event_case(rig, consumer, monkeypatch, *, trace,
         await stop_cadence(t, stop, cadence)
 
     ev1 = [(v, rev) for _, eid, v, rev in t.pubs if eid == 1]
-    ev1_release = released_at(t, 1, t_release_called)
+    ev1_release, ev1_release_returned = release_call(t, 1, t_release_called)
     out = dict(
         trace=trace,
         lock_ms=lock_ms,
@@ -457,6 +465,7 @@ async def run_held_event_case(rig, consumer, monkeypatch, *, trace,
         ev1_revs=[rev for _, rev in ev1],
         t_release_called=t_release_called,
         ev1_release=ev1_release,
+        ev1_release_returned=ev1_release_returned,
         final_at=published_at(t, 1, latest[0]),
         flush_starts_rel=[round(s - t0, 4) for s in t.flush_starts],
         errors=t.r.stats["errors"],
@@ -469,7 +478,10 @@ async def run_held_event_case(rig, consumer, monkeypatch, *, trace,
 
 
 def evidence(out):
-    hidden = ("t_release_called", "ev1_release", "final_at", "peer_flush", "ev1_flush")
+    hidden = (
+        "t_release_called", "ev1_release", "ev1_release_returned",
+        "final_at", "peer_flush", "ev1_flush",
+    )
     print("EVIDENCE", json.dumps(
         {k: v for k, v in out.items() if k not in hidden}, sort_keys=True,
     ))
@@ -498,8 +510,12 @@ def assert_exact_trace_receipts(t, out, marks):
     held = fenced["held_attempt"]
     (released,) = [a for a in stage(lines, "ATTEMPT") if a["attempt"] == held]
     assert released["fenced_ours"] is True, released
-    # One clock, one call: the diagnostic saw the release the wake answered.
-    assert abs(released["released_mono"] - out["ev1_release"]) < 0.005, (released, out)
+    # One clock, one call: the diagnostic read the clock INSIDE the release the
+    # wake answered. Held between that call's own start and end, not to a number
+    # of milliseconds: a busy runner can pause between two reads (#15546).
+    assert (
+        out["ev1_release"] <= released["released_mono"] <= out["ev1_release_returned"]
+    ), (released, out)
     assert released["released_mono"] >= out["t_release_called"], (released, out)
     (committed,) = [
         c for c in stage(lines, "PRICE_COMMITTED") if c["input_seq"] == newest.seq
@@ -614,7 +630,7 @@ async def test_a_mid_call_release_wakes_the_flush_while_the_call_still_holds_ano
         await stop_cadence(t, stop, cadence)
 
     ev1 = [(v, rev) for _, eid, v, rev in t.pubs if eid == 1]
-    ev1_release = released_at(t, 1, t_release_called)
+    ev1_release, ev1_release_returned = release_call(t, 1, t_release_called)
     out = dict(
         case="mid-call-release",
         trace=trace,
@@ -630,6 +646,7 @@ async def test_a_mid_call_release_wakes_the_flush_while_the_call_still_holds_ano
         ev1_revs=[rev for _, rev in ev1],
         t_release_called=t_release_called,
         ev1_release=ev1_release,
+        ev1_release_returned=ev1_release_returned,
         final_at=published_at(t, 1, 0.64),
         flush_starts_rel=[round(s - t0, 4) for s in t.flush_starts],
         errors=t.r.stats["errors"],

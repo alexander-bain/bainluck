@@ -784,9 +784,9 @@ function DiscoverFaceLabelCard({
               </>
             ) : (
               <div className="flex items-center gap-2">
-                {rows.map((r) => (
+                {rows.map((r, idx) => (
                   <div
-                    key={r.label}
+                    key={`${idx}:${r.label}`}
                     className="flex min-w-0 flex-1 items-center justify-between gap-1 rounded-lg border border-surface-border bg-surface-deep px-2.5 py-1.5 text-xs font-semibold text-text-primary"
                   >
                     <span className="min-w-0 break-words [overflow-wrap:anywhere]">{r.label}</span>
@@ -800,9 +800,9 @@ function DiscoverFaceLabelCard({
 
         {(cardStyle === "rows" || cardStyle === "bars") && rows.length > 0 && (
           <div className="mt-3.5 space-y-1.5">
-            {rows.map((r) => (
+            {rows.map((r, idx) => (
               <div
-                key={r.label}
+                key={`${idx}:${r.label}`}
                 className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border border-surface-border/70 bg-surface-deep px-2.5 py-1.5"
               >
                 <span className="min-w-0 break-words text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
@@ -1020,9 +1020,9 @@ function DiscoverReaderCard({
             </>
           ) : (
             <div className="flex items-center gap-2">
-              {rows.map((r) => (
+              {rows.map((r, idx) => (
                 <div
-                  key={r.label}
+                  key={`${idx}:${r.label}`}
                   className="flex flex-1 items-center justify-between rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-xs font-semibold text-text-primary"
                 >
                   <span>{r.label}</span>
@@ -1036,9 +1036,9 @@ function DiscoverReaderCard({
 
       {(cardStyle === "rows" || cardStyle === "bars") && rows.length > 0 && (
         <div className="mt-3 space-y-1.5">
-          {rows.map((r) => (
+          {rows.map((r, idx) => (
             <div
-              key={r.label}
+              key={`${idx}:${r.label}`}
               className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border border-surface-border/70 bg-surface-card px-2.5 py-1.5"
             >
               <span className="text-sm font-medium text-text-primary [overflow-wrap:anywhere]">

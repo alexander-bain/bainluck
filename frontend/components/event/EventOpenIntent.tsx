@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import MarketAhead from "@/components/futures/MarketAhead";
 import { API_URL } from "@/lib/api";
-import { eventIdFromHref, parkEventOpenIntent } from "@/lib/event/detailBoot";
+import { detailIdFromHref, parkEventOpenIntent } from "@/lib/event/detailBoot";
 
 /** Desktop hover must rest this long on an event link before it costs a request. */
 const HOVER_DWELL_MS = 120;
@@ -14,39 +15,57 @@ const HOVER_PARKS_PER_MINUTE = 8;
  * it (a plain left click / tap, or a resting desktop hover), instead of after the route payload and
  * the page chunk arrive. One document-level listener covers every surface that links to
  * `/events/{id}` (Discover, Sports, search, team pages). See `parkEventOpenIntent`.
+ *
+ * #11932 — a market page (`/futures/{id}`) does the same with its one first request, see `MarketAhead`.
  */
 export default function EventOpenIntent() {
+  const [marketId, setMarketId] = useState<number | null>(null);
+  /** The market a resting mouse has read; a second rest on it costs nothing, unless that read failed. */
+  const hoveredMarket = useRef<number | null>(null);
+
   useEffect(() => {
-    const eventIdFor = (target: EventTarget | null): number | null => {
+    const anchorFor = (target: EventTarget | null): Element | null => {
       if (!(target instanceof Element)) return null;
       const anchor = target.closest("a[href]");
-      if (!anchor) return null;
-      const linkTarget = anchor.getAttribute("target");
-      if (linkTarget && linkTarget !== "_self") return null;
-      return eventIdFromHref(anchor.getAttribute("href"), window.location.origin);
+      const linkTarget = anchor?.getAttribute("target");
+      return linkTarget && linkTarget !== "_self" ? null : anchor;
     };
+    const idFor = (anchor: Element | null, page: "events" | "futures"): number | null =>
+      detailIdFromHref(anchor?.getAttribute("href"), window.location.origin, page);
 
     const onClick = (e: MouseEvent) => {
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const id = eventIdFor(e.target);
-      if (id) parkEventOpenIntent(API_URL, id);
+      const anchor = anchorFor(e.target);
+      const event = idFor(anchor, "events");
+      if (event) parkEventOpenIntent(API_URL, event);
+      const market = idFor(anchor, "futures");
+      // A button on the card (its pin) is not the way to the page.
+      if (market && !anchor?.contains((e.target as Element).closest("button"))) setMarketId(market);
     };
 
     let hoverTimer: ReturnType<typeof setTimeout> | undefined;
-    let hoverId: number | null = null;
+    let hovered: string | null = null;
     const hoverStarts: number[] = [];
     const onPointerOver = (e: PointerEvent) => {
       if (e.pointerType !== "mouse") return;
-      const id = eventIdFor(e.target);
-      if (id === hoverId) return;
+      const anchor = anchorFor(e.target);
+      const event = idFor(anchor, "events");
+      const market = idFor(anchor, "futures");
+      const over = event ? `events/${event}` : market ? `futures/${market}` : null;
+      if (over === hovered) return;
       if (hoverTimer) clearTimeout(hoverTimer);
-      hoverId = id;
-      if (!id) return;
+      hovered = over;
+      if (!over) return;
       hoverTimer = setTimeout(() => {
         const now = Date.now();
         while (hoverStarts.length && now - hoverStarts[0] > 60_000) hoverStarts.shift();
         if (hoverStarts.length >= HOVER_PARKS_PER_MINUTE) return;
-        if (parkEventOpenIntent(API_URL, id)) hoverStarts.push(now);
+        if (event && parkEventOpenIntent(API_URL, event)) hoverStarts.push(now);
+        if (market && market !== hoveredMarket.current) {
+          hoveredMarket.current = market;
+          setMarketId(market);
+          hoverStarts.push(now);
+        }
       }, HOVER_DWELL_MS);
     };
 
@@ -59,5 +78,9 @@ export default function EventOpenIntent() {
     };
   }, []);
 
-  return null;
+  const forget = () => {
+    hoveredMarket.current = null;
+    setMarketId(null);
+  };
+  return marketId ? <MarketAhead marketId={marketId} onFail={forget} /> : null;
 }

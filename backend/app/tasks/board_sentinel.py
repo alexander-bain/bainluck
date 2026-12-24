@@ -45,6 +45,7 @@ it performs NO bulk board mutation (Ops owns the one-time cleanup, per Queue #25
 import hashlib
 import logging
 import time as _time
+from collections import Counter
 from typing import Any
 
 import httpx
@@ -1269,9 +1270,20 @@ def _load_inbox_residence(issues: list[dict], now, columns_available: bool) -> d
 # ---------------------------------------------------------------------------
 # Evidence-pack + filing (via the shared rail)
 # ---------------------------------------------------------------------------
-def build_board_issue_title(real: list[dict]) -> str:
-    kinds = sorted({f["check"] for f in real})
-    return f"[Board Sentinel] {len(real)} board-hygiene defect(s): {', '.join(kinds)}"[:256]
+#: No count and no check names: the rail writes a title once and never again. #1449
+#: was titled "3 board-hygiene defect(s)" for five months while a night's count
+#: stood at 748; the text below it is what each run brings up to date.
+BOARD_ISSUE_TITLE = "[Board Sentinel] open tickets the board cannot route (list below)"
+
+#: Findings listed in the body. The count per check is always whole.
+MAX_LISTED_DEFECTS = 150
+
+
+def counts_by_check(real: list[dict]) -> str:
+    """``missing_priority_label 23, missing_area_label 18``: which rule, how many."""
+    return ", ".join(
+        f"{check} {n}" for check, n in Counter(f["check"] for f in real).most_common()
+    )
 
 
 def build_board_issue_body(classified: dict) -> str:
@@ -1279,23 +1291,29 @@ def build_board_issue_body(classified: dict) -> str:
     real = classified["real"]
     unknown = classified.get("unknown") or []
     counts = classified.get("counts") or {}
+    by_column = counts.get("by_column") or {}
     parts = [
         "## Board Sentinel finding",
         "",
         f"`{_BOARD_MARKER}:{fp}`  (dedupe key — do not remove)",
         "",
-        f"**Real board-hygiene defects:** {len(real)}  ",
+        f"**Real board-hygiene defects:** {len(real)} ({counts_by_check(real)})  ",
         f"**Open issues scanned:** {counts.get('open_issues_scanned')}  ",
         f"**Open Project items:** {counts.get('open_project_items')}  ",
         f"**Open alert-intake scanned:** {counts.get('open_alert_intake')}  ",
         f"**Unknown (could not measure):** {len(unknown)}  ",
+        # A column this file does not know (``_KNOWN_STATUSES``) makes every card in
+        # it a finding; naming the columns shows that at a glance.
+        "**Open tickets per column:** "
+        + (", ".join(f"{c} {n}" for c, n in sorted(by_column.items(), key=lambda kv: -kv[1]))
+           or "not read") + "  ",
         "",
         "### Real defects (RED — objective board-hygiene violations)",
     ]
-    for f in real[:60]:
+    for f in real[:MAX_LISTED_DEFECTS]:
         parts.append(f"- **[{f['check']}]** {f['detail']}")
-    if len(real) > 60:
-        parts.append(f"- …and {len(real) - 60} more")
+    if len(real) > MAX_LISTED_DEFECTS:
+        parts.append(f"- …and {len(real) - MAX_LISTED_DEFECTS} more")
     if unknown:
         parts += ["", "### Unknown (not counted against GREEN)"]
         for u in unknown[:10]:
@@ -1352,16 +1370,20 @@ def file_board_issue(classified: dict, open_issues=None) -> dict:
 
     severity = severity_for_board(real)
     labels = ["alert-intake", "needs-agent", "area:admin-ops", f"priority:{severity.lower()}"]
+    body = build_board_issue_body(classified)
     res = reconcile_issue(
         red=True,
         fingerprint=fp,
         marker_key=_BOARD_MARKER,
         labels=labels,
-        title=build_board_issue_title(real),
-        body=build_board_issue_body(classified),
+        title=BOARD_ISSUE_TITLE,
+        body=body,
+        # #1449: tonight's list, not the one the ticket was opened with.
+        red_body=body,
         red_comment=(
-            f"Board Sentinel re-observed {len(real)} board-hygiene defect(s) "
-            f"(fingerprint `{fp}`). Still open."
+            f"Board Sentinel re-observed {len(real)} board-hygiene defect(s): "
+            f"{counts_by_check(real)} (fingerprint `{fp}`). The ticket's own text now "
+            f"lists them. Still open."
         ),
         open_issues=open_issues,
     )

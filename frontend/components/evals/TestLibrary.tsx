@@ -5,6 +5,8 @@ import type { ReactNode } from "react";
 import EvalsSection from "@/components/evals/EvalsSection";
 import Figure from "@/components/evals/Figure";
 import ResultChip from "@/components/evals/ResultChip";
+import TruthChip from "@/components/evals/TruthChip";
+import { CHANCE_FAILURES } from "@/lib/evals/chanceFailures";
 import { LIBRARY_COPY } from "@/lib/evals/copy";
 import {
   SCOREBOARD_INVENTORY_SHA,
@@ -18,6 +20,36 @@ import { sourceLink } from "@/lib/evals/sources";
 import { pacificDayLabel, type FigureTruth, type MeasuredTruth } from "@/lib/evals/truth";
 
 const REPO = "https://github.com/alexander-bain/bainluck";
+
+/** How often a main-branch run failed and then passed on the same code (#12518). */
+function ChanceFailures() {
+  const c = CHANCE_FAILURES;
+  const n = (text: string) => (
+    <Figure truth={c.truth} value={text}>
+      {text}
+    </Figure>
+  );
+  return (
+    <div
+      data-testid="evals-chance-failures"
+      data-truth-scope={c.truth.kind}
+      className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-2.5 text-caption text-text-secondary space-y-1"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-caption-strong text-text-primary">{LIBRARY_COPY.chanceTitle}</p>
+        <TruthChip truth={c.truth} />
+      </div>
+      <p>
+        {LIBRARY_COPY.chanceBefore} <time dateTime={c.truth.asOf}>{pacificDayLabel(c.truth.asOf)}</time>,{" "}
+        {n(String(c.failedThenPassed))} {LIBRARY_COPY.chanceOf} {n(String(c.runs))} {LIBRARY_COPY.chanceRuns}{" "}
+        {n(`${c.failedThenPassedPct}%`)} {LIBRARY_COPY.chanceLikely} {n(`${c.likelyLowPct}–${c.likelyHighPct}%`)}.{" "}
+        {n(String(c.runAgain))} {LIBRARY_COPY.chanceAgain} {n(`${c.runAgainPct}%`)}
+        {LIBRARY_COPY.chanceAgainAfter}
+      </p>
+      <p>{LIBRARY_COPY.chanceLimit}</p>
+    </div>
+  );
+}
 
 /**
  * "The test library" — the scoreboard's families in plain words, with the
@@ -165,6 +197,7 @@ export default function TestLibrary({ board, children }: { board: Scoreboard; ch
             {LIBRARY_COPY.floorAfter}
           </p>
         </div>
+        <ChanceFailures />
         {children}
       </div>
     </EvalsSection>
