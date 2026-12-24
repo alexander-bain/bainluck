@@ -363,8 +363,9 @@ def _load_gold_set_labels(base_url: str) -> dict:
     try:
         resp = httpx.get(
             export_url,
-            params={"secret": admin_token, "days": "90", "limit": "10000"},
-            timeout=30, headers=tagged(export_url),
+            params={"days": "90", "limit": "10000"},
+            timeout=30,
+            headers=tagged(export_url, {"Authorization": f"Bearer {admin_token}"}),
         )
         if resp.status_code != 200:
             return {"loaded": False, "reason": f"HTTP {resp.status_code}"}

@@ -222,11 +222,8 @@ export default function ReviewTab() {
         include_futures: "true",
         event_pct: "0.15",
         debug: "true",
-        secret,
       });
-      const token = await getIdToken();
-      const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
-      const res = await fetch(`${API_URL}/api/feed?${params}`, { headers });
+      const res = await adminFetch(`/api/feed?${params}`, secret);
       if (!res.ok) throw new Error(`Feed error: ${res.status}`);
       const body = await res.json();
       return {

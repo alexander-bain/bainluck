@@ -3,6 +3,9 @@
  * request header: an address is kept in browser history, server logs and error reports,
  * and the server stopped accepting `?secret=` long ago.
  */
+import fs from "node:fs";
+import path from "node:path";
+
 import * as discoverApi from "@/components/admin/discover/api";
 
 const SECRET = "made-up-admin-secret";
@@ -46,4 +49,39 @@ it.each(everyCall)("%s sends the credential in the header only", async (_name, c
   expect(calls).toHaveLength(1);
   expect(calls[0].url.href).not.toContain(SECRET);
   expect(calls[0].credential).toBe(`Bearer ${SECRET}`);
+});
+
+/** A credential as a key in `URLSearchParams`, or written into an address. */
+const NAME = "(?:\\w*[sS]ecret|\\w*[tT]oken|password)";
+const IN_AN_ADDRESS = new RegExp(
+  [
+    `new URLSearchParams\\(\\{(?:[^}]*?,)?\\s*["']?${NAME}["']?\\s*[,:}]`,
+    `\\w*[pP]arams\\.(?:set|append)\\(\\s*["']${NAME}["']`,
+    `[?&]${NAME}=(?:\\$\\{|["']\\s*\\+)`,
+  ].join("|"),
+);
+
+it("no page, component or helper writes a credential into an address", () => {
+  const root = path.join(__dirname, "../..");
+  const files = ["app", "components", "hooks", "lib"].flatMap((dir) =>
+    fs
+      .readdirSync(path.join(root, dir), { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.tsx?$/.test(file))
+      .map((file) => path.join(dir, file)),
+  );
+  expect(files.length).toBeGreaterThan(500);
+  expect(files.filter((file) => IN_AN_ADDRESS.test(fs.readFileSync(path.join(root, file), "utf8")))).toEqual([]);
+});
+
+it.each([
+  ['new URLSearchParams({ limit: "5", secret })', true],
+  ["new URLSearchParams({ token: value })", true],
+  ['params.set("secret", secret)', true],
+  ["searchParams.append('id_token', value)", true],
+  ["`/api/feed?limit=5&secret=${secret}`", true],
+  ['"/api/feed?secret=" + secret', true],
+  ['new URLSearchParams({ limit: "5" }), secret', false],
+  ["// the old `?secret=` form was removed", false],
+])("the scan reads %s correctly", (line, wrong) => {
+  expect(IN_AN_ADDRESS.test(line)).toBe(wrong);
 });
