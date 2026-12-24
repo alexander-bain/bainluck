@@ -4,7 +4,7 @@ import { useState, useCallback } from "react";
 import useSWR from "swr";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, AdminApiError } from "@/lib/adminFetch";
-import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
+import { adminErrorStatus, adminErrorSummary, saveFailure } from "@/lib/adminHealthStatus";
 import PageHeader from "@/components/admin/PageHeader";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -83,7 +83,7 @@ export default function GroupAccuracyView() {
       const j = await res.json();
       setRebuildMsg(`Started (${j.status || j.task || "ok"}). Press Refresh in about 90 seconds.`);
     } catch (e) {
-      setRebuildMsg(`Not started. ${adminErrorSummary(e)}`);
+      setRebuildMsg(saveFailure("Not started.", e));
     } finally {
       setRebuilding(false);
     }

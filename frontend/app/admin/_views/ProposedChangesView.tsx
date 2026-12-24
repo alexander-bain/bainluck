@@ -5,7 +5,7 @@ import useSWR from "swr";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import NeedsAdminSecret from "@/components/admin/NeedsAdminSecret";
 import { adminFetchJSON } from "@/lib/adminFetch";
-import { adminErrorSummary } from "@/lib/adminHealthStatus";
+import { adminErrorSummary, saveFailure } from "@/lib/adminHealthStatus";
 import { destructiveRequest } from "@/lib/destructiveToken";
 import { trackEvent } from "@/lib/analytics";
 import { cardSumReason, renderedPercent } from "@/lib/renderedPercent";
@@ -109,7 +109,9 @@ export default function ProposedChangesView() {
           setSession((s) => rollbackVerdict(s, uid));
           const reason = verdictRefusal(e);
           setNotice(
-            `Not saved: ${reason ? refusalMessage(reason) : "the server did not take it. This card is back so you can try again."}`
+            reason
+              ? `Not saved: ${refusalMessage(reason)}`
+              : `${saveFailure("Not saved.", e)} This card is back so you can try again.`
           );
           // A drift refusal means our copy of the card is out of date, so the
           // retry must be against a fresh one — otherwise the next keystroke

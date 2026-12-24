@@ -66,6 +66,17 @@ export function isAdminAuthError(err: unknown): boolean {
   );
 }
 
+/**
+ * True when the server turned a request down before doing anything with it.
+ *
+ * #16556: only this proves that nothing was saved. The server saves first and answers
+ * after, so a dropped connection, a gateway's own page or a server error leaves it open
+ * whether the save landed. 408 is a gateway that stopped waiting, not a refusal.
+ */
+export function isAdminRefusal(err: unknown): boolean {
+  return err instanceof AdminApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
+}
+
 /** Convenience: fetch + parse JSON. Throws `AdminApiError` on non-OK response. */
 export async function adminFetchJSON<T = unknown>(
   path: string,
