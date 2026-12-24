@@ -30362,11 +30362,39 @@ async def _build_game_markets(
         # market type, and every live, ungraded, period, foreign-unit or
         # unresolvable-club leg, is dropped exactly as before.
         _price_withheld_ids: set = set()
+        _live_nba_empty_midpoint_ids: set = set()
         _price_refused = [
             o for o in market_outcomes
             if id(o) in _empty_book_outcome_objs
             or _leg_price_refuted_by_its_book(market, o)
         ]
+        if (
+            _price_refused
+            and event_is_live
+            and sport_key == "basketball_nba"
+            and market.status == "open"
+        ):
+            _price_mtype = _classify_game_market(market.name, external_id=market.external_id)
+            if _price_mtype in ("player_prop", "team_total"):
+                # #16549: keep live open NBA empty-book midpoint rows out of
+                # `_refused_ids` with their midpoint price withheld so
+                # `resolve_live_nba_prop_books` can preserve a prior verified quote
+                # and original clock (or emit `unavailable` when never verified)
+                # without ever exposing the 0.50 midpoint. Covers both Polymarket
+                # (`player_prop`) and Kalshi (`team_total` + player-named leg).
+                _live_nba_empty_midpoint_ids = {
+                    o.id
+                    for o in _price_refused
+                    if id(o) in _empty_book_outcome_objs
+                    and o.is_winner is not True
+                    and o.resolution_source is None
+                    and not _is_team_stat_line(market.name, o.name)
+                    and (
+                        _price_mtype == "player_prop"
+                        or _leg_names_its_own_subject(o.name)
+                    )
+                }
+                _price_withheld_ids |= _live_nba_empty_midpoint_ids
         if (
             _price_refused
             and event_is_finished
@@ -30508,6 +30536,8 @@ async def _build_game_markets(
                 and getattr(o, "current_yes_bid", None) == 0
                 and getattr(o, "current_yes_ask", None) == 1
             }
+        if _live_nba_empty_midpoint_ids:
+            empty_live_player_ids |= _live_nba_empty_midpoint_ids
         _team_total_proved_ids: set = set()
         if (
             _no_real_price
@@ -30608,7 +30638,8 @@ async def _build_game_markets(
                     event, event_is_finished, sport_key, market, o, _grade,
                 ):
                     _grade = {**_grade, _SCORE_PROVED_KEY: True}
-                if prob is None and not _verdict_is_provable(
+                empty_live_book = o.id in empty_live_player_ids
+                if prob is None and not empty_live_book and not _verdict_is_provable(
                     _grade, market.id in markets_with_a_winner,
                 ):
                     continue
@@ -30632,7 +30663,7 @@ async def _build_game_markets(
                     # #10965 readmits priceless legs for the totals ladder only; a
                     # player-shaped leg keeps today's behaviour (no row without a
                     # price) — its grade path is `_grade_settled_prop`, not this.
-                    if prob is None:
+                    if prob is None and not empty_live_book:
                         continue
                     if _is_team_stat_line(market.name, o.name):
                         _append_other_market(market, o, prob, preserve_zero_prob=True)
@@ -30650,10 +30681,10 @@ async def _build_game_markets(
                     pp = {
                         "market_name": market.name,
                         "outcome_name": o.name,
-                        "observed_at": _observed(o),
+                        "observed_at": None if empty_live_book else _observed(o),
                         "contributor_outcome_ids": [o.id],
                         "threshold": threshold,
-                        "over_probability": round(over_prob, 4),
+                        "over_probability": round(over_prob, 4) if over_prob is not None else None,
                         "opening_over_probability": tt_opening_over,
                         # #5509: the event's own commence_time decides whether
                         # the pin is pregame — a pin stamped after first pitch
@@ -30664,9 +30695,10 @@ async def _build_game_markets(
                         # i.e. its sibling's. THE SCRIPT renders the row under
                         # this leg's own name and needs to know that.
                         "_inverted": bool(is_under and not is_over),
+                        "_empty_live_player_book": empty_live_book,
                         "source": market.source,
-                        "movement": round(float(o.current_probability) - _tt_op, 4)
-                            if _tt_op is not None and o.current_probability is not None else None,
+                        "movement": round(prob - _tt_op, 4)
+                            if _tt_op is not None and prob is not None else None,
                         "_market_id": market.id,
                     }
                     pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -30798,8 +30830,12 @@ async def _build_game_markets(
                 threshold = _extract_threshold(o.name)
                 if threshold is None:
                     threshold = market_threshold
-                prob = float(o.current_probability) if o.current_probability is not None else None
                 empty_live_book = o.id in empty_live_player_ids
+                prob = (
+                    None
+                    if empty_live_book
+                    else (float(o.current_probability) if o.current_probability is not None else None)
+                )
                 if prob is None and not empty_live_book:
                     continue
                 if _is_team_stat_line(market.name, o.name):
@@ -30846,8 +30882,8 @@ async def _build_game_markets(
                     "_inverted": bool(is_under and not is_over),
                     "_empty_live_player_book": empty_live_book,
                     "source": market.source,
-                    "movement": round(float(o.current_probability) - _pp_op, 4)
-                        if _pp_op is not None and o.current_probability is not None else None,
+                    "movement": round(prob - _pp_op, 4)
+                        if _pp_op is not None and prob is not None else None,
                     "_market_id": market.id,
                 }
                 pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))

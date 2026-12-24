@@ -426,6 +426,90 @@ class TestLivePlayerLineReplay:
         _assert_all_surfaces(s3, 0.53, ["kalshi"], observed_at=_at(74.5).isoformat())
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("last_good", ["kalshi", "polymarket"])
+    async def test_last_good_empty_midpoint_repeated_preserves_verified_then_recovers(
+        self, replay, last_good
+    ):
+        # Coordinator 8018484712: one tight book + other already empty ->
+        # last good venue gets (0.0, 1.0) + 0.50 midpoint TWICE -> restore both.
+        if last_good == "kalshi":
+            s1 = await replay(
+                "Test Guard",
+                8,
+                "Assists",
+                kalshi=Quote(0.525, 0.40, 74, 70, book=(0.52, 0.53)),
+                polymarket=Quote(0.036, 0.40, 73, 65, book=(0.0, 0.74)),
+            )
+            _assert_all_surfaces(s1, 0.525, ["kalshi"], observed_at=_at(74).isoformat())
+
+            for minute in (75, 75.5):
+                empty_read = await replay(
+                    "Test Guard",
+                    8,
+                    "Assists",
+                    kalshi=Quote(0.50, 0.40, minute, minute, book=(0.0, 1.0)),
+                    polymarket=Quote(0.036, 0.40, minute, 65, book=(0.0, 0.74)),
+                )
+                _assert_all_surfaces(
+                    empty_read, 0.525, ["kalshi"], observed_at=_at(74).isoformat()
+                )
+        else:
+            s1 = await replay(
+                "Test Guard",
+                8,
+                "Assists",
+                kalshi=Quote(0.10, 0.40, 74, 70, book=(0.05, 0.97)),
+                polymarket=Quote(0.50, 0.40, 73, 65, book=(0.48, 0.52)),
+            )
+            _assert_all_surfaces(
+                s1, 0.50, ["polymarket"], observed_at=_at(73).isoformat()
+            )
+
+            for minute in (75, 75.5):
+                empty_read = await replay(
+                    "Test Guard",
+                    8,
+                    "Assists",
+                    kalshi=Quote(0.10, 0.40, minute, 70, book=(0.05, 0.97)),
+                    polymarket=Quote(0.50, 0.40, minute, minute, book=(0.0, 1.0)),
+                )
+                _assert_all_surfaces(
+                    empty_read, 0.50, ["polymarket"], observed_at=_at(73).isoformat()
+                )
+
+        recovered = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.54, 0.40, 76, 76, book=(0.52, 0.56)),
+            polymarket=Quote(0.52, 0.40, 76, 76, book=(0.50, 0.54)),
+        )
+        _assert_all_surfaces(
+            recovered, 0.53, ["kalshi", "polymarket"], observed_at=_at(76).isoformat()
+        )
+
+    @pytest.mark.asyncio
+    async def test_first_visit_empty_midpoint_without_verified_quote_is_unavailable(
+        self, replay
+    ):
+        for k_quote, p_quote in (
+            (
+                Quote(0.50, 0.40, 75, 75, book=(0.0, 1.0)),
+                Quote(0.50, 0.40, 75, 75, book=(0.0, 1.0)),
+            ),
+            (
+                Quote(0.50, 0.40, 75, 75, book=(0.0, 1.0)),
+                None,
+            ),
+            (
+                None,
+                Quote(0.50, 0.40, 75, 75, book=(0.0, 1.0)),
+            ),
+        ):
+            payload = await replay("Test Guard", 8, "Assists", kalshi=k_quote, polymarket=p_quote)
+            _assert_unavailable_all_surfaces(payload)
+
+    @pytest.mark.asyncio
     async def test_both_valid_drop_simultaneously_preserves_verified_blend_and_clock(self, replay):
         s1 = await replay(
             "Test Guard",
