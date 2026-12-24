@@ -1062,7 +1062,7 @@ def _likely_run(chances: list[float]) -> tuple[int, int]:
     return first, last
 
 
-def _rungs_for_card(
+def _answer_window(
     points: list[dict[str, Any]], comparison_theme: str | None = None
 ) -> list[dict[str, Any]]:
     """The rungs a card is sent, always with the one that is its answer (#13422).
@@ -1114,6 +1114,43 @@ def _rungs_for_card(
             priced = priced[:stray]
     start = min(max(0, answer - _LADDER_RUNGS_DRAWN // 2), len(priced) - reach)
     return priced[start : start + _LADDER_RUNGS_SENT]
+
+
+_DAY_IN_TITLE_RE = re.compile(r"\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b", re.IGNORECASE)
+
+
+def _rungs_for_card(
+    points: list[dict[str, Any]], comparison_theme: str | None, title: str
+) -> list[dict[str, Any]]:
+    """`_answer_window`, with every date the title could mean.
+
+    "Will it open by June 30?" names no year, and a ladder of more than twelve
+    months has that day twice. Whoever takes the answer from the card has to see
+    both, or the window decides which year was asked, and a price that crosses
+    50% somewhere else changes it. So two of them are always sent, if need be in
+    the place of the rungs farthest from the answer. Two are enough to tell that
+    the title does not say which.
+    """
+    sent = _answer_window(points, comparison_theme)
+    days = {
+        (month, int(day))
+        for word, day in _DAY_IN_TITLE_RE.findall(title)
+        if (month := _MONTHS.get(word.lower()))
+    }
+    asked = [
+        p for p in points
+        if days and p.get("source") == "date_bucket"
+        and (_parse_date_bucket(p["label"]) or ())[1:] in days
+    ]
+    missing = [p for p in asked if p not in sent]
+    missing = missing[: max(0, 2 - (len(asked) - len(missing)))]
+    excess = len(sent) + len(missing) - _LADDER_RUNGS_SENT
+    if missing and excess > 0:
+        answer, _ = _likely_run([p.get("probability") or 0.0 for p in sent])
+        others = [i for i, p in enumerate(sent) if p not in asked]
+        far = sorted(others, key=lambda i: -abs(i - answer))[:excess]
+        sent = [p for i, p in enumerate(sent) if i not in far]
+    return sorted([*sent, *missing], key=points.index) if missing else sent
 
 
 def classify_discover_card_archetype(
@@ -1252,7 +1289,7 @@ def classify_discover_card_archetype(
         "suggested_format": suggested_format,
         "bundle_candidate": bundle_candidate,
         "comparison_theme": comparison_theme,
-        "threshold_points": _rungs_for_card(threshold_points, comparison_theme),
+        "threshold_points": _rungs_for_card(threshold_points, comparison_theme, market_name),
         # CERT-2456 — TRAVELS TO THE RENDERER, because the renderer is where the
         # refusal is finally honoured or lost. `FuturesCard.tsx` draws the
         # distribution only at four rows; a refused three-rung ladder classified

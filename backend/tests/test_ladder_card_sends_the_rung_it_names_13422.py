@@ -11,6 +11,7 @@ named the last rung it happened to have.
 person would read. All markets and numbers are invented.
 """
 
+import calendar
 import random
 import re
 from datetime import date
@@ -308,6 +309,64 @@ def test_every_shape_of_a_long_ladder_shows_its_answer():
         assert named_by_the_iphone(card) == rungs[answer][0], (shape, chances)
         checked[shape] += 1
     assert min(checked.values()) > 80
+
+
+MONTHS = calendar.month_name[1:]
+
+
+def _months(first, count, chances, year=2031):
+    """Monthly dates, each on the 15th, each with its year in its name."""
+    return [
+        (f"{MONTHS[(first + n) % 12]} 15, {year + (first + n) // 12}", chance)
+        for n, chance in zip(range(count), chances)
+    ]
+
+
+@pytest.mark.parametrize(
+    "title", ["{} by {} 15?", "{} on or before {} 15?", "{}: {} 15"]
+)
+@pytest.mark.parametrize("first", [0, 5, 10])
+@pytest.mark.parametrize("count", [16, 21])
+def test_a_day_without_its_year_is_sent_with_every_year_it_could_mean(
+    count, first, title
+):
+    """The Coordinator's control: only the fifth price moves, from 50% to 49%, and
+    the date that the title names changed from the first month to the thirteenth."""
+    crossing = [0.1, 0.2, 0.3, 0.4, 0.5, 0.54]
+    crossing += [0.54 + 0.02 * n for n in range(1, count - 5)]
+    below = [*crossing[:4], 0.49, *crossing[5:]]
+    slow = [0.1 + 0.04 * n for n in range(count)]
+    name = title.format("Will the Lakeside line open", MONTHS[first])
+    for chances in (crossing, below, slow):
+        rungs = _months(first, count, chances)
+        card = _card(rungs, name=name)
+        points = card["threshold_points"]
+        labels = [p["label"] for p in points]
+
+        meant = [x for x in labels if x.startswith(f"{MONTHS[first]} 15,")]
+        assert meant == [rungs[0][0], rungs[12][0]]
+        assert len(points) == _LADDER_RUNGS_SENT
+        assert labels == [label for label, _ in rungs if label in labels], "in order"
+        answer = next(label for label, chance in rungs if chance >= 0.5)
+        assert named_by_the_website(card) == named_by_the_iphone(card) == answer
+
+
+def test_a_day_that_only_one_month_can_mean_is_sent_too():
+    rungs = _months(0, 24, [0.2 + 0.03 * n for n in range(24)])
+    asked = "October 15, 2032"
+    named = _card(rungs, name="Will the Lakeside line open by October 15, 2032?")
+    assert asked in [p["label"] for p in named["threshold_points"]]
+    # Without a day in the title the window is the one around the answer.
+    plain = _card(rungs, name="When will the Lakeside line open?")
+    assert asked not in [p["label"] for p in plain["threshold_points"]]
+
+
+def test_a_day_of_every_year_leaves_the_window_alone():
+    """Two of them are in it already, so nobody can take one for the answer."""
+    rungs = [(f"December 31, {2030 + n}", 0.03 * n) for n in range(1, 31)]
+    with_day = _card(rungs, name="Will the Lakeside line open by December 31?")
+    plain = _card(rungs, name="When will the Lakeside line open?")
+    assert with_day["threshold_points"] == plain["threshold_points"]
 
 
 def test_film_scores_keep_the_rungs_their_group_compares():
