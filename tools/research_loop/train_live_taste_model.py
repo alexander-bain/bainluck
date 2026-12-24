@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import sys
@@ -755,31 +756,34 @@ def load_wave11_whole_pairs(
     return combined
 
 
+DEFAULT_TRAIN_HASH_BUCKETS = 4096
+DEFAULT_LEXICAL_CLAMP = 8.0
+DEFAULT_LEXICAL_SCALE = 1.0
+
+
 def _fit_logistic(
     rows: list[dict[str, Any]],
     *,
     target_key: str = "y_playable",
-    l2_dense: float = 2.0,
-    l2_lex: float = 18.0,
-    epochs: int = 80,
-    lr: float = 0.08,
+    l2_dense: float = 8.0,
+    l2_lex: float = 0.5,
+    epochs: int = 150,
+    lr: float = 2.5,
+    hash_buckets: int = DEFAULT_TRAIN_HASH_BUCKETS,
+    use_char_ngrams: bool = True,
 ) -> tuple[float, dict[str, float], dict[int, float]]:
     prior_means = {
-        "familiarity": 2.00,
+        "familiarity": 1.80,
         "headline_award": 0.85,
-        "sub_craft_drag": -1.85,
+        "sub_craft_drag": -2.15,
         "earnings_mention_drag": -1.10,
         "jargon_drag": -1.75,
-        "player_stat_drag": -1.35,
+        "player_stat_drag": -2.25,
         "niche_league_drag": -1.40,
-        "suspense": 0.55,
-        "liquidity": 0.45,
+        "suspense": 0.25,
+        "liquidity": 0.30,
         "multi_source": 0.45,
     }
-    intercept = -0.35
-    w_dense = dict(prior_means)
-    w_lex: dict[int, float] = {}
-
     prepared = [
         (
             extract_standalone_features(
@@ -789,16 +793,28 @@ def _fit_logistic(
                 volume_24h=r["volume_24h"],
                 source_count=r["source_count"],
             ),
-            hashed_lexical_features(r["title"]),
+            hashed_lexical_features(
+                r["title"],
+                buckets=hash_buckets,
+                use_char_ngrams=use_char_ngrams,
+            ),
             float(r[target_key]),
             float(r["weight"]),
         )
         for r in rows
     ]
     n = max(1, len(prepared))
+    mean_y = sum(y * wt for _, _, y, wt in prepared) / max(
+        1e-9, sum(wt for _, _, _, wt in prepared)
+    )
+    clamped_y = max(1e-3, min(1.0 - 1e-3, mean_y))
+    intercept = math.log(clamped_y / (1.0 - clamped_y)) - 0.65
+    w_dense = dict(prior_means)
+    w_lex: dict[int, float] = {}
 
     for epoch in range(epochs):
-        step = lr / (1.0 + 0.03 * epoch)
+        step_l = lr / (n ** 0.5) / (1.0 + 0.015 * epoch)
+        step_d = 0.02 / (1.0 + 0.02 * epoch)
         g_b = 0.0
         g_d = {k: 0.0 for k in FEATURE_NAMES}
         g_l: dict[int, float] = {}
@@ -815,25 +831,25 @@ def _fit_logistic(
             for b, v in lex.items():
                 g_l[b] = g_l.get(b, 0.0) + err * v
 
-        intercept -= step * (g_b / n)
+        intercept -= step_d * g_b
         for k in FEATURE_NAMES:
             reg = l2_dense * (w_dense[k] - prior_means[k])
-            w_dense[k] -= step * ((g_d[k] + reg) / n)
+            w_dense[k] -= step_d * (g_d[k] + reg)
         for b, grad in g_l.items():
             cur = w_lex.get(b, 0.0)
-            nxt = cur - step * ((grad + l2_lex * cur) / n)
+            nxt = cur - step_l * (grad + l2_lex * cur)
             if abs(nxt) > 1e-4:
                 w_lex[b] = nxt
             elif b in w_lex:
                 del w_lex[b]
 
     w_dense["familiarity"] = max(1.4, min(3.2, w_dense["familiarity"]))
-    w_dense["sub_craft_drag"] = min(-1.3, w_dense["sub_craft_drag"])
-    w_dense["jargon_drag"] = min(-1.3, w_dense["jargon_drag"])
-    w_dense["player_stat_drag"] = min(-1.0, w_dense["player_stat_drag"])
-    w_dense["niche_league_drag"] = min(-1.0, w_dense["niche_league_drag"])
-    w_dense["earnings_mention_drag"] = min(-0.6, w_dense["earnings_mention_drag"])
-    w_dense["lexical_scale"] = 0.55
+    w_dense["sub_craft_drag"] = min(-2.0, w_dense["sub_craft_drag"])
+    w_dense["jargon_drag"] = min(-1.5, w_dense["jargon_drag"])
+    w_dense["player_stat_drag"] = min(-2.0, w_dense["player_stat_drag"])
+    w_dense["niche_league_drag"] = min(-1.4, w_dense["niche_league_drag"])
+    w_dense["earnings_mention_drag"] = min(-0.8, w_dense["earnings_mention_drag"])
+    w_dense["lexical_scale"] = DEFAULT_LEXICAL_SCALE
 
     return intercept, w_dense, w_lex
 
@@ -843,6 +859,10 @@ def _predict_raw(
     intercept: float,
     w_dense: dict[str, float],
     w_lex: dict[int, float],
+    *,
+    hash_buckets: int = DEFAULT_TRAIN_HASH_BUCKETS,
+    use_char_ngrams: bool = True,
+    lexical_clamp: float = DEFAULT_LEXICAL_CLAMP,
 ) -> float:
     feats = extract_standalone_features(
         row["title"],
@@ -855,9 +875,16 @@ def _predict_raw(
     for k in FEATURE_NAMES:
         z += w_dense[k] * feats[k]
     lex_dot = sum(
-        w_lex.get(b, 0.0) * v for b, v in hashed_lexical_features(row["title"]).items()
+        w_lex.get(b, 0.0) * v
+        for b, v in hashed_lexical_features(
+            row["title"],
+            buckets=hash_buckets,
+            use_char_ngrams=use_char_ngrams,
+        ).items()
     )
-    z += float(w_dense.get("lexical_scale", 0.55)) * max(-2.5, min(2.5, lex_dot))
+    z += float(w_dense.get("lexical_scale", DEFAULT_LEXICAL_SCALE)) * max(
+        -lexical_clamp, min(lexical_clamp, lex_dot)
+    )
     return _sigmoid(z)
 
 
@@ -865,6 +892,10 @@ def _serialize_model_weights(
     intercept: float,
     w_dense: dict[str, float],
     w_lex: dict[int, float],
+    *,
+    hash_buckets: int = DEFAULT_TRAIN_HASH_BUCKETS,
+    use_char_ngrams: bool = True,
+    lexical_clamp: float = DEFAULT_LEXICAL_CLAMP,
 ) -> dict[str, Any]:
     """Serialize rounded weights identically for OOF validation and final JSON export."""
     lex = {
@@ -874,7 +905,9 @@ def _serialize_model_weights(
     }
     return {
         "version": "live_taste_weights_v1",
-        "hash_buckets": HASH_BUCKETS,
+        "hash_buckets": hash_buckets,
+        "use_char_ngrams": use_char_ngrams,
+        "lexical_clamp": lexical_clamp,
         "intercept": round(intercept, 4),
         "feature_weights": {k: round(v, 4) for k, v in w_dense.items()},
         "lexical_weights": lex,

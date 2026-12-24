@@ -1437,3 +1437,27 @@ def test_pair_taste_error_logs_warning_and_per_candidate_latency_is_sub_millisec
         score_standalone_taste("Oscars Best Picture Winner", "entertainment", top_prob=0.45, volume_24h=50000, include_lexical=False)
     avg_ms = ((time.perf_counter() - start) * 1000.0) / 500.0
     assert avg_ms < 0.5, f"Average per-candidate taste latency too high: {avg_ms:.3f} ms"
+
+
+def test_upgraded_hash4096_char_ngram_artifact_and_latency() -> None:
+    """Shipped weights use hash4096 word+char features and clear strict OOF AUC bar."""
+    import time
+    from app.utils.live_taste_model import hashed_lexical_features
+
+    v1 = hashed_lexical_features("Oscars Best Picture Winner", buckets=4096, use_char_ngrams=True)
+    v2 = hashed_lexical_features("Oscars Best Picture Winner", buckets=4096, use_char_ngrams=True)
+    assert v1 == v2
+    assert abs(sum(x * x for x in v1.values()) - 1.0) < 1e-9
+
+    artifact = load_weights()
+    assert artifact.get("hash_buckets") == 4096
+    assert artifact.get("use_char_ngrams") is True
+    assert artifact["validation"]["oof_playable_auc"] >= 0.78
+    assert artifact["validation"]["oof_great_auc"] >= 0.70
+
+    # Ensure full lexical scoring stays fast (< 1.0 ms/candidate).
+    start = time.perf_counter()
+    for _ in range(250):
+        score_standalone_taste("Oscars Best Picture Winner", "entertainment", top_prob=0.45, volume_24h=50000)
+    avg_ms = ((time.perf_counter() - start) * 1000.0) / 250.0
+    assert avg_ms < 1.0, f"Full lexical taste scoring too slow: {avg_ms:.3f} ms"
