@@ -24,12 +24,18 @@ def instant(value: object) -> datetime | None:
         if isinstance(value, datetime) and value.utcoffset() is not None:
             return value.astimezone(UTC)
     except (ValueError, OverflowError):
-        pass
+        return None
     return None
 
 
-def live(row: Record, now: datetime) -> bool:
+def live(row: Record, now: datetime, *, parent: Record | None = None) -> bool:
     """Outcomes inherit parent status and clock only when those fields are absent."""
+    if (
+        parent is not None
+        and row.get("resolution_date") is not None
+        and instant(row["resolution_date"]) != instant(parent["resolution_date"])
+    ):
+        return False
     # Losing outcomes carry False. Either recorded result closes a leg.
     if row.get("is_winner") is not None or row.get("resolution_source") is not None:
         return False

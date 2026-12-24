@@ -52,7 +52,7 @@ def _slot(name: object) -> tuple[str, int] | None:
     ):
         return None
     if re.search(
-        r"\b(?:or better|or worse|at least|at most|or higher|or lower|top [123]\b|reach|ever|by)\b",
+        r"\b(?:or|at least|at most|above|below|higher|lower|better|worse|top [123]\b|reach|ever|by)\b",
         name,
     ):
         return None
@@ -69,18 +69,26 @@ def _slot(name: object) -> tuple[str, int] | None:
     # The differing token must occupy a ranking slot. A shared end date
     # alone does not turn week numbers or dates into finishing positions.
     left = name[: hit.start()].rstrip(" ·:-")
-    right = name[hit.end() :].lstrip(" ·:-")
+    suffix = name[hit.end() :].lstrip()
+    if re.match(r"[+−/]|[-–—]\s*#?\s*\d|(?:to|through|and)\b", suffix):
+        return None
+    right = suffix.lstrip(" ·:-")
+    # 'Ranked' after a number cannot overrule a calendar noun before it.
     finish = re.search(r"\b(?:finish(?:es)?|place|position|rank(?:ed)?)$", left)
+    if (
+        left
+        and not finish
+        and not re.search(
+            r"\b(?:chart|leaderboard|standings|top 10|hot 100|box office|"
+            r"song|single|album|show|movie|film|team|model|lab|division|conference|afc|nfc|"
+            r"spotify|netflix|billboard)(?: (?:us|uk|global))?$",
+            left,
+        )
+    ):
+        return None
     placed = re.match(r"(?:place|position|seed|ranked|finish)\b", right)
     if not (finish or placed):
         if not hit[1]:
-            return None
-        if left and not re.search(
-            r"\b(?:chart|leaderboard|standings|top 10|hot 100|box office|"
-            r"song|single|album|show|movie|film|team|model|lab|division|"
-            r"spotify|netflix|billboard)(?: (?:us|uk|global))?$",
-            left,
-        ):
             return None
         if right and not re.match(
             r"(?:spotify|netflix|billboard|song|single|album|show|movie|film|team|"
@@ -96,17 +104,21 @@ def _slot(name: object) -> tuple[str, int] | None:
 
 def _contenders(field: Record, now: datetime) -> dict[str, Record]:
     result = {}
+    identities = set()
     for leg in field["outcomes"]:
         label = key(leg.get("name"))
         if (
             not label
             or label in _OTHER
-            or not live(leg, now)
+            or not live(leg, now, parent=field)
             or probability(leg) is None
         ):
             continue
-        if label in result:
+        identity = leg.get("entity_id")
+        if label in result or (identity is not None and str(identity) in identities):
             return {}  # Ambiguous contender identity.
+        if identity is not None:
+            identities.add(str(identity))
         result[label] = leg
     return result
 

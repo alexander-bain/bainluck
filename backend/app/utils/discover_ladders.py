@@ -59,21 +59,28 @@ def _measure(row: Record) -> tuple[str, str, str, str] | None:
         return None
     quoted, separated, single, descriptor = title.groups()
     subject = quoted or separated or single
-    month = instant(row["resolution_date"]).strftime("%Y-%m")
+    deadline = instant(row["resolution_date"])
+    # An unanchored rolling label can recur across several calendar periods.
+    relative = (
+        row.get("window")
+        and not row.get("window_end")
+        and not re.search(r"\b20\d{2}\b", row["window"])
+    )
+    cohort = deadline.isoformat() if relative else deadline.strftime("%Y-%m")
     if key(descriptor).removesuffix("?") == "rotten tomatoes score":
         # Settlement cohort only. A deadline is not a theatrical release date.
-        return subject, "rotten tomatoes score", "%", month
+        return subject, "rotten tomatoes score", "%", cohort
     if not (match := _MEASURE.fullmatch(descriptor)):
         return None
     measure, period = match.groups()
     measure = key(measure)
     if "box office" in measure:
-        period = (key(period) + " " + month).strip()
+        period = (key(period) + " " + cohort).strip()
     elif not period and not (row.get("window") or row.get("window_end")):
         return None
-    elif period and not re.search(r"\b20\d{2}\b", period):
+    elif relative or (period and not re.search(r"\b20\d{2}\b", period)):
         # Relative windows must also have exactly the same settlement clock.
-        period = f'{period} {instant(row["resolution_date"]).isoformat()}'
+        period = f"{key(period)} {deadline.isoformat()}"
     return subject, measure, _MEASURES[measure], key(period)
 
 
@@ -145,7 +152,7 @@ def _summarize(row: Record, unit: str, now: datetime) -> dict | None:
     for leg in row["outcomes"]:
         parsed = _threshold(leg.get("name"), unit)
         price = probability(leg)
-        if not parsed or not live(leg, now) or price is None:
+        if not parsed or not live(leg, now, parent=row) or price is None:
             return None
         threshold, direction = parsed
         if threshold in points:

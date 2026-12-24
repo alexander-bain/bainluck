@@ -61,6 +61,8 @@ def matrix(rows):
         "Billboard Hot 100 #{n} song",
         "AI model leaderboard · #{n} in March",
         "Division finish #{n} in 2019",
+        "North Conference #{n} seed",
+        "Playoffs: AFC #{n} seed",
         "Box office #{n} for opening weekend",
     ],
 )
@@ -366,9 +368,17 @@ def test_settled_outcome_overrides_open_parent(settlement):
         "Spotify US chart on May {ordinal}",
         "Spotify US chart on the {ordinal} of May",
         "Netflix Top 10 movie for the {ordinal} week",
+        "Spotify US week #{n} ranked song",
+        "Spotify chart on May {ordinal} ranked track",
+        "Netflix day #{n} position in the chart",
+        "Division round #{n} finish",
+        "Who will finish #{n} or above in the West Division?",
+        "Who will finish #{n} or below in the West Division?",
+        "Which team will finish #{n}+ in the West Division?",
+        "Which team will finish #{n}–5 in the West Division?",
     ],
 )
-def test_calendar_ordinals_are_not_finish_positions(title):
+def test_only_exact_finish_positions_share_a_table(title):
     rows = podium()
     for i, row in enumerate(rows):
         row["name"] = title.format(n=i + 1, ordinal=("1st", "2nd", "3rd")[i])
@@ -432,3 +442,36 @@ def test_quoted_multiword_subjects_keep_their_boundary():
     assert cards(rows)
     rows[0]["name"] = rows[0]["name"].replace("Netflix", "France Netflix")
     assert not cards(rows)
+
+
+def test_same_relative_label_cannot_join_unrelated_deadlines():
+    rows = ladders("Netflix views", ["10M+", "12M+", "14M+"])
+    for row in rows:
+        row["window"] = "this week"
+    assert cards(rows)
+    for i, row in enumerate(rows):
+        row["resolution_date"] = (NOW + timedelta(days=7 + 7 * i)).isoformat()
+    assert not cards(rows)
+
+
+def test_explicit_child_deadlines_must_agree_with_the_parent_in_utc():
+    rows = ladders()
+    same = END.replace("+00:00", "Z")
+    later = (NOW + timedelta(days=8)).isoformat()
+    rows[0]["outcomes"][0]["resolution_date"] = same
+    assert cards(rows)
+    rows[0]["outcomes"][0]["resolution_date"] = later
+    assert not cards(rows)
+    fields = podium()
+    fields[1]["outcomes"][0]["resolution_date"] = later
+    assert len(matrix(fields)[0]["rows"]) == 4
+    fields[1]["outcomes"][1]["resolution_date"] = later
+    assert not matrix(fields)
+
+
+def test_a_shared_identity_cannot_occupy_two_rank_rows():
+    fields = podium()
+    for row in fields:
+        row["outcomes"][0]["entity_id"] = "shared"
+        row["outcomes"][1]["entity_id"] = "shared"
+    assert not matrix(fields)
