@@ -23,7 +23,8 @@ from tests.integration.test_route_events_seeded import (
     _make_outcome,
 )
 
-START = datetime(2031, 6, 12, 23, 5, tzinfo=UTC)
+# A game that began an hour ago, whatever the day of the run.
+START = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
 
 
 def _pin(marks, start=START):
