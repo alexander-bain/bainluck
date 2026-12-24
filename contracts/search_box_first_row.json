@@ -1,0 +1,880 @@
+{
+  "about": "What each search box lists for one answer of /api/events/typeahead, in order (#1206). Everything is made up. backend/app/utils/search_box_rows.py answers these cases in backend/tests/test_search_box_rows_1206.py, and the two real boxes of the website answer them in frontend/__tests__/components/searchBoxFirstRow1206.test.tsx. The app shows the server's list as it comes.",
+  "nightly_queries": [
+    "red sox",
+    "pats",
+    "patriots",
+    "celtics",
+    "bruins",
+    "revs",
+    "yankees",
+    "niners",
+    "the open",
+    "british open",
+    "the open championship winner",
+    "masters",
+    "world cup",
+    "oscars",
+    "grammys",
+    "emmys",
+    "golf",
+    "super bowl",
+    "world series",
+    "2026 nba champion",
+    "election",
+    "president",
+    "rate cut",
+    "fed",
+    "recession",
+    "inflation",
+    "best picture",
+    "openai",
+    "iphone",
+    "spacex",
+    "ipo",
+    "apple",
+    "ai",
+    "wwe"
+  ],
+  "cases": [
+    {
+      "name": "only the wide box puts the team that the words name in front of a market",
+      "query": "harbor",
+      "answer": {
+        "query": "harbor",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          },
+          {
+            "type": "team",
+            "text": "Harbor Bears",
+            "team_slug": "harbor-bears",
+            "sport_key": "icehockey_nhl",
+            "query_names_team": true
+          },
+          {
+            "type": "team",
+            "text": "Larkmoor Gulls",
+            "team_slug": "larkmoor-gulls",
+            "sport_key": "icehockey_nhl",
+            "query_names_team": false
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner",
+          "Harbor Bears",
+          "Larkmoor Gulls"
+        ],
+        "phone website": [
+          "Harbor Cup winner",
+          "Harbor Bears",
+          "Larkmoor Gulls"
+        ],
+        "wide website": [
+          "Harbor Bears",
+          "Harbor Cup winner",
+          "Larkmoor Gulls"
+        ]
+      }
+    },
+    {
+      "name": "a published collection stands in front on the website, and behind the named team in the wide box",
+      "query": "harbor",
+      "answer": {
+        "query": "harbor",
+        "suggestions": [
+          {
+            "type": "team",
+            "text": "Harbor Bears",
+            "team_slug": "harbor-bears",
+            "sport_key": "icehockey_nhl",
+            "query_names_team": true
+          },
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          }
+        ],
+        "collections": [
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "harbor-week-3",
+            "name": "Harbor week 3",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "harbor-week-3",
+              "web": "/containers/harbor-week-3",
+              "api": "/api/containers/harbor-week-3"
+            }
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Bears",
+          "Harbor Cup winner"
+        ],
+        "phone website": [
+          "Harbor week 3",
+          "Harbor Bears",
+          "Harbor Cup winner"
+        ],
+        "wide website": [
+          "Harbor Bears",
+          "Harbor week 3",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "two collections keep their order",
+      "query": "cup",
+      "answer": {
+        "query": "cup",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          }
+        ],
+        "collections": [
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "cup-week-4",
+            "name": "Cup week 4",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "cup-week-4",
+              "web": "/containers/cup-week-4",
+              "api": "/api/containers/cup-week-4"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "cup-week-3",
+            "name": "Cup week 3",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "cup-week-3",
+              "web": "/containers/cup-week-3",
+              "api": "/api/containers/cup-week-3"
+            }
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner"
+        ],
+        "phone website": [
+          "Cup week 4",
+          "Cup week 3",
+          "Harbor Cup winner"
+        ],
+        "wide website": [
+          "Cup week 4",
+          "Cup week 3",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "a row that leads to the same collection page is drawn once",
+      "query": "cup",
+      "answer": {
+        "query": "cup",
+        "suggestions": [
+          {
+            "type": "hub",
+            "text": "The Cup",
+            "href": "/containers/cup-week-3"
+          },
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          }
+        ],
+        "collections": [
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "machinery-cup-week-3",
+            "name": "Cup week 3",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "machinery-cup-week-3",
+              "web": "/containers/cup-week-3",
+              "api": "/api/containers/machinery-cup-week-3"
+            }
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "The Cup",
+          "Harbor Cup winner"
+        ],
+        "phone website": [
+          "Cup week 3",
+          "Harbor Cup winner"
+        ],
+        "wide website": [
+          "Cup week 3",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "collections that the website draws",
+      "query": "cup",
+      "answer": {
+        "query": "cup",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          }
+        ],
+        "collections": [
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "machinery-old-one",
+            "name": "Old address, own slug",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "machinery-old-one",
+              "web": "/collections/machinery-old-one",
+              "api": "/api/containers/machinery-old-one"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "machinery-old-two",
+            "name": "Old address, public slug",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "machinery-old-two",
+              "web": "/collections/old-two",
+              "api": "/api/containers/machinery-old-two"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "says-members",
+            "name": "Says that it has members",
+            "game_count": 0,
+            "question_count": 0,
+            "destination": {
+              "kind": "container",
+              "slug": "says-members",
+              "web": "/containers/says-members",
+              "api": "/api/containers/says-members"
+            },
+            "has_members": true
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "spaces",
+            "name": "  Spaces around the name ",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "spaces",
+              "web": "/containers/spaces",
+              "api": "/api/containers/spaces"
+            }
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner"
+        ],
+        "phone website": [
+          "Old address, own slug",
+          "Old address, public slug",
+          "Says that it has members",
+          "Spaces around the name",
+          "Harbor Cup winner"
+        ],
+        "wide website": [
+          "Old address, own slug",
+          "Old address, public slug",
+          "Says that it has members",
+          "Spaces around the name",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "collections that the website does not draw",
+      "query": "cup",
+      "answer": {
+        "query": "cup",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          }
+        ],
+        "collections": [
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "withdrawn",
+            "slug": "withdrawn",
+            "name": "Withdrawn",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "withdrawn",
+              "web": "/containers/withdrawn",
+              "api": "/api/containers/withdrawn"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "no-members",
+            "name": "No members",
+            "game_count": 0,
+            "question_count": 0,
+            "destination": {
+              "kind": "container",
+              "slug": "no-members",
+              "web": "/containers/no-members",
+              "api": "/api/containers/no-members"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "counts-missing",
+            "name": "Counts missing",
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "counts-missing",
+              "web": "/containers/counts-missing",
+              "api": "/api/containers/counts-missing"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 0,
+            "revision": 2,
+            "state": "published",
+            "slug": "no-number",
+            "name": "No number",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "no-number",
+              "web": "/containers/no-number",
+              "api": "/api/containers/no-number"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "state": "published",
+            "slug": "no-revision",
+            "name": "No revision",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "no-revision",
+              "web": "/containers/no-revision",
+              "api": "/api/containers/no-revision"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "no-name",
+            "name": "  ",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "no-name",
+              "web": "/containers/no-name",
+              "api": "/api/containers/no-name"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "Bad_Slug",
+            "name": "Bad slug",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "Bad_Slug",
+              "web": "/containers/Bad_Slug",
+              "api": "/api/containers/Bad_Slug"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "another-page",
+            "name": "Another page",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "another-page",
+              "web": "/containers/elsewhere",
+              "api": "/api/containers/another-page"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "another-kind",
+            "name": "Another kind",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "market",
+              "slug": "another-kind",
+              "web": "/containers/another-kind",
+              "api": "/api/containers/another-kind"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "another-slug",
+            "name": "Another slug",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "some-other",
+              "web": "/containers/another-slug",
+              "api": "/api/containers/another-slug"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "no-destination",
+            "name": "No destination",
+            "game_count": 0,
+            "question_count": 1
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "machinery-inner",
+            "name": "Inner name in the new address",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "machinery-inner",
+              "web": "/containers/machinery-inner",
+              "api": "/api/containers/machinery-inner"
+            }
+          },
+          {
+            "type": "collection",
+            "id": 7,
+            "revision": 2,
+            "state": "published",
+            "slug": "empty-address",
+            "name": "Empty address",
+            "game_count": 0,
+            "question_count": 1,
+            "destination": {
+              "kind": "container",
+              "slug": "empty-address",
+              "web": "",
+              "api": "/api/containers/empty-address"
+            }
+          },
+          "not a card"
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner"
+        ],
+        "phone website": [
+          "Harbor Cup winner"
+        ],
+        "wide website": [
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "the server says that the words do not name this team",
+      "query": "harbor",
+      "answer": {
+        "query": "harbor",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          },
+          {
+            "type": "team",
+            "text": "Harbor Seals",
+            "team_slug": "harbor-seals",
+            "sport_key": "icehockey_nhl",
+            "query_names_team": false
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner",
+          "Harbor Seals"
+        ],
+        "phone website": [
+          "Harbor Cup winner",
+          "Harbor Seals"
+        ],
+        "wide website": [
+          "Harbor Cup winner",
+          "Harbor Seals"
+        ]
+      }
+    },
+    {
+      "name": "the server says that a nickname names the team",
+      "query": "gully",
+      "answer": {
+        "query": "gully",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          },
+          {
+            "type": "team",
+            "text": "Larkmoor Gulls",
+            "team_slug": "larkmoor-gulls",
+            "sport_key": "icehockey_nhl",
+            "query_names_team": true
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner",
+          "Larkmoor Gulls"
+        ],
+        "phone website": [
+          "Harbor Cup winner",
+          "Larkmoor Gulls"
+        ],
+        "wide website": [
+          "Larkmoor Gulls",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "without the server's word: the name starts with the words",
+      "query": "  HARBOR ",
+      "answer": {
+        "query": "  HARBOR ",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          },
+          {
+            "type": "team",
+            "text": "Harbor Bears",
+            "team_slug": "harbor-bears",
+            "sport_key": "icehockey_nhl"
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "phone website": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "wide website": [
+          "Harbor Bears",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "without the server's word: the words start with the name",
+      "query": "harbor bears tonight",
+      "answer": {
+        "query": "harbor bears tonight",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          },
+          {
+            "type": "team",
+            "text": "Harbor Bears",
+            "team_slug": "harbor-bears",
+            "sport_key": "icehockey_nhl"
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "phone website": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "wide website": [
+          "Harbor Bears",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "without the server's word: three letters inside the name",
+      "query": "bea",
+      "answer": {
+        "query": "bea",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          },
+          {
+            "type": "team",
+            "text": "Harbor Bears",
+            "team_slug": "harbor-bears",
+            "sport_key": "icehockey_nhl"
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "phone website": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "wide website": [
+          "Harbor Bears",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "without the server's word: two letters inside the name are not enough",
+      "query": "ea",
+      "answer": {
+        "query": "ea",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          },
+          {
+            "type": "team",
+            "text": "Harbor Bears",
+            "team_slug": "harbor-bears",
+            "sport_key": "icehockey_nhl"
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "phone website": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "wide website": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ]
+      }
+    },
+    {
+      "name": "without the server's word: the short name",
+      "query": "hb",
+      "answer": {
+        "query": "hb",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          },
+          {
+            "type": "team",
+            "text": "Harbor Bears",
+            "team_slug": "harbor-bears",
+            "sport_key": "icehockey_nhl",
+            "abbreviation": "HB"
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "phone website": [
+          "Harbor Cup winner",
+          "Harbor Bears"
+        ],
+        "wide website": [
+          "Harbor Bears",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "two named teams keep the server's order",
+      "query": "harbor",
+      "answer": {
+        "query": "harbor",
+        "suggestions": [
+          {
+            "type": "futures",
+            "text": "Harbor Cup winner",
+            "market_id": 41
+          },
+          {
+            "type": "team",
+            "text": "Harbor Seals",
+            "team_slug": "harbor-seals",
+            "sport_key": "icehockey_nhl"
+          },
+          {
+            "type": "team",
+            "text": "Harbor Bears",
+            "team_slug": "harbor-bears",
+            "sport_key": "icehockey_nhl"
+          }
+        ]
+      },
+      "rows": {
+        "app": [
+          "Harbor Cup winner",
+          "Harbor Seals",
+          "Harbor Bears"
+        ],
+        "phone website": [
+          "Harbor Cup winner",
+          "Harbor Seals",
+          "Harbor Bears"
+        ],
+        "wide website": [
+          "Harbor Seals",
+          "Harbor Bears",
+          "Harbor Cup winner"
+        ]
+      }
+    },
+    {
+      "name": "an empty list stays empty",
+      "query": "harbor",
+      "answer": {
+        "query": "harbor",
+        "suggestions": []
+      },
+      "rows": {
+        "app": [],
+        "phone website": [],
+        "wide website": []
+      }
+    }
+  ]
+}
