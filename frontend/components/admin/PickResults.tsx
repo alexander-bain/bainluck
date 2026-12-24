@@ -54,9 +54,10 @@ const share = (part: number, whole: number) => (whole ? `${Math.round((part / wh
 const pairs = (n: number) => (n === 1 ? "1 pair" : `${count(n)} pairs`);
 
 /** Only rounds that were really dealt are promised. Twelve cards can be too alike to make one. */
-function roundsAhead({ rounds, more }: ReadyCards): string {
+function readyToDeal({ ready, explorable, rounds, more }: ReadyCards): string {
+  const cards = `Ready to deal now: ${ready === 1 ? "1 card" : `${count(ready)} cards`}.`;
   if (rounds.length === 0) {
-    return "They do not make a practice pair and a round, so a new friend is asked to come back later.";
+    return `${cards} That is too few, or they are too alike, for a practice pair and a round. A new friend is asked to come back later.`;
   }
   const total = pairs(rounds.reduce((sum, n) => sum + n, 0));
   const words = more
@@ -64,7 +65,8 @@ function roundsAhead({ rounds, more }: ReadyCards): string {
     : rounds.length === 1
       ? `1 round to play, ${total} in all`
       : `about ${rounds.length} rounds to play, ${total} in all`;
-  return `After a practice pair, a new friend has ${words}.`;
+  const explore = `${explorable ? count(explorable) : "None"} of the cards have enough guesses to explore.`;
+  return `${cards} After a practice pair, a new friend has ${words}. ${explore}`;
 }
 
 /** What people picked, in three views: Alex, friends and family, everyone (#16556). */
@@ -108,11 +110,7 @@ export default function PickResults() {
       {view && (view.pairs === 0 ? <Nothing view={view} /> : <View view={view} />)}
       {data && (
         <p className="text-sm text-text-secondary-strong">
-          {data.cards
-            ? `Ready to deal now: ${count(data.cards.ready)} cards. ${roundsAhead(data.cards)} ${count(
-                data.cards.explorable,
-              )} of the cards have enough guesses to explore.`
-            : "How many cards are ready to deal could not be read just now."}
+          {data.cards ? readyToDeal(data.cards) : "How many cards are ready to deal could not be read just now."}
         </p>
       )}
       {data && (data.private_pairs_left_out > 0 || data.cut) && (

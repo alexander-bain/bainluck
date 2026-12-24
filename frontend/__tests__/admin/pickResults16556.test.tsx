@@ -130,14 +130,15 @@ it.each([
   [{ ready: 60, explorable: 0, rounds: [6, 6, 6, 6, 4], more: false }, "about 5 rounds to play, 28 pairs in all."],
   [{ ready: 14, explorable: 0, rounds: [6], more: false }, "1 round to play, 6 pairs in all."],
   // Twelve cards that make three pairs: one for practice, and two are no round.
-  [{ ready: 12, explorable: 0, rounds: [], more: false }, "a new friend is asked to come back later."],
-  [{ ready: 0, explorable: 0, rounds: [], more: false }, "a new friend is asked to come back later."],
+  [{ ready: 12, explorable: 0, rounds: [], more: false }, "A new friend is asked to come back later."],
+  [{ ready: 0, explorable: 0, rounds: [], more: false }, "A new friend is asked to come back later."],
 ])("promises only the rounds that can be dealt: %j", async (cards, words) => {
   (reply.json as { cards: unknown }).cards = cards;
   await open();
   expect(text()).toContain(`Ready to deal now: ${cards.ready} cards.`);
   expect(text()).toContain(words);
   expect(text().includes("rounds")).toBe(cards.rounds.length > 1);
+  expect(text().includes("to explore")).toBe(cards.rounds.length > 0);
 });
 
 it("never calls an unread count zero", async () => {
