@@ -70,7 +70,7 @@ describe("createPrincipalDebouncer", () => {
     expect(save).toHaveBeenCalledWith({ nba: 1.0 }, A);
   });
 
-  it("cancel() drops a pending save — the unmount case", () => {
+  it("cancel() drops a pending save", () => {
     const save = jest.fn();
     const debouncer = createPrincipalDebouncer<Interests>(2000);
 
@@ -79,6 +79,22 @@ describe("createPrincipalDebouncer", () => {
     jest.advanceTimersByTime(5000);
 
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it("flush() sends a pending save once and at once — the unmount case (#16633)", () => {
+    const save = jest.fn();
+    const debouncer = createPrincipalDebouncer<Interests>(2000);
+
+    debouncer.flush();
+    expect(save).not.toHaveBeenCalled();
+
+    debouncer.schedule(A, { nba: 1.0 }, save);
+    debouncer.flush();
+    debouncer.flush();
+    jest.advanceTimersByTime(5000);
+
+    expect(save.mock.calls).toEqual([[{ nba: 1.0 }, A]]);
+    expect(debouncer.pendingOwner).toBeUndefined();
   });
 
   it("signing OUT mid-debounce also cancels — an anonymous owner is a different owner", () => {

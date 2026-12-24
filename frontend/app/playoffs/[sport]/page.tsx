@@ -19,6 +19,7 @@ import {
   useEngagementTime,
 } from "@/hooks";
 import type { ApiError } from "@/lib/api";
+import { readerStamp } from "@/lib/readerClock";
 import type {
   ChampionshipGridResponse,
   ChampionshipGridTeam,
@@ -941,14 +942,7 @@ export default function PlayoffGridPage({
 function formatGridTimestamp(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return `${d.toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: false,
-    timeZone: "UTC",
-  })} UTC`;
+  return readerStamp(d, "America/Los_Angeles");
 }
 
 // ---------------------------------------------------------------------------

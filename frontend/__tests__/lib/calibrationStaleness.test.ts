@@ -427,7 +427,7 @@ describe("stalenessDriftClause", () => {
     // CAL-P069's find: six unmeasurable units published as `units_drifted: 0`.
     // A partial count presented as a whole one is that failure with extra steps.
     expect(stalenessDriftClause(notice({ units_drifted: 115, units_banked: 128, units_drift_unknown: 6 }))).toContain(
-      "(6 more couldn't be checked)",
+      "(6 more couldn't be read)",
     );
   });
 
@@ -449,7 +449,7 @@ describe("stalenessDriftClause", () => {
     // `frozen_over_drift` can still be true with 0 drifted when units are
     // unknown, which is exactly the case worth printing.
     expect(stalenessDriftClause(notice({ units_drifted: 0, units_banked: 128, units_drift_unknown: 4 }))).toBe(
-      "0 of 128 units have drifted since (4 more couldn't be checked)",
+      "0 of 128 units have drifted since (4 more couldn't be read)",
     );
   });
 });

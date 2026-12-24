@@ -4885,6 +4885,7 @@ def is_candidate_load_statement_timeout(exc: BaseException) -> bool:
 
 DAILY_WRITER_POOL_LIMIT = 1500
 DAILY_WRITER_PER_KIND_LIMIT = 40
+OUTCOME_LOAD_CHUNK_SIZE = 100
 
 
 async def load_candidate_markets_for_writer(
@@ -5086,22 +5087,38 @@ async def load_candidate_markets_for_writer(
         rk = _row_kind_label(r)
         pulled_by_kind[rk] = pulled_by_kind.get(rk, 0) + 1
 
-    market_ids = [int(r.id) for r in rows]
-    outcome_rows = (
-        await db.execute(
+    subject_ok_rows: list[Any] = []
+    for r in rows:
+        mid = int(r.id)
+        if is_disallowed_daily_subject(
+            str(r.name or ""),
+            category=f"{getattr(r, 'llm_sport_category', '') or ''} {getattr(r, 'category', '') or ''}",
+            skip_category_label=(mid in fun_ids),
+        ):
+            continue
+        subject_ok_rows.append(r)
+
+    survived_subject = len(subject_ok_rows)
+    market_ids = [int(r.id) for r in subject_ok_rows]
+    # Keep each IN-list small so Postgres stays on Index Scan ix_futures_outcomes_market_id
+    # instead of choosing a >500k-row BitmapAnd scan over ix_futures_outcomes_last_updated.
+    outcome_rows: list[Any] = []
+    chunk_size = max(1, int(OUTCOME_LOAD_CHUNK_SIZE))
+    for start in range(0, len(market_ids), chunk_size):
+        chunk_ids = market_ids[start : start + chunk_size]
+        chunk_res = await db.execute(
             select(
                 FuturesOutcome.market_id,
                 FuturesOutcome.name,
                 FuturesOutcome.current_probability,
                 FuturesOutcome.last_updated,
-            )
-            .where(
-                FuturesOutcome.market_id.in_(market_ids),
+            ).where(
+                FuturesOutcome.market_id.in_(chunk_ids),
                 FuturesOutcome.last_updated >= fresh_cutoff,
                 FuturesOutcome.current_probability.is_not(None),
             )
         )
-    ).all()
+        outcome_rows.extend(chunk_res.all())
 
     by_market: dict[int, list[dict[str, Any]]] = {}
     for o in outcome_rows:
@@ -5118,21 +5135,13 @@ async def load_candidate_markets_for_writer(
             {"outcome_name": oname, "pct": int(round(prob * 100))}
         )
 
-    survived_subject = 0
     survived_outcomes = 0
     survived_horizon = 0
     pre_by_topic_kind: dict[str, dict[str, list[tuple[Any, list[dict[str, Any]]]]]] = {
         t: {} for t in ALLOWED_TOPICS
     }
-    for r in rows:
+    for r in subject_ok_rows:
         mid = int(r.id)
-        if is_disallowed_daily_subject(
-            str(r.name or ""),
-            category=f"{getattr(r, 'llm_sport_category', '') or ''} {getattr(r, 'category', '') or ''}",
-            skip_category_label=(mid in fun_ids),
-        ):
-            continue
-        survived_subject += 1
         outs = by_market.get(mid) or []
         if not outs:
             continue

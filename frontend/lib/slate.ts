@@ -22,6 +22,7 @@
  */
 
 import type { SlateLinescore } from "./linescore";
+import { withReaderZone } from "@/lib/readerClock";
 
 /**
  * `unpriced` is NOT a fourth flavour of stale (UX-P142).
@@ -504,7 +505,7 @@ export function moveDirection(move: number | null): "up" | "down" | "flat" {
 export function matchTime(scheduled: string): string {
   const at = new Date(scheduled);
   if (Number.isNaN(at.getTime())) return scheduled;
-  return at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return withReaderZone(at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), at);
 }
 
 /** Calendar-day key in the VIEWER's timezone — "today" is about the reader. */

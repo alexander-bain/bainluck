@@ -958,7 +958,8 @@ export interface LiveOddsResponse {
 // Futures/Outrights types
 /** #698 — `app/utils/settlement_display.py`; `basis` names stored evidence, never a venue conclusion. */
 export interface SettlementDisplay {
-  verdict: "won" | "lost" | "unknown";
+  /** `void` (#12656): the venue settled the whole market and named no winner. */
+  verdict: "won" | "lost" | "unknown" | "void";
   basis: string;
 }
 
@@ -1835,6 +1836,12 @@ export interface FeedEventData {
    * see `finishedEventMaxAgeHours` for why it must never read as the long one.
    */
   discover_marquee_final?: boolean | null;
+  /**
+   * #14727 (267: A) — `true` on a game from a league few people follow, stamped
+   * by `/api/feed?mode=sports` for the whole-list view only. Present-only: absent
+   * means "draw it like any game", which is what every other request serves.
+   */
+  sports_all_tucked?: boolean;
   status: EventStatus;
   home_score: number | null;
   away_score: number | null;
@@ -1982,6 +1989,8 @@ export interface FeedFuturesOutcome {
    * probability order. Optional only for a payload from a pre-#2088 backend.
    */
   rendered_percent?: number | null;
+  /** #11920 / #12581: the sources the server says this number came from. */
+  source_mark?: SourceMark;
 }
 
 export interface FeedFuturesData {

@@ -32,7 +32,7 @@ export default function ResultsMoreWaysPanel() {
             href={way.href}
             className={WAY_LINK}
             data-testid={`results-way-${way.door}`}
-            onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: true })}
+            onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: true }, "more_ways")}
           >
             <span className="block text-sm font-black text-text-primary">{way.title}</span>
             <span className="mt-1 block text-xs leading-snug text-text-primary">{way.line}</span>

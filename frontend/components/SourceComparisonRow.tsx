@@ -87,7 +87,7 @@ export default function SourceComparisonRow({
           colSpan={4}
           data-testid="calibration-provider-no-data"
         >
-          No outcomes in this cohort &mdash; see &ldquo;{toggleLabel}&rdquo;.
+          No outcomes in this group &mdash; see &ldquo;{toggleLabel}&rdquo;.
         </td>
       ) : row.state === "censored" ? (
         /* #6211. The outcome COUNT is kept in its own column — 36 is a real

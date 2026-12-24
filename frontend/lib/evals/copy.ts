@@ -365,7 +365,7 @@ export const STORY_COPY = {
     step: "Step one",
     title: "Where the numbers come from",
     paragraphs: [
-      "Bain Luck does not invent its own odds. We read them from betting sites, prediction markets where people put real money behind their views, and a few sports forecasters.",
+      "Bain Luck does not invent its own odds. We read them from odds sites, prediction markets where people put real money behind their views, and a few sports forecasters.",
       "Every site uses its own shorthand, so we turn each one into a simple chance out of a hundred that anyone can read.",
     ],
   },
@@ -381,7 +381,7 @@ export const STORY_COPY = {
     step: "Step three",
     title: "One number instead of many",
     paragraphs: [
-      "When several sources cover the same outcome, we merge them into one probability. Before a game, betting sites count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match betting sites and fresher reads count more.",
+      "When several sources cover the same outcome, we merge them into one probability. Before a game, odds sites count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match odds sites and fresher reads count more.",
       "When three or more sources agree on covering an outcome, no single one can take over. We check every source's accuracy side by side on the live record below (alongside all measured outcomes pooled together), while scoring the merged multi-source number head-to-head on the exact same games is queued next.",
     ],
   },
@@ -389,7 +389,7 @@ export const STORY_COPY = {
     step: "Step four",
     title: "Finding and pairing markets worth playing",
     paragraphs: [
-      "Some markets are much more fun to read and guess on than others, and some separate markets become far sharper when paired side by side. Blind grading rounds and head-to-head play in Taste Arena let real people judge cards without knowing which idea made them, keeping Great and Keep grades distinct.",
+      "Some markets are much more fun to read and guess on than others, and some separate markets become far stronger when paired side by side. Blind grading rounds and head-to-head play in Taste Arena let real people judge cards without knowing which idea made them, keeping Great and Keep grades distinct.",
       "Grouped rounds are compared against separate matched and shuffled pairing groups. On a checked subset of paired cards where both parts were graded separately, we also check whether the pair beat its strongest single part.",
     ],
   },
@@ -419,11 +419,11 @@ export const STORY_COPY = {
     ],
   },
   exampleLabel: "For example",
-  exampleBetting: "A betting site",
+  exampleBetting: "An odds site",
   exampleMarket: "A prediction market",
   exampleUs: "On Bain Luck",
   exampleAriaBefore: "For example, odds of",
-  exampleAriaMiddle: "on a betting site and a share costing",
+  exampleAriaMiddle: "on an odds site and a share costing",
   exampleAriaCents: "cents",
   exampleAriaAfter: "on a prediction market both mean a chance of",
   recordLead:
@@ -683,7 +683,7 @@ export const LIBRARY_COPY = {
   detail:
     "Most of these tests check a simplified copy of a decision the site makes, not the site's own code. The answer key is the exception: it runs real markets through the real matcher.",
   recordedBefore: "Results as recorded on",
-  inventoryBefore: "Check list and case counts checked on",
+  inventoryBefore: "Check list and case counts as of",
   recordedAt: "on code version",
   checksIn: "checks in",
   families: "families.",
@@ -1089,12 +1089,12 @@ export const COMBINATIONS_COPY = {
     freshVsArchivedCombosHeading: "Fresh versus archived (model and matched controls)",
     freshLabelControls: "Fresh post-archive (matched controls)",
     archivedLabelControls: "Archived (matched controls)",
-    colCohortSize: "Cohort size",
+    colCohortSize: "Group size",
     noObservations: "No observations",
     freshnessAddendumLabel: "Wave six freshness addendum",
     freshnessPendingNote:
       "Prior-prediction wording for wave six is a reported claim pending independent verification of the original forecast and first display.",
-    colCohort: "Cohort",
+    colCohort: "Group",
     freshLabel: "Fresh post-archive",
     archivedLabel: "Archived",
     statFreshVsRandomGreat: "Fresh versus random picks (Great, one-sided p)",
@@ -1161,7 +1161,7 @@ export const COMBINATIONS_COPY = {
     comboControlNote:
       "The matched controls carried no rubric score and defaulted to zero in the all-card separation score; one received a Great grade. Wave seven B's model-only separation rests on one Great combination among forty model combinations.",
     exactAddendumLabel: "Wave seven B exact-match addendum",
-    freshVsArchivedCombosHeading: "Fresh versus archived (exact cohort split)",
+    freshVsArchivedCombosHeading: "Fresh versus archived (exact group split)",
     freshModelLabel: "Fresh post-archive (model)",
     archivedModelLabel: "Archived (model)",
     freshControlLabel: "Fresh post-archive (matched controls)",

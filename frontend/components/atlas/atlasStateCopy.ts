@@ -1,6 +1,7 @@
 'use client';
 
 import { formatDeclaredOrInstantDate, isDeclaredCalendarDay } from '@/lib/gameTimeLabel';
+import { withReaderZone } from '@/lib/readerClock';
 
 /**
  * Shared state wording and formatting helpers for the event-page and futures-page
@@ -178,31 +179,16 @@ export function formatAtlasTimestampLocal(
   const date = parseIsoForPT(trimmed);
   if (!date) return null;
   const includeSeconds = options?.includeSeconds ?? false;
-  const resolvedTz =
-    options?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const tzOpt = options?.timeZone ? { timeZone: options.timeZone } : {};
-  if (resolvedTz === 'America/Los_Angeles') {
-    const formatted = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/Los_Angeles',
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      ...(includeSeconds ? { second: '2-digit' } : {}),
-    }).format(date);
-    return `${formatted} PT`;
-  }
-  return new Intl.DateTimeFormat('en-US', {
-    ...tzOpt,
+  const formatted = new Intl.DateTimeFormat('en-US', {
+    ...(options?.timeZone ? { timeZone: options.timeZone } : {}),
     month: 'short',
     day: 'numeric',
     year: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
     ...(includeSeconds ? { second: '2-digit' } : {}),
-    timeZoneName: 'short',
   }).format(date);
+  return withReaderZone(formatted, date, options?.timeZone);
 }
 
 /**

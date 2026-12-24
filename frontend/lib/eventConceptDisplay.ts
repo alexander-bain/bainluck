@@ -5,6 +5,7 @@
 import { renderedOutcomeRowPercents } from "./renderedPercent";
 import { isSettlementPoint, splitSettlementPoints } from "./chartSettlementPoints";
 import { espnTeamLogoByName } from "./images";
+import { withReaderZone } from "@/lib/readerClock";
 import type {
   CompetitionEdition,
   EventConceptCompetitor,
@@ -488,11 +489,11 @@ export function matchupKickoffLabel(
   const dt = new Date(t);
   const days = Math.floor(diffMs / (24 * 3600 * 1000));
   if (days < 7) {
-    return dt.toLocaleDateString("en-US", {
+    return withReaderZone(dt.toLocaleDateString("en-US", {
       weekday: "short",
       hour: "numeric",
       minute: "2-digit",
-    });
+    }), dt);
   }
   return dt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }

@@ -1,6 +1,8 @@
+import { withReaderZone } from "@/lib/readerClock";
+
 /**
  * Standard "As of" timestamp formatter (Ruling 198-B, Wording Sweep #12759, #13203):
- * - Same calendar day as `now`: `"As of 1:29 PM"`
+ * - Same calendar day as `now`: `"As of 1:29 PM PT"` (the reader's own zone, named: #14670)
  * - Older day in the same year: `"As of Nov 13"`
  * - Different calendar year: `"As of Nov 13, 2025"`
  *
@@ -62,7 +64,7 @@ export function formatAsOfStamp(
       minute: "2-digit",
       ...(timeZone ? { timeZone } : {}),
     });
-    return `As of ${timeFmt.format(at)}`;
+    return `As of ${withReaderZone(timeFmt.format(at), at, timeZone)}`;
   }
 
   if (sameYear) {

@@ -494,6 +494,22 @@ READ_SIDE_CONSUMERS = {
         "price that the API keeps returning would age into this branch and be "
         "zeroed. PRE-EXISTING and unaudited until Q482 widened the scan."
     ),
+    "app/tasks/backfill_winners.py": (
+        "MARK AGE — #6564's days of asking again. When Polymarket says a match "
+        "was called off, `_record_no_winner` writes the no-result mark and "
+        "`last_updated = NOW()` in one statement, and the stuck query asks the "
+        "venue about that leg again while the stamp is under "
+        "`_VOID_RECHECK_DAYS` old, so a winner stated late still lands. The "
+        "stamp is read as 'when was this mark written'. A leg that carries the "
+        "mark is never marked again, so a second 'called off' writes nothing "
+        "and does not start the days over (`test_what_is_asked_again` drives "
+        "this on real PostgreSQL). Under option 1 the stamp would stay at the "
+        "mark, which is this very reading, so option 1 does not invert it. "
+        "Under today's touch-stamp a poll that still writes the leg keeps the "
+        "days from ending: one more look at the venue per pass, never a wrong "
+        "number. The gate only picks the rows to ask about; what is written "
+        "after that is the venue's own answer."
+    ),
     "app/tasks/futures_price_refresh.py": (
         "POLLER ALIVE — #12633's selectors and remaining-stale count now require "
         "the same recent observation beside a recent chart point before "

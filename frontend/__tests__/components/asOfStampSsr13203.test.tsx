@@ -47,11 +47,11 @@ describe("#13203: AsOfStamp never bakes server UTC clock into SSR HTML", () => {
     // 2026-11-20T15:04:00Z is 3:04 PM UTC and 7:04 AM Pacific
     const nowSameDay = new Date("2026-11-20T15:04:30Z");
     expect(formatAsOfStamp("2026-11-20T15:04:00Z", nowSameDay, "UTC")).toBe(
-      "As of 3:04 PM",
+      "As of 3:04 PM UTC",
     );
     expect(
       formatAsOfStamp("2026-11-20T15:04:00Z", nowSameDay, "America/Los_Angeles"),
-    ).toBe("As of 7:04 AM");
+    ).toBe("As of 7:04 AM PT");
 
     // Late Pacific afternoon crossing UTC midnight:
     // 2026-11-20T23:00:00Z (3:00 PM PT Nov 20) vs 2026-11-21T01:30:00Z (5:30 PM PT Nov 20)
@@ -63,7 +63,7 @@ describe("#13203: AsOfStamp never bakes server UTC clock into SSR HTML", () => {
         pacificEveningNow,
         "America/Los_Angeles",
       ),
-    ).toBe("As of 3:00 PM");
+    ).toBe("As of 3:00 PM PT");
     expect(formatAsOfStamp("2026-11-20T23:00:00Z", pacificEveningNow, "UTC")).toBe(
       "As of Nov 20",
     );
@@ -109,7 +109,7 @@ describe("#13203: AsOfStamp never bakes server UTC clock into SSR HTML", () => {
       );
     });
 
-    expect(container.textContent).toContain("As of 7:04 AM");
+    expect(container.textContent).toContain("As of 7:04 AM PT");
     expect(container.textContent).not.toContain("3:04 PM");
     expect(errors.filter((e) => /hydrat/i.test(e))).toHaveLength(0);
 
@@ -202,7 +202,7 @@ describe("#13203: AsOfStamp never bakes server UTC clock into SSR HTML", () => {
         '[data-collection-more-set="machinery-oscars-best-picture"]',
       );
       expect(moreSetRow).not.toBeNull();
-      expect(moreSetRow?.textContent).toContain("As of 7:04 AM");
+      expect(moreSetRow?.textContent).toContain("As of 7:04 AM PT");
       expect(moreSetRow?.textContent).not.toContain("3:04 PM");
       expect(errors.filter((e) => /hydrat/i.test(e))).toHaveLength(0);
 
