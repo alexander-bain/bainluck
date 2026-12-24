@@ -19,6 +19,7 @@ import inspect
 import logging
 import random
 import time
+from dataclasses import replace
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -429,13 +430,38 @@ async def test_a_link_never_lowers_or_raises_anybody_above_a_reader(client, worl
 
 
 @pytest.mark.asyncio
-async def test_a_paid_helper_lands_on_the_paid_page_until_they_open_a_link(
+async def test_a_paid_helper_gets_an_unpaid_round_only_by_a_link_however_often(
     client, world
 ):
-    page = (await post(client, "round", who="helper")).json()
-    assert page["helper"] is True and "round" not in page
+    async def plain_visit():
+        return (await post(client, "round", who="helper")).json()
+
+    paid_page = {"helper": True, "owner": False}
+    assert await plain_visit() == paid_page
     assert world.documents == {}, "a helper was given an unpaid round unawares"
-    assert len((await join(client, "helper"))["round"]["pairs"]) == 6
+
+    page = await join(client, "helper")
+    pairs = page["round"]["pairs"]
+    assert page["helper"] is True and len(pairs) == 6
+    # Half way, a plain visit is still a plain visit, and the link goes on where they were.
+    await play_pair(client, "helper", pairs[0], VERDICTS[0])
+    assert await plain_visit() == paid_page
+    assert (await join(client, "helper"))["round"]["id"] == page["round"]["id"]
+
+    for pair, verdict in list(zip(pairs, VERDICTS, strict=True))[1:]:
+        await play_pair(client, "helper", pair, verdict)
+    assert await plain_visit() == paid_page, "a second unpaid round without a link"
+    assert (await join(client, "helper"))["round"]["number"] == 2
+    assert world.level("helper") == "labeler"
+
+
+@pytest.mark.asyncio
+async def test_everybody_else_goes_on_playing_without_the_link(client, world):
+    for who in ("mom", "boss", "owner"):
+        await join(client, who)
+        await play_round(client, who)
+        page = (await post(client, "round", who=who)).json()
+        assert page["helper"] is False and page["round"]["number"] == 2, who
 
 
 @pytest.mark.asyncio
@@ -647,15 +673,123 @@ async def test_rounds_that_cannot_be_read_are_never_a_fresh_start(client, world)
         await rounds.load_state(Session(world), IDS["mom"])
 
 
+def alike(few: int, many: int) -> list[rules.PoolCard]:
+    """``few`` cards near 30% and ``many`` near 50%. Only one of each makes a pair."""
+    pool = []
+    for n in range(1, few + many + 1):
+        percent = 29 + n % 3 if n <= few else 48 + n % 5
+        card = {
+            "market_id": n,
+            "title": f"Will invented town {n} get its bridge?",
+            "kind": rules.YES_NO,
+            "options": rules.yes_no_options(percent),
+            "category": "culture",
+            "llm_sport_category": "culture",
+            "image_url": None,
+            "resolution_date": None,
+        }
+        profile = {
+            "topic": ("entertainment", "tech", "culture")[n % 3],
+            "geography": "us",
+            "story_key": f"story:town-{n}",
+            "entities": [{"name": f"invented town {n}"}],
+            "stakes": 3,
+            "breadth": 5,
+            "oddity": 4,
+            "junk_flags": [],
+        }
+        leg = rules.make_leg(card, profile, volume_24h=1000)
+        pool.append(rules.PoolCard(card, leg))
+    return pool
+
+
+@pytest.fixture
+def deal_from(monkeypatch, world):
+    """Changes the cards that everybody is dealt from, as a new reading of them would."""
+
+    def change(pool: list[rules.PoolCard]) -> None:
+        world.live = {entry.market_id: entry.card for entry in pool}
+        monkeypatch.setattr(rounds, "_pool", (time.monotonic(), pool))
+
+    return change
+
+
 @pytest.mark.asyncio
-async def test_no_cards_at_all_is_our_fault_and_never_you_have_played_them_all(
-    client, world, monkeypatch
+@pytest.mark.parametrize("few, many", [(0, 0), (0, 40), (3, 9)])
+async def test_nobody_practices_or_signs_in_for_a_round_that_cannot_follow(
+    client, world, deal_from, few, many
 ):
-    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), []))
-    for path, who in (("open", None), ("join", "mom")):
-        res = await post(client, path, {"token": CODE}, who)
-        assert res.status_code == 503, res.text
-        assert "no_cards" not in res.text
+    # Three pairs can be made of the last pool. Practice takes one, and two are no round.
+    deal_from(alike(few, many))
+    res = await post(client, "open", {"token": CODE})
+    assert (res.status_code, res.json()) == (200, {"no_cards": "too_few"})
+    assert await rounds.cards_ready() == {
+        "ready": few + many,
+        "explorable": 0,
+        "rounds": [],
+        "more": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_seven_pairs_are_one_practice_and_one_whole_round(
+    client, world, deal_from
+):
+    deal_from(alike(130, 130))
+    ready = await rounds.cards_ready()
+    assert (ready["rounds"], ready["more"]) == ([6] * 10, True)
+    deal_from(alike(7, 7))
+    ready = await rounds.cards_ready()
+    assert (ready["rounds"], ready["more"]) == ([6], False)
+    practice = (await post(client, "open", {"token": CODE})).json()
+    seen = [practice[side]["market_id"] for side in "ab"]
+    for who in ("mom", "cousin"):
+        pairs = (await join(client, who, seen=seen))["round"]["pairs"]
+        assert len(pairs) == 6
+        assert not {p[s]["market_id"] for p in pairs for s in "ab"} & set(seen)
+
+
+@pytest.mark.asyncio
+async def test_too_few_cards_is_never_you_have_played_them_all(
+    client, world, deal_from
+):
+    # There were enough at practice. By the time mom has signed in there are not.
+    deal_from(alike(3, 9))
+    page = await join(client, "mom", seen=[1, 4])
+    assert page["round"] is None and page["no_cards"] == "too_few"
+    assert world.level("mom") == "friend", "she is in, and can come back"
+    assert world.rows() == []
+
+    # She has met two of the eight near 30%, so this is one round and no more.
+    deal_from(alike(8, 8))
+    await play_round(client, "mom")
+    page = (await post(client, "round", who="mom")).json()
+    assert page["round"] is None and page["no_cards"] == "played"
+    # Then the good ones close, and what is left would not do for anybody.
+    deal_from(alike(0, 40))
+    page = (await post(client, "round", who="mom")).json()
+    assert page["round"] is None and page["no_cards"] == "too_few"
+
+
+@pytest.mark.asyncio
+async def test_a_practice_card_does_not_come_back_from_a_second_venue(
+    client, world, deal_from
+):
+    pool = alike(8, 8)
+    copies = [
+        rules.PoolCard(
+            {**entry.card, "market_id": 100 + entry.market_id},
+            replace(entry.leg, market_id=str(100 + entry.market_id)),
+        )
+        for entry in pool
+    ]
+    deal_from(pool + copies)
+    practice = (await post(client, "open", {"token": CODE})).json()
+    titles = {practice[side]["title"] for side in "ab"}
+    for who in ("mom", "cousin", "stranger"):
+        seen = [practice[side]["market_id"] for side in "ab"]
+        pairs = (await join(client, who, seen=seen))["round"]["pairs"]
+        assert not {p[s]["title"] for p in pairs for s in "ab"} & titles, who
 
 
 @pytest.mark.asyncio
@@ -704,7 +838,7 @@ async def test_no_card_comes_back_until_every_good_one_is_played(client, world):
         for pair, verdict in zip(page["round"]["pairs"], VERDICTS, strict=False):
             await play_pair(client, "mom", pair, verdict)
     assert len(dealt) == len(set(dealt)) > 40
-    assert page["round"] is None and page["no_cards"] is True
+    assert page["round"] is None and page["no_cards"] == "played"
 
 
 def test_the_code_of_a_link_reaches_no_error_report():

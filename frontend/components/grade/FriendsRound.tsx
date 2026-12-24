@@ -36,18 +36,31 @@ export default function FriendsRound() {
   const round = useFriendsRound();
   return (
     <div className="mx-auto w-full max-w-[27rem] pb-8 md:max-w-3xl md:pt-4">
+      {/* First, so a paid helper reads it before spending any time here. */}
+      {round.otherPage === "helper" && (
+        <p className="mb-1 flex items-center justify-between gap-3 border-b border-surface-border text-sm text-text-secondary-strong">
+          Just for fun, not paid.
+          <OtherPageLink>Go to your paid page</OtherPageLink>
+        </p>
+      )}
       <CurrentScreen round={round} />
-      {round.owner && (
+      {round.otherPage === "owner" && (
         <p className="mt-10 text-center text-sm">
-          <Link
-            href="/grade/arena"
-            className="inline-flex min-h-[44px] items-center font-semibold text-kit-accent underline underline-offset-4"
-          >
-            Your own sets
-          </Link>
+          <OtherPageLink>Your own sets</OtherPageLink>
         </p>
       )}
     </div>
+  );
+}
+
+function OtherPageLink({ children }: { children: string }) {
+  return (
+    <Link
+      href="/grade/arena"
+      className="inline-flex min-h-[44px] items-center font-semibold text-kit-accent underline underline-offset-4"
+    >
+      {children}
+    </Link>
   );
 }
 
@@ -130,8 +143,13 @@ function CurrentScreen({ round }: { round: Round }) {
       return <Done result={screen.result} round={round} />;
     case "no_cards":
       return (
-        <Message title="You have played them all" face>
-          <p>That was every good card we have right now. New ones come in every day.</p>
+        <Message title={screen.why === "played" ? "You have played them all" : "Not enough cards right now"} face>
+          <p>
+            {screen.why === "played"
+              ? "That was every good pair we have right now. "
+              : "We do not have enough good ones for a round just now. "}
+            New ones come in every day, so {screen.byLink ? "open your link again" : "come back"} tomorrow.
+          </p>
           <Link href="/" className={PRIMARY}>
             See what the world thinks
           </Link>

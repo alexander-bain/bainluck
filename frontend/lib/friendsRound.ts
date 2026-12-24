@@ -60,18 +60,23 @@ export interface RoundResult {
   line: string;
 }
 
+/** Why there is no round: too few good cards for anybody, or this person has played them. */
+export type NoCards = "too_few" | "played";
+
 export interface RoundPage {
-  /** A paid helper who has no link. Their page is the one that pays. */
+  /** A paid helper. With no round here either, their page is the one that pays. */
   helper?: boolean;
   /** The owner, whose private sets live on another page. */
   owner?: boolean;
-  /** This person has been dealt every good card there is right now. */
-  no_cards?: boolean;
+  no_cards?: NoCards;
   streak?: number;
   round?: { id: string; number: number; pairs: RoundPair[]; result: RoundResult | null } | null;
 }
 
 export type WarmUpPair = Record<Side, RoundCard>;
+
+/** The pair to practice on, or word that no round could follow it. */
+export type Opened = WarmUpPair | { no_cards: NoCards };
 
 /** What went wrong, with the server's code so a screen can tell the cases apart. */
 export class RoundError extends Error {
@@ -115,7 +120,7 @@ async function send<T>(path: string, body: unknown, token?: string | null): Prom
 const BASE = "/api/auth/friends";
 
 // A link's code is sent as `token`, a name the server's error reporter always removes.
-export const openLink = (code: string) => send<WarmUpPair>(`${BASE}/open`, { token: code });
+export const openLink = (code: string) => send<Opened>(`${BASE}/open`, { token: code });
 
 export const answerWarmUp = (code: string, pair: WarmUpPair, picks: Record<Side, string>) =>
   send<Answers>(`${BASE}/warm-up`, {

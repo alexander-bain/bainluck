@@ -94,13 +94,16 @@ function server({ path, body, token }: Call): Reply {
     return ok({ a: answered(picks.a.option), b: answered(picks.b.option) });
   }
   if (!token) return no(401, "Sign in first.");
+  const helper = token === "token-of-helper";
   if (path === "join") {
     if (!linkIsOn) return no(410, "This link does not work.");
     joined = true;
-    return ok(round);
+    return ok({ ...round, helper });
   }
-  if (!joined) return no(403, "Open the link you were sent to play.");
-  if (path === "round") return ok(round);
+  // A paid helper is let in by their level, and gets a round only by a link.
+  if (path === "round" && helper) return ok({ owner: false, helper });
+  if (!joined && !helper) return no(403, "Open the link you were sent to play.");
+  if (path === "round") return ok({ ...round, helper });
   const pairs = round.round!.pairs;
   const pair = pairs.find((p) => p.id === body.pair_id)!;
   if (path === "guesses") {
@@ -296,24 +299,97 @@ it.each([
   round.owner = owner;
   await open();
   expect(host.querySelectorAll('a[href="/grade/arena"]')).toHaveLength(links);
+  expect(text()).not.toContain("paid");
 });
 
-it("sends a paid helper with no link to the page that pays, and plays a round with one", async () => {
+it("takes a signed-out owner's link to his sets off the page", async () => {
+  signedIn();
+  joined = true;
+  round.owner = true;
+  await open();
+  mockUser = null;
+  mockToken = null;
+  window.localStorage.clear();
+  await act(async () => root.render(<FriendsRound />));
+  await settle();
+  expect(text()).toContain("This page opens with a link");
+  expect(host.querySelectorAll('a[href="/grade/arena"]')).toHaveLength(0);
+});
+
+describe("a paid helper", () => {
   const leave = jest.fn();
   function Probe() {
     return <p>{useFriendsRound(leave).screen.at}</p>;
   }
-  signedIn("helper");
-  joined = true;
-  for (const hash of ["", `#invite=${CODE}`]) {
+  /** Arriving anew in this tab, as a reload or a second visit does. */
+  const arrive = async (hash: string) => {
+    await act(async () => root.unmount());
+    root = createRoot(host);
     window.history.replaceState(null, "", `/grade${hash}`);
-    next.round = ok({ helper: true, owner: false });
-    await act(async () => root.render(<Probe key={hash} />));
+    await act(async () => root.render(<Probe />));
     await settle();
-  }
-  expect(leave.mock.calls).toEqual([["/grade/arena"]]);
-  expect(paths()).toEqual(["round", "round", "join"]);
-  expect(text()).toBe("play");
+  };
+  const finish = async () => {
+    for (const pair of round.round!.pairs) {
+      if (pair.verdict) continue;
+      await guess("a", "Yes");
+      await guess("b", "Yes");
+      await press("A");
+    }
+  };
+  beforeEach(() => {
+    leave.mockClear();
+    signedIn("helper");
+  });
+
+  it("goes to the page that pays on every visit without a link, before and after playing by one", async () => {
+    await arrive("");
+    expect(leave.mock.calls).toEqual([["/grade/arena"]]);
+    await arrive(`#invite=${CODE}`);
+    expect(text()).toBe("play");
+    expect(leave).toHaveBeenCalledTimes(1);
+    // The same tab, half way through that round. Nothing of the link is left behind in it.
+    await arrive("");
+    expect(leave).toHaveBeenCalledTimes(2);
+    expect(text()).not.toBe("play");
+    expect(paths()).toEqual(["round", "round", "join", "round"]);
+  });
+
+  it("is told on every screen of a round that it is not paid, with the way to the page that is", async () => {
+    const toldAndShown = () =>
+      text().includes("not paid") && host.querySelectorAll('a[href="/grade/arena"]').length === 1;
+    await open(`#invite=${CODE}`);
+    expect(text()).toContain("Pair 1 of 6");
+    expect(toldAndShown()).toBe(true);
+    await guess("a", "Yes");
+    await guess("b", "Yes");
+    expect(text()).toContain("Which was more fun to play?");
+    expect(toldAndShown()).toBe(true);
+    await press("A");
+    await finish();
+    expect(text()).toContain("Nice round");
+    expect(toldAndShown()).toBe(true);
+  });
+
+  it("plays again by the link this page was opened with", async () => {
+    await open(`#invite=${CODE}`);
+    await finish();
+    round.round!.pairs.forEach((pair) => Object.assign(pair, { answers: null, verdict: null }));
+    calls = [];
+    await press("Play again");
+    expect(calls.map((c) => [c.path, c.body.token])).toEqual([
+      ["round", undefined],
+      ["join", CODE],
+    ]);
+    expect(text()).toContain("Pair 1 of 6");
+  });
+
+  it("is not sent away when there are too few cards", async () => {
+    next.join = ok({ streak: 0, owner: false, helper: true, round: null, no_cards: "too_few" });
+    await arrive(`#invite=${CODE}`);
+    expect(text()).toBe("no_cards");
+    expect(leave).not.toHaveBeenCalled();
+  });
 });
 
 it("says so when a link does not work, and still lets in somebody who already plays", async () => {
@@ -351,9 +427,47 @@ it("never calls a failed read an empty one", async () => {
 it("says there is nothing left only when the server says it", async () => {
   signedIn();
   joined = true;
-  next.round = ok({ streak: 3, owner: false, round: null, no_cards: true });
+  next.round = ok({ streak: 3, owner: false, helper: false, round: null, no_cards: "played" });
   await open();
   expect(text()).toContain("You have played them all");
+  expect(text()).not.toContain("Not enough cards");
+});
+
+it("tells a newcomer there are too few cards before they practice or sign in, and keeps the link", async () => {
+  next.open = ok({ no_cards: "too_few" });
+  await open(`#invite=${CODE}`);
+  expect(text()).toContain("Not enough cards right now");
+  expect(text()).toContain("open your link again tomorrow");
+  expect(text()).not.toMatch(/played them all|sign in|warm-up/i);
+  // The next day, in the same tab.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await open();
+  expect(paths()).toEqual(["open", "open"]);
+  expect(text()).toContain("Warm-up");
+});
+
+it("never tells somebody who has just signed in that they have played them all", async () => {
+  await open(`#invite=${CODE}`);
+  await guess("a", "Yes");
+  await guess("b", "Yes");
+  await press("A");
+  next.join = ok({ streak: 0, owner: false, helper: false, round: null, no_cards: "too_few" });
+  await press("Continue with Google");
+  expect(text()).toContain("Not enough cards right now");
+  expect(text()).not.toContain("played them all");
+  // They are in now, so coming back needs no link.
+  expect(window.sessionStorage).toHaveLength(0);
+});
+
+it("does not send somebody who already plays looking for a link", async () => {
+  signedIn();
+  joined = true;
+  next.round = ok({ streak: 3, owner: false, helper: false, round: null, no_cards: "too_few" });
+  await open();
+  expect(text()).toContain("Not enough cards right now");
+  expect(text()).toContain("come back tomorrow");
+  expect(text()).not.toMatch(/your link|played them all/);
 });
 
 it("keeps both guesses on screen when the reply is lost, and sends the same ones again", async () => {

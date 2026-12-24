@@ -73,7 +73,8 @@ CROWD_ROWS = 4000
 #: A market about to be decided would be over before the round is.
 MIN_TIME_LEFT = timedelta(hours=36)
 
-MAX_SEEN = 2000
+#: The owner is told how many rounds somebody new could play, up to this many.
+ROUNDS_COUNTED = 10
 MAX_PLAY_MS = 600_000
 CHECK_SHARE = 0.15
 _CAS_TRIES = 4
@@ -366,20 +367,38 @@ async def _read_pool() -> list[rules.PoolCard]:
     return fresh
 
 
-async def cards_ready() -> dict[str, int] | None:
-    """How many cards could be dealt now, and how many of those could be explored.
+def _todays_practice() -> str:
+    """The seed of the warm-up pair. Everybody gets the same one all day."""
+    return f"warm-up:{_days()[0]}"
 
-    None when that is not known, which is not the same as none.
+
+async def cards_ready() -> dict[str, Any] | None:
+    """How many cards could be dealt now, and what somebody new would get out of them.
+
+    The rounds are dealt, not worked out from the number of cards: cards that are all
+    alike make no pair, however many there are. None when the cards could not be read,
+    which is not the same as none.
     """
     try:
         pool = await load_pool()
     except RoundUnavailable:
         return None
-    explorable = sum(entry.leg.unaided_prior is not None for entry in pool)
-    return {"ready": len(pool), "explorable": explorable}
+    rounds = await asyncio.to_thread(
+        rules.rounds_ahead, pool, seed=_todays_practice(), limit=ROUNDS_COUNTED
+    )
+    return {
+        "ready": len(pool),
+        "explorable": sum(entry.leg.unaided_prior is not None for entry in pool),
+        "rounds": rounds,
+        "more": len(rounds) == ROUNDS_COUNTED,
+    }
 
 
 # ── The warm-up, before signing in ─────────────────────────────────────────
+
+#: Why there is no round. Too few good cards for anybody is not "you are done".
+TOO_FEW = "too_few"
+PLAYED = "played"
 
 
 async def open_link(db: AsyncSession, code: str) -> grader_invites.Invite:
@@ -402,12 +421,18 @@ async def open_link(db: AsyncSession, code: str) -> grader_invites.Invite:
 
 
 async def warm_up(db: AsyncSession, code: str) -> dict[str, Any]:
-    """One pair to try before signing in. Nothing about it is saved."""
+    """One pair to try before signing in. Nothing about it is saved.
+
+    When no round could follow it, that is said here, and not to somebody who has
+    already practiced and signed in for one.
+    """
     await open_link(db, code)
-    dealt = rules.deal(await load_pool(), seed=f"warm-up:{_days()[0]}", pairs=1)
-    if not dealt:
-        raise RoundUnavailable("no cards")
-    return {"a": rules.public_card(dealt[0].a), "b": rules.public_card(dealt[0].b)}
+    pair = await asyncio.to_thread(
+        rules.practice_pair, await load_pool(), seed=_todays_practice()
+    )
+    if pair is None:
+        return {"no_cards": TOO_FEW}
+    return {"a": rules.public_card(pair.a), "b": rules.public_card(pair.b)}
 
 
 async def answer_warm_up(
@@ -437,11 +462,7 @@ def _blank_state() -> State:
         "streak": 0,
         "last_day": None,
         "rounds": 0,
-        "pairs_dealt": 0,
-        "explore_dealt": 0,
-        "seen": [],
-        "seen_titles": [],
-        "recent_keys": [],
+        **rules.new_history(),
         "round": None,
     }
 
@@ -571,19 +592,22 @@ def _result(state: State) -> dict[str, Any]:
     return rules.round_result(answers, pairs=len(pairs), streak=state["streak"])
 
 
-async def deal_round(db: AsyncSession, *, user_id: int, level: str) -> dict[str, Any]:
-    """The page for this person. The owner's also says so, for the link to his own sets."""
-    page = await _round_page(db, user_id=user_id, level=level)
-    return {**page, "owner": level == "owner"}
+async def deal_round(
+    db: AsyncSession, *, user_id: int, level: str, by_link: bool = False
+) -> dict[str, Any]:
+    """The page for this person: their round, and whether another page is theirs too."""
+    whose = {"owner": level == "owner", "helper": level == "labeler"}
+    if whose["helper"] and not by_link:
+        # A paid helper belongs on the page that pays. These rounds never do, so only a
+        # link opens one, each time. A round they once played by link is no reason to
+        # start the next one for them, or to go on with it, when they just came by.
+        return whose
+    return {**await _round_page(db, user_id=user_id), **whose}
 
 
-async def _round_page(db: AsyncSession, *, user_id: int, level: str) -> dict[str, Any]:
+async def _round_page(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
     """The round that is under way, or a new one. Asking twice gives the same round."""
     state, _generation = await load_state(db, user_id)
-    if level == "labeler" and state["joined_at"] is None:
-        # A paid helper who has not opened a link belongs on the page that pays. These
-        # rounds never do, and landing here unawares would cost them the difference.
-        return {"helper": True}
     if state["round"] and not _finished(state["round"]):
         return _page(state)
     await db.rollback()  # do not hold the read open while the cards are read
@@ -593,20 +617,17 @@ async def _round_page(db: AsyncSession, *, user_id: int, level: str) -> dict[str
         if state["round"] and not _finished(state["round"]):
             return _page(state)
         number = state["rounds"] + 1
-        dealt = rules.deal(
-            pool,
-            seed=f"{user_id}:{number}:{_days()[0]}",
-            seen=state["seen"],
-            seen_titles=state["seen_titles"],
-            recent_keys=state["recent_keys"],
-            prior_pairs=state["pairs_dealt"],
-            prior_explore=state["explore_dealt"],
+        dealt = await asyncio.to_thread(
+            rules.deal_next, pool, state, seed=f"{user_id}:{number}:{_days()[0]}"
         )
         if not dealt:
-            if not rules.deal(pool, seed="anybody"):
-                # Nobody could be dealt a round, so it is not that this person is done.
-                raise RoundUnavailable("no cards")
-            return {**_page(state), "round": None, "no_cards": True}
+            # They are done only if they have played, and if somebody who had not would
+            # be dealt a round now. Otherwise it is the cards that are short.
+            done = state["pairs_dealt"] > 0 and await asyncio.to_thread(
+                rules.deal, pool, seed="anybody"
+            )
+            why = PLAYED if done else TOO_FEW
+            return {**_page(state), "round": None, "no_cards": why}
         chance = random.Random(secrets.token_bytes(8))
         state["round"] = {
             "id": f"round_{secrets.token_hex(8)}",
@@ -629,16 +650,6 @@ async def _round_page(db: AsyncSession, *, user_id: int, level: str) -> dict[str
                 for pair in dealt
             ],
         }
-        cards = [card for pair in dealt for card in (pair.a, pair.b)]
-        state["pairs_dealt"] += len(dealt)
-        state["explore_dealt"] += sum(rules.is_explore(pair.arm) for pair in dealt)
-        state["seen"] = (state["seen"] + [card["market_id"] for card in cards])[
-            -MAX_SEEN:
-        ]
-        state["seen_titles"] = (
-            state["seen_titles"] + [rules.title_key(card["title"]) for card in cards]
-        )[-MAX_SEEN:]
-        state["recent_keys"] = sorted({key for pair in dealt for key in pair.keys})
         return _page(state)
 
     return await _change(db, user_id, edit)

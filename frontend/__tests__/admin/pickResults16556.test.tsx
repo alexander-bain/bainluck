@@ -65,9 +65,15 @@ beforeEach(() => {
           most_fun: [line(7, "Snow in Summit City by Friday?", 9, 10)],
           least_fun: [line(8, "Will the harbor ferry run all winter?", 1, 8)],
         }),
-        view("everyone", "Everyone", 60),
+        // The other 20 are from the paid page, which has no such arms.
+        view("everyone", "Everyone", 60, {
+          arms: [
+            { arm: "exploit", pairs: 34, neither: 9 },
+            { arm: "explore_wide_spread", pairs: 6, neither: 1 },
+          ],
+        }),
       ],
-      cards: { ready: 214, explorable: 9 },
+      cards: { ready: 214, explorable: 9, rounds: Array(10).fill(6), more: true },
       private_pairs_left_out: 12,
       cut: false,
     },
@@ -92,11 +98,24 @@ it("opens on friends and family, and the other two views are one press away", as
   expect(host.querySelector('a[href="/futures/7"]')?.closest("li")?.textContent).toContain("9 of 10");
   expect(host.querySelector('a[href="/futures/8"]')?.closest("li")?.textContent).toContain("1 of 8");
   // The two arms are kept apart.
-  expect(text()).toContain("Regular pairs: 36. Neither card was fun in 25%.");
-  expect(text()).toContain("Explore pairs: 4, which is 10% of all pairs.");
+  expect(text()).toContain("Regular: 36. Neither card was fun in 25%.");
+  expect(text()).toContain("Explore: 4, which is 10%. Neither card was fun in 25%.");
   await show("Everyone");
   expect(text()).toContain("60 in the last 7 days");
-  expect(text()).toContain("Explore pairs: none yet.");
+});
+
+it("says which pairs the explore share is a share of", async () => {
+  await open();
+  await show("Everyone");
+  expect(text()).toContain("Of the 40 pairs dealt in a round");
+  expect(text()).toContain("Explore: 6, which is 15%.");
+  expect(text()).not.toContain("all pairs");
+});
+
+it("says why there are no explore pairs yet", async () => {
+  (reply.json as { views: object[] }).views[1] = view("friends", "Friends and family", 40);
+  await open();
+  expect(text()).toContain("Explore: none yet.");
 });
 
 it("says a view is empty in words, and says what is not counted", async () => {
@@ -106,11 +125,22 @@ it("says a view is empty in words, and says what is not counted", async () => {
   expect(text()).toContain("12 pairs with a private card are left out.");
 });
 
-it("says how many cards are left to deal, and never calls an unread count zero", async () => {
+it.each([
+  [{ ready: 214, explorable: 9, rounds: Array(10).fill(6), more: true }, "10 rounds or more to play."],
+  [{ ready: 60, explorable: 0, rounds: [6, 6, 6, 6, 4], more: false }, "about 5 rounds to play, 28 pairs in all."],
+  [{ ready: 14, explorable: 0, rounds: [6], more: false }, "1 round to play, 6 pairs in all."],
+  // Twelve cards that make three pairs: one for practice, and two are no round.
+  [{ ready: 12, explorable: 0, rounds: [], more: false }, "a new friend is asked to come back later."],
+  [{ ready: 0, explorable: 0, rounds: [], more: false }, "a new friend is asked to come back later."],
+])("promises only the rounds that can be dealt: %j", async (cards, words) => {
+  (reply.json as { cards: unknown }).cards = cards;
   await open();
-  expect(text()).toContain("Ready to deal now: 214 cards, enough for 17 new rounds each. 9 of them");
-  await act(async () => root.unmount());
-  root = createRoot(host);
+  expect(text()).toContain(`Ready to deal now: ${cards.ready} cards.`);
+  expect(text()).toContain(words);
+  expect(text().includes("rounds")).toBe(cards.rounds.length > 1);
+});
+
+it("never calls an unread count zero", async () => {
   (reply.json as { cards: unknown }).cards = null;
   await open();
   expect(text()).toContain("could not be read just now");

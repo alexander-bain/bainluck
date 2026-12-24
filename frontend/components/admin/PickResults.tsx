@@ -32,20 +32,40 @@ interface PickView {
   least_fun: CardLine[];
 }
 
+interface ReadyCards {
+  ready: number;
+  explorable: number;
+  /** The pairs in each round that somebody new would be dealt, after their practice pair. */
+  rounds: number[];
+  /** The server stopped counting rounds, so there may be more. */
+  more: boolean;
+}
+
 interface PickResultsAnswer {
   views: PickView[];
-  /** Cards that could be dealt now. Null when the server could not read them. */
-  cards: { ready: number; explorable: number } | null;
+  /** What could be dealt now. Null when the server could not read the cards. */
+  cards: ReadyCards | null;
   private_pairs_left_out: number;
   cut: boolean;
 }
 
-/** Two cards to a pair, six pairs to a round. */
-const CARDS_IN_A_ROUND = 12;
-
 const count = (n: number) => n.toLocaleString("en-US");
 const share = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "0%");
 const pairs = (n: number) => (n === 1 ? "1 pair" : `${count(n)} pairs`);
+
+/** Only rounds that were really dealt are promised. Twelve cards can be too alike to make one. */
+function roundsAhead({ rounds, more }: ReadyCards): string {
+  if (rounds.length === 0) {
+    return "They do not make a practice pair and a round, so a new friend is asked to come back later.";
+  }
+  const total = pairs(rounds.reduce((sum, n) => sum + n, 0));
+  const words = more
+    ? `${rounds.length} rounds or more to play`
+    : rounds.length === 1
+      ? `1 round to play, ${total} in all`
+      : `about ${rounds.length} rounds to play, ${total} in all`;
+  return `After a practice pair, a new friend has ${words}.`;
+}
 
 /** What people picked, in three views: Alex, friends and family, everyone (#16556). */
 export default function PickResults() {
@@ -89,9 +109,9 @@ export default function PickResults() {
       {data && (
         <p className="text-sm text-text-secondary-strong">
           {data.cards
-            ? `Ready to deal now: ${count(data.cards.ready)} cards, enough for ${count(
-                Math.floor(data.cards.ready / CARDS_IN_A_ROUND),
-              )} new rounds each. ${count(data.cards.explorable)} of them have enough guesses to explore.`
+            ? `Ready to deal now: ${count(data.cards.ready)} cards. ${roundsAhead(data.cards)} ${count(
+                data.cards.explorable,
+              )} of the cards have enough guesses to explore.`
             : "How many cards are ready to deal could not be read just now."}
         </p>
       )}
@@ -144,19 +164,23 @@ function View({ view }: { view: PickView }) {
         <Cards title="Most fun" cards={view.most_fun} />
         <Cards title="Least fun" cards={view.least_fun} />
       </div>
+      {/* Only rounds deal by these two kinds. Pairs from the paid page belong to neither. */}
       {dealt > 0 && (
-        <ul className="space-y-1 text-sm text-text-secondary-strong">
-          {regular && (
+        <div className="text-sm text-text-secondary-strong">
+          <p>Of the {pairs(dealt)} dealt in a round:</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {regular && (
+              <li>
+                Regular: {count(regular.pairs)}. Neither card was fun in {share(regular.neither, regular.pairs)}.
+              </li>
+            )}
             <li>
-              Regular pairs: {count(regular.pairs)}. Neither card was fun in {share(regular.neither, regular.pairs)}.
+              {explore.pairs > 0
+                ? `Explore: ${count(explore.pairs)}, which is ${share(explore.pairs, dealt)}. Neither card was fun in ${share(explore.neither, explore.pairs)}.`
+                : "Explore: none yet. They need cards that several people have already guessed on."}
             </li>
-          )}
-          <li>
-            {explore.pairs > 0
-              ? `Explore pairs: ${count(explore.pairs)}, which is ${share(explore.pairs, dealt)} of all pairs. Neither card was fun in ${share(explore.neither, explore.pairs)}.`
-              : "Explore pairs: none yet. They need cards that several people have already guessed on."}
-          </li>
-        </ul>
+          </ul>
+        </div>
       )}
     </>
   );

@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 import time
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from itertools import combinations, pairwise
 from types import SimpleNamespace
 
 import pytest
@@ -25,7 +27,12 @@ from app.routes import futures as futures_routes
 from app.services import friends_round_service as rounds
 from app.services import pick_results
 from app.utils import friends_round as rules
-from app.utils.card_explore_policy import MAX_EXPLORE_SHARE
+from app.utils.card_explore_policy import (
+    MAX_EXPLORE_SHARE,
+    CardCandidate,
+    evaluate_card,
+    exposure_keys,
+)
 
 NOW = datetime(2024, 5, 1, 12, 0, tzinfo=UTC)
 PROFILE = {
@@ -136,6 +143,126 @@ def test_too_few_cards_is_no_round_and_not_a_thin_one():
     pool = [pool_card(n, 20 if n % 2 else 40) for n in range(4)]
     assert rules.deal(pool, seed="x") == []
     assert len(rules.deal(pool, seed="x", pairs=1)) == 1  # a warm-up needs only one
+
+
+def test_good_cards_that_are_all_alike_do_not_hide_the_ones_that_pair():
+    # The best 60 are all near 50% and pair with nothing among themselves.
+    best = [pool_card(n, 50) for n in range(60)]
+    rest = [pool_card(n, 30) for n in range(100, 300)]
+    pool = [
+        replace(entry, leg=replace(entry.leg, quality=quality))
+        for entries, quality in ((best, Decimal(1)), (rest, Decimal("0.6")))
+        for entry in entries
+    ]
+    assert [len(rules.deal(pool, seed=str(n))) for n in range(5)] == [6] * 5
+
+
+def test_a_round_is_found_whenever_the_cards_can_make_one():
+    """Checked against every way to pair a few cards, some of them about the same name."""
+
+    def most(pairs, used=frozenset()) -> int:
+        fits = [(n, keys) for n, keys in enumerate(pairs) if used.isdisjoint(keys)]
+        return max(
+            (1 + most(pairs[n + 1 :], used | keys) for n, keys in fits), default=0
+        )
+
+    luck = random.Random(7)  # two of these pools need more than the obvious pairs
+    rounds_found = 0
+    for n in range(150):
+        pool = []
+        for card in range(luck.randrange(5, 11)):
+            entry = pool_card(card, luck.choice((20, 30, 50, 70)) + luck.randrange(3))
+            if luck.random() < 0.4:
+                name = frozenset({f"shared {luck.randrange(3)}"})
+                entry = replace(entry, leg=replace(entry.leg, entities=name))
+            pool.append(entry)
+        pairs = [
+            CardCandidate((a.leg, b.leg), Decimal(0)) for a, b in combinations(pool, 2)
+        ]
+        possible = most(
+            [exposure_keys(pair) for pair in pairs if evaluate_card(pair).arm]
+        )
+        dealt = len(rules.deal(pool, seed=str(n)))
+        assert dealt == (possible if possible >= rules.MIN_PAIRS else 0), n
+        rounds_found += dealt > 0
+    assert 30 < rounds_found < 120, "the pools were all easy or all hopeless"
+
+
+def test_practice_does_not_use_up_a_card_the_round_needs():
+    # Only neighbors pair up: 12 with 35, 35 with 58, 58 with 81. The best cards are in
+    # the middle. Practice on two of those leaves two pairs, and on another pair three.
+    pool = [pool_card(n, (12, 35, 58, 81)[n % 4]) for n in range(8)]
+    pool = [
+        replace(entry, leg=replace(entry.leg, quality=quality))
+        for entry in pool
+        for quality in (Decimal(1 if entry.market_id % 4 in (1, 2) else "0.5"),)
+    ]
+    (best,) = rules.deal(pool, seed="today", pairs=1)
+    assert {rules.leading_percent(card) for card in (best.a, best.b)} == {35, 58}
+    practice = rules.practice_pair(pool, seed="today")
+    assert practice is not None
+    assert {rules.leading_percent(c) for c in (practice.a, practice.b)} != {35, 58}
+    assert rules.rounds_ahead(pool, seed="today", limit=5) == [3]
+
+
+def test_the_next_round_is_about_something_else():
+    band = frozenset({"the invented band"})
+    pool = [pool_card(n, 12 + (n * 7) % 76) for n in range(80)]
+    pool = [
+        (
+            replace(entry, leg=replace(entry.leg, entities=band, quality=Decimal(1)))
+            if entry.market_id % 5 == 0
+            else entry
+        )
+        for entry in pool
+    ]
+
+    def has_band(dealt: list[rules.DealtPair]) -> bool:
+        return any("entity:the invented band" in pair.keys for pair in dealt)
+
+    met = 0
+    for person in range(8):
+        history = rules.new_history()
+        rounds_dealt = [
+            rules.deal_next(pool, history, seed=f"{person}:{n}") for n in range(3)
+        ]
+        for one, following in pairwise(rounds_dealt):
+            assert len(following) == 6
+            assert not (has_band(one) and has_band(following)), person
+        met += any(map(has_band, rounds_dealt))
+    assert met > 4, "nobody was dealt the band at all"
+
+
+def test_the_rounds_ahead_are_the_ones_a_new_person_is_dealt():
+    """What the owner is told has to hold for whoever opens the link next."""
+    luck = random.Random(4)
+    promised = Counter()
+    for n in range(30):
+        pool = [
+            pool_card(card, luck.choice((30, 31, 50, 51)) + luck.randrange(3))
+            for card in range(luck.randrange(6, 20))
+        ]
+        ahead = rules.rounds_ahead(pool, seed=f"day-{n}", limit=3)
+        promised[len(ahead)] += 1
+        practice = rules.practice_pair(pool, seed=f"day-{n}")
+        assert (practice is None) is (ahead == [])
+        if practice is None:
+            continue
+        for person in range(4):
+            history = rules.new_history()
+            rules.mark_seen(history, (practice.a, practice.b))
+            first = rules.deal_next(pool, history, seed=f"{person}")
+            assert len(first) == ahead[0], (n, person)
+            met = {c["market_id"] for p in first for c in (p.a, p.b)}
+            assert not met & {practice.a["market_id"], practice.b["market_id"]}
+    assert (
+        promised[0] > 5 and promised[1] > 5
+    ), "the pools were all easy or all hopeless"
+
+
+def test_the_rounds_ahead_stop_at_the_limit():
+    pool = [pool_card(n, 12 + (n * 7) % 76) for n in range(200)]
+    assert rules.rounds_ahead(pool, seed="x", limit=3) == [6, 6, 6]
 
 
 def test_a_card_leaves_without_its_numbers():
@@ -299,7 +426,8 @@ async def test_a_group_that_opens_a_link_together_costs_one_read(pool_reads):
     pools = await asyncio.gather(*(rounds.load_pool() for _ in range(6)))
     assert pool_reads.count == 1
     assert all(pool is pools[0] for pool in pools)
-    assert await rounds.cards_ready() == {"ready": 4, "explorable": 1}
+    ready = await rounds.cards_ready()
+    assert (ready["ready"], ready["explorable"]) == (4, 1)
 
 
 @pytest.mark.asyncio
@@ -404,10 +532,13 @@ def test_the_three_views_are_the_same_picks_and_add_up():
         # Older rows carry no audience, no arm, and a guess that was a number.
         pick("1", None, "b_better", expert=True, arm=None),
         pick("5", None, "a_better", arm=None),
+        # Any admin was marked an expert. This one is not the owner.
+        pick("6", None, "a_better", expert=True, arm=None),
+        pick(None, None, "a_better", expert=True, arm=None),
         # The owner's private sets are counted nowhere, and that is said.
         pick("1", None, "a_better", expert=True, a="draft:one", b="draft:two"),
     ]
-    out = pick_results.results(picks, now=NOW)
+    out = pick_results.results(picks, owners={"1"}, now=NOW)
     views = {view["id"]: view for view in out["views"]}
     assert [v["label"] for v in out["views"]] == [
         "Alex",
@@ -417,8 +548,11 @@ def test_the_three_views_are_the_same_picks_and_add_up():
     assert {name: view["pairs"] for name, view in views.items()} == {
         "alex": 2,
         "friends": 3,
-        "everyone": 6,  # the two of Alex's, the three friends' and one paid helper's
+        # The two of Alex's, the three friends', a paid helper's and two unclear ones.
+        "everyone": 8,
     }
+    unsure = pick_results.results(picks, now=NOW)["views"]
+    assert (unsure[0]["pairs"], unsure[2]["pairs"]) == (1, 8), "nobody vouched for it"
     assert out["private_pairs_left_out"] == 1 and out["cut"] is False
     assert "draft" not in str(out["views"])
 
@@ -444,3 +578,57 @@ def test_more_picks_than_can_be_read_is_said_out_loud(monkeypatch):
     monkeypatch.setattr(pick_results, "MAX_ROWS", 2)
     out = pick_results.results([pick("7", "friends", "a_better")] * 3, now=NOW)
     assert out["cut"] is True and out["views"][2]["pairs"] == 2
+
+
+class OlderRows:
+    """The two reads behind the panel: the saved picks, then who made the older ones."""
+
+    def __init__(self, picks, users) -> None:
+        self.picks, self.users = picks, users
+        self.asked: list[str] = []
+
+    async def execute(self, statement):
+        sql = str(statement.compile(dialect=postgresql.dialect()))
+        self.asked.append(sql)
+        if "ranking_grades" in sql:
+            rows = [
+                (p["expert"], p["graded_at"], *(p[f] for f in pick_results._FIELDS))
+                for p in self.picks
+            ]
+            return SimpleNamespace(all=lambda: rows)
+        return SimpleNamespace(
+            scalars=lambda: SimpleNamespace(all=lambda: self.users),
+        )
+
+
+@pytest.mark.asyncio
+async def test_an_admins_older_picks_are_never_the_owners(monkeypatch):
+    """Before this, the writer marked admins and the owner alike and named no audience."""
+
+    def account(user_id: int, level: str):
+        return SimpleNamespace(id=user_id, email=None, access_level=level)
+
+    boss = pick("6", None, "a_better", expert=True, arm=None)
+    helper = pick("5", None, "b_better", arm=None)
+    alex = pick("1", None, "a_better", expert=True, arm=None)
+    gone = pick("99", None, "a_better", expert=True, arm=None)
+    everybody = [account(6, "admin"), account(1, "owner")]
+
+    async def pairs(*picks) -> dict[str, int]:
+        db = OlderRows(picks, everybody)
+        out = await pick_results.load_results(db)
+        return {view["id"]: view["pairs"] for view in out["views"]}
+
+    assert await pairs(boss, helper) == {"alex": 0, "friends": 0, "everyone": 2}
+    assert await pairs(boss, helper, alex, gone) == {
+        "alex": 1,
+        "friends": 0,
+        "everyone": 4,
+    }
+
+
+@pytest.mark.asyncio
+async def test_new_picks_need_no_second_look_at_who_made_them():
+    db = OlderRows([pick("1", "alex", "a_better", expert=True)], [])
+    assert (await pick_results.load_results(db))["views"][0]["pairs"] == 1
+    assert len(db.asked) == 1

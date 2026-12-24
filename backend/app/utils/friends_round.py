@@ -21,7 +21,7 @@ from __future__ import annotations
 import random
 import re
 import unicodedata
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from hashlib import sha256
@@ -36,6 +36,7 @@ from app.utils.card_explore_policy import (
     Arm,
     CardCandidate,
     CardLeg,
+    CardSlot,
     allocate_slots,
     exposure_keys,
 )
@@ -59,6 +60,13 @@ MAX_NAMED_OPTIONS = 4
 HAND = 48
 MAX_CANDIDATES = 240
 
+#: How many cards back a person's history goes.
+MAX_SEEN = 2000
+
+#: How hard ``_most_pairs`` looks: how many cards it may go over in all. Every way to
+#: pair a few dozen cards fits in this. Hundreds of cards take under a quarter second.
+SEARCH_WORK = 20_000
+
 #: People who must have guessed on a card before their guesses say anything.
 MIN_CROWD = 4
 
@@ -66,6 +74,8 @@ VERDICTS = ("a_better", "b_better", "both_great", "both_dull")
 
 #: One card as it is saved and sent. ``public_card`` removes the answers.
 Card = dict[str, Any]
+#: What one person has been dealt so far. ``new_history`` is somebody who just came in.
+History = MutableMapping[str, Any]
 
 
 @dataclass(frozen=True)
@@ -184,15 +194,21 @@ def crowd_guess(guesses: Iterable[Any]) -> Decimal | None:
 # ── Dealing ────────────────────────────────────────────────────────────────
 
 
+def _close(a: PoolCard, b: PoolCard) -> bool:
+    """Whether the main arm could hold this pair."""
+    gap = abs(a.leg.probability - b.leg.probability)
+    return a.card["kind"] == b.card["kind"] and MIN_GAP <= gap <= EXPLOIT_MAX_SPREAD
+
+
 def _in_reach(a: PoolCard, b: PoolCard) -> bool:
     """A cheap first look, so the policy is only asked about pairs it could allow."""
-    if a.card["kind"] != b.card["kind"]:
-        return False
-    gap = abs(a.leg.probability - b.leg.probability)
-    if MIN_GAP <= gap <= EXPLOIT_MAX_SPREAD:
+    if _close(a, b):
         return True
     return (
-        WIDE_MIN_SPREAD <= gap <= WIDE_MAX_SPREAD
+        a.card["kind"] == b.card["kind"]
+        and WIDE_MIN_SPREAD
+        <= abs(a.leg.probability - b.leg.probability)
+        <= WIDE_MAX_SPREAD
         and a.leg.unaided_prior is not None
         and b.leg.unaided_prior is not None
     )
@@ -233,6 +249,72 @@ def _candidates(pool: Sequence[PoolCard], rng: random.Random) -> list[CardCandid
     ]
 
 
+def _most_pairs(cards: Sequence[PoolCard], limit: int) -> list[CardCandidate]:
+    """As many pairs as these cards can make for one round, up to ``limit``.
+
+    ``_candidates`` goes for the best pairs, and one of those can use up the only card
+    that two others needed. This pairs the card with the fewest partners first, and
+    tries the other ways when that comes up short. No luck is involved: what it finds
+    for one new person it finds for the next one too.
+    """
+    by_id = {card.market_id: card for card in cards}
+    keys = {
+        market_id: exposure_keys(CardCandidate((card.leg,), Decimal(0)))
+        for market_id, card in by_id.items()
+    }
+    all_partners: dict[int, set[int]] = {market_id: set() for market_id in by_id}
+    for a, b in combinations(by_id, 2):
+        if _close(by_id[a], by_id[b]) and keys[a].isdisjoint(keys[b]):
+            all_partners[a].add(b)
+            all_partners[b].add(a)
+
+    best: list[tuple[int, int]] = []
+    work = SEARCH_WORK
+
+    def look(partners: dict[int, set[int]], found: list[tuple[int, int]]) -> None:
+        nonlocal best, work
+        if len(found) > len(best):
+            best = found
+        free = [market_id for market_id, others in partners.items() if others]
+        if len(best) >= limit or len(found) + len(free) // 2 <= len(best) or work <= 0:
+            return
+        work -= len(partners)
+
+        def scarcest(market_id: int) -> tuple:
+            quality = by_id[market_id].leg.quality or Decimal(0)
+            return len(partners[market_id]), -quality, market_id
+
+        first = min(free, key=scarcest)
+        for second in sorted(partners[first], key=scarcest):
+            # A round shows a market, a story or a name once, so these go together.
+            used = keys[first] | keys[second]
+            gone = {i for i in partners if not keys[i].isdisjoint(used)}
+            left = {i: others - gone for i, others in partners.items() if i not in gone}
+            look(left, [*found, (first, second)])
+            if len(best) >= limit or work <= 0:
+                return
+        without = {i: others - {first} for i, others in partners.items() if i != first}
+        look(without, found)
+
+    look(all_partners, [])
+    return [
+        CardCandidate((by_id[a].leg, by_id[b].leg), Decimal(0)) for a, b in best[:limit]
+    ]
+
+
+def _unseen(
+    pool: Sequence[PoolCard], seen: Collection[int], seen_titles: Collection[str]
+) -> list[PoolCard]:
+    known, titles = set(seen), set(seen_titles)
+    fresh: list[PoolCard] = []
+    for entry in pool:
+        key = title_key(entry.card["title"])
+        if entry.market_id not in known and key not in titles:
+            titles.add(key)  # the same words from a second venue are not a second card
+            fresh.append(entry)
+    return fresh
+
+
 def _dealt_card(card: Card, rng: random.Random) -> Card:
     """Named options in a random order, so the favorite is not always on top."""
     options = [dict(option) for option in card["options"]]
@@ -254,26 +336,25 @@ def deal(
 ) -> list[DealtPair]:
     """Up to ``pairs`` pairs this person has not seen. Empty when too few are left."""
     rng = random.Random(sha256(seed.encode()).digest())
-    known, titles = set(seen), set(seen_titles)
-    fresh: list[PoolCard] = []
-    for entry in pool:
-        key = title_key(entry.card["title"])
-        if entry.market_id not in known and key not in titles:
-            titles.add(key)  # the same words from a second venue are not a second card
-            fresh.append(entry)
-    candidates = _candidates(fresh, rng)
-    slots: tuple = ()
-    # A new subject each round when there are enough. If not, a repeat beats a stop.
-    for avoid in (recent_keys, ()):
-        slots = allocate_slots(
+    fresh = _unseen(pool, seen, seen_titles)
+
+    def allowed(
+        candidates: Iterable[CardCandidate], avoid: Collection[str] = ()
+    ) -> tuple[CardSlot, ...]:
+        return allocate_slots(
             candidates,
             pairs,
             prior_slots=prior_pairs,
             prior_explore_slots=prior_explore,
             exposed=frozenset(avoid),
         ).slots
-        if len(slots) == pairs:
-            break
+
+    best = _candidates(fresh, rng)
+    slots = allowed(best, avoid=recent_keys)
+    if len(slots) < pairs:
+        # A new subject each round when there are enough. If not, a repeat beats a stop,
+        # and so does a plainer pair. The first of the longest is kept.
+        slots = max(slots, allowed(best), allowed(_most_pairs(fresh, pairs)), key=len)
     if len(slots) < min(pairs, MIN_PAIRS):
         return []
     by_id = {str(entry.market_id): entry.card for entry in fresh}
@@ -305,6 +386,93 @@ def deal(
 
 def is_explore(arm: str) -> bool:
     return arm != Arm.EXPLOIT.value
+
+
+# ── One person's history ───────────────────────────────────────────────────
+
+
+def new_history() -> dict[str, Any]:
+    return {
+        "pairs_dealt": 0,
+        "explore_dealt": 0,
+        "seen": [],
+        "seen_titles": [],
+        "recent_keys": [],
+    }
+
+
+def mark_seen(history: History, cards: Iterable[Card]) -> None:
+    cards = list(cards)
+    for key, new in (
+        ("seen", [int(card["market_id"]) for card in cards]),
+        ("seen_titles", [title_key(card["title"]) for card in cards]),
+    ):
+        history[key] = list(dict.fromkeys([*history[key], *new]))[-MAX_SEEN:]
+
+
+def deal_next(
+    pool: Sequence[PoolCard], history: History, *, seed: str
+) -> list[DealtPair]:
+    """The next round for the person with this ``history``, which is brought up to date."""
+    known = set(history["seen"])
+    # The practice pair is known by its ids alone. Its words may be back from a second venue.
+    mark_seen(history, [entry.card for entry in pool if entry.market_id in known])
+    dealt = deal(
+        pool,
+        seed=seed,
+        seen=history["seen"],
+        seen_titles=history["seen_titles"],
+        recent_keys=history["recent_keys"],
+        prior_pairs=history["pairs_dealt"],
+        prior_explore=history["explore_dealt"],
+    )
+    if dealt:
+        mark_seen(history, [card for pair in dealt for card in (pair.a, pair.b)])
+        history["pairs_dealt"] += len(dealt)
+        history["explore_dealt"] += sum(is_explore(pair.arm) for pair in dealt)
+        history["recent_keys"] = sorted({key for pair in dealt for key in pair.keys})
+    return dealt
+
+
+def practice_pair(pool: Sequence[PoolCard], *, seed: str) -> DealtPair | None:
+    """The pair to try before signing in. None when no round could follow it.
+
+    The best pair there is, unless that uses up a card the first round needs. What is
+    left has to make a round for anybody, whatever cards their luck would try first.
+    """
+    found, most = None, MIN_PAIRS - 1
+    for pairs in (1, PAIRS_PER_ROUND + 1):
+        for pair in deal(pool, seed=seed, pairs=pairs):
+            seen = (pair.a, pair.b)
+            left = _unseen(
+                pool,
+                [card["market_id"] for card in seen],
+                [title_key(card["title"]) for card in seen],
+            )
+            sure = allocate_slots(
+                _most_pairs(left, PAIRS_PER_ROUND), PAIRS_PER_ROUND
+            ).slots
+            if len(sure) > most:
+                found, most = pair, len(sure)
+            if most == PAIRS_PER_ROUND:
+                return found
+    return found
+
+
+def rounds_ahead(pool: Sequence[PoolCard], *, seed: str, limit: int) -> list[int]:
+    """The pairs in each round that somebody new would be dealt after their practice."""
+    practice = practice_pair(pool, seed=seed)
+    if practice is None:
+        return []
+    history = new_history()
+    mark_seen(history, (practice.a, practice.b))
+    rounds: list[int] = []
+    while len(rounds) < limit:
+        dealt = deal_next(pool, history, seed=f"{seed}:{len(rounds)}")
+        if not dealt:
+            break
+        rounds.append(len(dealt))
+    return rounds
 
 
 # ── Guessing and scoring ───────────────────────────────────────────────────

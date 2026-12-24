@@ -122,7 +122,7 @@ async def join(
         await rounds.join(
             db, user_id=user_id, level=level, code=body.code, seen=body.seen
         )
-        return await rounds.deal_round(db, user_id=user_id, level=level)
+        return await rounds.deal_round(db, user_id=user_id, level=level, by_link=True)
 
     return await _answer(response, let_in())
 
@@ -133,7 +133,7 @@ async def deal_round(
     who: tuple[int, str] = Depends(player),
     db: AsyncSession = Depends(get_db_rw),
 ):
-    """The round under way, or a new one."""
+    """The round under way, or a new one. A paid helper is sent to their own page."""
     return await _answer(response, rounds.deal_round(db, user_id=who[0], level=who[1]))
 
 

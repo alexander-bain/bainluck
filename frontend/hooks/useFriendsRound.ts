@@ -13,6 +13,7 @@ import {
   saveGuesses,
   savePick,
   type Answers,
+  type NoCards,
   type RoundPage,
   type RoundPair,
   type RoundResult,
@@ -38,10 +39,13 @@ export type Screen =
   | { at: "play"; pair: RoundPair; step: Step }
   | { at: "pick"; pair: RoundPair; step: Step }
   | { at: "done"; result: RoundResult }
-  | { at: "no_cards" };
+  | { at: "no_cards"; why: NoCards; byLink: boolean };
 
 /** Where in the round a pair is. A warm-up has no number. */
 export type Step = { warmUp: true } | { warmUp: false; index: number; total: number };
+
+/** Whose other page this is a way to: the owner's private sets, or a helper's paid pairs. */
+export type OtherPage = "owner" | "helper" | null;
 
 export type Provider = "google" | "apple";
 export type Picks = Partial<Record<Side, string>>;
@@ -49,8 +53,8 @@ export type Picks = Partial<Record<Side, string>>;
 export interface FriendsRound {
   screen: Screen;
   streak: number;
-  /** The owner sees one extra link, to his own sets. */
-  owner: boolean;
+  /** The owner and a paid helper see one extra link, to their own page. */
+  otherPage: OtherPage;
   /** Guesses on the pair being played. */
   picks: Picks;
   /** Something is on its way to the server. */
@@ -85,7 +89,7 @@ export function useFriendsRound(leave: (href: string) => void = goTo): FriendsRo
 
   const [screen, setScreen] = useState<Screen>({ at: "loading" });
   const [streak, setStreak] = useState(0);
-  const [owner, setOwner] = useState(false);
+  const [otherPage, setOtherPage] = useState<OtherPage>(null);
   const [picks, setPicks] = useState<Picks>({});
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -120,14 +124,18 @@ export function useFriendsRound(leave: (href: string) => void = goTo): FriendsRo
 
   const showPage = useCallback(
     (page: RoundPage) => {
-      if (page.helper) {
+      if (page.helper && !page.round && !page.no_cards) {
         leave(PAID_PAGE);
         return;
       }
       setStreak(page.streak ?? 0);
-      setOwner(page.owner === true);
+      setOtherPage(page.owner ? "owner" : page.helper ? "helper" : null);
+      if (page.no_cards) {
+        show({ at: "no_cards", why: page.no_cards, byLink: code.current !== null });
+        return;
+      }
       if (!page.round) {
-        show({ at: page.no_cards ? "no_cards" : "trouble" });
+        show({ at: "trouble" });
         return;
       }
       pairs.current = page.round.pairs;
@@ -149,8 +157,12 @@ export function useFriendsRound(leave: (href: string) => void = goTo): FriendsRo
     async (token: string) => {
       const seen = warmUp.current ? [warmUp.current.a.market_id, warmUp.current.b.market_id] : [];
       try {
-        showPage(code.current ? await joinRound(token, code.current, seen) : await dealRound(token));
-        dropLink();
+        const page = code.current ? await joinRound(token, code.current, seen) : await dealRound(token);
+        showPage(page);
+        // Once is enough, except for a paid helper: every round of theirs is opened by the
+        // link. It lasts as long as this page does, so a later visit goes to the paid one.
+        if (page.helper) forgetLinkCode();
+        else dropLink();
       } catch (err) {
         if (statusOf(err) === 410) {
           dropLink();
@@ -192,6 +204,7 @@ export function useFriendsRound(leave: (href: string) => void = goTo): FriendsRo
       if (!code.current) return show({ at: "no_link", why: "none" });
       const pair = await openLink(code.current);
       if (!current()) return;
+      if ("no_cards" in pair) return show({ at: "no_cards", why: pair.no_cards, byLink: true });
       warmUp.current = pair;
       show({ at: "play", pair: warmUpAsPair(pair), step: { warmUp: true } });
     } catch (err) {
@@ -212,7 +225,9 @@ export function useFriendsRound(leave: (href: string) => void = goTo): FriendsRo
     startedAs.current = account;
     // Signing in on this page also arrives here, a moment late. The round goes on.
     if (before === null && account !== null && signedInHere.current) return;
-    if (before !== account) void start();
+    if (before === account) return;
+    setOtherPage(null);
+    void start();
   }, [account, accountKnown, start]);
   useEffect(() => {
     const opened = () => {
@@ -343,7 +358,7 @@ export function useFriendsRound(leave: (href: string) => void = goTo): FriendsRo
   return {
     screen,
     streak,
-    owner,
+    otherPage,
     picks,
     busy,
     problem,
