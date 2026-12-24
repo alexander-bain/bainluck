@@ -156,6 +156,7 @@ from app.utils.score_source_availability import score_source_unavailable_fields
 from app.utils.event_props_matrix import (
     blend_mean,
     build_during_player_props,
+    live_player_book_is_untradeable,
     live_prop_movements,
     resolve_live_nba_prop_books,
 )
@@ -30531,8 +30532,10 @@ async def _build_game_markets(
             )
         ):
             # #16549: include live open ungraded NBA Kalshi player-named legs
-            # under `team_total` when stored as `prob=None, bid=0, ask=1` (e.g.
-            # after `record_kalshi_ask_ceilings` clears a withdrawn value), so
+            # under `team_total` (and Polymarket `player_prop`) when stored as
+            # `prob=None` with any observed untradeable book — empty `(0, 1)`,
+            # one-sided `(0, 0.74)` / `(None, 0.74)` / `(0.25, None)`, crossed,
+            # or wide — while leaving missed reads `(None, None)` untouched, so
             # `resolve_live_nba_prop_books` can preserve the last verified quote
             # with its original clock (or emit `unavailable` on first visit).
             # Real team totals are excluded by `_leg_names_its_own_subject` and
@@ -30542,8 +30545,10 @@ async def _build_game_markets(
                 if o.current_probability is None
                 and o.is_winner is not True
                 and o.resolution_source is None
-                and getattr(o, "current_yes_bid", None) == 0
-                and getattr(o, "current_yes_ask", None) == 1
+                and live_player_book_is_untradeable(
+                    getattr(o, "current_yes_bid", None),
+                    getattr(o, "current_yes_ask", None),
+                )
                 and (
                     market_type == "player_prop"
                     or (

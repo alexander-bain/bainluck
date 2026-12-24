@@ -493,12 +493,16 @@ class TestLivePlayerLineReplay:
     @pytest.mark.parametrize(
         "sibling_book", [(0.0, 0.74), (0.05, 0.97), (None, 1.0)]
     )
-    async def test_kalshi_null_empty_book_repeated_preserves_verified_and_original_time(
-        self, replay, stat, line, sibling_book
+    @pytest.mark.parametrize(
+        "cleared_book", [(0.0, 1.0), (0.0, 0.74), (None, 0.74)]
+    )
+    async def test_kalshi_null_empty_or_one_sided_book_repeated_preserves_verified_and_original_time(
+        self, replay, stat, line, sibling_book, cleared_book
     ):
-        # Coordinator 8021565797: Kalshi tight beside empty Polymarket sibling,
-        # then 3 consecutive reads with Quote(None, pin, m, m, book=(0.0, 1.0))
-        # (matching `record_kalshi_ask_ceilings` clearing a withdrawn price).
+        # Coordinator 8021565797 & 8021938418: Kalshi tight beside empty
+        # Polymarket sibling, then 3 consecutive reads with prob=None and an
+        # empty (0, 1) or one-sided (0, 0.74) / (None, 0.74) book (matching
+        # `ask_with_zero_bid` + `record_kalshi_ask_ceilings` clearing the price).
         s1 = await replay(
             "Test Guard",
             line,
@@ -513,7 +517,7 @@ class TestLivePlayerLineReplay:
                 "Test Guard",
                 line,
                 stat,
-                kalshi=Quote(None, 0.40, minute, minute, book=(0.0, 1.0)),
+                kalshi=Quote(None, 0.40, minute, minute, book=cleared_book),
                 polymarket=Quote(0.036, 0.40, minute, 65, book=sibling_book),
             )
             _assert_all_surfaces(
@@ -532,43 +536,82 @@ class TestLivePlayerLineReplay:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("cleared_book", [(0.0, 0.74), (None, 0.74), (0.25, None)])
+    async def test_polymarket_null_one_sided_book_preserves_verified_and_cold_start_unavailable(
+        self, replay, cleared_book
+    ):
+        # Cold start: never verified + one-sided null book -> unavailable.
+        cold = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=None,
+            polymarket=Quote(None, 0.40, 75, 75, book=cleared_book),
+        )
+        _assert_unavailable_all_surfaces(cold)
+
+        # Verified then cleared to one-sided null book -> keeps verified + original time.
+        s1 = await replay(
+            "Test Guard",
+            8,
+            "Assists",
+            kalshi=Quote(0.10, 0.40, 74, 70, book=(0.05, 0.97)),
+            polymarket=Quote(0.50, 0.40, 73, 65, book=(0.48, 0.52)),
+        )
+        _assert_all_surfaces(s1, 0.50, ["polymarket"], observed_at=_at(73).isoformat())
+
+        for minute in (75, 76, 77):
+            null_read = await replay(
+                "Test Guard",
+                8,
+                "Assists",
+                kalshi=Quote(0.10, 0.40, minute, 70, book=(0.05, 0.97)),
+                polymarket=Quote(None, 0.40, minute, minute, book=cleared_book),
+            )
+            _assert_all_surfaces(
+                null_read, 0.50, ["polymarket"], observed_at=_at(73).isoformat()
+            )
+
+    @pytest.mark.asyncio
     async def test_kalshi_null_empty_first_visit_unavailable_and_real_team_total_excluded(
         self, replay
     ):
-        # First visit: Kalshi null empty book with no verified quote stays unavailable.
-        first_visit = await replay(
-            "Test Guard",
-            8,
-            "Assists",
-            kalshi=Quote(None, 0.40, 75, 75, book=(0.0, 1.0)),
-            polymarket=None,
-        )
-        _assert_unavailable_all_surfaces(first_visit)
+        # First visit: Kalshi null empty or one-sided book with no verified quote stays unavailable.
+        for cleared_book in ((0.0, 1.0), (0.0, 0.74), (None, 0.74)):
+            first_visit = await replay(
+                "Test Guard",
+                8,
+                "Assists",
+                kalshi=Quote(None, 0.40, 75, 75, book=cleared_book),
+                polymarket=None,
+            )
+            _assert_unavailable_all_surfaces(first_visit)
 
-        # Real team total with prob=None, bid=0, ask=1 must stay out of player grid.
-        tt_m = _market(
-            id=88,
-            name="Test Away vs Test Home: Team Total Points",
-            source="kalshi",
-            commence=TIP,
-            pin=None,
-        )
-        tt_m.llm_sport_category = "basketball"
-        tt_m.external_id = "KXNBATEAMTOTAL-26DEC23TST"
-        tt_o = _outcome(id=881, market_id=88, name="Test Home over 110.5", prob=None)
-        tt_o.current_yes_bid, tt_o.current_yes_ask = 0.0, 1.0
-        with_tt = await replay(
-            "Test Guard",
-            8,
-            "Assists",
-            kalshi=Quote(0.525, 0.40, 74, 70, book=(0.52, 0.53)),
-            polymarket=Quote(0.036, 0.40, 73, 65, book=(0.0, 0.74)),
-            extra_markets=[(tt_m, [tt_o], {881: _at(74)})],
-        )
-        _assert_all_surfaces(
-            with_tt, 0.525, ["kalshi"], observed_at=_at(74).isoformat()
-        )
-        assert len(with_tt["during_player_props"]["rows"]) == 1
+        # Real team total with prob=None and empty or one-sided book must stay out of player grid.
+        for tt_book in ((0.0, 1.0), (0.0, 0.74)):
+            tt_m = _market(
+                id=88,
+                name="Test Away vs Test Home: Team Total Points",
+                source="kalshi",
+                commence=TIP,
+                pin=None,
+            )
+            tt_m.llm_sport_category = "basketball"
+            tt_m.external_id = "KXNBATEAMTOTAL-26DEC23TST"
+            tt_o = _outcome(id=881, market_id=88, name="Test Home over 110.5", prob=None)
+            tt_o.current_yes_bid, tt_o.current_yes_ask = tt_book
+            with_tt = await replay(
+                "Test Guard",
+                8,
+                "Assists",
+                kalshi=Quote(0.525, 0.40, 74, 70, book=(0.52, 0.53)),
+                polymarket=Quote(0.036, 0.40, 73, 65, book=(0.0, 0.74)),
+                extra_markets=[(tt_m, [tt_o], {881: _at(74)})],
+            )
+            _assert_all_surfaces(
+                with_tt, 0.525, ["kalshi"], observed_at=_at(74).isoformat()
+            )
+            assert len(with_tt["during_player_props"]["rows"]) == 1
 
     @pytest.mark.asyncio
     async def test_first_visit_empty_midpoint_without_verified_quote_is_unavailable(
