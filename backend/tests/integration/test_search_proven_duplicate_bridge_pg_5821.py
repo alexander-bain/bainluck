@@ -44,6 +44,8 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.expression import ClauseElement, Executable
 
 DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL")
 
@@ -359,3 +361,123 @@ def _route_recall_arm(query: str):
         return and_(*[_event_name_match(t, e) for t, e in expanded])
     term, expansion = expanded[0]
     return _event_name_match(term, expansion)
+
+
+# ── #16611: a list of games finds its second copies through the index ───────
+#
+# The lookup behind every list of games (`_folded_twins_batch`). From Dec 14 to 23,
+# 2026 it was a join against `unnest(tags)`. The planner does not know a joined tag
+# and guesses that it matches 1% of `events`, so for a short list (an evening of NBA
+# games) the whole table looked about as cheap as the index. It read all of it in
+# some runs and not in others: 1.2 s or 7 to 17 s for one job in one hour.
+#
+# The plan is the ship, so the plan is what is asserted. `random_page_cost` stands
+# for everything that tips such a guess (table size, bloat, statistics): the join
+# leaves the index when it doubles, and the lookup must not care.
+
+_TABLE_GAMES = 20_000
+
+
+class _Explain(Executable, ClauseElement):
+    """``EXPLAIN`` of a statement, with that statement's own bound values."""
+
+    inherit_cache = False
+
+    def __init__(self, statement):
+        self.statement = statement
+
+
+@compiles(_Explain)
+def _explain(element, compiler, **kw):
+    return "EXPLAIN " + compiler.process(element.statement, **kw)
+
+
+async def _a_table_of_games(session) -> list[int]:
+    """Many games, every 40th one a tagged second copy of the game before it."""
+    from sqlalchemy import text
+
+    await session.execute(
+        text(
+            "INSERT INTO sports (key, name, active) "
+            "VALUES ('soccer_x', 'Invented League', true)"
+        )
+    )
+    await session.execute(
+        text(
+            "INSERT INTO events (external_id, sport_id, home_team_name, away_team_name, "
+            "commence_time, status, win_probability_sources, event_tags) "
+            "SELECT 'x' || g, (SELECT id FROM sports WHERE key = 'soccer_x'), "
+            "'Cedar Hawks', 'Pine Foxes', now() + g * interval '1 minute', 'scheduled', "
+            "jsonb_build_object('espn', jsonb_build_object('pad', repeat(md5(g::text), 20))), "
+            "jsonb_build_array('sport:soccer', 'week:' || (g % 50), 'round:' || (g % 9)) "
+            "FROM generate_series(1, :n) g"
+        ),
+        {"n": _TABLE_GAMES},
+    )
+    await session.execute(
+        text(
+            "UPDATE events SET event_tags = event_tags || "
+            "jsonb_build_array('provenance:duplicate-of:' || (id - 1)) WHERE id % 40 = 0"
+        )
+    )
+    await session.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_events_event_tags ON events "
+            "USING gin (event_tags jsonb_path_ops)"
+        )
+    )
+    await session.execute(text("ANALYZE events"))
+    return [
+        row[0]
+        for row in await session.execute(
+            text(
+                "SELECT id FROM events WHERE id % 40 = 39 AND id < "
+                "(SELECT max(id) FROM events) ORDER BY id LIMIT 5"
+            )
+        )
+    ]
+
+
+@pytest.mark.parametrize("games", [2, 10, 250])
+async def test_a_list_of_games_finds_its_second_copies_through_the_index(maker, games):
+    from types import SimpleNamespace
+
+    from sqlalchemy import text
+
+    from app.utils import proven_duplicates
+
+    async with maker() as session:
+        first = (await _a_table_of_games(session))[0]
+        page = [
+            SimpleNamespace(
+                id=event_id, home_team_name="Cedar Hawks", away_team_name="Pine Foxes"
+            )
+            for event_id in range(first, first + games)
+        ]
+        asked: list = []
+        real_execute = session.execute
+
+        async def _listen(statement, *args, **kwargs):
+            asked.append(statement)
+            return await real_execute(statement, *args, **kwargs)
+
+        session.execute = _listen
+        _canonicals, folded = await proven_duplicates._folded_twins_batch(session, page)
+        session.execute = real_execute
+
+        # The answer: a game with a second copy has exactly that one.
+        assert {cid: [twin[0] for twin in twins] for cid, twins in folded.items()} == {
+            event_id: [event_id + 1]
+            for event_id in range(first, first + games)
+            if (event_id + 1) % 40 == 0
+        }
+        assert folded, "the first game of the list has a second copy"
+
+        # The way there: one round trip, and never through the whole table.
+        assert len(asked) == 1
+        for page_cost in (4, 8, 16):
+            await session.execute(text(f"SET random_page_cost = {page_cost}"))
+            rows = await session.execute(_Explain(asked[0]))
+            plan = "\n".join(row[0] for row in rows)
+            assert "Bitmap Index Scan on ix_events_event_tags" in plan, plan
+            assert "Seq Scan" not in plan, plan

@@ -98,8 +98,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import Boolean, Integer, String, Text, and_, cast, func, literal, or_, select
-from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY
+from sqlalchemy import Boolean, Integer, String, and_, func, literal, or_, select, union_all
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.sql.visitors import InternalTraversal
@@ -1603,29 +1602,31 @@ async def _folded_twins_batch(db, events) -> tuple[dict, dict]:
         Event.home_score,
         Event.away_score,
     )
-    rows: list[tuple] = []
-    if _is_postgres_bind(db) and len(ordered) > 1:
-        # Join against unnested needle strings so Postgres probes ix_events_event_tags
-        # via Nested Loop + Bitmap Index Scan in 1 round trip instead of N/100 sequential queries.
-        tags = [duplicate_tag(cid) for cid in ordered]
-        needles_sub = select(func.unnest(cast(tags, PG_ARRAY(Text))).label("tag")).subquery("needles")
-        stmt = select(*batch_columns).join(
-            needles_sub,
-            Event.event_tags.contains(func.jsonb_build_array(needles_sub.c.tag)),
-        )
-        rows = list((await db.execute(stmt)).all())
-    else:
-        for start in range(0, len(ordered), _FOLD_BATCH_ARMS):
-            chunk = ordered[start : start + _FOLD_BATCH_ARMS]
-            rows.extend(
-                (
-                    await db.execute(
-                        select(*batch_columns).where(
-                            or_(*(tagged_duplicate_of(cid) for cid in chunk))
-                        )
-                    )
-                ).all()
+    branches = [
+        select(*batch_columns).where(
+            or_(
+                *(
+                    tagged_duplicate_of(cid)
+                    for cid in ordered[start : start + _FOLD_BATCH_ARMS]
+                )
             )
+        )
+        for start in range(0, len(ordered), _FOLD_BATCH_ARMS)
+    ]
+    if _is_postgres_bind(db) and len(branches) > 1:
+        # One round trip for the page, and every branch keeps its own BitmapOr.
+        #
+        # NOT a join against `unnest(tags)` (#16611, live Dec 14 to 23, 2026). The
+        # planner does not know a joined tag and guesses that it matches 1% of
+        # `events`, which prices the whole table about as low as the index. It read
+        # the whole table in some runs and not in others: up to 1,790 lookups a day
+        # were cancelled at their time limit and up to 1,116 more reached the slow
+        # log, against none and 0 to 2 before. With the ids as constants the same
+        # statistics say "a handful of rows", and the index wins by far.
+        branches = [union_all(*branches)]
+    rows: list[tuple] = []
+    for statement in branches:
+        rows.extend((await db.execute(statement)).all())
 
     folded: dict[int, list[tuple]] = {}
     seen_twin_ids: set[int] = set()
