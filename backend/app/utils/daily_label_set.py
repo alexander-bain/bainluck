@@ -866,15 +866,30 @@ def _short_date_line(raw: Any, fallback: str = "Discover") -> str:
 
 def _bundle_member_hero_outcome(
     outcomes: Sequence[Mapping[str, Any]],
-) -> Mapping[str, Any] | None:
-    """Pick the affirmative Yes outcome for binary Yes/No members regardless of sort order."""
+) -> tuple[Mapping[str, Any] | None, str]:
+    """Select a roundup member's hero outcome and display qualifier.
+
+    - Binary Yes/No members always use the affirmative ``Yes`` side regardless of sort order
+      (no label suffix needed).
+    - Lone ``No`` (missing ``Yes``) or empty outcomes return ``(None, "")`` so the group is
+      withheld instead of showing an unlabeled opposite side or partial preview.
+    - Non-Yes/No members keep ``outcomes[0]`` alongside its outcome name so leader swaps
+      remain distinguishable.
+    """
     if not outcomes:
-        return None
+        return None, ""
+    has_no = False
     for outcome in outcomes:
         label = str(outcome.get("name") or outcome.get("label") or "").strip().lower()
         if label == "yes":
-            return outcome
-    return outcomes[0]
+            return outcome, ""
+        if label == "no":
+            has_no = True
+    if has_no:
+        return None, ""
+    first = outcomes[0]
+    first_name = str(first.get("name") or first.get("label") or "").strip()
+    return first, first_name
 
 
 def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -982,20 +997,28 @@ def feed_candidate_to_triage_card(candidate: Mapping[str, Any]) -> dict[str, Any
                     break
         canonical_cat = normalize_label_category(raw_cat)
         display_cat = LABEL_CATEGORY_LABELS.get(canonical_cat, raw_cat or "Other") if canonical_cat else (raw_cat or "Other")
+        if not members:
+            return None
         preview_rows = []
         for member in members:
             m_data = member.get("data") or {}
             m_title = str(m_data.get("name") or "").strip()
             m_outcomes = [o for o in (m_data.get("top_outcomes") or ()) if isinstance(o, Mapping)]
-            hero = _bundle_member_hero_outcome(m_outcomes)
+            hero, hero_label = _bundle_member_hero_outcome(m_outcomes)
             m_pct = (
                 _as_percent(hero.get("probability"), hero.get("rendered_percent"))
                 if hero is not None
                 else None
             )
-            if m_title and m_pct is not None:
-                preview_rows.append(_row(m_title, m_pct))
-        if not preview_rows:
+            if not m_title or hero is None or m_pct is None:
+                return None
+            row_label = (
+                f"{m_title} · {hero_label}"
+                if (hero_label and hero_label.lower() != m_title.lower())
+                else m_title
+            )
+            preview_rows.append(_row(row_label, m_pct))
+        if len(preview_rows) != len(members):
             return None
         member_market_key_set: set[str] = set(extract_bundle_key_market_ids(item_key))
         for member in members:

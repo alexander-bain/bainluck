@@ -233,8 +233,103 @@ def test_roundup_preserves_full_label_and_non_yes_no_first_outcome() -> None:
     ])
     full, cached = _convert_full_and_cached(cand)
     expected = [
-        (f"{long_prefix}Harbor Lights?", 44),
+        (f"{long_prefix}Harbor Lights? · Harbor Cast", 44),
         (f"{long_prefix}Beacon Street?", 39),
     ]
     assert [(r["label"], r["percent"]) for r in full["card"]["preview_rows"]] == expected
     assert [(r["label"], r["percent"]) for r in cached["card"]["preview_rows"]] == expected
+
+
+def test_named_leader_swaps_stay_distinguishable_280_cases() -> None:
+    """Cloud B #14077#issuecomment-8027141029: 280/280 named-leader swaps differ."""
+    swaps = 0
+    for size in range(2, 9):
+        for slot in range(size):
+            for reverse_order in (False, True):
+                for lead_pct in (52, 61, 68, 74):
+                    trail_pct = 100 - lead_pct
+                    members_a: list[dict[str, Any]] = []
+                    members_b: list[dict[str, Any]] = []
+                    for idx in range(size):
+                        mid = 700 + idx
+                        name = f"Race {idx + 1}"
+                        if idx == slot:
+                            out_a = [
+                                {"name": "Harbor Cast", "probability": lead_pct / 100.0, "rendered_percent": lead_pct},
+                                {"name": "Beacon Cast", "probability": trail_pct / 100.0, "rendered_percent": trail_pct},
+                            ]
+                            out_b = [
+                                {"name": "Beacon Cast", "probability": lead_pct / 100.0, "rendered_percent": lead_pct},
+                                {"name": "Harbor Cast", "probability": trail_pct / 100.0, "rendered_percent": trail_pct},
+                            ]
+                        else:
+                            out_a = out_b = [
+                                {"name": "Yes", "probability": 0.55, "rendered_percent": 55},
+                                {"name": "No", "probability": 0.45, "rendered_percent": 45},
+                            ]
+                        members_a.append({"type": "futures", "data": {"id": mid, "name": name, "llm_sport_category": "entertainment", "top_outcomes": out_a}})
+                        members_b.append({"type": "futures", "data": {"id": mid, "name": name, "llm_sport_category": "entertainment", "top_outcomes": out_b}})
+                    if reverse_order:
+                        members_a.reverse()
+                        members_b.reverse()
+                    full_a, cached_a = _convert_full_and_cached(_bundle(members_a, bundle_id=f"bundle:named:{size}"))
+                    full_b, cached_b = _convert_full_and_cached(_bundle(members_b, bundle_id=f"bundle:named:{size}"))
+                    rows_fa = [(r["label"], r["percent"]) for r in full_a["card"]["preview_rows"]]
+                    rows_fb = [(r["label"], r["percent"]) for r in full_b["card"]["preview_rows"]]
+                    rows_ca = [(r["label"], r["percent"]) for r in cached_a["card"]["preview_rows"]]
+                    rows_cb = [(r["label"], r["percent"]) for r in cached_b["card"]["preview_rows"]]
+                    assert rows_fa == rows_ca
+                    assert rows_fb == rows_cb
+                    assert rows_fa != rows_fb
+                    assert any(lbl.endswith("· Harbor Cast") for lbl, _ in rows_fa)
+                    assert any(lbl.endswith("· Beacon Cast") for lbl, _ in rows_fb)
+                    swaps += 1
+    assert swaps == 280
+
+
+def test_incomplete_and_lone_no_roundups_are_withheld_140_each() -> None:
+    """Cloud B #14077#issuecomment-8027141029: withhold missing-price, empty, and lone-No groups."""
+    checked = 0
+    for size in range(2, 9):
+        for slot in range(size):
+            for reverse_order in (False, True):
+                for mode in ("missing_yes_price", "empty_outcomes", "lone_no", "rendered_yes_only"):
+                    members: list[dict[str, Any]] = []
+                    for idx in range(size):
+                        mid = 800 + idx
+                        name = f"Entrant {idx + 1}"
+                        if idx == slot:
+                            if mode == "missing_yes_price":
+                                outcomes: list[dict[str, Any]] = [
+                                    {"name": "Yes", "probability": None, "rendered_percent": None},
+                                    {"name": "No", "probability": 0.39, "rendered_percent": 39},
+                                ]
+                            elif mode == "empty_outcomes":
+                                outcomes = []
+                            elif mode == "lone_no":
+                                outcomes = [
+                                    {"name": "No", "probability": 0.39, "rendered_percent": 39},
+                                ]
+                            else:
+                                outcomes = [
+                                    {"name": "Yes", "probability": None, "rendered_percent": 61},
+                                ]
+                            members.append({"type": "futures", "data": {"id": mid, "name": name, "llm_sport_category": "entertainment", "top_outcomes": outcomes}})
+                        else:
+                            members.append(_yes_no_member(mid, name, 55, sort_desc=True, with_rendered=True))
+                    if reverse_order:
+                        members.reverse()
+                    cand = _bundle(members, bundle_id=f"bundle:inc:{size}")
+                    full = feed_candidate_to_triage_card(json.loads(json.dumps(cand)))
+                    cached = feed_candidate_to_triage_card(
+                        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(cand)))))
+                    )
+                    if mode == "rendered_yes_only":
+                        assert full is not None and cached is not None
+                        assert len(full["card"]["preview_rows"]) == size
+                        assert len(cached["card"]["preview_rows"]) == size
+                    else:
+                        assert full is None, f"Expected None for {mode} size={size} slot={slot}"
+                        assert cached is None, f"Expected cached None for {mode} size={size} slot={slot}"
+                checked += 1
+    assert checked == 70
