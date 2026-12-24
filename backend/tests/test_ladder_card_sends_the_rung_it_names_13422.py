@@ -353,8 +353,8 @@ def test_a_day_without_its_year_is_sent_with_every_year_it_could_mean(
 
 def test_a_day_that_only_one_month_can_mean_is_sent_too():
     rungs = _months(0, 24, [0.2 + 0.03 * n for n in range(24)])
-    asked = "October 15, 2032"
-    named = _card(rungs, name="Will the Lakeside line open by October 15, 2032?")
+    asked = rungs[21][0]
+    named = _card(rungs, name=f"Will the Lakeside line open by {asked}?")
     assert asked in [p["label"] for p in named["threshold_points"]]
     # Without a day in the title the window is the one around the answer.
     plain = _card(rungs, name="When will the Lakeside line open?")
@@ -386,15 +386,17 @@ def test_a_day_with_its_year_is_that_day_whatever_the_window(count, first, title
 
 def test_a_year_that_the_market_does_not_have_moves_nothing():
     rungs = _months(1, 28, [0.12 + 0.02 * n for n in range(28)], year=2030)
-    absent = _card(rungs, name="Will the Lakeside line open by February 15, 2041?")
+    other_year = f"{rungs[0][0][:-4]}{2041}"
+    absent = _card(rungs, name=f"Will the Lakeside line open by {other_year}?")
     plain = _card(rungs, name="When will the Lakeside line open?")
     assert absent["threshold_points"] == plain["threshold_points"]
 
 
 def test_a_day_of_every_year_leaves_the_window_alone():
     """Two of them are in it already, so nobody can take one for the answer."""
-    rungs = [(f"December 31, {2030 + n}", 0.03 * n) for n in range(1, 31)]
-    with_day = _card(rungs, name="Will the Lakeside line open by December 31?")
+    last_day = f"{MONTHS[-1]} 31"
+    rungs = [(f"{last_day}, {2030 + n}", 0.03 * n) for n in range(1, 31)]
+    with_day = _card(rungs, name=f"Will the Lakeside line open by {last_day}?")
     plain = _card(rungs, name="When will the Lakeside line open?")
     assert with_day["threshold_points"] == plain["threshold_points"]
 
