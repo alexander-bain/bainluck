@@ -21,7 +21,12 @@ from sqlalchemy.orm import selectinload
 
 from app.dependencies.auth import get_current_user, get_deletion_uid
 from app.routes import friends_round
-from app.services import apple_account_grant, friends_round_service, taste_arena_service
+from app.services import (
+    apple_account_grant,
+    friends_round_service,
+    probability_radar_service,
+    taste_arena_service,
+)
 from app.services.apple_account_grant import AppleGrantNotConfiguredError
 from app.models.activitykit import ActivityKitRegistration
 from app.models.push_device import PushDevice
@@ -973,7 +978,7 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
         await db.execute(sa_delete(model).where(column == user_id))
 
     # The private inbox and its payment history use a namespaced identity, not a FK.
-    # So do Arena play and friends-and-family rounds (#16556).
+    # So do Arena play, friends-and-family rounds (#16556) and the radar (#16662).
     await db.execute(
         sa_delete(DurableStateSnapshot).where(
             DurableStateSnapshot.identity.in_(
@@ -981,6 +986,7 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
                     f"{inbox.ROOT}{user_id}",
                     taste_arena_service.profile_identity(user_id),
                     friends_round_service.identity(user_id),
+                    probability_radar_service.identity(user_id),
                 )
             )
         )

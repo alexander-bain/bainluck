@@ -367,6 +367,17 @@ async def _read_pool() -> list[rules.PoolCard]:
     return fresh
 
 
+def pool_in_hand() -> list[rules.PoolCard] | None:
+    """The pool as it was last read, for a page that must not wait for one (#16662).
+
+    None when it was never read here, or so long ago that ``load_pool`` would refuse
+    it too.
+    """
+    if _pool and time.monotonic() - _pool[0] < POOL_STALE_S:
+        return _pool[1]
+    return None
+
+
 def _todays_practice() -> str:
     """The seed of the warm-up pair. Everybody gets the same one all day."""
     return f"warm-up:{_days()[0]}"

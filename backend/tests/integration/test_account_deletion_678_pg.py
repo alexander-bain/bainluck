@@ -637,6 +637,44 @@ async def test_a_players_picks_stay_and_lead_back_to_nobody_16556(db):
     assert await left_of("friend") == (before, 2), "somebody else's picks changed"
 
 
+async def test_a_persons_probability_radar_goes_with_the_account_16662(db):
+    """The radar keeps one document per person: their editions, worked out from
+    their own picks. It is theirs alone, so it is removed outright, and nobody
+    else's is touched."""
+    from datetime import UTC, datetime
+
+    import app.models.models as m
+    from app.services import probability_radar_service
+
+    people = {}
+    for label in ("player", "friend"):
+        user_id, _tag = await _account_with_everything(db, label)
+        people[label] = user_id
+        db.add(
+            m.DurableStateSnapshot(
+                identity=probability_radar_service.identity(user_id),
+                schema_version=probability_radar_service.SCHEMA_VERSION,
+                generation=1, generated_at=datetime.now(UTC),
+                payload={"count": 1, "editions": []}, checksum="x",
+                complete=True, source="test",
+            )
+        )
+    await db.commit()
+
+    async def kept(label):
+        return (
+            await db.execute(
+                text("SELECT count(*) FROM durable_state_snapshots WHERE identity = :i"),
+                {"i": probability_radar_service.identity(people[label])},
+            )
+        ).scalar()
+
+    assert (await kept("player"), await kept("friend")) == (1, 1), "nothing to protect"
+    await _delete_account(db, people["player"])
+    assert await kept("player") == 0, "the person's radar survived their account"
+    assert await kept("friend") == 1, "somebody else's radar was removed"
+
+
 async def test_what_people_picked_still_loads_after_an_account_is_erased_16556(db):
     """An erased account's picks keep a number that no account can have. It is too large
     for the ``users.id`` column, and the results look up who made the older picks. So
