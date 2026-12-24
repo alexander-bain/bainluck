@@ -1,0 +1,426 @@
+{
+ "read_from": "2026-12-24T02:45:24Z",
+ "read_to": "2026-12-24T04:35:15Z",
+ "cards": {
+  "read": 104,
+  "same": 92,
+  "price_had_just_moved": [
+   70239521,
+   71196159,
+   77730435
+  ],
+  "differs": [
+   86832,
+   109487,
+   52755659,
+   59164650,
+   60629708,
+   70732924,
+   77746501,
+   77746531,
+   77746538
+  ]
+ },
+ "line_ends": {
+  "read": 76,
+  "at_the_number": 75,
+  "elsewhere": [
+   77747184
+  ]
+ },
+ "whole_lines": {
+  "asked": 104,
+  "came_at_once": 29,
+  "dated": 27,
+  "from_the_start": 12,
+  "late_start": [
+   181,
+   108236,
+   108273,
+   108309,
+   112897,
+   33282766,
+   59164586,
+   59164587,
+   59164649,
+   60207890,
+   73790029,
+   74688526,
+   77746501,
+   78451815,
+   78451936
+  ],
+  "met_at_the_start": 13,
+  "met_at_the_start_and_late": [
+   60207890
+  ]
+ },
+ "finished_games": {
+  "read": 23,
+  "right": 23,
+  "wrong": [],
+  "minutes_after_the_venue": {
+   "middle": -0.52,
+   "worst": 2.67
+  }
+ },
+ "player_lines": {
+  "games": 10,
+  "right": 2875,
+  "wrong": 0,
+  "left_open": 51,
+  "not_checked": 28,
+  "wrong_lines": [],
+  "left_open_lines": [
+   {
+    "game": 15365426,
+    "market": 78898509,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365426,
+    "market": 78898509,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365426,
+    "market": 78976262,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365426,
+    "market": 78976264,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365426,
+    "market": 78976266,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79076209,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79044083,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 78898695,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 78975864,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 78898698,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 78975995,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79076223,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79044092,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 78898700,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79044097,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79044098,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 78898710,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79076232,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365486,
+    "market": 78975865,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365486,
+    "market": 79076232,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 78975865,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 78975870,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 78975873,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365486,
+    "market": 78975873,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79076209,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365486,
+    "market": 79044083,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365486,
+    "market": 79044086,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79076223,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365486,
+    "market": 79044092,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365486,
+    "market": 79044097,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365486,
+    "market": 79076346,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79076346,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365486,
+    "market": 79076347,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365486,
+    "market": 79076347,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365488,
+    "market": 78898295,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 78898354,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 78976389,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 79076842,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 79076747,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 78976407,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 79044525,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 79044527,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 79044534,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 79076740,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365488,
+    "market": 79076740,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 79076747,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365488,
+    "market": 79076839,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365488,
+    "market": 79076839,
+    "count": "three pointers",
+    "line": "Over"
+   },
+   {
+    "game": 15365488,
+    "market": 79076842,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365488,
+    "market": 79076997,
+    "count": "three pointers",
+    "line": "Under"
+   },
+   {
+    "game": 15365488,
+    "market": 79076997,
+    "count": "three pointers",
+    "line": "Over"
+   }
+  ]
+ },
+ "live": {
+  "checks": 55,
+  "games": 4,
+  "within_one_point": 51,
+  "points_off": {
+   "middle": 0.0,
+   "worst": 5.0
+  },
+  "seconds_old": {
+   "middle": 18.28,
+   "worst": 60.98
+  }
+ },
+ "words": {
+  "lines": 367,
+  "market_pages": 104,
+  "game_pages": 39,
+  "banned": 0,
+  "only_in_a_markets_own_name": 7
+ },
+ "pictures": {
+  "cards": 195,
+  "told_by_name": 106,
+  "the_thing_itself": 74,
+  "general": 19,
+  "something_else": [
+   108273,
+   108300,
+   59164573,
+   59164586,
+   59164589,
+   72427747,
+   73668327,
+   76869137,
+   76869138,
+   77746089,
+   77746501,
+   77746531,
+   78665524
+  ],
+  "photo_without_a_telling_name": 63,
+  "no_picture": 26
+ }
+}

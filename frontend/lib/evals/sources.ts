@@ -329,6 +329,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     usedBy: ["gaps"],
   },
   {
+    id: "one-evening-readings",
+    label: "One evening of public pages, the record",
+    date: "2026-12-23",
+    href: `${REPO}/blob/master/frontend/lib/evals/data/surface-readings-2026-12-23.json`,
+    usedBy: ["gaps"],
+  },
+  {
     id: "combinations-study-receipt",
     label: "Combination rounds and part check, aggregate totals",
     date: "2026-12-21",
