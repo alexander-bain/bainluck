@@ -20,6 +20,11 @@ from typing import Any
 
 import pytest
 
+from app.utils import (
+    container_machinery,
+    machinery_auto_promote,
+    roundup_containers,
+)
 from app.utils.container_machinery import (
     _clean_outcome_label,
     build_container_machinery_producer,
@@ -35,6 +40,26 @@ from app.utils.roundup_containers import (
 
 #: The quarterfinals are still to come; every conference has its champion.
 NOW = datetime(2026, 12, 24, 5, 0, tzinfo=timezone.utc)
+
+
+class _ClockType(type):
+    def __instancecheck__(cls, value):
+        return isinstance(value, datetime)
+
+
+class _Clock(datetime, metaclass=_ClockType):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def _that_evening(monkeypatch):
+    """The whole file plays on one evening, whatever day it runs."""
+    for module in (container_machinery, machinery_auto_promote, roundup_containers):
+        monkeypatch.setattr(module, "datetime", _Clock)
+
+
 CANDIDATES = Path(__file__).resolve().parents[1] / "data" / "groupings" / "candidates"
 SLUG = "machinery-cfp-national-championship"
 MARCH_MADNESS = "machinery-march-madness-2027"
