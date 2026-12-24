@@ -81,22 +81,58 @@ _TARGET_INSTANTS_SQL = text(
     """
 )
 
+# When was any answer of this market last observed? One lookup per (outcome, source):
+# the newest row of each stream, which is also the one that was confirmed last, because a
+# row is only ever extended until the next one starts. As a ``max()`` over the window this
+# read every row of every answer (#14466: 3.4 s of the 3.5 s a reader waits before the
+# chart gives up and shows seven days instead of six months). The walk over the sources
+# and the doubled ``bookmaker`` bounds are ``_STRADDLING_FOLDED_LOOSE_SCAN_SQL``'s, for its
+# reasons.
 _MAX_FIELD_TS_SQL = text(
     """
+    WITH RECURSIVE pairs AS (
+        SELECT o.outcome_id,
+               (SELECT s.bookmaker
+                  FROM futures_odds_snapshots s
+                 WHERE s.outcome_id = o.outcome_id
+                 ORDER BY s.bookmaker
+                 LIMIT 1) AS bookmaker
+          FROM unnest(CAST(:all_oids AS integer[])) AS o(outcome_id)
+        UNION ALL
+        SELECT p.outcome_id,
+               (SELECT s.bookmaker
+                  FROM futures_odds_snapshots s
+                 WHERE s.outcome_id = p.outcome_id
+                   AND s.bookmaker > p.bookmaker
+                 ORDER BY s.bookmaker
+                 LIMIT 1)
+          FROM pairs p
+         WHERE p.bookmaker IS NOT NULL
+    )
     SELECT max(
         GREATEST(
-            captured_at,
+            s.captured_at,
             CASE
-                WHEN COALESCE(reading_count, 1) > 1 AND valid_until IS NOT NULL
-                THEN LEAST(valid_until, :upper_bound)
-                ELSE captured_at
+                WHEN COALESCE(s.reading_count, 1) > 1 AND s.valid_until IS NOT NULL
+                THEN LEAST(s.valid_until, :upper_bound)
+                ELSE s.captured_at
             END
         )
     )
-    FROM futures_odds_snapshots
-    WHERE outcome_id = ANY(:all_oids)
-      AND captured_at >= :cutoff
-      AND captured_at <= :upper_bound
+    FROM pairs p
+    CROSS JOIN LATERAL (
+        SELECT captured_at, valid_until, reading_count
+        FROM futures_odds_snapshots
+        WHERE outcome_id = p.outcome_id
+          AND bookmaker = p.bookmaker
+          AND bookmaker >= p.bookmaker
+          AND bookmaker <= p.bookmaker
+          AND captured_at >= :cutoff
+          AND captured_at <= :upper_bound
+        ORDER BY captured_at DESC
+        LIMIT 1
+    ) s
+    WHERE p.bookmaker IS NOT NULL
     """
 )
 

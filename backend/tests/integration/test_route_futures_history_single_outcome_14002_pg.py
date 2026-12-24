@@ -20,6 +20,7 @@ for the snapshot queries), isolated inside a disposable per-test schema:
 from __future__ import annotations
 
 import os
+import random
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -33,7 +34,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.models.models import Base, FuturesMarket, FuturesOutcome
 from app.routes import futures as futures_route
+from app.utils import futures_single_outcome_history as single_outcome_history
 from app.utils.futures_single_outcome_history import (
+    _MAX_FIELD_TS_SQL,
     _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL,
     fetch_single_outcome_window_snapshots,
 )
@@ -2835,3 +2838,153 @@ async def test_chart_timeout_cancels_statement_on_real_postgres_14002(monkeypatc
             ok_payload = await _run_history(s, 99001, hours=720, outcome_id=None)
             assert ok_payload["market_id"] == 99001
             assert len(ok_payload["outcomes"]) == 2
+
+
+# ── #14466: the newest reading of a market is looked up, not searched for ──────────────
+
+#: The statement as it was: every row of every answer in the window, for one time.
+_NEWEST_READING_FULL_SCAN = text(
+    """
+    SELECT max(GREATEST(captured_at, CASE
+        WHEN COALESCE(reading_count, 1) > 1 AND valid_until IS NOT NULL
+        THEN LEAST(valid_until, :upper_bound) ELSE captured_at END))
+    FROM futures_odds_snapshots
+    WHERE outcome_id = ANY(:all_oids)
+      AND captured_at >= :cutoff AND captured_at <= :upper_bound
+    """
+)
+
+_PRODUCTION_SNAPSHOT_INDEXES = (
+    "CREATE INDEX ix_fos_outcome_bookmaker ON futures_odds_snapshots (outcome_id, bookmaker)",
+    "CREATE INDEX ix_futures_odds_snapshots_outcome_bookmaker_captured "
+    "ON futures_odds_snapshots (outcome_id, bookmaker, captured_at)",
+)
+
+
+async def _seed_streams(s: AsyncSession, *, market_id: int, answers: int, seed: int) -> list[int]:
+    """Made-up price streams as the writer leaves them: a row is extended until the next begins."""
+    rng = random.Random(seed)
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    s.add(
+        FuturesMarket(
+            id=market_id, source="kalshi", external_id=f"streams-{market_id}",
+            name="Teams to reach the last 32", category="basketball", status="open",
+            mutually_exclusive=False,
+        )
+    )
+    await s.flush()
+    ids = [market_id * 100 + i for i in range(answers)]
+    for i, oid in enumerate(ids):
+        s.add(
+            FuturesOutcome(
+                id=oid, market_id=market_id, external_id=f"T{oid}", name=f"Harbor {i}",
+                current_probability=0.4, last_updated=now,
+            )
+        )
+    await s.flush()
+    rows = []
+    for i, oid in enumerate(ids):
+        if i % 11 == 10:
+            continue  # an answer nobody has priced yet
+        for book in rng.sample(["book_a", "book_b", "kalshi", "polymarket"], rng.randint(1, 3)):
+            at = now - timedelta(days=200, minutes=rng.randint(0, 5000))
+            last = now - timedelta(minutes=rng.choice([1, 30, 600, 60000]))
+            while at < last:
+                readings = rng.choice([1, 1, 2, 40])
+                until = None
+                if readings > 1:
+                    until = min(at + timedelta(minutes=rng.randint(5, 4000)), last)
+                rows.append(
+                    {
+                        "outcome_id": oid, "bookmaker": book,
+                        "probability": round(rng.uniform(0.02, 0.98), 4),
+                        "captured_at": at, "reading_count": readings, "valid_until": until,
+                    }
+                )
+                at = (until or at) + timedelta(minutes=rng.randint(1, 900))
+    await s.execute(
+        text(
+            "INSERT INTO futures_odds_snapshots (outcome_id, bookmaker, probability, "
+            "captured_at, reading_count, valid_until) VALUES (:outcome_id, :bookmaker, "
+            ":probability, :captured_at, :reading_count, :valid_until)"
+        ),
+        rows,
+    )
+    await s.commit()
+    return ids
+
+
+async def test_the_newest_reading_is_the_same_as_the_full_scan_finds_real_pg():
+    async with _isolated_pg_schema() as Session:
+        async with Session() as s:
+            now = datetime.now(UTC)
+            checked = 0
+            for seed in range(1, 7):
+                ids = await _seed_streams(s, market_id=94000 + seed, answers=25, seed=seed)
+                for asked in (ids, ids[:1], ids[10:11], ids[3:9]):
+                    for days, end in ((180, now), (180, now - timedelta(days=9)), (7, now), (1, now)):
+                        params = {
+                            "all_oids": asked, "cutoff": now - timedelta(days=days), "upper_bound": end,
+                        }
+                        want = (await s.execute(_NEWEST_READING_FULL_SCAN, params)).scalar_one_or_none()
+                        got = (await s.execute(_MAX_FIELD_TS_SQL, params)).scalar_one_or_none()
+                        assert got == want, (seed, len(asked), days)
+                        checked += want is not None
+            assert checked > 60  # the comparison saw real readings, not only empty windows
+
+
+async def test_the_newest_reading_costs_a_few_rows_per_price_stream_real_pg():
+    async with _isolated_pg_schema() as Session:
+        async with Session() as s:
+            for statement in _PRODUCTION_SNAPSHOT_INDEXES:
+                await s.execute(text(statement))
+            ids = await _seed_streams(s, market_id=95001, answers=60, seed=14466)
+            await s.execute(text("ANALYZE futures_odds_snapshots"))
+            streams, held = (
+                await s.execute(
+                    text(
+                        "SELECT count(DISTINCT (outcome_id, bookmaker)), count(*) "
+                        "FROM futures_odds_snapshots"
+                    )
+                )
+            ).one()
+            now = datetime.now(UTC)
+            params = {"all_oids": ids, "cutoff": now - timedelta(days=180), "upper_bound": now}
+            rows_read = {}
+            for name, statement in (("scan", _NEWEST_READING_FULL_SCAN), ("lookup", _MAX_FIELD_TS_SQL)):
+                plan = (
+                    await s.execute(text(f"EXPLAIN (ANALYZE, FORMAT JSON) {statement.text}"), params)
+                ).scalar_one()[0]["Plan"]
+                rows_read[name] = sum(
+                    n.get("Actual Rows", 0) * n.get("Actual Loops", 1)
+                    for n in _walk_plan_nodes(plan)
+                    if n.get("Relation Name") == "futures_odds_snapshots"
+                )
+            print(f"[14466-pg] streams={streams} rows held={held} rows read={rows_read}")
+            assert held > 100 * streams
+            assert rows_read["scan"] > 80 * streams
+            assert rows_read["lookup"] <= 4 * streams
+
+
+@pytest.mark.parametrize("hours", [720, 4320])
+async def test_one_answers_chart_has_the_same_readings_either_way_real_pg(hours):
+    """A market whose answers do not exclude each other: what its one-answer chart is drawn from."""
+    async with _isolated_pg_schema() as Session:
+        async with Session() as s:
+            ids = await _seed_streams(s, market_id=96001, answers=12, seed=7)
+            asked = {
+                "all_outcome_ids": ids, "hours": hours, "mutually_exclusive": False,
+                "cutoff": datetime.now(UTC) - timedelta(hours=hours),
+            }
+            drawn = 0
+            for oid in ids:
+                with patch.object(
+                    single_outcome_history, "_MAX_FIELD_TS_SQL", _NEWEST_READING_FULL_SCAN
+                ):
+                    want = await fetch_single_outcome_window_snapshots(
+                        s, target_outcome_id=oid, **asked
+                    )
+                got = await fetch_single_outcome_window_snapshots(s, target_outcome_id=oid, **asked)
+                assert got == want
+                drawn += bool(got[0])
+            assert drawn >= 8
