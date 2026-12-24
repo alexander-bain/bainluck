@@ -587,6 +587,8 @@ class TestBeatScheduleCompleteness:
         "guess-daily-maintenance",
         # #14482 (574: A) — nightly model writer for upcoming daily /guess cards (draft row only).
         "write-guess-daily-cards",
+        # #16641 / #16642 — evening recovery checks at 7:42 & 9:42 PM PT (skip at $0 when staged).
+        "write-guess-daily-cards-recovery",
         # #12221 / Decision 386: A — nightly uncovered-family Kit container
         # page preview builder (Redis preview only, never auto-published).
         "propose-uncovered-containers-nightly",

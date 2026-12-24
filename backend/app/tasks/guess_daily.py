@@ -569,8 +569,10 @@ async def run_write_guess_daily_cards(
         if not reserved:
             return {**res, "recovery_attempts": recovery_attempts_run}
 
-        await asyncio.sleep(max(0.0, float(recovery_retry_delay_s)))
-        _clear_evening_recovery_inflight(day)
+        try:
+            await asyncio.sleep(max(0.0, float(recovery_retry_delay_s)))
+        finally:
+            _clear_evening_recovery_inflight(day)
         recovery_attempts_run += 1
         if now_utc is None:
             current_now = datetime.now(timezone.utc)

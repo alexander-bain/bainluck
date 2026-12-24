@@ -157,6 +157,13 @@ def test_write_guess_daily_cards_scheduled_off_top_of_hour():
     assert sched.minute != {0}
     assert sched.minute == {7}
 
+    recovery = celery_app.conf.beat_schedule["write-guess-daily-cards-recovery"]
+    rec_sched = recovery["schedule"]
+    assert recovery["task"] == "app.tasks.write_guess_daily_cards"
+    assert recovery["options"]["queue"] == "heavy"
+    assert rec_sched.hour == {3, 5}
+    assert rec_sched.minute == {42}
+
 
 def test_write_guess_daily_cards_routed_to_heavy_queue_call341():
     from app.tasks import HEAVY_TASKS, _HEAVY_KEEP_ON_BACKGROUND, celery_app
@@ -512,3 +519,21 @@ async def test_evening_recovery_retries_in_process_with_cooldown_and_two_retry_c
         )
         is False
     )
+
+    # 5. SoftTimeLimitExceeded during sleep still clears inflight_key via finally.
+    store.clear()
+    async def _raise_soft_limit(_delay):
+        raise guess_tasks.SoftTimeLimitExceeded()
+
+    monkeypatch.setattr(guess_tasks.asyncio, "sleep", _raise_soft_limit)
+    _, inflight_key = guess_tasks._recovery_keys(target)
+    with pytest.raises(guess_tasks.SoftTimeLimitExceeded):
+        await guess_tasks.run_write_guess_daily_cards(
+            now_utc=now_707,
+            client=object(),
+            second_look_client=object(),
+            candidate_load_max_attempts=1,
+            candidate_load_retry_delay_s=0.0,
+            recovery_retry_delay_s=5.0,
+        )
+    assert inflight_key not in store

@@ -11705,6 +11705,13 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(minute=7, hour=3),
         "options": {"queue": "heavy"},
     },
+    # #16641 / #16642: evening recovery checks without intra-task dispatch (7:42 PM & 9:42 PM PT,
+    # after the 7:25 / 9:25 PM prechecks). Skips at $0/0 LLM calls once tomorrow's draft is staged.
+    "write-guess-daily-cards-recovery": {
+        "task": "app.tasks.write_guess_daily_cards",
+        "schedule": crontab(minute=42, hour="3,5"),
+        "options": {"queue": "heavy"},
+    },
     # #15141 (c7737226608 item 3): night-before live-market build check for tomorrow's PT /guess pack (7:25 PM & 9:25 PM PT).
     "precheck-tomorrow-guess-daily": {
         "task": "app.tasks.precheck_tomorrow_guess_daily",
