@@ -1,12 +1,13 @@
 """
 Push notification tasks: daily challenge + big move alerts.
 
-Daily challenge push: sent once daily at 2 PM UTC to all users with
-active device tokens who have not opted out.
+Daily challenge push: one push to every active device whose user asked for it.
 
-Big move alerts: sent every 30 min for futures markets with >15pp
-movement in the last 30 minutes, targeted at users who pinned those
-markets.
+Big move alerts: futures markets with >15pp movement in the last 30 minutes,
+for users who pinned those markets and asked for the alert.
+
+Both are off the schedule (179-A). When either runs, it reaches only a person
+who said yes (172-A, 525; #14691).
 """
 
 import logging
@@ -26,6 +27,12 @@ logger = logging.getLogger(__name__)
 
 # Minimum absolute movement (in probability points, 0-1 scale) to trigger an alert
 BIG_MOVE_THRESHOLD = 0.15  # 15 percentage points
+
+
+def _asked_for(user, push: str) -> bool:
+    """Whether this person said yes to this push. No account or no stored answer is a no."""
+    prefs = user.push_preferences if user is not None else None
+    return isinstance(prefs, dict) and prefs.get(push) is True
 
 
 def _served_change(row):
@@ -61,11 +68,9 @@ async def _send_daily_challenge_push() -> dict:
             return {"sent": 0, "skipped": 0, "failed": 0, "reason": "no_tokens"}
 
         for device_token, user in rows:
-            # Check push preferences — default True if no user or no prefs set
-            if user and isinstance(user.push_preferences, dict):
-                if not user.push_preferences.get("daily_challenge", True):
-                    skipped += 1
-                    continue
+            if not _asked_for(user, "daily_challenge"):
+                skipped += 1
+                continue
 
             try:
                 _send_fcm_message(
@@ -248,11 +253,9 @@ async def _send_big_move_alerts() -> dict:
         token_rows = tokens_result.all()
 
         for device_token, user in token_rows:
-            # Check push preferences
-            if user and isinstance(user.push_preferences, dict):
-                if not user.push_preferences.get("big_moves", True):
-                    skipped += 1
-                    continue
+            if not _asked_for(user, "big_moves"):
+                skipped += 1
+                continue
 
             # Find the most dramatic move among this user's pinned markets
             pinned_market_ids = user_markets.get(device_token.user_id, [])
