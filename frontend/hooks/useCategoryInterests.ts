@@ -124,8 +124,8 @@ export function useCategoryInterests() {
   const interests = state.bucket === bucket && bucket !== null ? state.interests : {};
 
   // Cancel any save that no longer belongs to the current owner. This runs on
-  // every identity change, which is the account-switch guard; the unmount
-  // cleanup covers navigating away mid-debounce.
+  // every identity change, which is the account-switch guard. Navigating away
+  // mid-debounce sends the save at once: the last tap is a choice too (#16633).
   useEffect(() => {
     const debouncer = debouncerRef.current;
     debouncer.retarget(scope.kind === "principal" ? scope.principal : null);
@@ -133,7 +133,7 @@ export function useCategoryInterests() {
 
   useEffect(() => {
     const debouncer = debouncerRef.current;
-    return () => debouncer.cancel();
+    return () => debouncer.flush();
   }, []);
 
   // Load for the current owner.
