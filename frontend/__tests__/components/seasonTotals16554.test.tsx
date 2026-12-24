@@ -29,8 +29,13 @@ const flags = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boo
 const originalAct = flags.IS_REACT_ACT_ENVIRONMENT;
 let root: Root;
 
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date("2030-01-03T12:00:00Z") });
+});
+
 afterEach(() => {
   act(() => root.unmount());
+  jest.useRealTimers();
   flags.IS_REACT_ACT_ENVIRONMENT = originalAct;
 });
 
