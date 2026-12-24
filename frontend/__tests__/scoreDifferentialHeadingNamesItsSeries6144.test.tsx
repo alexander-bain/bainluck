@@ -81,6 +81,9 @@ import {
   scoreDifferentialHeading,
 } from "@/lib/scoreDifferentialHeading";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 /** `GET /api/events/15311956/history`, 12:30Z, verbatim in every field this
  *  component is handed. The page-level keys it is never passed
  *  (`win_prob_history`, `aggregate_line`, …) are dropped; nothing the chart

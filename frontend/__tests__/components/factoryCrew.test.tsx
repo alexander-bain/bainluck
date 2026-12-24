@@ -25,6 +25,9 @@ import { replayReading, useReplayJournal } from "@/app/factory/replayJournal";
 import { builderOfDay, clipboard, hours, injuryHours } from "@/app/factory/signs";
 import { factoryTabTitle, floorVerdict } from "@/app/factory/verdict";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 jest.mock("@/hooks/usePageTracking", () => ({ usePageTracking: jest.fn() }));
 jest.mock("@/hooks/useScrollDepth", () => ({ useScrollDepth: jest.fn() }));
 jest.mock("@/hooks/useEngagementTime", () => ({

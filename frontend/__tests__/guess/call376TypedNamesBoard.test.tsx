@@ -37,6 +37,9 @@ import { saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 import { GUESS_PACK } from "@/lib/guess/pack";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 async function flushUi(rounds = 8) {

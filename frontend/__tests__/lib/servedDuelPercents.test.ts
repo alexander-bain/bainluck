@@ -23,6 +23,9 @@ import { join } from "path";
 import { renderedDuelPercents } from "@/lib/renderedPercent";
 import { servedDuelPercents } from "@/lib/servedDuelPercents";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 const FRONTEND = join(__dirname, "../..");
 
 // 0.505 / 0.495 is the row the issue names: served home 51 beside a naively

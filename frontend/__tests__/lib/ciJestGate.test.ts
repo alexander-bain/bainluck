@@ -191,11 +191,6 @@ describe("L2-233: the gate cannot report success on nothing", () => {
     }
   });
 
-  it("gives one test 30 seconds, so a slow runner is not a failed test", () => {
-    // jest's own 5 seconds are the machine's, not the test's (#14722).
-    expect(stripJsComments(jestConfig)).toMatch(/^\s*testTimeout: 30_000,$/m);
-  });
-
   it("the CI script does not watch, and does not rewrite snapshots", () => {
     const script: string = pkg.scripts["test:ci"];
     expect(script).toContain("--ci");

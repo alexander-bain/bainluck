@@ -85,6 +85,9 @@ import {
   PERIOD_LABEL_STAGGER_SPACING_MULTIPLE,
 } from "@/lib/periodMarkers";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 /** The plot's right rule: the svg less each chart's own `right: 10` margin. */
 const PLOT_RIGHT_PX = PHONE_SVG_PX - 10;
 

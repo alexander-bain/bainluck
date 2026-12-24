@@ -17,6 +17,9 @@ import {
   type Seat,
 } from "@/lib/guess/showdown";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 function makeRng(seed: number): () => number {
   let state = seed >>> 0;
   return () => {

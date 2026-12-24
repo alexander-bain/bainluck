@@ -76,6 +76,9 @@ import {
 } from "@/lib/copyBans";
 import { FRESHNESS_DEFINITION } from "@/lib/tournamentProps";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 /* ───────────────────────── layer 1: the predicate ───────────────────────── */
 
 describe("the rules reject the copy Alex read on production", () => {

@@ -2,6 +2,9 @@ import { renderedComplementPercents, renderedDuelPercents } from '../../lib/rend
 import { chartAxisPercents, homeProbToChartAxis, resolveProbability } from '../../lib/eventKeyStats';
 import type { EventDetailResponse } from '../../lib/types';
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 test('six-decimal wire grid keeps the server complement decision after chart-axis conversion', () => {
   const mismatches: number[] = [];
   for (let i = 0; i <= 1_000_000; i++) {

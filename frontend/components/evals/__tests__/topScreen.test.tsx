@@ -58,6 +58,9 @@ import { PASSES } from "@/lib/evals/twinExam";
 import { CHART_THIN_FLOOR } from "@/lib/evals/forwardRecord";
 import { loadWatchers, watcherHealth } from "@/lib/evals/watchers";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 const fetchCalibrationMock = fetchCalibration as jest.Mock;
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

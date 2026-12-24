@@ -134,6 +134,9 @@ import {
   serializeFeedSnapshot,
 } from "@/lib/discover/feedRestore";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 // ── a browser just big enough for the page ──────────────────────────────────
 
 class MemoryStorage {

@@ -25,6 +25,9 @@ jest.mock("recharts", () => {
 });
 import OddsChart from "@/components/OddsChart";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 const early = "2026-09-22T08:29:00Z";
 const later = "2026-09-28T22:44:00Z";
 const row = (timestamp: string, p: number) => ({ timestamp, home_probability: p, away_probability: 1 - p, over_under: null, projected_home_score: null, projected_away_score: null, bookmaker: "consensus" });

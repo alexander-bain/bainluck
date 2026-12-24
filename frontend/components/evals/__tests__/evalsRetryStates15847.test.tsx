@@ -26,6 +26,9 @@ import EvalsPage from "@/app/evals/page";
 import { fetchCalibration, fetchEvalsGroupings, fetchEvalsSearch } from "@/lib/api";
 import { calibrationFixture } from "@/lib/evals/fixtures/calibration";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const fetchCalibrationMock = fetchCalibration as jest.Mock;

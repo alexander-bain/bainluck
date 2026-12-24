@@ -44,6 +44,9 @@ import {
 import * as chart from "../../lib/liveChartHistory";
 import * as pin from "../../lib/chartEdgePin";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 const PAGE = fs.readFileSync(path.join(__dirname, "../../app/events/[id]/page.tsx"), "utf8");
 const FOLDED_FRAME_REFETCH_MS = Number(PAGE.match(/const FOLDED_FRAME_REFETCH_MS = (\d+)/)![1]);
 const LIVE_REFRESH_INTERVAL = Number(PAGE.match(/const LIVE_REFRESH_INTERVAL = (\d+)/)![1]);

@@ -31,6 +31,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
+// On a loaded hosted machine these tests need longer than jest's own 5 seconds (#14722).
+jest.setTimeout(30_000);
+
 const REPO_ROOT = join(__dirname, "..", "..", "..");
 const GATE = join(REPO_ROOT, "tools", "native-gates.sh");
 
