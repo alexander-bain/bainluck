@@ -289,6 +289,17 @@ def matchup_agrees(a: Any, b: Any) -> bool | None:
     return ma == mb or ma == (mb[1], mb[0])
 
 
+def sides_are_swapped(a: Any, b: Any) -> bool:
+    """The same two participants, listed the other way round (#1798).
+
+    One game still, so :func:`matchup_agrees` says yes. But every home/away value on
+    one row is the away/home value of the other, and a merge that copies them straight
+    across puts each club's link and numbers on its opponent.
+    """
+    ma, mb = _matchup_of(a), _matchup_of(b)
+    return ma is not None and mb is not None and ma != mb and ma == (mb[1], mb[0])
+
+
 def _separation_seconds(a: Any, b: Any) -> float | None:
     def _field(row):
         if isinstance(row, Mapping):

@@ -576,6 +576,33 @@ export function saveCardVote(day: string, cardId: string, target: CardRatingTarg
   }
 }
 
+const CARD_VOTE_KEY_RE = /^guess_vote:([^:]+):(.+):card$/;
+
+/**
+ * The ids of the cards whose latest thumb on this device is down (#16312).
+ * A vote is kept under the day it was given, so a card thumbed up on a later
+ * day is not on the list. Empty when the browser blocks its storage.
+ */
+export function loadVotedDownCardIds(): string[] {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return [];
+    const latest = new Map<string, { day: string; vote: string | null }>();
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      const match = key === null ? null : CARD_VOTE_KEY_RE.exec(key);
+      if (key === null || match === null) continue;
+      const [, day, cardId] = match;
+      const known = latest.get(cardId);
+      if (known === undefined || day > known.day) {
+        latest.set(cardId, { day, vote: window.localStorage.getItem(key) });
+      }
+    }
+    return [...latest].filter(([, entry]) => entry.vote === "down").map(([cardId]) => cardId);
+  } catch {
+    return [];
+  }
+}
+
 export function loadCardDownReason(day: string, cardId: string): CardDownReason | null {
   try {
     if (typeof window === "undefined" || !window.localStorage) return null;

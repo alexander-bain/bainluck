@@ -127,7 +127,7 @@ describe("CAL-P117 — the non-partition bundle exclusion is disclosed", () => {
     expect(copy).toMatch(/shrank the curve rather than improving it/i);
     expect(copy).toMatch(/never read as a fixed one/i);
     // And it must say what actually caused the improvement.
-    expect(copy).toMatch(/not because our prices got better/i);
+    expect(copy).toMatch(/not because our probabilities got better/i);
   });
 
   test("the payload type carries the per-cell map", () => {
@@ -266,7 +266,7 @@ describe("CAL-P119 — a temporary exclusion is disclosed as temporary", () => {
     // The distinction IS the disclosure. Without it "temporary" is a schedule
     // note; with it, the reader knows we excluded our own defect and not a
     // class of market.
-    expect(copy).toMatch(/real questions whose published price was written wrong/i);
+    expect(copy).toMatch(/real markets whose published probability was written wrong/i);
     expect(copy).toMatch(/not\s+rows that were never forecasts/i);
   });
 

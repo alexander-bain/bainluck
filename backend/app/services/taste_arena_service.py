@@ -705,7 +705,15 @@ def _draft_item_to_duel_card(
     item_key = str(item.get("item_key") or "").strip()
     if not item_key:
         return None
-    title = str(card.get("headline") or card.get("title") or "").strip()
+    raw_headline = str(card.get("headline") or "").strip()
+    raw_title = str(card.get("title") or "").strip()
+    raw_subtitle = str(card.get("subtitle") or "").strip()
+    if raw_headline:
+        title = raw_headline
+        subtitle = raw_title or raw_subtitle or None
+    else:
+        title = raw_title
+        subtitle = raw_subtitle or None
     if not title:
         return None
     raw_rows = list(card.get("preview_rows") or [])
@@ -754,12 +762,12 @@ def _draft_item_to_duel_card(
         kind = "binary"
     else:
         kind = "multi"
-    category = str(card.get("category") or "Discover").strip()[:40]
-    date_line = str(card.get("date_line") or "Open market").strip()[:40]
-    footer_note = str(card.get("footer_note") or "").strip()[:400] or None
-    return {
+    category = str(card.get("category") or "Discover").strip()[:60]
+    date_line = str(card.get("date_line") or "Open market").strip()[:80]
+    footer_note = str(card.get("footer_note") or "").strip()[:600] or None
+    record: dict[str, Any] = {
         "id": _draft_card_id(batch_id, item_key),
-        "title": title[:160],
+        "title": title[:500],
         "category": category,
         "date_line": date_line,
         "kind": kind,
@@ -768,6 +776,9 @@ def _draft_item_to_duel_card(
         "draft_batch_id": batch_id,
         "draft_item_key": item_key,
     }
+    if subtitle:
+        record["subtitle"] = subtitle[:700]
+    return record
 
 
 def _build_card_record_from_market(
@@ -887,7 +898,7 @@ def _build_card_record_from_market(
 
 def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
     """Ensure NO probabilities leave the server before the player guesses."""
-    return {
+    payload: dict[str, Any] = {
         "id": int(card["id"]),
         "title": str(card["title"]),
         "category": str(card["category"]),
@@ -902,6 +913,10 @@ def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
             for idx, opt in enumerate(card["options"])
         ],
     }
+    subtitle = str(card.get("subtitle") or "").strip()
+    if subtitle:
+        payload["subtitle"] = subtitle
+    return payload
 
 
 async def _load_staged_draft_cards(

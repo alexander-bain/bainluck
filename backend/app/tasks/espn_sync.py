@@ -43,8 +43,11 @@ from app.utils.name_normalization import (
     expand_city_abbreviations as _expand_city_abbreviations,
     token_overlap_score as _team_name_match_score,
     names_match as _canonical_names_match,
+    names_match_one_team as _names_match_one_team,
     normalize_name as _normalize_name_canonical,
+    partial_school_name as _partial_school_name,
     shared_token_rivals as _shared_token_rivals,
+    two_teams_by_their_own_words as _two_teams_by_their_own_words,
 )
 from app.utils.nfl_team_matching import (
     NFL_TEAM_NAMES as _NFL_TEAM_NAMES,
@@ -235,9 +238,34 @@ def _is_bare_mascot_hit(our_name: str, espn_name: str, espn_team) -> bool:
     return len(norm_ours.split()) == 1
 
 
+def _is_another_espn_team(our_name: str, espn_team) -> bool:
+    """True when ESPN's full name proves this team is not ours (#15647, #2046).
+
+    Asked of the whole team, because one variant cannot show it: "New York Mets"
+    agrees with the Yankees' location, "New York". ESPN also states the school
+    (``location``) and the nickname (``name``) apart, so a nickname no list knows
+    cannot hide that one school's name is only part of the other's. Our name ending
+    in ESPN's own nickname is one school written two ways ("McNeese State Cowboys").
+    """
+    full_name = getattr(espn_team, "display_name", None)
+    if full_name and _two_teams_by_their_own_words(our_name, full_name):
+        return True
+    school = getattr(espn_team, "location", None)
+    if not school or _is_bare_mascot_suffix(getattr(espn_team, "name", None), our_name):
+        return False
+    return _partial_school_name(our_name, school)
+
+
 def _espn_name_pair_matches(our_name: str, espn_name: str, espn_team) -> bool:
-    """Match one of our team names against one ESPN variant, refusing bare-mascot-only hits on non-pro teams (#15647)."""
-    if not _canonical_names_match(our_name, espn_name):
+    """Match one of our team names against one ESPN variant (#15647).
+
+    Refuses a bare-mascot-only hit on a non-pro team, a school whose name is only
+    part of the other's (South Dakota / South Dakota State), and two teams that
+    share a city, a nickname or a word like State (#2046).
+    """
+    if not _names_match_one_team(our_name, espn_name):
+        return False
+    if _is_another_espn_team(our_name, espn_team):
         return False
     if _is_bare_mascot_hit(our_name, espn_name, espn_team) and not _is_pro_espn_team(espn_team):
         return False
@@ -4616,10 +4644,16 @@ def _corrected_final_score(our_home, our_away, espn_home, espn_away, espn_is_fin
     return None
 
 
+#: #980: how many games between saves. The run used to save once, at its end, so
+#: a run the 300 s hard limit killed had stored nothing.
+_BOX_SCORE_SAVE_EVERY = 25
+
+
 async def _backfill_box_scores(
     limit: int = 100,
     priority_calibration: bool = False,
     oldest_first: bool = False,
+    max_seconds: float | None = None,
 ):
     """Fetch ESPN box scores for completed/live events missing box_score_data.
 
@@ -4638,11 +4672,17 @@ async def _backfill_box_scores(
 
     Also backfills game scores (home_score/away_score) from the same
     ESPN summary response when they are missing.
+
+    Only sports ESPN covers are selected (#980): a game of any other sport was
+    skipped without a mark and took its place again on every run, until all 500
+    places went to games ESPN was never asked about. ``max_seconds`` stops the
+    run between two games; what it has read is saved.
     """
     from app.services.espn_api import ESPNAPIService
     from app.utils.provider_box_evidence import build_provider_box_evidence
     from app.models.models import Event, Sport
     import asyncio as _asyncio
+    from time import monotonic as _monotonic
 
     stats = {
         "checked": 0,
@@ -4654,6 +4694,9 @@ async def _backfill_box_scores(
 
     try:
         async with get_task_session() as session:
+            _espn_covers_it = Event.sport_id.in_(
+                select(Sport.id).where(Sport.key.in_(list(ESPN_SPORT_MAPPING)))
+            )
             # #816 drain mode: process the oldest stuck events first so the
             # Feb/Mar cohort at the tail of the newest-first backlog is reached.
             _order = (
@@ -4673,6 +4716,7 @@ async def _backfill_box_scores(
                         # that should be unreachable here.
                         Event.status.in_(AUTHORITY_BACKFILL_STATUSES),
                         Event.espn_id.isnot(None),
+                        _espn_covers_it,
                         or_(
                             Event.box_score_data.is_(None),
                             Event.home_score.is_(None),
@@ -4704,6 +4748,7 @@ async def _backfill_box_scores(
                     select(Event)
                     .options(selectinload(Event.sport))
                     .where(
+                        _espn_covers_it,
                         or_(
                             and_(
                                 Event.status == "live",
@@ -4748,8 +4793,14 @@ async def _backfill_box_scores(
                 return {"status": "no_events_to_backfill", **stats}
 
             espn = ESPNAPIService()
+            _started = _monotonic()
             try:
                 for event in events:
+                    if max_seconds is not None and _monotonic() - _started > max_seconds:
+                        stats["stopped_on_time"] = True
+                        break
+                    if stats["checked"] and stats["checked"] % _BOX_SCORE_SAVE_EVERY == 0:
+                        await session.commit()
                     stats["checked"] += 1
                     sport_key = event.sport.key if event.sport else None
                     if not sport_key or sport_key not in ESPN_SPORT_MAPPING:

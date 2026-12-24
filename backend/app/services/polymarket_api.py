@@ -225,6 +225,25 @@ def _book_side(raw) -> Optional[float]:
     return value if math.isfinite(value) and 0 < value < 1 else None
 
 
+#: Trades asked for in one request; a page this long can have more behind it.
+TRADES_PAGE = 100
+
+
+async def fetch_market_trades(client: httpx.AsyncClient, condition_id: str) -> list[dict]:
+    """The one request for a market's trades, newest first, one page (#14516, #15227)."""
+    response = await client.get(
+        f"{PolymarketAPIService.DATA_BASE_URL}/v2/trades",
+        params={"condition": condition_id, "limit": TRADES_PAGE},
+        timeout=8.0,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    trades = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(trades, list):
+        raise ValueError("Polymarket v2 trade response is missing its data list")
+    return trades
+
+
 class PolymarketAPIService:
     """Service for interacting with Polymarket's public APIs."""
 
@@ -702,17 +721,7 @@ class PolymarketAPIService:
 
     async def get_market_trades(self, condition_id: str) -> list[dict]:
         """One bounded page of dated fills for an exact condition."""
-        response = await self.gamma_client.get(
-            f"{self.DATA_BASE_URL}/v2/trades",
-            params={"condition": condition_id, "limit": 100},
-            timeout=8.0,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        trades = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(trades, list):
-            raise ValueError("Polymarket v2 trade response is missing its data list")
-        return trades
+        return await fetch_market_trades(self.gamma_client, condition_id)
 
     async def get_prices_history(
         self,

@@ -803,7 +803,10 @@ async def materialize_finished_event_charts_async(
     from app.models.models import Event
     from app.routes import events as events_route
     from app.tasks.odds_polling import get_max_duration_for_sport
-    from app.utils.proven_duplicates import folded_series_event_ids
+    from app.utils.proven_duplicates import (
+        folded_series_event_ids,
+        turned_series_event_ids,
+    )
     from app.utils.serve_fold_absorbed import (
         serve_fold_absorbed_rows_with_completeness,
     )
@@ -909,6 +912,9 @@ async def materialize_finished_event_charts_async(
 
                 absorbed, _ = await serve_fold_absorbed_rows_with_completeness(db, canonical)
                 series_ids = await folded_series_event_ids(db, canonical_id, absorbed)
+                # #16534: the chart above also drew these, so its key names them.
+                turned_ids = await turned_series_event_ids(db, canonical) - set(series_ids)
+                series_ids = [*series_ids, *sorted(turned_ids)]
                 swapped_twins: set[int] = set()
                 if len(series_ids) > 1 or absorbed:
                     from app.utils.proven_duplicates import (
@@ -921,6 +927,7 @@ async def materialize_finished_event_charts_async(
                         swapped_twins = await swapped_score_twin_ids(
                             db, canonical, oriented_ids
                         )
+                        swapped_twins |= turned_ids
                 tables_fp = await compute_small_tables_fingerprint(db, canonical_id, series_ids)
                 if tables_fp is None:
                     entry["status"] = "fingerprint_failed"

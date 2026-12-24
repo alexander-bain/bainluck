@@ -164,6 +164,21 @@ def _parse_outcome_prices(raw_prices: object) -> tuple[float, float | None] | No
 _PAYOUT_EXACT = 1e-9
 
 
+def _payouts(raw: object) -> list[float] | None:
+    """``outcomePrices`` as two or more finite numbers, or ``None``."""
+    try:
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        if not isinstance(raw, list) or len(raw) < 2:
+            return None
+        prices = [float(p) for p in raw]
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return None
+    # Non-finite is refused: ``abs(nan) >= tolerance`` is False, so a NaN would
+    # otherwise read as 0.
+    return prices if all(math.isfinite(p) for p in prices) else None
+
+
 def venue_terminal_leg_result(market: object) -> bool | None:
     """Has the venue paid this one binary leg out, and on which side? Pure.
 
@@ -194,18 +209,9 @@ def venue_terminal_leg_result(market: object) -> bool | None:
         return None
     if market.get("umaResolutionStatus") != "resolved":
         return None
-    raw = market.get("outcomePrices")
-    try:
-        if isinstance(raw, str):
-            raw = json.loads(raw)
-        if not isinstance(raw, list) or len(raw) < 2:
-            return None
-        prices = [float(p) for p in raw]
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return None
-    # One clause stricter than the #9418 verdict: a non-finite payout is
-    # refused, because `abs(nan) >= tolerance` is False and would read as 0.
-    if not all(math.isfinite(p) for p in prices):
+    # One clause stricter than the #9418 verdict: a non-finite payout is refused.
+    prices = _payouts(market.get("outcomePrices"))
+    if prices is None:
         return None
     winners = [i for i, p in enumerate(prices) if abs(p - 1.0) < _PAYOUT_EXACT]
     if len(winners) != 1:
@@ -213,6 +219,52 @@ def venue_terminal_leg_result(market: object) -> bool | None:
     if any(abs(p) >= _PAYOUT_EXACT for i, p in enumerate(prices) if i != winners[0]):
         return None
     return winners[0] == 0
+
+
+#: Why the venue's own answer names no winner for a leg (#6564, #11953). They
+#: used to share one count, so a voided match, a dispute and a leftover price
+#: looked the same, and none of them could be acted on.
+NO_RESULT_OPEN = "open"
+NO_RESULT_VOID = "void"
+NO_RESULT_DISPUTED = "disputed"
+NO_RESULT_NOT_STATED = "not_stated"
+NO_RESULT_PRICE_ONLY = "price_only"
+NO_RESULT_UNREADABLE = "unreadable"
+
+
+def venue_no_result_reason(market: object) -> str | None:
+    """Why this leg has no winner, in the venue's own words. Pure.
+
+    ``None`` when the venue does name one (:func:`venue_terminal_leg_result`).
+
+    * ``open`` — ``closed`` is literally ``false`` and nothing says resolved;
+    * ``void`` — closed, resolved, and every payout is exactly one half;
+    * ``disputed`` — closed, and the resolution is proposed, disputed or in any
+      state but resolved;
+    * ``not_stated`` — closed, and no resolution state is given at all;
+    * ``price_only`` — closed and resolved, but the numbers are not a payout;
+    * ``unreadable`` — a missing or malformed field. Never acted on.
+
+    Only ``void`` and ``open`` license a write, so both demand the venue's
+    explicit statement; anything short of it falls to a reason that does not.
+    """
+    if not isinstance(market, dict):
+        return NO_RESULT_UNREADABLE
+    closed, state = market.get("closed"), market.get("umaResolutionStatus")
+    if closed is False:
+        return NO_RESULT_UNREADABLE if state == "resolved" else NO_RESULT_OPEN
+    if closed is not True:
+        return NO_RESULT_UNREADABLE
+    if state != "resolved":
+        return NO_RESULT_DISPUTED if state else NO_RESULT_NOT_STATED
+    if venue_terminal_leg_result(market) is not None:
+        return None
+    payouts = _payouts(market.get("outcomePrices"))
+    if payouts is None:
+        return NO_RESULT_UNREADABLE
+    if all(abs(p - 0.5) < _PAYOUT_EXACT for p in payouts):
+        return NO_RESULT_VOID
+    return NO_RESULT_PRICE_ONLY
 
 
 def settled_legs(raw_event: dict) -> SettledLegs | None:

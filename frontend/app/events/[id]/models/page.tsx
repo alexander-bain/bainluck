@@ -25,7 +25,7 @@ import {
  *  Colors come from the one source-color registry (@/lib/sourceColors). */
 const FALLBACK_SOURCES: Record<string, WinProbSourceMeta> = {
   betting: {
-    display_name: "Betting Odds",
+    display_name: "Sportsbooks",
     type: "market",
     color: sourceHex("betting"),
     attribution_url: "https://the-odds-api.com",

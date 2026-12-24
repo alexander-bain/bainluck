@@ -35,7 +35,9 @@ Four addressing facts, each measured, each with its control:
    earlier. This is the ONLY signal that separates purged from untraded.
 2. ``data-api/trades?market={conditionId}`` — real trades, supports ``offset``.
    Returns ``200 []`` for BOTH the unaddressable and the untraded. Alone it
-   proves nothing; paired with (1) it proves everything.
+   proves nothing; paired with (1) it proves everything. (RETIRED since: it
+   answers 410 for every market. The tools read ``/v2/trades`` now; see
+   ``PM_BOUNDARY_TRADE_LIST`` below. #15227)
 3. ``gamma/markets/{conditionId}`` — **422 for every input, including the
    control.** Gamma's path parameter is the NUMERIC market id, never the 0x
    condition id. Re-confirmed here, but NOT a new finding: CAL-P003 diagnosed
@@ -103,6 +105,15 @@ from typing import Any, Optional
 #: Date the addressability boundary below was last measured against the venue.
 PM_BOUNDARY_MEASURED_ON = date(2026, 8, 14)
 
+#: The venue's trade list that the tools read, and the one the boundary was measured with.
+#: They differ since the venue retired the first (410 for every market, read Dec 8 2026).
+#: Nobody has measured how far back the new list reaches, so an empty answer from it does not
+#: prove a zero yet, and the repair refuses to write (#15227). After a run of
+#: ``probe_polymarket_retention.py`` that holds: set the date above to that day and
+#: ``PM_BOUNDARY_TRADE_LIST`` to ``PM_TRADE_LIST``.
+PM_TRADE_LIST = "data-api /v2/trades"
+PM_BOUNDARY_TRADE_LIST = "data-api /trades (retired)"
+
 #: Newest specimen observed UNADDRESSABLE (clob 404). Everything at or before
 #: this date is presumed unrecoverable until a re-measure says otherwise.
 PM_UNADDRESSABLE_THROUGH = date(2023, 1, 1)
@@ -154,9 +165,9 @@ def classify_pm_evidence(
     """Decide what the venue said, from two independent signals.
 
     ``clob_status`` is the HTTP status of ``clob/markets/{conditionId}`` — the
-    EXISTENCE signal. ``trades`` is the parsed body of
-    ``data-api/trades?market={conditionId}`` — the ACTIVITY signal, or None if
-    that call did not complete. ``gamma_volume`` is the authoritative figure
+    EXISTENCE signal. ``trades`` is what the venue's trade list holds for the
+    market (``polymarket_fills``) — the ACTIVITY signal, or None if it could not
+    be read. ``gamma_volume`` is the authoritative figure
     from ``gamma/events/{id}`` when available.
 
     The ordering of these checks is the entire point. Existence is consulted

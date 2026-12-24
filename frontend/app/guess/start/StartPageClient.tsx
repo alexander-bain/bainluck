@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { preloadFirebaseAuth } from "@/lib/firebase";
+import { resolveWebFunnelCampaign } from "@/lib/funnelCount";
 import { trackGuessStartDoorTap } from "@/lib/guess/analytics";
 import { type GuessFirstScreenExample } from "@/lib/guess/examples";
 import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from "@/lib/guess/storage";
@@ -67,6 +68,12 @@ export default function StartPageClient({
   const [signingIn, setSigningIn] = useState(false);
   const auth = useOptionalAuthContext();
   const day = usePacificDay();
+
+  // No step is counted on this page, and the game's address carries no `?c=`. Read the
+  // campaign link here, or the game counts everyone it brought under "none" (#15273).
+  useEffect(() => {
+    resolveWebFunnelCampaign();
+  }, []);
 
   // Read after the first paint, so the server's page and the browser's first
   // page are the same page.

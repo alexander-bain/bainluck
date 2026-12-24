@@ -3077,6 +3077,15 @@ def _publish_machinery_feed_from_prewarm_base(
         decode_week_leader_card,
         week_prop_leaders_licensed,
     )
+    from app.utils.feed_cache import (
+        FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
+        dumps_feed_cache,
+        feed_page_base_built_at,
+        feed_page_base_last_good_max_age_s,
+        keep_newer_spare,
+        payload_contains_live_event,
+        strip_live_and_started_items_for_last_good,
+    )
     from app.utils.machinery_auto_promote import filter_machinery_groupings_by_gate
     from app.utils.machinery_proposal_feedback import (
         MACHINERY_KILLED_SLUGS_KEY,
@@ -3285,6 +3294,30 @@ def _publish_machinery_feed_from_prewarm_base(
             (bundle["manifest_key"], int(bundle["manifest_ttl"]), bundle["manifest_json"])
         )
     _redis_setex_batch(rc, write_entries)
+
+    # #16613: the spare a late reader gets. Without it such a reader got the plain
+    # page's spare and lost every grouping. Live and started games are taken out, as
+    # in the plain one. The page itself is out already, so a failure here is only a
+    # late reader without groupings.
+    spare_body = strip_live_and_started_items_for_last_good(
+        json.loads(bundle["page_base_json"]), now=now_ts
+    )
+    spare_ttl = min(
+        FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
+        feed_page_base_last_good_max_age_s(live=payload_contains_live_event(spare_body)),
+    )
+    spare_origin = feed_page_base_built_at(spare_body)
+    if spare_origin is not None:
+        try:
+            keep_newer_spare(
+                rc,
+                bundle["page_base_key"],
+                dumps_feed_cache(spare_body),
+                origin=spare_origin,
+                ttl_s=spare_ttl,
+            )
+        except Exception:
+            logger.warning("No spare kept of machinery Discover %s", label, exc_info=True)
 
     public_kind_count = len(producers) + int(leaders_licensed)
     if clean_empty_slugs:

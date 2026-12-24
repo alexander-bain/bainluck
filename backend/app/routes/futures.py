@@ -81,8 +81,10 @@ from app.utils.event_awards import (
 from app.utils.observed_span_steps import add_history_steps, add_timeline_steps
 from app.utils.settlement_display import (
     VERDICT_UNKNOWN as SETTLEMENT_VERDICT_UNKNOWN,
+    VERDICT_VOID as SETTLEMENT_VERDICT_VOID,
     applies_to_market as settlement_display_applies,
     settlement_display,
+    voided_market_display,
 )
 from app.utils.feed_market_quality import (
     FEED_EXCLUSIVE_SUM_MIN,
@@ -681,7 +683,13 @@ def _detail_withholds_result(market, outcome) -> bool:
     (`applies_to_market`: resolved Polymarket); every other market answers
     False and both freeze arms behave exactly as before. A withheld line ends
     on its own last observed point, like any ungraded line.
+
+    #12656: and a market the venue voided. A grader of our own may have picked a
+    side from the score, and that pick would end its line at 100% and print "Won"
+    in the chart, on a page that says neither side won.
     """
+    if voided_market_display(market, market.outcomes or []) is not None:
+        return True
     if not settlement_display_applies(market):
         return False
     verdict = settlement_display(
@@ -13182,6 +13190,9 @@ def _format_market_detail(
         key=chance_order_key if is_open else lambda o: chance_order_key(o)[0],
     )
     targets_settlement_display = settlement_display_applies(market)
+    # #12656 (175: A): the venue voided the whole market, so one verdict covers
+    # every row. None on every other market.
+    void_display = voided_market_display(market, market.outcomes or [])
 
     # `is not None`, NOT a truth test, and this is #6081's whole fix (nine served
     # sites in this file carried the falsy form; only the predicate input at
@@ -13435,13 +13446,14 @@ def _format_market_detail(
             # from "older server". Rules and their limits: `utils/settlement_display`.
             **(
                 {
-                    "settlement_display": settlement_display(
+                    "settlement_display": void_display
+                    or settlement_display(
                         is_winner=o.is_winner,
                         resolution_source=o.resolution_source,
                         stored_probability=o.current_probability,
                     )
                 }
-                if targets_settlement_display
+                if targets_settlement_display or void_display
                 else {}
             ),
         }
@@ -13763,6 +13775,11 @@ def _format_market_detail(
     # withdrawal never established that the competition finished. Every leg is
     # withheld; the rows, names and history stay.
     if _board_status == WITHDRAWN_STATUS:
+        withheld = withheld | {o.id for o in sorted_outcomes}
+
+    # #12656 (175: A): neither side won, so no row keeps a chance. What is stored
+    # is the last quote, or the price the venue paid everyone back at.
+    if void_display and void_display["verdict"] == SETTLEMENT_VERDICT_VOID:
         withheld = withheld | {o.id for o in sorted_outcomes}
 
     lone_market_page_quote = _lone_market_page_quote(

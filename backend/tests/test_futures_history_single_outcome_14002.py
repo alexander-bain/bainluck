@@ -427,3 +427,58 @@ async def test_market_unchanged_when_outcome_id_is_none_on_dense_or_sparse_windo
     assert futures_route._session_is_postgres(db_full) is False
     fake_pg = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
     assert futures_route._session_is_postgres(fake_pg) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("newest_rows", "every_row", "questions"),
+    [
+        (None, None, 1),  # nothing in the window: every row would say the same
+        (23, None, 1),  # seen in the last day: the newest rows are the last word
+        (25, 24.5, 2),  # not seen for a day: a span may reach past the newest row
+        (25, 25, 2),
+    ],
+)
+async def test_every_row_is_asked_only_for_a_market_nobody_saw_for_a_day(
+    newest_rows, every_row, questions
+):
+    """#14466: hours since the market was last seen, by its newest rows and by every row."""
+    from app.utils import futures_single_outcome_history as history
+
+    now = datetime.now(timezone.utc)
+    answers = [None if h is None else now - timedelta(hours=h) for h in (newest_rows, every_row)]
+    db = AsyncMock()
+    db.execute = AsyncMock(
+        side_effect=[SimpleNamespace(scalar_one_or_none=lambda a=a: a) for a in answers]
+    )
+    got = await history._newest_reading(
+        db, None, all_outcome_ids=[1, 2], cutoff=now - timedelta(days=180), upper_bound=now
+    )
+    assert got == answers[questions - 1]
+    asked = [call.args[0] for call in db.execute.await_args_list]
+    assert asked == [history._NEWEST_ROWS_TS_SQL, history._MAX_FIELD_TS_SQL][:questions]
+
+
+def test_no_fold_reaches_into_the_day_for_which_the_newest_rows_are_trusted():
+    """#14466: a chart takes the newest rows' word for a market seen in the last day.
+
+    That holds because folding, the one writer that gives a row a span a backfill can land
+    in, leaves younger rows alone. Whoever lowers its age has to lower ``_FOLD_MIN_AGE`` too.
+    """
+    import inspect
+    import re
+
+    from app import tasks
+    from app.routes import admin_data_quality
+    from app.tasks import retention
+    from app.utils.futures_single_outcome_history import _FOLD_MIN_AGE
+
+    ages = [
+        int(hours)
+        for source in (tasks, retention, admin_data_quality)
+        for hours in re.findall(
+            r"min_age_hours\W+(?:int\W+)?(?:Query\()?(\d+)", inspect.getsource(source)
+        )
+    ]
+    assert len(ages) >= 5  # the task, its two turbo passes, the fold itself, the admin route
+    assert timedelta(hours=min(ages)) >= _FOLD_MIN_AGE

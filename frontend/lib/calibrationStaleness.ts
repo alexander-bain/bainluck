@@ -637,7 +637,7 @@ export function stalenessDriftClause(notice: CalibrationStalenessNotice): string
   const of = unitsBanked !== null ? ` of ${unitsBanked.toLocaleString()}` : "";
   const unknown =
     unitsDriftUnknown !== null && unitsDriftUnknown > 0
-      ? ` (${unitsDriftUnknown.toLocaleString()} more couldn't be checked)`
+      ? ` (${unitsDriftUnknown.toLocaleString()} more couldn't be read)`
       : "";
   const unit = unitsDrifted === 1 ? "unit has" : "units have";
   return `${unitsDrifted.toLocaleString()}${of} ${unit} drifted since${unknown}`;

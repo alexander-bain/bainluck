@@ -4,7 +4,8 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import type { FuturesHistoryPoint, FuturesOutcomeHistory } from "@/lib/types";
 import { archiveChartNote, archiveTooltipNote } from "@/lib/archiveHistory";
 import { PartialHistoryCaption } from "@/components/PartialHistoryCaption";
-import { axisTimeFormat, formatAxisTime } from "@/lib/chartAxisTimeLabel";
+import { axisTimeFormat, formatAxisTime, formatLastAxisTime } from "@/lib/chartAxisTimeLabel";
+import { withReaderZone } from "@/lib/readerClock";
 import { chartYTicks } from "@/lib/chartCeiling";
 import { canZoomSeries, computeZoomBound, resolveYAxisMax } from "@/lib/chartZoom";
 import { anchorScrollLeft, edgeOverflowFor, seriesMovementMarks } from "@/lib/chartScroll";
@@ -802,15 +803,16 @@ export function FuturesChart({
     const d = new Date(ts);
     const range = maxTime - minTime;
     if (range < 24 * 60 * 60 * 1000) {
-      return d.toLocaleTimeString("en-US", {
+      return withReaderZone(d.toLocaleTimeString("en-US", {
         hour: "numeric",
         minute: "2-digit",
-      });
+      }), d);
     }
-    return (
+    return withReaderZone(
       d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) +
       " " +
-      d.toLocaleTimeString("en-US", { hour: "numeric" })
+      d.toLocaleTimeString("en-US", { hour: "numeric" }),
+      d
     );
   }
 
@@ -956,7 +958,7 @@ export function FuturesChart({
                       className="text-xs fill-charcoal"
                       style={{ fontSize: "9px" }}
                     >
-                      {formatTime(t)}
+                      {i === lastTick ? formatLastAxisTime(t, axisFormat) : formatTime(t)}
                     </text>
                   </g>
                 ));

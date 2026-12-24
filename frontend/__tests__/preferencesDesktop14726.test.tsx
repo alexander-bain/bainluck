@@ -45,6 +45,18 @@ jest.mock("@/hooks/useCategoryInterests", () => ({
   isChosenLevel: (v: number | undefined, opt: number) => (v ?? 0.3) === opt,
 }));
 
+const mockRemoveFavorite = jest.fn(async (_teamId: number, _relationType: string) => {});
+jest.mock("@/lib/api", () => ({
+  ...jest.requireActual("@/lib/api"),
+  removeFavorite: (teamId: number, relationType: string) => mockRemoveFavorite(teamId, relationType),
+}));
+
+const mockTrackFollowTeam = jest.fn();
+jest.mock("@/lib/analytics/followPin", () => ({
+  trackFollowTeam: (params: unknown) => mockTrackFollowTeam(params),
+}));
+
+const mockRefreshPreferences = jest.fn();
 jest.mock("swr", () => ({
   __esModule: true,
   default: (key: unknown) => {
@@ -61,10 +73,13 @@ jest.mock("swr", () => ({
               { team_id: 2, team_name: "Michigan", relation_type: "follow", sport_key: "basketball_ncaab", logo_url: null, source: "user" },
               { team_id: 1, team_name: "Michigan", relation_type: "local", sport_key: "americanfootball_ncaaf", logo_url: null, source: "geo" },
               { team_id: 3, team_name: "Detroit Lions", relation_type: "local", sport_key: "americanfootball_nfl", logo_url: null, source: "geo" },
+              { team_id: 1, team_name: "Michigan", relation_type: "alma_mater", sport_key: "americanfootball_ncaaf", logo_url: null, source: "user" },
+              { team_id: 4, team_name: "Oakland", relation_type: "alma_mater", sport_key: "basketball_ncaab", logo_url: null, source: "user" },
+              { team_id: 5, team_name: "Ohio State", relation_type: "rival", sport_key: "americanfootball_ncaaf", logo_url: null, source: "user" },
             ],
           },
         },
-        mutate: jest.fn(),
+        mutate: mockRefreshPreferences,
       };
     }
     return { data: undefined, mutate: jest.fn() };
@@ -89,6 +104,9 @@ describe("#14726 desktop Preferences layout, team disambiguation, and interest c
   let root: Root | null = null;
 
   beforeEach(() => {
+    mockRemoveFavorite.mockReset().mockResolvedValue(undefined);
+    mockTrackFollowTeam.mockReset();
+    mockRefreshPreferences.mockReset();
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -104,7 +122,16 @@ describe("#14726 desktop Preferences layout, team disambiguation, and interest c
     host.remove();
   });
 
-  it("widens desktop container, disambiguates duplicate school names by sport, dedupes Local vs Following, and separates desktop interest rows", async () => {
+  const chipNames = (group: string) =>
+    Array.from(host.querySelectorAll(`[data-testid="teams-group-${group}"] button[title="Remove"]`)).map(
+      (button) => button.parentElement?.textContent?.replace("×", ""),
+    );
+  const removeButton = (name: string) =>
+    Array.from(host.querySelectorAll<HTMLButtonElement>('button[title="Remove"]')).find((button) =>
+      button.parentElement?.textContent?.startsWith(name),
+    )!;
+
+  it("widens desktop container, disambiguates duplicate school names by sport, and separates desktop interest rows", async () => {
     await act(async () => {
       root?.render(<PreferencesPage />);
     });
@@ -112,13 +139,8 @@ describe("#14726 desktop Preferences layout, team disambiguation, and interest c
     const shell = host.querySelector('[data-testid="preferences-shell"]') as HTMLElement;
     expect(shell.className).toContain("lg:max-w-none");
 
-    const followGroup = host.querySelector('[data-testid="teams-group-follow"]') as HTMLElement;
-    expect(followGroup.textContent).toContain("Michigan · NCAAF");
-    expect(followGroup.textContent).toContain("Michigan · NCAAB");
-
-    const localGroup = host.querySelector('[data-testid="teams-group-local"]') as HTMLElement;
-    expect(localGroup.textContent).not.toContain("Michigan");
-    expect(localGroup.textContent).toContain("Detroit Lions");
+    // Two teams, one name: each says its sport. A name used once does not.
+    expect(chipNames("teams")).toEqual(["Michigan · NCAAF", "Michigan · NCAAB", "Detroit Lions", "Oakland"]);
 
     const sportsGroup = host.querySelector('[data-testid="interests-group-sports"]') as HTMLElement;
     const otherGroup = host.querySelector('[data-testid="interests-group-other"]') as HTMLElement;
@@ -134,6 +156,64 @@ describe("#14726 desktop Preferences layout, team disambiguation, and interest c
       "Less",
       "Hide",
     ]);
+  });
+
+  it("#15323: draws one Teams list with each team once, and keeps rivals apart", async () => {
+    await act(async () => {
+      root?.render(<PreferencesPage />);
+    });
+
+    const section = host.querySelector('[data-testid="preferences-teams-section"]') as HTMLElement;
+    expect(
+      Array.from(section.querySelectorAll('[data-testid^="teams-group-"]')).map((el) => el.getAttribute("data-testid")),
+    ).toEqual(["teams-group-teams", "teams-group-rival"]);
+    // Football Michigan is on three lists and is drawn once, in the followed place.
+    expect(chipNames("teams").filter((name) => name === "Michigan · NCAAF")).toHaveLength(1);
+    expect(chipNames("rival")).toEqual(["Ohio State"]);
+    for (const gone of ["Following", "Local", "Alma maters"]) expect(section.textContent).not.toContain(gone);
+    expect(section.textContent).toContain("Rivals");
+  });
+
+  it("#15323: removing a team takes it off every list it is on, then refreshes once", async () => {
+    await act(async () => {
+      root?.render(<PreferencesPage />);
+    });
+
+    await act(async () => {
+      removeButton("Michigan · NCAAF").click();
+    });
+
+    expect(mockRemoveFavorite.mock.calls).toEqual([[1, "follow"], [1, "local"], [1, "alma_mater"]]);
+    expect(mockTrackFollowTeam.mock.calls.map(([params]) => params.relation_type)).toEqual(["follow", "local", "alma_mater"]);
+    expect(mockRefreshPreferences).toHaveBeenCalledTimes(1);
+
+    mockRemoveFavorite.mockClear();
+    await act(async () => {
+      removeButton("Ohio State").click();
+    });
+    expect(mockRemoveFavorite.mock.calls).toEqual([[5, "rival"]]);
+  });
+
+  it("#15323: a list that fails does not keep the team on the others, and the page still refreshes", async () => {
+    const quiet = jest.spyOn(console, "error").mockImplementation(() => {});
+    mockRemoveFavorite.mockImplementation(async (_teamId, relationType) => {
+      if (relationType === "follow") throw new Error("made-up outage");
+    });
+    try {
+      await act(async () => {
+        root?.render(<PreferencesPage />);
+      });
+      await act(async () => {
+        removeButton("Michigan · NCAAF").click();
+      });
+
+      expect(mockRemoveFavorite.mock.calls.map(([, relationType]) => relationType)).toEqual(["follow", "local", "alma_mater"]);
+      expect(mockTrackFollowTeam.mock.calls.map(([params]) => params.relation_type)).toEqual(["local", "alma_mater"]);
+      expect(mockRefreshPreferences).toHaveBeenCalledTimes(1);
+      expect(removeButton("Michigan · NCAAF").disabled).toBe(false);
+    } finally {
+      quiet.mockRestore();
+    }
   });
 
   it("keeps phone DOM order (Teams, Interests, Pinned, Account, Telemetry) and places columns only at lg", async () => {

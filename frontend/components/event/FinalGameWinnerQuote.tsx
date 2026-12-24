@@ -5,7 +5,7 @@ import { formatSourceAge } from '@/lib/sourceAge';
 
 /** #9484: the result is the hero's; this is compact secondary contract context,
  *  never a second headline. Same copy as iPhone's FinalGameWinnerQuoteView. */
-export const FINAL_QUOTE_CAPTION = 'Last market price. The result is the score above.';
+export const FINAL_QUOTE_CAPTION = 'Last market probability. The result is the score above.';
 
 /** The market's own name, only when it says more than the two team names
  *  (Kalshi's "Game 2: …" does; Polymarket's bare matchup repeats the title). */
@@ -43,7 +43,7 @@ export default function FinalGameWinnerQuote({ quote, eventId, finished, closedI
         <strong className="tabular-nums">{formatProbabilityPercent(row.probability, { rendered: percents[index] })}</strong>
       </div>)}
     </div>
-    {!unit || cardSumReason(probabilities) ? <p className="text-xs text-text-muted mt-1">Individual venue prices</p> : null}
+    {!unit || cardSumReason(probabilities) ? <p className="text-xs text-text-muted mt-1">Individual source probabilities</p> : null}
     <p className="text-xs text-text-secondary mt-1">{FINAL_QUOTE_CAPTION}</p>
   </section>;
 }

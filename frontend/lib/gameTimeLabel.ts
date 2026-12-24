@@ -27,6 +27,7 @@
  * dependency that reads a clock, a network or a store.
  */
 import { sportVocab } from "@/lib/marketMapUtils";
+import { withReaderZone } from "@/lib/readerClock";
 
 /** How the finished-game label reads. Both styles share the guard below. */
 export type FinishedLabelStyle =
@@ -131,7 +132,7 @@ export function formatFinishedGameLabel(
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
 
-  const timeStr = game.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const timeStr = withReaderZone(game.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), game);
 
   if (sameCalendarDay(game, nowDate)) return `Today ${timeStr}`;
   if (sameCalendarDay(game, yesterday)) return `Yesterday ${timeStr}`;
@@ -979,7 +980,7 @@ export function formatScheduledGameLabel(
   // Already started or in the past
   if (diffMs <= 0) return "";
 
-  const timeStr = game.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const timeStr = withReaderZone(game.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), game);
 
   // Same calendar day
   const isToday =
