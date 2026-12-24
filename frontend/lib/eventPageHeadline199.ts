@@ -488,6 +488,7 @@ function extractSoccerThreeWaySnapshot199(opts: {
   nowMs: number;
 }): {
   openShares: SoccerThreeWayShares | null;
+  openSharesFromWinMarket: boolean;
   pregameShares: SoccerThreeWayShares | null;
   confirmedWinner: "home" | "draw" | "away" | null;
 } {
@@ -553,6 +554,7 @@ function extractSoccerThreeWaySnapshot199(opts: {
 
   return {
     openShares: directOpen ?? marketOpen,
+    openSharesFromWinMarket: directOpen === null && marketOpen !== null,
     pregameShares: directPregame ?? marketPregame,
     confirmedWinner,
   };
@@ -1129,6 +1131,7 @@ export function resolveEventPageHeadline199(
           columns: suppressed.columns,
           hasAnyColumnValue: suppressed.hasAnyColumnValue,
           rows,
+          chancesFromWinMarket: snap.openSharesFromWinMarket,
           bottomBar: {
             kind: "threeWay",
             homeShare: snap.openShares.home,

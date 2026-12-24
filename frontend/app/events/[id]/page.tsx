@@ -3433,6 +3433,16 @@ export default function EventPage({ params }: EventPageProps) {
         stoppageLabel={stoppageLabel}
         atlasMode={atlasOptIn}
         onOpenAtlasDetails={() => setAtlasHeadlineSheetOpen(true)}
+        // #9470 — nothing else on the page dates the chance of a game that has not
+        // started. An opening line already says what it is, and this clock is the
+        // blended number's: it does not date soccer chances read off the win market.
+        priceObservedAt={
+          headlineModel.phase === "before" &&
+          probSourceLabel !== "Opening line" &&
+          !headlineModel.chancesFromWinMarket
+            ? acceptedPriceClock
+            : null
+        }
         ekgControl={
           ekgShowing ? (
             <div className="flex justify-center" data-testid="ekg-row">

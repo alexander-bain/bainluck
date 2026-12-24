@@ -1835,6 +1835,12 @@ export interface FeedEventData {
    * see `finishedEventMaxAgeHours` for why it must never read as the long one.
    */
   discover_marquee_final?: boolean | null;
+  /**
+   * #14727 (267: A) — `true` on a game from a league few people follow, stamped
+   * by `/api/feed?mode=sports` for the whole-list view only. Present-only: absent
+   * means "draw it like any game", which is what every other request serves.
+   */
+  sports_all_tucked?: boolean;
   status: EventStatus;
   home_score: number | null;
   away_score: number | null;

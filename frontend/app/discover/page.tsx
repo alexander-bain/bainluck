@@ -2597,9 +2597,9 @@ export default function DiscoverPage() {
 
         {!savedDeckPreview && !feedUnavailable && visibleCount >= processedItems.length && !hasMore && processedItems.length > 0 && (
           <div className="mt-6 mb-2 flex justify-center">
-            {/* #9905 — a collection is not a market; the count names markets. */}
+            {/* #14732 — the count names cards, and a collection is a card. */}
             <EndOfFeedCard
-              count={processedItems.filter((gi) => !(gi.type === "single" && isCollectionItem(gi.item))).length}
+              count={processedItems.length}
               onRefresh={handleRefreshFeed}
               hiddenSportsNotice={data?.hidden_sports_notice}
             />

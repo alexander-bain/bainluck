@@ -531,7 +531,7 @@ describe("UX-P220 · EndOfFeedCard, rendered", () => {
   });
 
   it("count>0 keeps the count prefix", () => {
-    expect(rendered(137)).toContain("137 markets explored — that is every market");
+    expect(rendered(137)).toContain("137 cards explored — that is every market");
   });
 
   it("count=0 opens the sentence with a capital (CERT-558 P3)", () => {
