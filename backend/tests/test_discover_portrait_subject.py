@@ -1,0 +1,126 @@
+"""Person names and recycled images on Discover. No remote image reads."""
+
+import pytest
+
+from app.utils import discover_image_policy as policy
+
+
+@pytest.fixture
+def portraits(tmp_path, monkeypatch):
+    import json
+
+    path = tmp_path / "art.json"
+    entries = []
+    for i, name in enumerate(
+        [
+            "Jamie Hale",
+            "Eli Park",
+            "Jo Şen",
+            "JoAnne Lake",
+            "De'Anna May",
+            "Will Lake",
+            "Téo Bell Jr.",
+        ]
+    ):
+        entries.append(
+            {
+                "entity_key": f"person-{i}",
+                "kind": "person",
+                "presentation": "portrait",
+                "url": f"https://images.example.test/{i}.jpg",
+                "aliases": [name],
+                "verified_subject": name,
+                "credit": "Example",
+                "source_page": f"https://example.test/{i}",
+            }
+        )
+    path.write_text(
+        json.dumps({"entries": entries, "allowed_hosts": ["images.example.test"]})
+    )
+    monkeypatch.setattr(policy, "_REGISTER_CACHE", [])
+    monkeypatch.setattr(policy, "_REGISTER_PATH", path)
+    return {e["verified_subject"]: e["url"] for e in entries}
+
+
+def picture(name, **extra):
+    return policy.sanitize_discover_feed_item(
+        {"type": "futures", "data": {"name": name, **extra}}
+    )["data"]
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Jamie Hale Jr.",
+        "Jamie Hale Senior",
+        "Jamie Hale III",
+        "Jane Jamie Hale",
+        "Jamie Hale-Lee",
+        "Jo Şen Jr.",
+        "De'Anna May Jr.",
+        "JoAnne Lake Jr.",
+        "Jamie Haleford",
+        "Jami Hale",
+        "Jamie Hale Sr.",
+        "Jamie Hale IV",
+    ],
+)
+def test_near_name_cannot_borrow_a_portrait(portraits, subject):
+    result = picture(f"Will {subject} win an award?")
+    assert result["image_url"] is None
+    assert result["image_monogram"]["label"] == subject
+
+
+def test_unparsed_family_suffix_and_cached_credit(portraits):
+    for title in ("Jamie Hale Jr. for governor?", "Will Jamie Hale Jr. win an award?"):
+        result = picture(
+            title,
+            image_url=portraits["Jamie Hale"],
+            image_credit="Stale",
+            image_source_page="https://example.test/old",
+            image_width=320,
+            image_height=500,
+        )
+        assert result["image_url"] is None
+        assert "image_credit" not in result and "image_source_page" not in result
+        assert result["image_width"] is result["image_height"] is None
+
+
+def test_named_person_beats_an_opponent_and_cached_leader(portraits):
+    title = "Will Eli Park beat Jamie Hale?"
+    result = picture(
+        title, top_outcomes=[{"name": "Jamie Hale"}], image_url=portraits["Jamie Hale"]
+    )
+    assert result["image_url"] == portraits["Eli Park"]
+    assert result["image_credit"] == "Example"
+    assert result["image_source_page"] == "https://example.test/1"
+    unknown = picture(
+        "Will Ellis Park beat Jamie Hale?", top_outcomes=[{"name": "Jamie Hale"}]
+    )
+    assert unknown["image_url"] is None
+
+
+def test_exact_alias_including_suffix_still_works(portraits):
+    for name, url in portraits.items():
+        assert picture(f"Will {name} win an award?")["image_url"] == url
+    assert (
+        picture("Will Teo Bell Jr. win an award?")["image_url"]
+        == portraits["Téo Bell Jr."]
+    )
+    assert picture("Will Téo Bell win an award?")["image_url"] is None
+
+
+def test_person_leader_keeps_a_matching_portrait(portraits):
+    result = picture(
+        "Next CEO of Example Holdings?",
+        top_outcomes=[{"name": "Jamie Hale"}, {"name": "Eli Park"}],
+        image_url=portraits["Eli Park"],
+    )
+    assert result["image_url"] == portraits["Jamie Hale"]
+    assert picture(**result)["image_url"] == portraits["Jamie Hale"]
+
+
+def test_suffix_protects_identity_but_does_not_replace_surname_initial(portraits):
+    result = picture("Will Jamie Hale Jr. win best actor?")
+    assert result["image_monogram"]["label"] == "Jamie Hale Jr."
+    assert result["image_monogram"]["initials"] == "JH"

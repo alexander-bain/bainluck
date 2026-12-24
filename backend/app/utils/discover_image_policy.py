@@ -542,10 +542,10 @@ _PARTY_OR_BUCKET_OUTCOME_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
-_PERSON_TOKEN = r"(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ\.\-']*)"
+_PERSON_TOKEN = r"(?:de|le|la|van|von|di|del|da|[IVXLCDM]{1,6}|Jr\.|Sr\.|[A-ZÀ-ÖØ-ÞĀ-Ž](?:[^\W\d_]|[.\-'’])*)"
 _PERSON_HEADLINE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        rf"^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+(?:\s+{_PERSON_TOKEN}){{1,4}}?)\s+"
+        rf"^Will\s+([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ](?:[^\W\d_]|[\-'’])*(?:\s+{_PERSON_TOKEN}){{1,4}}?)\s+"
         r"(?i:join|attend|testify|publicly\s+testify|resign|step\s+down|win|beat|divorce|leave|endorse|pardon|visit|meet|release|announce|confirm|perform|host|star\s+in|be\s+(?:time\s+person|named|cast|elected|appointed|impeached|arrested))\b"
     ),
     re.compile(
@@ -677,6 +677,9 @@ def _load_verified_register() -> dict[str, dict[str, str]]:
             norm = _fold_ascii(str(alias))
             if norm and norm not in index:
                 index[norm] = record
+        if record["kind"] == "person":
+            # Reverse lookup for an already illustrated card re-entering the feed.
+            index[f"portrait:{url}"] = record
         # Its own name too, for `_SUBJECT_BACKDROPS`. The colon keeps it out of every
         # title match: a folded title has none.
         index[f"key:{entry.get('entity_key')}"] = record
@@ -1084,6 +1087,25 @@ def _append_candidate_with_song_parts(candidates: list[str], value: str | None) 
                 candidates.append(part)
 
 
+_PERSON_SUFFIX = re.compile(r"\b(?:jr|sr|ii|iii|iv|junior|senior)\b", re.IGNORECASE)
+
+
+def _named_person(subject: VisualSubject, name: str | None) -> str | None:
+    """Only enforce a full name when we identified a person, not a whole event."""
+    if subject.kind != "person" or subject.label == name:
+        return None
+    label = subject.label
+    # Some headline patterns capture the opening verb ("Will J.D. Vance ...").
+    # Keep a real first name in a leader label or in "Will Will Smith ...".
+    if (
+        (name or "").startswith(label + " ")
+        and label.startswith("Will ")
+        and label.count(" ") >= 2
+    ):
+        label = label[5:]
+    return _fold_ascii(label)
+
+
 def _lookup_verified_entry(
     name: str | None,
     subject: VisualSubject,
@@ -1098,10 +1120,15 @@ def _lookup_verified_entry(
     if name:
         _append_candidate_with_song_parts(candidates, name)
 
+    # A shorter phrase or a second name must not override the full subject.
+    person = _named_person(subject, name)
+
     # Exact alias match first
     for cand in candidates:
         norm = _fold_ascii(cand)
         if norm in reg:
+            if person and reg[norm]["kind"] == "person" and norm != person:
+                continue
             return reg[norm]
 
     # Substring phrase match on longer registered aliases (>= 8 chars) against market title
@@ -1109,6 +1136,14 @@ def _lookup_verified_entry(
     if len(norm_title) > 4:
         for alias_norm, entry in reg.items():
             if len(alias_norm) >= 8 and f" {alias_norm} " in norm_title:
+                if entry["kind"] == "person":
+                    if person and alias_norm != person:
+                        continue
+                    # A bare title can mention a relative without matching a
+                    # headline template (e.g. "Pat Doe Jr. for governor?").
+                    tail = norm_title.partition(f" {alias_norm} ")[2]
+                    if _PERSON_SUFFIX.match(tail):
+                        continue
                 return entry
     return None
 
@@ -1149,6 +1184,14 @@ def resolve_discover_market_image(
     existing, image_width, image_height = sanitize_market_image_fields(
         existing, image_width, image_height, name
     )
+
+    # A cached registered portrait has to pass the same name check on replay.
+    # Otherwise a previous leader or a shorter family name can bypass it.
+    if existing and f"portrait:{existing}" in _load_verified_register():
+        if _named_person(subject, name) or _PERSON_SUFFIX.search(name or ""):
+            match = _lookup_verified_entry(name, subject, top_outcomes)
+            if not match or match["url"] != existing:
+                existing = None
 
     # 1. Keep existing real non-stock art if valid for this subject
     if existing and not is_pexels_url(existing):
@@ -1286,14 +1329,18 @@ def resolve_discover_market_image(
                 "image_monogram": None,
             }
 
-    # 5. Deterministic `initials on a colour` monogram fallback (zero stock photos on entities)
+    # Keep the suffix for identity, but use the family name for the initial.
+    initials = subject.initials
+    parts = subject.label.split()
+    if subject.kind == "person" and len(parts) >= 3 and _PERSON_SUFFIX.fullmatch(parts[-1].rstrip(".")):
+        initials = compute_initials(" ".join(parts[:-1]), ticker_ok=False)
     return {
         "image_url": None,
         "image_width": None,
         "image_height": None,
         "image_presentation": None,
         "image_monogram": {
-            "initials": subject.initials,
+            "initials": initials,
             "label": subject.label,
             "kind": subject.kind,
             "bg_hex": subject.bg_hex,
@@ -1470,6 +1517,10 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
             allow_domain_fallback=True,
         )
         new_data = {**raw_data, **resolved}
+        if resolved["image_url"] != raw_data.get("image_url"):
+            for credit in ("image_credit", "image_author", "image_license", "image_source_page"):
+                if credit not in resolved:
+                    new_data.pop(credit, None)
         return {**item, "data": new_data}
 
     if kind == "tournament":
