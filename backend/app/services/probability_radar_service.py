@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, date, datetime
@@ -304,8 +305,19 @@ def _edition_view(edition: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+#: The model's two or three sentences are OFF unless this setting says otherwise.
+#: Without it no provider is ever asked: every edition carries the report written
+#: by plain rules, whole and at once. Turning it on is the owner's line (a setting).
+#: Editions made while it was off get their model report on the next visit after.
+SCOUT_MODEL_ENV = "RADAR_SCOUT_MODEL_ENABLED"
+
+
+def scout_model_on() -> bool:
+    return os.getenv(SCOUT_MODEL_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _scout_owed(edition: Mapping[str, Any] | None) -> bool:
-    if edition is None:
+    if edition is None or not scout_model_on():
         return False
     scout = edition["scout"]
     return scout["source"] == PLAIN and int(scout["attempts"]) < MAX_SCOUT_ATTEMPTS
@@ -356,19 +368,28 @@ def _wheelhouse(edition: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     )
 
 
-_warming: asyncio.Task | None = None
-_warmed_at = 0.0
 #: After a try for the cards, no other try for this long, whether it worked or not.
 WARM_EVERY_S = 60.0
 
 
+def _now() -> float:
+    return time.monotonic()
+
+
+class _Warm:
+    """The one background read of the live cards, and when it was last tried."""
+
+    task: asyncio.Task | None = None
+    tried_at: float | None = None
+
+
 def _warm_pool() -> None:
-    global _warming, _warmed_at
-    if _warming is not None and not _warming.done():
+    if _Warm.task is not None and not _Warm.task.done():
         return
-    if _warmed_at and time.monotonic() - _warmed_at < WARM_EVERY_S:
+    now = _now()
+    if _Warm.tried_at is not None and now - _Warm.tried_at < WARM_EVERY_S:
         return
-    _warmed_at = time.monotonic()
+    _Warm.tried_at = now
 
     async def read() -> None:
         try:
@@ -379,7 +400,7 @@ def _warm_pool() -> None:
                 type(exc).__name__,
             )
 
-    _warming = asyncio.get_running_loop().create_task(read())
+    _Warm.task = asyncio.get_running_loop().create_task(read())
 
 
 def _page(
@@ -515,8 +536,11 @@ async def write_scout_report(summary: Mapping[str, Any], *, number: int) -> str 
     """A model's two or three sentences about these numbers, or None.
 
     None for every way it can go wrong: no model, no budget, too slow, an error, or
-    words that break a rule. The plain report stays in that case.
+    words that break a rule. The plain report stays in that case. While the
+    setting is off it asks nobody, whoever calls it.
     """
+    if not scout_model_on():
+        return None
     try:
         text = await asyncio.wait_for(
             run_llm_off_loop(_ask_model, radar.scout_prompt(summary, number=number)),

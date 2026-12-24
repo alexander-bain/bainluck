@@ -17,6 +17,7 @@ name, market and number is made up.
 
 from __future__ import annotations
 
+import asyncio
 import ast
 import copy
 import pathlib
@@ -249,6 +250,9 @@ def world(monkeypatch) -> World:
     monkeypatch.setattr(service, "today_pt", lambda: TODAY)
     monkeypatch.setattr(rounds, "_pool", None)
     monkeypatch.setattr(service, "_warm_pool", lambda: None)
+    # The model's report is off unless the setting says otherwise. Most of these
+    # tests are about the path where the owner has turned it on.
+    monkeypatch.setenv(service.SCOUT_MODEL_ENV, "true")
     return made
 
 
@@ -483,6 +487,56 @@ async def test_reading_writes_nothing_and_asks_no_model(client, world):
     assert (world.writes, len(world.asked)) == (writes, asked)
 
 
+async def test_with_the_setting_off_no_model_is_ever_asked(client, world, monkeypatch):
+    """Off is how it ships: the plain report, whole, and no provider behind it."""
+    monkeypatch.delenv(service.SCOUT_MODEL_ENV, raising=False)
+    world.game("player")
+    world.pairs("player", 6)
+    assert (await read(client)).json()["refresh"] is True  # an edition is earned
+    got = await page(client)
+    scout = got["edition"]["scout"]
+    assert scout["written_by"] == "plain" and scout["text"].endswith(".")
+    assert got["refresh"] is False  # nothing is owed: the page does not ask again
+    for _ in range(3):
+        await page(client)
+        await refresh(client)
+    assert world.asked == []
+    # Not even when something calls the writer directly.
+    summary = world.documents[service.identity(IDS["player"])].payload["editions"][-1]["summary"]
+    assert await service.write_scout_report(summary, number=1) is None
+    assert world.asked == []
+
+
+async def test_turned_on_later_an_edition_made_before_gets_its_report(client, world, monkeypatch):
+    monkeypatch.delenv(service.SCOUT_MODEL_ENV, raising=False)
+    world.game("player")
+    assert (await page(client))["edition"]["scout"]["written_by"] == "plain"
+    assert world.asked == []
+
+    monkeypatch.setenv(service.SCOUT_MODEL_ENV, "true")
+    assert (await read(client)).json()["refresh"] is True
+    got = await page(client)
+    assert got["edition"]["number"] == 1  # the same edition, not a new one
+    assert got["edition"]["scout"] == {"text": GOOD_REPORT, "written_by": "model"}
+    assert len(world.asked) == 1
+
+
+@pytest.mark.parametrize(
+    "value, on",
+    [
+        (None, False), ("", False), ("0", False), ("false", False), ("off", False),
+        ("maybe", False), ("1", True), ("true", True), (" TRUE ", True), ("on", True),
+        ("yes", True),
+    ],
+)
+def test_the_setting_is_off_unless_it_plainly_says_on(monkeypatch, value, on):
+    if value is None:
+        monkeypatch.delenv(service.SCOUT_MODEL_ENV, raising=False)
+    else:
+        monkeypatch.setenv(service.SCOUT_MODEL_ENV, value)
+    assert service.scout_model_on() is on
+
+
 async def test_a_models_report_is_kept_and_never_asked_for_again(client, world):
     world.game("player")
     got = await page(client)
@@ -663,6 +717,62 @@ async def test_no_cards_in_hand_means_no_markets_and_no_waiting(client, world, m
     got = await page(client)
     assert got["wheelhouse"] == [] and got["edition"]["number"] == 1
     assert warmed
+
+
+async def test_the_cards_are_asked_for_at_most_once_a_minute(monkeypatch):
+    """A read that finds no cards starts one background try, then leaves it alone."""
+    tries = []
+    clock = [1000.0]
+
+    async def failing():
+        tries.append(1)
+        raise RuntimeError("made-up: the cards cannot be read")
+
+    monkeypatch.setattr(rounds, "load_pool", failing)
+    monkeypatch.setattr(service, "_now", lambda: clock[0])
+    monkeypatch.setattr(service._Warm, "task", None)
+    monkeypatch.setattr(service._Warm, "tried_at", None)
+
+    async def ask():
+        service._warm_pool()
+        await service._Warm.task  # a failure is noted, never raised
+
+    await ask()
+    for _ in range(5):
+        await ask()
+    assert len(tries) == 1
+
+    clock[0] += service.WARM_EVERY_S - 1
+    await ask()
+    assert len(tries) == 1
+
+    clock[0] += 2
+    await ask()
+    assert len(tries) == 2
+
+
+async def test_a_try_still_under_way_is_not_started_twice(monkeypatch):
+    started = []
+    gate = asyncio.Event()
+
+    async def slow():
+        started.append(1)
+        await gate.wait()
+
+    clock = [50.0]
+    monkeypatch.setattr(rounds, "load_pool", slow)
+    monkeypatch.setattr(service, "_now", lambda: clock[0])
+    monkeypatch.setattr(service._Warm, "task", None)
+    monkeypatch.setattr(service._Warm, "tried_at", None)
+
+    service._warm_pool()
+    await asyncio.sleep(0)
+    clock[0] += service.WARM_EVERY_S * 3
+    service._warm_pool()
+    await asyncio.sleep(0)
+    assert started == [1]
+    gate.set()
+    await service._Warm.task
 
 
 # ── Not part of the feed ────────────────────────────────────────────────────

@@ -70,7 +70,7 @@ export function RadarProgressStripView({ state, surface }: { state: RadarState; 
         className="mt-2 inline-flex min-h-[44px] items-center text-sm font-black text-kit-accent underline underline-offset-4"
         data-testid="radar-strip-link"
       >
-        {unlocked ? "Read your scout report" : radar.edition ? "See your radar" : "See what it will show"}
+        {unlocked ? "Read your scout report" : radar.edition ? "See your radar" : "See what is inside"}
       </Link>
     </section>
   );

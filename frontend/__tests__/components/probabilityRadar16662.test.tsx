@@ -22,6 +22,7 @@ import { createRoot, type Root } from "react-dom/client";
 import ProbabilityRadarCard, { ProbabilityRadarCardView } from "@/components/radar/ProbabilityRadarCard";
 import RadarProgressStrip, { RadarProgressStripView } from "@/components/radar/RadarProgressStrip";
 import { useProbabilityRadar, type RadarState } from "@/hooks/useProbabilityRadar";
+import { ALL_COPY_BANS, FUTURE_PROMISE_BANS, findBannedCopy } from "@/lib/copyBans";
 import { isRadar, leanWords, signedPoints, type ProbabilityRadar } from "@/lib/probabilityRadar";
 
 import { EDITION_1_THIN, EDITION_2, LOCKED_FRIEND, LOCKED_READER } from "../fixtures/probabilityRadar16662";
@@ -221,8 +222,8 @@ describe("the strip after a game and after a round of pairs", () => {
   test.each([
     ["game", EDITION_2, "You are on Edition 2.", "See your radar"],
     ["grade", EDITION_2, "You are on Edition 2.", "See your radar"],
-    ["game", LOCKED_READER, "Your scout report is still locked.", "See what it will show"],
-    ["grade", LOCKED_FRIEND, "Your scout report is still locked.", "See what it will show"],
+    ["game", LOCKED_READER, "Your scout report is still locked.", "See what is inside"],
+    ["grade", LOCKED_FRIEND, "Your scout report is still locked.", "See what is inside"],
   ] as const)("after a %s: the bar, the server's sentence and the way to the card", (surface, radar, status, link) => {
     draw(<RadarProgressStripView surface={surface} state={ready(radar)} />);
     const strip = get(`radar-strip-${surface}`);
@@ -562,6 +563,27 @@ describe("when the strip is shown after a game", () => {
     const text = source("app/guess/showdown/page.tsx").replace(/\s+/g, " ");
     expect(text).toContain('phase === "final" && auth?.isAuthenticated && ( <RadarProgressStrip surface="game" refreshKey={savedRounds} />');
     expect(text.match(/setSavedRounds\(\(n\) => n \+ 1\)/g)).toHaveLength(3);
+  });
+});
+
+describe("the words on the new pieces", () => {
+  // The hosted build checks the built website against these rules. This checks the
+  // same rules here, without a build: my first draft's "See what it will show" broke
+  // the rule against saying what a section WILL do.
+  test("break none of the site's copy rules", () => {
+    const bans = [...ALL_COPY_BANS, ...FUTURE_PROMISE_BANS];
+    const hits: string[] = [];
+    for (const name of ["RadarBits.tsx", "RadarProgressStrip.tsx", "ProbabilityRadarCard.tsx"]) {
+      const text = source(path.join("components", "radar", name));
+      const runs = [...text.matchAll(/"([^"\n]{6,})"|>\s*([^<>{}\n]{6,})\s*<|`([^`\n]{6,})`/g)].map(
+        (m) => m[1] ?? m[2] ?? m[3],
+      );
+      expect(runs.length).toBeGreaterThan(5);
+      for (const run of runs) if (findBannedCopy(run, bans).length > 0) hits.push(`${name}: ${run}`);
+    }
+    expect(hits).toEqual([]);
+    // The check is awake: the sentence that failed in the hosted build fails here too.
+    expect(findBannedCopy("See what it will show", bans).length).toBeGreaterThan(0);
   });
 });
 
