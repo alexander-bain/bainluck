@@ -1182,6 +1182,59 @@ def test_explicit_year_matching_and_ambiguous_yearless_withheld() -> None:
                 json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(bad_s)))))
             ) is None
 
+    # Absent yearless day (one day past date two), truncated missing week, and null-quoted matched deadline -> withheld.
+    absent_day = _prefixed_cand("Will Harbor open by July 1?", "By")
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(absent_day))) is None
+    assert feed_candidate_to_triage_card(
+        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(absent_day)))))
+    ) is None
+
+    # Truncated weekly ladder with duplicate_date_month_days=[] still withholds unmatched week 13 (May 29).
+    trunc_missing = _bundle([
+        {
+            "type": "futures",
+            "data": {
+                "id": 1046,
+                "name": "Will Harbor open by May 29?",
+                "llm_sport_category": "entertainment",
+                "outcome_count": 16,
+                "top_outcomes": [
+                    {"name": "Jun 19, 2030", "probability": 0.70},
+                    {"name": "Jun 12, 2030", "probability": 0.66},
+                    {"name": "Jun 5, 2030", "probability": 0.62},
+                ],
+                "discover_card": {
+                    "suggested_format": "threshold_heatmap",
+                    "threshold_points": [
+                        {"label": "May 15, 2030", "value": 20300515, "probability": 0.50, "source": "date_bucket"},
+                        {"label": "May 22, 2030", "value": 20300522, "probability": 0.54, "source": "date_bucket"},
+                    ],
+                    "threshold_points_truncated": True,
+                    "duplicate_date_month_days": [],
+                },
+            },
+        },
+        _yes_no_member(1047, "Beacon Street", 55, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:weekmiss:1046-1047")
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(trunc_missing))) is None
+    assert feed_candidate_to_triage_card(
+        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(trunc_missing)))))
+    ) is None
+
+    # Matched deadline whose quote is null (with or without explicit year) -> withheld.
+    for null_title in ("Will Harbor open by June 30, 2030?", "Will Harbor open by June 30?"):
+        null_cand = _prefixed_cand(null_title, "By")
+        null_cand["card"]["data"]["items"][0]["data"]["discover_card"]["threshold_points"][1]["probability"] = None
+        null_cand["card"]["data"]["items"][0]["data"]["top_outcomes"] = [
+            {"name": "By December 31, 2030", "probability": 0.86},
+            {"name": "By October 15, 2030", "probability": 0.71},
+            {"name": "By March 31, 2030", "probability": 0.16},
+        ]
+        assert feed_candidate_to_triage_card(json.loads(json.dumps(null_cand))) is None
+        assert feed_candidate_to_triage_card(
+            json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(null_cand)))))
+        ) is None
+
 
 def test_slate_captured_at_pins_date_ladder_across_utc_midnight(monkeypatch: Any) -> None:
     """Checker #16628#8029684473 & Cloud B #14077#8029372905: UTC midnight never changes displayed card."""

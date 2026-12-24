@@ -217,11 +217,14 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
   if (matches.length !== 1) {
+    if (parsedDateLegs >= 2 || meta?.thresholdPointsTruncated === true) {
+      return { leg: undefined, unresolvedExplicitYear: titleYear !== null, ambiguous: true };
+    }
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
   }
   const leg = matches[0];
   if (leg.probability == null || !Number.isFinite(leg.probability)) {
-    return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
+    return { leg: undefined, unresolvedExplicitYear: titleYear !== null, ambiguous: true };
   }
   return { leg, unresolvedExplicitYear: false, ambiguous: false };
 }

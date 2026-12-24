@@ -1023,12 +1023,17 @@ def _title_named_date_leg(
         matches = [c for c, _ in md_matches]
     if len(matches) > 1:
         return _AMBIGUOUS_DATE_LEG
-    if len(matches) != 1:
+    if len(matches) == 0:
+        # Unmatched deadline against a date-leg ladder (truncated, price-filtered, or absent day/year)
+        # must withhold rather than falling through to a different deadline.
+        if parsed_date_legs >= 2 or is_truncated:
+            return _AMBIGUOUS_DATE_LEG
         return None
     leg = matches[0]
     prob = leg.get("probability")
     if not isinstance(prob, (int, float)) or isinstance(prob, bool) or not math.isfinite(float(prob)):
-        return None
+        # Matched deadline whose quote is missing/non-finite must withhold rather than fall through.
+        return _AMBIGUOUS_DATE_LEG
     return leg
 
 

@@ -405,5 +405,35 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     } as unknown as FeedFuturesData;
     expect(renderCompact(oldCapture)).not.toContain("10%");
     expect(renderCompact(oldCapture)).not.toContain("70%");
+
+    // Absent yearless day (July 1 vs June 30), truncated missing week, and null-quoted matched deadline -> withhold.
+    const fourDates = [
+      { label: "March 31, 2030", value: 20300331, probability: 0.16, source: "date_bucket" },
+      { label: "June 30, 2030", value: 20300630, probability: 0.30, source: "date_bucket" },
+      { label: "October 15, 2030", value: 20301015, probability: 0.50, source: "date_bucket" },
+      { label: "December 31, 2030", value: 20301231, probability: 0.86, source: "date_bucket" },
+    ];
+    const absentDay = {
+      ...truncated,
+      id: 99010,
+      name: "Will Harbor open by July 1?",
+      outcome_count: 4,
+      top_outcomes: fourDates.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability })),
+      discover_card: { suggested_format: "threshold_heatmap", threshold_points: fourDates },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(absentDay)).not.toContain("50%");
+    expect(renderCompact(absentDay)).not.toContain("86%");
+
+    const nullDates = fourDates.map((r, i) => (i === 1 ? { ...r, probability: null } : r));
+    const nullQuoted = {
+      ...absentDay,
+      id: 99011,
+      name: "Will Harbor open by June 30, 2030?",
+      top_outcomes: nullDates.filter((r) => r.probability !== null).reverse().map((r) => ({ name: r.label, probability: r.probability })),
+      discover_card: { suggested_format: "threshold_heatmap", threshold_points: nullDates },
+    } as unknown as FeedFuturesData;
+    expect(heroOutcome(nullDates.map((r) => ({ name: r.label, probability: r.probability })), nullQuoted.name)).toBeUndefined();
+    expect(renderCompact(nullQuoted)).not.toContain("50%");
+    expect(renderCompact({ ...nullQuoted, name: "Will Harbor open by June 30?" } as unknown as FeedFuturesData)).not.toContain("50%");
   });
 });
