@@ -232,6 +232,12 @@ def build_podium_cards(
                 "resolution_date": end,
                 "market_ids": [identifier(f) for f in fields],
                 "columns": [1, 2, 3],
+                # The six rows are chosen by #1 chance. A higher #2 or #3
+                # quote can belong to another contender, even one with no
+                # first-place contract. Include "Other" in the comparison.
+                "field_highs": [
+                    max(probability(leg) for leg in pool.values()) for pool in pools
+                ],
                 "rows": contenders[:6],
             }
         )
