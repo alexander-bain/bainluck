@@ -23,13 +23,6 @@ assert _SPEC is not None and _SPEC.loader is not None
 ISSUE_FORMATTER = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(ISSUE_FORMATTER)
 
-HALF_PATH = REPO_ROOT / "tools" / "nightly_iphone_half.py"
-_HALF_SPEC = importlib.util.spec_from_file_location("nightly_iphone_half", HALF_PATH)
-assert _HALF_SPEC is not None and _HALF_SPEC.loader is not None
-HALF = importlib.util.module_from_spec(_HALF_SPEC)
-_HALF_SPEC.loader.exec_module(HALF)
-IPHONE_TESTS = REPO_ROOT / "ios" / "Bain Luck" / "BainLuckTests"
-
 STEP_PATH = REPO_ROOT / "tools" / "nightly_iphone_step.py"
 _STEP_SPEC = importlib.util.spec_from_file_location("nightly_iphone_step", STEP_PATH)
 assert _STEP_SPEC is not None and _STEP_SPEC.loader is not None
@@ -81,15 +74,14 @@ def test_nightly_iphone_runner_script_runs_whole_scheme_with_cleanup():
         line for line in text.splitlines() if not line.lstrip().startswith("#")
     )
     assert "-scheme BainLuckTests" in non_comment
-    # The only selection is the night's half, which the script makes from the Swift files (#14412).
-    assert non_comment.count("-only-testing") == 1 and "-only-testing:$name" in non_comment
+    assert "-only-testing" not in non_comment
     assert "-skip-testing" not in non_comment
     assert "xcrun simctl create" in non_comment
     assert "xcrun simctl delete" in non_comment
     assert "trap cleanup EXIT" in non_comment
     assert "watch_iphone_receipt.py" in non_comment
-    assert "MIN_TESTS=7800" in non_comment and "MIN_TESTS=3900" in non_comment
-    assert '--min-tests "$MIN_TESTS"' in non_comment
+    assert "--min-tests 7800" in non_comment
+    assert "--min-tests 1\n" not in non_comment
 
 
 def test_the_script_ends_itself_before_the_hosted_job_is_cancelled():
@@ -117,11 +109,7 @@ echo "xcrun $*" >> "$STUB_DIR/calls.txt"
 echo "xcodebuild $*" >> "$STUB_DIR/calls.txt"
 case "$1" in
   build-for-testing) echo "building"; exit "${STUB_BUILD_EXIT:-0}" ;;
-  test-without-building)
-    if [[ -n "${STUB_REFUSES_A_LIST:-}" && "$*" == *-only-testing* ]]; then
-      echo "xcodebuild: error: unknown test"; exit 64
-    fi
-    cat "$STUB_DIR/tests.txt"; exit "${STUB_TEST_EXIT:-0}" ;;
+  test-without-building) cat "$STUB_DIR/tests.txt"; exit "${STUB_TEST_EXIT:-0}" ;;
 esac
 """,
 }
@@ -143,10 +131,9 @@ def _run_script(tmp_path, tests_log="", **env):
     proc = subprocess.run(
         ["bash", str(SCRIPT_PATH)], capture_output=True, text=True, timeout=120,
         env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_DIR": str(stubs),
-             "NIGHTLY_IPHONE_OUT": str(out), "NIGHTLY_IPHONE_HALF": "all", **env},
+             "NIGHTLY_IPHONE_OUT": str(out), **env},
     )
-    calls = stubs / "calls.txt"
-    return proc, out, calls.read_text() if calls.exists() else ""
+    return proc, out, (stubs / "calls.txt").read_text()
 
 
 def test_a_whole_night_builds_once_runs_every_test_and_prints_the_slowest_classes(tmp_path):
@@ -204,219 +191,6 @@ def test_a_night_that_runs_out_or_cannot_build_still_leaves_a_receipt(tmp_path, 
     receipt = json.loads((out / "receipt.json").read_text())
     assert receipt["verdict"] == "UNPAID" and receipt["exit_code"] == exit_code
     assert f"exit code {exit_code}" in proc.stdout
-
-
-def _swift(folder, **files):
-    folder.mkdir(exist_ok=True)
-    for name, body in files.items():
-        (folder / f"{name}.swift").write_text(body)
-    return folder
-
-
-def _class(name, tests, base="XCTestCase"):
-    body = "".join(f"    func test{n}() throws {{}}\n" for n in range(tests))
-    return f"import XCTest\n\n@MainActor\nfinal class {name}: {base} {{\n{body}}}\n"
-
-
-def _a_few_classes(tmp_path):
-    return _swift(
-        tmp_path / "BainLuckTests",
-        Apple=_class("AppleTests", 6),
-        Berry=_class("BerryTests", 2) + "extension BerryTests {\n    func testLater() async {}\n}\n",
-        Citrus=(
-            "/// class NotOneTests: XCTestCase\nclass CitrusTests: XCTestCase {\n    func testA() {}\n}\n"
-            "final class DateTests: CitrusTests {\n}\n"
-            "struct Helper {\n    func testShape() {}\n}\n"
-        ),
-        Mac=(
-            "#if os(macOS)\n" + _class("MacOnlyTests", 9) + "#else\n" + _class("PhoneTests", 1) + "#endif\n"
-            "#if canImport(UIKit)\nimport UIKit\n#else\n" + _class("NoPhoneTests", 9) + "#endif\n"
-        ),
-        Quince=_class("QuinceTests", 5),
-        Support="import XCTest\n\nfinal class Spy: NSObject {\n    func testDouble() {}\n}\n",
-    )
-
-
-def test_two_nights_run_every_iphone_test_class_once(tmp_path):
-    folder = _a_few_classes(tmp_path)
-    classes, unread = HALF.read_classes(folder)
-    assert classes == {
-        "AppleTests": 6, "BerryTests": 3, "CitrusTests": 1, "DateTests": 1, "PhoneTests": 1, "QuinceTests": 5,
-    }
-    assert unread == []
-    even, odd = (HALF.tonight(folder, "", day) for day in (358, 359))
-    assert even[0]["half"] == 1 and odd[0]["half"] == 2
-    assert even[1] and odd[1]
-    assert even[1] + odd[1] == sorted(classes), "together: every class, each one once"
-    assert HALF.tonight(folder, "", 2)[1] == even[1] and HALF.tonight(folder, "", 1)[1] == odd[1]
-    # No half is much longer than the other, so both fit into a night.
-    assert max(sum(classes[c] for c in half) for half in (even[1], odd[1])) <= 9
-
-
-@pytest.mark.parametrize("name", ["AardvarkTests", "BlueberryTests", "ZucchiniTests"])
-def test_a_class_added_later_lands_in_one_of_the_halves(tmp_path, name):
-    folder = _a_few_classes(tmp_path)
-    _swift(folder, New=_class(name, 2))
-    halves = [HALF.tonight(folder, "", day)[1] for day in (2, 3)]
-    assert [name in half for half in halves].count(True) == 1
-
-
-def test_a_class_the_script_cannot_read_is_named_in_the_log(tmp_path):
-    folder = _a_few_classes(tmp_path)
-    _swift(folder, Odd="enum Box {\n    final class HiddenTests: XCTestCase {\n        func testA() {}\n    }\n}\n")
-    part, names = HALF.tonight(folder, "", 2)
-    assert "In neither half, because this script cannot read them: HiddenTests." in part["text"]
-    assert "HiddenTests" not in names
-
-
-def test_every_iphone_test_class_of_this_repo_can_be_read():
-    if not IPHONE_TESTS.is_dir():
-        pytest.skip("this checkout has no iPhone tests")
-    classes, unread = HALF.read_classes(IPHONE_TESTS)
-    assert unread == [], "write a test class at the top level, or no night runs it"
-    assert len(classes) > 1000 and sum(classes.values()) > 7800
-
-
-_HALF_LOG = (
-    "Test Case '-[BainLuckTests.AppleTests test0]' started.\n"
-    "Test Case '-[BainLuckTests.AppleTests test0]' passed (0.002 seconds).\n"
-    "Test Suite 'Selected tests' passed at 2020-01-02 03:04:05.000.\n"
-    "\t Executed {tests} tests, with 0 failures (0 unexpected) in 41.502 (42.000) seconds\n"
-    "** TEST EXECUTE SUCCEEDED **\n"
-)
-
-
-@pytest.mark.parametrize(
-    "half,said,ran,left_out",
-    [("1", "first", "AppleTests", "QuinceTests"), ("2", "second", "QuinceTests", "AppleTests")],
-)
-def test_a_half_night_runs_its_classes_and_never_reads_as_a_whole_one(tmp_path, half, said, ran, left_out):
-    folder = _a_few_classes(tmp_path)
-    proc, out, calls = _run_script(
-        tmp_path, _HALF_LOG.format(tests=3901), NIGHTLY_IPHONE_HALF=half, NIGHTLY_IPHONE_TESTS_DIR=str(folder)
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    (line,) = [x for x in calls.splitlines() if x.startswith("xcodebuild test-without-building")]
-    assert f"-only-testing:BainLuckTests/{ran} " in line and left_out not in line
-    size = line.count("-only-testing:")
-    note = f"This night: the {said} half of the test classes, {size} of 6 "
-    assert note in proc.stdout and note in (out / "slowest-classes.txt").read_text()
-    receipt = json.loads((out / "receipt.json").read_text())
-    assert receipt["verdict"] == "HALF PASS"
-    assert (receipt["part"]["half"], receipt["part"]["classes"], receipt["part"]["of_classes"]) == (int(half), size, 6)
-    assert "not the whole" in proc.stdout
-
-
-def test_a_half_night_with_too_few_tests_is_not_paid(tmp_path):
-    folder = _a_few_classes(tmp_path)
-    proc, out, _ = _run_script(
-        tmp_path, _HALF_LOG.format(tests=3899), NIGHTLY_IPHONE_HALF="1", NIGHTLY_IPHONE_TESTS_DIR=str(folder)
-    )
-    assert proc.returncode != 0
-    assert json.loads((out / "receipt.json").read_text())["verdict"] == "UNPAID"
-
-
-def test_a_night_picks_its_half_by_the_date(tmp_path):
-    folder = _a_few_classes(tmp_path)
-    before = time.gmtime().tm_yday
-    proc, _, _ = _run_script(
-        tmp_path, _HALF_LOG.format(tests=4000), NIGHTLY_IPHONE_HALF="", NIGHTLY_IPHONE_TESTS_DIR=str(folder)
-    )
-    halves = {"first" if day % 2 == 0 else "second" for day in (before, time.gmtime().tm_yday)}
-    assert any(f"This night: the {half} half" in proc.stdout for half in halves)
-
-
-_WHOLE_LOG = _HALF_LOG.format(tests=7801).replace("Selected tests", "All tests")
-
-
-@pytest.mark.parametrize("missing", ["no-such-folder", "empty"])
-def test_a_night_without_a_list_of_classes_runs_them_all_and_says_so(tmp_path, missing):
-    (tmp_path / "empty").mkdir()
-    proc, out, calls = _run_script(
-        tmp_path, _WHOLE_LOG, NIGHTLY_IPHONE_HALF="", NIGHTLY_IPHONE_TESTS_DIR=str(tmp_path / missing)
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "-only-testing" not in calls
-    assert "This night: all test classes (no two halves of classes in" in proc.stdout
-    receipt = json.loads((out / "receipt.json").read_text())
-    assert receipt["verdict"] == "PASS" and "part" not in receipt
-
-
-def test_a_list_that_xcode_refuses_does_not_cost_the_night(tmp_path):
-    folder = _a_few_classes(tmp_path)
-    proc, out, calls = _run_script(
-        tmp_path, _WHOLE_LOG, STUB_REFUSES_A_LIST="1", NIGHTLY_IPHONE_HALF="1", NIGHTLY_IPHONE_TESTS_DIR=str(folder)
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    runs = [x for x in calls.splitlines() if x.startswith("xcodebuild test-without-building")]
-    assert ["-only-testing" in x for x in runs] == [True, False]
-    assert "This night: all test classes (no test of the half started, exit code 64)." in proc.stdout
-    assert "unknown test" in (out / "tests-half.log").read_text()
-    assert json.loads((out / "receipt.json").read_text())["verdict"] == "PASS"
-
-
-def test_a_wrong_setting_stops_before_the_build(tmp_path):
-    proc, _, calls = _run_script(tmp_path, NIGHTLY_IPHONE_HALF="3")
-    assert proc.returncode == 2 and "is 1, 2 or all" in proc.stderr
-    assert calls == ""
-
-
-def _half_receipt(half, failed, **more):
-    span = {"from": "AppleTests", "to": "GroupTests"} if half == 1 else {"from": "HubTests", "to": "WinTests"}
-    return {
-        "exit_code": 65, "verdict": "UNPAID", "tests": 5190, "failed": len(failed), "timed_out": 0,
-        "min_tests": 3900, "below_min_tests": False, "failed_tests": failed, "timed_out_tests": [],
-        "part": {"half": half, "classes": 509, "of_classes": 1093, **span}, **more,
-    }
-
-
-def _issue_text(receipt, day, *earlier):
-    return ISSUE_FORMATTER.format_issue_comment(
-        receipt, run_date=f"2026-06-{day}", sha="abc1234", run_url="https://example.invalid/runs/1", prior_bodies=earlier
-    )
-
-
-def test_a_half_night_is_held_against_its_own_half_and_not_the_night_before():
-    first = _issue_text(_half_receipt(1, ["AppleTests.testOld", "BerryTests.testMended"]), 14)
-    assert first.splitlines()[:2] == [
-        "Jun 14, first half of the suite (509 of 1,093 classes): 5,190 run, 2 failed, 0 timed out",
-        "first night of this half",
-    ]
-    assert "The other half of the suite runs on the next night." in first
-
-    second = _issue_text(_half_receipt(2, ["QuinceTests.testOther"]), 15, first)
-    assert second.splitlines()[1] == "first night of this half"
-    assert "Now passing" not in second, "the first half did not run tonight"
-
-    third = _issue_text(_half_receipt(1, ["AppleTests.testOld", "CitrusTests.testNew"]), 16, first, second)
-    assert third.splitlines()[1] == "1 new, 1 now pass"
-    assert "- `CitrusTests.testNew`" in third and "- `BerryTests.testMended`" in third
-    assert "QuinceTests" not in third
-
-    whole = {**_half_receipt(1, ["AppleTests.testOld"]), "min_tests": 7800, "tests": 10355}
-    del whole["part"]
-    assert _issue_text(whole, 17, first, second).splitlines()[:2] == [
-        "Jun 17: 10,355 run, 1 failed, 0 timed out", "first night"
-    ]
-
-
-def test_a_half_night_after_whole_ones_looks_only_at_its_own_classes():
-    whole = {**_half_receipt(1, ["AppleTests.testOld", "QuinceTests.testOther"]), "min_tests": 7800}
-    del whole["part"]
-    before = _issue_text(whole, 14)
-    tonight = _issue_text(_half_receipt(2, []), 15, before)
-    assert tonight.splitlines()[1] == "0 new, 1 now pass"
-    assert "- `QuinceTests.testOther`" in tonight and "AppleTests" not in tonight
-
-
-def test_a_night_stopped_by_its_own_limit_calls_nothing_mended():
-    first = _issue_text(_half_receipt(1, ["GroupTests.testLate"]), 14)
-    cut = _issue_text(_half_receipt(1, ["AppleTests.testNew"], exit_code=124), 16, first)
-    assert cut.splitlines()[1] == "1 new (incomplete run; unexecuted tests not counted as now passing)"
-    assert "Now passing" not in cut
-    assert "Stopped at its own time limit, so not every test ran." in cut
-    after = _issue_text(_half_receipt(1, ["GroupTests.testLate"]), 18, first, cut)
-    assert after.splitlines()[1] == "0 new, 0 now pass", "a cut night is no measure for the next one"
 
 
 def test_a_step_past_its_time_is_stopped_and_its_log_names_the_running_test(tmp_path):
