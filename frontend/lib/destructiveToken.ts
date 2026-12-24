@@ -16,6 +16,8 @@
  * property the ruling is actually about.
  */
 
+import { adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
+
 const SESSION_KEY = "bainluck_admin_destructive_token";
 
 /**
@@ -45,4 +47,35 @@ export function requireDestructiveToken(): string | null {
 export function clearDestructiveToken(): void {
   if (typeof window === "undefined") return;
   window.sessionStorage.removeItem(SESSION_KEY);
+}
+
+export type DestructiveResult<T> = { ok: true; data: T } | { ok: false; message: string };
+
+/**
+ * Make a call that needs the second token, and say in words how it went.
+ *
+ * The screen may change only when `ok` is true. Undo used to redraw first and ask
+ * afterwards, so a dismissed prompt or a refused call still looked done while
+ * nothing had changed on the server (#2178, and three more screens in #16556).
+ */
+export async function destructiveRequest<T = unknown>(
+  path: string,
+  secret: string,
+  options: RequestInit
+): Promise<DestructiveResult<T>> {
+  const token = requireDestructiveToken();
+  if (!token) return { ok: false, message: "The second token was not entered, so nothing changed." };
+  try {
+    return { ok: true, data: await adminFetchJSON<T>(path, secret, options, token) };
+  } catch (err) {
+    if (isAdminAuthError(err)) {
+      // A mistyped token would otherwise be held, and refused, until the tab closes.
+      clearDestructiveToken();
+      return {
+        ok: false,
+        message: "The server refused it, so nothing changed. You will be asked for the second token again.",
+      };
+    }
+    return { ok: false, message: `Nothing changed. ${err instanceof Error ? err.message : String(err)}` };
+  }
 }

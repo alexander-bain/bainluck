@@ -279,19 +279,17 @@ describe("#12288 Slice 1 — topic-free container machinery renderer", () => {
     expect(html).not.toContain(">BUF<");
   });
 
-  it("exposes /admin/groupings-preview with GA4 hooks and AdminAuthProvider", () => {
+  it("keeps the machinery preview and the variety report on the admin groupings screen", () => {
     const fs = require("fs");
     const path = require("path");
     const src = fs.readFileSync(
-      path.join(__dirname, "..", "app", "admin", "groupings-preview", "page.tsx"),
+      path.join(__dirname, "..", "app", "admin", "_views", "GroupingsView.tsx"),
       "utf-8",
     );
-    expect(src).toContain("usePageTracking");
-    expect(src).toContain("useScrollDepth");
-    expect(src).toContain("useEngagementTime");
+    // The page around it calls the three tracking hooks (`adminSixSections16556`).
     expect(src).toContain("AdminAuthProvider");
     expect(src).toContain("/api/containers/preview/machinery");
-    expect(src).toContain("227: A Diversity Report");
+    expect(src).toContain("Variety report");
   });
 
   it("renders machinery Discover cards via RoundupCard even when legacy footer is empty (#12288)", () => {

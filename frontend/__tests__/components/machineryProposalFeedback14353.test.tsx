@@ -280,9 +280,9 @@ describe("#14353 Proposed machinery grouping controls", () => {
     expect(modified.summaryText).toContain("Removed: Model B shipped first?");
   });
 
-  it("opens /admin/groupings-preview on unanswered newest-first and re-asks a Kept grouping only when >50% of its members are new", () => {
+  it("opens the admin groupings screen on unanswered newest-first and re-asks a Kept grouping only when >50% of its members are new", () => {
     const pageSrc = fs.readFileSync(
-      path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
+      path.join(__dirname, "..", "..", "app", "admin", "_views", "GroupingsView.tsx"),
       "utf-8"
     );
     expect(pageSrc).toContain('useState<"all" | "unanswered">("unanswered")');
@@ -352,9 +352,9 @@ describe("#14353 Proposed machinery grouping controls", () => {
     ]);
   });
 
-  it("extracts preview-only Kit container proposals and wires /api/containers/preview/kit-pages on /admin/groupings-preview", () => {
+  it("extracts preview-only Kit container proposals and wires /api/containers/preview/kit-pages on the admin groupings screen", () => {
     const pageSrc = fs.readFileSync(
-      path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
+      path.join(__dirname, "..", "..", "app", "admin", "_views", "GroupingsView.tsx"),
       "utf-8"
     );
     expect(pageSrc).toContain("/api/containers/preview/kit-pages");
@@ -380,22 +380,21 @@ describe("#14353 Proposed machinery grouping controls", () => {
     expect(extracted[0].kit_preview?.kicker).toBe("SPORTS");
   });
 
-  it("keeps /admin/groupings-preview header counts honest and renders all day chips without 5-day truncation", () => {
+  it("keeps the admin groupings counts honest and renders all day chips without 5-day truncation", () => {
     const pageSrc = fs.readFileSync(
-      path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
+      path.join(__dirname, "..", "..", "app", "admin", "_views", "GroupingsView.tsx"),
       "utf-8"
     );
     expect(pageSrc).not.toContain("proposed today");
     expect(pageSrc).not.toContain("summary.by_day.slice(");
-    expect(pageSrc).toContain("in feed");
-    expect(pageSrc).toContain("answered (any day)");
-    expect(pageSrc).toContain("All-time distinct:");
+    expect(pageSrc).toContain("in Discover today");
+    expect(pageSrc).toContain("% kept so far");
     expect(pageSrc).toContain("summary.by_day.map");
   });
 
   it("shows a warning on failed /api/containers/preview/kit-pages, preserves prior previews, and suppresses completion message", () => {
     const pageSrc = fs.readFileSync(
-      path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
+      path.join(__dirname, "..", "..", "app", "admin", "_views", "GroupingsView.tsx"),
       "utf-8"
     );
     expect(pageSrc).toContain("kitPreviewError");

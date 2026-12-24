@@ -1225,6 +1225,10 @@ const OWED: Record<string, string[]> = {
   // correct vocabulary — and an OWED entry that `unowned()` can never reach is
   // exactly the dead debt this map's own discipline forbids.
   shared: ["blend", "price-family"],
+  // The founder story in the owner's own words (`lib/story-content.ts`: "sharpest
+  // prices") and the caption of its worked example. It counted as `shared` until
+  // #16556 retired the admin walkthrough that also showed it.
+  "app/about": ["price-family"],
 };
 
 /**
