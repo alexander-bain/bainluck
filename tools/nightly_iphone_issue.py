@@ -25,11 +25,7 @@ def _format_short_date(run_date: str) -> str:
 
 
 def _in_this_half(name: str, part: dict[str, Any]) -> bool:
-    """Tonight's half is an alphabetical range of classes, open at its outer end.
-
-    A marker from before the halves names none. It is a whole night, so the names
-    in it that fall inside tonight's range are what tonight is held against.
-    """
+    """Tonight's half is an alphabetical range of classes, open at its outer end."""
     owner = name.split(".")[0]
     return owner <= part["to"] if part["half"] == 1 else owner >= part["from"]
 
