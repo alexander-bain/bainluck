@@ -16,12 +16,13 @@ import InviteLinks from "@/components/admin/InviteLinks";
 
 const URL_BASE = "/api/admin/grader-invites";
 const link = (code: string) => `https://www.bainluck.com/grade#invite=${code}`;
-const invite = (id: string, label: string, active = true) => ({
+const invite = (id: string, label: string, active = true, joined: number | null = null) => ({
   id,
   label,
   link: link(`code-${id}`),
   active,
   created_at: "2025-01-10T20:00:00+00:00",
+  joined,
 });
 
 /** "lost": the connection dropped. "cut": a 200 whose body stopped half way. `page`: not the app's own answer. */
@@ -39,7 +40,8 @@ const server = (method: string, path: string, body: Record<string, unknown>): Re
   }
   const id = path.split("/").pop();
   stored = stored.map((i) => (i.id === id ? { ...i, active: Boolean(body.active) } : i));
-  return { json: stored.find((i) => i.id === id) };
+  // The real answer to a switch carries no count.
+  return { json: { ...stored.find((i) => i.id === id), joined: undefined } };
 };
 
 let calls: { method: string; path: string; body: unknown }[] = [];
@@ -88,7 +90,7 @@ beforeEach(() => {
   calls = [];
   cache = new Map();
   mockSecret = "account-token";
-  stored = [invite("b", "Family group chat"), invite("a", "Mom")];
+  stored = [invite("b", "Family group chat", true, 6), invite("a", "Mom", true, 1)];
   respond = server;
   global.fetch = jest.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
@@ -116,6 +118,21 @@ it("switches one link off with one press, and leaves the others alone", async ()
   expect(calls.slice(1)).toEqual([{ method: "PATCH", path: `${URL_BASE}/a`, body: { active: false } }]);
   expect([isOn("Mom"), isOn("Family group chat")]).toEqual(["false", "true"]);
   expect(switchFor("Mom")?.getAttribute("aria-label")).toBe("Link for Mom");
+});
+
+it("says how many joined by each link, and keeps the count when a switch answers without one", async () => {
+  await open();
+  expect(rowFor("Family group chat")).toContain("Joined: 6");
+  await press(switchFor("Mom"));
+  expect(isOn("Mom")).toBe("false");
+  expect(rowFor("Mom")).toContain("Joined: 1");
+});
+
+it("never calls a count it could not read zero", async () => {
+  stored = [invite("a", "Mom", true, null)];
+  await open();
+  expect(text()).toContain("Joined: Not known");
+  expect(text()).not.toContain("Joined: 0");
 });
 
 /** Every way a save can land without this screen being told so. */

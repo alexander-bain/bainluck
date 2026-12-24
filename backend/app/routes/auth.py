@@ -14,12 +14,14 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import case, delete as sa_delete, func, select, update as sa_update
+from sqlalchemy import bindparam, case, delete as sa_delete, func, select, update as sa_update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.dependencies.auth import get_current_user, get_deletion_uid
-from app.services import apple_account_grant
+from app.routes import friends_round
+from app.services import apple_account_grant, friends_round_service, taste_arena_service
 from app.services.apple_account_grant import AppleGrantNotConfiguredError
 from app.models.activitykit import ActivityKitRegistration
 from app.models.push_device import PushDevice
@@ -50,6 +52,8 @@ from app.services.firebase_auth import verify_id_token, is_configured, get_or_cr
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+# A labeled invite link is a way in, so what it opens is mounted here (#16556).
+router.include_router(friends_round.router)
 
 
 # --- Account deletion: what "and all associated data" means ---------------
@@ -969,9 +973,16 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
         await db.execute(sa_delete(model).where(column == user_id))
 
     # The private inbox and its payment history use a namespaced identity, not a FK.
+    # So do Arena play and friends-and-family rounds (#16556).
     await db.execute(
         sa_delete(DurableStateSnapshot).where(
-            DurableStateSnapshot.identity == f"{inbox.ROOT}{user_id}"
+            DurableStateSnapshot.identity.in_(
+                (
+                    f"{inbox.ROOT}{user_id}",
+                    taste_arena_service.profile_identity(user_id),
+                    friends_round_service.identity(user_id),
+                )
+            )
         )
     )
 
@@ -995,6 +1006,28 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
             note=case(
                 (RankingGrade.surface.in_((inbox.SURFACE, inbox.PASS)), None),
                 else_=RankingGrade.note,
+            ),
+        )
+    )
+    # #16556: every Arena and round pick also holds the account number, and a round
+    # holds the link it came by, whose label can be somebody's name. The votes stay.
+    # The number becomes one that no account can have, the same for all of this
+    # person's picks, so they still count as one person nobody can be traced to.
+    stand_in = 10_000_000_000 + secrets.randbelow(80_000_000_000)
+    await db.execute(
+        sa_update(RankingGrade)
+        .where(
+            RankingGrade.surface == taste_arena_service.TASTE_ARENA_SURFACE,
+            RankingGrade.served_card_json["user_id"].astext == str(user_id),
+        )
+        .values(
+            grader=anon_grader,
+            served_card_json=RankingGrade.served_card_json.op("-")("invite_id").op("||")(
+                bindparam(
+                    "arena_stand_in",
+                    {"user_id": stand_in, "grader_id": stand_in},
+                    type_=JSONB,
+                )
             ),
         )
     )

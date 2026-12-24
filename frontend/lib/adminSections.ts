@@ -89,6 +89,7 @@ export const ADMIN_SECTIONS: readonly AdminSection[] = [
     ],
     links: [
       { label: "Grading inbox", href: "/grade/label" },
+      { label: "Your own sets", href: "/grade/arena" },
       { label: "Market Fact Check", href: MARKET_FACT_CHECK_HREF },
     ],
   },

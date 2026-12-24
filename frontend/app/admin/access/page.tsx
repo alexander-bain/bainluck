@@ -6,7 +6,6 @@ import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
 import InviteLinks from "@/components/admin/InviteLinks";
-import { type AdminAccessLevel } from "@/lib/adminAccountSession";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import { adminSection } from "@/lib/adminSections";
 
@@ -15,7 +14,7 @@ interface AccessAccountRow {
   email: string | null;
   display_name: string | null;
   access_level: string;
-  effective_level: AdminAccessLevel;
+  effective_level: string;
   label_allowed_categories?: string[] | null;
   created_at: string | null;
 }
@@ -27,7 +26,7 @@ interface AccessLevelsListResponse {
   label_category_labels?: Record<string, string>;
 }
 
-const LEVELS = ["reader", "labeler", "admin", "owner"] as const;
+const LEVELS = ["reader", "friend", "labeler", "admin", "owner"] as const;
 const DEFAULT_LABEL_CATEGORIES = [
   "sports",
   "politics",
@@ -101,7 +100,7 @@ export default function AdminAccessLevelsPage() {
         email: string | null;
         from_level: string;
         access_level: string;
-        effective_level: AdminAccessLevel;
+        effective_level: string;
       }>(`/api/admin/access-levels/${userId}`, secret, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -203,7 +202,9 @@ export default function AdminAccessLevelsPage() {
             Account Access Levels
           </h2>
           <p className="mt-1 text-sm text-text-secondary-strong">
-            Signed in as owner ({currentEmail || "owner"}). A new account starts as a reader, and every change is logged.
+            Signed in as owner ({currentEmail || "owner"}). A new account starts as a reader. An invite link makes it a
+            friend, which opens the unpaid rounds at /grade and nothing else. A labeler is a paid helper. Every change is
+            logged.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

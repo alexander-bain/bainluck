@@ -15,6 +15,8 @@ interface Invite {
   /** Null while nobody can say: from the press until the server, or a fresh read of the list, has said. */
   active: boolean | null;
   created_at: string;
+  /** How many accounts came in by it. Null when the server could not count them. */
+  joined?: number | null;
 }
 
 interface InviteList {
@@ -54,6 +56,8 @@ const onOff = (active: boolean) => (active ? "on" : "off");
 
 /** What is under way for a link, in the words its row shows. "Checking…" is a save whose answer was lost. */
 type Doing = "Saving…" | "Checking…";
+
+const joinedBy = ({ joined }: Invite) => (typeof joined === "number" ? String(joined) : "Not known");
 
 const madeOn = (iso: string) =>
   new Date(iso).toLocaleDateString("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", year: "numeric" });
@@ -228,11 +232,9 @@ export default function InviteLinks() {
       <div>
         <h2 className="text-lg font-bold text-text-primary">Invite links</h2>
         <p className="mt-1 text-sm leading-relaxed text-text-secondary-strong">
-          One link for each person or group. Whoever opens it can grade once they sign in. Switch one off and it
-          stops letting people in.
-        </p>
-        <p className="mt-2 rounded-lg border border-accent-warning/30 bg-accent-warning/10 px-3 py-2 text-sm text-kit-warn">
-          You can name links now, but wait to send them: they start working when the new grading page is live.
+          One link for each person or group. It opens a warm-up pair, then asks them to sign in, and they are in.
+          Friends and family are never paid and never see a balance. Switch a link off and nobody new can join
+          with it. To stop one person, set their level to reader below.
         </p>
       </div>
 
@@ -294,6 +296,7 @@ export default function InviteLinks() {
             <tr>
               <th className="px-4 py-2 font-medium">Who it is for</th>
               <th className="hidden px-4 py-2 font-medium sm:table-cell">Made</th>
+              <th className="hidden px-4 py-2 text-right font-medium sm:table-cell">Joined</th>
               <th className="px-2 py-2 font-medium">Link</th>
               <th className="px-4 py-2 text-right font-medium">On</th>
             </tr>
@@ -305,9 +308,12 @@ export default function InviteLinks() {
                   <span className={`break-words font-medium ${invite.active === false ? "text-text-muted" : "text-text-primary"}`}>
                     {invite.label}
                   </span>
-                  <span className="block text-xs text-text-muted sm:hidden">{madeOn(invite.created_at)}</span>
+                  <span className="block text-xs text-text-secondary-strong sm:hidden">Joined: {joinedBy(invite)}</span>
                 </td>
                 <td className="hidden px-4 py-2.5 text-text-secondary sm:table-cell">{madeOn(invite.created_at)}</td>
+                <td className="hidden px-4 py-2.5 text-right tabular-nums text-text-primary sm:table-cell">
+                  {joinedBy(invite)}
+                </td>
                 <td className="px-2 py-2.5">
                   <button
                     type="button"

@@ -295,6 +295,10 @@ def test_turn_writes_ranking_grade_and_updates_wallet(verdict, expected_grade):
         assert row.grade == expected_grade
         assert row.served_card_json["verdict"] == verdict
         assert row.served_card_json["issue_tags"] == ["too_niche"]
+        # #16556, 3A: a saved pick names its person by account number, never by name.
+        assert row.grader == "user:42"
+        assert row.served_card_json["grader_id"] == 42 == row.served_card_json["user_id"]
+        assert row.served_card_json["audience"] == "helpers"
 
 
 def test_turn_stage_up_triggers_when_crossing_threshold():
@@ -793,8 +797,6 @@ def test_concurrent_turn_and_mark_paid_preserve_both_updates():
                 svc.submit_duel_turn(
                     db,
                     user_id=92,
-                    user_email="h@example.com",
-                    user_display_name="Helper",
                     level="labeler",
                     duel_id="duel_concurrent_1",
                     card_a_id=500001,
