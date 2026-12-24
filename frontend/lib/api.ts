@@ -2002,9 +2002,18 @@ let _inFlightPreferences: {
 } | null = null;
 
 /**
+ * Settles when no save of the levels is on its way any more, 20 seconds at the most (#16633).
+ * A save sends the whole list. A page that reads while one is on its way would get the list it
+ * replaces, and put it back with its own save.
+ */
+let _levelsLanded: Promise<unknown> = Promise.resolve();
+const LEVELS_WAIT_MS = 20_000;
+
+/**
  * Fetch the current user's preferences and team favorites
  */
 export async function fetchUserPreferences(): Promise<UserPreferencesResponse> {
+  await _levelsLanded;
   const token = await getAuthTokenWithTimeout();
 
   // Reuse an in-flight request only for the SAME auth identity.
@@ -2106,14 +2115,22 @@ export async function removeFavorite(
 export async function updateSportAffinities(
   affinities: Record<string, number>
 ): Promise<void> {
-  try {
-    await apiMutate("/api/me/preferences/sport-affinities", "PUT", {
-      sport_affinities: affinities,
-    });
-  } finally {
-    // A read that began before this save can still bring the old list. Nobody joins it now (#16633).
+  const save = apiMutate<void>("/api/me/preferences/sport-affinities", "PUT", {
+    sport_affinities: affinities,
+  });
+  let limit: ReturnType<typeof setTimeout> | undefined;
+  const landed = Promise.race([
+    save.catch(() => undefined),
+    new Promise((resolve) => {
+      limit = setTimeout(resolve, LEVELS_WAIT_MS);
+    }),
+  ]).then(() => {
+    clearTimeout(limit);
+    // A read that began before this save can still bring the old list. Nobody may join it now.
     _inFlightPreferences = null;
-  }
+  });
+  _levelsLanded = Promise.all([_levelsLanded, landed]);
+  await save;
 }
 
 // ============================================================================

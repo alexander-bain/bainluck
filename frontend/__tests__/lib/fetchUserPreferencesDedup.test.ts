@@ -140,4 +140,51 @@ describe("fetchUserPreferences in-flight coalescing (L2-205 Item 2)", () => {
     answerOldRead(jsonResponse({ sport_affinities: {} }));
     await oldRead;
   });
+
+  it("a read asked for during a save goes out when the save has landed (#16633)", async () => {
+    const api = loadApi();
+    api.setAuthTokenGetter(async () => "token-A");
+    let land!: (r: Response) => void;
+    const fetchMock = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((r) => { land = r; })) // the save
+      .mockImplementationOnce(async () => jsonResponse({ sport_affinities: { hockey: 1 } }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const save = api.updateSportAffinities({ hockey: 1 });
+    const read = api.fetchUserPreferences();
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    land(jsonResponse({ status: "ok" }));
+    await save;
+    expect(await read).toEqual({ sport_affinities: { hockey: 1 } });
+  });
+
+  it.each([
+    ["is refused", 0, async () => { throw new Error("no connection"); }],
+    ["never comes back", 20_000, () => new Promise<Response>(() => {})],
+  ])("a save that %s holds a read for %d ms, not for ever", async (_how, wait, save) => {
+    jest.useFakeTimers();
+    try {
+      const api = loadApi();
+      api.setAuthTokenGetter(async () => "token-A");
+      const fetchMock = jest
+        .fn()
+        .mockImplementationOnce(save)
+        .mockImplementation(async () => jsonResponse({ sport_affinities: {} }));
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      void api.updateSportAffinities({ hockey: 1 }).catch(() => undefined);
+      const read = api.fetchUserPreferences();
+      if (wait > 0) {
+        await jest.advanceTimersByTimeAsync(wait - 1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      }
+      await jest.advanceTimersByTimeAsync(1);
+      expect(await read).toEqual({ sport_affinities: {} });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
