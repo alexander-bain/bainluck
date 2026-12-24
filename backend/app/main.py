@@ -63,6 +63,10 @@ if sentry_dsn:
         traces_sample_rate=0.1,
         profiles_sample_rate=0.1,
         send_default_pii=False,
+        # Where a person's sign-in would be kept: see "What a person signs in
+        # with" in app/utils/sentry_filter.py.
+        include_local_variables=False,
+        max_request_body_size="never",
         before_send=_before_send,
         before_send_transaction=redact_transaction,
         before_breadcrumb=redact_breadcrumb,
