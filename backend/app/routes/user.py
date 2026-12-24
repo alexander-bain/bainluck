@@ -280,6 +280,13 @@ SPORT_AFFINITY_MAPPING: dict[str, list[str]] = {
     # plus the live `aussierules_aflw` (#6671).
     "aussierules": ["aussierules_afl", "aussierules_aflw", "aussierules_other"],
     "motorsport": ["motorsport_formula1"],
+    # Preferences on the website writes these three names. With no entry here a level
+    # was stored and never served back, so its row read "Not set" on the next visit and
+    # the next save erased it (#14100). Each keeps its own name too: markets are looked
+    # up by it, and earlier choices are stored under it.
+    "motorsports": ["motorsport_formula1", "motorsport_f1", "motorsport_nascar", "motorsports"],
+    "lacrosse": ["lacrosse_ncaa", "lacrosse_pll", "lacrosse"],
+    "chess": ["chess"],
     "esports": ["esports_lol", "esports_csgo", "esports_dota2", "esports_valorant"],
     # --- Beyond Sports (prediction market categories) ---
     "politics": ["politics"],
@@ -338,6 +345,25 @@ def _expand_sport_affinities(frontend_affinities: dict[str, float]) -> dict[str,
     return expanded
 
 
+_GOLF_TOURS = ("golf_pga", "golf_dp_world", "golf_lpga", "golf_liv")
+
+
+def _levels_after_save(
+    stored: Optional[dict[str, float]], expanded: dict[str, float]
+) -> dict[str, float]:
+    """The levels to store when a client sends back every level it was served.
+
+    A stored key with no name in the served view was never shown, so its absence
+    from the save is not a choice (#14100).
+    """
+    unshown = {
+        key: weight
+        for key, weight in (stored or {}).items()
+        if key not in SPORT_KEY_TO_CATEGORY
+    }
+    return {**unshown, **expanded}
+
+
 def _compress_sport_affinities(backend_affinities: dict[str, float]) -> dict[str, float]:
     """Compress backend sport_key affinities back to user-friendly keys.
 
@@ -358,6 +384,11 @@ def _compress_sport_affinities(backend_affinities: dict[str, float]) -> dict[str
                 else max(compressed[category], weight)
             )
         # Skip unknown keys in compressed view
+    # Preferences has one Golf row and writes `golf`; the checklist has the four tours.
+    # Last, because in a save the later key wins and the row a person tapped is `golf`.
+    tours = [compressed[tour] for tour in _GOLF_TOURS if tour in compressed]
+    if len(tours) == len(_GOLF_TOURS) and len(set(tours)) == 1:
+        compressed["golf"] = tours[0]
     return compressed
 
 
@@ -704,7 +735,9 @@ async def submit_onboarding(
     if prefs:
         if body.replace:
             prefs.home_location = body.home_location
-            prefs.sport_affinities = expanded_affinities
+            prefs.sport_affinities = _levels_after_save(
+                prefs.sport_affinities, expanded_affinities
+            )
             prefs.onboarding_completed = True
             prefs.onboarding_raw = body.raw_inputs
         else:
@@ -1550,7 +1583,7 @@ async def update_sport_affinities(
     prefs = result.scalar_one_or_none()
 
     if prefs:
-        prefs.sport_affinities = expanded
+        prefs.sport_affinities = _levels_after_save(prefs.sport_affinities, expanded)
     else:
         prefs = UserPreference(
             user_id=user.id,
