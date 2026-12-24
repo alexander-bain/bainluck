@@ -333,3 +333,118 @@ def test_incomplete_and_lone_no_roundups_are_withheld_140_each() -> None:
                         assert cached is None, f"Expected cached None for {mode} size={size} slot={slot}"
                 checked += 1
     assert checked == 70
+
+
+def test_structured_range_roundup_preserves_selected_rows_18_swaps() -> None:
+    """Checker #16628#issuecomment-8027499589: 18/18 range swaps keep 65% and selected range."""
+    subjects = ["Harbor Cup", "Beacon Prize", "Cedar Trophy"]
+    ranges = ("0-10", "11-25", "26+")
+    swaps = 0
+    total_rows = 0
+
+    for target_idx in range(3):
+        for order in permutations(range(3)):
+            def _make(swapped: bool) -> dict[str, Any]:
+                items: list[dict[str, Any]] = []
+                rows: list[dict[str, Any]] = []
+                for idx in order:
+                    mid = 900 + idx
+                    probs = [0.15, 0.20, 0.65] if (swapped and idx == target_idx) else [0.15, 0.65, 0.20]
+                    leader_i = probs.index(0.65)
+                    items.append({
+                        "type": "futures",
+                        "data": {
+                            "id": mid,
+                            "name": subjects[idx],
+                            "llm_sport_category": "entertainment",
+                            "top_outcomes": [
+                                {"name": ranges[i], "probability": probs[i], "rendered_percent": round(probs[i] * 100)}
+                                for i in range(3)
+                            ],
+                        },
+                    })
+                    rows.append({
+                        "market_id": mid,
+                        "label": f"{subjects[idx]} · {ranges[leader_i]}",
+                        "probability": probs[leader_i],
+                        "rendered_percent": 65,
+                    })
+                cand = _bundle(items, bundle_id="bundle:ranges:900-902")
+                cand["card"]["data"]["rows"] = rows
+                return cand
+
+            full_a, cached_a = _convert_full_and_cached(_make(False))
+            full_b, cached_b = _convert_full_and_cached(_make(True))
+            for item_a, item_b in ((full_a, full_b), (cached_a, cached_b)):
+                ra = [(r["label"], r["percent"]) for r in item_a["card"]["preview_rows"]]
+                rb = [(r["label"], r["percent"]) for r in item_b["card"]["preview_rows"]]
+                assert ra != rb
+                assert all(pct == 65 for _, pct in ra)
+                assert all(pct == 65 for _, pct in rb)
+                assert any(lbl == f"{subjects[target_idx]} · 11-25" for lbl, _ in ra)
+                assert any(lbl == f"{subjects[target_idx]} · 26+" for lbl, _ in rb)
+                assert item_a["_market_keys"] == ["mid:900", "mid:901", "mid:902"]
+            total_rows += 6
+            swaps += 1
+
+    assert swaps == 18
+    assert total_rows == 108
+
+
+def test_threshold_ladder_matches_discover_rule_rung() -> None:
+    """Checker #16628#issuecomment-8027499589: Above 60/70/80 picks Above 70 at 64%->55%, else Above 60."""
+    def _film(mid: int, name: str, p60: int, p70: int, p80: int) -> dict[str, Any]:
+        return {
+            "type": "futures",
+            "data": {
+                "id": mid,
+                "name": name,
+                "llm_sport_category": "entertainment",
+                "top_outcomes": [
+                    {"name": "Above 60", "probability": p60 / 100.0, "rendered_percent": p60},
+                    {"name": "Above 70", "probability": p70 / 100.0, "rendered_percent": p70},
+                    {"name": "Above 80", "probability": p80 / 100.0, "rendered_percent": p80},
+                ],
+            },
+        }
+
+    full_64, cached_64 = _convert_full_and_cached(_bundle([
+        _film(950, "Harbor Film", 81, 64, 24),
+        _film(951, "Beacon Film", 81, 42, 24),
+    ], bundle_id="bundle:films:950-951"))
+    full_55, cached_55 = _convert_full_and_cached(_bundle([
+        _film(950, "Harbor Film", 81, 55, 24),
+        _film(951, "Beacon Film", 81, 42, 24),
+    ], bundle_id="bundle:films:950-951"))
+    full_49, cached_49 = _convert_full_and_cached(_bundle([
+        _film(950, "Harbor Film", 81, 49, 24),
+        _film(951, "Beacon Film", 81, 42, 24),
+    ], bundle_id="bundle:films:950-951"))
+
+    assert [(r["label"], r["percent"]) for r in full_64["card"]["preview_rows"]] == [
+        ("Harbor Film · Above 70", 64),
+        ("Beacon Film · Above 60", 81),
+    ]
+    assert cached_64["card"]["preview_rows"] == full_64["card"]["preview_rows"]
+    assert [(r["label"], r["percent"]) for r in full_55["card"]["preview_rows"]] == [
+        ("Harbor Film · Above 70", 55),
+        ("Beacon Film · Above 60", 81),
+    ]
+    assert cached_55["card"]["preview_rows"] == full_55["card"]["preview_rows"]
+    assert [(r["label"], r["percent"]) for r in full_49["card"]["preview_rows"]] == [
+        ("Harbor Film · Above 60", 81),
+        ("Beacon Film · Above 60", 81),
+    ]
+    assert cached_49["card"]["preview_rows"] == full_49["card"]["preview_rows"]
+
+
+def test_member_id_mismatch_is_withheld() -> None:
+    cand = _bundle([
+        _yes_no_member(981, "Harbor Lights", 61, sort_desc=True, with_rendered=True),
+        _yes_no_member(982, "Beacon Street", 39, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:mismatch:981-983")
+    cand["card"]["data"]["member_ids"] = [981, 982, 983]
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(cand))) is None
+    assert feed_candidate_to_triage_card(
+        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(cand)))))
+    ) is None

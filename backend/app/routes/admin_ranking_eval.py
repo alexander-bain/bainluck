@@ -3464,6 +3464,19 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
             for key in ("title", "category", "member_ids"):
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
+            raw_rows = data.get("rows")
+            if isinstance(raw_rows, list) and raw_rows:
+                slim_rows = [
+                    {
+                        rk: row[rk]
+                        for rk in ("market_id", "label", "probability", "rendered_percent", "unfloored_percent")
+                        if rk in row
+                    }
+                    for row in raw_rows
+                    if isinstance(row, dict)
+                ]
+                if slim_rows:
+                    d_out["rows"] = slim_rows
             members = data.get("items") or ()
             slim_members: list[dict[str, Any]] = []
             for member in members:
