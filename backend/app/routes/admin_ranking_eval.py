@@ -3542,6 +3542,11 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                             slim_dc: dict[str, Any] = {"threshold_points": slim_pts}
                             if dc.get("suggested_format") is not None:
                                 slim_dc["suggested_format"] = dc["suggested_format"]
+                            if dc.get("threshold_points_truncated") is True:
+                                slim_dc["threshold_points_truncated"] = True
+                            dup_md = dc.get("duplicate_date_month_days")
+                            if isinstance(dup_md, list) and dup_md:
+                                slim_dc["duplicate_date_month_days"] = list(dup_md)
                             s_md["discover_card"] = slim_dc
                 slim_member: dict[str, Any] = {"data": s_md}
                 if "type" in member and member["type"] is not None:

@@ -1572,13 +1572,16 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
     data.top_outcomes.map((o) => o.name.trim().toLowerCase()),
   );
   const extraDateLegs: Array<{ name: string; probability: number | null; movement?: number | null }> = [];
-  const thresholdPoints = (
+  const discoverCardMeta = (
     data as FeedFuturesData & {
       discover_card?: {
         threshold_points?: Array<{ label?: string; probability?: number | null; movement?: number | null }> | null;
+        duplicate_date_month_days?: string[] | null;
+        threshold_points_truncated?: boolean | null;
       } | null;
     }
-  ).discover_card?.threshold_points;
+  ).discover_card;
+  const thresholdPoints = discoverCardMeta?.threshold_points;
   for (const pt of thresholdPoints ?? []) {
     const label = pt.label?.trim();
     if (!label) continue;
@@ -1592,8 +1595,12 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
     });
   }
   const allDateLegs = [...data.top_outcomes, ...extraDateLegs];
-  const unresolvedDateLeg = hasUnresolvedTitleDateLeg(allDateLegs, data.name);
-  const explicitDateLeg = unresolvedDateLeg ? undefined : titleNamedDateLeg(allDateLegs, data.name);
+  const titleDateMeta = {
+    duplicateDateMonthDays: discoverCardMeta?.duplicate_date_month_days ?? null,
+    thresholdPointsTruncated: discoverCardMeta?.threshold_points_truncated ?? null,
+  };
+  const unresolvedDateLeg = hasUnresolvedTitleDateLeg(allDateLegs, data.name, titleDateMeta);
+  const explicitDateLeg = unresolvedDateLeg ? undefined : titleNamedDateLeg(allDateLegs, data.name, titleDateMeta);
   const allHeatmapCells = heatmapPricedCells(data);
   const compactLadderCells =
     allHeatmapCells && ladderKind(allHeatmapCells) === "date"

@@ -119,7 +119,22 @@ export function negates(negative: HeroCandidate, affirmative: HeroCandidate): bo
  */
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
 const TITLE_DEADLINE = new RegExp(`\\b(by|before|through)\\s+(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?\\b`, "i");
-const OUTCOME_DATE = new RegExp(`^\\s*(?:(by|before|through)\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?\\s*$`, "i");
+const OUTCOME_DATE = new RegExp(`^\\s*(?:(on\\s+or\\s+before|prior\\s+to|before|by|through)\\s+)?(${MONTHS})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?\\s*$`, "i");
+const INCLUSIVE_QUALIFIERS = new Set(["by", "on or before", "through"]);
+const STRICT_QUALIFIERS = new Set(["before", "prior to"]);
+
+export interface TitleDateMeta {
+  duplicateDateMonthDays?: readonly string[] | null;
+  thresholdPointsTruncated?: boolean | null;
+}
+
+function qualifiersCompatible(titlePrep: string, outcomePrep: string | undefined): boolean {
+  if (!outcomePrep) return true;
+  const norm = outcomePrep.trim().toLowerCase().replace(/\s+/g, " ");
+  if (INCLUSIVE_QUALIFIERS.has(titlePrep)) return INCLUSIVE_QUALIFIERS.has(norm);
+  if (STRICT_QUALIFIERS.has(titlePrep)) return STRICT_QUALIFIERS.has(norm);
+  return norm === titlePrep;
+}
 
 function monthDayKey(month: string, day: string): string {
   return `${month.slice(0, 3).toLowerCase()} ${Number(day)}`;
@@ -128,22 +143,36 @@ function monthDayKey(month: string, day: string): string {
 function inspectTitleDateLeg<T extends HeroCandidate>(
   outcomes: readonly T[],
   title: string | null | undefined,
+  meta?: TitleDateMeta,
 ): { leg: T | undefined; unresolvedExplicitYear: boolean; ambiguous: boolean } {
   const named = TITLE_DEADLINE.exec(title ?? "");
   if (!named) return { leg: undefined, unresolvedExplicitYear: false, ambiguous: false };
   const titlePrep = named[1].toLowerCase();
   const key = monthDayKey(named[2], named[3]);
   const titleYear = named[4] ? Number(named[4]) : null;
+  if (
+    titleYear === null &&
+    meta?.duplicateDateMonthDays?.some((k) => k.trim().toLowerCase() === key)
+  ) {
+    return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
+  }
   const mdMatches: Array<{ leg: T; year: number | null }> = [];
   let parsedDateLegs = 0;
+  let incompatibleMdMatches = 0;
   for (const o of outcomes) {
     const m = OUTCOME_DATE.exec(o.name ?? "");
     if (!m) continue;
     parsedDateLegs += 1;
-    if (m[1] && m[1].toLowerCase() !== titlePrep) continue;
     if (monthDayKey(m[2], m[3]) === key) {
+      if (!qualifiersCompatible(titlePrep, m[1])) {
+        incompatibleMdMatches += 1;
+        continue;
+      }
       mdMatches.push({ leg: o, year: m[4] ? Number(m[4]) : null });
     }
+  }
+  if (mdMatches.length === 0 && incompatibleMdMatches > 0) {
+    return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
   const hasExplicitYear = mdMatches.some((x) => x.year !== null);
   let matches: T[];
@@ -152,7 +181,11 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     if (matches.length === 0) {
       return { leg: undefined, unresolvedExplicitYear: true, ambiguous: true };
     }
-  } else if (titleYear !== null && mdMatches.length === 0 && parsedDateLegs >= 2) {
+  } else if (
+    titleYear !== null &&
+    mdMatches.length === 0 &&
+    (parsedDateLegs >= 2 || meta?.thresholdPointsTruncated === true)
+  ) {
     return { leg: undefined, unresolvedExplicitYear: true, ambiguous: true };
   } else {
     matches = mdMatches.map((x) => x.leg);
@@ -173,15 +206,17 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
 export function titleNamedDateLeg<T extends HeroCandidate>(
   outcomes: readonly T[],
   title: string | null | undefined,
+  meta?: TitleDateMeta,
 ): T | undefined {
-  return inspectTitleDateLeg(outcomes, title).leg;
+  return inspectTitleDateLeg(outcomes, title, meta).leg;
 }
 
 export function hasUnresolvedTitleDateLeg<T extends HeroCandidate>(
   outcomes: readonly T[],
   title: string | null | undefined,
+  meta?: TitleDateMeta,
 ): boolean {
-  return inspectTitleDateLeg(outcomes, title).ambiguous;
+  return inspectTitleDateLeg(outcomes, title, meta).ambiguous;
 }
 
 /**

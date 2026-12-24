@@ -314,4 +314,55 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
     expect(collidingHtml).not.toContain("32%");
     expect(collidingHtml).not.toContain("86%");
   });
+
+  it("handles 'On or before' / 'Prior to' qualifiers and pre-truncation duplicateDateMonthDays", () => {
+    const makePrefixed = (title: string, prefix: string) => {
+      const rungs = [
+        { label: `${prefix} March 31, 2030`, value: 20300331, probability: 0.16, source: "date_bucket" },
+        { label: `${prefix} June 30, 2030`, value: 20300630, probability: 0.32, source: "date_bucket" },
+        { label: `${prefix} October 15, 2030`, value: 20301015, probability: 0.71, source: "date_bucket" },
+        { label: `${prefix} December 31, 2030`, value: 20301231, probability: 0.86, source: "date_bucket" },
+      ];
+      return {
+        id: 99006,
+        name: title,
+        source: "kalshi",
+        sources: ["kalshi"],
+        source_count: 1,
+        status: "open",
+        top_outcomes: rungs.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability })),
+        outcome_count: 4,
+        discover_card: { suggested_format: "threshold_heatmap", threshold_points: rungs },
+      } as unknown as FeedFuturesData;
+    };
+    expect(renderCompact(makePrefixed("Will Harbor open by June 30, 2030?", "On or before"))).toContain("32%");
+    expect(renderCompact(makePrefixed("Will Harbor open before June 30, 2030?", "Prior to"))).toContain("32%");
+    expect(renderCompact(makePrefixed("Will Harbor open by June 30, 2030?", "Prior to"))).not.toContain("71%");
+    expect(renderCompact(makePrefixed("Will Harbor open by June 30, 2035?", "On or before"))).not.toContain("71%");
+
+    // Pre-truncation metadata hides no second year across the 12-point cut.
+    const truncated = {
+      id: 99007,
+      name: "Will Harbor open by Jan 15?",
+      source: "kalshi",
+      sources: ["kalshi"],
+      source_count: 1,
+      status: "open",
+      top_outcomes: [
+        { name: "Apr 15, 2031", probability: 0.70 },
+        { name: "Mar 15, 2031", probability: 0.66 },
+        { name: "Feb 15, 2031", probability: 0.62 },
+      ],
+      outcome_count: 16,
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: [{ label: "Jan 15, 2030", value: 20300115, probability: 0.10, source: "date_bucket" }],
+        threshold_points_truncated: true,
+        duplicate_date_month_days: ["jan 15"],
+      },
+    } as unknown as FeedFuturesData;
+    const truncHtml = renderCompact(truncated);
+    expect(truncHtml).not.toContain("10%");
+    expect(truncHtml).not.toContain("70%");
+  });
 });

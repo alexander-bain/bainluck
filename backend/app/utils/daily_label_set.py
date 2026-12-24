@@ -890,10 +890,23 @@ _TITLE_DEADLINE_RE = re.compile(
     re.IGNORECASE,
 )
 _OUTCOME_DATE_RE = re.compile(
-    rf"^\s*(?:(by|before|through)\s+)?({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{{4}}))?\s*$",
+    rf"^\s*(?:(on\s+or\s+before|prior\s+to|before|by|through)\s+)?({_MONTHS_PATTERN})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{{4}}))?\s*$",
     re.IGNORECASE,
 )
+_INCLUSIVE_DEADLINE_QUALIFIERS = frozenset({"by", "on or before", "through"})
+_STRICT_DEADLINE_QUALIFIERS = frozenset({"before", "prior to"})
 _AMBIGUOUS_DATE_LEG: Mapping[str, Any] = {"__ambiguous_date_leg__": True}
+
+
+def _qualifiers_compatible(title_prep: str, outcome_prep: str | None) -> bool:
+    if not outcome_prep:
+        return True
+    norm_out = " ".join(outcome_prep.lower().split())
+    if title_prep in _INCLUSIVE_DEADLINE_QUALIFIERS:
+        return norm_out in _INCLUSIVE_DEADLINE_QUALIFIERS
+    if title_prep in _STRICT_DEADLINE_QUALIFIERS:
+        return norm_out in _STRICT_DEADLINE_QUALIFIERS
+    return norm_out == title_prep
 
 
 def _normalize_outcome_name(name: Any) -> str:
@@ -952,25 +965,39 @@ def _title_named_date_leg(
     title_prep = named.group(1).lower()
     key = _month_day_key(named.group(2), named.group(3))
     title_year = int(named.group(4)) if named.group(4) else None
+    dup_md_raw = discover_card.get("duplicate_date_month_days") if isinstance(discover_card, Mapping) else None
+    if (
+        title_year is None
+        and isinstance(dup_md_raw, (list, tuple))
+        and key in {str(x).strip().lower() for x in dup_md_raw}
+    ):
+        return _AMBIGUOUS_DATE_LEG
+    is_truncated = bool(
+        isinstance(discover_card, Mapping) and discover_card.get("threshold_points_truncated") is True
+    )
     md_matches: list[tuple[Mapping[str, Any], int | None]] = []
     parsed_date_legs = 0
+    incompatible_md_matches = 0
     for candidate in candidates:
         m = _OUTCOME_DATE_RE.match(str(candidate.get("name") or candidate.get("label") or ""))
         if not m:
             continue
         parsed_date_legs += 1
-        if m.group(1) and m.group(1).lower() != title_prep:
-            continue
         if _month_day_key(m.group(2), m.group(3)) == key:
+            if not _qualifiers_compatible(title_prep, m.group(1)):
+                incompatible_md_matches += 1
+                continue
             cand_year = int(m.group(4)) if m.group(4) else None
             md_matches.append((candidate, cand_year))
+    if not md_matches and incompatible_md_matches > 0:
+        return _AMBIGUOUS_DATE_LEG
     has_explicit_year = any(y is not None for _, y in md_matches)
     if title_year is not None and has_explicit_year:
         matches = [c for c, y in md_matches if y == title_year]
         # Mismatched explicit year against date legs with explicit years -> withhold.
         if not matches:
             return _AMBIGUOUS_DATE_LEG
-    elif title_year is not None and not md_matches and parsed_date_legs >= 2:
+    elif title_year is not None and not md_matches and (parsed_date_legs >= 2 or is_truncated):
         # Date-leg ladder whose legs don't match the requested explicit year -> withhold.
         return _AMBIGUOUS_DATE_LEG
     else:

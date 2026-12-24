@@ -1016,6 +1016,94 @@ def test_explicit_year_matching_and_ambiguous_yearless_withheld() -> None:
         json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(no_year)))))
     ) is None
 
+    # "On or before" (inclusive) and "Prior to" (strict) match compatible qualifiers and withhold mismatches/absent years.
+    def _prefixed_cand(title: str, prefix: str, p_target: float = 0.32) -> dict[str, Any]:
+        rungs = [
+            (f"{prefix} March 31, 2030", 20300331, 0.16),
+            (f"{prefix} June 30, 2030", 20300630, p_target),
+            (f"{prefix} October 15, 2030", 20301015, 0.71),
+            (f"{prefix} December 31, 2030", 20301231, 0.86),
+        ]
+        top_desc = sorted([{"name": lbl, "probability": prob} for lbl, _, prob in rungs], key=lambda o: -o["probability"])[:3]
+        return _bundle([
+            {
+                "type": "futures",
+                "data": {
+                    "id": 1030,
+                    "name": title,
+                    "llm_sport_category": "entertainment",
+                    "top_outcomes": top_desc,
+                    "discover_card": {
+                        "suggested_format": "threshold_heatmap",
+                        "threshold_points": [
+                            {"label": lbl, "value": val, "probability": prob, "source": "date_bucket"}
+                            for lbl, val, prob in rungs
+                        ],
+                    },
+                },
+            },
+            _yes_no_member(1031, "Beacon Street", 55, sort_desc=True, with_rendered=True),
+        ], bundle_id="bundle:qual:1030-1031")
+
+    f_oob, c_oob = _convert_full_and_cached(_prefixed_cand("Will Harbor open by June 30, 2030?", "On or before"))
+    assert f_oob["card"]["preview_rows"][0] == {"label": "Will Harbor open by June 30, 2030? · On or before June 30, 2030", "percent": 32}
+    assert c_oob["card"]["preview_rows"] == f_oob["card"]["preview_rows"]
+
+    f_pt, c_pt = _convert_full_and_cached(_prefixed_cand("Will Harbor open before June 30, 2030?", "Prior to"))
+    assert f_pt["card"]["preview_rows"][0] == {"label": "Will Harbor open before June 30, 2030? · Prior to June 30, 2030", "percent": 32}
+    assert c_pt["card"]["preview_rows"] == f_pt["card"]["preview_rows"]
+
+    for bad_cand in (
+        _prefixed_cand("Will Harbor open by June 30, 2035?", "On or before"),
+        _prefixed_cand("Will Harbor open before June 30, 2035?", "Prior to"),
+        _prefixed_cand("Will Harbor open by June 30, 2030?", "Prior to"),
+        _prefixed_cand("Will Harbor open before June 30, 2030?", "On or before"),
+    ):
+        assert feed_candidate_to_triage_card(json.loads(json.dumps(bad_cand))) is None
+        assert feed_candidate_to_triage_card(
+            json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(bad_cand)))))
+        ) is None
+
+    # 16 monthly dates: repeat in next year sits past [:12] cut, but duplicate_date_month_days catches it before truncation.
+    from app.utils.discover_card_archetypes import classify_discover_card_archetype
+
+    monthly_outcomes = []
+    months = [
+        ("Jan", 2030), ("Feb", 2030), ("Mar", 2030), ("Apr", 2030),
+        ("May", 2030), ("Jun", 2030), ("Jul", 2030), ("Aug", 2030),
+        ("Sep", 2030), ("Oct", 2030), ("Nov", 2030), ("Dec", 2030),
+        ("Jan", 2031), ("Feb", 2031), ("Mar", 2031), ("Apr", 2031),
+    ]
+    for i, (m_name, yr) in enumerate(months):
+        monthly_outcomes.append({"name": f"{m_name} 15, {yr}", "probability": round(0.10 + i * 0.04, 4)})
+    dc = classify_discover_card_archetype(
+        name="Will Harbor open by Jan 15?",
+        category="entertainment",
+        outcomes=monthly_outcomes,
+        outcome_count=len(monthly_outcomes),
+        source_count=1,
+        sources=["kalshi"],
+    )
+    assert dc.get("threshold_points_truncated") is True
+    assert "jan 15" in (dc.get("duplicate_date_month_days") or [])
+    long_cand = _bundle([
+        {
+            "type": "futures",
+            "data": {
+                "id": 1040,
+                "name": "Will Harbor open by Jan 15?",
+                "llm_sport_category": "entertainment",
+                "top_outcomes": sorted(monthly_outcomes, key=lambda o: -o["probability"])[:3],
+                "discover_card": dc,
+            },
+        },
+        _yes_no_member(1041, "Beacon Street", 55, sort_desc=True, with_rendered=True),
+    ], bundle_id="bundle:long:1040-1041")
+    assert feed_candidate_to_triage_card(json.loads(json.dumps(long_cand))) is None
+    assert feed_candidate_to_triage_card(
+        json.loads(json.dumps(_slim_slate_candidate_for_label(json.loads(json.dumps(long_cand)))))
+    ) is None
+
 
 def test_slate_captured_at_pins_date_ladder_across_utc_midnight(monkeypatch: Any) -> None:
     """Checker #16628#8029684473 & Cloud B #14077#8029372905: UTC midnight never changes displayed card."""

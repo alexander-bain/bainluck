@@ -1169,11 +1169,24 @@ def classify_discover_card_archetype(
     if (source_count or 0) > 1 or (sources and len(set(sources)) > 1):
         qa_signals.append("multi_source_consistency_check")
 
+    _month_abbr = ("", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+    _month_day_counts: dict[str, int] = {}
+    for _pt in threshold_points:
+        if _pt.get("source") != "date_bucket":
+            continue
+        _parsed = _parse_date_bucket(str(_pt.get("label") or ""))
+        if _parsed is not None and _parsed[2] > 0:
+            _mk = f"{_month_abbr[_parsed[1]]} {_parsed[2]}"
+            _month_day_counts[_mk] = _month_day_counts.get(_mk, 0) + 1
+    duplicate_date_month_days = sorted(k for k, v in _month_day_counts.items() if v > 1)
+
     return {
         "suggested_format": suggested_format,
         "bundle_candidate": bundle_candidate,
         "comparison_theme": comparison_theme,
         "threshold_points": threshold_points[:12],
+        **({"threshold_points_truncated": True} if len(threshold_points) > 12 else {}),
+        **({"duplicate_date_month_days": duplicate_date_month_days} if duplicate_date_month_days else {}),
         # CERT-2456 — TRAVELS TO THE RENDERER, because the renderer is where the
         # refusal is finally honoured or lost. `FuturesCard.tsx` draws the
         # distribution only at four rows; a refused three-rung ladder classified
