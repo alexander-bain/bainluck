@@ -220,11 +220,16 @@ def holds_open_winner_quote(payload: Any) -> bool:
     return isinstance(payload, dict) and payload.get(OPEN_WINNER_QUOTE_FIELD) is not None
 
 
+#: A row without a result: never answered, or marked "no result" because the venue
+#: called it off. The venue can still name a winner for the second kind (#6564).
+_NO_RESULT_YET = (None, "ungradeable_result")
+
+
 def _has_ungraded_rows(rows: Any) -> bool:
     return isinstance(rows, list) and any(
         isinstance(row, dict)
         and "resolution_source" in row
-        and row["resolution_source"] is None
+        and row["resolution_source"] in _NO_RESULT_YET
         and row.get("hit") is None
         for row in rows
     )
