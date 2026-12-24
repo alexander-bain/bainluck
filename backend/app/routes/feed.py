@@ -7398,10 +7398,18 @@ async def get_feed(
         # ordering guard compares its line against the publish step.
         _review_incomplete: str | None = None
         _review_budget_s = _feed_budget_remaining_s()
-        if _review_budget_s <= 0:
-            if feed_items:
-                _review_incomplete = "review_budget"
-        else:
+        if feed_items and _review_budget_s <= 0:
+            _review_incomplete = "review_budget"
+        elif _build_quality != "complete" and not (
+            feed_items and (_is_sports_mode or my_teams_only)
+        ):
+            # #16613: only a page of games can go out without its questions. On
+            # Discover the few cards that are there already are not the feed, and
+            # most of them (single games) leave it below: the reader got an empty
+            # page and "You're all caught up". It ends like every other build
+            # that did not finish: last-good, or a truthful "unavailable".
+            _review_incomplete = _degraded_reason
+        elif _review_budget_s > 0:
             try:
                 async with asyncio.timeout(_review_budget_s):
                     await _apply_manual_review_decisions(

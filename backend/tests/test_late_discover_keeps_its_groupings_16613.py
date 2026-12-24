@@ -38,9 +38,11 @@ from tests.test_feed_event_stage_budget_10534 import (
 )
 from tests.test_feed_review_stage_budget_10530 import (
     DISCOVER,
+    SPORTS,
     _get,
     _ids,
     _SHORT_BUDGET_MS,
+    _spend_budget_after_candidate_tiers,
 )
 from tests.test_feed_review_stage_budget_10530 import rig as _rig_10530
 from tests.test_feed_shared_last_good_11259 import (
@@ -141,6 +143,83 @@ async def test_the_plain_spare_is_still_there_behind_it(
     )
 
     assert _ids(body) == PLAIN_IDS
+
+
+# ── the questions did not finish: late too, never "You're all caught up" ─────
+
+
+def _questions_that_end_with(reason: str, monkeypatch):
+    """The three ways the questions stage ends without its questions."""
+    if reason == "futures_skipped_budget":
+        _spend_budget_after_candidate_tiers(monkeypatch)
+    error = ValueError("made up") if reason == "futures_error" else TimeoutError()
+
+    async def questions(*_args, **_kwargs):
+        raise error
+
+    return questions
+
+
+UNFINISHED = ["futures_timeout", "futures_error", "futures_skipped_budget"]
+
+
+@pytest.mark.parametrize("games", [0, 1])
+@pytest.mark.parametrize("reason", UNFINISHED)
+async def test_discover_without_its_questions_shows_the_spare(
+    monkeypatch, rig, reason, games
+):
+    """Single games leave the page at the end, so a build that had only them was empty."""
+    _complete, _redis, redis, plain_key = await _durable_copy_after_a_complete_build(
+        monkeypatch, [_upcoming(i) for i in PLAIN_IDS]
+    )
+    grouped_key = feed_machinery_page_base_key(
+        plain_key[: -len(FEED_PAGE_BASE_LAST_GOOD_SUFFIX)]
+    )
+    redis.store[feed_page_base_last_good_key(grouped_key)] = _spare(
+        GROUPED_IDS, age_s=120
+    )
+    _reset_spies(rig)
+    db = _StageSession([_upcoming(3)][:games])
+    questions = _questions_that_end_with(reason, monkeypatch)
+    body = (
+        await _get(monkeypatch, db, redis, path=WITH_GROUPINGS, futures=questions)
+    ).json()
+
+    assert _ids(body) == GROUPED_IDS
+    assert body["cache"]["status"] == "last_good"
+    assert body["cache"]["reason"] in (reason, "review_budget")
+
+
+@pytest.mark.parametrize("reason", UNFINISHED)
+async def test_and_without_a_spare_it_says_that_it_could_not_load(
+    monkeypatch, rig, reason
+):
+    db = _StageSession([_upcoming(3)])
+    questions = _questions_that_end_with(reason, monkeypatch)
+    body = (
+        await _get(
+            monkeypatch, db, _StoreRedis(), path=WITH_GROUPINGS, futures=questions
+        )
+    ).json()
+    await _drain()
+
+    assert body["items"] == []
+    assert body["cache"]["status"] == "unavailable"
+    assert body["cache"]["reason"] in (reason, "review_budget")
+    assert rig.remembered == rig.published == []
+
+
+async def test_the_sports_page_still_shows_its_games_without_its_questions(
+    monkeypatch, rig
+):
+    db = _StageSession([_upcoming(3)])
+    questions = _questions_that_end_with("futures_timeout", monkeypatch)
+    body = (
+        await _get(monkeypatch, db, _StoreRedis(), path=SPORTS, futures=questions)
+    ).json()
+
+    assert _ids(body) == [3]
+    assert body["degraded_reason"] == "futures_timeout"
 
 
 def test_a_grouping_whose_game_has_started_leaves_the_spare():
