@@ -630,7 +630,11 @@ def test_condition2_quotes_match_and_superseded_merge_matrix():
 
 
 async def test_condition3_sqlite_drift_detects_collapse_without_dirty_and_logs_step_count(caplog):
-    """Condition 3 (unit): detect un-dirtied prefix collapse, rebuild once, log count."""
+    """Condition 3 (unit): detect un-dirtied prefix collapse, rebuild once, log count.
+
+    The comparison closes a run (#14002), so the run after it does the rebuilding, and readers
+    keep the stored chart in between.
+    """
     async with _sqlite_session_maker() as Session:
         now = datetime(2025, 7, 15, 12, 0, tzinfo=UTC)
         async with Session() as s:
@@ -703,12 +707,33 @@ async def test_condition3_sqlite_drift_detects_collapse_without_dirty_and_logs_s
             ).scalars().all()
             assert rows_before and all(not r.dirty for r in rows_before)
 
+        async with Session() as s:
+            found = await maintain_futures_chart_cache_async(s, now=now, force_fold_check=True)
+            assert found["terminal"] == "complete"
+            assert found["fold_check"] == "finished"
+            assert found["charts_found_out_of_step"] == 3
+            assert found["charts_brought_back_in_step"] == 0
+            waiting = (
+                await s.execute(
+                    select(FuturesChartCache).where(FuturesChartCache.market_id == 502)
+                )
+            ).scalars().all()
+            assert len(waiting) == 3
+            assert all(r.fill_status == "ready" and not r.dirty for r in waiting)
+            # Marked once: another look before the rebuild does not find them again.
+            assert await _select_out_of_step_cache_scopes(s) == []
+
+        # A reader's own build of a marked chart is a full rebuild too, never a refresh that
+        # signs the old rows as if they matched.
+        async with Session() as s:
+            assert (await fill_futures_chart_cache_scope_async(s, 502, "market:h720", now=now))["terminal"] == "complete"
+
         with caplog.at_level(logging.INFO, logger="app.services.futures_chart_cache"):
             async with Session() as s:
                 s1 = await maintain_futures_chart_cache_async(s, now=now)
                 assert s1["terminal"] == "complete"
-                assert s1["charts_brought_back_in_step"] == 3
-                assert "'charts_brought_back_in_step': 3" in caplog.text
+                assert s1["charts_brought_back_in_step"] == 2
+                assert "'charts_brought_back_in_step': 2" in caplog.text
 
         async with Session() as s:
             row_after = (
@@ -731,8 +756,9 @@ async def test_condition3_sqlite_drift_detects_collapse_without_dirty_and_logs_s
             )
 
         async with Session() as s:
-            s2 = await maintain_futures_chart_cache_async(s, now=now)
+            s2 = await maintain_futures_chart_cache_async(s, now=now, force_fold_check=True)
             assert s2["charts_brought_back_in_step"] == 0
+            assert (s2["fold_check"], s2["charts_found_out_of_step"]) == ("finished", 0)
 
 
 
@@ -1385,6 +1411,8 @@ async def test_corrupt_blob_readers_fallback_enqueue_and_maintenance_rebuilds(mo
                 assert set(drifted) == {(903, so_scope), (903, mkt_scope)}
 
                 with patch.object(futures_cc_service, "flush_recorded_chart_cache_reads", AsyncMock(return_value=0)):
+                    found = await maintain_futures_chart_cache_async(s, now=base_now, force_fold_check=True)
+                    assert found["charts_found_out_of_step"] == 2
                     maint = await maintain_futures_chart_cache_async(s, now=base_now)
                 assert maint["terminal"] == COMPLETE
                 assert maint["charts_brought_back_in_step"] == 2

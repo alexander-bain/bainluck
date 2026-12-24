@@ -866,6 +866,8 @@ celery_app.conf.task_routes = {
     # #14002 Order #3 (517: A): stored raw-snapshot prefix cache for futures charts.
     "app.tasks.maintain_futures_chart_cache": {"queue": "background"},
     "app.tasks.fill_futures_chart_cache_scope": {"queue": "background"},
+    # #13609: one league's championship grid, rebuilt behind a reader.
+    "app.tasks.refresh_playoff_grid": {"queue": "background"},
     # --- Everything else routes to background (default queue) ---
     # --- 600s-class grinders route to `heavy` (applied below) ---
 }
@@ -947,6 +949,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
+    # #13609: 5 to 25 seconds, at most once in five minutes per league somebody is reading.
+    "app.tasks.refresh_playoff_grid",
     # #12031: daily 90-day search_query_logs dry-run audit (no deletion until PR #2).
     "app.tasks.enforce_search_log_retention",
 }
@@ -8150,6 +8154,26 @@ def precompute_category_section(self, section: str):
     )
 
 
+@celery_app.task(
+    bind=True,
+    soft_time_limit=120,
+    time_limit=150,
+    max_retries=CATEGORY_SECTION_BASE_WAIT_TRIES,
+    name="app.tasks.refresh_playoff_grid",
+)
+def refresh_playoff_grid(self, league_slug: str):
+    """#13609: rebuild one championship grid behind the read that found its copy aging.
+
+    Dispatched by `routes/playoffs.py`, at most once in five minutes per league. It waits its
+    turn beside the Discover base build, as the hourly grids section does (#12042).
+    """
+    from app.tasks.precompute_category_pages import _refresh_playoff_grid, discover_base_running
+
+    if discover_base_running() and self.request.retries < CATEGORY_SECTION_BASE_WAIT_TRIES:
+        raise self.retry(countdown=CATEGORY_SECTION_BASE_WAIT_S)
+    return _tracked_run("refresh_playoff_grid", _refresh_playoff_grid(league_slug))
+
+
 @celery_app.task(bind=True, soft_time_limit=240, time_limit=280, name="app.tasks.warm_event_concepts")
 def warm_event_concepts(self):
     """Keep the golf-major concept payloads warm (#1107, LAT-P021, every 5 min).
@@ -11622,7 +11646,11 @@ celery_app.conf.beat_schedule = {
         # 15-minute price pass queued. The main key lives 50 h
         # (`_MAIN_CACHE_TTL`) so one missed night still serves; every
         # cadence-derived constant moved with it.
-        "schedule": crontab(minute=15, hour=10),
+        # #14845 (Dec 23 2026): 10:15 -> 12:15 UTC (4:15 AM PT). The nightly database
+        # backup runs from 10:05 to about 10:58 UTC and slowed both of this job's long
+        # reads. At :15 the hour's other long heavy task, `poll-kalshi`, is still 30
+        # minutes away (:45 on even hours), as it was at 10:15.
+        "schedule": crontab(minute=15, hour=12),
         "options": {"queue": "heavy"},
     },
     "prewarm-calibration-examples": {

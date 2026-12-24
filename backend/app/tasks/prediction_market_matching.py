@@ -3751,7 +3751,8 @@ async def _inversion_decision(
     a venue quote's side. A single raw sportsbook row is not the admitted
     aggregate, and a peer's publication clock does not date its input.
     """
-    from app.models.models import Event, OddsSnapshot
+    from app.models.models import Event
+    from app.utils.newest_book_price import newest_book_price_query
 
     event = await session.get(Event, event_id)
     if not event:
@@ -3764,15 +3765,7 @@ async def _inversion_decision(
     consensus = None
     consensus_expires_at = None
     if not live:
-        latest_snap = await session.execute(
-            select(OddsSnapshot.home_win_probability)
-            .where(
-                OddsSnapshot.event_id == event_id,
-                OddsSnapshot.home_win_probability.isnot(None),
-            )
-            .order_by(OddsSnapshot.captured_at.desc())
-            .limit(1)
-        )
+        latest_snap = await session.execute(newest_book_price_query(event_id))
         if not historical:
             # A pregame lookup may finish after kickoff.
             now = datetime.now(timezone.utc)

@@ -5,6 +5,7 @@ GET /api/playoffs/{league_slug} returns a grid of teams × playoff stages,
 with multi-source probability merging, 24h movers, and trend chart data.
 """
 
+import functools
 import logging
 import os
 import re
@@ -4539,12 +4540,91 @@ def _schedule_grid_refresh(league_slug: str) -> bool:
         return False
 
 
+#: #13609: a copy older than this starts one rebuild behind the read that finds it. The hourly
+#: warm alone left the grid up to 65 minutes behind the prices around it on a league page.
+GRID_REFRESH_AFTER_S = 300
+
+
+def _grid_copy_is_aging(payload) -> bool:
+    """Whether a fresh-key copy is due a rebuild. No readable build time counts as fresh."""
+    try:
+        built = datetime.fromisoformat(payload["last_updated"])
+        return (datetime.now(timezone.utc) - built).total_seconds() > GRID_REFRESH_AFTER_S
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+async def _start_one_grid_rebuild(league_slug: str) -> bool:
+    """Of all the readers of an aging copy, let one start one rebuild (#13609). Never raises.
+
+    The rebuild runs on the background worker: a build takes 5 to 25 seconds and this process
+    is answering readers. The lock outlives it on purpose, so a league that cannot be built is
+    tried once in five minutes and not by every reader. Any Redis trouble means no rebuild;
+    the reader has the copy already. The slug that travels on is the registry's own, for the
+    reason `_schedule_grid_refresh` gives.
+    """
+    wanted = resolve_league_slug(league_slug)
+    slug = next((s for s in get_all_league_slugs() if s == wanted), None)
+    if slug is None:
+        return False
+    try:
+        import asyncio
+
+        from app.tasks import refresh_playoff_grid
+        from app.utils.request_cache import (
+            bounded_redis_call,
+            get_shared_async_redis,
+            schedule_background,
+        )
+
+        # The process's one shared connection pool, never a pool per reader (#1197, #6515).
+        rc = await get_shared_async_redis()
+        first = await bounded_redis_call(
+            lambda: rc.set(
+                f"bainluck:category:playoffs:{slug}:refreshing",
+                "1",
+                nx=True,
+                ex=GRID_REFRESH_AFTER_S,
+            )
+        )
+        if not first.value:
+            return False
+        schedule_background(
+            asyncio.to_thread(
+                refresh_playoff_grid.apply_async, args=[slug], expires=GRID_REFRESH_AFTER_S
+            )
+        )
+        return True
+    except Exception:  # a rebuild that cannot start never costs the reader the copy
+        logger.warning("Playoff grid rebuild could not start for %s (#13609)", slug, exc_info=True)
+        return False
+
+
+def _keeps_its_copy_young(read):
+    """Around the grid's reader: when it answered with an aging copy, start one rebuild (#13609).
+
+    Around it and not inside it, because which copy may be shown is the reader's own decision
+    (#1484, #7109, #16422). This only looks at the answer it chose. A last-good answer is
+    marked ``stale`` and has a refresh of its own; an answer built just now is not aging.
+    """
+
+    @functools.wraps(read)
+    async def _read(*args, **kwargs):
+        answer = await read(*args, **kwargs)
+        if _grid_copy_is_aging(answer) and not answer.get("stale"):
+            await _start_one_grid_rebuild(kwargs["league_slug"] if "league_slug" in kwargs else args[0])
+        return answer
+
+    return _read
+
+
 # ---------------------------------------------------------------------------
 # Endpoint
 # ---------------------------------------------------------------------------
 
 
 @router.get("/{league_slug}")
+@_keeps_its_copy_young
 async def get_playoff_grid_cached(
     league_slug: str,
     hours: int = Query(default=None, description="Trend chart window in hours"),

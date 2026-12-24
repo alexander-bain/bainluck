@@ -51,6 +51,7 @@ import {
   resolveLeagueTerminalState,
 } from "@/lib/leaguePageChrome";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
+import { useGridReread } from "@/hooks/useGridReread";
 import { useLeaguePriceStream } from "@/hooks/useLeaguePriceStream";
 
 // Lazy-load the heavy interactive EvolutionView so it is not in this page's
@@ -198,9 +199,14 @@ export default function LeagueShowcasePage() {
   const [failure, setFailure] = useState<SportResolutionFailure | null>(null);
 
   // #10090: project live committed + provisional SSE prices onto rails, sections,
-  // and binary board (championship grid stays on its hourly server precompute
-  // until `/api/playoffs/{league}` invalidates on live market moves).
+  // and binary board. The championship grid is a server copy, so it is asked for
+  // again instead: the server keeps a copy somebody is reading young (#13609).
   const livePrices = useLeaguePriceStream(leagueMarkets);
+  const gridSportKey = league?.sport_keys[0];
+  useGridReread(
+    grid && league && gridSportKey ? resolveGridSlug(league.grid_slug, gridSportKey) : null,
+    setGrid
+  );
 
   // Analytics
   usePageTracking({
@@ -628,7 +634,7 @@ export default function LeagueShowcasePage() {
 
         {/* Championship Grid — before evolution chart for team sports, after for golf */}
         {sportSlug !== "golf" && grid && grid.teams && grid.teams.length > 0 && (
-          <section>
+          <section className="[overflow-anchor:none]">
             {/* UX-P062 (#1743), register E5: "View full grid →" linked to the
                 page it was already on. A link that goes nowhere teaches a reader
                 their tap did not register. The grid IS the full grid here. */}
@@ -663,7 +669,7 @@ export default function LeagueShowcasePage() {
 
         {/* Championship Grid — after evolution chart for golf */}
         {sportSlug === "golf" && grid && grid.teams && grid.teams.length > 0 && (
-          <section>
+          <section className="[overflow-anchor:none]">
             {/* UX-P062 (#1743), register E5: "View full grid →" linked to the
                 page it was already on. A link that goes nowhere teaches a reader
                 their tap did not register. The grid IS the full grid here. */}

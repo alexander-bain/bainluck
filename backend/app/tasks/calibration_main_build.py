@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy import text
 
@@ -88,9 +88,12 @@ logger = logging.getLogger(__name__)
 
 LEDGER_IDENTITY = "calibration:main:phase_ledger"
 CHECKPOINT_IDENTITY = "calibration:main:checkpoint"
-#: #14845: cap on unbanked market_ids carried across _run_deferred_rebuild so a
-#: cold/mostly-empty census still falls back to a fresh stream rather than
-#: holding a full-population assignment dict across publish + finalize.
+#: #14845: the most markets the publish pass hands to the rebuild pass, so a
+#: cold/mostly-empty census never holds a full-population assignment dict across
+#: publish + finalize. Over the cap the FIRST units that fit are handed over, not
+#: nothing: with nothing in hand the rebuild pass read the whole list a second time in
+#: the same process, and the job was stopped there on Dec 21, 22 and 23 with no finish
+#: record. One night rebuilds a few units, far fewer than fit.
 DEFERRED_HANDOFF_MAX_MARKETS = 500_000
 #: Queue 300D Item 0. Kept apart from ``CHECKPOINT_IDENTITY`` on purpose: the
 #: phase checkpoint carries WHOLE finished phases, this one carries progress
@@ -709,6 +712,18 @@ class SoftStageOutcome:
         self.error: str | None = None
 
 
+class DeferredRebuildPlan(NamedTuple):
+    """What the publish pass hands to the rebuild pass of the same night (#14845)."""
+
+    gen_digest: str
+    #: The whole plan, because the cursor is kept and pruned against all of it.
+    chunks: list
+    assignment: dict[int, tuple[str, bool]]
+    #: Keys of the units ``assignment`` covers, or ``None`` when it covers every unit the
+    #: rebuild pass can reach.
+    units: frozenset[str] | None = None
+
+
 class PhaseRunner:
     """Times, bounds, resumes and records one main-build run's phases.
 
@@ -799,7 +814,11 @@ class PhaseRunner:
         #: #14845: optional (gen_digest, chunks, unbanked_assignment) handoff
         #: populated when defer_rebuild=True so _deferred_rebuild_pass can skip
         #: re-reading the 2M+ roster when unbanked work is bounded.
-        self._deferred_rebuild_plan: Optional[tuple[str, list, dict[int, tuple[str, bool]]]] = None
+        self._deferred_rebuild_plan: DeferredRebuildPlan | None = None
+        #: #14845: the publish pass read the list and could hand over no unit at all, so the
+        #: rebuild pass must stop rather than read it again. False on a night that CARRIED
+        #: the futures phase: that night never read the list, and its rebuild still may.
+        self.handoff_refused: bool = False
 
     # -- staging --------------------------------------------------------------
 
@@ -822,22 +841,38 @@ class PhaseRunner:
         """Whether unbanked handoff size fits inside the bounded handoff cap (#14845)."""
         return 0 < market_count <= DEFERRED_HANDOFF_MAX_MARKETS
 
+    def units_to_hand_over(self, units: list) -> list:
+        """The first of ``units`` whose markets fit under the handoff cap together (#14845).
+
+        Whole units from the front of the attempt order, never a selection: the rebuild
+        pass walks the same order and stops where this list stops.
+        """
+        fitting: list = []
+        markets = 0
+        for unit in units:
+            markets += len(unit.market_ids)
+            if markets > DEFERRED_HANDOFF_MAX_MARKETS:
+                break
+            fitting.append(unit)
+        return fitting
+
     def stash_deferred_rebuild_plan(
         self,
         gen_digest: str,
         chunks: list,
         assignment: dict[int, tuple[str, bool]],
+        *,
+        units: frozenset[str] | None = None,
     ) -> bool:
         """Stash planned chunks + unbanked assignments for _deferred_rebuild_pass (#14845)."""
-        if not self.should_stash_deferred_plan(len(assignment)):
-            self._deferred_rebuild_plan = None
-            return False
-        self._deferred_rebuild_plan = (gen_digest, chunks, assignment)
-        return True
+        stashed = self.should_stash_deferred_plan(len(assignment))
+        self.handoff_refused = not stashed
+        self._deferred_rebuild_plan = (
+            DeferredRebuildPlan(gen_digest, chunks, assignment, units) if stashed else None
+        )
+        return stashed
 
-    def take_deferred_rebuild_plan(
-        self,
-    ) -> Optional[tuple[str, list, dict[int, tuple[str, bool]]]]:
+    def take_deferred_rebuild_plan(self) -> DeferredRebuildPlan | None:
         """Pop and return any stashed deferred-rebuild plan, releasing runner's ref."""
         plan = self._deferred_rebuild_plan
         self._deferred_rebuild_plan = None

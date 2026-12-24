@@ -210,6 +210,8 @@ async def test_a_finished_event_is_writable_while_the_next_event_waits(pg_engine
                         "WHERE :holder = ANY(pg_blocking_pids(pid))"
                     ), {"holder": holder_pid})).scalars().all():
                         assert not task.done(), task.exception()
+                        # One transaction sees one frozen list of connections (#14355).
+                        await observer.rollback()
                         await asyncio.sleep(0.02)
 
             async with pg_engine.connect() as live_writer:

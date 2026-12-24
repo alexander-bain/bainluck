@@ -138,7 +138,7 @@ HISTORY_SCHEMA = "calibration-beat-gauge-history/v1"
 HISTORY_LIMIT = 168
 
 #: The beat's scheduled period (``precompute-calibration-main`` is
-#: ``crontab(minute=15, hour=10)``: daily since 215-B, Nov 16 2026).
+#: ``crontab(minute=15, hour=12)``: daily since 215-B, Nov 16 2026).
 BEAT_PERIOD_S = 86400
 
 #: A ledger row older than this means beats have STOPPED, not that this sample
@@ -319,7 +319,8 @@ CAPTURED_PREFIXES = (
 #: built from a stem and a reason — ``staged:window_stop:deadline``,
 #: ``staged:window_stop:unit_too_large``, ``staged:window_stop:units_cancelling``,
 #: ``staged:rebuild_stop:interrupted``, ``staged:rebuild_stop:overlap_lock``,
-#: ``staged:rebuild_stop:no_window_after_publish``, ``staged:rebuild_stop:error``.
+#: ``staged:rebuild_stop:no_window_after_publish``, ``staged:rebuild_stop:error``,
+#: and since #14845 ``staged:rebuild_stop:no_handoff``, ``staged:rebuild_stop:handoff_spent``.
 #: **Not one of them was captured**: measured 2026-09-06 over all 168 banked
 #: observations, no ``*_stop:*`` key occurs once. So the three most recent beats
 #: at the time of writing ended with ~19 of their 23 minutes unused and zero
