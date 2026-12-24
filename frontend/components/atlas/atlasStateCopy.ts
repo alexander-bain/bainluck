@@ -30,26 +30,34 @@ export const ATLAS_STATE_COPY = {
   independentChancesLabel: 'Independent chances · do not add to 100',
 } as const;
 
-export function resolveAtlasOptIn(
-  searchParams?:
-    | { get?: (key: string) => string | null }
-    | URLSearchParams
-    | string
-    | null,
-): boolean {
-  if (!searchParams) return false;
+type AtlasSearchParams =
+  | { get?: (key: string) => string | null }
+  | URLSearchParams
+  | string
+  | null;
+
+function readAtlasParam(searchParams?: AtlasSearchParams): string | null {
+  if (!searchParams) return null;
   if (typeof searchParams === 'string') {
     const params = new URLSearchParams(
       searchParams.startsWith('?') ? searchParams.slice(1) : searchParams,
     );
-    const val = params.get('atlas');
-    return val === '1' || val === 'true';
+    return params.get('atlas');
   }
-  if (typeof searchParams.get === 'function') {
-    const val = searchParams.get('atlas');
-    return val === '1' || val === 'true';
-  }
-  return false;
+  if (typeof searchParams.get === 'function') return searchParams.get('atlas');
+  return null;
+}
+
+/** `?atlas=1`: this reader asked for the redesign. */
+export function resolveAtlasOptIn(searchParams?: AtlasSearchParams): boolean {
+  const val = readAtlasParam(searchParams);
+  return val === '1' || val === 'true';
+}
+
+/** `?atlas=0`: this reader asked for the older page, where the redesign is the default. */
+export function resolveAtlasOptOut(searchParams?: AtlasSearchParams): boolean {
+  const val = readAtlasParam(searchParams);
+  return val === '0' || val === 'false';
 }
 
 function parseIsoForPT(iso: string | null | undefined): Date | null {

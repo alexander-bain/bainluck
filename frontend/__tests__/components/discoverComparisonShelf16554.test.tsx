@@ -95,6 +95,19 @@ async function mount(query: string, cards: Comparison[], ok = true) {
   });
 }
 
+it("dates the oldest update in the reader's zone only when the time is known", async () => {
+  await mount("kit=1", [
+    { ...podium, oldest_quote: "2020-02-03T12:10:00-08:00" },
+    movies,
+    { ...revenue(40), oldest_quote: "invalid" },
+  ]);
+  expect(Array.from(host.querySelectorAll("article footer"), el => el.textContent)).toEqual([
+    "Oldest update · Feb 3, 8:10 PM UTC",
+    "Update time unavailable",
+    "Update time unavailable",
+  ]);
+});
+
 it("makes no default request for the returning reader", async () => {
   await mount("", [podium]);
   expect(global.fetch).not.toHaveBeenCalled();

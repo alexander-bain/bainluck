@@ -65,6 +65,7 @@ from app.utils.guess_sheet_v3_pairings import (
     validate_sheet_v3_pair_card,
 )
 from app.utils.guess_sheet_v3_rules import daily_writer_sheet_v3_faults
+from app.utils.league_classification import is_not_promoted_league
 
 logger = logging.getLogger(__name__)
 
@@ -5270,6 +5271,14 @@ async def load_candidate_markets_for_writer(
                 detail_row["group_title"] = meta["event_title"]
             if mid in fun_ids:
                 detail_row["owner_great"] = True
+        # Ruling 645 (#14727): the game never uses a league the product does not promote.
+        batch_stubs = [
+            stub
+            for stub in batch_stubs
+            if not is_not_promoted_league(
+                (batch_details.get(int(stub["id"])) or {}).get("sport")
+            )
+        ]
         verified_batch = filter_candidate_pool_for_day(
             batch_stubs,
             market_details=batch_details,

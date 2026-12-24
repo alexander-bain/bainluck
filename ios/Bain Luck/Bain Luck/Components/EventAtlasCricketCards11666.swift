@@ -1203,11 +1203,11 @@ enum EventAtlasCricketCards11666 {
                 return "\(sourceCount) sources"
             }
             guard let raw = rawSource?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-                return "Market blend"
+                return "Market data"
             }
             switch raw.lowercased() {
-            case "betting", "sportsbook", "the_odds_api": return "Sportsbook blend"
-            default: return "Market blend"
+            case "betting", "sportsbook", "the_odds_api": return "Sportsbooks"
+            default: return "Market data"
             }
         }()
         return "Pregame · \(sourceLabel)"
@@ -1256,11 +1256,11 @@ enum EventAtlasCricketCards11666 {
                 return "\(sourceCount) sources"
             }
             guard let raw = rawSource?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-                return "Market blend"
+                return "Market data"
             }
             switch raw.lowercased() {
-            case "betting", "sportsbook", "the_odds_api": return "Sportsbook blend"
-            default: return "Market blend"
+            case "betting", "sportsbook", "the_odds_api": return "Sportsbooks"
+            default: return "Market data"
             }
         }()
 
