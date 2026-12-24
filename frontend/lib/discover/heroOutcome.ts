@@ -400,7 +400,7 @@ function yearlessPlacedOutsideYear(
   if (!thresholdPoints || thresholdPoints.length === 0) return false;
   const norm = label.trim().toLowerCase();
   const ci = thresholdPoints.findIndex((pt) => (pt.label ?? "").trim().toLowerCase() === norm);
-  if (ci < 0) return false;
+  if (ci < 0) return hasAnyExplicitYearInLadder;
   const ptVal = extractValueDateTuple(thresholdPoints[ci].value);
   if (hasAnyExplicitYearInLadder && ptVal && ptVal[0] !== titleYear) {
     return true;
@@ -462,7 +462,6 @@ function inspectTitleDateLeg<T extends HeroCandidate>(
     return { leg: undefined, unresolvedExplicitYear: false, ambiguous: true };
   }
   const coverageIncomplete =
-    !(hasDupMeta && meta?.thresholdPointsTruncated === true) &&
     typeof meta?.outcomeCount === "number" &&
     Number.isFinite(meta.outcomeCount) &&
     meta.outcomeCount > outcomes.length;

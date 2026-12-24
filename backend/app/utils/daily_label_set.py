@@ -1203,7 +1203,7 @@ def _yearless_placed_outside_year(
             ci = idx
             break
     if ci < 0:
-        return False
+        return has_any_explicit_year_in_ladder
     pt_val = _extract_value_date_tuple(threshold_points[ci].get("value"))
     if has_any_explicit_year_in_ladder and pt_val is not None and pt_val[0] != title_year:
         return True
@@ -1284,8 +1284,7 @@ def _title_named_date_leg(
     # Older pre-fix captures lack duplicate_date_month_days even when outcome_count > served rungs;
     # withhold yearless matches when coverage is incomplete instead of risking a hidden second year.
     coverage_incomplete = (
-        not (has_dup_md_meta and is_truncated)
-        and isinstance(outcome_count, int)
+        isinstance(outcome_count, int)
         and not isinstance(outcome_count, bool)
         and outcome_count > len(candidates)
     )

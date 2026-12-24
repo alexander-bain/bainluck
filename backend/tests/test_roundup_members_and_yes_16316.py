@@ -1634,3 +1634,75 @@ def test_unrelated_duplicate_marker_does_not_hide_filtered_year_collision() -> N
         # Explicit-year title -> still matches surviving exact year cleanly
         leg = _title_named_date_leg(top3, f"Will Northern Clock premiere by April 15, {exp_year}?", dc, outcome_count=6)
         assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG and leg["probability"] == exp_prob
+
+
+def test_long_truncated_and_filtered_lists_withhold_yearless_and_omitted_13th_date() -> None:
+    """Coordinator #8035578709 (13 vs 14/16 filtered) & Cloud B #8035742678 (omitted 13th yearless rung)."""
+    from app.utils.daily_label_set import _AMBIGUOUS_DATE_LEG, _title_named_date_leg
+
+    base6 = [
+        {"label": "By April 15, 2030", "value": 20300415, "probability": 0.12, "source": "date_bucket"},
+        {"label": "By June 22, 2030", "value": 20300622, "probability": 0.25, "source": "date_bucket"},
+        {"label": "By April 15, 2031", "value": 20310415, "probability": 0.44, "source": "date_bucket"},
+        {"label": "By June 22, 2031", "value": 20310622, "probability": 0.61, "source": "date_bucket"},
+        {"label": "By August 30, 2031", "value": 20310830, "probability": 0.70, "source": "date_bucket"},
+        {"label": "By December 15, 2031", "value": 20311215, "probability": 0.80, "source": "date_bucket"},
+    ]
+    third_year = [
+        {"label": f"By {m} 10, 2032", "value": 20320110 + i * 100, "probability": min(0.95, 0.81 + i * 0.01), "source": "date_bucket"}
+        for i, m in enumerate(("January", "February", "March", "April", "May", "June", "July", "August", "September", "October"))
+    ]
+    for total in (13, 14, 16):
+        full = base6 + third_year[: total - 6]
+        for dropped_year, exp_year, exp_prob in ((2030, 2031, 0.44), (2031, 2030, 0.12)):
+            filtered = [pt for pt in full if f"April 15, {dropped_year}" not in pt["label"]]
+            pts12 = filtered[:12]
+            top3 = [{"name": pt["label"], "probability": pt["probability"]} for pt in reversed(filtered[-3:])]
+            dc = {
+                "threshold_points": pts12,
+                "threshold_points_truncated": len(filtered) > 12,
+                "duplicate_date_month_days": ["jun 22"],
+            }
+            assert (
+                _title_named_date_leg(top3, "Will Northern Clock premiere by April 15?", dc, outcome_count=total)
+                is _AMBIGUOUS_DATE_LEG
+            ), (total, dropped_year)
+            # Explicit-year matches surviving rung when present in top3/threshold_points
+            all_top = top3 + [{"name": pt["label"], "probability": pt["probability"]} for pt in filtered if f"April 15, {exp_year}" in pt["label"]]
+            leg = _title_named_date_leg(all_top, f"Will Northern Clock premiere by April 15, {exp_year}?", dc, outcome_count=total)
+            assert leg is not None and leg is not _AMBIGUOUS_DATE_LEG and leg["probability"] == exp_prob
+
+    # Cloud B #14077#8035742678: 15-rung ladder where yearless 13th rung "By August 15" (68%) is dropped from
+    # threshold_points[:12] while remaining 3rd in top_outcomes alongside explicit 2031 rungs.
+    first12 = [
+        {"label": f"By {m} {d}", "value": 20300000 + (i + 1) * 100 + d, "probability": p, "source": "date_bucket"}
+        for i, m in enumerate(("January", "February", "March", "April", "May", "June"))
+        for d, p in ((10, 0.10 + i * 0.10), (20, 0.15 + i * 0.10))
+    ][:12]
+    top3_omitted = [
+        {"name": "By December 31, 2031", "probability": 0.87},
+        {"name": "By January 15, 2031", "probability": 0.79},
+        {"name": "By August 15", "probability": 0.68},
+    ]
+    assert (
+        _title_named_date_leg(
+            top3_omitted,
+            "Will Northern Clock premiere by 15/8/2031?",
+            {"threshold_points": first12, "threshold_points_truncated": True, "duplicate_date_month_days": []},
+            outcome_count=15,
+        )
+        is _AMBIGUOUS_DATE_LEG
+    )
+    # Exact compatible 2031 option still wins
+    top3_exact = [
+        {"name": "By December 31, 2031", "probability": 0.87},
+        {"name": "By January 15, 2031", "probability": 0.79},
+        {"name": "By August 15, 2031", "probability": 0.68},
+    ]
+    exact_leg = _title_named_date_leg(
+        top3_exact,
+        "Will Northern Clock premiere by 15/8/2031?",
+        {"threshold_points": first12, "threshold_points_truncated": True, "duplicate_date_month_days": []},
+        outcome_count=15,
+    )
+    assert exact_leg is not None and exact_leg is not _AMBIGUOUS_DATE_LEG and exact_leg["probability"] == 0.68

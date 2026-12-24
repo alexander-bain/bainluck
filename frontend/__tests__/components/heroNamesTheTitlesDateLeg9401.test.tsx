@@ -748,4 +748,96 @@ describe("#16628 — FuturesCompactRow keeps named first and fourth deadlines", 
       expect(renderCompact(mk(`Will Northern Clock premiere by April 15, ${expYear}?`, filtered, ["jun 22"]))).toContain(expPct);
     }
   });
+
+  test("long truncated+filtered lists withhold yearless titles and omitted 13th yearless rung", () => {
+    const base6 = [
+      { label: "By April 15, 2030", value: 20300415, probability: 0.12, source: "date_bucket" },
+      { label: "By June 22, 2030", value: 20300622, probability: 0.25, source: "date_bucket" },
+      { label: "By April 15, 2031", value: 20310415, probability: 0.44, source: "date_bucket" },
+      { label: "By June 22, 2031", value: 20310622, probability: 0.61, source: "date_bucket" },
+      { label: "By August 30, 2031", value: 20310830, probability: 0.70, source: "date_bucket" },
+      { label: "By December 15, 2031", value: 20311215, probability: 0.80, source: "date_bucket" },
+    ];
+    const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October"];
+    const thirdYear = months.map((m, i) => ({
+      label: `By ${m} 10, 2032`,
+      value: 20320110 + i * 100,
+      probability: Math.min(0.95, 0.81 + i * 0.01),
+      source: "date_bucket",
+    }));
+
+    for (const total of [13, 14, 16]) {
+      const full = [...base6, ...thirdYear.slice(0, total - 6)];
+      for (const [droppedYear, expYear, expPct] of [
+        [2030, 2031, "44%"],
+        [2031, 2030, "12%"],
+      ] as const) {
+        const filtered = full.filter((p) => !p.label.includes(`April 15, ${droppedYear}`));
+        const pts12 = filtered.slice(0, 12);
+        const top3 = filtered.slice().reverse().slice(0, 3).map((r) => ({ name: r.label, probability: r.probability }));
+        const dc = {
+          suggested_format: "threshold_heatmap",
+          threshold_points: pts12,
+          threshold_points_truncated: filtered.length > 12,
+          duplicate_date_month_days: ["jun 22"],
+        };
+        const yearlessData = {
+          id: 99060,
+          name: "Will Northern Clock premiere by April 15?",
+          category: "entertainment",
+          outcome_count: total,
+          top_outcomes: top3,
+          discover_card: dc,
+        } as unknown as FeedFuturesData;
+        const out = renderCompact(yearlessData);
+        expect(out).not.toContain("44%");
+        expect(out).not.toContain("12%");
+
+        const explicitData = {
+          ...yearlessData,
+          name: `Will Northern Clock premiere by April 15, ${expYear}?`,
+          top_outcomes: [
+            ...top3,
+            ...filtered.filter((p) => p.label.includes(`April 15, ${expYear}`)).map((r) => ({ name: r.label, probability: r.probability })),
+          ],
+        } as unknown as FeedFuturesData;
+        expect(renderCompact(explicitData)).toContain(expPct);
+      }
+    }
+
+    // Cloud B #14077#8035742678: omitted 13th yearless rung "By August 15" (68%) in mixed-year ladder
+    const first12 = ["January", "February", "March", "April", "May", "June"].flatMap((m, i) => [
+      { label: `By ${m} 10`, value: 20300000 + (i + 1) * 100 + 10, probability: 0.10 + i * 0.08, source: "date_bucket" },
+      { label: `By ${m} 20`, value: 20300000 + (i + 1) * 100 + 20, probability: 0.14 + i * 0.08, source: "date_bucket" },
+    ]);
+    const omittedData = {
+      id: 99061,
+      name: "Will Northern Clock premiere by 15/8/2031?",
+      category: "entertainment",
+      outcome_count: 15,
+      top_outcomes: [
+        { name: "By December 31, 2031", probability: 0.87 },
+        { name: "By January 15, 2031", probability: 0.79 },
+        { name: "By August 15", probability: 0.68 },
+      ],
+      discover_card: {
+        suggested_format: "threshold_heatmap",
+        threshold_points: first12,
+        threshold_points_truncated: true,
+        duplicate_date_month_days: [],
+      },
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(omittedData)).not.toContain("68%");
+    expect(renderCompact(omittedData)).not.toContain("87%");
+
+    const exactData = {
+      ...omittedData,
+      top_outcomes: [
+        { name: "By December 31, 2031", probability: 0.87 },
+        { name: "By January 15, 2031", probability: 0.79 },
+        { name: "By August 15, 2031", probability: 0.68 },
+      ],
+    } as unknown as FeedFuturesData;
+    expect(renderCompact(exactData)).toContain("68%");
+  });
 });
