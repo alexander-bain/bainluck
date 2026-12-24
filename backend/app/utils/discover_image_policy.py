@@ -1239,19 +1239,24 @@ def resolve_discover_market_image(
     # A cached registered portrait has to pass the same name check on replay.
     # Otherwise a previous leader or a shorter family name can bypass it.
     cached = _load_verified_register().get(f"portrait:{existing}") if existing else None
+    fallback_presentation = "photo"
     if cached and _is_nba_headshot(existing):
         # A field can change leaders to a surname, a bucket or a team.
         # Re-select the portrait and its credit from the current field below.
         existing = None
     elif cached:
-        if (
+        # TMDB serves both portraits and stills. Preserve the registered
+        # crop only when today's subject resolves to this same portrait.
+        match = _lookup_verified_entry(name, subject, top_outcomes)
+        if match and match["url"] == existing:
+            if match["kind"] == "person" and match["presentation"] == "portrait":
+                fallback_presentation = "portrait"
+        elif (
             _named_person(subject, name)
             or _PERSON_SUFFIX.search(name or "")
             or subject.label.endswith(("'s", "’s"))
         ):
-            match = _lookup_verified_entry(name, subject, top_outcomes)
-            if not match or match["url"] != existing:
-                existing = None
+            existing = None
 
     # 1. Keep existing real non-stock art if valid for this subject
     if existing and not is_pexels_url(existing):
@@ -1262,7 +1267,7 @@ def resolve_discover_market_image(
         ):
             existing = None
         else:
-            pres = _presentation_for_url(existing, "photo")
+            pres = _presentation_for_url(existing, fallback_presentation)
             credit = (
                 "TMDB"
                 if is_tmdb_url(existing)
