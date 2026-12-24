@@ -9,8 +9,10 @@
 "use client";
 
 import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
+import { useAccountId } from "@/hooks/useAccountId";
 import { useAuth, type AuthUser } from "@/hooks/useAuth";
 import { useAnalyticsContext } from "@/components/Analytics/AnalyticsProvider";
+import { forgetAccountId } from "@/lib/accountId";
 import { setAuthTokenGetter } from "@/lib/api";
 
 interface AuthContextValue {
@@ -50,6 +52,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // #12029: analytics knows a reader by the number of their account, as in the
+  // iPhone app, never by the Firebase uid. Without consent there is nothing to
+  // send it to, so the server is not asked for it either.
+  const analyticsAllowed = analytics.consent === "all" || analytics.consent === "analytics";
+  const accountId = useAccountId(analyticsAllowed ? auth.user?.uid ?? null : null, auth.getToken);
+  // An explicit no forgets the number too. `null` is "not chosen yet" or "not read
+  // yet" at the start of a page, and forgets nothing.
+  useEffect(() => {
+    if (analytics.consent === "none") forgetAccountId();
+  }, [analytics.consent]);
+
   // Sync auth state with analytics and track login/logout
   const prevUserRef = useRef<string | null>(null);
   useEffect(() => {
@@ -59,19 +72,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const currentUid = auth.user?.uid ?? null;
 
     if (auth.user) {
-      analytics.setUser(auth.user.uid);
+      // Someone else signed in: the last reader's number goes first.
+      if (prevUid !== null && prevUid !== currentUid) analytics.setUser(undefined);
+      if (accountId) analytics.setUser(accountId);
+      else analytics.setProperties({ login_status: 'logged_in' });
       if (prevUid === null && currentUid !== null) {
         analytics.track('login', { method: 'firebase' });
       }
     } else {
       analytics.setUser(undefined);
+      forgetAccountId();
       if (prevUid !== null && currentUid === null) {
         analytics.track('logout', {});
       }
     }
 
     prevUserRef.current = currentUid;
-  }, [auth.user, auth.isLoading, analytics]);
+  }, [auth.user, auth.isLoading, analytics, accountId]);
 
   return (
     <AuthContext.Provider value={auth}>

@@ -431,6 +431,47 @@ async def test_13081_kickoff_query_excludes_unpinned_games_when_device_holds_unr
     assert matched == 2
 
 
+async def test_14347_tip_off_query_finds_only_pinned_games_that_are_about_to_start_or_just_should_have(pg_13081):
+    from sqlalchemy import insert
+
+    from app.models.models import UserPin
+    from app.services.activitykit_start_dispatch import refresh_games_at_tip_off
+
+    now = datetime(2001, 10, 15, 23, 0, tzinfo=timezone.utc)
+    await _seed_device_13081(pg_13081, user_id=2, la_start_token="34" * 32, pinned_event_ids=[])
+    await _seed_device_13081(
+        pg_13081, user_id=None, la_start_token="35" * 32, pinned_event_ids=[302, 303, 304, 305, 306]
+    )
+    # A phone that cannot start a card does not count.
+    await _seed_device_13081(pg_13081, user_id=None, pinned_event_ids=[307])
+    minutes = timedelta(minutes=1)
+    async with pg_13081() as db:
+        await _seed_events_13081(
+            db,
+            [
+                {"id": 301, "commence_time": now - 1 * minutes, "status": "scheduled"},
+                {"id": 302, "commence_time": now + 2 * minutes, "status": "scheduled"},
+                {"id": 303, "commence_time": now + 3 * minutes, "status": "scheduled"},
+                {"id": 304, "commence_time": now - 15 * minutes, "status": "scheduled"},
+                {"id": 305, "commence_time": now - 16 * minutes, "status": "scheduled"},
+                {"id": 306, "commence_time": now - 1 * minutes, "status": "live"},
+                {"id": 307, "commence_time": now, "status": "scheduled"},
+                {"id": 308, "commence_time": now, "status": "scheduled"},
+            ],
+        )
+        await db.execute(insert(UserPin.__table__).values(user_id=2, pin_type="event", target_id=301))
+        await db.commit()
+
+    asked = []
+
+    async def ask(event_ids):
+        asked.append(event_ids)
+        return {}
+
+    assert await refresh_games_at_tip_off(pg_13081, ask, now=now) == 3
+    assert asked == [[302, 301, 304]]
+
+
 async def test_13081_live_alert_query_excludes_unpinned_games_when_device_holds_unrelated_user_pin(pg_13081):
     from sqlalchemy import insert
 
@@ -483,6 +524,43 @@ async def test_13081_final_alert_query_excludes_unpinned_games_when_device_holds
         await db.commit()
         ids = await find_final_alert_event_ids(db, now=now)
     assert ids == [201, 203]
+
+
+async def test_14245_a_pass_that_is_cut_counts_every_pinned_game(pg_13081):
+    from app.services.game_alerts_dispatch import MAX_EVENTS_PER_BEAT, dispatch_game_alerts
+    from tests.test_game_alerts_13081 import _event_detail, _MemoryDedup, _RecordingPool
+
+    now = datetime.now(timezone.utc)
+    live, final = range(1, MAX_EVENTS_PER_BEAT + 8), range(201, 201 + MAX_EVENTS_PER_BEAT + 2)
+    await _seed_device_13081(
+        pg_13081, notification_token="51" * 32, pinned_event_ids=[*live, *final]
+    )
+    async with pg_13081() as db:
+        await _seed_events_13081(
+            db,
+            # The last live game and the last final are pinned by nobody.
+            [{"id": n, "commence_time": now - timedelta(minutes=30, seconds=n), "status": "live"}
+             for n in [*live, 199]]
+            + [{"id": n, "commence_time": now - timedelta(hours=3),
+                "completed_at": now - timedelta(minutes=5), "status": "completed"}
+               for n in [*final, 399]],
+        )
+        await db.commit()
+
+    async def quiet_game(_db, event_id):
+        return _event_detail(event_id=event_id, period="2nd Quarter")
+
+    async def token():
+        return "unused"
+
+    summary = await dispatch_game_alerts(
+        pg_13081, _RecordingPool(), token, _MemoryDedup(bootstrapped=True),
+        now=now, detail_reader=quiet_game,
+    )
+
+    assert (summary.live_events_matched, summary.live_events_scanned) == (len(live), MAX_EVENTS_PER_BEAT)
+    assert (summary.final_events_matched, summary.final_events_scanned) == (len(final), MAX_EVENTS_PER_BEAT)
+    assert summary.as_dict()["terminal"] == "partial"
 
 
 async def test_13081_kickoff_serves_newest_live_game_when_more_than_50_truly_pinned_and_stays_bounded(pg_13081):
