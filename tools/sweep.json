@@ -1,0 +1,301 @@
+{
+"master": "ea17e099d23e5cd81c48f1a3244b16abcc716759",
+"pulls": [
+"16500",
+"16541"
+],
+"heads": {
+"16500": "9aebe925b71ada9b051e4c5a0ae1b18242db3c35",
+"16541": "7708ed9efc98d15fdc6e59f9d80f6169f716adbe"
+},
+"files": {
+"ios/Bain Luck/Bain Luck/Components/FuturesAtlasPresentation11666.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Components/PlayableGameLabelCard16316.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Components/ResolutionCard.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Components/UnifiedLabelCard14562.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Intents/ProbabilityAnswer10873.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Models/DailyLabelingModels14562.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Models/FeedModels.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Models/OnboardingModels.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Utilities/FuturesDetailRowValue.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Utilities/RacingFieldPageAdapter10868.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Utilities/SettledResultDisplay698.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Utilities/SportsLeagueVisibility14338.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/DiscoverViewModel.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/OnboardingViewModel.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/ViewModels/PreferencesViewModel.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Views/DailyLabelingView14562.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Views/DiscoverView.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Views/FuturesDetailView.swift": [
+"16500"
+],
+"ios/Bain Luck/Bain Luck/Views/PreferencesView.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/ASettledCoinFlipSaysResultUnknown698Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/ChecklistAdditiveAndPreferencesWording13779Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/CutoffsAndSetNoun13386Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/DailyGameAccessibilityTreeHelperCall227.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/DailyLabeling14562Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/DiscoverAndPreferencesCutoffs13832Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/GradingInboxBack16314Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/GradingInboxBackKeepsWhatWasSaved16314Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/InterestLevels14346Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/InterestsWording530A14221Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/PlayableGameLabelCard16316Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/SettingsInterestTileNamesAreReadable6681Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/SettingsInterestsShowWhatTheReaderStored6671Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckTests/SportsCollapsibleLeagues14338Tests.swift": [
+"16500"
+],
+"ios/Bain Luck/BainLuckUITests/AHubMoreOnGameOpensTheGameAndComesBack10146Tests.swift": [
+"16541"
+],
+"ios/Bain Luck/BainLuckUITests/APinTapShowsWhatHappened9495Tests.swift": [
+"16541"
+],
+"ios/Bain Luck/BainLuckUITests/AReaderCanOpenAGolfTournamentAndComeBack1471Tests.swift": [
+"16541"
+],
+"ios/Bain Luck/BainLuckUITests/AReaderCanReachTheLeagueMarketSections888Tests.swift": [
+"16541"
+],
+"ios/Bain Luck/BainLuckUITests/AReaderCanScrollPastTheChartTests.swift": [
+"16541"
+],
+"ios/Bain Luck/BainLuckUITests/AfterPropsReadableAtLargestText10528Tests.swift": [
+"16541"
+],
+"ios/Bain Luck/BainLuckUITests/PropsBrowseFirst10830UITests.swift": [
+"16541"
+]
+},
+"baseline": "b1dade8dd034a2c1b868d07079f2e1c9bb302fd9",
+"variants": [],
+"full": "c1d48f34f994927bf1d52a0d4f16f8bf9885607c",
+"suspects": [],
+"new": [],
+"core": [],
+"wide": [],
+"pics": [],
+"extra": [
+{
+"sha": "ed8f3f10743ce4edf58d10500e4af009313dd4b7",
+"key": "master",
+"name": "plain master",
+"classes": [],
+"need_minutes": 12,
+"mac": false,
+"pics": [],
+"pics_minutes": 6,
+"shots": "after",
+"groups": null,
+"leave_minutes": 0,
+"first": null,
+"first_minutes": 7,
+"env": null,
+"baseline_of": null,
+"group_minutes": null,
+"sets": [
+{
+"name": "known",
+"each": true,
+"classes": [
+"WalkRoundTwoStress14341Tests/testRoundTwoStressWalkReportsTable14341",
+"DailyGame12619Tests/testDailyGameSwitchFollowsBuildSettingAndIsolatesLegacyQuizViews",
+"FirstRunChecklist364ATests/testMajorLeaguesLeadRow1AndRow2AheadOfWoffordCollegeGame",
+"GroupingMachinery12288Tests/testLiveFourGroupingsCardsPagesDiversityCountsAnd390PxRenders",
+"MyStuffTeamFuturesFailure13552Tests/testFailedTeamFuturesRendersPlainErrorAndTryAgainAt390LightAndDark",
+"GameCardAX5Layout466ATests/testCaptureFourSurfacesAtAX5TodayOrAfter",
+"CutoffsAndSetNoun13386Tests/testRenderedServedBadgeAbbreviationsAt390LightAndDark",
+"MyStuffPinnedStability14337Tests/testTeamFeedViewHoldsAboutRowStationaryWhenTeamFuturesArrivesLate14341",
+"FuturesDetailLargerText12312Tests/testFuturesDetailViewRendersUnclippedAt390PtAccessibility5",
+"NoGamblingPropVerdictWords488Tests/testNoNonTestSwiftFileContainsGamblingVerdictLiterals",
+"SearchFamiliesAndSets14657Tests/testSearchRendersFamilyCardsAndDetailWithStandardMarketRows",
+"APregameForecastFinalReadsTheLadders9496Tests/testThereIsNoPregameScoreDifferentialChart",
+"ProjectedPointsParity10549Tests/testThePageAsksOnceAndGatesBothCardsAndTheAbsenceNoteOnIt",
+"SubsecondHeldDelivery10090Tests/testHostedPageDrawsTheBurstsChangedLastFrameInTheHeroAndAtTheChartEnd"
+],
+"minutes": 14,
+"env": {
+"TEST_RUNNER_BUILDER_C_RENDER_13386_DIR": "/tmp/sweep1223/out"
+},
+"shots": "before"
+}
+],
+"unless_built": null,
+"scheme": null
+},
+{
+"sha": "485078fe50171dd3d0b80150609809dfb590c145",
+"key": "fixed16500",
+"name": "plain master with only #16500 at abcf60c991 and the repaired test helper (9aebe925b7)",
+"classes": [],
+"need_minutes": 10,
+"mac": false,
+"pics": [],
+"pics_minutes": 6,
+"shots": "after",
+"groups": null,
+"leave_minutes": 0,
+"first": null,
+"first_minutes": 7,
+"env": null,
+"baseline_of": null,
+"group_minutes": null,
+"sets": [
+{
+"name": "three",
+"each": true,
+"classes": [
+"GradingInboxBackKeepsWhatWasSaved16314Tests",
+"PlayableGameLabelCard16316Tests",
+"InterestLevels14346Tests"
+],
+"minutes": 6
+},
+{
+"name": "users",
+"each": true,
+"classes": [
+"DailyGameBoardParity858ATests",
+"DailyGameComeBackAndDiscoverSlice3_15642Tests",
+"DailyGameDisabledLockInContrastTests",
+"DailyGameGroupBoard12619Tests",
+"DailyGameSendNameAskSlice4_15642Tests",
+"DailyGameStatsSlotSlice5_15642Tests",
+"DailyResultsRebuild15642Slice1Tests",
+"OpenCardContextCall311Tests",
+"ShowdownLinkRound15350Tests",
+"DailyGameRevealPrompt862BTests"
+],
+"minutes": 10
+}
+],
+"unless_built": null,
+"scheme": null
+},
+{
+"sha": "9ecfde291733af3101b38b2b7d5b34d578a6b9a6",
+"key": "navigation",
+"name": "plain master with only #16541 at 7708ed9efc, the navigation test target, compiled and not run",
+"classes": [],
+"need_minutes": 8,
+"mac": false,
+"pics": [],
+"pics_minutes": 6,
+"shots": "after",
+"groups": null,
+"leave_minutes": 0,
+"first": null,
+"first_minutes": 7,
+"env": null,
+"baseline_of": null,
+"group_minutes": null,
+"sets": null,
+"unless_built": null,
+"scheme": "BainLuckUITests"
+},
+{
+"sha": "aabb71a3e342448598974fb223d8b23caf93c25a",
+"key": "masteragain",
+"name": "plain master again",
+"classes": [],
+"need_minutes": 11,
+"mac": false,
+"pics": [],
+"pics_minutes": 6,
+"shots": "after",
+"groups": null,
+"leave_minutes": 0,
+"first": null,
+"first_minutes": 7,
+"env": null,
+"baseline_of": null,
+"group_minutes": null,
+"sets": [
+{
+"name": "slow",
+"each": true,
+"classes": [
+"InterestsWording530A14221Tests/testYourInterestsRenderedSheets390LightDarkDefaultAndAX5",
+"NoRuledWordsAndVoiceOverParity14701Tests/testNoStringAReaderMeetsCarriesAWordTheOwnerRuledOut14669",
+"NoRuledWordsAndVoiceOverParity14701Tests/testReaderFacingSwiftLiteralsAvoidCuratedAndProbabilityPriceWord"
+],
+"minutes": 8
+}
+],
+"unless_built": null,
+"scheme": null
+}
+],
+"mid": [],
+"after_only": [],
+"after_only_classes": [],
+"only_steps": true,
+"scratch_in_trees": true,
+"limit_minutes": 53,
+"workers": 1,
+"wide_minutes": 14,
+"baseline_reserve_minutes": 22
+}
