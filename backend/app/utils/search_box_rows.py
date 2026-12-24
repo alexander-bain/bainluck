@@ -81,7 +81,7 @@ def _collection_row(card: Any) -> dict | None:
         games, markets = _count(card.get("game_count")), _count(card.get("question_count"))
         if games is None or markets is None or games + markets == 0:
             return None
-    return {"type": "collection", "text": name.strip(), "href": href}
+    return {"type": "hub", "text": name.strip(), "href": href}
 
 
 def _count(value: Any) -> int | None:

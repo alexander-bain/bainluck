@@ -169,14 +169,8 @@ def test_each_marker_takes_its_own_row_and_no_stranger(query, marker):
     assert not fs.dropdown_row_matches(WRONG, marker)
     assert not fs.dropdown_row_matches(None, marker)
     # A collection that holds the words may stand in for a market, never for a named page.
-    named = {
-        "type": "collection",
-        "text": f"All about {query}",
-        "href": "/containers/a",
-    }
-    assert fs.dropdown_row_matches(named, marker) is (
-        marker.startswith("says:") and query != "2026 nba champion" or "nba" in marker
-    )
+    named = {"type": "hub", "text": f"All about {query}", "href": "/containers/a"}
+    assert fs.dropdown_row_matches(named, marker) is marker.startswith("says:")
 
 
 def _concept(key: str, text: str) -> dict:
@@ -367,6 +361,90 @@ async def test_a_memory_that_is_back_after_the_answers_is_used(job):
     assert job.ticket == "open"
 
 
+def _stored_rows(job) -> list[dict]:
+    mine = next(f for f in job.stored["flows"] if f["flow"] == FLOW)
+    return mine["evidence"]["per_entity"]
+
+
+def _drop_box(row, box):
+    del row["boxes"][box]
+
+
+def _drop_all_boxes(row, _box):
+    row["boxes"] = None
+
+
+def _drop_past(row, box):
+    del row["boxes"][box]["was_right"]
+
+
+def _drop_present(row, box):
+    del row["boxes"][box]["right"]
+
+
+def _blank_present(row, box):
+    row["boxes"][box]["right"] = None  # was right once, and says nothing of now
+
+
+def _garble(row, box):
+    row["boxes"][box] = "x"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("box", [APP, PHONE_WEB, WIDE_WEB])
+@pytest.mark.parametrize(
+    "damage",
+    [_drop_box, _drop_all_boxes, _drop_past, _drop_present, _blank_present, _garble],
+)
+async def test_a_box_that_the_last_report_lost_is_not_known(job, damage, box):
+    """The review's case: the failing box alone is missing from the report, its query then
+    times out, and the wrong row comes back."""
+    lost_in = {
+        APP: _site({"fed": {"suggestions": [WRONG], "degraded": ["collections"]}}),
+        PHONE_WEB: _site(
+            {"pats": {**RIGHT["pats"], "collections": [_collection("A")]}}
+        ),
+        WIDE_WEB: FED,
+    }[box]
+    query = "pats" if box == PHONE_WEB else "fed"
+    await job.night(RIGHT)
+    await job.night(lost_in)
+    assert job.ticket == "open"
+    damage(next(r for r in _stored_rows(job) if r["query"] == query), box)
+    for site in (_site({query: DOWN}), lost_in, lost_in, _site({query: DOWN})):
+        await job.night(site)
+        assert job.ticket == "open"
+    await job.night(RIGHT)
+    assert job.ticket == "closed"
+
+
+@pytest.mark.asyncio
+async def test_a_query_that_the_last_report_lost_is_not_known(job):
+    await job.night(RIGHT)
+    await job.night(FED)
+    rows = _stored_rows(job)
+    rows.remove(next(r for r in rows if r["query"] == "fed"))
+    for site in (TIMES_OUT, FED):
+        assert fs.flow_outcome(await job.night(site)) == "unknown"
+        assert job.ticket == "open"
+    await job.night(RIGHT)
+    assert job.ticket == "closed"
+
+
+@pytest.mark.asyncio
+async def test_a_query_that_is_new_in_the_list_has_no_past(job, monkeypatch):
+    """So a first row that is wrong from its first night does not hold the check."""
+    whole_list = fs.GOLD_DROPDOWN
+    monkeypatch.setattr(
+        fs, "GOLD_DROPDOWN", tuple(row for row in whole_list if row[0] != "fed")
+    )
+    await job.night(RIGHT)
+    monkeypatch.setattr(fs, "GOLD_DROPDOWN", whole_list)
+    result = await job.night(FED)
+    assert fs.flow_outcome(result) == "pass"
+    assert len(result["evidence"]["never_right_yet"]) == 3
+
+
 # --- three search boxes, three first rows -------------------------------------------------
 
 TEAMS = [q for q, m in fs.GOLD_DROPDOWN if m.startswith("team:")]
@@ -389,7 +467,7 @@ async def test_a_collection_in_front_is_seen_where_it_stands_in_front(job):
     assert (size, len(TEAMS)) == (34, 8)
     detail = {f["query"]: f["detail"] for f in result["failures"]}
     assert detail["fed"] == (
-        "typing 'fed' now leads with collection: Harbor week 3 on the phone website and on "
+        "typing 'fed' now leads with hub: Harbor week 3 on the phone website and on "
         "the wide website; expected says:fed"
     )
     assert "wide website" not in detail["pats"] and "in the app" not in detail["pats"]

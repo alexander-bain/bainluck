@@ -381,7 +381,7 @@ def dropdown_row_matches(row: dict | None, marker: str) -> bool:
         # "president" in "Uni-President Lions" (the misses #1206 recorded).
         words = "|".join(re.escape(w) for w in wanted.split("|"))
         text = str(row.get("text") or "")
-        return row.get("type") in ("futures", "collection") and bool(
+        return row.get("type") in ("futures", "hub") and bool(
             re.search(rf"(?<![\w-])(?:{words})\b", text, re.IGNORECASE)
         )
     key = str(row.get(_DROPDOWN_KEY_FIELD.get(kind, "")) or "").lower()
@@ -1500,8 +1500,10 @@ async def _run_search_gold_top1(client: httpx.AsyncClient) -> dict:
 async def _first_rows_remembered() -> dict[tuple[str, str, str], dict] | None:
     """What each search box led with on its last answer: the last run's stored evidence.
 
-    ``None`` when that evidence cannot be read or is torn. That is not the same as a check
-    that never ran: a wrong first row can then not be told from one that was never right.
+    ``None`` when that evidence cannot be read or is torn. A box that is missing from an
+    evidence that can be read is not known either: it may be the one that a ticket is open
+    for. Only a query that the list did not hold on that night, or a run without this
+    check at all (the night before its release), has no past.
     """
     from app.services.durable_snapshots import read_sentinel_evidence
     from app.tasks.base import get_task_session
@@ -1521,23 +1523,34 @@ async def _first_rows_remembered() -> dict[tuple[str, str, str], dict] | None:
         return None
     mine = [f for f in flows if isinstance(f, dict) and f.get("flow") == _DROPDOWN_FLOW]
     if not mine:
-        # The check is new, unless the last run ran out of time before it.
         return None if "deadline" in str(last.get("errors")) else {}
     evidence = mine[0].get("evidence")
     rows = evidence.get("per_entity") if isinstance(evidence, dict) else None
     if not isinstance(rows, list):
         return None
-    return {
-        (row.get("query"), row.get("marker"), box): {
-            "first": seen.get("first"),
-            "right": seen.get("right"),
-            "was_right": seen.get("was_right"),
-        }
+    stored = {
+        (row.get("query"), row.get("marker")): row.get("boxes")
         for row in rows
-        if isinstance(row, dict) and isinstance(row.get("boxes"), dict)
-        for box, seen in row["boxes"].items()
-        if isinstance(seen, dict)
+        if isinstance(row, dict)
     }
+    every_query_is_there = len(stored) == evidence.get("total")
+    return {
+        (query, marker, box): _remembered_row(stored.get((query, marker)), box)
+        for query, marker in GOLD_DROPDOWN
+        if (query, marker) in stored or not every_query_is_there
+        for box in BOXES
+    }
+
+
+def _remembered_row(boxes: Any, box: str) -> dict:
+    """One box as the last run stored it, or "not known" when that is not whole."""
+    seen = boxes.get(box) if isinstance(boxes, dict) else None
+    if isinstance(seen, dict) and "right" in seen and "was_right" in seen:
+        # A row that is right has been right, and one that never answered has not.
+        whole = (seen["right"], seen["was_right"]) not in ((True, False), (None, True))
+        if whole:
+            return {key: seen.get(key) for key in ("first", "right", "was_right")}
+    return {"first": None, "right": None, "was_right": None}
 
 
 async def _run_search_gold_dropdown(client: httpx.AsyncClient) -> dict:
