@@ -147,6 +147,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     /// Default settle budget from first cold-open content so the landing screen settles
     /// within one second of first content and stops inserting sections above cards (#14107).
     nonisolated static let defaultColdOpenSettleWindow: TimeInterval = 0.75
+    /// How old a followed league's own answer can be: two minutes in the phone's copy, ten in the server's (#16704).
+    nonisolated static let leagueAnswerMaxAge: TimeInterval = 12 * 60
     /// Tier 1+2 sport keys served directly by `GET /api/feed?my_teams_only=true`
     /// (`MY_STUFF_ALLOWED_SPORT_KEYS` in `backend/app/routes/feed.py`).
     nonisolated static let serverCoveredMyStuffSportKeys: Set<String> = [
@@ -180,11 +182,19 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         var events: [(event: FeedEventData, awayVerified: Bool)] = []
         var markets: [MyStuffMarketItem295A] = []
         var didFail: Bool = false
+        /// A league's games and its playoff grid are two reads, and one can fail alone (#16704).
+        /// Nil for a subject with one read, where `didFail` speaks for both.
+        var gamesWereRead: Bool?
+        var marketsWereRead: Bool?
+
+        var hasItsGames: Bool { gamesWereRead ?? !didFail }
+        var hasItsMarkets: Bool { marketsWereRead ?? !didFail }
     }
 
     typealias SubjectHydrator = @Sendable ([FollowedSubject295A]) async -> [HydratedSubjectPack]
     typealias SingleSubjectHydrator = @Sendable (FollowedSubject295A) async -> HydratedSubjectPack
     typealias DiscoverFetcher = @Sendable () async throws -> FeedResponse
+    typealias FreshGameFetcher = @Sendable ([Int]) async throws -> DiscoverPriceCards
 
     @Published private(set) var liveEvents: [(event: FeedEventData, awayVerified: Bool)] = []
     @Published private(set) var nextEvents: [(event: FeedEventData, awayVerified: Bool)] = []
@@ -207,10 +217,16 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     private let customBatchHydrator: SubjectHydrator?
     private let singleSubjectHydrator: SingleSubjectHydrator
     private let discoverFetcher: DiscoverFetcher
+    private let freshGameFetcher: FreshGameFetcher
     private let nowProvider: @Sendable () -> Date
     private let coldOpenSettleWindow: TimeInterval
     private var hasRotatedSession = false
     private var refreshGeneration: Int = 0
+    /// Followed leagues' games as they were last read fresh (#16704).
+    private var freshLeagueGames: [Int: (game: FeedEventData, readAt: Date)] = [:]
+    /// What each followed subject last gave: its games and its markets, each with the time of its own read.
+    private var lastGames: [String: (pack: HydratedSubjectPack, readAt: Date)] = [:]
+    private var lastMarkets: [String: (pack: HydratedSubjectPack, readAt: Date)] = [:]
     private var hasTopStripForNextRebuild = false
     private var hasChecklistBannerForNextRebuild = false
 
@@ -220,6 +236,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         subjectHydrator: SubjectHydrator? = nil,
         singleSubjectHydrator: SingleSubjectHydrator? = nil,
         discoverFetcher: DiscoverFetcher? = nil,
+        freshGameFetcher: FreshGameFetcher? = nil,
         nowProvider: @escaping @Sendable () -> Date = Date.init,
         coldOpenSettleWindow: TimeInterval = MyStuffLandingViewModel295A.defaultColdOpenSettleWindow
     ) {
@@ -230,6 +247,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         }
         self.discoverFetcher = discoverFetcher ?? {
             try await APIClient.shared.fetchFeed(limit: 12, mode: "discover")
+        }
+        self.freshGameFetcher = freshGameFetcher ?? { ids in
+            try await APIClient.shared.fetchDiscoverPriceCards(eventIds: ids, marketIds: [])
         }
         self.nowProvider = nowProvider
         self.coldOpenSettleWindow = max(0, coldOpenSettleWindow)
@@ -1157,6 +1177,46 @@ final class MyStuffLandingViewModel295A: ObservableObject {
 
         guard !Task.isCancelled, generation == refreshGeneration else { return }
 
+        // #16704: a followed subject keeps what a failed read couldn't bring: a game for a few minutes
+        // after it was last read, by the league's answer or on its own.
+        let readAt = now()
+        var keptPacks: [Int: HydratedSubjectPack] = [:]
+        for idx in subjectsToHydrate.indices {
+            guard var pack = completedPacks[idx], !pack.hasItsGames || !pack.hasItsMarkets else { continue }
+            let id = subjectsToHydrate[idx].id
+            if !pack.hasItsGames, let last = lastGames[id] {
+                pack.events = last.pack.events.filter { game in
+                    let ownRead = freshLeagueGames[game.event.id]?.readAt ?? last.readAt
+                    return readAt.timeIntervalSince(max(last.readAt, ownRead)) < Self.leagueAnswerMaxAge
+                }
+            }
+            if !pack.hasItsMarkets, let last = lastMarkets[id],
+               readAt.timeIntervalSince(last.readAt) < Self.leagueAnswerMaxAge {
+                pack.markets = last.pack.markets
+            }
+            keptPacks[idx] = pack
+        }
+        // A league's games come from a copy, so they are read again as they stand now: all of them when
+        // the reader asked, the live ones on a background refresh. The first draw doesn't wait for this.
+        let leagueIndices = subjectsToHydrate.indices.filter { subjectsToHydrate[$0].kind == .league }
+        var gamesReadNow: Set<Int> = []
+        if userInitiated || hadExistingSections {
+            gamesReadNow = await readLeagueGamesFresh(
+                leagueIndices.flatMap { (keptPacks[$0] ?? completedPacks[$0])?.events.map { $0.event } ?? [] },
+                onlyLive: !userInitiated
+            )
+            guard !Task.isCancelled, generation == refreshGeneration else { return }
+        }
+        for idx in leagueIndices {
+            completedPacks[idx] = completedPacks[idx].map { withFreshGames($0) }
+            guard let kept = keptPacks[idx].map({ withFreshGames($0) }) else { continue }
+            keptPacks[idx] = kept
+            // Kept games that were just read on their own are news, even when no league's answer came.
+            if kept.events.contains(where: { gamesReadNow.contains($0.event.id) }) {
+                completedPacks[idx]?.events = kept.events
+            }
+        }
+
         hydratingRemainingCount = 0
 
         var finalAcc = baselineAcc
@@ -1168,8 +1228,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             }
         }
 
-        MyStuffVisitLedger295A.recordObservedReadings(finalAcc.newReadings, defaults: defaults)
-        let finalPartition = Self.buildPartitionedSections(
+        var finalPartition = Self.buildPartitionedSections(
             from: finalAcc,
             discoverFeed: discoverFeed,
             followedSubjects: followedSubjects,
@@ -1177,11 +1236,28 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             now: now()
         )
         let newFollowedSectionsEmpty = !finalPartition.hasFollowedContent
+        for idx in subjectsToHydrate.indices {
+            guard let pack = completedPacks[idx] else { continue }
+            if pack.hasItsGames { lastGames[subjectsToHydrate[idx].id] = (pack, readAt) }
+            if pack.hasItsMarkets { lastMarkets[subjectsToHydrate[idx].id] = (pack, readAt) }
+            if let kept = keptPacks[idx] { finalAcc.mergePack(kept) }
+        }
+        // When nothing at all came, the page keeps what it has and says so, below. Otherwise it is
+        // drawn again, and the kept games and markets have to be in it.
+        let canSurfaceLoadError = !authLoading && !signedInTeamFeedLoading
+        if !keptPacks.isEmpty, !(newFollowedSectionsEmpty && canSurfaceLoadError) {
+            finalPartition = Self.buildPartitionedSections(
+                from: finalAcc,
+                discoverFeed: discoverFeed,
+                followedSubjects: followedSubjects,
+                savedPins: savedPins,
+                now: now()
+            )
+        }
+        MyStuffVisitLedger295A.recordObservedReadings(finalAcc.newReadings, defaults: defaults)
         let teamFuturesDidFail = signedInTeamFuturesFailed && signedInTeamFutures == nil
         teamFuturesFailed = teamFuturesDidFail
         teamFuturesRetrying = signedInTeamFuturesLoading && signedInTeamFutures == nil
-
-        let canSurfaceLoadError = !authLoading && !signedInTeamFeedLoading
 
         if canSurfaceLoadError
             && (anyHydrationFailed || discoverFailed || signedInTeamFeedFailed)
@@ -1437,6 +1513,72 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         hasSettledInitialLoad = true
     }
 
+    // MARK: - A followed league's games, read fresh (#16704)
+
+    /// Reads games as they stand now, past the league's copies on the phone and on the server, and says
+    /// which ones answered. A read that fails, or takes longer than five seconds, changes nothing.
+    private func readLeagueGamesFresh(_ games: [FeedEventData], onlyLive: Bool) async -> Set<Int> {
+        let now = nowProvider()
+        var answered: Set<Int> = []
+        let wanted = games.filter { game in
+            let stage = Self.stage(freshest(game), now: now)
+            return onlyLive ? stage == 1 : stage < 2
+        }.map(\.id)
+        for start in stride(from: 0, to: wanted.count, by: 50) {
+            let ids = Array(wanted[start..<min(start + 50, wanted.count)])
+            guard let answer = await Self.freshCards(ids, from: freshGameFetcher) else { return answered }
+            for item in answer.items {
+                guard let game = item.event,
+                      ["updated", "withheld"].contains(answer.dispositions[item.id]) else { continue }
+                freshLeagueGames[game.id] = (game, now)
+                answered.insert(game.id)
+            }
+        }
+        return answered
+    }
+
+    nonisolated private static func freshCards(
+        _ ids: [Int],
+        from fetch: @escaping FreshGameFetcher
+    ) async -> DiscoverPriceCards? {
+        await withTaskGroup(of: DiscoverPriceCards?.self) { group in
+            group.addTask { try? await fetch(ids) }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(5))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// The newer of a league's game and the same game last read fresh. The app doesn't read when the
+    /// league's answer was made, so the fresh one stands until that answer can't be the older of the
+    /// two, unless the answer has the game further along.
+    private func freshest(_ game: FeedEventData) -> FeedEventData {
+        let now = nowProvider()
+        guard let fresh = freshLeagueGames[game.id],
+              now.timeIntervalSince(fresh.readAt) < Self.leagueAnswerMaxAge,
+              Self.stage(game, now: now) <= Self.stage(fresh.game, now: now) else { return game }
+        return fresh.game
+    }
+
+    private func withFreshGames(_ pack: HydratedSubjectPack) -> HydratedSubjectPack {
+        var fresh = pack
+        fresh.events = pack.events.map { (event: freshest($0.event), awayVerified: $0.awayVerified) }
+        return fresh
+    }
+
+    /// Coming up, on now, over.
+    private static func stage(_ game: FeedEventData, now: Date) -> Int {
+        switch EventState.section(of: game, now: now) {
+        case .upcoming: return 0
+        case .live: return 1
+        case .finished: return 2
+        }
+    }
+
     private static func makeDiscoverEventItem(_ ev: FeedEventData) -> FeedItem {
         FeedItem(
             type: "event",
@@ -1628,6 +1770,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
 
         if (marketsFailed || gridFailed), !Task.isCancelled {
             pack.didFail = true
+            pack.gamesWereRead = !marketsFailed
+            pack.marketsWereRead = !gridFailed
         }
         return pack
     }
