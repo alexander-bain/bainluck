@@ -35,6 +35,14 @@ def fields(series, code, name):
         ("KXMARMADROUND", "MIA", "Miami (FL)", "ncaa/500/2390.png"),
         ("KXNCAAMBKENPOMTOP", "TTU", "Texas Tech", "ncaa/500/2641.png"),
         ("KXUCLROUND", "MCI", "Manchester City", "soccer/500/382.png"),
+        ("KXUCLROUND", "BAR", "Barcelona", "soccer/500/83.png"),
+        ("KXUCLROUND", "RMA", "Real Madrid", "soccer/500/86.png"),
+        ("KXUCLROUND", "PSG", "PSG", "soccer/500/160.png"),
+        ("KXUCLROUND", "BAR", "Barcelona B", None),
+        ("KXUCLROUND", "RMA", "Atletico", None),
+        ("KXUCLROUND", "PSG", "Paris FC", None),
+        ("KXUCLROUND", "MUN", "Bayern Munich", None),
+        ("KXUCLROUND", "BMU", "Manchester United", None),
         ("KXNCAAMBTOPAPRANK", "MIA", "Miami (OH)", None),
         ("KXMARMADROUND", "TTU", "Texas", None),
         ("KXUCLROUND", "MCI", "Manchester United", None),
@@ -49,6 +57,56 @@ def test_crest_needs_exact_competition_code_and_name(series, code, name, ending)
         assert row["mark"]["url"].endswith(ending)
     else:
         assert "mark" not in row
+
+
+@pytest.mark.parametrize("second_code", ["BMU", "MUN"])
+def test_bayern_needs_the_venue_code_in_both_qualification_columns(second_code):
+    card, parents = fields("KXUCLROUND", "BMU", "Bayern Munich")
+    other = parents["kalshi", "2"]
+    other["external_id"] = "KXUCLTOP8-30"
+    other["outcomes"][0]["external_id"] = f"KXUCLTOP8-30-{second_code}"
+    marks.add_comparison_marks(card, parents, {})
+    row = card["rows"][0]
+    if second_code == "BMU":
+        assert row["mark"]["url"].endswith("soccer/500/132.png")
+    else:
+        assert "mark" not in row
+
+
+@pytest.mark.parametrize(
+    "code,city,file",
+    [
+        ("NY", "New York", "ny"),
+        ("LV", "Las Vegas", "lv"),
+        ("IND", "Indiana", "ind"),
+        ("MIN", "Minnesota", "min"),
+        ("NY", "New York Knicks", None),
+        ("MIN", "Indiana", None),
+        ("ATL", "Atlanta", None),
+    ],
+)
+def test_wnba_crest_requires_the_same_team_in_all_three_rounds(code, city, file):
+    parents = {}
+    for i, series in enumerate(("KXWNBAPLAYOFF", "KXWNBASEMIFINAL", "KXWNBAFINAL"), 1):
+        ticker = f"{series}-30"
+        parents["kalshi", str(i)] = dict(
+            external_id=ticker,
+            outcomes=[dict(id=10 * i, name=city, external_id=f"{ticker}-{code}")],
+        )
+    row = dict(name=city, outcome_ids=["10", "20", "30"])
+    card = dict(kind="milestones", source="kalshi", market_ids=["1", "2", "3"], rows=[row])
+    marks.add_comparison_marks(card, parents, {})
+    if file:
+        assert row.pop("mark") == {
+            "kind": "crest",
+            "url": f"https://a.espncdn.com/i/teamlogos/wnba/500/{file}.png",
+        }
+    assert "mark" not in row
+    last = parents["kalshi", "3"]
+    last.update(external_id="KXNBAFINAL-30")
+    last["outcomes"][0]["external_id"] = f"KXNBAFINAL-30-{code}"
+    marks.add_comparison_marks(card, parents, {})
+    assert "mark" not in row
 
 
 @pytest.mark.parametrize(

@@ -67,3 +67,35 @@ it.each([
   act(() => root.render(<ComparisonCard card={{ ...table, section }} />));
   expect(host.textContent).toContain(copy);
 });
+
+it("keeps WNBA crests with their cities through a sort and rejects another league or city", () => {
+  const cities = ["Indiana", "Las Vegas", "Minnesota", "New York"];
+  const logos = ["ind", "lv", "min", "ny"].map(id => `https://a.espncdn.com/i/teamlogos/wnba/500/${id}.png`);
+  const card: Table = {
+    ...table, title: "WNBA postseason · 2030", section: "Playoffs", subject: "Team",
+    columns: ["Playoffs", "Semis", "Finals"], field_highs: [.75, .65, .4], market_ids: ["1", "2", "3"],
+    rows: table.rows.map((row, i) => ({
+      ...row, name: cities[i], mark: { kind: "crest", url: logos[i] },
+      outcome_ids: [...row.outcome_ids, String(30 + i)],
+      probabilities: [[.75, .55, .3], [.7, .65, .4], [.65, .5, .2], [.55, .35, .15]][i],
+    })),
+  };
+  act(() => root.render(<ComparisonCard card={card} />));
+  sort(2);
+  const rows = Array.from(host.querySelectorAll("tbody tr"));
+  expect(rows[0].querySelector("th")!.textContent).toBe("Las Vegas");
+  expect(rows).toHaveLength(4);
+  for (const row of rows) {
+    const city = row.querySelector("th")!.textContent!;
+    expect(row.querySelector("img")!.getAttribute("src")).toBe(logos[cities.indexOf(city)]);
+  }
+  const wrong = [logos[2], logos[3], "https://a.espncdn.com/i/teamlogos/ncaa/500/41.png", logos[3] + "?other"];
+  const mismatched: Table = {
+    ...card, rows: card.rows.map((r, i) => ({ ...r, mark: { kind: "crest", url: wrong[i] } })),
+  };
+  for (const invalid of [mismatched, { ...card, title: "NBA postseason · 2030" }]) {
+    act(() => root.render(<ComparisonCard card={invalid} />));
+    expect(host.querySelectorAll("tbody img")).toHaveLength(0);
+    expect(host.querySelectorAll("tbody a")).toHaveLength(12);
+  }
+});
