@@ -355,8 +355,13 @@ the shot unless a freeze file matches the hash of every rule file and input, no 
 the set is the one the manifest names and the runner is not the author; rows are written only
 outside the repository. Tested on made-up rows (`sealed_300_selftest.py`, 32 checks, the
 sealed command included, against a made-up set and manifest) and rehearsed on the practice
-set (814 ties, the same as the dry run). The author has opened no sealed row. The freeze is
-not written yet: the rules stop changing after the second model-typed sheet is graded.
+set (814 ties, the same as the dry run). The author has opened no sealed row.
+
+`SEALED-300-FREEZE.json` was written once the second model-typed sheet came back graded
+(295 of 300 right by the grading lane's answers file; the Checker's own count is theirs to
+post). It pins the 44 rule and input files as they stood for that sheet. The author has not
+read the five rows that missed and changes no rule from them: a change to any frozen file
+means a new freeze and a third sheet before the shot.
 
 **The export (`export_catalog.py`, `export_catalog_selftest.py`, `export/`).** It writes the
 two files a production load reads, in the loader's own shapes, and loads nothing.
@@ -366,7 +371,9 @@ two files a production load reads, in the loader's own shapes, and loads nothing
 | Entities | 7,874 (7,322 public items, 552 of our own with a look-up run, typed by code) | 317 of our own |
 | Market-and-entity ties | 77,036 on 21,286 markets | 683 on 212 markets |
 
-`--include-model-typed` moves wave 2 into wave 1 once the second sheet clears the bar. The 24
+`--include-model-typed` moves wave 2 into wave 1 once the second sheet clears the bar: 8,126
+entities and 77,719 ties, of which the loader's planner would take 7,852 and 75,585 against an
+empty registry (more of the model-typed teams share a name with another row). The 24
 ties made by dropping a ticker or alias in brackets are ungraded and left out unless
 `--include-bracket-ties`; the 7,112 ties whose look-up is pending are in neither wave; the
 sealed 300 are in neither (the dry run leaves them out). The same inputs give the same bytes,
