@@ -240,6 +240,59 @@ class TestPlanIsIdempotent:
         assert {s["why"] for s in second.skipped} == {er.SKIP_LOADED}
         assert second.summary()["entities_to_make"] == 0 and second.summary()["names_to_make"] == 0
 
+    TEAM = public("Arsenal F.C.", 9617, kind="team", names=["Arsenal F.C.", "Arsenal"])
+    WORK = public("Arsenal", 1, kind="creative_work")
+
+    @pytest.mark.parametrize("order", ["team first", "work first"])
+    def test_a_shared_name_stays_blocked_on_a_retry_in_either_order(self, order):
+        """The first run loads the team WITHOUT the short name the work also claims,
+        and skips the work. A retry must not hand that name to the work: nobody
+        ruled on it, the registry just no longer shows the clash."""
+        rows = [self.TEAM, self.WORK] if order == "team first" else [self.WORK, self.TEAM]
+        first = plan(rows)
+        assert [(e.name, e.names) for e in first.create] == [("Arsenal F.C.", ["Arsenal F.C."])]
+        assert [s["why"] for s in first.skipped] == [er.SKIP_IN_FILE]
+        holders, loaded = registry_after(first)
+        assert resolves(holders, "Arsenal") is None
+
+        second = plan(rows, holders, loaded)
+        assert second.create == [] and second.names_dropped == []
+        assert second.summary()["entities_to_make"] == 0 and second.summary()["names_to_make"] == 0
+        assert sorted(s["why"] for s in second.skipped) == [er.SKIP_LOADED, er.SKIP_IN_FILE]
+        work = next(s for s in second.skipped if s["why"] == er.SKIP_IN_FILE)
+        assert work["name"] == "Arsenal" and work["refs"] == ["wikidata:Q1", "wikidata:Q9617"]
+        after, _ = registry_after(second)
+        assert after == {}  # the repeat adds no holder of any name
+        assert resolves(holders, "Arsenal") is None  # and the shared name resolves no differently
+
+    @pytest.mark.parametrize("start", ["an empty registry", "a registry with holders"])
+    def test_no_ordering_of_a_file_adds_anything_on_a_second_pass(self, start):
+        pool = TestNothingThatResolvesTodayStopsResolving.POOL
+        registry = (
+            {}
+            if start == "an empty registry"
+            else TestNothingThatResolvesTodayStopsResolving.REGISTRY
+        )
+        checked = 0
+        for size in (2, 3, 4, len(pool)):
+            for rows in itertools.islice(itertools.permutations(pool, size), 300):
+                first = plan(list(rows), registry)
+                made, loaded = registry_after(first)
+                state = {k: list(v) for k, v in registry.items()}
+                for norm, holders in made.items():
+                    state.setdefault(norm, []).extend(holders)
+                names = {er.normalize_alias(n) for r in rows for n in r.get("names") or [r["name"]]}
+                before = {n: resolves(state, n) for n in names}
+
+                second = plan(list(rows), state, loaded)
+                assert second.create == [], [r["name"] for r in rows]
+                assert second.names_dropped == []
+                # nothing was added, so every name of the file resolves as it did
+                again, _ = registry_after(second)
+                assert again == {} and {n: resolves(state, n) for n in names} == before
+                checked += 1
+        assert checked > 900
+
     def test_a_file_that_grew_loads_only_the_new_rows(self):
         first = plan([public("Viktor Hovland", 1)])
         holders, loaded = registry_after(first)
@@ -314,12 +367,12 @@ class TestPlanNameCollisionGuard:
         assert [e.names for e in p.create] == [["Sergio García Fernández"], ["Sergio García Dols"]]
         assert [d["why"] for d in p.names_dropped] == [er.SKIP_IN_FILE, er.SKIP_IN_FILE]
 
-    def test_a_row_already_loaded_does_not_count_as_a_rival_inside_the_file(self):
+    def test_a_row_already_loaded_still_claims_its_name_inside_the_file(self):
         loaded = {("person", "wikidata:Q1")}
         holders = {"ann wagner": [er.Holder(5, "person", "wikidata:Q1")]}
         p = plan([public("Ann Wagner", 1), public("Ann Wagner", 2)], holders, loaded)
         assert p.create == []
-        assert [s["why"] for s in p.skipped] == [er.SKIP_LOADED, er.SKIP_SAME_KIND]
+        assert [s["why"] for s in p.skipped] == [er.SKIP_LOADED, er.SKIP_IN_FILE]
 
 
 def resolves(registry, name):
@@ -426,6 +479,7 @@ class TestMustNotList:
             [
                 own_row(ref="bl:person:formula1:g russell"),
                 Result(scalar=None),
+                Result(rows=[]),  # no same-name copies
                 Result(rows=[]),
             ]
         )
@@ -526,6 +580,14 @@ class Result:
     def scalar_one(self):
         return self._scalar
 
+    def scalars(self):
+        return Scalars([row[0] if isinstance(row, tuple) else row for row in self._rows])
+
+
+class Scalars(list):
+    def all(self):
+        return list(self)
+
 
 class ScriptedSession:
     """Answers ``execute`` from a script, and remembers what it was asked to write."""
@@ -613,9 +675,11 @@ class TestSeedFromCatalog:
     async def test_the_snapshot_asks_only_for_the_files_own_names_and_refs(self, tmp_path):
         session = ScriptedSession()
         await er.seed_from_catalog(session, write_catalog(tmp_path, self.ROWS), batch="b1")
-        names_query, refs_query = (
+        names_query, refs_query, former_query = (
             s.compile(dialect=postgresql.dialect()) for s in session.statements
         )
+        # one read of the rows a promotion touched, not of the whole table's refs
+        assert "entity_metadata ? " in str(former_query)
         asked_names = next(v for v in names_query.params.values() if isinstance(v, list))
         asked_refs = next(v for v in refs_query.params.values() if isinstance(v, list))
         assert asked_names == ["george russell", "georgia", "v hovland", "viktor hovland"]
@@ -626,6 +690,7 @@ class TestSeedFromCatalog:
             [
                 Result(rows=[("georgia", 11, "team", None)]),
                 Result(rows=[]),
+                Result(rows=[]),  # no promoted rows
                 Result(rows=[(900, "person", "wikidata:Q1")]),
                 Result(rowcount=2),
             ]
@@ -658,6 +723,24 @@ class TestSeedFromCatalog:
         assert session.writes() == []
         assert out["rows_skipped_by_reason"][er.SKIP_LOADED] == 1
 
+    async def test_a_row_promoted_since_it_was_loaded_counts_as_loaded(self, tmp_path):
+        """The file knows the entity by the ref it was loaded under. After a
+        promotion that ref sits in ``former_refs``: same entity, already there."""
+        rows = [own("Lexi Stephens", scope="the voice season 30")]
+        ref = rows[0]["ref"]
+        session = ScriptedSession(
+            [
+                Result(rows=[("lexi stephens", 900, "person", "wikidata:Q77")]),
+                Result(rows=[]),  # nobody holds the old ref now
+                Result(rows=[("person", [ref]), ("person", ["bl:person:golf:someone else"])]),
+            ]
+        )
+        out = await er.seed_from_catalog(
+            session, write_catalog(tmp_path, rows), batch="b3", dry_run=False
+        )
+        assert out["entities_to_make"] == 0 and session.writes() == []
+        assert out["rows_skipped_by_reason"] == {er.SKIP_LOADED: 1}
+
     async def test_a_bad_batch_is_refused_before_the_file_is_opened(self, tmp_path):
         with pytest.raises(ValueError):
             await er.seed_from_catalog(
@@ -669,10 +752,16 @@ class TestSeedFromCatalog:
 
 
 def own_row(
-    entity_id=8, ref="bl:person:golf:viktor hovland", metadata=None, kind="person", confidence=0.7
+    entity_id=8,
+    ref="bl:person:golf:viktor hovland",
+    metadata=None,
+    kind="person",
+    confidence=0.7,
+    name="Viktor Hovland",
+    sport_key=None,
 ):
     md = metadata if metadata is not None else {"provisional": True, "loaded_by": "cu13903:b1"}
-    return Result(rows=[(entity_id, kind, ref, md, confidence)])
+    return Result(rows=[(entity_id, kind, ref, md, confidence, name, sport_key)])
 
 
 class TestPromote:
@@ -711,7 +800,7 @@ class TestPromote:
         ] == "refused"
 
     async def test_dry_run_is_the_default_and_only_decides(self):
-        session = ScriptedSession([own_row(), Result(scalar=None), Result(rows=[])])
+        session = ScriptedSession([own_row(), Result(scalar=None), Result(), Result(rows=[])])
         out = await er.promote(
             session, 8, "wikidata:Q56184515", batch="b2", names=["Viktor Hovland", "V. Hovland"]
         )
@@ -725,6 +814,7 @@ class TestPromote:
             [
                 own_row(metadata={"provisional": True, "loaded_by": "cu13903:b1", "scope": "golf"}),
                 Result(scalar=None),
+                Result(rows=[]),  # no same-name copies
                 Result(rows=[("hovland", 60, "place", None)]),  # a place already carries "Hovland"
                 Result(),
                 Result(rowcount=1),
@@ -760,6 +850,7 @@ class TestPromote:
             [
                 own_row(),
                 Result(scalar=None),
+                Result(rows=[]),  # no same-name copies
                 Result(rows=[("viktor hovland", 8, "person", "bl:person:golf:viktor hovland")]),
             ]
         )
@@ -771,6 +862,7 @@ class TestPromote:
             ref="person:golf_pga:viktor hovland",
             metadata={"seed_source": "futures"},
             confidence=0.9,
+            sport_key="golf_pga",
         )
         session = ScriptedSession([seeded, Result(scalar=None), Result(), Result()])
         out = await er.promote(session, 8, "Q1", batch="b2", dry_run=False)
@@ -779,6 +871,35 @@ class TestPromote:
         params = session.writes()[0].compile(dialect=postgresql.dialect()).params
         # so undo can put 0.9 back, not the 0.7 of an entity of our own
         assert params["entity_metadata"]["former_confidence"] == 0.9
+
+    async def test_a_row_with_same_name_copies_in_its_sport_family_waits_for_the_cleanup(self):
+        """``canonicalize_entities`` keeps the LOWEST id of such a group and deletes
+        the rest: a promotion made first could land on a row it then deletes."""
+        copy = own_row(
+            entity_id=40,
+            ref="person:tennis_wta:ana maric",
+            metadata={"seed_source": "events"},
+            name="Ana Maric",
+            sport_key="tennis_wta",
+        )
+        session = ScriptedSession([copy, Result(scalar=None), Result(rows=[(12,), (55,)])])
+        out = await er.promote(session, 40, "Q1", batch="b2", dry_run=False)
+        assert out["status"] == "refused" and out["copies"] == [12, 55]
+        assert "cleanup pass" in out["why"]
+        assert session.writes() == [] and session.commits == 0
+        copies_query = session.statements[2]
+        text = sql(copies_query)
+        assert "entities.canonical_name = " in text and "split_part(lower(coalesce(" in text
+        params = copies_query.compile(dialect=postgresql.dialect()).params
+        # the same family the cleanup pass groups by: the first segment of the sport key
+        assert "tennis" in params.values() and "Ana Maric" in params.values()
+        assert "tennis_wta" not in params.values()
+
+    def test_the_family_rule_is_the_cleanup_passes_own(self):
+        import inspect
+
+        assert "split_part(lower(coalesce(sport_key, '')), '_', 1)" in er._FAMILY_SQL
+        assert '.split("_", 1)[0]' in inspect.getsource(er.promote)
 
     @pytest.mark.parametrize("bad", ["hovland", "", "wikidata:", "bl:person:golf:x"])
     async def test_a_bad_public_id_is_refused_before_any_read(self, bad):
@@ -822,13 +943,15 @@ class TestRemoveBatch:
             "entities_loaded_by_batch": 2,
             "names_added_to_other_entities": 3,
             "promotions_by_batch": 1,
+            "promotions_not_restored": [],
         }
         assert session.writes() == [] and session.commits == 0
 
     async def test_it_reads_the_tag_from_the_metadata_and_the_name_source(self):
         session = ScriptedSession(self.script())
         await er.remove_catalog_batch(session, batch="b1")
-        loaded, promoted, names = (sql(s) for s in session.statements)
+        loaded, promoted, names, ref_holder = (sql(s) for s in session.statements)
+        assert "entities.external_ref = " in ref_holder and "entities.id != " in ref_holder
         assert "entity_metadata ->> " in loaded and "entity_metadata ->> " in promoted
         assert "entity_aliases.source = " in names
         params = [s.compile(dialect=postgresql.dialect()).params for s in session.statements]
@@ -860,6 +983,45 @@ class TestRemoveBatch:
         )
         assert deleted == [900, 901]
 
+    async def test_a_seeded_row_goes_back_without_the_provisional_mark(self):
+        # a seeded athlete never carried the mark: undo must not leave one behind
+        script = [
+            Result(rows=[]),
+            Result(
+                rows=[
+                    (
+                        8,
+                        {
+                            "seed_source": "futures",
+                            "provisional": False,
+                            "former_refs": ["person:golf:tomas varga"],
+                            "former_confidence": 0.9,
+                            "promoted_by": "cu13903:b1",
+                        },
+                    )
+                ]
+            ),
+            Result(scalar=0),
+        ]
+        session = ScriptedSession(script)
+        await er.remove_catalog_batch(session, batch="b1", dry_run=False)
+        params = session.writes()[0].compile(dialect=postgresql.dialect()).params
+        assert params["external_ref"] == "person:golf:tomas varga" and params["confidence"] == 0.9
+        assert params["entity_metadata"] == {"seed_source": "futures", "former_refs": []}
+
+    @pytest.mark.parametrize("dry_run", [True, False])
+    async def test_a_promotion_whose_old_ref_is_taken_is_left_alone_and_reported(self, dry_run):
+        """Another row holding the ref would collide on the unique index and stop
+        the whole undo. That promotion stays, and the result says so."""
+        session = ScriptedSession(self.script() + [Result(scalar=77)])
+        out = await er.remove_catalog_batch(session, batch="b1", dry_run=dry_run)
+        assert out["promotions_not_restored"] == [
+            {"entity_id": 8, "former_ref": "bl:person:golf:viktor hovland", "held_by": 77}
+        ]
+        writes = [sql(s) for s in session.writes()]
+        assert not any(w.startswith("UPDATE entities") for w in writes)
+        assert len(writes) == (0 if dry_run else 2)  # the two deletes still run
+
     async def test_nothing_else_is_ever_deleted(self):
         # an empty batch deletes no entity, and the name delete is pinned to the tag
         session = ScriptedSession([Result(rows=[]), Result(rows=[]), Result(scalar=0)])
@@ -870,6 +1032,126 @@ class TestRemoveBatch:
             and writes[0].startswith("DELETE FROM entity_aliases")
             and "entity_aliases.source = " in writes[0]
         )
+
+
+# ------------------------------------- the person seeds and a promoted person
+
+
+class SeedSession:
+    """What ``_upsert_person`` touches: it records the rows it is asked to add."""
+
+    def __init__(self):
+        self.added = []
+
+    def add(self, obj):
+        obj.id = 100 + len(self.added)
+        self.added.append(obj)
+
+    async def flush(self):
+        return None
+
+
+class TestSeedPromoteSeedAgainUndo:
+    """A promoted athlete's ``person:`` anchor moves to ``former_refs``. The seeds
+    dedup on that anchor, so they must still see it: otherwise the same input
+    seeded again makes a second row for the same person, the name stops
+    resolving, and taking the promotion back collides with the second row."""
+
+    NAME, SPORT = "Tomas Varga", "golf"  # an invented golfer
+    ANCHOR = "person:golf:tomas varga"
+
+    async def seed(self, monkeypatch, registry_refs, former_lists):
+        """One seed run over the same single input, against the given registry state."""
+
+        async def fake_add_alias(session, entity_id, alias, alias_type, **kw):
+            return True
+
+        monkeypatch.setattr(er, "add_alias", fake_add_alias)
+        reader = ScriptedSession(
+            [Result(rows=[(r,) for r in registry_refs]), Result(rows=[(f,) for f in former_lists])]
+        )
+        existing = await er._existing_person_refs(reader)
+        session = SeedSession()
+        created, _ = await er._upsert_person(
+            session,
+            name=self.NAME,
+            sport_id=None,
+            sport_key=self.SPORT,
+            existing_refs=existing,
+            source="seed_persons_futures",
+        )
+        return created, session.added, reader
+
+    async def test_the_reader_returns_current_and_former_anchors(self):
+        reader = ScriptedSession(
+            [
+                Result(rows=[("wikidata:Q9",), ("person:golf:someone",)]),
+                Result(rows=[([self.ANCHOR],), (None,), (["bl:person:golf:x", 7],)]),
+            ]
+        )
+        assert await er._existing_person_refs(reader) == {
+            "wikidata:Q9",
+            "person:golf:someone",
+            self.ANCHOR,
+            "bl:person:golf:x",
+        }
+        former_query = sql(reader.statements[1])
+        assert "entity_metadata ? " in former_query and "entities.kind = " in former_query
+
+    @pytest.mark.parametrize("sport", ["golf", "motorsports"])
+    async def test_one_stable_entity_through_seed_promote_seed_again_and_undo(
+        self, monkeypatch, sport
+    ):
+        self.SPORT, anchor = sport, f"person:{sport}:tomas varga"
+        # 1. the first seed makes the person; the same seed again makes nothing
+        created, added, _ = await self.seed(monkeypatch, [], [])
+        assert created == 1 and added[0].external_ref == anchor
+        entity_id, seeded_metadata = added[0].id, dict(added[0].entity_metadata)
+        created, added, _ = await self.seed(monkeypatch, [anchor], [])
+        assert created == 0 and added == []
+
+        # 2. promote that row to an unused public id
+        promoting = ScriptedSession(
+            [
+                Result(
+                    rows=[(entity_id, "person", anchor, seeded_metadata, 0.9, self.NAME, sport)]
+                ),
+                Result(scalar=None),
+                Result(rows=[]),
+            ]
+        )
+        out = await er.promote(promoting, entity_id, "Q424242", batch="p1", dry_run=False)
+        assert out["status"] == "promoted"
+        update = promoting.writes()[0].compile(dialect=postgresql.dialect()).params
+        promoted_ref, promoted_metadata = update["external_ref"], update["entity_metadata"]
+        assert promoted_ref == "wikidata:Q424242" and promoted_metadata["former_refs"] == [anchor]
+
+        # 3. the SAME seed again, against what the registry now holds: still one row
+        created, added, _ = await self.seed(
+            monkeypatch, [promoted_ref], [promoted_metadata["former_refs"]]
+        )
+        assert created == 0 and added == [], "a second row was made for a promoted person"
+
+        # 4. undo the promotion: the same entity id gets its anchor back
+        undoing = ScriptedSession(
+            [Result(rows=[]), Result(rows=[(entity_id, promoted_metadata)]), Result(scalar=0)]
+        )
+        out = await er.remove_catalog_batch(undoing, batch="p1", dry_run=False)
+        assert out["promotions_by_batch"] == 1 and out["promotions_not_restored"] == []
+        restore = undoing.writes()[0]
+        params = restore.compile(dialect=postgresql.dialect()).params
+        assert sql(restore).startswith("UPDATE entities") and entity_id in params.values()
+        assert params["external_ref"] == anchor and params["confidence"] == 0.9
+        assert params["entity_metadata"] == {**seeded_metadata, "former_refs": []}
+
+        # 5. and the seed after the undo still finds its one row
+        created, added, _ = await self.seed(monkeypatch, [anchor], [[]])
+        assert created == 0 and added == []
+
+    async def test_without_the_former_anchor_the_seed_would_make_a_second_row(self, monkeypatch):
+        # the negative control: this is the state the reader must never report
+        created, added, _ = await self.seed(monkeypatch, ["wikidata:Q424242"], [])
+        assert created == 1 and added[0].external_ref == self.ANCHOR
 
 
 # ----------------------------------------------------------------------- task

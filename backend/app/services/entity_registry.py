@@ -543,7 +543,15 @@ async def _upsert_person(
 
 
 async def _existing_person_refs(session: AsyncSession) -> set[str]:
-    return set(
+    """Every person dedup anchor in use, including the ones a promotion retired.
+
+    ``promote`` moves a person's ``external_ref`` to a public id and keeps the
+    old ``person:<sport_key>:<norm>`` anchor in ``entity_metadata.former_refs``.
+    The seeds dedup on the anchor, so they must see it there too: otherwise a
+    re-run of the same seed makes a second row for the same person, the name
+    stops resolving, and taking the promotion back collides with that row.
+    """
+    refs = set(
         (
             await session.execute(
                 select(Entity.external_ref).where(
@@ -554,6 +562,17 @@ async def _existing_person_refs(session: AsyncSession) -> set[str]:
         .scalars()
         .all()
     )
+    former_lists = (
+        await session.execute(
+            select(Entity.entity_metadata["former_refs"]).where(
+                Entity.kind == KIND_PERSON,
+                Entity.entity_metadata.has_key("former_refs"),  # noqa: W601 (JSONB ?)
+            )
+        )
+    ).scalars()
+    for former in former_lists:
+        refs.update(r for r in former or [] if isinstance(r, str))
+    return refs
 
 
 async def seed_persons_from_events(
@@ -1013,7 +1032,9 @@ def plan_catalog_load(
     the file (never the whole alias table: it does not fit the worker).
 
     The same file planned twice against the state the first load left makes
-    nothing the second time.
+    nothing the second time, whatever the order of its rows: a name two rows of
+    the file share stays blocked on every run, including when one of the two
+    was loaded without it.
     """
     plan = CatalogPlan()
     readable: list[dict[str, Any]] = []
@@ -1036,10 +1057,12 @@ def plan_catalog_load(
         readable.append(row)
 
     # A name two rows of the file share is ambiguous the moment both are loaded.
+    # A row that is ALREADY loaded still claims its names here: on the first run
+    # a shared second name is dropped from the row that loads, so the registry
+    # no longer shows the clash. Leaving loaded rows out would let a retry hand
+    # that name to the row the first run skipped, without anyone ruling on it.
     carriers: dict[str, set[str]] = {}
     for row in readable:
-        if (row["kind"], row["ref"]) in loaded_refs:
-            continue
         for name in _clean_names(row):
             carriers.setdefault(normalize_alias(name), set()).add(row["ref"])
 
@@ -1148,6 +1171,18 @@ async def _registry_snapshot(
         )
         for kind, external_ref in result:
             loaded.add((str(kind), str(external_ref)))
+    if refs:
+        # A promoted row no longer holds the ref the file knows it by: the ref
+        # moved to ``former_refs``. It is still the same entity, already loaded.
+        result = await session.execute(
+            select(Entity.kind, Entity.entity_metadata["former_refs"]).where(
+                Entity.entity_metadata.has_key("former_refs")  # noqa: W601 (JSONB ?)
+            )
+        )
+        for kind, former in result:
+            for ref in former or []:
+                if isinstance(ref, str) and ref in refs:
+                    loaded.add((str(kind), ref))
     return holders, loaded
 
 
@@ -1307,9 +1342,15 @@ async def promote(
     a name the entity already carries is left as it is).
 
     Refused, and nothing written, when the entity is missing, already holds a
-    different public id, or another row already holds this public id. Joining
-    two rows is a separate step (it has to repoint the markets that point at
-    the emptied row) and is not done here.
+    different public id, another row already holds this public id, or the
+    entity still has same-name copies in its sport family (the cleanup pass
+    keeps the lowest id of those, so it must run first). Joining two rows is a
+    separate step (it has to repoint the markets that point at the emptied
+    row) and is not done here.
+
+    The old ref stays an anchor: the person seeds and the catalog loader both
+    read ``former_refs``, so re-running either after a promotion does not make
+    a second row for the same entity.
 
     Returns the decision; with ``dry_run=True`` (the default) it only decides.
     """
@@ -1325,6 +1366,8 @@ async def promote(
                 Entity.external_ref,
                 Entity.entity_metadata,
                 Entity.confidence,
+                Entity.canonical_name,
+                Entity.sport_key,
             ).where(Entity.id == entity_id)
         )
     ).first()
@@ -1335,7 +1378,7 @@ async def promote(
     }
     if row is None:
         return {**result, "status": "not_found"}
-    _, kind, old_ref, metadata, old_confidence = row
+    _, kind, old_ref, metadata, old_confidence, canonical_name, sport_key = row
     metadata = dict(metadata or {})
     if kind not in CATALOG_KINDS:
         return {
@@ -1354,6 +1397,29 @@ async def promote(
     ).scalar_one_or_none()
     if holder is not None:
         return {**result, "status": "conflict", "held_by": int(holder)}
+    # ``canonicalize_entities`` folds same-name copies of one sport family into
+    # the LOWEST id and deletes the rest. Promoting one of those copies before
+    # the fold could put the public id on a row the fold then deletes.
+    family = (sport_key or "").lower().split("_", 1)[0]
+    copies = sorted(
+        int(i)
+        for (i,) in await session.execute(
+            select(Entity.id).where(
+                Entity.kind == kind,
+                Entity.canonical_name == canonical_name,
+                Entity.id != entity_id,
+                func.split_part(func.lower(func.coalesce(Entity.sport_key, "")), "_", 1)
+                == family,
+            )
+        )
+    )
+    if copies:
+        return {
+            **result,
+            "status": "refused",
+            "why": "same-name copies in one sport family: run the cleanup pass first",
+            "copies": copies,
+        }
 
     wanted: list[str] = []
     seen: set[str] = set()
@@ -1434,8 +1500,9 @@ async def remove_catalog_batch(
       deleted (their names go with them);
     * names with ``source`` equal to the tag on entities the batch did NOT make
       (added by ``promote``) are deleted;
-    * entities the batch promoted get their former ref back and are marked
-      provisional again.
+    * entities the batch promoted get their former ref and confidence back and
+      are marked provisional again, unless another row holds that ref by now:
+      those stay promoted and are listed under ``promotions_not_restored``.
 
     Counts only, unless ``dry_run=False``.
     """
@@ -1467,31 +1534,55 @@ async def remove_catalog_batch(
             )
         ).scalar_one()
     )
+    # A promotion is put back only when its former ref is free: a row that took
+    # the ref meanwhile would collide on the unique index and stop the whole undo.
+    restorable: list[tuple[int, dict[str, Any]]] = []
+    not_restored: list[dict[str, Any]] = []
+    for entity_id, metadata in promoted:
+        former = [r for r in metadata.get("former_refs") or [] if isinstance(r, str)]
+        taken_by = None
+        if former:
+            taken_by = (
+                await session.execute(
+                    select(Entity.id).where(
+                        Entity.external_ref == former[-1], Entity.id != entity_id
+                    )
+                )
+            ).scalar_one_or_none()
+        if taken_by is None:
+            restorable.append((entity_id, metadata))
+        else:
+            not_restored.append(
+                {"entity_id": entity_id, "former_ref": former[-1], "held_by": int(taken_by)}
+            )
     result: dict[str, Any] = {
         "batch": tag,
         "dry_run": dry_run,
         "entities_loaded_by_batch": len(loaded_ids),
         "names_added_to_other_entities": stray_names,
         "promotions_by_batch": len(promoted),
+        "promotions_not_restored": not_restored,
     }
     if dry_run:
         return result
-    for entity_id, metadata in promoted:
+    for entity_id, metadata in restorable:
         former = [r for r in metadata.get("former_refs") or [] if isinstance(r, str)]
         restored = former.pop() if former else None
         metadata.pop("promoted_by", None)
         confidence = metadata.pop("former_confidence", None)
+        metadata["former_refs"] = former
+        if restored and restored.startswith("bl:"):
+            metadata["provisional"] = True
+        else:
+            # a seeded row never carried the mark before it was promoted
+            metadata.pop("provisional", None)
         await session.execute(
             update(Entity)
             .where(Entity.id == entity_id)
             .values(
                 external_ref=restored,
                 confidence=_OWN_CONFIDENCE[0] if confidence is None else confidence,
-                entity_metadata={
-                    **metadata,
-                    "provisional": True,
-                    "former_refs": former,
-                },
+                entity_metadata=metadata,
             )
         )
     await session.execute(
