@@ -26,12 +26,14 @@ const initial = flags.IS_REACT_ACT_ENVIRONMENT;
 const host = document.createElement("div");
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
+  jest.useFakeTimers({ now: Date.UTC(2030, 0, 1) });
   flags.IS_REACT_ACT_ENVIRONMENT = true;
   root = createRoot(host);
 });
 afterEach(() => {
   act(() => root.unmount());
   flags.IS_REACT_ACT_ENVIRONMENT = initial;
+  jest.useRealTimers();
 });
 
 function sort(column: number) {
