@@ -1,6 +1,6 @@
 {
- "made_at_utc": "2026-12-25T17:11:55Z",
- "made_from_commit": "0999b60f406e8d6a1ef79a96712205084221243e",
+ "made_at_utc": "2026-12-25T18:59:21Z",
+ "made_from_commit": "02039ab1cc5a8eb6cb0a67a2f26782cbe5c0d98e",
  "flags": {
   "include_model_typed": false,
   "include_bracket_ties": false
@@ -15,34 +15,34 @@
   "not exported: linked by rule, brackets dropped": 24,
   "not exported: our own entity, look-up pending": 7112,
   "wave 1: linked by narrow fit": 2252,
-  "wave 1: linked by rule": 72602,
+  "wave 1: linked by rule": 71900,
   "wave 1: our own entity, looked up": 2182,
   "wave 2: our own entity, looked up": 683
  },
  "files": {
   "cu13903_catalog_wave1.jsonl.gz": {
-   "sha256": "46b03602e567c95d328686c04e18395eaefbb10838f7c9a86dec2e0a0060bbcc",
-   "entities": 7874,
+   "sha256": "498580543d6dbabb9b9bd827e31307f003379059d0be6e1ef1528a7e1a442e15",
+   "entities": 7844,
    "by_kind": {
-    "person": 5161,
+    "person": 5147,
     "team": 1173,
-    "creative_work": 525,
-    "place": 477,
-    "organisation": 443,
+    "creative_work": 517,
+    "place": 471,
+    "organisation": 442,
     "competition": 55,
-    "event_concept": 40
+    "event_concept": 39
    },
-   "public_items": 7322,
+   "public_items": 7292,
    "our_own": 552,
-   "names": 9269
+   "names": 9215
   },
   "cu13903_links_wave1.jsonl.gz": {
-   "sha256": "29af4fc8d922387df5da2fb22baaf5a9a0949490b563f0b188109105468a557d",
-   "links": 77036,
-   "markets": 21286,
-   "entities": 7874,
+   "sha256": "756daf41809146680b51de42e7731373db8cabf2769965253354a3d677c59d0c",
+   "links": 76334,
+   "markets": 21152,
+   "entities": 7844,
    "by_how": {
-    "linked by rule": 72602,
+    "linked by rule": 71900,
     "linked by narrow fit": 2252,
     "our own entity, looked up": 2182
    }
@@ -72,17 +72,17 @@
  },
  "what_the_loader_would_take_of_wave_1": {
   "against": "an empty registry (an upper bound: production already holds names)",
-  "rows_read": 7874,
-  "entities_to_make": 7710,
-  "names_to_make": 8557,
+  "rows_read": 7844,
+  "entities_to_make": 7681,
+  "names_to_make": 8512,
   "rows_skipped_by_reason": {
-   "name_shared_inside_the_file": 164
+   "name_shared_inside_the_file": 163
   },
   "names_dropped_by_reason": {
-   "name_shared_inside_the_file": 23
+   "name_shared_inside_the_file": 22
   },
-  "links_whose_entity_would_be_made": 75520,
-  "links_whose_entity_would_not_be_made": 1516,
-  "markets_with_a_link_whose_entity_would_be_made": 21156
+  "links_whose_entity_would_be_made": 74825,
+  "links_whose_entity_would_not_be_made": 1509,
+  "markets_with_a_link_whose_entity_would_be_made": 20969
  }
 }

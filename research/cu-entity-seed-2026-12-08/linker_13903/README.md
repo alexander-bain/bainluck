@@ -391,3 +391,52 @@ same kind already carries is skipped until that row is promoted to the public id
 `export/` holds a preview made from this commit's dry run. It is not the file to load: the
 rules are not frozen. The files for `backend/data/entities/` are generated again from the
 frozen commit.
+
+
+## Round 4 (Dec 25): the plain rule tightened from the practice sheet, and a fresh holdout
+
+The sealed shot came back 390 of 400 (97.50%), short by two; all ten misses were plain-rule
+links to a public item. No sealed row was read. `link.py` was tightened from the eight rows
+graded wrong on the practice sheet (`grade_sheet_plain_rule`, graded at `bcad8bdf59`).
+
+Most of those misses come from a surface the Dec 8 resolver learned wrongly ("NG" as a
+country, from natural-gas markets), so backing from the same field cannot tell them apart.
+`refuse()` therefore declines whole classes after the plain rule has found its one item:
+
+| the graded miss | the refusal | links it removes, full roster |
+|---|---|---|
+| NG, PRI | 2 to 3 capitals tied to a place, bar a short list (US, UK, EU, ...) | 128 |
+| (same class) | a title name the title itself writes in brackets as a code | 35 |
+| Rain | one ordinary word, lower-case in 3+ roster titles, tied to a place | 45 |
+| Charlotte | a professional side in a college market | 281 |
+| (same class) | the men's side in a women's market or the reverse | 96 |
+| Justin McBride | an athlete whose own years end 8+ years before the market | 7 |
+| (same class) | by birth year: over 26 in a college market, over 27 in a draft or rookie market, 45+ in six playing sports; never where the title or the item speaks of coaching | 65 |
+| Best Production Design | an award whose own name carries a word the title lacks | 18 |
+| J.M.W. Turner, Billie Eilish | an unquoted title name written like a person's, tied to a work | 17 |
+| (same class) | a work of another medium than the one the title names | 10 |
+
+The eight rows named the classes. The wording of each refusal was checked for over-reach
+against the half of the non-sealed roster that the new holdout does NOT draw from; two
+refusals (draft or rookie age; another medium) extend a graded class to cases seen there.
+A refusal for a place in another state than the title names was tried and taken back out: it
+was not a graded class and it over-reached.
+
+Regressions, all four graded sheets replayed (`check_against_grades.py`,
+`check_against_model_typed_grades.py` with and without `--v2`,
+`check_against_plain_rule_grades.py`): no right row changed. Plain-rule sheet: all 392 right
+rows tied to the same item, all 8 wrong rows now left alone. First sheet: 96 linked and 201
+minted unchanged. Model-typed sheets: 264 and 295 as graded.
+
+Coverage, reported apart from precision: distinct links 84,855 -> 84,153 (702 fewer, all
+plain rule; 132 markets lose their only link); names linked by rule 72,242 of 144,745;
+markets with a link 21,300 of 28,830. A refused name is left for a model or a person, not
+tied to something else. The refused team or athlete still counts as a known member when a
+list is typed, so narrow fit (2,252) and our own entities (2,865 looked up) are unchanged.
+
+`export/` is regenerated from these rules: wave 1 is 7,844 entities and 76,334 links; against
+an empty registry the product planner takes 7,681 entities and 74,825 links.
+
+The holdout: `HOLDOUT-300.md`. 300 markets, 978 ties, a blind sheet of 400, frozen in
+`HOLDOUT-300-FREEZE.json`. `SEALED-300-FREEZE.json` is history: it pins the rules the sealed
+shot measured.
