@@ -7,12 +7,14 @@ for a name. Missing art must not affect row order, admission or links.
 import re
 from collections import Counter
 
+from app.utils.discover_image_policy import _fold_ascii
 from app.utils.discover_milestones import _HOSTS
 from app.utils.film_poster_art import lookup_award_poster_art
 
 # ESPN paths from uxp176_playoffs_ncaab_control and uxp175_playoffs_epl_stale.
 # Require the venue's suffix AND the full label. Miami (OH) is a different school.
 _SCHOOLS = {
+    ("CONN", "UConn"): "/i/teamlogos/ncaa/500/41.png",
     ("UCLA", "UCLA"): "/i/teamlogos/ncaa/500/26.png",
     ("SJU", "St. John's"): "/i/teamlogos/ncaa/500/2599.png",
     ("MIA", "Miami (FL)"): "/i/teamlogos/ncaa/500/2390.png",
@@ -34,6 +36,11 @@ _CRESTS = {
     "KXUCLROUND": _CLUBS,
 }
 _PLAYERS = {
+    ("nba", "VWEMBANYAMA1"): "Victor Wembanyama",
+    ("nba", "LDONCIC77"): "Luka Dončić",
+    ("nba", "GANTETOKOUNMPO7"): "Giannis Antetokounmpo",
+    ("nba", "JTATUM0"): "Jayson Tatum",
+    ("nba", "SGILGEOUSALEXANDER2"): "Shai Gilgeous-Alexander",
     ("nba", "KTOWNS32"): "Karl-Anthony Towns",
     ("nhl", "MCELEBRINI71"): "Macklin Celebrini",
     ("nhl", "LDRAISAITL29"): "Leon Draisaitl",
@@ -44,7 +51,7 @@ _PLAYERS = {
 def _portrait(league, code, name, register):
     if _PLAYERS.get((league, code)) != name:
         return None
-    alias = name.lower().replace("-", " ")
+    alias = _fold_ascii(name)
     entry = register.get("key:" + alias.replace(" ", "-") + "-" + league)
     if (
         not entry
@@ -85,15 +92,25 @@ def _field_mark(row, fields, register):
     if len(codes) != 1:
         return None
     code = codes.pop()
-    if series == {"KXNBAALLSTARS", "KXNBAASSTARTERS"}:
+    if series in (
+        {"KXNBAALLSTARS", "KXNBAASSTARTERS"},
+        {"KXNBAAWARDFIN", "KXNBA1STTEAM"},
+    ):
         return _portrait("nba", code, row["name"], register)
-    if len(series) == 1:
+    if series == {"KXUCLROUND", "KXUCLTOP8"}:
+        crests = _CLUBS
+    elif series == {"KXNCAAMBBIGEASTQUAL", "KXNCAAMBCONF1SEED"}:
+        crests = _SCHOOLS
+    elif len(series) == 1:
         family = series.pop()
         if family in {"KXNHLSEASONPPTS", "KXNHLSEASONGOALS"}:
             return _portrait("nhl", code, row["name"], register)
-        path = _CRESTS.get(family, {}).get((code, row["name"]))
-        if path:
-            return {"kind": "crest", "url": "https://a.espncdn.com" + path}
+        crests = _CRESTS.get(family, {})
+    else:
+        return None
+    path = crests.get((code, row["name"]))
+    if path:
+        return {"kind": "crest", "url": "https://a.espncdn.com" + path}
     return None
 
 

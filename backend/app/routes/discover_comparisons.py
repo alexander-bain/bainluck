@@ -19,6 +19,7 @@ from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_comparison_marks import add_comparison_marks
 from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_image_policy import _load_verified_register
+from app.utils.discover_joint_fields import FIELD_PATTERN, build_field_comparisons
 from app.utils.discover_kalshi_ranks import (
     MIN_ROWS,
     RANK_PATTERN,
@@ -35,6 +36,7 @@ from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
 router = APIRouter()
 _MAX_QUOTES = 8192
 _MAX_MILESTONES = 1536
+_MAX_FIELDS = 512
 _MAX_CARDS = 12
 _SHELF_SIZE = 16
 
@@ -49,6 +51,7 @@ def _quotes(
     college: bool = False,
     ranks_only: bool = False,
     milestones_only: bool = False,
+    fields_only: bool = False,
 ):
     # One snapshot. Never limit a parent's outcomes, select a representative
     # group_id or collapse venue contracts that share a canonical market key.
@@ -121,6 +124,13 @@ def _quotes(
             Market.mutually_exclusive.is_(False),
             Market.external_id.regexp_match(MILESTONE_PATTERN),
         )
+    if fields_only:
+        wanted = and_(
+            Market.source == "kalshi",
+            Market.market_type == "field",
+            Market.mutually_exclusive.is_(False),
+            Market.external_id.regexp_match(FIELD_PATTERN),
+        )
     query = (
         select(
             Market.id,
@@ -174,6 +184,8 @@ def _quotes(
             )
         )
         query = query.where(Market.id.in_(viable))
+    if fields_only:
+        return query.limit(_MAX_FIELDS + 1)
     return query.limit((_MAX_MILESTONES if milestones_only else _MAX_QUOTES) + 1)
 
 
@@ -291,6 +303,7 @@ def _cards(
     include_college: bool = False,
     rank_quotes=(),
     milestone_quotes=(),
+    field_quotes=(),
 ) -> list[dict]:
     if len(quotes) > _MAX_QUOTES:
         # A partial result could omit a favorite or make a crossed curve look valid.
@@ -369,6 +382,7 @@ def _cards(
     for batch, limit, build in (
         (rank_quotes, _MAX_QUOTES, build_kalshi_ranks),
         (milestone_quotes, _MAX_MILESTONES, build_milestones),
+        (field_quotes, _MAX_FIELDS, build_field_comparisons),
     ):
         if batch and len(batch) <= limit:
             fields = _parents(batch)
@@ -393,6 +407,7 @@ async def discover_comparisons(
     college: bool = False,
     ranks: bool = False,
     milestones: bool = False,
+    fields: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -422,6 +437,7 @@ async def discover_comparisons(
     quotes = result.mappings().all()
     rank_quotes = []
     milestone_quotes = []
+    field_quotes = []
     if (
         ranks
         and include_college
@@ -434,12 +450,16 @@ async def discover_comparisons(
         if milestones:
             extra = await db.execute(_quotes(datetime.now(UTC), milestones_only=True))
             milestone_quotes = extra.mappings().all()
+            if fields:
+                matched = await db.execute(_quotes(datetime.now(UTC), fields_only=True))
+                field_quotes = matched.mappings().all()
     now = datetime.now(UTC)
     cards = _cards(
         quotes,
         now,
         rank_quotes=rank_quotes,
         milestone_quotes=milestone_quotes,
+        field_quotes=field_quotes,
         include_awards=include_awards,
         include_seasons=include_seasons,
         include_football=include_football,

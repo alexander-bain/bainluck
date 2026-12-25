@@ -9,6 +9,9 @@
 .ranks.illustrated th:first-child {
   width: 41%;
 }
+.ranks.pair th:first-child {
+  width: 48%;
+}
 .contender {
   display: flex;
   align-items: center;
@@ -31,6 +34,9 @@
 }
 @container (max-width: 103px) {
   .contender img { display: none; }
+}
+@container (max-width: 135px) {
+  .ranks.pair .contender img { display: none; }
 }
 .ranks tbody td a {
   min-height: 44px;

@@ -169,6 +169,45 @@ def _ordered(legs):
     )
 
 
+def _field_rows(pools, now, *, relation):
+    """Every column needs the same contender. Only nested events imply an order."""
+    if relation not in ("nested", "exclusive", "separate"):
+        raise ValueError("Unknown field relation")
+    rows = []
+    for code in set.intersection(*(set(p) for p in pools)):
+        legs = [p[code] for p in pools]
+        name = legs[0]["name"]
+        if key(name) in {
+            "other",
+            "others",
+            "any other",
+            "field",
+            "the field",
+            "none",
+            "yes",
+            "no",
+            "someone else",
+            "anyone else",
+            "none of the above",
+        }:
+            continue
+        if any(
+            any(k in o for o in legs)
+            and (not legs[0].get(k) or any(o.get(k) != legs[0][k] for o in legs))
+            for k in ("name", "entity_id", "subject_id", "artist")
+        ):
+            continue
+        if not all(_book(o, now) for o in legs):
+            continue
+        if relation == "exclusive":
+            if sum(o["current_probability"] for o in legs) > 1 + 1e-12:
+                continue
+        elif relation == "nested" and not _ordered(legs):
+            continue
+        rows.append((text(name), legs, None))
+    return rows
+
+
 def _fields(items, now):
     for section, title, subject, month, columns in _FIELDS:
         election = subject == "Department"
@@ -208,41 +247,9 @@ def _fields(items, now):
                 pools = _index(group, codes, now)
                 if not pools:
                     continue
-                rows = []
-                for code in set.intersection(*(set(p) for p in pools)):
-                    legs = [p[code] for p in pools]
-                    name = legs[0]["name"]
-                    if key(name) in {
-                        "other",
-                        "others",
-                        "any other",
-                        "field",
-                        "the field",
-                        "none",
-                        "yes",
-                        "no",
-                        "someone else",
-                        "anyone else",
-                        "none of the above",
-                    }:
-                        continue
-                    if any(
-                        any(k in o for o in legs)
-                        and (
-                            not legs[0].get(k)
-                            or any(o.get(k) != legs[0][k] for o in legs)
-                        )
-                        for k in ("name", "entity_id", "subject_id", "artist")
-                    ):
-                        continue
-                    if not all(_book(o, now) for o in legs):
-                        continue
-                    if election:
-                        if sum(o["current_probability"] for o in legs) > 1 + 1e-12:
-                            continue
-                    elif not _ordered(legs):
-                        continue
-                    rows.append((text(name), legs, None))
+                rows = _field_rows(
+                    pools, now, relation="exclusive" if election else "nested"
+                )
                 period = (
                     str(year)
                     if not section.startswith("Season")
@@ -402,11 +409,7 @@ def _field_highs(entries, fields):
     return highs
 
 
-def build_milestones(rows: Iterable[Record], *, as_of: datetime) -> list[dict]:
-    """One complete direct table per topic. A stale cell removes the whole row."""
-    now = instant(as_of)
-    if not now:
-        raise ValueError("as_of must include a time zone")
+def _eligible(rows, now, pattern):
     inputs = [
         (scope, m)
         for m, _, scope in markets(rows, now)
@@ -415,18 +418,21 @@ def build_milestones(rows: Iterable[Record], *, as_of: datetime) -> list[dict]:
         and text(m.get("name"))
         and text(m.get("external_id"))
         and text(m["external_id"]) == m["external_id"]
-        and re.match(MILESTONE_PATTERN, m["external_id"])
+        and re.match(pattern, m["external_id"])
     ]
     tickers = Counter(m["external_id"] for _, m in inputs)
     outcomes = Counter(identifier(o) for _, m in inputs for o in m["outcomes"])
-    items = [
+    return [
         (scope, m)
         for scope, m in inputs
         if tickers[m["external_id"]] == 1
         and all(outcomes[identifier(o)] == 1 for o in m["outcomes"])
     ]
+
+
+def _tables(groups):
     choices = {}
-    for board, parents, entries, fields in [*_fields(items, now), *_counts(items, now)]:
+    for board, parents, entries, fields in groups:
         if len(entries) < MIN_ROWS:
             continue
         entries.sort(
@@ -483,3 +489,12 @@ def build_milestones(rows: Iterable[Record], *, as_of: datetime) -> list[dict]:
         (c for _, c in choices.values()),
         key=lambda c: (c["expires_at"], c["title"], c["market_ids"]),
     )
+
+
+def build_milestones(rows: Iterable[Record], *, as_of: datetime) -> list[dict]:
+    """One complete direct table per topic. A stale cell removes the whole row."""
+    now = instant(as_of)
+    if not now:
+        raise ValueError("as_of must include a time zone")
+    items = _eligible(rows, now, MILESTONE_PATTERN)
+    return _tables([*_fields(items, now), *_counts(items, now)])
