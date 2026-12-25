@@ -24,9 +24,12 @@ type Podium = Base & {
   kind: "podium";
   title: string;
   market_ids: string[];
-  field_highs?: number[];
+  field_highs?: (number | null)[];
   rows: { name: string; logo_url?: string; outcome_ids: string[]; probabilities: number[] }[];
-};
+} & (
+  | { rank_type?: "place" | "team"; columns?: number[] }
+  | { rank_type: "top"; columns: [5, 10] | [5, 25] | [5, 10, 25] }
+);
 type OpeningWeekend = Base & {
   kind: "opening_weekend";
   period: string;
@@ -55,19 +58,28 @@ const month = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric",
 
 function RankTable({ card }: { card: Podium }) {
   const [column, setColumn] = useState(0);
-  // Stable ties keep the server's first-place order, even after switching ranks.
+  const top = card.rank_type === "top";
+  const team = card.rank_type === "team";
+  function label(i: number, spoken = false) {
+    if (card.rank_type === "top") return "Top " + card.columns[i];
+    if (team) return ["1st team", "2nd team", "3rd team"][i];
+    return (spoken ? "rank " : "#") + (i + 1);
+  }
+  // Stable ties keep the server order, even after switching ranks.
   const rows = column === 0 ? card.rows
     : [...card.rows].sort((a, b) => b.probabilities[column] - a.probabilities[column]);
 
-  // Rows are selected by first-place chance. The highest price for another
-  // position might be outside the table. Older responses get neutral cells.
+  // Null keeps a column neutral when the best quote isn't a complete row.
   const highs = card.field_highs ?? [];
   const outside = highs.flatMap((high, i) =>
-    high > 0 && card.rows.every(row => row.probabilities[i] < high)
-      ? [`#${i + 1} at ${formatProbabilityPercent(high)}`] : []
+    high != null && high > 0 && card.rows.every(row => row.probabilities[i] < high)
+      ? [`${label(i)} at ${formatProbabilityPercent(high)}`] : []
   );
   const table = (
-    <table className={styles.table + " " + podium.ranks} aria-label="Chance of finishing in each position">
+    <table className={styles.table + " " + podium.ranks} aria-label={
+      top ? "Chance of finishing inside each cutoff" : team ? "Chance of making each team"
+        : "Chance of finishing in each position"
+    }>
       {outside.length > 0 && (
         <caption>{outside.length === 1 ? "Top chance" : "Top chances"} outside the table · {outside.join(" · ")}</caption>
       )}
@@ -76,8 +88,8 @@ function RankTable({ card }: { card: Podium }) {
           <th scope="col">Contender</th>
           {card.market_ids.map((id, index) => (
             <th scope="col" key={id} aria-sort={index === column ? "descending" : undefined}>
-              <Link prefetch={false} href={`/futures/${id}`} aria-label={`Open market for rank ${index + 1}`}>
-                #{index + 1} <ArrowUpRight size={13} aria-hidden />
+              <Link prefetch={false} href={`/futures/${id}`} aria-label={`Open market for ${label(index, true)}`}>
+                {team ? <span style={{ maxWidth: "4em" }}>{label(index)}</span> : label(index)} <ArrowUpRight size={13} aria-hidden />
               </Link>
             </th>
           ))}
@@ -107,7 +119,7 @@ function RankTable({ card }: { card: Podium }) {
                 <Link
                   href={`/futures/${card.market_ids[index]}`}
                   prefetch={false}
-                  aria-label={`${row.name}, rank ${index + 1}, ${formatProbabilityPercent(p)}` +
+                  aria-label={`${row.name}, ${label(index, true)}, ${formatProbabilityPercent(p)}` +
                     (p > 0 && p === highs[index] ? ", highest chance" : "")}
                   className={p > 0 && p === highs[index] ? styles.leader : undefined}
                 >
@@ -129,7 +141,7 @@ function RankTable({ card }: { card: Podium }) {
         <span className="sr-only">Sort contenders by finish</span>
         <select value={column} onChange={event => setColumn(Number(event.currentTarget.value))}>
           {card.market_ids.map((id, index) => (
-            <option key={id} value={index}>Sort by #{index + 1} chance</option>
+            <option key={id} value={index}>Sort by {label(index)} chance</option>
           ))}
         </select>
         <ChevronDown aria-hidden size={17} />
@@ -280,6 +292,14 @@ function LadderChart({ card }: { card: Ladder }) {
 
 function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
   if (card.kind === "podium") {
+    if (card.rank_type) {
+      const section = card.rank_type === "top" ? "Rank cutoffs"
+        : card.rank_type === "team" ? "Team selections" : "Podium";
+      const detail = card.rank_type === "top"
+        ? `Top 5 is part of Top ${card.columns[1]}. Only contenders with quotes at every cutoff are shown.`
+        : "Only contenders with quotes in all three columns are shown.";
+      return { Icon: ListOrdered, section, title: card.title, detail };
+    }
     return { Icon: ListOrdered, section: "Podium", title: card.title,
       detail: "Contenders selected by #1 chance" };
   }
@@ -338,7 +358,7 @@ export function ComparisonCard({ card }: { card: Comparison }) {
         <span><Icon size={16} aria-hidden />{section}</span>
         {card.source === "kalshi" ? "Kalshi" : "Polymarket"}
       </div>
-      <h3>{title}</h3>
+      <h3 style={card.kind === "podium" && card.rank_type ? { textWrap: "balance" } : undefined}>{title}</h3>
       <p className={styles.detail}>{detail}</p>
       {card.kind === "shared_ladder" && card.method === "peak_quoted_bin" && card.score_lines?.length ? (
         <ScoreLines rows={card.rows} lines={card.score_lines} renderFooter={renderFooter}>
