@@ -57,4 +57,17 @@ describe("#14221 Decision 530: A and #14346 Decision 548: A — Your Interests s
       expect(modelsSource).toContain(`case ${level.toLowerCase()} = ${stored}`);
     }
   });
+
+  it("opens the first five leagues without the ones turned down (#14346) or not promoted (#14727)", () => {
+    const leagues = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../ios/Bain Luck/Bain Luck/Utilities/SportsLeagueVisibility14338.swift"
+      ),
+      "utf8"
+    );
+    expect(leagues).toMatch(
+      /promotedGroups\s+\.filter \{ !isTurnedDownSport\(leagueKey: \$0\.leagueKey, sportAffinities: sportAffinities\) \}\s+\.prefix\(defaultOpenLeagueCapWhenNoSignal\)/
+    );
+  });
 });
