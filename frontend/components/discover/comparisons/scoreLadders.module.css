@@ -1,0 +1,121 @@
+.ladders {
+  margin-bottom: 14px;
+  color: var(--kit-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.control {
+  display: flex;
+  flex-direction: column;
+  text-align: center;
+  font-size: 14px;
+}
+
+.control strong, .name strong { color: var(--kit-accent); }
+
+.stops {
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  height: 44px;
+  margin-bottom: -44px;
+  background: linear-gradient(var(--surface-border), var(--surface-border)) center / 95% 2px no-repeat;
+  pointer-events: none;
+}
+
+.stops span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--kit-secondary);
+}
+
+.control input {
+  position: relative;
+  margin-block: 0;
+  touch-action: pan-y;
+  appearance: none;
+  min-width: 0;
+  height: 44px;
+  cursor: pointer;
+  background: transparent;
+}
+
+.control input::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--kit-accent);
+}
+
+.control input::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: var(--kit-accent);
+}
+
+.control input:focus-visible {
+  outline: 2px solid var(--kit-accent);
+  outline-offset: 1px;
+}
+
+.axis, .ladders p {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--kit-secondary);
+}
+
+.axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: -8px;
+  margin-bottom: 6px;
+}
+
+.axis span:first-child { transform: translateX(-50%); }
+.axis span:last-child { transform: translateX(50%); }
+
+.ladders li { border-top: 1px solid var(--surface-border); }
+.ladders a { display: block; padding: 9px 0 12px; }
+.ladders a:hover .name { color: var(--kit-accent); }
+
+.name {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.name svg { display: inline; }
+.name strong { font-size: 17px; white-space: nowrap; }
+
+.chart {
+  display: flex;
+  height: 44px;
+  margin-top: 5px;
+}
+
+.chart > span {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  margin-inline: 2px;
+  background: var(--kit-track);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.chart > span > span {
+  width: 100%;
+  background: var(--kit-secondary);
+  opacity: .55;
+}
+
+.chart > span[data-selected="true"] { outline: 1px solid var(--kit-accent); }
+.chart > span[data-selected="true"] > span { background: var(--kit-accent); opacity: 1; }
