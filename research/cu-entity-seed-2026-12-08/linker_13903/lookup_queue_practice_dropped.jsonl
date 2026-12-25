@@ -1,0 +1,163 @@
+{"name": "BO1", "reason": "a best-of series length", "practice_markets": [72750492, 72790315]}
+{"name": "BO5", "reason": "a best-of series length", "practice_markets": [72782388]}
+{"name": "Chicago C", "reason": "a city with a team's initial: for the team short-name rule, not a look-up", "practice_markets": [27558448]}
+{"name": "Chicago WS", "reason": "a city with a team's initial: for the team short-name rule, not a look-up", "practice_markets": [27558448]}
+{"name": "Los Angeles A", "reason": "a city with a team's initial: for the team short-name rule, not a look-up", "practice_markets": [27558448]}
+{"name": "Los Angeles C", "reason": "a city with a team's initial: for the team short-name rule, not a look-up", "practice_markets": [60775183]}
+{"name": "Los Angeles D", "reason": "a city with a team's initial: for the team short-name rule, not a look-up", "practice_markets": [27558448]}
+{"name": "Los Angeles R", "reason": "a city with a team's initial: for the team short-name rule, not a look-up", "practice_markets": [60775183]}
+{"name": "New York J", "reason": "a city with a team's initial: for the team short-name rule, not a look-up", "practice_markets": [60775183]}
+{"name": "New York M", "reason": "a city with a team's initial: for the team short-name rule, not a look-up", "practice_markets": [27558448]}
+{"name": "New York Y", "reason": "a city with a team's initial: for the team short-name rule, not a look-up", "practice_markets": [27558448]}
+{"name": "Rank 11 to 15", "reason": "a number, range or date threshold", "practice_markets": [67804406]}
+{"name": "Rank 16 to 20", "reason": "a number, range or date threshold", "practice_markets": [67804406]}
+{"name": "Rank 21 to 30", "reason": "a number, range or date threshold", "practice_markets": [67804406]}
+{"name": "Rank 31 to 40", "reason": "a number, range or date threshold", "practice_markets": [67804406]}
+{"name": "Rank 41 to 50", "reason": "a number, range or date threshold", "practice_markets": [67804406]}
+{"name": "Rank 51 to 74", "reason": "a number, range or date threshold", "practice_markets": [67804406]}
+{"name": "Rank 75 to 100", "reason": "a number, range or date threshold", "practice_markets": [67804406]}
+{"name": "Orquesta", "reason": "a piece of an option that is taken apart whole", "practice_markets": [70208633]}
+{"name": "Pais Portatil - Ruben Blades, Roberto Delgado", "reason": "a piece of an option that is taken apart whole", "practice_markets": [70208633]}
+{"name": "Death at Camp Miasma", "reason": "a piece of an option the catalog already has whole", "practice_markets": [58492236]}
+{"name": "Sense", "reason": "a piece of an option the catalog already has whole", "practice_markets": [6173044]}
+{"name": "Sensibility", "reason": "a piece of an option the catalog already has whole", "practice_markets": [6173044]}
+{"name": "Teenage Sex", "reason": "a piece of an option the catalog already has whole", "practice_markets": [58492236]}
+{"name": "Next James Bond film", "reason": "a ranking phrase from the title", "practice_markets": [108237, 108261]}
+{"name": "Third-Best Chinese", "reason": "a ranking phrase from the title", "practice_markets": [61329157]}
+{"name": "Third-best Text Arena Math", "reason": "a ranking phrase from the title", "practice_markets": [63617285]}
+{"name": "Searched Actors on Google", "reason": "a search-trend list header", "practice_markets": [60634622]}
+{"name": "Searched Athletes", "reason": "a search-trend list header", "practice_markets": [61384775]}
+{"name": "Searched Movies", "reason": "a search-trend list header", "practice_markets": [65527502]}
+{"name": "Searched People on Google", "reason": "a search-trend list header", "practice_markets": [60634618]}
+{"name": "Fighter B", "reason": "a stand-in option (\"Fighter B\")", "practice_markets": [114173]}
+{"name": "Fighter C", "reason": "a stand-in option (\"Fighter B\")", "practice_markets": [114173]}
+{"name": "Fighter D", "reason": "a stand-in option (\"Fighter B\")", "practice_markets": [114173]}
+{"name": "Fighter E", "reason": "a stand-in option (\"Fighter B\")", "practice_markets": [114173]}
+{"name": "Fighter F", "reason": "a stand-in option (\"Fighter B\")", "practice_markets": [114173]}
+{"name": "Fighter G", "reason": "a stand-in option (\"Fighter B\")", "practice_markets": [114173]}
+{"name": "MRVL", "reason": "a ticker in brackets: the ticker rule ties it when the catalog has the company", "practice_markets": [71609185]}
+{"name": "SPX", "reason": "a ticker in brackets: the ticker rule ties it when the catalog has the company", "practice_markets": [114285]}
+{"name": "Actor", "reason": "a word the market uses about itself", "practice_markets": [108261]}
+{"name": "Ad", "reason": "a word the market uses about itself", "practice_markets": [69998064]}
+{"name": "AI", "reason": "a word the market uses about itself", "practice_markets": [67804421]}
+{"name": "Album", "reason": "a word the market uses about itself", "practice_markets": [52755801, 58495138]}
+{"name": "Any Other Score", "reason": "a word the market uses about itself", "practice_markets": [71324991, 72286840, 72462048]}
+{"name": "Artist", "reason": "a word the market uses about itself", "practice_markets": [108237]}
+{"name": "Both Teams", "reason": "a word the market uses about itself", "practice_markets": [72070903]}
+{"name": "Box Office", "reason": "a word the market uses about itself", "practice_markets": [71190409]}
+{"name": "Closing", "reason": "a word the market uses about itself", "practice_markets": [70732877]}
+{"name": "Co-Winners", "reason": "a word the market uses about itself", "practice_markets": [412]}
+{"name": "Comedy", "reason": "a word the market uses about itself", "practice_markets": [70868762]}
+{"name": "Company", "reason": "a word the market uses about itself", "practice_markets": [61329157]}
+{"name": "Conference Tournament Champion", "reason": "a word the market uses about itself", "practice_markets": [59164894]}
+{"name": "Corners", "reason": "a word the market uses about itself", "practice_markets": [70202961]}
+{"name": "Date", "reason": "a word the market uses about itself", "practice_markets": [12572082]}
+{"name": "Dividend", "reason": "a word the market uses about itself", "practice_markets": [67804421]}
+{"name": "Divisional", "reason": "a word the market uses about itself", "practice_markets": [60087225]}
+{"name": "Exam", "reason": "a word the market uses about itself", "practice_markets": [56916361]}
+{"name": "Governing", "reason": "a word the market uses about itself", "practice_markets": [59164650]}
+{"name": "Hairstyling", "reason": "a word the market uses about itself", "practice_markets": [58492234]}
+{"name": "Half", "reason": "a word the market uses about itself", "practice_markets": [71878451, 72070903, 72319361]}
+{"name": "HIGH", "reason": "a word the market uses about itself", "practice_markets": [68610407, 69212490, 70780669, 70780861, 71828814]}
+{"name": "Improved Player", "reason": "a word the market uses about itself", "practice_markets": [412]}
+{"name": "Inflation", "reason": "a word the market uses about itself", "practice_markets": [67804421]}
+{"name": "Lab", "reason": "a word the market uses about itself", "practice_markets": [63617277, 63617285]}
+{"name": "Largest Company", "reason": "a word the market uses about itself", "practice_markets": [68806126]}
+{"name": "Match Winner", "reason": "a word the market uses about itself", "practice_markets": [72782388]}
+{"name": "No Team", "reason": "a word the market uses about itself", "practice_markets": [27558448, 60775183]}
+{"name": "Oil", "reason": "a word the market uses about itself", "practice_markets": [67804421]}
+{"name": "Opening", "reason": "a word the market uses about itself", "practice_markets": [71190409]}
+{"name": "PC", "reason": "a word the market uses about itself", "practice_markets": [67903133]}
+{"name": "Peak Severe Drought", "reason": "a word the market uses about itself", "practice_markets": [60527872]}
+{"name": "Person", "reason": "a word the market uses about itself", "practice_markets": [27467317]}
+{"name": "Primetime", "reason": "a word the market uses about itself", "practice_markets": [6173044]}
+{"name": "Pro Division Playoffs", "reason": "a word the market uses about itself", "practice_markets": [72782388]}
+{"name": "Public Vote", "reason": "a word the market uses about itself", "practice_markets": [71196163]}
+{"name": "Qualify", "reason": "a word the market uses about itself", "practice_markets": [60087187]}
+{"name": "Restructuring", "reason": "a word the market uses about itself", "practice_markets": [67804421]}
+{"name": "Retires", "reason": "a word the market uses about itself", "practice_markets": [27558448, 60775183]}
+{"name": "Score", "reason": "a word the market uses about itself", "practice_markets": [71954246, 72070903]}
+{"name": "Spread", "reason": "a word the market uses about itself", "practice_markets": [72032033, 72070182, 72296557, 72839030]}
+{"name": "Style Control", "reason": "a word the market uses about itself", "practice_markets": [63617277]}
+{"name": "Tariff", "reason": "a word the market uses about itself", "practice_markets": [67804421]}
+{"name": "TD", "reason": "a word the market uses about itself", "practice_markets": [71954246]}
+{"name": "Tie/Co-Winners", "reason": "a word the market uses about itself", "practice_markets": [412]}
+{"name": "Best Actress Television Musical", "reason": "an award category header", "practice_markets": [70868762]}
+{"name": "Best Original Screenplay", "reason": "an award category header", "practice_markets": [58492236]}
+{"name": "Best Picture", "reason": "an award category header", "practice_markets": [6173044]}
+{"name": "Best Pop Solo Performance", "reason": "an award category header", "practice_markets": [69851819]}
+{"name": "Best Rap Song", "reason": "an award category header", "practice_markets": [62368095]}
+{"name": "Best Supporting Actor", "reason": "an award category header", "practice_markets": [58495125]}
+{"name": "Best Traditional R&B Performance", "reason": "an award category header", "practice_markets": [62368092]}
+{"name": "Best Tropical Latin Album", "reason": "an award category header", "practice_markets": [62368093, 70208633]}
+{"name": "Democratic", "reason": "on the extractor's own list of words that are never a name", "practice_markets": [69904010, 70833937]}
+{"name": "Republican", "reason": "on the extractor's own list of words that are never a name", "practice_markets": [69903978]}
+{"name": "M + KD", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "M + KD + L", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "M + KD + L + C", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "M + KD + L + SD", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "M + KD + SD", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "M + SD", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + C", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + C + L", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + C + V", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + M", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + MP", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + MP + C", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + MP + C + KD", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + MP + C + L", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + MP + C + V", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + MP + L", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + MP + V", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "S + V", "reason": "party letters added up (a coalition code)", "practice_markets": [61053353]}
+{"name": "Denver vs Pittsburgh", "reason": "taken apart: a match-up, not one name", "practice_markets": [71558648]}
+{"name": "Draw (Manchester United FC vs. Brentford FC)", "reason": "taken apart: a match-up, not one name", "practice_markets": [71517497]}
+{"name": "Draw (SAS Épinal vs. Amiens SC)", "reason": "taken apart: a match-up, not one name", "practice_markets": [71014802]}
+{"name": "Dune vs Avengers", "reason": "taken apart: a match-up, not one name", "practice_markets": [59172754]}
+{"name": "Golden Knights vs. Sharks", "reason": "taken apart: a match-up, not one name", "practice_markets": [72338972]}
+{"name": "Islanders vs. Flyers", "reason": "taken apart: a match-up, not one name", "practice_markets": [72839062]}
+{"name": "OFI vs. RSC Anderlecht", "reason": "taken apart: a match-up, not one name", "practice_markets": [72070903]}
+{"name": "Persib Bandung vs. FC Seoul", "reason": "taken apart: a match-up, not one name", "practice_markets": [72243339]}
+{"name": "Sportivo Luqueno vs. Club Olimpia", "reason": "taken apart: a match-up, not one name", "practice_markets": [72281591]}
+{"name": "Stanford Cardinal vs. Colorado Buffaloes", "reason": "taken apart: a match-up, not one name", "practice_markets": [72233783]}
+{"name": "TCU vs Texas Tech", "reason": "taken apart: a match-up, not one name", "practice_markets": [71954246]}
+{"name": "Bernard Arnault & family", "reason": "taken apart: a name with \"& family\" after it", "practice_markets": [52755535]}
+{"name": "Club Olimpia O U", "reason": "taken apart: a name with a market word after it", "practice_markets": [72281591]}
+{"name": "Grammy Winner", "reason": "taken apart: a name with a market word after it", "practice_markets": [52755801, 62368093, 62368095]}
+{"name": "Half O U", "reason": "taken apart: a name with a market word after it", "practice_markets": [71878451, 72319361]}
+{"name": "Hapoel Haifa FC Exact Score", "reason": "taken apart: a name with a market word after it", "practice_markets": [72286840]}
+{"name": "Oscar Winner", "reason": "taken apart: a name with a market word after it", "practice_markets": [6173044]}
+{"name": "Pisa SC Exact Score", "reason": "taken apart: a name with a market word after it", "practice_markets": [72462048]}
+{"name": "Rotten Tomatoes Score", "reason": "taken apart: a name with a market word after it", "practice_markets": [59172754]}
+{"name": "Sportivo Ameliano O U", "reason": "taken apart: a name with a market word after it", "practice_markets": [72185876]}
+{"name": "VV Sint Bavo Exact Score", "reason": "taken apart: a name with a market word after it", "practice_markets": [71324991]}
+{"name": "Antes Que El Tiempo Se Vaya - Fonseca", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [70208633]}
+{"name": "Aperture - Harry Styles", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [69851819]}
+{"name": "Arirang - BTS", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [58495138]}
+{"name": "ASUCCAR - Tony Succar", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [70208633]}
+{"name": "Desde El Corazon - Tito Nieves", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [70208633]}
+{"name": "El Alma en Clave - Luis Enrique", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [70208633]}
+{"name": "Homewrecker - sombr", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [69851819]}
+{"name": "Iceman - Drake", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [58495138]}
+{"name": "Intimo (En Vivo) - Gilberto Santa Rosa", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [70208633]}
+{"name": "Lost Weekend - Phoebe Bridgers", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [58495138]}
+{"name": "MALPORTADA - Nathy Peluso", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [70208633]}
+{"name": "Man I Need - Olivia Dean", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [69851819]}
+{"name": "Mas Que Palabras - Grupo Niche", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [70208633]}
+{"name": "Pais Portatil - Ruben Blades, Roberto Delgado & Orquesta", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [70208633]}
+{"name": "petal - Ariana Grande", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [58495138]}
+{"name": "Risk It All - Bruno Mars", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [69851819]}
+{"name": "The Art of Loving - Olivia Dean", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [58495138]}
+{"name": "the cure - Olivia Rodrigo", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [69851819]}
+{"name": "The Dead Dance - Lady Gaga", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [69851819]}
+{"name": "The Fate of Ophelia - Taylor Swift", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [69851819]}
+{"name": "The Great Divide - Noah Kahan", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [58495138]}
+{"name": "The Life of a Showgirl - Taylor Swift", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [58495138]}
+{"name": "The Romantic - Bruno Mars", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [58495138]}
+{"name": "Todo Suena Mejor En Cumbia - Thalia", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [70208633]}
+{"name": "West End Girl - Lily Allen", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [58495138]}
+{"name": "WHERE IS MY HUSBAND! - RAYE", "reason": "taken apart: a work and who made it, written as one option", "practice_markets": [69851819]}
+{"name": "AI / Artificial Intelligence", "reason": "taken apart: two options written as one", "practice_markets": [67804421]}
+{"name": "Broadus / Micic", "reason": "taken apart: two options written as one", "practice_markets": [72769867]}
+{"name": "Retires / No Team", "reason": "taken apart: two options written as one", "practice_markets": [27558448, 60775183]}
+{"name": "Stevens / Thompson", "reason": "taken apart: two options written as one", "practice_markets": [72769867]}

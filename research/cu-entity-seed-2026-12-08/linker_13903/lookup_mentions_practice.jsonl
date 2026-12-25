@@ -1,0 +1,570 @@
+{"market_id": 63119270, "surface": "NHL Playoffs", "norm": "nhl playoffs", "rule": "title_span", "role": "title"}
+{"market_id": 13791886, "surface": "Trump", "norm": "trump", "rule": "title_span", "role": "title"}
+{"market_id": 56916361, "surface": "Humanity", "norm": "humanity", "rule": "title_span", "role": "title"}
+{"market_id": 71609185, "surface": "Marvell", "norm": "marvell", "rule": "title_span", "role": "title"}
+{"market_id": 63119268, "surface": "NHL Playoffs", "norm": "nhl playoffs", "rule": "title_span", "role": "title"}
+{"market_id": 60527872, "surface": "Coffee Growing", "norm": "coffee growing", "rule": "title_span", "role": "title"}
+{"market_id": 58495125, "surface": "Oscars 2027", "norm": "oscars 2027", "rule": "title_colon", "role": "title"}
+{"market_id": 58495125, "surface": "Oscars", "norm": "oscars", "rule": "title_span", "role": "title"}
+{"market_id": 71397282, "surface": "GPT Sol", "norm": "gpt sol", "rule": "title_span", "role": "title"}
+{"market_id": 57368169, "surface": "Mahershala Ali", "norm": "mahershala ali", "rule": "option", "role": "option"}
+{"market_id": 57368169, "surface": "Oscars 2027", "norm": "oscars 2027", "rule": "title_colon", "role": "title"}
+{"market_id": 57368169, "surface": "Oscars", "norm": "oscars", "rule": "title_span", "role": "title"}
+{"market_id": 63104780, "surface": "NHL Playoffs", "norm": "nhl playoffs", "rule": "title_span", "role": "title"}
+{"market_id": 114285, "surface": "S&P", "norm": "s p", "rule": "title_span", "role": "title"}
+{"market_id": 108254, "surface": "Person of the Decade", "norm": "person of the decade", "rule": "title_span", "role": "title"}
+{"market_id": 60710686, "surface": "Aden", "norm": "aden", "rule": "title_span", "role": "title"}
+{"market_id": 71196163, "surface": "Lithuania", "norm": "lithuania", "rule": "option", "role": "option"}
+{"market_id": 71196163, "surface": "Latvia", "norm": "latvia", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "My Muse", "norm": "my muse", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "Can't Let Go", "norm": "can t let go", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "I Found Myself", "norm": "i found myself", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "If I Let You", "norm": "if i let you", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "A Couple Minutes", "norm": "a couple minutes", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "Mutual", "norm": "mutual", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "Risk It All", "norm": "risk it all", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "Here For It All", "norm": "here for it all", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "Let Me", "norm": "let me", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "Am I Okay?!", "norm": "am i okay", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "Still", "norm": "still", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "Nightingale Lane", "norm": "nightingale lane", "rule": "option", "role": "option"}
+{"market_id": 62368092, "surface": "Fear (Hey Friend)", "norm": "fear hey friend", "rule": "option", "role": "option"}
+{"market_id": 62368095, "surface": "Spend Dat", "norm": "spend dat", "rule": "option", "role": "option"}
+{"market_id": 62368095, "surface": "Let 'Em Know", "norm": "let em know", "rule": "option", "role": "option"}
+{"market_id": 62368095, "surface": "Two-Six", "norm": "two six", "rule": "option", "role": "option"}
+{"market_id": 62368095, "surface": "Pretty & Petty", "norm": "pretty petty", "rule": "option", "role": "option"}
+{"market_id": 62368095, "surface": "Pretty", "norm": "pretty", "rule": "option_split", "role": "option"}
+{"market_id": 62368095, "surface": "Petty", "norm": "petty", "rule": "option_split", "role": "option"}
+{"market_id": 62368095, "surface": "Black Love", "norm": "black love", "rule": "option", "role": "option"}
+{"market_id": 62368095, "surface": "FISH N STEAK (WHAT IT IS)", "norm": "fish n steak what it is", "rule": "option", "role": "option"}
+{"market_id": 62368095, "surface": "Norf Side", "norm": "norf side", "rule": "option", "role": "option"}
+{"market_id": 62368095, "surface": "Dead Fresh", "norm": "dead fresh", "rule": "option", "role": "option"}
+{"market_id": 71994095, "surface": "Ornn B200", "norm": "ornn b200", "rule": "title_span", "role": "title"}
+{"market_id": 60629708, "surface": "Chlöe Swarbrick", "norm": "chloe swarbrick", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "David Seymour", "norm": "david seymour", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "Chris Bishop", "norm": "chris bishop", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "Erica Stanford", "norm": "erica stanford", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "Marama Davidson", "norm": "marama davidson", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "Debbie Ngarewa-Packer", "norm": "debbie ngarewa packer", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "Rawiri Waititi", "norm": "rawiri waititi", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "Qiulae Wong", "norm": "qiulae wong", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "Simeon Brown", "norm": "simeon brown", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "Mark Mitchell", "norm": "mark mitchell", "rule": "option", "role": "option"}
+{"market_id": 60629708, "surface": "New Zealand Prime Minister", "norm": "new zealand prime minister", "rule": "title_span", "role": "title"}
+{"market_id": 67706231, "surface": "CISA", "norm": "cisa", "rule": "title_span", "role": "title"}
+{"market_id": 52755801, "surface": "The Romantic", "norm": "the romantic", "rule": "option", "role": "option"}
+{"market_id": 52755801, "surface": "The Great Divide", "norm": "the great divide", "rule": "option", "role": "option"}
+{"market_id": 52755801, "surface": "Kiss All the Time. Disco, Occasionally", "norm": "kiss all the time disco occasionally", "rule": "option", "role": "option"}
+{"market_id": 52755801, "surface": "Through the Wall", "norm": "through the wall", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Brianna Cameron", "norm": "brianna cameron", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Connor Closs", "norm": "connor closs", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Mia Knight", "norm": "mia knight", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Kyle Davis", "norm": "kyle davis", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Ferryn & Brinkley", "norm": "ferryn brinkley", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Ferryn", "norm": "ferryn", "rule": "option_split", "role": "option"}
+{"market_id": 70160372, "surface": "Brinkley", "norm": "brinkley", "rule": "option_split", "role": "option"}
+{"market_id": 70160372, "surface": "Lexi Stephens", "norm": "lexi stephens", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Cade Mower", "norm": "cade mower", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Anna McElroy", "norm": "anna mcelroy", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Dakota Cohen", "norm": "dakota cohen", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "BigCountry", "norm": "bigcountry", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Brooklyn Marie", "norm": "brooklyn marie", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Marcus Ladden Jr", "norm": "marcus ladden jr", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Nina Howland", "norm": "nina howland", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Amanda Mikkel", "norm": "amanda mikkel", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Owen Uffens", "norm": "owen uffens", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Evan James", "norm": "evan james", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Brandon Diaz", "norm": "brandon diaz", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Alt Bloom", "norm": "alt bloom", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Bryan Jaymes", "norm": "bryan jaymes", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Chari", "norm": "chari", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Destinee Monroe", "norm": "destinee monroe", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Allie Rae", "norm": "allie rae", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Everett Bounds", "norm": "everett bounds", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Kayleigh Mathews", "norm": "kayleigh mathews", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Lillie Kolich", "norm": "lillie kolich", "rule": "option", "role": "option"}
+{"market_id": 70160372, "surface": "Keiyana Osmond", "norm": "keiyana osmond", "rule": "option", "role": "option"}
+{"market_id": 231, "surface": "Syracuse", "norm": "syracuse", "rule": "option", "role": "option"}
+{"market_id": 231, "surface": "Georgia Tech", "norm": "georgia tech", "rule": "option", "role": "option"}
+{"market_id": 231, "surface": "Florida State", "norm": "florida state", "rule": "option", "role": "option"}
+{"market_id": 231, "surface": "Clemson", "norm": "clemson", "rule": "option", "role": "option"}
+{"market_id": 231, "surface": "College Football ACC Championship", "norm": "college football acc championship", "rule": "title_span", "role": "title"}
+{"market_id": 60607595, "surface": "Millennium Prize", "norm": "millennium prize", "rule": "title_span", "role": "title"}
+{"market_id": 114173, "surface": "Anthony Hernandez", "norm": "anthony hernandez", "rule": "option", "role": "option"}
+{"market_id": 114173, "surface": "Reinier de Ridder", "norm": "reinier de ridder", "rule": "option", "role": "option"}
+{"market_id": 114173, "surface": "Jared Cannonier", "norm": "jared cannonier", "rule": "option", "role": "option"}
+{"market_id": 114173, "surface": "UFC Middleweight", "norm": "ufc middleweight", "rule": "title_span", "role": "title"}
+{"market_id": 61373118, "surface": "Banfield", "norm": "banfield", "rule": "title_span", "role": "title"}
+{"market_id": 69851819, "surface": "WHERE IS MY HUSBAND!", "norm": "where is my husband", "rule": "option_split", "role": "option"}
+{"market_id": 69851819, "surface": "the cure", "norm": "the cure", "rule": "option_split", "role": "option"}
+{"market_id": 69851819, "surface": "Risk It All", "norm": "risk it all", "rule": "option_split", "role": "option"}
+{"market_id": 69851819, "surface": "Aperture", "norm": "aperture", "rule": "option_split", "role": "option"}
+{"market_id": 69851819, "surface": "Homewrecker", "norm": "homewrecker", "rule": "option_split", "role": "option"}
+{"market_id": 69851819, "surface": "sombr", "norm": "sombr", "rule": "option_split", "role": "option"}
+{"market_id": 69851819, "surface": "The Dead Dance", "norm": "the dead dance", "rule": "option_split", "role": "option"}
+{"market_id": 69851819, "surface": "Grammys 2027", "norm": "grammys 2027", "rule": "title_colon", "role": "title"}
+{"market_id": 69904010, "surface": "Harris", "norm": "harris", "rule": "title_span", "role": "title"}
+{"market_id": 70239540, "surface": "Big", "norm": "big", "rule": "title_span", "role": "title"}
+{"market_id": 31266899, "surface": "Minister of the Supreme Federal Court of Brazil", "norm": "minister of the supreme federal court of brazil", "rule": "title_span", "role": "title"}
+{"market_id": 63119278, "surface": "NHL Playoffs", "norm": "nhl playoffs", "rule": "title_span", "role": "title"}
+{"market_id": 68229431, "surface": "Gabriel Galípolo", "norm": "gabriel galipolo", "rule": "option", "role": "option"}
+{"market_id": 68229431, "surface": "Simone Tebet", "norm": "simone tebet", "rule": "option", "role": "option"}
+{"market_id": 68229431, "surface": "Paulo Guedes", "norm": "paulo guedes", "rule": "option", "role": "option"}
+{"market_id": 68229431, "surface": "Gleisi Hoffmann", "norm": "gleisi hoffmann", "rule": "option", "role": "option"}
+{"market_id": 68229431, "surface": "Rogério Ceron", "norm": "rogerio ceron", "rule": "option", "role": "option"}
+{"market_id": 68229431, "surface": "Brazilian Minister of Finance", "norm": "brazilian minister of finance", "rule": "title_span", "role": "title"}
+{"market_id": 68806126, "surface": "Saudi Aramco", "norm": "saudi aramco", "rule": "option", "role": "option"}
+{"market_id": 63416414, "surface": "Moshe Feiglin", "norm": "moshe feiglin", "rule": "option", "role": "option"}
+{"market_id": 63416414, "surface": "Bezalel Smotrich", "norm": "bezalel smotrich", "rule": "option", "role": "option"}
+{"market_id": 63416414, "surface": "Itamar Ben Gvir", "norm": "itamar ben gvir", "rule": "option", "role": "option"}
+{"market_id": 63416414, "surface": "Elazar Stern", "norm": "elazar stern", "rule": "option", "role": "option"}
+{"market_id": 63416414, "surface": "Eli Cohen", "norm": "eli cohen", "rule": "option", "role": "option"}
+{"market_id": 63416414, "surface": "Yoaz Hendel", "norm": "yoaz hendel", "rule": "option", "role": "option"}
+{"market_id": 63416414, "surface": "Israeli Minister of Defense", "norm": "israeli minister of defense", "rule": "title_span", "role": "title"}
+{"market_id": 61053353, "surface": "Swedish", "norm": "swedish", "rule": "title_span", "role": "title"}
+{"market_id": 70208633, "surface": "Pais Portatil", "norm": "pais portatil", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Ruben Blades", "norm": "ruben blades", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Roberto Delgado & Orquesta", "norm": "roberto delgado orquesta", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "El Alma en Clave", "norm": "el alma en clave", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Luis Enrique", "norm": "luis enrique", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Antes Que El Tiempo Se Vaya", "norm": "antes que el tiempo se vaya", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Fonseca", "norm": "fonseca", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Mas Que Palabras", "norm": "mas que palabras", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Grupo Niche", "norm": "grupo niche", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "MALPORTADA", "norm": "malportada", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Nathy Peluso", "norm": "nathy peluso", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Todo Suena Mejor En Cumbia", "norm": "todo suena mejor en cumbia", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Thalia", "norm": "thalia", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Desde El Corazon", "norm": "desde el corazon", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Tito Nieves", "norm": "tito nieves", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "ASUCCAR", "norm": "asuccar", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Tony Succar", "norm": "tony succar", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Intimo (En Vivo)", "norm": "intimo en vivo", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Gilberto Santa Rosa", "norm": "gilberto santa rosa", "rule": "option_split", "role": "option"}
+{"market_id": 70208633, "surface": "Grammys 2027", "norm": "grammys 2027", "rule": "title_colon", "role": "title"}
+{"market_id": 59164650, "surface": "Werner Graf", "norm": "werner graf", "rule": "option", "role": "option"}
+{"market_id": 52755535, "surface": "Steve Ballmer", "norm": "steve ballmer", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Narnia: The Magician's Nephew", "norm": "narnia the magician s nephew", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "The Entertainment System Is Down", "norm": "the entertainment system is down", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "The Death of Robin Hood", "norm": "the death of robin hood", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Ink", "norm": "ink", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Paper Tiger", "norm": "paper tiger", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Hope", "norm": "hope", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Minotaur", "norm": "minotaur", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Parallel Tales", "norm": "parallel tales", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Obsession", "norm": "obsession", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Jack of Spades", "norm": "jack of spades", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Tender Loving Care", "norm": "tender loving care", "rule": "option", "role": "option"}
+{"market_id": 6173044, "surface": "Oscar", "norm": "oscar", "rule": "option_split", "role": "title"}
+{"market_id": 6173044, "surface": "Oscar", "norm": "oscar", "rule": "title_span", "role": "title"}
+{"market_id": 58495138, "surface": "The Romantic", "norm": "the romantic", "rule": "option_split", "role": "option"}
+{"market_id": 58495138, "surface": "The Great Divide", "norm": "the great divide", "rule": "option_split", "role": "option"}
+{"market_id": 58495138, "surface": "Lily Allen", "norm": "lily allen", "rule": "option_split", "role": "option"}
+{"market_id": 58495138, "surface": "petal", "norm": "petal", "rule": "option_split", "role": "option"}
+{"market_id": 58495138, "surface": "Grammys 2027", "norm": "grammys 2027", "rule": "title_colon", "role": "title"}
+{"market_id": 109287, "surface": "James Fishback", "norm": "james fishback", "rule": "option", "role": "option"}
+{"market_id": 109287, "surface": "The Joe Rogan Experience", "norm": "the joe rogan experience", "rule": "title_colon", "role": "title"}
+{"market_id": 109287, "surface": "Joe Rogan Experience", "norm": "joe rogan experience", "rule": "title_span", "role": "title"}
+{"market_id": 59001887, "surface": "DeepSeek Pro", "norm": "deepseek pro", "rule": "title_span", "role": "title"}
+{"market_id": 60634618, "surface": "Lula da Silva", "norm": "lula da silva", "rule": "option", "role": "option"}
+{"market_id": 60634618, "surface": "Jude Bellingham", "norm": "jude bellingham", "rule": "option", "role": "option"}
+{"market_id": 60634618, "surface": "Neymar", "norm": "neymar", "rule": "option", "role": "option"}
+{"market_id": 71828814, "surface": "Ornn H200 Index", "norm": "ornn h200 index", "rule": "title_span", "role": "title"}
+{"market_id": 58492236, "surface": "Obsession", "norm": "obsession", "rule": "option", "role": "option"}
+{"market_id": 58492236, "surface": "Oscars 2027", "norm": "oscars 2027", "rule": "title_colon", "role": "title"}
+{"market_id": 58492236, "surface": "Oscars", "norm": "oscars", "rule": "title_span", "role": "title"}
+{"market_id": 108239, "surface": "Pirates of the Caribbean", "norm": "pirates of the caribbean", "rule": "title_span", "role": "title"}
+{"market_id": 60607659, "surface": "FIFA Women", "norm": "fifa women", "rule": "title_span", "role": "title"}
+{"market_id": 71070824, "surface": "Pen", "norm": "pen", "rule": "title_span", "role": "title"}
+{"market_id": 71070824, "surface": "French", "norm": "french", "rule": "title_span", "role": "title"}
+{"market_id": 232, "surface": "UCLA", "norm": "ucla", "rule": "option", "role": "option"}
+{"market_id": 232, "surface": "Rutgers", "norm": "rutgers", "rule": "option", "role": "option"}
+{"market_id": 232, "surface": "Purdue", "norm": "purdue", "rule": "option", "role": "option"}
+{"market_id": 232, "surface": "College Football Big Ten Championship", "norm": "college football big ten championship", "rule": "title_span", "role": "title"}
+{"market_id": 20566631, "surface": "SZA", "norm": "sza", "rule": "option", "role": "option"}
+{"market_id": 71190409, "surface": "Focker-In-Law", "norm": "focker in law", "rule": "title_quoted", "role": "title"}
+{"market_id": 70374921, "surface": "FAA", "norm": "faa", "rule": "title_span", "role": "title"}
+{"market_id": 63695724, "surface": "SF Metro", "norm": "sf metro", "rule": "title_span", "role": "title"}
+{"market_id": 66191813, "surface": "White", "norm": "white", "rule": "title_span", "role": "title"}
+{"market_id": 66191813, "surface": "Press Secretary", "norm": "press secretary", "rule": "title_span", "role": "title"}
+{"market_id": 60087187, "surface": "Oregon Ducks", "norm": "oregon ducks", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "Iowa Hawkeyes", "norm": "iowa hawkeyes", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "Indiana Hoosiers", "norm": "indiana hoosiers", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "Ohio State Buckeyes", "norm": "ohio state buckeyes", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "Maryland Terrapins", "norm": "maryland terrapins", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "Michigan State Spartans", "norm": "michigan state spartans", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "Minnesota Golden Gophers", "norm": "minnesota golden gophers", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "Purdue Boilermakers", "norm": "purdue boilermakers", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "Rutgers Scarlet Knights", "norm": "rutgers scarlet knights", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "Washington Huskies", "norm": "washington huskies", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "UCLA Bruins", "norm": "ucla bruins", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "USC Trojans", "norm": "usc trojans", "rule": "option", "role": "option"}
+{"market_id": 60087187, "surface": "NCAA Football", "norm": "ncaa football", "rule": "title_colon", "role": "title"}
+{"market_id": 56762760, "surface": "LA28 Olympics", "norm": "la28 olympics", "rule": "title_span", "role": "title"}
+{"market_id": 58492234, "surface": "Rose", "norm": "rose", "rule": "option", "role": "option"}
+{"market_id": 58492234, "surface": "Oscars 2027", "norm": "oscars 2027", "rule": "title_colon", "role": "title"}
+{"market_id": 58492234, "surface": "Oscars", "norm": "oscars", "rule": "title_span", "role": "title"}
+{"market_id": 63617285, "surface": "Thinky", "norm": "thinky", "rule": "option", "role": "option"}
+{"market_id": 63617285, "surface": "Mistral", "norm": "mistral", "rule": "option", "role": "option"}
+{"market_id": 65059801, "surface": "Moody", "norm": "moody", "rule": "title_span", "role": "title"}
+{"market_id": 65059801, "surface": "S&P", "norm": "s p", "rule": "title_span", "role": "title"}
+{"market_id": 70400892, "surface": "World Happiness Report 2027", "norm": "world happiness report 2027", "rule": "title_colon", "role": "title"}
+{"market_id": 70400892, "surface": "World Happiness Report", "norm": "world happiness report", "rule": "title_span", "role": "title"}
+{"market_id": 60516806, "surface": "Adama Barrow", "norm": "adama barrow", "rule": "option", "role": "option"}
+{"market_id": 60516806, "surface": "Ousainou Darboe", "norm": "ousainou darboe", "rule": "option", "role": "option"}
+{"market_id": 60516806, "surface": "Essa Faal", "norm": "essa faal", "rule": "option", "role": "option"}
+{"market_id": 60516806, "surface": "Talib Ahmed Bensouda", "norm": "talib ahmed bensouda", "rule": "option", "role": "option"}
+{"market_id": 60516806, "surface": "Mama Kandeh", "norm": "mama kandeh", "rule": "option", "role": "option"}
+{"market_id": 60516806, "surface": "Mohamed Al Amin Bah", "norm": "mohamed al amin bah", "rule": "option", "role": "option"}
+{"market_id": 60516806, "surface": "Bakary K. Badjie", "norm": "bakary k badjie", "rule": "option", "role": "option"}
+{"market_id": 60516806, "surface": "Gambia", "norm": "gambia", "rule": "title_span", "role": "title"}
+{"market_id": 61373122, "surface": "SdE", "norm": "sde", "rule": "title_span", "role": "title"}
+{"market_id": 63119277, "surface": "NHL Playoffs", "norm": "nhl playoffs", "rule": "title_span", "role": "title"}
+{"market_id": 108237, "surface": "Lorde", "norm": "lorde", "rule": "option", "role": "option"}
+{"market_id": 108237, "surface": "Elton John", "norm": "elton john", "rule": "option", "role": "option"}
+{"market_id": 108237, "surface": "SZA", "norm": "sza", "rule": "option", "role": "option"}
+{"market_id": 108237, "surface": "Sam Fender", "norm": "sam fender", "rule": "option", "role": "option"}
+{"market_id": 108237, "surface": "Lewis Capaldi", "norm": "lewis capaldi", "rule": "option", "role": "option"}
+{"market_id": 61871786, "surface": "Yisrael Beiteinu", "norm": "yisrael beiteinu", "rule": "title_span", "role": "title"}
+{"market_id": 61871786, "surface": "Israeli", "norm": "israeli", "rule": "title_span", "role": "title"}
+{"market_id": 62368093, "surface": "País Portátil", "norm": "pais portatil", "rule": "option", "role": "option"}
+{"market_id": 62368093, "surface": "El Alma en Clave", "norm": "el alma en clave", "rule": "option", "role": "option"}
+{"market_id": 62368093, "surface": "Antes Que El Tiempo Se Vaya", "norm": "antes que el tiempo se vaya", "rule": "option", "role": "option"}
+{"market_id": 62368093, "surface": "Más Que Palabras", "norm": "mas que palabras", "rule": "option", "role": "option"}
+{"market_id": 62368093, "surface": "Íntimo (En Vivo)", "norm": "intimo en vivo", "rule": "option", "role": "option"}
+{"market_id": 62368093, "surface": "Asuccar", "norm": "asuccar", "rule": "option", "role": "option"}
+{"market_id": 62368093, "surface": "Better Late Than Never", "norm": "better late than never", "rule": "option", "role": "option"}
+{"market_id": 62368093, "surface": "Desde El Corazón", "norm": "desde el corazon", "rule": "option", "role": "option"}
+{"market_id": 62368093, "surface": "Vallenato Social Club", "norm": "vallenato social club", "rule": "option", "role": "option"}
+{"market_id": 62368093, "surface": "Todo Suena Mejor En Cumbia", "norm": "todo suena mejor en cumbia", "rule": "option", "role": "option"}
+{"market_id": 67804421, "surface": "Holiday", "norm": "holiday", "rule": "option", "role": "option"}
+{"market_id": 67804421, "surface": "Lineage", "norm": "lineage", "rule": "option", "role": "option"}
+{"market_id": 67804421, "surface": "Luxury", "norm": "luxury", "rule": "option", "role": "option"}
+{"market_id": 67804421, "surface": "Sunflyer", "norm": "sunflyer", "rule": "option", "role": "option"}
+{"market_id": 67804421, "surface": "Artificial Intelligence", "norm": "artificial intelligence", "rule": "option_split", "role": "option"}
+{"market_id": 67804421, "surface": "Artificial Intelligence", "norm": "artificial intelligence", "rule": "option_split", "role": "option"}
+{"market_id": 67804421, "surface": "Winnebago", "norm": "winnebago", "rule": "title_span", "role": "title"}
+{"market_id": 5, "surface": "Xander Schauffele", "norm": "xander schauffele", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Tommy Fleetwood", "norm": "tommy fleetwood", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Matthew Fitzpatrick", "norm": "matthew fitzpatrick", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Collin Morikawa", "norm": "collin morikawa", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Wyndham Clark", "norm": "wyndham clark", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Christopher Gotterup", "norm": "christopher gotterup", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Brooks Koepka", "norm": "brooks koepka", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Viktor Hovland", "norm": "viktor hovland", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Patrick Cantlay", "norm": "patrick cantlay", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Justin Rose", "norm": "justin rose", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Russell Henley", "norm": "russell henley", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Patrick Reed", "norm": "patrick reed", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Si Woo Kim", "norm": "si woo kim", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Hideki Matsuyama", "norm": "hideki matsuyama", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Min Woo Lee", "norm": "min woo lee", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Robert MacIntyre", "norm": "robert macintyre", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jake Knapp", "norm": "jake knapp", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Michael Thorbjornsen", "norm": "michael thorbjornsen", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Nicolai Hojgaard", "norm": "nicolai hojgaard", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "J.J. Spaun", "norm": "j j spaun", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Maverick McNealy", "norm": "maverick mcnealy", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Eugenio Lopez Chacarra", "norm": "eugenio lopez chacarra", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Aaron Rai", "norm": "aaron rai", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Joohyung Kim", "norm": "joohyung kim", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Shane Lowry", "norm": "shane lowry", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ben Griffin", "norm": "ben griffin", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Rickie Fowler", "norm": "rickie fowler", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Marco Penge", "norm": "marco penge", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Benjamin James", "norm": "benjamin james", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Sepp Straka", "norm": "sepp straka", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Kristoffer Reitan", "norm": "kristoffer reitan", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Blades Brown", "norm": "blades brown", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ryan Gerard", "norm": "ryan gerard", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Kurt Kitayama", "norm": "kurt kitayama", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Harris English", "norm": "harris english", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Cameron Smith", "norm": "cameron smith", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Corey Conners", "norm": "corey conners", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "David Puig", "norm": "david puig", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jason Day", "norm": "jason day", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Sungjae Im", "norm": "sungjae im", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Gary Woodland", "norm": "gary woodland", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Bud Cauley", "norm": "bud cauley", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ryo Hisatsune", "norm": "ryo hisatsune", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Doug Ghim", "norm": "doug ghim", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Austin Smotherman", "norm": "austin smotherman", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Rasmus Hojgaard", "norm": "rasmus hojgaard", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ryan Fox", "norm": "ryan fox", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Thomas Detry", "norm": "thomas detry", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Nick Taylor", "norm": "nick taylor", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "J.T. Poston", "norm": "j t poston", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Keegan Bradley", "norm": "keegan bradley", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Alex Smalley", "norm": "alex smalley", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Brian Harman", "norm": "brian harman", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Alexander Noren", "norm": "alexander noren", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Max Greyserman", "norm": "max greyserman", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Angel Ayora", "norm": "angel ayora", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Keith Mitchell", "norm": "keith mitchell", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Sahith Theegala", "norm": "sahith theegala", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Daniel Berger", "norm": "daniel berger", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Harry Hall", "norm": "harry hall", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Sam Stevens", "norm": "sam stevens", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jordan Smith", "norm": "jordan smith", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Andrew Putnam", "norm": "andrew putnam", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jackson Suber", "norm": "jackson suber", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Matt McCarty", "norm": "matt mccarty", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Tony Finau", "norm": "tony finau", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Pierceson Coody", "norm": "pierceson coody", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Sudarshan Yellamaraju", "norm": "sudarshan yellamaraju", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Max Homa", "norm": "max homa", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Billy Horschel", "norm": "billy horschel", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Zach Bauchou", "norm": "zach bauchou", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Rasmus Neergaard-Petersen", "norm": "rasmus neergaard petersen", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Matti Schmid", "norm": "matti schmid", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Chad Ramey", "norm": "chad ramey", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Michael Kim", "norm": "michael kim", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Davis Thompson", "norm": "davis thompson", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Stephan Jaeger", "norm": "stephan jaeger", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Tom Hoge", "norm": "tom hoge", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Eric Cole", "norm": "eric cole", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Haotong Li", "norm": "haotong li", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "John Keefer", "norm": "john keefer", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Mac Meissner", "norm": "mac meissner", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Christiaan Bezuidenhout", "norm": "christiaan bezuidenhout", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Matthias Schwab", "norm": "matthias schwab", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Austin Eckroat", "norm": "austin eckroat", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Phil Mickelson", "norm": "phil mickelson", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Will Zalatoris", "norm": "will zalatoris", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Denny McCarthy", "norm": "denny mccarthy", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Taylor Pendrith", "norm": "taylor pendrith", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Dean Burmester", "norm": "dean burmester", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Sergio Garcia", "norm": "sergio garcia", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Aldrich Potgieter", "norm": "aldrich potgieter", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Sami Välimäki", "norm": "sami valimaki", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Byeong Hun An", "norm": "byeong hun an", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Mackenzie Hughes", "norm": "mackenzie hughes", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Davis Riley", "norm": "davis riley", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Lucas Glover", "norm": "lucas glover", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "William Mouw", "norm": "william mouw", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Taylor Moore", "norm": "taylor moore", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Thorbjorn Olesen", "norm": "thorbjorn olesen", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Cameron Davis", "norm": "cameron davis", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jhonattan Vegas", "norm": "jhonattan vegas", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Tom McKibbin", "norm": "tom mckibbin", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Patrick Rodgers", "norm": "patrick rodgers", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Joe Highsmith", "norm": "joe highsmith", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Victor Perez", "norm": "victor perez", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Adam Schenk", "norm": "adam schenk", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Erik van Rooyen", "norm": "erik van rooyen", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Nico Echavarria", "norm": "nico echavarria", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Seamus Power", "norm": "seamus power", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ben Campbell", "norm": "ben campbell", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Matt Wallace", "norm": "matt wallace", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Lee Hodges", "norm": "lee hodges", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Nicholas Dunlap", "norm": "nicholas dunlap", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Adam Hadwin", "norm": "adam hadwin", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Kevin Yu", "norm": "kevin yu", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Matthieu Pavon", "norm": "matthieu pavon", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Laurie Canter", "norm": "laurie canter", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Karl Vilips", "norm": "karl vilips", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Garrick Higgo", "norm": "garrick higgo", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Nicolas Echavarria", "norm": "nicolas echavarria", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Elvis Smylie", "norm": "elvis smylie", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Beau Hossler", "norm": "beau hossler", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Martin Kaymer", "norm": "martin kaymer", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Angel Cabrera", "norm": "angel cabrera", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Padraig Harrington", "norm": "padraig harrington", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Vijay Singh", "norm": "vijay singh", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jimmy Walker", "norm": "jimmy walker", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jason Dufner", "norm": "jason dufner", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Michael Block", "norm": "michael block", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Daniel Hillier", "norm": "daniel hillier", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jayden Trey Schaper", "norm": "jayden trey schaper", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "John Parry", "norm": "john parry", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Stewart Cink", "norm": "stewart cink", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Bernd Wiesberger", "norm": "bernd wiesberger", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Adrien Saddier", "norm": "adrien saddier", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Travis Smyth", "norm": "travis smyth", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Brian Campbell", "norm": "brian campbell", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Daniel Brown", "norm": "daniel brown", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Emiliano Grillo", "norm": "emiliano grillo", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Andy Sullivan", "norm": "andy sullivan", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jordan Gumberg", "norm": "jordan gumberg", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Kazuki Higa", "norm": "kazuki higa", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Luke Donald", "norm": "luke donald", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Austin Hurt", "norm": "austin hurt", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ben Kern", "norm": "ben kern", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ben Polland", "norm": "ben polland", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Braden Shattuck", "norm": "braden shattuck", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Chandler Blanchet", "norm": "chandler blanchet", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jared Jones", "norm": "jared jones", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Jesse Droemer", "norm": "jesse droemer", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Michael Kartrude", "norm": "michael kartrude", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ryan Lenahan", "norm": "ryan lenahan", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ryan Vermeer", "norm": "ryan vermeer", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Timothy Wiseman", "norm": "timothy wiseman", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Tyler Collet", "norm": "tyler collet", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Y.E. Yang", "norm": "y e yang", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Shaun Micheel", "norm": "shaun micheel", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ricky Castillo", "norm": "ricky castillo", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Steven Fisk", "norm": "steven fisk", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Ian Holt", "norm": "ian holt", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Mikael Lindberg", "norm": "mikael lindberg", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Kota Kaneko", "norm": "kota kaneko", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "David Lipsky", "norm": "david lipsky", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Bryce Fisher", "norm": "bryce fisher", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Chris Gabriele", "norm": "chris gabriele", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Derek Berg", "norm": "derek berg", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Francisco Bide", "norm": "francisco bide", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Garrett Sapp", "norm": "garrett sapp", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Mark Geddes", "norm": "mark geddes", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Paul McClure", "norm": "paul mcclure", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Zach Haynes", "norm": "zach haynes", "rule": "option", "role": "option"}
+{"market_id": 5, "surface": "Brandt Snedeker", "norm": "brandt snedeker", "rule": "option", "role": "option"}
+{"market_id": 131259, "surface": "Cybercab", "norm": "cybercab", "rule": "title_span", "role": "title"}
+{"market_id": 70732772, "surface": "Prime Minister of Malaysia", "norm": "prime minister of malaysia", "rule": "title_span", "role": "title"}
+{"market_id": 60505521, "surface": "Panathinaikos", "norm": "panathinaikos", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Brann", "norm": "brann", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Twente", "norm": "twente", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Braga", "norm": "braga", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Midtjylland", "norm": "midtjylland", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Riga", "norm": "riga", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Inter Club d'Escaldes", "norm": "inter club d escaldes", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Nordsjaelland", "norm": "nordsjaelland", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Egnatia", "norm": "egnatia", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Hearts", "norm": "hearts", "rule": "option", "role": "option"}
+{"market_id": 60505521, "surface": "Copenhagen", "norm": "copenhagen", "rule": "option", "role": "option"}
+{"market_id": 72790315, "surface": "TheMongolz", "norm": "themongolz", "rule": "option", "role": "option"}
+{"market_id": 72790315, "surface": "Lynn Vision", "norm": "lynn vision", "rule": "option", "role": "option"}
+{"market_id": 72790315, "surface": "PGL Major Singapore Stage", "norm": "pgl major singapore stage", "rule": "title_span", "role": "title"}
+{"market_id": 71977005, "surface": "H100", "norm": "h100", "rule": "title_span", "role": "title"}
+{"market_id": 19531201, "surface": "Czechia", "norm": "czechia", "rule": "option", "role": "option"}
+{"market_id": 19531201, "surface": "Latvia", "norm": "latvia", "rule": "option", "role": "option"}
+{"market_id": 19531201, "surface": "Lithuania", "norm": "lithuania", "rule": "option", "role": "option"}
+{"market_id": 19531201, "surface": "Eurovision Song Contest Grand", "norm": "eurovision song contest grand", "rule": "title_span", "role": "title"}
+{"market_id": 72782388, "surface": "Unsettled Resentment", "norm": "unsettled resentment", "rule": "title_span", "role": "title"}
+{"market_id": 72782388, "surface": "Questions Gaming", "norm": "questions gaming", "rule": "title_span", "role": "title"}
+{"market_id": 72782388, "surface": "China National Tournament Split Omega", "norm": "china national tournament split omega", "rule": "title_span", "role": "title"}
+{"market_id": 60473222, "surface": "Millennium Prize", "norm": "millennium prize", "rule": "title_span", "role": "title"}
+{"market_id": 72495065, "surface": "ex-Sashi Academy", "norm": "ex sashi academy", "rule": "option", "role": "option"}
+{"market_id": 72495065, "surface": "Fortress", "norm": "fortress", "rule": "option", "role": "option"}
+{"market_id": 72495065, "surface": "Academy", "norm": "academy", "rule": "title_span", "role": "title"}
+{"market_id": 71878451, "surface": "Seoul E-Land FC", "norm": "seoul e land fc", "rule": "title_span", "role": "title"}
+{"market_id": 67804406, "surface": "Billboard Hot", "norm": "billboard hot", "rule": "title_span", "role": "title"}
+{"market_id": 72780993, "surface": "FlyQuest", "norm": "flyquest", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Andrew Nembhard", "norm": "andrew nembhard", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Bennedict Mathurin", "norm": "bennedict mathurin", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Jonathan Kuminga", "norm": "jonathan kuminga", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Shaedon Sharpe", "norm": "shaedon sharpe", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Jaden Ivey", "norm": "jaden ivey", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Jalen Johnson", "norm": "jalen johnson", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Jaylen Wells", "norm": "jaylen wells", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Max Christie", "norm": "max christie", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Donovan Clingan", "norm": "donovan clingan", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Chet Holmgren", "norm": "chet holmgren", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Jalen Suggs", "norm": "jalen suggs", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Christian Braun", "norm": "christian braun", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Aaron Nesmith", "norm": "aaron nesmith", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Nikola Jovic", "norm": "nikola jovic", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Ryan Rollins", "norm": "ryan rollins", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Bilal Coulibaly", "norm": "bilal coulibaly", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Coby White", "norm": "coby white", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Cam Whitmore", "norm": "cam whitmore", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Kevin Porter Jr", "norm": "kevin porter jr", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Kyle Filipowski", "norm": "kyle filipowski", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Jared McCain", "norm": "jared mccain", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Cam Thomas", "norm": "cam thomas", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Austin Reaves", "norm": "austin reaves", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Quentin Grimes", "norm": "quentin grimes", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Terrence Shannon Jr", "norm": "terrence shannon jr", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Santi Aldama", "norm": "santi aldama", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Toumani Camara", "norm": "toumani camara", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Stephon Castle", "norm": "stephon castle", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Carlton Carrington", "norm": "carlton carrington", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Kel'el Ware", "norm": "kel el ware", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Dereck Lively", "norm": "dereck lively", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Brandin Podziemski", "norm": "brandin podziemski", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Jabari Smith", "norm": "jabari smith", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Obi Toppin", "norm": "obi toppin", "rule": "option", "role": "option"}
+{"market_id": 412, "surface": "Peyton Watson", "norm": "peyton watson", "rule": "option", "role": "option"}
+{"market_id": 72462048, "surface": "SS Arezzo", "norm": "ss arezzo", "rule": "title_span", "role": "title"}
+{"market_id": 72462048, "surface": "Pisa SC", "norm": "pisa sc", "rule": "option_split", "role": "title"}
+{"market_id": 72286840, "surface": "Hapoel Jerusalem FC", "norm": "hapoel jerusalem fc", "rule": "title_span", "role": "title"}
+{"market_id": 72286840, "surface": "Hapoel Haifa FC", "norm": "hapoel haifa fc", "rule": "option_split", "role": "title"}
+{"market_id": 72750492, "surface": "PARIVISION", "norm": "parivision", "rule": "option", "role": "option"}
+{"market_id": 72750492, "surface": "PGL Major Singapore Stage", "norm": "pgl major singapore stage", "rule": "title_span", "role": "title"}
+{"market_id": 109484, "surface": "Nasdaq-100", "norm": "nasdaq 100", "rule": "title_span", "role": "title"}
+{"market_id": 63695720, "surface": "Denver Metro", "norm": "denver metro", "rule": "title_span", "role": "title"}
+{"market_id": 72769867, "surface": "Broadus", "norm": "broadus", "rule": "option_split", "role": "option"}
+{"market_id": 72769867, "surface": "Micic", "norm": "micic", "rule": "option_split", "role": "option"}
+{"market_id": 72769867, "surface": "Broadus", "norm": "broadus", "rule": "option_split", "role": "option"}
+{"market_id": 72769867, "surface": "Micic", "norm": "micic", "rule": "option_split", "role": "option"}
+{"market_id": 72769867, "surface": "Stevens", "norm": "stevens", "rule": "option_split", "role": "option"}
+{"market_id": 72769867, "surface": "Thompson", "norm": "thompson", "rule": "option_split", "role": "option"}
+{"market_id": 72769867, "surface": "Stevens", "norm": "stevens", "rule": "option_split", "role": "option"}
+{"market_id": 72769867, "surface": "Thompson", "norm": "thompson", "rule": "option_split", "role": "option"}
+{"market_id": 63617277, "surface": "Thinky", "norm": "thinky", "rule": "option", "role": "option"}
+{"market_id": 63617277, "surface": "Mistral", "norm": "mistral", "rule": "option", "role": "option"}
+{"market_id": 6949704, "surface": "Compass Pathways", "norm": "compass pathways", "rule": "title_span", "role": "title"}
+{"market_id": 6949704, "surface": "NDA for COMP360", "norm": "nda for comp360", "rule": "title_span", "role": "title"}
+{"market_id": 59097798, "surface": "Clarity Act", "norm": "clarity act", "rule": "title_span", "role": "title"}
+{"market_id": 70170781, "surface": "Trump", "norm": "trump", "rule": "title_span", "role": "title"}
+{"market_id": 71517497, "surface": "Manchester United FC", "norm": "manchester united fc", "rule": "option", "role": "option"}
+{"market_id": 71517497, "surface": "Brentford FC", "norm": "brentford fc", "rule": "option", "role": "option"}
+{"market_id": 71517497, "surface": "Manchester United FC", "norm": "manchester united fc", "rule": "option_split", "role": "option"}
+{"market_id": 71517497, "surface": "Brentford FC", "norm": "brentford fc", "rule": "option_split", "role": "option"}
+{"market_id": 61461528, "surface": "Harris County, Texas", "norm": "harris county texas", "rule": "title_colon", "role": "title"}
+{"market_id": 61461528, "surface": "Harris County", "norm": "harris county", "rule": "title_span", "role": "title"}
+{"market_id": 71014802, "surface": "Amiens SC", "norm": "amiens sc", "rule": "option", "role": "option"}
+{"market_id": 71014802, "surface": "SAS Épinal", "norm": "sas epinal", "rule": "option_split", "role": "option"}
+{"market_id": 71014802, "surface": "Amiens SC", "norm": "amiens sc", "rule": "option_split", "role": "option"}
+{"market_id": 71014802, "surface": "SAS Épinal", "norm": "sas epinal", "rule": "option", "role": "option"}
+{"market_id": 59164894, "surface": "Kennesaw State", "norm": "kennesaw state", "rule": "option", "role": "option"}
+{"market_id": 59164894, "surface": "Middle Tennessee", "norm": "middle tennessee", "rule": "option", "role": "option"}
+{"market_id": 59164894, "surface": "Sam Houston", "norm": "sam houston", "rule": "option", "role": "option"}
+{"market_id": 59164894, "surface": "Florida International", "norm": "florida international", "rule": "option", "role": "option"}
+{"market_id": 59164894, "surface": "Jacksonville State", "norm": "jacksonville state", "rule": "option", "role": "option"}
+{"market_id": 59164894, "surface": "Missouri State", "norm": "missouri state", "rule": "option", "role": "option"}
+{"market_id": 59164894, "surface": "New Mexico State", "norm": "new mexico state", "rule": "option", "role": "option"}
+{"market_id": 59164894, "surface": "Conference USA Men", "norm": "conference usa men", "rule": "title_span", "role": "title"}
+{"market_id": 72296557, "surface": "UC Sampdoria", "norm": "uc sampdoria", "rule": "option", "role": "option"}
+{"market_id": 72296557, "surface": "Calcio Padova", "norm": "calcio padova", "rule": "option", "role": "option"}
+{"market_id": 72096508, "surface": "Maccabi Netanya FC", "norm": "maccabi netanya fc", "rule": "title_span", "role": "title"}
+{"market_id": 72096508, "surface": "Hapoel", "norm": "hapoel", "rule": "title_span", "role": "title"}
+{"market_id": 72096508, "surface": "Sheva FC", "norm": "sheva fc", "rule": "title_span", "role": "title"}
+{"market_id": 70722361, "surface": "Ohio Bobcats", "norm": "ohio bobcats", "rule": "option", "role": "option"}
+{"market_id": 70722361, "surface": "Marshall Thundering Herd", "norm": "marshall thundering herd", "rule": "option", "role": "option"}
+{"market_id": 69855992, "surface": "Big", "norm": "big", "rule": "title_span", "role": "title"}
+{"market_id": 70136122, "surface": "Orleans-3", "norm": "orleans 3", "rule": "title_span", "role": "title"}
+{"market_id": 72243339, "surface": "Persib Bandung", "norm": "persib bandung", "rule": "option_split", "role": "title"}
+{"market_id": 72243339, "surface": "Persib Bandung", "norm": "persib bandung", "rule": "title_span", "role": "title"}
+{"market_id": 70868762, "surface": "Jenna Ortega", "norm": "jenna ortega", "rule": "title_span", "role": "title"}
+{"market_id": 72319599, "surface": "Wake Forest Demon Deacons", "norm": "wake forest demon deacons", "rule": "option", "role": "option"}
+{"market_id": 58901520, "surface": "CFB", "norm": "cfb", "rule": "title_span", "role": "title"}
+{"market_id": 68980425, "surface": "South Carolina Republican", "norm": "south carolina republican", "rule": "title_span", "role": "title"}
+{"market_id": 70202961, "surface": "Sport Lisboa e Benfica", "norm": "sport lisboa e benfica", "rule": "title_span", "role": "title"}
+{"market_id": 60768883, "surface": "VA-09 House election", "norm": "va 09 house election", "rule": "title_colon", "role": "title"}
+{"market_id": 60768883, "surface": "VA-09", "norm": "va 09", "rule": "title_span", "role": "title"}
+{"market_id": 60768883, "surface": "Morgan Griffith", "norm": "morgan griffith", "rule": "title_span", "role": "title"}
+{"market_id": 71710637, "surface": "Bnei Sakhnin FC", "norm": "bnei sakhnin fc", "rule": "title_span", "role": "title"}
+{"market_id": 71710637, "surface": "Maccabi Haifa FC", "norm": "maccabi haifa fc", "rule": "title_span", "role": "title"}
+{"market_id": 72233783, "surface": "Stanford Cardinal", "norm": "stanford cardinal", "rule": "option_split", "role": "title"}
+{"market_id": 72233783, "surface": "Colorado Buffaloes", "norm": "colorado buffaloes", "rule": "option_split", "role": "title"}
+{"market_id": 72233783, "surface": "Stanford Cardinal", "norm": "stanford cardinal", "rule": "title_span", "role": "title"}
+{"market_id": 72233783, "surface": "Colorado Buffaloes", "norm": "colorado buffaloes", "rule": "title_span", "role": "title"}
+{"market_id": 72180198, "surface": "Green Bay Phoenix", "norm": "green bay phoenix", "rule": "title_span", "role": "title"}
+{"market_id": 72180198, "surface": "Kansas City Roos", "norm": "kansas city roos", "rule": "title_span", "role": "title"}
+{"market_id": 71324991, "surface": "Almere City FC", "norm": "almere city fc", "rule": "title_span", "role": "title"}
+{"market_id": 71324991, "surface": "VV Sint Bavo", "norm": "vv sint bavo", "rule": "option_split", "role": "title"}
+{"market_id": 62178322, "surface": "GPT Astra", "norm": "gpt astra", "rule": "title_span", "role": "title"}
+{"market_id": 72319361, "surface": "FC Bayern München", "norm": "fc bayern munchen", "rule": "title_span", "role": "title"}
+{"market_id": 72281591, "surface": "Sportivo Luqueno", "norm": "sportivo luqueno", "rule": "option_split", "role": "title"}
+{"market_id": 72281591, "surface": "Club Olimpia", "norm": "club olimpia", "rule": "option_split", "role": "title"}
+{"market_id": 72281591, "surface": "Sportivo Luqueno", "norm": "sportivo luqueno", "rule": "title_span", "role": "title"}
+{"market_id": 72281591, "surface": "Club Olimpia", "norm": "club olimpia", "rule": "title_span", "role": "title"}
+{"market_id": 72281591, "surface": "Club Olimpia", "norm": "club olimpia", "rule": "option_split", "role": "title"}
+{"market_id": 60087225, "surface": "NFL Playoffs", "norm": "nfl playoffs", "rule": "title_span", "role": "title"}
+{"market_id": 59699683, "surface": "Hurricane Winnie", "norm": "hurricane winnie", "rule": "title_span", "role": "title"}
+{"market_id": 72185876, "surface": "Sportivo San Lorenzo", "norm": "sportivo san lorenzo", "rule": "title_span", "role": "title"}
+{"market_id": 72185876, "surface": "Sportivo Ameliano", "norm": "sportivo ameliano", "rule": "title_span", "role": "title"}
+{"market_id": 72185876, "surface": "Sportivo Ameliano", "norm": "sportivo ameliano", "rule": "option_split", "role": "title"}
+{"market_id": 108261, "surface": "Charles Dance", "norm": "charles dance", "rule": "option", "role": "option"}
+{"market_id": 108261, "surface": "Mark Rylance", "norm": "mark rylance", "rule": "option", "role": "option"}
+{"market_id": 59164870, "surface": "Yellowstone", "norm": "yellowstone", "rule": "title_span", "role": "title"}
+{"market_id": 58785161, "surface": "WNBA Draft", "norm": "wnba draft", "rule": "title_span", "role": "title"}

@@ -216,6 +216,26 @@ def is_fragment(name, title, known):
     return False
 
 
+def tickers_in(title, alias, info):
+    """{ticker: item} for a ticker written in brackets right after its company's name.
+
+    "Will Coinbase Global, Inc. (COIN) hit ..." -> COIN is Coinbase, when the catalog has
+    exactly one sure organisation under the words before the bracket. The words are tried
+    longest first, so the sentence's opening word ("Will") falls away.
+    """
+    found = {}
+    for comp, tick in _TICKER.findall(title):
+        words = comp.strip().split()
+        for cut in range(len(words)):
+            c = alias.get(ex.norm(" ".join(words[cut:])), set())
+            if len(c) == 1:
+                q = next(iter(c))
+                if info[q]["kind"] == "organisation" and info[q].get("link_confidence") == "sure":
+                    found[ex.norm(tick)] = q
+                break
+    return found
+
+
 def decide(name, role, m, alias, info, untied, short, tickers):
     """-> (outcome, item id or None, reason)"""
     n = ex.norm(name)
@@ -266,11 +286,7 @@ def main():
             s = men.get("surface") or ""; n = ex.norm(s)
             if n and n not in seen:
                 seen[n] = (s, men.get("role") or "title")
-        tickers = {}
-        for comp, tick in _TICKER.findall(m.get("title") or ""):
-            c = alias.get(ex.norm(comp.strip()), set())
-            if len(c) == 1 and info[next(iter(c))]["kind"] == "organisation" and info[next(iter(c))].get("link_confidence") == "sure":
-                tickers[ex.norm(tick)] = next(iter(c))
+        tickers = tickers_in(m.get("title") or "", alias, info)
         mine = {}
         b = by_bucket[m.get("draw_bucket")]
         for n, (s, role) in seen.items():

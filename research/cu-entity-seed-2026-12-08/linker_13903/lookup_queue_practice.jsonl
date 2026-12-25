@@ -1,661 +1,519 @@
-{"name": "HIGH", "practice_markets": 5}
-{"name": "NHL Playoffs", "practice_markets": 5}
-{"name": "Oscars", "practice_markets": 4}
-{"name": "Oscars 2027", "practice_markets": 4}
-{"name": "Spread", "practice_markets": 4}
-{"name": "Any Other Score", "practice_markets": 3}
-{"name": "Grammy Winner", "practice_markets": 3}
-{"name": "Grammys 2027", "practice_markets": 3}
-{"name": "Album", "practice_markets": 2}
-{"name": "BO1", "practice_markets": 2}
-{"name": "Best Tropical Latin Album", "practice_markets": 2}
-{"name": "Big", "practice_markets": 2}
-{"name": "Democratic", "practice_markets": 2}
-{"name": "Half O U", "practice_markets": 2}
-{"name": "Lab", "practice_markets": 2}
-{"name": "Latvia", "practice_markets": 2}
-{"name": "Lithuania", "practice_markets": 2}
-{"name": "Millennium Prize", "practice_markets": 2}
-{"name": "Mistral", "practice_markets": 2}
-{"name": "Next James Bond film", "practice_markets": 2}
-{"name": "Obsession", "practice_markets": 2}
-{"name": "PGL Major Singapore Stage", "practice_markets": 2}
-{"name": "Retires", "practice_markets": 2}
-{"name": "Retires / No Team", "practice_markets": 2}
-{"name": "S&P", "practice_markets": 2}
-{"name": "SZA", "practice_markets": 2}
-{"name": "Score", "practice_markets": 2}
-{"name": "Thinky", "practice_markets": 2}
-{"name": "Trump", "practice_markets": 2}
-{"name": "A Couple Minutes", "practice_markets": 1}
-{"name": "AI", "practice_markets": 1}
-{"name": "AI / Artificial Intelligence", "practice_markets": 1}
-{"name": "ASUCCAR - Tony Succar", "practice_markets": 1}
-{"name": "Aaron Nesmith", "practice_markets": 1}
-{"name": "Aaron Rai", "practice_markets": 1}
-{"name": "Academy", "practice_markets": 1}
-{"name": "Actor", "practice_markets": 1}
-{"name": "Ad", "practice_markets": 1}
-{"name": "Adam Hadwin", "practice_markets": 1}
-{"name": "Adam Schenk", "practice_markets": 1}
-{"name": "Adama Barrow", "practice_markets": 1}
-{"name": "Aden", "practice_markets": 1}
-{"name": "Adrien Saddier", "practice_markets": 1}
-{"name": "Aldrich Potgieter", "practice_markets": 1}
-{"name": "Alex Smalley", "practice_markets": 1}
-{"name": "Alexander Noren", "practice_markets": 1}
-{"name": "Allie Rae", "practice_markets": 1}
-{"name": "Almere City FC", "practice_markets": 1}
-{"name": "Alt Bloom", "practice_markets": 1}
-{"name": "Am I Okay?!", "practice_markets": 1}
-{"name": "Amanda Mikkel", "practice_markets": 1}
-{"name": "Amiens SC", "practice_markets": 1}
-{"name": "Andrew Nembhard", "practice_markets": 1}
-{"name": "Andrew Putnam", "practice_markets": 1}
-{"name": "Andy Sullivan", "practice_markets": 1}
-{"name": "Angel Ayora", "practice_markets": 1}
-{"name": "Angel Cabrera", "practice_markets": 1}
-{"name": "Anna McElroy", "practice_markets": 1}
-{"name": "Antes Que El Tiempo Se Vaya", "practice_markets": 1}
-{"name": "Antes Que El Tiempo Se Vaya - Fonseca", "practice_markets": 1}
-{"name": "Anthony Hernandez", "practice_markets": 1}
-{"name": "Aperture - Harry Styles", "practice_markets": 1}
-{"name": "Arirang - BTS", "practice_markets": 1}
-{"name": "Artificial Intelligence", "practice_markets": 1}
-{"name": "Artist", "practice_markets": 1}
-{"name": "Asuccar", "practice_markets": 1}
-{"name": "Austin Eckroat", "practice_markets": 1}
-{"name": "Austin Hurt", "practice_markets": 1}
-{"name": "Austin Reaves", "practice_markets": 1}
-{"name": "Austin Smotherman", "practice_markets": 1}
-{"name": "BO5", "practice_markets": 1}
-{"name": "Bakary K. Badjie", "practice_markets": 1}
-{"name": "Banfield", "practice_markets": 1}
-{"name": "Beau Hossler", "practice_markets": 1}
-{"name": "Ben Campbell", "practice_markets": 1}
-{"name": "Ben Griffin", "practice_markets": 1}
-{"name": "Ben Kern", "practice_markets": 1}
-{"name": "Ben Polland", "practice_markets": 1}
-{"name": "Benjamin James", "practice_markets": 1}
-{"name": "Bennedict Mathurin", "practice_markets": 1}
-{"name": "Bernard Arnault & family", "practice_markets": 1}
-{"name": "Bernd Wiesberger", "practice_markets": 1}
-{"name": "Best Actress Television Musical", "practice_markets": 1}
-{"name": "Best Original Screenplay", "practice_markets": 1}
-{"name": "Best Picture", "practice_markets": 1}
-{"name": "Best Pop Solo Performance", "practice_markets": 1}
-{"name": "Best Rap Song", "practice_markets": 1}
-{"name": "Best Supporting Actor", "practice_markets": 1}
-{"name": "Best Traditional R&B Performance", "practice_markets": 1}
-{"name": "Better Late Than Never", "practice_markets": 1}
-{"name": "Bezalel Smotrich", "practice_markets": 1}
-{"name": "BigCountry", "practice_markets": 1}
-{"name": "Bilal Coulibaly", "practice_markets": 1}
-{"name": "Billboard Hot", "practice_markets": 1}
-{"name": "Billy Horschel", "practice_markets": 1}
-{"name": "Black Love", "practice_markets": 1}
-{"name": "Blades Brown", "practice_markets": 1}
-{"name": "Bnei Sakhnin FC", "practice_markets": 1}
-{"name": "Both Teams", "practice_markets": 1}
-{"name": "Box Office", "practice_markets": 1}
-{"name": "Braden Shattuck", "practice_markets": 1}
-{"name": "Braga", "practice_markets": 1}
-{"name": "Brandin Podziemski", "practice_markets": 1}
-{"name": "Brandon Diaz", "practice_markets": 1}
-{"name": "Brandt Snedeker", "practice_markets": 1}
-{"name": "Brann", "practice_markets": 1}
-{"name": "Brazilian Minister of Finance", "practice_markets": 1}
-{"name": "Brentford FC", "practice_markets": 1}
-{"name": "Brian Campbell", "practice_markets": 1}
-{"name": "Brian Harman", "practice_markets": 1}
-{"name": "Brianna Cameron", "practice_markets": 1}
-{"name": "Brinkley", "practice_markets": 1}
-{"name": "Broadus", "practice_markets": 1}
-{"name": "Broadus / Micic", "practice_markets": 1}
-{"name": "Brooklyn Marie", "practice_markets": 1}
-{"name": "Brooks Koepka", "practice_markets": 1}
-{"name": "Bryan Jaymes", "practice_markets": 1}
-{"name": "Bryce Fisher", "practice_markets": 1}
-{"name": "Bud Cauley", "practice_markets": 1}
-{"name": "Byeong Hun An", "practice_markets": 1}
-{"name": "CFB", "practice_markets": 1}
-{"name": "CISA", "practice_markets": 1}
-{"name": "COIN", "practice_markets": 1}
-{"name": "Cade Mower", "practice_markets": 1}
-{"name": "Calcio Padova", "practice_markets": 1}
-{"name": "Cam Thomas", "practice_markets": 1}
-{"name": "Cam Whitmore", "practice_markets": 1}
-{"name": "Cameron Davis", "practice_markets": 1}
-{"name": "Cameron Smith", "practice_markets": 1}
-{"name": "Can't Let Go", "practice_markets": 1}
-{"name": "Carlton Carrington", "practice_markets": 1}
-{"name": "Chad Ramey", "practice_markets": 1}
-{"name": "Chandler Blanchet", "practice_markets": 1}
-{"name": "Chari", "practice_markets": 1}
-{"name": "Charles Dance", "practice_markets": 1}
-{"name": "Chet Holmgren", "practice_markets": 1}
-{"name": "Chicago C", "practice_markets": 1}
-{"name": "Chicago WS", "practice_markets": 1}
-{"name": "China National Tournament Split Omega", "practice_markets": 1}
-{"name": "Chlöe Swarbrick", "practice_markets": 1}
-{"name": "Chris Bishop", "practice_markets": 1}
-{"name": "Chris Gabriele", "practice_markets": 1}
-{"name": "Christiaan Bezuidenhout", "practice_markets": 1}
-{"name": "Christian Braun", "practice_markets": 1}
-{"name": "Christopher Gotterup", "practice_markets": 1}
-{"name": "Clarity Act", "practice_markets": 1}
-{"name": "Clemson", "practice_markets": 1}
-{"name": "Closing", "practice_markets": 1}
-{"name": "Club Olimpia", "practice_markets": 1}
-{"name": "Club Olimpia O U", "practice_markets": 1}
-{"name": "Co-Winners", "practice_markets": 1}
-{"name": "Coby White", "practice_markets": 1}
-{"name": "Coffee Growing", "practice_markets": 1}
-{"name": "College Football ACC Championship", "practice_markets": 1}
-{"name": "College Football Big Ten Championship", "practice_markets": 1}
-{"name": "Collin Morikawa", "practice_markets": 1}
-{"name": "Colorado Buffaloes", "practice_markets": 1}
-{"name": "Comedy", "practice_markets": 1}
-{"name": "Company", "practice_markets": 1}
-{"name": "Compass Pathways", "practice_markets": 1}
-{"name": "Conference Tournament Champion", "practice_markets": 1}
-{"name": "Conference USA Men", "practice_markets": 1}
-{"name": "Connor Closs", "practice_markets": 1}
-{"name": "Copenhagen", "practice_markets": 1}
-{"name": "Corey Conners", "practice_markets": 1}
-{"name": "Corners", "practice_markets": 1}
-{"name": "Cybercab", "practice_markets": 1}
-{"name": "Czechia", "practice_markets": 1}
-{"name": "Dakota Cohen", "practice_markets": 1}
-{"name": "Daniel Berger", "practice_markets": 1}
-{"name": "Daniel Brown", "practice_markets": 1}
-{"name": "Daniel Hillier", "practice_markets": 1}
-{"name": "Date", "practice_markets": 1}
-{"name": "David Lipsky", "practice_markets": 1}
-{"name": "David Puig", "practice_markets": 1}
-{"name": "David Seymour", "practice_markets": 1}
-{"name": "Davis Riley", "practice_markets": 1}
-{"name": "Davis Thompson", "practice_markets": 1}
-{"name": "Dead Fresh", "practice_markets": 1}
-{"name": "Dean Burmester", "practice_markets": 1}
-{"name": "Death at Camp Miasma", "practice_markets": 1}
-{"name": "Debbie Ngarewa-Packer", "practice_markets": 1}
-{"name": "DeepSeek Pro", "practice_markets": 1}
-{"name": "Denny McCarthy", "practice_markets": 1}
-{"name": "Denver Metro", "practice_markets": 1}
-{"name": "Denver vs Pittsburgh", "practice_markets": 1}
-{"name": "Dereck Lively", "practice_markets": 1}
-{"name": "Derek Berg", "practice_markets": 1}
-{"name": "Desde El Corazon - Tito Nieves", "practice_markets": 1}
-{"name": "Desde El Corazón", "practice_markets": 1}
-{"name": "Destinee Monroe", "practice_markets": 1}
-{"name": "Dividend", "practice_markets": 1}
-{"name": "Divisional", "practice_markets": 1}
-{"name": "Donovan Clingan", "practice_markets": 1}
-{"name": "Doug Ghim", "practice_markets": 1}
-{"name": "Draw (Manchester United FC vs. Brentford FC)", "practice_markets": 1}
-{"name": "Draw (SAS Épinal vs. Amiens SC)", "practice_markets": 1}
-{"name": "Dune vs Avengers", "practice_markets": 1}
-{"name": "Egnatia", "practice_markets": 1}
-{"name": "El Alma en Clave", "practice_markets": 1}
-{"name": "El Alma en Clave - Luis Enrique", "practice_markets": 1}
-{"name": "Elazar Stern", "practice_markets": 1}
-{"name": "Eli Cohen", "practice_markets": 1}
-{"name": "Elton John", "practice_markets": 1}
-{"name": "Elvis Smylie", "practice_markets": 1}
-{"name": "Emiliano Grillo", "practice_markets": 1}
-{"name": "Eric Cole", "practice_markets": 1}
-{"name": "Erica Stanford", "practice_markets": 1}
-{"name": "Erik van Rooyen", "practice_markets": 1}
-{"name": "Essa Faal", "practice_markets": 1}
-{"name": "Eugenio Lopez Chacarra", "practice_markets": 1}
-{"name": "Eurovision Song Contest Grand", "practice_markets": 1}
-{"name": "Evan James", "practice_markets": 1}
-{"name": "Everett Bounds", "practice_markets": 1}
-{"name": "Exam", "practice_markets": 1}
-{"name": "FAA", "practice_markets": 1}
-{"name": "FC Bayern München", "practice_markets": 1}
-{"name": "FIFA Women", "practice_markets": 1}
-{"name": "FISH N STEAK (WHAT IT IS)", "practice_markets": 1}
-{"name": "Fear (Hey Friend)", "practice_markets": 1}
-{"name": "Ferryn", "practice_markets": 1}
-{"name": "Ferryn & Brinkley", "practice_markets": 1}
-{"name": "Fighter B", "practice_markets": 1}
-{"name": "Fighter C", "practice_markets": 1}
-{"name": "Fighter D", "practice_markets": 1}
-{"name": "Fighter E", "practice_markets": 1}
-{"name": "Fighter F", "practice_markets": 1}
-{"name": "Fighter G", "practice_markets": 1}
-{"name": "Florida International", "practice_markets": 1}
-{"name": "Florida State", "practice_markets": 1}
-{"name": "FlyQuest", "practice_markets": 1}
-{"name": "Focker-In-Law", "practice_markets": 1}
-{"name": "Fortress", "practice_markets": 1}
-{"name": "Francisco Bide", "practice_markets": 1}
-{"name": "French", "practice_markets": 1}
-{"name": "GPT Astra", "practice_markets": 1}
-{"name": "GPT Sol", "practice_markets": 1}
-{"name": "Gabriel Galípolo", "practice_markets": 1}
-{"name": "Gambia", "practice_markets": 1}
-{"name": "Garrett Sapp", "practice_markets": 1}
-{"name": "Garrick Higgo", "practice_markets": 1}
-{"name": "Gary Woodland", "practice_markets": 1}
-{"name": "Georgia Tech", "practice_markets": 1}
-{"name": "Gleisi Hoffmann", "practice_markets": 1}
-{"name": "Golden Knights vs. Sharks", "practice_markets": 1}
-{"name": "Governing", "practice_markets": 1}
-{"name": "Green Bay Phoenix", "practice_markets": 1}
-{"name": "H100", "practice_markets": 1}
-{"name": "Hairstyling", "practice_markets": 1}
-{"name": "Half", "practice_markets": 1}
-{"name": "Haotong Li", "practice_markets": 1}
-{"name": "Hapoel", "practice_markets": 1}
-{"name": "Hapoel Haifa FC Exact Score", "practice_markets": 1}
-{"name": "Hapoel Jerusalem FC", "practice_markets": 1}
-{"name": "Harris", "practice_markets": 1}
-{"name": "Harris County", "practice_markets": 1}
-{"name": "Harris County, Texas", "practice_markets": 1}
-{"name": "Harris English", "practice_markets": 1}
-{"name": "Harry Hall", "practice_markets": 1}
-{"name": "Hearts", "practice_markets": 1}
-{"name": "Here For It All", "practice_markets": 1}
-{"name": "Hideki Matsuyama", "practice_markets": 1}
-{"name": "Holiday", "practice_markets": 1}
-{"name": "Homewrecker - sombr", "practice_markets": 1}
-{"name": "Hope", "practice_markets": 1}
-{"name": "Humanity", "practice_markets": 1}
-{"name": "Hurricane Winnie", "practice_markets": 1}
-{"name": "I Found Myself", "practice_markets": 1}
-{"name": "Ian Holt", "practice_markets": 1}
-{"name": "Iceman - Drake", "practice_markets": 1}
-{"name": "If I Let You", "practice_markets": 1}
-{"name": "Improved Player", "practice_markets": 1}
-{"name": "Indiana Hoosiers", "practice_markets": 1}
-{"name": "Inflation", "practice_markets": 1}
-{"name": "Ink", "practice_markets": 1}
-{"name": "Inter Club d'Escaldes", "practice_markets": 1}
-{"name": "Intimo (En Vivo) - Gilberto Santa Rosa", "practice_markets": 1}
-{"name": "Iowa Hawkeyes", "practice_markets": 1}
-{"name": "Islanders vs. Flyers", "practice_markets": 1}
-{"name": "Israeli", "practice_markets": 1}
-{"name": "Israeli Minister of Defense", "practice_markets": 1}
-{"name": "Itamar Ben Gvir", "practice_markets": 1}
-{"name": "J.J. Spaun", "practice_markets": 1}
-{"name": "J.T. Poston", "practice_markets": 1}
-{"name": "Jabari Smith", "practice_markets": 1}
-{"name": "Jack of Spades", "practice_markets": 1}
-{"name": "Jackson Suber", "practice_markets": 1}
-{"name": "Jacksonville State", "practice_markets": 1}
-{"name": "Jaden Ivey", "practice_markets": 1}
-{"name": "Jake Knapp", "practice_markets": 1}
-{"name": "Jalen Johnson", "practice_markets": 1}
-{"name": "Jalen Suggs", "practice_markets": 1}
-{"name": "James Fishback", "practice_markets": 1}
-{"name": "Jared Cannonier", "practice_markets": 1}
-{"name": "Jared Jones", "practice_markets": 1}
-{"name": "Jared McCain", "practice_markets": 1}
-{"name": "Jason Day", "practice_markets": 1}
-{"name": "Jason Dufner", "practice_markets": 1}
-{"name": "Jayden Trey Schaper", "practice_markets": 1}
-{"name": "Jaylen Wells", "practice_markets": 1}
-{"name": "Jenna Ortega", "practice_markets": 1}
-{"name": "Jesse Droemer", "practice_markets": 1}
-{"name": "Jhonattan Vegas", "practice_markets": 1}
-{"name": "Jimmy Walker", "practice_markets": 1}
-{"name": "Joe Highsmith", "practice_markets": 1}
-{"name": "Joe Rogan Experience", "practice_markets": 1}
-{"name": "John Keefer", "practice_markets": 1}
-{"name": "John Parry", "practice_markets": 1}
-{"name": "Jonathan Kuminga", "practice_markets": 1}
-{"name": "Joohyung Kim", "practice_markets": 1}
-{"name": "Jordan Gumberg", "practice_markets": 1}
-{"name": "Jordan Smith", "practice_markets": 1}
-{"name": "Jude Bellingham", "practice_markets": 1}
-{"name": "Justin Rose", "practice_markets": 1}
-{"name": "Kansas City Roos", "practice_markets": 1}
-{"name": "Karl Vilips", "practice_markets": 1}
-{"name": "Kayleigh Mathews", "practice_markets": 1}
-{"name": "Kazuki Higa", "practice_markets": 1}
-{"name": "Keegan Bradley", "practice_markets": 1}
-{"name": "Keith Mitchell", "practice_markets": 1}
-{"name": "Keiyana Osmond", "practice_markets": 1}
-{"name": "Kel'el Ware", "practice_markets": 1}
-{"name": "Kennesaw State", "practice_markets": 1}
-{"name": "Kevin Porter Jr", "practice_markets": 1}
-{"name": "Kevin Yu", "practice_markets": 1}
-{"name": "Kiss All the Time. Disco, Occasionally", "practice_markets": 1}
-{"name": "Kota Kaneko", "practice_markets": 1}
-{"name": "Kristoffer Reitan", "practice_markets": 1}
-{"name": "Kurt Kitayama", "practice_markets": 1}
-{"name": "Kyle Davis", "practice_markets": 1}
-{"name": "Kyle Filipowski", "practice_markets": 1}
-{"name": "LA28 Olympics", "practice_markets": 1}
-{"name": "Largest Company", "practice_markets": 1}
-{"name": "Laurie Canter", "practice_markets": 1}
-{"name": "Lee Hodges", "practice_markets": 1}
-{"name": "Let 'Em Know", "practice_markets": 1}
-{"name": "Let Me", "practice_markets": 1}
-{"name": "Lewis Capaldi", "practice_markets": 1}
-{"name": "Lexi Stephens", "practice_markets": 1}
-{"name": "Lillie Kolich", "practice_markets": 1}
-{"name": "Lineage", "practice_markets": 1}
-{"name": "Lorde", "practice_markets": 1}
-{"name": "Los Angeles A", "practice_markets": 1}
-{"name": "Los Angeles C", "practice_markets": 1}
-{"name": "Los Angeles D", "practice_markets": 1}
-{"name": "Los Angeles R", "practice_markets": 1}
-{"name": "Lost Weekend - Phoebe Bridgers", "practice_markets": 1}
-{"name": "Lucas Glover", "practice_markets": 1}
-{"name": "Luke Donald", "practice_markets": 1}
-{"name": "Lula da Silva", "practice_markets": 1}
-{"name": "Luxury", "practice_markets": 1}
-{"name": "Lynn Vision", "practice_markets": 1}
-{"name": "M + KD", "practice_markets": 1}
-{"name": "M + KD + L", "practice_markets": 1}
-{"name": "M + KD + L + C", "practice_markets": 1}
-{"name": "M + KD + L + SD", "practice_markets": 1}
-{"name": "M + KD + SD", "practice_markets": 1}
-{"name": "M + SD", "practice_markets": 1}
-{"name": "MALPORTADA - Nathy Peluso", "practice_markets": 1}
-{"name": "MRVL", "practice_markets": 1}
-{"name": "MU", "practice_markets": 1}
-{"name": "Mac Meissner", "practice_markets": 1}
-{"name": "Maccabi Haifa FC", "practice_markets": 1}
-{"name": "Maccabi Netanya FC", "practice_markets": 1}
-{"name": "Mackenzie Hughes", "practice_markets": 1}
-{"name": "Mahershala Ali", "practice_markets": 1}
-{"name": "Mama Kandeh", "practice_markets": 1}
-{"name": "Man I Need - Olivia Dean", "practice_markets": 1}
-{"name": "Manchester United FC", "practice_markets": 1}
-{"name": "Marama Davidson", "practice_markets": 1}
-{"name": "Marco Penge", "practice_markets": 1}
-{"name": "Marcus Ladden Jr", "practice_markets": 1}
-{"name": "Mark Geddes", "practice_markets": 1}
-{"name": "Mark Mitchell", "practice_markets": 1}
-{"name": "Mark Rylance", "practice_markets": 1}
-{"name": "Marshall Thundering Herd", "practice_markets": 1}
-{"name": "Martin Kaymer", "practice_markets": 1}
-{"name": "Marvell", "practice_markets": 1}
-{"name": "Maryland Terrapins", "practice_markets": 1}
-{"name": "Mas Que Palabras - Grupo Niche", "practice_markets": 1}
-{"name": "Match Winner", "practice_markets": 1}
-{"name": "Matt McCarty", "practice_markets": 1}
-{"name": "Matt Wallace", "practice_markets": 1}
-{"name": "Matthew Fitzpatrick", "practice_markets": 1}
-{"name": "Matthias Schwab", "practice_markets": 1}
-{"name": "Matthieu Pavon", "practice_markets": 1}
-{"name": "Matti Schmid", "practice_markets": 1}
-{"name": "Maverick McNealy", "practice_markets": 1}
-{"name": "Max Christie", "practice_markets": 1}
-{"name": "Max Greyserman", "practice_markets": 1}
-{"name": "Max Homa", "practice_markets": 1}
-{"name": "Mia Knight", "practice_markets": 1}
-{"name": "Michael Block", "practice_markets": 1}
-{"name": "Michael Kartrude", "practice_markets": 1}
-{"name": "Michael Kim", "practice_markets": 1}
-{"name": "Michael Thorbjornsen", "practice_markets": 1}
-{"name": "Michigan State Spartans", "practice_markets": 1}
-{"name": "Micic", "practice_markets": 1}
-{"name": "Middle Tennessee", "practice_markets": 1}
-{"name": "Midtjylland", "practice_markets": 1}
-{"name": "Mikael Lindberg", "practice_markets": 1}
-{"name": "Min Woo Lee", "practice_markets": 1}
-{"name": "Minister of the Supreme Federal Court of Brazil", "practice_markets": 1}
-{"name": "Minnesota Golden Gophers", "practice_markets": 1}
-{"name": "Minotaur", "practice_markets": 1}
-{"name": "Missouri State", "practice_markets": 1}
-{"name": "Mohamed Al Amin Bah", "practice_markets": 1}
-{"name": "Moody", "practice_markets": 1}
-{"name": "Morgan Griffith", "practice_markets": 1}
-{"name": "Moshe Feiglin", "practice_markets": 1}
-{"name": "Mutual", "practice_markets": 1}
-{"name": "My Muse", "practice_markets": 1}
-{"name": "Más Que Palabras", "practice_markets": 1}
-{"name": "NCAA Football", "practice_markets": 1}
-{"name": "NDA for COMP360", "practice_markets": 1}
-{"name": "NFL Playoffs", "practice_markets": 1}
-{"name": "Narnia: The Magician's Nephew", "practice_markets": 1}
-{"name": "Nasdaq-100", "practice_markets": 1}
-{"name": "New Mexico State", "practice_markets": 1}
-{"name": "New York J", "practice_markets": 1}
-{"name": "New York M", "practice_markets": 1}
-{"name": "New York Y", "practice_markets": 1}
-{"name": "New Zealand Prime Minister", "practice_markets": 1}
-{"name": "Neymar", "practice_markets": 1}
-{"name": "Nicholas Dunlap", "practice_markets": 1}
-{"name": "Nick Taylor", "practice_markets": 1}
-{"name": "Nico Echavarria", "practice_markets": 1}
-{"name": "Nicolai Hojgaard", "practice_markets": 1}
-{"name": "Nicolas Echavarria", "practice_markets": 1}
-{"name": "Nightingale Lane", "practice_markets": 1}
-{"name": "Nikola Jovic", "practice_markets": 1}
-{"name": "Nina Howland", "practice_markets": 1}
-{"name": "Nordsjaelland", "practice_markets": 1}
-{"name": "Norf Side", "practice_markets": 1}
-{"name": "OFI vs. RSC Anderlecht", "practice_markets": 1}
-{"name": "Obi Toppin", "practice_markets": 1}
-{"name": "Ohio Bobcats", "practice_markets": 1}
-{"name": "Ohio State Buckeyes", "practice_markets": 1}
-{"name": "Oil", "practice_markets": 1}
-{"name": "Opening", "practice_markets": 1}
-{"name": "Oregon Ducks", "practice_markets": 1}
-{"name": "Orleans-3", "practice_markets": 1}
-{"name": "Ornn B200", "practice_markets": 1}
-{"name": "Ornn H200 Index", "practice_markets": 1}
-{"name": "Orquesta", "practice_markets": 1}
-{"name": "Oscar", "practice_markets": 1}
-{"name": "Oscar Winner", "practice_markets": 1}
-{"name": "Ousainou Darboe", "practice_markets": 1}
-{"name": "Owen Uffens", "practice_markets": 1}
-{"name": "PARIVISION", "practice_markets": 1}
-{"name": "PC", "practice_markets": 1}
-{"name": "Padraig Harrington", "practice_markets": 1}
-{"name": "Pais Portatil - Ruben Blades, Roberto Delgado", "practice_markets": 1}
-{"name": "Pais Portatil - Ruben Blades, Roberto Delgado & Orquesta", "practice_markets": 1}
-{"name": "Panathinaikos", "practice_markets": 1}
-{"name": "Paper Tiger", "practice_markets": 1}
-{"name": "Parallel Tales", "practice_markets": 1}
-{"name": "Patrick Cantlay", "practice_markets": 1}
-{"name": "Patrick Reed", "practice_markets": 1}
-{"name": "Patrick Rodgers", "practice_markets": 1}
-{"name": "Paul McClure", "practice_markets": 1}
-{"name": "Paulo Guedes", "practice_markets": 1}
-{"name": "País Portátil", "practice_markets": 1}
-{"name": "Peak Severe Drought", "practice_markets": 1}
-{"name": "Pen", "practice_markets": 1}
-{"name": "Persib Bandung", "practice_markets": 1}
-{"name": "Persib Bandung vs. FC Seoul", "practice_markets": 1}
-{"name": "Person", "practice_markets": 1}
-{"name": "Person of the Decade", "practice_markets": 1}
-{"name": "Petty", "practice_markets": 1}
-{"name": "Peyton Watson", "practice_markets": 1}
-{"name": "Phil Mickelson", "practice_markets": 1}
-{"name": "Pierceson Coody", "practice_markets": 1}
-{"name": "Pirates of the Caribbean", "practice_markets": 1}
-{"name": "Pisa SC Exact Score", "practice_markets": 1}
-{"name": "Press Secretary", "practice_markets": 1}
-{"name": "Pretty", "practice_markets": 1}
-{"name": "Pretty & Petty", "practice_markets": 1}
-{"name": "Prime Minister of Malaysia", "practice_markets": 1}
-{"name": "Primetime", "practice_markets": 1}
-{"name": "Pro Division Playoffs", "practice_markets": 1}
-{"name": "Public Vote", "practice_markets": 1}
-{"name": "Purdue", "practice_markets": 1}
-{"name": "Purdue Boilermakers", "practice_markets": 1}
-{"name": "Qiulae Wong", "practice_markets": 1}
-{"name": "Qualify", "practice_markets": 1}
-{"name": "Quentin Grimes", "practice_markets": 1}
-{"name": "Questions Gaming", "practice_markets": 1}
-{"name": "Rank 11 to 15", "practice_markets": 1}
-{"name": "Rank 16 to 20", "practice_markets": 1}
-{"name": "Rank 21 to 30", "practice_markets": 1}
-{"name": "Rank 31 to 40", "practice_markets": 1}
-{"name": "Rank 41 to 50", "practice_markets": 1}
-{"name": "Rank 51 to 74", "practice_markets": 1}
-{"name": "Rank 75 to 100", "practice_markets": 1}
-{"name": "Rasmus Hojgaard", "practice_markets": 1}
-{"name": "Rasmus Neergaard-Petersen", "practice_markets": 1}
-{"name": "Rawiri Waititi", "practice_markets": 1}
-{"name": "Reinier de Ridder", "practice_markets": 1}
-{"name": "Republican", "practice_markets": 1}
-{"name": "Restructuring", "practice_markets": 1}
-{"name": "Rickie Fowler", "practice_markets": 1}
-{"name": "Ricky Castillo", "practice_markets": 1}
-{"name": "Riga", "practice_markets": 1}
-{"name": "Risk It All", "practice_markets": 1}
-{"name": "Risk It All - Bruno Mars", "practice_markets": 1}
-{"name": "Robert MacIntyre", "practice_markets": 1}
-{"name": "Rogério Ceron", "practice_markets": 1}
-{"name": "Rose", "practice_markets": 1}
-{"name": "Rotten Tomatoes Score", "practice_markets": 1}
-{"name": "Russell Henley", "practice_markets": 1}
-{"name": "Rutgers", "practice_markets": 1}
-{"name": "Rutgers Scarlet Knights", "practice_markets": 1}
-{"name": "Ryan Fox", "practice_markets": 1}
-{"name": "Ryan Gerard", "practice_markets": 1}
-{"name": "Ryan Lenahan", "practice_markets": 1}
-{"name": "Ryan Rollins", "practice_markets": 1}
-{"name": "Ryan Vermeer", "practice_markets": 1}
-{"name": "Ryo Hisatsune", "practice_markets": 1}
-{"name": "S + C", "practice_markets": 1}
-{"name": "S + C + L", "practice_markets": 1}
-{"name": "S + C + V", "practice_markets": 1}
-{"name": "S + M", "practice_markets": 1}
-{"name": "S + MP", "practice_markets": 1}
-{"name": "S + MP + C", "practice_markets": 1}
-{"name": "S + MP + C + KD", "practice_markets": 1}
-{"name": "S + MP + C + L", "practice_markets": 1}
-{"name": "S + MP + C + V", "practice_markets": 1}
-{"name": "S + MP + L", "practice_markets": 1}
-{"name": "S + MP + V", "practice_markets": 1}
-{"name": "S + V", "practice_markets": 1}
-{"name": "SAS Épinal", "practice_markets": 1}
-{"name": "SF Metro", "practice_markets": 1}
-{"name": "SPX", "practice_markets": 1}
-{"name": "SS Arezzo", "practice_markets": 1}
-{"name": "Sahith Theegala", "practice_markets": 1}
-{"name": "Sam Fender", "practice_markets": 1}
-{"name": "Sam Houston", "practice_markets": 1}
-{"name": "Sam Stevens", "practice_markets": 1}
-{"name": "Sami Välimäki", "practice_markets": 1}
-{"name": "Santi Aldama", "practice_markets": 1}
-{"name": "Saudi Aramco", "practice_markets": 1}
-{"name": "SdE", "practice_markets": 1}
-{"name": "Seamus Power", "practice_markets": 1}
-{"name": "Searched Actors on Google", "practice_markets": 1}
-{"name": "Searched Athletes", "practice_markets": 1}
-{"name": "Searched Movies", "practice_markets": 1}
-{"name": "Searched People on Google", "practice_markets": 1}
-{"name": "Sense", "practice_markets": 1}
-{"name": "Sensibility", "practice_markets": 1}
-{"name": "Seoul E-Land FC", "practice_markets": 1}
-{"name": "Sepp Straka", "practice_markets": 1}
-{"name": "Sergio Garcia", "practice_markets": 1}
-{"name": "Shaedon Sharpe", "practice_markets": 1}
-{"name": "Shane Lowry", "practice_markets": 1}
-{"name": "Shaun Micheel", "practice_markets": 1}
-{"name": "Sheva FC", "practice_markets": 1}
-{"name": "Si Woo Kim", "practice_markets": 1}
-{"name": "Simeon Brown", "practice_markets": 1}
-{"name": "Simone Tebet", "practice_markets": 1}
-{"name": "South Carolina Republican", "practice_markets": 1}
-{"name": "Spend Dat", "practice_markets": 1}
-{"name": "Sport Lisboa e Benfica", "practice_markets": 1}
-{"name": "Sportivo Ameliano", "practice_markets": 1}
-{"name": "Sportivo Ameliano O U", "practice_markets": 1}
-{"name": "Sportivo Luqueno", "practice_markets": 1}
-{"name": "Sportivo Luqueno vs. Club Olimpia", "practice_markets": 1}
-{"name": "Sportivo San Lorenzo", "practice_markets": 1}
-{"name": "Stanford Cardinal", "practice_markets": 1}
-{"name": "Stanford Cardinal vs. Colorado Buffaloes", "practice_markets": 1}
-{"name": "Stephan Jaeger", "practice_markets": 1}
-{"name": "Stephon Castle", "practice_markets": 1}
-{"name": "Steve Ballmer", "practice_markets": 1}
-{"name": "Steven Fisk", "practice_markets": 1}
-{"name": "Stevens", "practice_markets": 1}
-{"name": "Stevens / Thompson", "practice_markets": 1}
-{"name": "Stewart Cink", "practice_markets": 1}
-{"name": "Still", "practice_markets": 1}
-{"name": "Style Control", "practice_markets": 1}
-{"name": "Sudarshan Yellamaraju", "practice_markets": 1}
-{"name": "Sunflyer", "practice_markets": 1}
-{"name": "Sungjae Im", "practice_markets": 1}
-{"name": "Swedish", "practice_markets": 1}
-{"name": "Syracuse", "practice_markets": 1}
-{"name": "TCU vs Texas Tech", "practice_markets": 1}
-{"name": "TD", "practice_markets": 1}
-{"name": "Talib Ahmed Bensouda", "practice_markets": 1}
-{"name": "Tariff", "practice_markets": 1}
-{"name": "Taylor Moore", "practice_markets": 1}
-{"name": "Taylor Pendrith", "practice_markets": 1}
-{"name": "Teenage Sex", "practice_markets": 1}
-{"name": "Tender Loving Care", "practice_markets": 1}
-{"name": "Terrence Shannon Jr", "practice_markets": 1}
-{"name": "The Art of Loving - Olivia Dean", "practice_markets": 1}
-{"name": "The Dead Dance - Lady Gaga", "practice_markets": 1}
-{"name": "The Death of Robin Hood", "practice_markets": 1}
-{"name": "The Entertainment System Is Down", "practice_markets": 1}
-{"name": "The Fate of Ophelia - Taylor Swift", "practice_markets": 1}
-{"name": "The Great Divide", "practice_markets": 1}
-{"name": "The Great Divide - Noah Kahan", "practice_markets": 1}
-{"name": "The Joe Rogan Experience", "practice_markets": 1}
-{"name": "The Life of a Showgirl - Taylor Swift", "practice_markets": 1}
-{"name": "The Romantic", "practice_markets": 1}
-{"name": "The Romantic - Bruno Mars", "practice_markets": 1}
-{"name": "TheMongolz", "practice_markets": 1}
-{"name": "Third-Best Chinese", "practice_markets": 1}
-{"name": "Third-best Text Arena Math", "practice_markets": 1}
-{"name": "Thomas Detry", "practice_markets": 1}
-{"name": "Thompson", "practice_markets": 1}
-{"name": "Thorbjorn Olesen", "practice_markets": 1}
-{"name": "Through the Wall", "practice_markets": 1}
-{"name": "Tie/Co-Winners", "practice_markets": 1}
-{"name": "Timothy Wiseman", "practice_markets": 1}
-{"name": "Todo Suena Mejor En Cumbia", "practice_markets": 1}
-{"name": "Todo Suena Mejor En Cumbia - Thalia", "practice_markets": 1}
-{"name": "Tom Hoge", "practice_markets": 1}
-{"name": "Tom McKibbin", "practice_markets": 1}
-{"name": "Tommy Fleetwood", "practice_markets": 1}
-{"name": "Tony Finau", "practice_markets": 1}
-{"name": "Toumani Camara", "practice_markets": 1}
-{"name": "Travis Smyth", "practice_markets": 1}
-{"name": "Twente", "practice_markets": 1}
-{"name": "Two-Six", "practice_markets": 1}
-{"name": "Tyler Collet", "practice_markets": 1}
-{"name": "UC Sampdoria", "practice_markets": 1}
-{"name": "UCLA", "practice_markets": 1}
-{"name": "UCLA Bruins", "practice_markets": 1}
-{"name": "UFC Middleweight", "practice_markets": 1}
-{"name": "USC Trojans", "practice_markets": 1}
-{"name": "Unsettled Resentment", "practice_markets": 1}
-{"name": "VA-09", "practice_markets": 1}
-{"name": "VA-09 House election", "practice_markets": 1}
-{"name": "VV Sint Bavo Exact Score", "practice_markets": 1}
-{"name": "Vallenato Social Club", "practice_markets": 1}
-{"name": "Victor Perez", "practice_markets": 1}
-{"name": "Vijay Singh", "practice_markets": 1}
-{"name": "Viktor Hovland", "practice_markets": 1}
-{"name": "WHERE IS MY HUSBAND! - RAYE", "practice_markets": 1}
-{"name": "WNBA Draft", "practice_markets": 1}
-{"name": "Wake Forest Demon Deacons", "practice_markets": 1}
-{"name": "Washington Huskies", "practice_markets": 1}
-{"name": "Werner Graf", "practice_markets": 1}
-{"name": "West End Girl - Lily Allen", "practice_markets": 1}
-{"name": "White", "practice_markets": 1}
-{"name": "Will Zalatoris", "practice_markets": 1}
-{"name": "William Mouw", "practice_markets": 1}
-{"name": "Winnebago", "practice_markets": 1}
-{"name": "World Happiness Report", "practice_markets": 1}
-{"name": "World Happiness Report 2027", "practice_markets": 1}
-{"name": "Wyndham Clark", "practice_markets": 1}
-{"name": "Xander Schauffele", "practice_markets": 1}
-{"name": "Y.E. Yang", "practice_markets": 1}
-{"name": "Yellowstone", "practice_markets": 1}
-{"name": "Yisrael Beiteinu", "practice_markets": 1}
-{"name": "Yoaz Hendel", "practice_markets": 1}
-{"name": "Zach Bauchou", "practice_markets": 1}
-{"name": "Zach Haynes", "practice_markets": 1}
-{"name": "ex-Sashi Academy", "practice_markets": 1}
-{"name": "petal - Ariana Grande", "practice_markets": 1}
-{"name": "the cure - Olivia Rodrigo", "practice_markets": 1}
-{"name": "Íntimo (En Vivo)", "practice_markets": 1}
+{"name": "NHL Playoffs", "practice_markets": [63104780, 63119268, 63119270, 63119277, 63119278], "fields": ["hockey"], "roles": ["title"]}
+{"name": "Oscars", "practice_markets": [57368169, 58492234, 58492236, 58495125], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "Oscars 2027", "practice_markets": [57368169, 58492234, 58492236, 58495125], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "Grammys 2027", "practice_markets": [58495138, 69851819, 70208633], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "Antes Que El Tiempo Se Vaya", "practice_markets": [62368093, 70208633], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Fonseca"], "part_of": ["Antes Que El Tiempo Se Vaya - Fonseca"]}
+{"name": "ASUCCAR", "practice_markets": [62368093, 70208633], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Tony Succar"], "part_of": ["ASUCCAR - Tony Succar"]}
+{"name": "Big", "practice_markets": [69855992, 70239540], "fields": ["entertainment", "football"], "roles": ["title"]}
+{"name": "Desde El Corazon", "practice_markets": [62368093, 70208633], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Tito Nieves"], "part_of": ["Desde El Corazon - Tito Nieves"]}
+{"name": "El Alma en Clave", "practice_markets": [62368093, 70208633], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Luis Enrique"], "part_of": ["El Alma en Clave - Luis Enrique"]}
+{"name": "Intimo (En Vivo)", "practice_markets": [62368093, 70208633], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Gilberto Santa Rosa"], "part_of": ["Intimo (En Vivo) - Gilberto Santa Rosa"]}
+{"name": "Latvia", "practice_markets": [19531201, 71196163], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Lithuania", "practice_markets": [19531201, 71196163], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Mas Que Palabras", "practice_markets": [62368093, 70208633], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Grupo Niche"], "part_of": ["Mas Que Palabras - Grupo Niche"]}
+{"name": "Millennium Prize", "practice_markets": [60473222, 60607595], "fields": ["tech"], "roles": ["title"]}
+{"name": "Mistral", "practice_markets": [63617277, 63617285], "fields": ["tech"], "roles": ["option"]}
+{"name": "Obsession", "practice_markets": [6173044, 58492236], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Pais Portatil", "practice_markets": [62368093, 70208633], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Ruben Blades, Roberto Delgado & Orquesta"], "part_of": ["Pais Portatil - Ruben Blades, Roberto Delgado & Orquesta"]}
+{"name": "PGL Major Singapore Stage", "practice_markets": [72750492, 72790315], "fields": ["esports"], "roles": ["title"]}
+{"name": "Risk It All", "practice_markets": [62368092, 69851819], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Bruno Mars"], "part_of": ["Risk It All - Bruno Mars"]}
+{"name": "S&P", "practice_markets": [114285, 65059801], "fields": ["economics"], "roles": ["title"]}
+{"name": "SZA", "practice_markets": [108237, 20566631], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "The Great Divide", "practice_markets": [52755801, 58495138], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Noah Kahan"], "part_of": ["The Great Divide - Noah Kahan"]}
+{"name": "The Romantic", "practice_markets": [52755801, 58495138], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Bruno Mars"], "part_of": ["The Romantic - Bruno Mars"]}
+{"name": "Thinky", "practice_markets": [63617277, 63617285], "fields": ["tech"], "roles": ["option"]}
+{"name": "Todo Suena Mejor En Cumbia", "practice_markets": [62368093, 70208633], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Thalia"], "part_of": ["Todo Suena Mejor En Cumbia - Thalia"]}
+{"name": "Trump", "practice_markets": [13791886, 70170781], "fields": ["politics"], "roles": ["title"]}
+{"name": "A Couple Minutes", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Aaron Nesmith", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Aaron Rai", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Academy", "practice_markets": [72495065], "fields": ["esports"], "roles": ["title"]}
+{"name": "Adam Hadwin", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Adam Schenk", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Adama Barrow", "practice_markets": [60516806], "fields": ["politics"], "roles": ["option"]}
+{"name": "Aden", "practice_markets": [60710686], "fields": ["geopolitics"], "roles": ["title"]}
+{"name": "Adrien Saddier", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Aldrich Potgieter", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Alex Smalley", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Alexander Noren", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Allie Rae", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Almere City FC", "practice_markets": [71324991], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Alt Bloom", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Am I Okay?!", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Amanda Mikkel", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Amiens SC", "practice_markets": [71014802], "fields": ["soccer"], "roles": ["option"], "part_of": ["Draw (SAS Épinal vs. Amiens SC)"]}
+{"name": "Andrew Nembhard", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Andrew Putnam", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Andy Sullivan", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Angel Ayora", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Angel Cabrera", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Anna McElroy", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Anthony Hernandez", "practice_markets": [114173], "fields": ["mma"], "roles": ["option"]}
+{"name": "Aperture", "practice_markets": [69851819], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Harry Styles"], "part_of": ["Aperture - Harry Styles"]}
+{"name": "Artificial Intelligence", "practice_markets": [67804421], "fields": ["economics"], "roles": ["option"], "part_of": ["AI / Artificial Intelligence"]}
+{"name": "Austin Eckroat", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Austin Hurt", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Austin Reaves", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Austin Smotherman", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Bakary K. Badjie", "practice_markets": [60516806], "fields": ["politics"], "roles": ["option"]}
+{"name": "Banfield", "practice_markets": [61373118], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Beau Hossler", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Ben Campbell", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Ben Griffin", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Ben Kern", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Ben Polland", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Benjamin James", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Bennedict Mathurin", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Bernd Wiesberger", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Better Late Than Never", "practice_markets": [62368093], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Bezalel Smotrich", "practice_markets": [63416414], "fields": ["politics"], "roles": ["option"]}
+{"name": "BigCountry", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Bilal Coulibaly", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Billboard Hot", "practice_markets": [67804406], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "Billy Horschel", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Black Love", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Blades Brown", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Bnei Sakhnin FC", "practice_markets": [71710637], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Braden Shattuck", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Braga", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Brandin Podziemski", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Brandon Diaz", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Brandt Snedeker", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Brann", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Brazilian Minister of Finance", "practice_markets": [68229431], "fields": ["politics"], "roles": ["title"]}
+{"name": "Brentford FC", "practice_markets": [71517497], "fields": ["soccer"], "roles": ["option"], "part_of": ["Draw (Manchester United FC vs. Brentford FC)"]}
+{"name": "Brian Campbell", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Brian Harman", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Brianna Cameron", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Brinkley", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Broadus", "practice_markets": [72769867], "fields": ["tennis"], "roles": ["option"], "part_of": ["Broadus / Micic"]}
+{"name": "Brooklyn Marie", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Brooks Koepka", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Bryan Jaymes", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Bryce Fisher", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Bud Cauley", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Byeong Hun An", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Cade Mower", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Calcio Padova", "practice_markets": [72296557], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Cam Thomas", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Cam Whitmore", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Cameron Davis", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Cameron Smith", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Can't Let Go", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Carlton Carrington", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "CFB", "practice_markets": [58901520], "fields": ["football"], "roles": ["title"]}
+{"name": "Chad Ramey", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Chandler Blanchet", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Chari", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Charles Dance", "practice_markets": [108261], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Chet Holmgren", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "China National Tournament Split Omega", "practice_markets": [72782388], "fields": ["esports"], "roles": ["title"]}
+{"name": "Chlöe Swarbrick", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "Chris Bishop", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "Chris Gabriele", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Christiaan Bezuidenhout", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Christian Braun", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Christopher Gotterup", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "CISA", "practice_markets": [67706231], "fields": ["tech"], "roles": ["title"]}
+{"name": "Clarity Act", "practice_markets": [59097798], "fields": ["politics"], "roles": ["title"]}
+{"name": "Clemson", "practice_markets": [231], "fields": ["football"], "roles": ["option"]}
+{"name": "Club Olimpia", "practice_markets": [72281591], "fields": ["soccer"], "roles": ["title"], "part_of": ["Club Olimpia O U", "Sportivo Luqueno vs. Club Olimpia"]}
+{"name": "Coby White", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Coffee Growing", "practice_markets": [60527872], "fields": ["weather"], "roles": ["title"]}
+{"name": "College Football ACC Championship", "practice_markets": [231], "fields": ["football"], "roles": ["title"]}
+{"name": "College Football Big Ten Championship", "practice_markets": [232], "fields": ["football"], "roles": ["title"]}
+{"name": "Collin Morikawa", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Colorado Buffaloes", "practice_markets": [72233783], "fields": ["basketball"], "roles": ["title"], "part_of": ["Stanford Cardinal vs. Colorado Buffaloes"]}
+{"name": "Compass Pathways", "practice_markets": [6949704], "fields": ["tech"], "roles": ["title"]}
+{"name": "Conference USA Men", "practice_markets": [59164894], "fields": ["basketball"], "roles": ["title"]}
+{"name": "Connor Closs", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Copenhagen", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Corey Conners", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Cybercab", "practice_markets": [131259], "fields": ["tech"], "roles": ["title"]}
+{"name": "Czechia", "practice_markets": [19531201], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Dakota Cohen", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Daniel Berger", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Daniel Brown", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Daniel Hillier", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "David Lipsky", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "David Puig", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "David Seymour", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "Davis Riley", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Davis Thompson", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Dead Fresh", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Dean Burmester", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Debbie Ngarewa-Packer", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "DeepSeek Pro", "practice_markets": [59001887], "fields": ["tech"], "roles": ["title"]}
+{"name": "Denny McCarthy", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Denver Metro", "practice_markets": [63695720], "fields": ["economics"], "roles": ["title"]}
+{"name": "Dereck Lively", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Derek Berg", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Destinee Monroe", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Donovan Clingan", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Doug Ghim", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Egnatia", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Elazar Stern", "practice_markets": [63416414], "fields": ["politics"], "roles": ["option"]}
+{"name": "Eli Cohen", "practice_markets": [63416414], "fields": ["politics"], "roles": ["option"]}
+{"name": "Elton John", "practice_markets": [108237], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Elvis Smylie", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Emiliano Grillo", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Eric Cole", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Erica Stanford", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "Erik van Rooyen", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Essa Faal", "practice_markets": [60516806], "fields": ["politics"], "roles": ["option"]}
+{"name": "Eugenio Lopez Chacarra", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Eurovision Song Contest Grand", "practice_markets": [19531201], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "Evan James", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Everett Bounds", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "ex-Sashi Academy", "practice_markets": [72495065], "fields": ["esports"], "roles": ["option"]}
+{"name": "FAA", "practice_markets": [70374921], "fields": ["tech"], "roles": ["title"]}
+{"name": "FC Bayern München", "practice_markets": [72319361], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Fear (Hey Friend)", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Ferryn", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Ferryn & Brinkley", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "FIFA Women", "practice_markets": [60607659], "fields": ["soccer"], "roles": ["title"]}
+{"name": "FISH N STEAK (WHAT IT IS)", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Florida International", "practice_markets": [59164894], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Florida State", "practice_markets": [231], "fields": ["football"], "roles": ["option"]}
+{"name": "FlyQuest", "practice_markets": [72780993], "fields": ["esports"], "roles": ["option"]}
+{"name": "Focker-In-Law", "practice_markets": [71190409], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "Fonseca", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["Antes Que El Tiempo Se Vaya - Fonseca"]}
+{"name": "Fortress", "practice_markets": [72495065], "fields": ["esports"], "roles": ["option"]}
+{"name": "Francisco Bide", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "French", "practice_markets": [71070824], "fields": ["politics"], "roles": ["title"]}
+{"name": "Gabriel Galípolo", "practice_markets": [68229431], "fields": ["politics"], "roles": ["option"]}
+{"name": "Gambia", "practice_markets": [60516806], "fields": ["politics"], "roles": ["title"]}
+{"name": "Garrett Sapp", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Garrick Higgo", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Gary Woodland", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Georgia Tech", "practice_markets": [231], "fields": ["football"], "roles": ["option"]}
+{"name": "Gilberto Santa Rosa", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["Intimo (En Vivo) - Gilberto Santa Rosa"]}
+{"name": "Gleisi Hoffmann", "practice_markets": [68229431], "fields": ["politics"], "roles": ["option"]}
+{"name": "GPT Astra", "practice_markets": [62178322], "fields": ["tech"], "roles": ["title"]}
+{"name": "GPT Sol", "practice_markets": [71397282], "fields": ["tech"], "roles": ["title"]}
+{"name": "Green Bay Phoenix", "practice_markets": [72180198], "fields": ["basketball"], "roles": ["title"]}
+{"name": "Grupo Niche", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["Mas Que Palabras - Grupo Niche"]}
+{"name": "H100", "practice_markets": [71977005], "fields": ["tech"], "roles": ["title"]}
+{"name": "Haotong Li", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Hapoel", "practice_markets": [72096508], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Hapoel Haifa FC", "practice_markets": [72286840], "fields": ["soccer"], "roles": ["title"], "part_of": ["Hapoel Haifa FC Exact Score"]}
+{"name": "Hapoel Jerusalem FC", "practice_markets": [72286840], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Harris", "practice_markets": [69904010], "fields": ["politics"], "roles": ["title"]}
+{"name": "Harris County", "practice_markets": [61461528], "fields": ["politics"], "roles": ["title"]}
+{"name": "Harris County, Texas", "practice_markets": [61461528], "fields": ["politics"], "roles": ["title"]}
+{"name": "Harris English", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Harry Hall", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Hearts", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Here For It All", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Hideki Matsuyama", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Holiday", "practice_markets": [67804421], "fields": ["economics"], "roles": ["option"]}
+{"name": "Homewrecker", "practice_markets": [69851819], "fields": ["entertainment"], "roles": ["option"], "hints": ["by sombr"], "part_of": ["Homewrecker - sombr"]}
+{"name": "Hope", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Humanity", "practice_markets": [56916361], "fields": ["tech"], "roles": ["title"]}
+{"name": "Hurricane Winnie", "practice_markets": [59699683], "fields": ["weather"], "roles": ["title"]}
+{"name": "I Found Myself", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Ian Holt", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "If I Let You", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Indiana Hoosiers", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Ink", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Inter Club d'Escaldes", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Iowa Hawkeyes", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Israeli", "practice_markets": [61871786], "fields": ["politics"], "roles": ["title"]}
+{"name": "Israeli Minister of Defense", "practice_markets": [63416414], "fields": ["politics"], "roles": ["title"]}
+{"name": "Itamar Ben Gvir", "practice_markets": [63416414], "fields": ["politics"], "roles": ["option"]}
+{"name": "J.J. Spaun", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "J.T. Poston", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jabari Smith", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Jack of Spades", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Jackson Suber", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jacksonville State", "practice_markets": [59164894], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Jaden Ivey", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Jake Knapp", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jalen Johnson", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Jalen Suggs", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "James Fishback", "practice_markets": [109287], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Jared Cannonier", "practice_markets": [114173], "fields": ["mma"], "roles": ["option"]}
+{"name": "Jared Jones", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jared McCain", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Jason Day", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jason Dufner", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jayden Trey Schaper", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jaylen Wells", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Jenna Ortega", "practice_markets": [70868762], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "Jesse Droemer", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jhonattan Vegas", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jimmy Walker", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Joe Highsmith", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Joe Rogan Experience", "practice_markets": [109287], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "John Keefer", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "John Parry", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jonathan Kuminga", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Joohyung Kim", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jordan Gumberg", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jordan Smith", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Jude Bellingham", "practice_markets": [60634618], "fields": ["tech"], "roles": ["option"]}
+{"name": "Justin Rose", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Kansas City Roos", "practice_markets": [72180198], "fields": ["basketball"], "roles": ["title"]}
+{"name": "Karl Vilips", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Kayleigh Mathews", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Kazuki Higa", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Keegan Bradley", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Keith Mitchell", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Keiyana Osmond", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Kel'el Ware", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Kennesaw State", "practice_markets": [59164894], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Kevin Porter Jr", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Kevin Yu", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Kiss All the Time. Disco, Occasionally", "practice_markets": [52755801], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Kota Kaneko", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Kristoffer Reitan", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Kurt Kitayama", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Kyle Davis", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Kyle Filipowski", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "LA28 Olympics", "practice_markets": [56762760], "fields": ["olympics"], "roles": ["title"]}
+{"name": "Laurie Canter", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Lee Hodges", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Let 'Em Know", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Let Me", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Lewis Capaldi", "practice_markets": [108237], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Lexi Stephens", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Lillie Kolich", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Lily Allen", "practice_markets": [58495138], "fields": ["entertainment"], "roles": ["option"], "part_of": ["West End Girl - Lily Allen"]}
+{"name": "Lineage", "practice_markets": [67804421], "fields": ["economics"], "roles": ["option"]}
+{"name": "Lorde", "practice_markets": [108237], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Lucas Glover", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Luis Enrique", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["El Alma en Clave - Luis Enrique"]}
+{"name": "Luke Donald", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Lula da Silva", "practice_markets": [60634618], "fields": ["tech"], "roles": ["option"]}
+{"name": "Luxury", "practice_markets": [67804421], "fields": ["economics"], "roles": ["option"]}
+{"name": "Lynn Vision", "practice_markets": [72790315], "fields": ["esports"], "roles": ["option"]}
+{"name": "Mac Meissner", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Maccabi Haifa FC", "practice_markets": [71710637], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Maccabi Netanya FC", "practice_markets": [72096508], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Mackenzie Hughes", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Mahershala Ali", "practice_markets": [57368169], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "MALPORTADA", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Nathy Peluso"], "part_of": ["MALPORTADA - Nathy Peluso"]}
+{"name": "Mama Kandeh", "practice_markets": [60516806], "fields": ["politics"], "roles": ["option"]}
+{"name": "Manchester United FC", "practice_markets": [71517497], "fields": ["soccer"], "roles": ["option"], "part_of": ["Draw (Manchester United FC vs. Brentford FC)"]}
+{"name": "Marama Davidson", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "Marco Penge", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Marcus Ladden Jr", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Mark Geddes", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Mark Mitchell", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "Mark Rylance", "practice_markets": [108261], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Marshall Thundering Herd", "practice_markets": [70722361], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Martin Kaymer", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Marvell", "practice_markets": [71609185], "fields": ["economics"], "roles": ["title"]}
+{"name": "Maryland Terrapins", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Matt McCarty", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Matt Wallace", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Matthew Fitzpatrick", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Matthias Schwab", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Matthieu Pavon", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Matti Schmid", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Maverick McNealy", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Max Christie", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Max Greyserman", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Max Homa", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Mia Knight", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Michael Block", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Michael Kartrude", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Michael Kim", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Michael Thorbjornsen", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Michigan State Spartans", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Micic", "practice_markets": [72769867], "fields": ["tennis"], "roles": ["option"], "part_of": ["Broadus / Micic"]}
+{"name": "Middle Tennessee", "practice_markets": [59164894], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Midtjylland", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Mikael Lindberg", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Min Woo Lee", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Minister of the Supreme Federal Court of Brazil", "practice_markets": [31266899], "fields": ["politics"], "roles": ["title"]}
+{"name": "Minnesota Golden Gophers", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Minotaur", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Missouri State", "practice_markets": [59164894], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Mohamed Al Amin Bah", "practice_markets": [60516806], "fields": ["politics"], "roles": ["option"]}
+{"name": "Moody", "practice_markets": [65059801], "fields": ["economics"], "roles": ["title"]}
+{"name": "Morgan Griffith", "practice_markets": [60768883], "fields": ["politics"], "roles": ["title"]}
+{"name": "Moshe Feiglin", "practice_markets": [63416414], "fields": ["politics"], "roles": ["option"]}
+{"name": "Mutual", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "My Muse", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Narnia: The Magician's Nephew", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Nasdaq-100", "practice_markets": [109484], "fields": ["economics"], "roles": ["title"]}
+{"name": "Nathy Peluso", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["MALPORTADA - Nathy Peluso"]}
+{"name": "NCAA Football", "practice_markets": [60087187], "fields": ["football"], "roles": ["title"]}
+{"name": "NDA for COMP360", "practice_markets": [6949704], "fields": ["tech"], "roles": ["title"]}
+{"name": "New Mexico State", "practice_markets": [59164894], "fields": ["basketball"], "roles": ["option"]}
+{"name": "New Zealand Prime Minister", "practice_markets": [60629708], "fields": ["politics"], "roles": ["title"]}
+{"name": "Neymar", "practice_markets": [60634618], "fields": ["tech"], "roles": ["option"]}
+{"name": "NFL Playoffs", "practice_markets": [60087225], "fields": ["football"], "roles": ["title"]}
+{"name": "Nicholas Dunlap", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Nick Taylor", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Nico Echavarria", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Nicolai Hojgaard", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Nicolas Echavarria", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Nightingale Lane", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Nikola Jovic", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Nina Howland", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Nordsjaelland", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Norf Side", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Obi Toppin", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Ohio Bobcats", "practice_markets": [70722361], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Ohio State Buckeyes", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Oregon Ducks", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Orleans-3", "practice_markets": [70136122], "fields": ["politics"], "roles": ["title"]}
+{"name": "Ornn B200", "practice_markets": [71994095], "fields": ["tech"], "roles": ["title"]}
+{"name": "Ornn H200 Index", "practice_markets": [71828814], "fields": ["tech"], "roles": ["title"]}
+{"name": "Oscar", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["title"], "part_of": ["Oscar Winner"]}
+{"name": "Ousainou Darboe", "practice_markets": [60516806], "fields": ["politics"], "roles": ["option"]}
+{"name": "Owen Uffens", "practice_markets": [70160372], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Padraig Harrington", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Panathinaikos", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Paper Tiger", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Parallel Tales", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "PARIVISION", "practice_markets": [72750492], "fields": ["esports"], "roles": ["option"]}
+{"name": "Patrick Cantlay", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Patrick Reed", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Patrick Rodgers", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Paul McClure", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Paulo Guedes", "practice_markets": [68229431], "fields": ["politics"], "roles": ["option"]}
+{"name": "Pen", "practice_markets": [71070824], "fields": ["politics"], "roles": ["title"]}
+{"name": "Persib Bandung", "practice_markets": [72243339], "fields": ["soccer"], "roles": ["title"], "part_of": ["Persib Bandung vs. FC Seoul"]}
+{"name": "Person of the Decade", "practice_markets": [108254], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "petal", "practice_markets": [58495138], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Ariana Grande"], "part_of": ["petal - Ariana Grande"]}
+{"name": "Petty", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Peyton Watson", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Phil Mickelson", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Pierceson Coody", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Pirates of the Caribbean", "practice_markets": [108239], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "Pisa SC", "practice_markets": [72462048], "fields": ["soccer"], "roles": ["title"], "part_of": ["Pisa SC Exact Score"]}
+{"name": "Press Secretary", "practice_markets": [66191813], "fields": ["politics"], "roles": ["title"]}
+{"name": "Pretty", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Pretty & Petty", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Prime Minister of Malaysia", "practice_markets": [70732772], "fields": ["politics"], "roles": ["title"]}
+{"name": "Purdue", "practice_markets": [232], "fields": ["football"], "roles": ["option"]}
+{"name": "Purdue Boilermakers", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Qiulae Wong", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "Quentin Grimes", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Questions Gaming", "practice_markets": [72782388], "fields": ["esports"], "roles": ["title"]}
+{"name": "Rasmus Hojgaard", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Rasmus Neergaard-Petersen", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Rawiri Waititi", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "Reinier de Ridder", "practice_markets": [114173], "fields": ["mma"], "roles": ["option"]}
+{"name": "Rickie Fowler", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Ricky Castillo", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Riga", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Robert MacIntyre", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Roberto Delgado & Orquesta", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["Pais Portatil - Ruben Blades, Roberto Delgado & Orquesta"]}
+{"name": "Rogério Ceron", "practice_markets": [68229431], "fields": ["politics"], "roles": ["option"]}
+{"name": "Rose", "practice_markets": [58492234], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Ruben Blades", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["Pais Portatil - Ruben Blades, Roberto Delgado & Orquesta"]}
+{"name": "Russell Henley", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Rutgers", "practice_markets": [232], "fields": ["football"], "roles": ["option"]}
+{"name": "Rutgers Scarlet Knights", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Ryan Fox", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Ryan Gerard", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Ryan Lenahan", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Ryan Rollins", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Ryan Vermeer", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Ryo Hisatsune", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Sahith Theegala", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Sam Fender", "practice_markets": [108237], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Sam Houston", "practice_markets": [59164894], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Sam Stevens", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Sami Välimäki", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Santi Aldama", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "SAS Épinal", "practice_markets": [71014802], "fields": ["soccer"], "roles": ["option"], "part_of": ["Draw (SAS Épinal vs. Amiens SC)"]}
+{"name": "Saudi Aramco", "practice_markets": [68806126], "fields": ["tech"], "roles": ["option"]}
+{"name": "SdE", "practice_markets": [61373122], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Seamus Power", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Seoul E-Land FC", "practice_markets": [71878451], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Sepp Straka", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Sergio Garcia", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "SF Metro", "practice_markets": [63695724], "fields": ["economics"], "roles": ["title"]}
+{"name": "Shaedon Sharpe", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Shane Lowry", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Shaun Micheel", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Sheva FC", "practice_markets": [72096508], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Si Woo Kim", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Simeon Brown", "practice_markets": [60629708], "fields": ["politics"], "roles": ["option"]}
+{"name": "Simone Tebet", "practice_markets": [68229431], "fields": ["politics"], "roles": ["option"]}
+{"name": "sombr", "practice_markets": [69851819], "fields": ["entertainment"], "roles": ["option"], "part_of": ["Homewrecker - sombr"]}
+{"name": "South Carolina Republican", "practice_markets": [68980425], "fields": ["politics"], "roles": ["title"]}
+{"name": "Spend Dat", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Sport Lisboa e Benfica", "practice_markets": [70202961], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Sportivo Ameliano", "practice_markets": [72185876], "fields": ["soccer"], "roles": ["title"], "part_of": ["Sportivo Ameliano O U"]}
+{"name": "Sportivo Luqueno", "practice_markets": [72281591], "fields": ["soccer"], "roles": ["title"], "part_of": ["Sportivo Luqueno vs. Club Olimpia"]}
+{"name": "Sportivo San Lorenzo", "practice_markets": [72185876], "fields": ["soccer"], "roles": ["title"]}
+{"name": "SS Arezzo", "practice_markets": [72462048], "fields": ["soccer"], "roles": ["title"]}
+{"name": "Stanford Cardinal", "practice_markets": [72233783], "fields": ["basketball"], "roles": ["title"], "part_of": ["Stanford Cardinal vs. Colorado Buffaloes"]}
+{"name": "Stephan Jaeger", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Stephon Castle", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Steve Ballmer", "practice_markets": [52755535], "fields": ["economics"], "roles": ["option"]}
+{"name": "Steven Fisk", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Stevens", "practice_markets": [72769867], "fields": ["tennis"], "roles": ["option"], "part_of": ["Stevens / Thompson"]}
+{"name": "Stewart Cink", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Still", "practice_markets": [62368092], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Sudarshan Yellamaraju", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Sunflyer", "practice_markets": [67804421], "fields": ["economics"], "roles": ["option"]}
+{"name": "Sungjae Im", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Swedish", "practice_markets": [61053353], "fields": ["politics"], "roles": ["title"]}
+{"name": "Syracuse", "practice_markets": [231], "fields": ["football"], "roles": ["option"]}
+{"name": "Talib Ahmed Bensouda", "practice_markets": [60516806], "fields": ["politics"], "roles": ["option"]}
+{"name": "Taylor Moore", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Taylor Pendrith", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Tender Loving Care", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Terrence Shannon Jr", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Thalia", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["Todo Suena Mejor En Cumbia - Thalia"]}
+{"name": "the cure", "practice_markets": [69851819], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Olivia Rodrigo"], "part_of": ["the cure - Olivia Rodrigo"]}
+{"name": "The Dead Dance", "practice_markets": [69851819], "fields": ["entertainment"], "roles": ["option"], "hints": ["by Lady Gaga"], "part_of": ["The Dead Dance - Lady Gaga"]}
+{"name": "The Death of Robin Hood", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "The Entertainment System Is Down", "practice_markets": [6173044], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "The Joe Rogan Experience", "practice_markets": [109287], "fields": ["entertainment"], "roles": ["title"]}
+{"name": "TheMongolz", "practice_markets": [72790315], "fields": ["esports"], "roles": ["option"]}
+{"name": "Thomas Detry", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Thompson", "practice_markets": [72769867], "fields": ["tennis"], "roles": ["option"], "part_of": ["Stevens / Thompson"]}
+{"name": "Thorbjorn Olesen", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Through the Wall", "practice_markets": [52755801], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Timothy Wiseman", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Tito Nieves", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["Desde El Corazon - Tito Nieves"]}
+{"name": "Tom Hoge", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Tom McKibbin", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Tommy Fleetwood", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Tony Finau", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Tony Succar", "practice_markets": [70208633], "fields": ["entertainment"], "roles": ["option"], "part_of": ["ASUCCAR - Tony Succar"]}
+{"name": "Toumani Camara", "practice_markets": [412], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Travis Smyth", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Twente", "practice_markets": [60505521], "fields": ["soccer"], "roles": ["option"]}
+{"name": "Two-Six", "practice_markets": [62368095], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Tyler Collet", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "UC Sampdoria", "practice_markets": [72296557], "fields": ["soccer"], "roles": ["option"]}
+{"name": "UCLA", "practice_markets": [232], "fields": ["football"], "roles": ["option"]}
+{"name": "UCLA Bruins", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "UFC Middleweight", "practice_markets": [114173], "fields": ["mma"], "roles": ["title"]}
+{"name": "Unsettled Resentment", "practice_markets": [72782388], "fields": ["esports"], "roles": ["title"]}
+{"name": "USC Trojans", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "VA-09", "practice_markets": [60768883], "fields": ["politics"], "roles": ["title"]}
+{"name": "VA-09 House election", "practice_markets": [60768883], "fields": ["politics"], "roles": ["title"]}
+{"name": "Vallenato Social Club", "practice_markets": [62368093], "fields": ["entertainment"], "roles": ["option"]}
+{"name": "Victor Perez", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Vijay Singh", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Viktor Hovland", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "VV Sint Bavo", "practice_markets": [71324991], "fields": ["soccer"], "roles": ["title"], "part_of": ["VV Sint Bavo Exact Score"]}
+{"name": "Wake Forest Demon Deacons", "practice_markets": [72319599], "fields": ["basketball"], "roles": ["option"]}
+{"name": "Washington Huskies", "practice_markets": [60087187], "fields": ["football"], "roles": ["option"]}
+{"name": "Werner Graf", "practice_markets": [59164650], "fields": ["politics"], "roles": ["option"]}
+{"name": "WHERE IS MY HUSBAND!", "practice_markets": [69851819], "fields": ["entertainment"], "roles": ["option"], "hints": ["by RAYE"], "part_of": ["WHERE IS MY HUSBAND! - RAYE"]}
+{"name": "White", "practice_markets": [66191813], "fields": ["politics"], "roles": ["title"]}
+{"name": "Will Zalatoris", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "William Mouw", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Winnebago", "practice_markets": [67804421], "fields": ["economics"], "roles": ["title"]}
+{"name": "WNBA Draft", "practice_markets": [58785161], "fields": ["basketball"], "roles": ["title"]}
+{"name": "World Happiness Report", "practice_markets": [70400892], "fields": ["politics"], "roles": ["title"]}
+{"name": "World Happiness Report 2027", "practice_markets": [70400892], "fields": ["politics"], "roles": ["title"]}
+{"name": "Wyndham Clark", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Xander Schauffele", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Y.E. Yang", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Yellowstone", "practice_markets": [59164870], "fields": ["economics"], "roles": ["title"]}
+{"name": "Yisrael Beiteinu", "practice_markets": [61871786], "fields": ["politics"], "roles": ["title"]}
+{"name": "Yoaz Hendel", "practice_markets": [63416414], "fields": ["politics"], "roles": ["option"]}
+{"name": "Zach Bauchou", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
+{"name": "Zach Haynes", "practice_markets": [5], "fields": ["golf"], "roles": ["option"]}
