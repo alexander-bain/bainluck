@@ -38,6 +38,7 @@ function linkLabel(card: Comparison) {
         case "rotten tomatoes score": return "Compare movie scores";
         case "peak daily youtube views": return "Compare peak daily views";
         case "revenue": return "Compare quarterly revenue";
+        case "government budget balance": return "Compare budget balances";
         default: return null;
       }
     case "award_count":
