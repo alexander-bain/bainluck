@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, List } from "lucide-react";
 import useSWR from "swr";
 import { API_URL } from "@/lib/api";
 import { ComparisonCard, comparisonId, type Comparison } from "./ComparisonCard";
+import { usePodiumLinks } from "./PodiumLink";
 import { ComparisonDirectory } from "./ComparisonDirectory";
 import directory from "./comparisonDirectory.module.css";
 import styles from "./comparisons.module.css";
@@ -93,7 +94,7 @@ function Rail({ cards }: { cards: Comparison[] }) {
     if (target) node.scrollTo({ left: target.offsetLeft });
   }
 
-  function jump(index: number) {
+  const jump = useCallback((index: number, fromFeed = false) => {
     const node = rail.current;
     const card = node?.children[index] as HTMLElement | undefined;
     if (!node || !card) return;
@@ -102,7 +103,9 @@ function Rail({ cards }: { cards: Comparison[] }) {
     // Announce the chosen card. Tab continues to its first control or market.
     card.tabIndex = -1;
     card.focus({ preventScroll: true });
-  }
+    if (fromFeed) node.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
+  }, []);
+  usePodiumLinks(cards, jump);
 
   const visible = start === end ? start : `${start}–${end}`;
   const range = `${visible} of ${cards.length}`;
@@ -124,7 +127,7 @@ function Rail({ cards }: { cards: Comparison[] }) {
           <ChevronRight size={18} />
         </button>
       </div>
-      <div className={styles.rail} ref={rail}>
+      <div className={styles.rail + " scroll-mt-20"} ref={rail}>
         {cards.map(card => <ComparisonCard key={comparisonId(card)} card={card} />)}
       </div>
       {cards.length > 1 && (
