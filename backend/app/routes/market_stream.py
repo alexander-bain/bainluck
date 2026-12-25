@@ -21,6 +21,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import exists, func, select
 
 from app.models import FuturesMarket, FuturesOutcome
+from app.routes.discover_comparisons import router as comparisons_router
 from app.services.database import async_session_maker
 from app.utils.game_market_stream_envelope import stream_admits
 from app.utils.live_push import MAX_FRAME_AGE_S, sse_encode
@@ -29,6 +30,7 @@ from app.utils.market_quote_push import market_channel, parse_market_frame
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+router.include_router(comparisons_router)
 MAX_MARKETS = 50
 MAX_CONNECTIONS = 100
 MAX_CONNECTION_S = 900.0

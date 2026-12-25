@@ -52,7 +52,10 @@ def _past_details(base_mid: int = 900000) -> dict[int, dict]:
             _detail_for(base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"),
             description="Two wins separate the top three teams in the East.",
         ),
-        base_mid + 2: _detail_for(base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune win Best Sound?"),
+        base_mid + 2: dict(
+            _detail_for(base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune win Best Sound?"),
+            description="Both ceremonies open voting next month.",
+        ),
         base_mid + 3: _detail_for(base_mid + 3, [("Yes", 0.44), ("No", 0.56)], stamp=stamp, name="Will Severance win Best Drama Series?"),
         base_mid + 4: _detail_for(base_mid + 4, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Starship complete orbital refuel test by May?", resolution_date=may_iso),
         base_mid + 5: dict(
@@ -63,12 +66,18 @@ def _past_details(base_mid: int = 900000) -> dict[int, dict]:
             _detail_for(base_mid + 6, [("Yes", 0.46), ("No", 0.54)], stamp=stamp, name="Will Florida win the Eastern Conference again?"),
             description="Clubs sit near the top of their divisions.",
         ),
-        base_mid + 7: _detail_for(base_mid + 7, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Taylor Swift announce a fall stadium residency?"),
+        base_mid + 7: dict(
+            _detail_for(base_mid + 7, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Taylor Swift announce a fall stadium residency?"),
+            description="Tour stops come ahead of the summer festivals.",
+        ),
         base_mid + 11: _detail_for(base_mid + 11, [("Yes", 0.42), ("No", 0.58)], stamp=stamp, name="Will nuclear fusion startup sign a utility deal by July?", resolution_date=july_iso),
         base_mid + 12: _detail_for(base_mid + 12, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="Will Denver finish with twelve regular wins?"),
         base_mid + 13: _detail_for(base_mid + 13, [("Yes", 0.55), ("No", 0.45)], stamp=stamp, name="Will Wicked finish top two at the weekend box office?"),
         base_mid + 20: _detail_for(base_mid + 20, [("AlphaCell", 0.42), ("BetaVolt", 0.28), ("GammaGrid", 0.18), ("DeltaIon", 0.12)], stamp=stamp, name="Who leads next quarter's battery cost race?"),
-        base_mid + 21: _detail_for(base_mid + 21, [("FilmOne", 0.40), ("FilmTwo", 0.30), ("FilmThree", 0.18), ("FilmFour", 0.12)], stamp=stamp, name="Who leads best picture frontrunners this week?"),
+        base_mid + 21: dict(
+            _detail_for(base_mid + 21, [("FilmOne", 0.40), ("FilmTwo", 0.30), ("FilmThree", 0.18), ("FilmFour", 0.12)], stamp=stamp, name="Who leads best picture frontrunners this week?"),
+            description="Critics groups announce festival picks this month.",
+        ),
     }
     for offset, (name, res_iso) in enumerate(
         [

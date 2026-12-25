@@ -866,6 +866,8 @@ celery_app.conf.task_routes = {
     # #14002 Order #3 (517: A): stored raw-snapshot prefix cache for futures charts.
     "app.tasks.maintain_futures_chart_cache": {"queue": "background"},
     "app.tasks.fill_futures_chart_cache_scope": {"queue": "background"},
+    # #13609: one league's championship grid, rebuilt behind a reader.
+    "app.tasks.refresh_playoff_grid": {"queue": "background"},
     # --- Everything else routes to background (default queue) ---
     # --- 600s-class grinders route to `heavy` (applied below) ---
 }
@@ -947,6 +949,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
+    # #13609: 5 to 25 seconds, at most once in five minutes per league somebody is reading.
+    "app.tasks.refresh_playoff_grid",
     # #12031: daily 90-day search_query_logs dry-run audit (no deletion until PR #2).
     "app.tasks.enforce_search_log_retention",
 }
@@ -1235,6 +1239,10 @@ if sentry_dsn:
         release=os.getenv("HEROKU_SLUG_COMMIT"),
         traces_sample_rate=0.05,  # 5% of tasks for performance monitoring
         send_default_pii=False,
+        # Where a person's sign-in would be kept: see "What a person signs in
+        # with" in app/utils/sentry_filter.py.
+        include_local_variables=False,
+        max_request_body_size="never",
         before_send=build_before_send(),
         before_send_transaction=redact_transaction,
         before_breadcrumb=redact_breadcrumb,
@@ -2121,9 +2129,10 @@ def sweep_kalshi_resolution_window(self, limit: int = 500, concurrency: int = 6)
     constraint and #1852's line, both inherited unchanged).
     """
     from app.tasks.kalshi_resolution_sweep import run_sweep
+    # #12512: the same night also withdraws rows the venue has forgotten.
     return _tracked_run(
         "kalshi_resolution_window",
-        run_sweep(limit=limit, concurrency=concurrency),
+        run_sweep(limit=limit, concurrency=concurrency, withdraw_forgotten=True),
     )
 
 
@@ -2536,6 +2545,31 @@ def clob_resolve_drain(self, limit: int = 300, dry_run: bool = False):
     ))
 
 
+@celery_app.task(bind=True, soft_time_limit=840, time_limit=900, name="app.tasks.clob_never_graded_forward")
+def clob_never_graded_forward(self, limit: int = 300, dry_run: bool = False):
+    """#1912: grade Polymarket markets that settled lately and that nothing graded.
+
+    The Gamma winner job hands every `0x` market to the CLOB rail, and the
+    scheduled drain above only ever picks the OTHER set (heuristically graded
+    ones), so a newly settled market nobody graded had no owner. This run asks
+    the CLOB about up to `limit` markets that resolved in the last 30 days and
+    whose legs all have no grade source, and writes the winner it names under
+    the separate label `clob_never_graded`. Voids and unclear answers stay
+    ungraded. It stops by itself after the first 2,000 markets; every bound is
+    in `clob_resolve.clob_resolve_drain`. The older backlog stays with the
+    attended repair (`repair_pm_never_graded`).
+    """
+    from app.tasks.clob_resolve import (
+        _COHORT_NEVER_GRADED,
+        _DEFAULT_WRITE_TIERS,
+        clob_resolve_drain as _drain,
+    )
+    return _tracked_run("clob_never_graded_forward", _drain(
+        limit=limit, dry_run=dry_run, write_tiers=_DEFAULT_WRITE_TIERS,
+        cohort=_COHORT_NEVER_GRADED,
+    ))
+
+
 # --- Categorization ---
 
 @celery_app.task(bind=True, name="app.tasks.categorize_futures")
@@ -2712,9 +2746,10 @@ def cleanup_bad_espn_matches(self):
 
 @celery_app.task(bind=True, name="app.tasks.backfill_box_scores")
 def backfill_box_scores(self, limit: int = 100, priority_calibration: bool = False):
-    """Fetch ESPN box scores for completed events missing box_score_data."""
-    from app.tasks.espn_sync import _backfill_box_scores
-    return _tracked_run("backfill_box_scores", _backfill_box_scores(limit=limit, priority_calibration=priority_calibration))
+    """Fetch ESPN box scores for completed events missing box_score_data, after
+    one small page of old finals still stored 0 to 0 (#980)."""
+    from app.tasks.zero_final_recheck import run_scheduled_score_job
+    return _tracked_run("backfill_box_scores", run_scheduled_score_job(limit=limit, priority_calibration=priority_calibration))
 
 
 @celery_app.task(bind=True, name="app.tasks.backfill_espn_ids")
@@ -3494,8 +3529,9 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             create_github_issue, format_issue_body, format_issue_title,
             add_to_project_board, is_server_testflight_session_id,
             should_file_individual_issue, compute_fingerprint, comment_on_issue, FRONTEND_URL,
-            resolve_public_report_screen,
+            resolve_public_report_screen, same_report_words,
         )
+        from app.tasks.bug_notifications import BUG_FIXED_EMAIL_STATUSES
         from app.tasks.bug_report_owner_email import send_owner_bug_report_email
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.models.models import BugReport
@@ -3557,10 +3593,11 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 }
 
             # #975: cross-report dedup. If a DIFFERENT report with the same
-            # page+category+diagnosis fingerprint already filed an issue within
-            # the last 7 days, comment on it instead of filing a duplicate (a
-            # recurring bug accretes evidence on one issue, not N). The existing
-            # backlog_ref check only catches the SAME report re-submitted.
+            # page+category+diagnosis fingerprint AND nearly the same words
+            # (#15863) already filed an issue within the last 7 days, comment on
+            # it instead of filing a duplicate (a recurring bug accretes evidence
+            # on one issue, not N). The existing backlog_ref check only catches
+            # the SAME report re-submitted.
             fp = compute_fingerprint(report.app_state, report.category, report.description)
             cutoff = _dt.now(_tz.utc) - _td(days=7)
             recent = await db.execute(
@@ -3579,11 +3616,18 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     continue
                 if compute_fingerprint(prior.app_state, prior.category, prior.description) != fp:
                     continue
+                # #15863: a finished report's issue is closed, so a fault that
+                # comes back opens a new one.
+                if prior.status in BUG_FIXED_EMAIL_STATUSES:
+                    continue
+                if not same_report_words(prior.description, report.description):
+                    continue
                 try:
                     comment_on_issue(
                         int(ref),
                         f"Recurrence: rage-shake report #{report_id} matches this "
-                        f"issue's fingerprint (same page + category + diagnosis). "
+                        f"issue (same page + category + diagnosis, and nearly the "
+                        f"same words). "
                         f"[Admin detail]({FRONTEND_URL}/admin/bug-reports)",
                     )
                 except Exception:
@@ -8110,6 +8154,26 @@ def precompute_category_section(self, section: str):
     )
 
 
+@celery_app.task(
+    bind=True,
+    soft_time_limit=120,
+    time_limit=150,
+    max_retries=CATEGORY_SECTION_BASE_WAIT_TRIES,
+    name="app.tasks.refresh_playoff_grid",
+)
+def refresh_playoff_grid(self, league_slug: str):
+    """#13609: rebuild one championship grid behind the read that found its copy aging.
+
+    Dispatched by `routes/playoffs.py`, at most once in five minutes per league. It waits its
+    turn beside the Discover base build, as the hourly grids section does (#12042).
+    """
+    from app.tasks.precompute_category_pages import _refresh_playoff_grid, discover_base_running
+
+    if discover_base_running() and self.request.retries < CATEGORY_SECTION_BASE_WAIT_TRIES:
+        raise self.retry(countdown=CATEGORY_SECTION_BASE_WAIT_S)
+    return _tracked_run("refresh_playoff_grid", _refresh_playoff_grid(league_slug))
+
+
 @celery_app.task(bind=True, soft_time_limit=240, time_limit=280, name="app.tasks.warm_event_concepts")
 def warm_event_concepts(self):
     """Keep the golf-major concept payloads warm (#1107, LAT-P021, every 5 min).
@@ -8323,7 +8387,7 @@ def _run_sports_day_boot_prewarm() -> None:
         from app.tasks.precompute_category_pages import _prewarm_sports_day_upcoming
         from app.utils.task_verdict import FAILED, verdict_for
 
-        summary = asyncio.run(_prewarm_sports_day_upcoming(deadline_s=25.0))
+        summary = run_async(_prewarm_sports_day_upcoming(deadline_s=25.0))
         if isinstance(summary, dict):
             verdict = verdict_for(
                 "precompute_discover_candidate_base",
@@ -10949,13 +11013,15 @@ celery_app.conf.beat_schedule = {
     # #1586 (queue 355): the cliff drain. HOURLY, deliberately — unlike every
     # other backfill here, the work this one does not do today cannot be done
     # at all: ~7,800 Kalshi markets cross the 86-day retention horizon every
-    # week and their price history is deleted upstream. 400/run x 24 = ~9,600
-    # outcomes/day, comfortably ahead of the ~1,100/day expiry rate, so the
-    # at-risk band is reached before it dies rather than after.
+    # week and their price history is deleted upstream.
+    # #14296: 400 -> 1,600 a run. For 510 runs in a row it stopped at exactly 400,
+    # about 190 of its 780 seconds in, while the 25,000 or more still waiting stayed
+    # flat. Now the deadline is what ends a run that has more to do: it saves its
+    # place and the next hour goes on from there.
     "kalshi-cliff-drain": {
         "task": "app.tasks.kalshi_cliff_drain",
         "schedule": crontab(minute=20),  # hourly, off the :00/:15/:30/:45 crowd
-        "kwargs": {"limit": 400},
+        "kwargs": {"limit": 1600},
         "options": {"queue": "background"},
     },
     # live/035: the nightly chart-completeness sweep. 08:40 UTC = 01:40 PDT —
@@ -11440,6 +11506,16 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"limit": 300, "dry_run": False},
         "options": {"queue": "background"},
     },
+    # #1912: the never-graded half of the rail above, four times a day. :41 on
+    # 2/8/14/20 UTC: no other crontab fires on that minute, and it is clear of
+    # backfill_winners (:45 @ 3,9,15,21) and the Gamma winner job (:45 @
+    # 5,11,17,23).
+    "clob-never-graded-forward": {
+        "task": "app.tasks.clob_never_graded_forward",
+        "schedule": crontab(minute=41, hour="2,8,14,20"),
+        "kwargs": {"limit": 300, "dry_run": False},
+        "options": {"queue": "background"},
+    },
     "backfill-box-scores": {
         "task": "app.tasks.backfill_box_scores",
         "schedule": crontab(minute=15, hour="5,11,17,23"),  # Every 6h, offset from others
@@ -11570,7 +11646,11 @@ celery_app.conf.beat_schedule = {
         # 15-minute price pass queued. The main key lives 50 h
         # (`_MAIN_CACHE_TTL`) so one missed night still serves; every
         # cadence-derived constant moved with it.
-        "schedule": crontab(minute=15, hour=10),
+        # #14845 (Dec 23 2026): 10:15 -> 12:15 UTC (4:15 AM PT). The nightly database
+        # backup runs from 10:05 to about 10:58 UTC and slowed both of this job's long
+        # reads. At :15 the hour's other long heavy task, `poll-kalshi`, is still 30
+        # minutes away (:45 on even hours), as it was at 10:15.
+        "schedule": crontab(minute=15, hour=12),
         "options": {"queue": "heavy"},
     },
     "prewarm-calibration-examples": {
@@ -11692,6 +11772,13 @@ celery_app.conf.beat_schedule = {
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
         "schedule": crontab(minute=7, hour=3),
+        "options": {"queue": "heavy"},
+    },
+    # #16641 / #16642: evening recovery checks without intra-task dispatch (7:42 PM & 9:42 PM PT,
+    # after the 7:25 / 9:25 PM prechecks). Skips at $0/0 LLM calls once tomorrow's draft is staged.
+    "write-guess-daily-cards-recovery": {
+        "task": "app.tasks.write_guess_daily_cards",
+        "schedule": crontab(minute=42, hour="3,5"),
         "options": {"queue": "heavy"},
     },
     # #15141 (c7737226608 item 3): night-before live-market build check for tomorrow's PT /guess pack (7:25 PM & 9:25 PM PT).

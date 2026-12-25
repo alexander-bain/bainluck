@@ -106,6 +106,7 @@ from app.models.models import (
     Team,
 )
 from app.services import get_db, get_db_rw
+from app.services.unplayable_listings import without_unplayable
 from app.utils.discover_final_seating import seat_marquee_finals
 from app.utils.live_first_page import hoist_live_events_into_first_page
 from app.utils.surface_rank import (
@@ -155,6 +156,7 @@ from app.utils.feed_event_candidates import (
 )
 from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 from app.utils.discover_card_archetypes import classify_discover_card_archetype
+from app.utils.ranked_row_team_art import ranked_row_team_art, team_art_by_id
 from app.utils.series_card_labels import reader_outcome_name
 from app.utils.graded_card import (
     card_sum_reason,
@@ -279,6 +281,7 @@ from app.utils.discover_image_policy import (
 from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.feed_cache import (
     FEED_LAST_GOOD_MAX_AGE_LIVE_SECONDS,
+    FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
     FEED_PREWARM_KEY_SCOPE_KEY,
     FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY,
     FEED_PREWARM_OPENING_SCOPE_KEY,
@@ -308,6 +311,7 @@ from app.utils.feed_cache import (
     get_user_feed_prefs_revision,
     strip_live_and_started_items_for_last_good,
     inert_principal_share_enabled,
+    keep_newer_spare,
     live_stale_ceiling_seconds,
     live_total_age_headroom_s,
     payload_contains_live_event,
@@ -386,6 +390,7 @@ from app.utils.sport_keys import (
     sport_family_key,
 )
 from app.utils.outcome_display import (
+    chance_order_key,
     display_rank_order,
     drop_dominant_field_outcomes,
     drop_incoherent_ladder_outcomes,
@@ -4843,9 +4848,10 @@ async def get_feed(
             )
 
             items = await project_registered_futures_cards(payload["items"])
-            if (mode or "").lower() == "sports":
-                wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-                items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
+            # On every feed, not only Sports: the market's page and the price
+            # refresh serve this number too (#14071).
+            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
             items = await filter_available_read_time_roundups(
                 items,
                 db,
@@ -5183,16 +5189,36 @@ async def get_feed(
         ):
             return None
         _read_at = time.perf_counter()
-        try:
-            raw = await _rc.bounded_redis_call(
-                lambda: _shared_redis.get(feed_page_base_last_good_key(base_key))
+        # #16613: a reader who gets the week's groupings gets the spare that holds
+        # them, while it is minutes old; then the plain page's spare, as before.
+        _spares = [(base_key, None)]
+        if _include_machinery_feed and not _include_machinery_preview:
+            _spares.insert(
+                0,
+                (
+                    feed_machinery_page_base_key(base_key),
+                    FEED_MACHINERY_SPARE_MAX_AGE_SECONDS,
+                ),
             )
-        except Exception:
-            return None
-        if not getattr(raw, "is_ok", False):
-            return None
-        _now = time.time()
-        base, origin = base_from_last_good(raw.value, now=_now)
+        base = origin = None
+        for _spare_key, _spare_max_age_s in _spares:
+            try:
+                raw = await _rc.bounded_redis_call(
+                    lambda _key=_spare_key: _shared_redis.get(
+                        feed_page_base_last_good_key(_key)
+                    )
+                )
+            except Exception:
+                continue
+            if not getattr(raw, "is_ok", False):
+                continue
+            _now = time.time()
+            base, origin = base_from_last_good(raw.value, now=_now)
+            if base is None:
+                continue
+            if _spare_max_age_s is None or _now - origin <= _spare_max_age_s:
+                break
+            base = None
         if base is None:
             return None
         if _opening_seating:
@@ -7374,10 +7400,18 @@ async def get_feed(
         # ordering guard compares its line against the publish step.
         _review_incomplete: str | None = None
         _review_budget_s = _feed_budget_remaining_s()
-        if _review_budget_s <= 0:
-            if feed_items:
-                _review_incomplete = "review_budget"
-        else:
+        if feed_items and _review_budget_s <= 0:
+            _review_incomplete = "review_budget"
+        elif _build_quality != "complete" and not (
+            feed_items and (_is_sports_mode or my_teams_only)
+        ):
+            # #16613: only a page of games can go out without its questions. On
+            # Discover the few cards that are there already are not the feed, and
+            # most of them (single games) leave it below: the reader got an empty
+            # page and "You're all caught up". It ends like every other build
+            # that did not finish: last-good, or a truthful "unavailable".
+            _review_incomplete = _degraded_reason
+        elif _review_budget_s > 0:
             try:
                 async with asyncio.timeout(_review_budget_s):
                     await _apply_manual_review_decisions(
@@ -8669,6 +8703,7 @@ async def get_feed(
                             _fresh_ttl=_mach_fresh_ttl,
                             _stale_ttl=_mach_stale_ttl,
                             _last_good_ttl=_mach_last_good_ttl,
+                            _origin=_age_origin,
                         ):
                             await _rc.bounded_redis_call(
                                 lambda: _client.setex(_key, _fresh_ttl, _json)
@@ -8676,12 +8711,13 @@ async def get_feed(
                             await _rc.bounded_redis_call(
                                 lambda: _client.setex(f"{_key}:stale", _stale_ttl, _json)
                             )
-                            _mach_lg_wire = encode_base_last_good(_lg_json)
                             await _rc.bounded_redis_call(
-                                lambda: _client.setex(
-                                    feed_page_base_last_good_key(_key),
-                                    _last_good_ttl,
-                                    _mach_lg_wire,
+                                lambda: keep_newer_spare(
+                                    _client,
+                                    _key,
+                                    _lg_json,
+                                    origin=_origin,
+                                    ttl_s=_last_good_ttl,
                                 )
                             )
 
@@ -11422,10 +11458,7 @@ def _top_outcomes_for_trace(
     # reader hunting a row the feed no longer serves.
     sorted_outcomes = sorted(
         drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-        key=lambda o: (
-            float(o.current_probability) if o.current_probability is not None else 0
-        ),
-        reverse=True,
+        key=chance_order_key,
     )
     outcomes_data = []
     for outcome in sorted_outcomes[:10]:
@@ -14358,6 +14391,9 @@ async def _score_events(
                 )
             _mark_event_stage("query")
 
+        if events and price_refresh_events is None:
+            # A coming game whose team was put out in the round before (#16536).
+            events = await without_unplayable(db, events)
         if not events:
             return []
 
@@ -16044,6 +16080,8 @@ async def _score_sports_mode_futures(
         # for the same reason — the two serializers print the same card, so the verb
         # has to be answerable in both or the fix lands on one surface only.
         team_names = await _team_names_by_id(db, [o for m in markets for o in m.outcomes])
+        # #13776 / #14888: the logo and colour each ranked team row shows.
+        team_art = await team_art_by_id(db, team_names)
         _mark_sf_stage("team_names")
 
         # #7632 / CERT-3330: THE DETAIL PAGE'S WITHHELD SET FOR THIS POOL TOO.
@@ -16112,14 +16150,11 @@ async def _score_sports_mode_futures(
         # all rendering 0% — the "No" is the `_yes`/`_no` leg of ONE of those
         # people's own sub-markets, duplicating a bare rung this market already
         # holds. Dropped before the sort, so it can never win the leader pick.
-        # #4679: this one stays truthy on purpose. It is a SORT KEY, and `0.0`
-        # and `0` sort identically, so the `is not None` sweep that fixed the ten
-        # `else None` reads below would change nothing here. Its twin in
-        # `_score_futures` is the same call for the same reason.
+        # #16369: options at the same chance stay in id order, the order the hook
+        # writer reads them in. `_score_futures` and the trace use the same key.
         sorted_outcomes = sorted(
             drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-            key=lambda o: float(o.current_probability) if o.current_probability else 0,
-            reverse=True,
+            key=chance_order_key,
         )
         # #11493: the twin of `_score_futures`' out-division drop.
         sorted_outcomes = drop_out_division_legs(
@@ -16864,6 +16899,8 @@ async def _score_sports_mode_futures(
         # are sorted. Canonical membership does not make this source a blend.
         for outcome, row in zip(card_outcomes, all_outcomes_for_card, strict=True):
             row["source_mark"] = futures_card_source_mark(market, outcome, row)
+            if (art := ranked_row_team_art(outcome, team_art)) is not None:
+                row["art"] = art
         _effective_llm_category = correct_rate_decision_category(
             market.name, market.llm_sport_category
         )
@@ -17968,6 +18005,8 @@ async def _score_futures(
     # `market.outcomes` on rebuilt snapshot rows exactly as the scoring loop
     # below does, so the cached and direct paths answer identically.
     team_names = await _team_names_by_id(db, [o for m in markets for o in m.outcomes])
+    # #13776 / #14888: the logo and colour each ranked team row shows.
+    team_art = await team_art_by_id(db, team_names)
     mark_timing("team_names")
 
     # #11493: the division legs the playoff grid has put out of the title, read
@@ -18136,12 +18175,10 @@ async def _score_futures(
             # Q480: one condition, one outcome — see the sibling call in the card
             # builder. This is the SCORING half of the same market, so the leg must
             # go here too or the card and its score disagree about what is on it.
-            # #4679: sort key — see the sibling in the sports-mode serializer.
-            # Truthy is correct here and only here.
+            # #16369: the same key as the sibling in the sports-mode serializer.
             sorted_outcomes = sorted(
                 drop_duplicate_legs(market.outcomes, lambda o: o.external_id),
-                key=lambda o: float(o.current_probability) if o.current_probability else 0,
-                reverse=True,
+                key=chance_order_key,
             )
             # #11493: a division the grid has put out leaves the card the way
             # the venue's graded divisions already do ("AL Central <1%" read as
@@ -19368,6 +19405,8 @@ async def _score_futures(
             ]
             for outcome, row in zip(card_outcomes, all_outcomes_for_card, strict=True):
                 row["source_mark"] = futures_card_source_mark(market, outcome, row)
+                if (art := ranked_row_team_art(outcome, team_art)) is not None:
+                    row["art"] = art
             is_effectively_resolved = market.status == "resolved"
             effective_llm_category = correct_rate_decision_category(
                 market.name, effective_sport_category

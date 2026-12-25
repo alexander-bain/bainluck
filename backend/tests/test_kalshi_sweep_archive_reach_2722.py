@@ -501,7 +501,8 @@ class TestTheBeatDoesNotActivateTheWalk:
 
     def test_the_beat_task_does_not_pass_archive_walk(self):
         """Pinned on the task's own call: the one place that could switch the
-        walk on in production passes only `limit` and `concurrency`."""
+        walk on in production passes nothing else (`withdraw_forgotten` is
+        #12512's own pass, which reads no archive)."""
         import ast
         import inspect
 
@@ -514,7 +515,9 @@ class TestTheBeatDoesNotActivateTheWalk:
             and getattr(node.func, "id", None) == "run_sweep"
         ]
         assert len(calls) == 1, "the beat's run_sweep call moved; re-pin it"
-        assert sorted(k.arg for k in calls[0].keywords) == ["concurrency", "limit"]
+        assert sorted(k.arg for k in calls[0].keywords) == [
+            "concurrency", "limit", "withdraw_forgotten",
+        ]
         assert not calls[0].args
 
     def test_nothing_in_the_app_calls_the_walk(self):

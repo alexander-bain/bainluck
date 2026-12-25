@@ -389,6 +389,7 @@ ENFORCED_TASKS = frozenset({
     # NOT-GREEN within 24h of deploy with no change to what they do.
     "polymarket_winners",              # terminal + handoff + errors
     "clob_resolve_drain",              # terminal + owned_backlog + errors
+    "clob_never_graded_forward",       # same function, the never-graded cohort
     # #1866 (LAT-P067, Option D): the typeahead index builder and its D4
     # sentinel. Both enrolled AT BIRTH, with real terminals, for the same reason
     # kalshi_cliff_drain was: the failure mode is already known and it is this
@@ -716,6 +717,8 @@ ENFORCED_TASKS = frozenset({
     # (`complete`/`partial`/`failed`) and slice/byte counters.
     "maintain_futures_chart_cache",
     "fill_futures_chart_cache_scope",
+    # #13609: one championship grid rebuilt behind a reader (terminal + outcome).
+    "refresh_playoff_grid",
     # #12031: 90-day search_query_logs aggregation & purge (gated until owner line).
     "enforce_search_log_retention",
     # #14183: half-hourly Kalshi settlement fast lane (`grade_fresh_kalshi_settlements`).
@@ -753,6 +756,8 @@ ENFORCED_TASKS = frozenset({
     "discover_label_eval_snapshot",      # terminal + row_count (complete when > 0, no_work when 0)
     # #15871 / Call 392: a venue "gone" (410) or fetch failure in generic history fill must report failed/partial, never silent empty/complete.
     "generic_market_history",          # terminal + errors
+    # #15963: the same for the tournament charts. Points nobody can read are not "nothing there".
+    "futures_chart_series",            # terminal + errors
 })
 
 

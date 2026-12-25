@@ -67,6 +67,7 @@ from app.utils.all_grades_export import (
     DB_TO_SCREEN_GRADE as _DB_TO_SCREEN_GRADE,
     DB_TO_SIZE_PAIR_PICK as _DB_TO_SIZE_PAIR_PICK,
 )
+from app.utils.feed_reasons import _display_pct
 from app.utils.game_nuggets import reader_league_name
 from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
@@ -91,6 +92,7 @@ from app.utils.daily_label_set import (
     parse_daily_triage_date,
     read_users_label_allowed_categories,
     slate_age_ok,
+    slate_captured_at,
     slate_day_str,
     today_daily_date_str,
 )
@@ -1025,7 +1027,7 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
         seen_labels.add(label.lower())
         is_valid_prob = isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(float(p))
         pct_val = int(math.floor(float(p) * 100.0 + 0.5)) if is_valid_prob else None
-        val = f"{pct_val}%" if pct_val is not None else "Unpriced (refused)"
+        val = f"{_display_pct(float(p), pct_val)}%" if pct_val is not None else "Unpriced (refused)"
         mid = int(m.get("id") or 0) or idx_m
         rows.append(
             {
@@ -1057,6 +1059,17 @@ def _build_proposed_card_preview(family: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _deck_percent_text(row: Mapping[str, Any]) -> str:
+    """The percent a deck row prints, through the reader-facing sentence formatter.
+
+    The deck holds open markets, so a row never prints `0%` or `100%` (#14703):
+    the owner grades the card a reader would see.
+    """
+    rendered = row.get("rendered_percent")
+    printed = int(rendered) if rendered is not None else None
+    return f"{_display_pct(float(row['probability']), printed)}%"
+
+
 def _card_entry_to_deck_item(
     card: Mapping[str, Any],
     *,
@@ -1071,7 +1084,7 @@ def _card_entry_to_deck_item(
     preview_rows = [
         {
             "label": str(r.get("label") or ""),
-            "value": f"{int(r.get('rendered_percent', math.floor(float(r['probability']) * 100.0 + 0.5)))}%",
+            "value": _deck_percent_text(r),
             "market_id": int(r.get("market_id") or 0),
             "probability": round(float(r["probability"]), 4),
             "rendered_percent": int(r.get("rendered_percent", math.floor(float(r["probability"]) * 100.0 + 0.5))),
@@ -1278,7 +1291,7 @@ def _build_sibling_exam_test_deck_items(
         preview_rows = [
             {
                 "label": str(r.get("label") or ""),
-                "value": f"{int(r.get('rendered_percent', round(float(r['probability']) * 100)))}%",
+                "value": _deck_percent_text(r),
                 "market_id": int(r.get("market_id") or 0),
                 "probability": round(float(r["probability"]), 4),
                 "rendered_percent": int(r.get("rendered_percent", round(float(r["probability"]) * 100))),
@@ -3449,39 +3462,105 @@ def _slim_slate_candidate_for_label(cand: Any) -> Any:
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
         elif kind == "bundle":
-            for key in ("title", "category"):
+            for key in ("title", "category", "kind", "member_ids"):
                 if key in data and data[key] is not None:
                     d_out[key] = data[key]
+            _row_keep_keys = (
+                "market_id",
+                "outcome_id",
+                "label",
+                "probability",
+                "rendered_percent",
+                "unfloored_percent",
+                "secondary_probability",
+                "secondary_rendered_percent",
+                "secondary_source_mark",
+                "primary_bar_label",
+                "secondary_bar_label",
+            )
+            def _slim_rows(raw_list: Any) -> list[dict[str, Any]]:
+                if not isinstance(raw_list, list) or not raw_list:
+                    return []
+                return [
+                    {rk: row[rk] for rk in _row_keep_keys if rk in row}
+                    for row in raw_list
+                    if isinstance(row, dict)
+                ]
+            raw_roundup = data.get("roundup")
+            if isinstance(raw_roundup, dict):
+                s_roundup: dict[str, Any] = {}
+                slim_nested = _slim_rows(raw_roundup.get("rows"))
+                if slim_nested:
+                    s_roundup["rows"] = slim_nested
+                if raw_roundup.get("paired_metric_set") is not None:
+                    s_roundup["paired_metric_set"] = True
+                if s_roundup:
+                    d_out["roundup"] = s_roundup
+            slim_flat = _slim_rows(data.get("rows"))
+            if slim_flat:
+                d_out["rows"] = slim_flat
             members = data.get("items") or ()
             slim_members: list[dict[str, Any]] = []
-            found_cat = bool(cand.get("category") or data.get("category"))
-            for idx, member in enumerate(members):
+            for member in members:
                 if not isinstance(member, dict):
                     continue
                 md = member.get("data") or {}
                 if not isinstance(md, dict):
                     continue
-                if idx < 3 or (not found_cat and md.get("llm_sport_category")):
-                    s_md: dict[str, Any] = {
-                        key: md[key]
-                        for key in ("name", "llm_sport_category")
-                        if key in md and md[key] is not None
-                    }
-                    if idx < 3:
-                        mo = md.get("top_outcomes") or ()
-                        if isinstance(mo, list) and mo and isinstance(mo[0], dict):
-                            s_md["top_outcomes"] = [
-                                {
-                                    ok: mo[0][ok]
-                                    for ok in ("probability", "rendered_percent")
-                                    if ok in mo[0]
-                                }
-                            ]
-                    slim_members.append({"data": s_md})
-                    if md.get("llm_sport_category"):
-                        found_cat = True
-                    if idx >= 2 and found_cat:
-                        break
+                s_md: dict[str, Any] = {
+                    key: md[key]
+                    for key in ("id", "name", "llm_sport_category", "outcome_count")
+                    if key in md and md[key] is not None
+                }
+                mo = md.get("top_outcomes") or ()
+                if isinstance(mo, list) and mo:
+                    slim_outcomes = [
+                        {
+                            ok: outcome[ok]
+                            for ok in ("name", "label", "probability", "rendered_percent")
+                            if ok in outcome
+                        }
+                        for outcome in mo
+                        if isinstance(outcome, dict)
+                    ]
+                    if slim_outcomes:
+                        s_md["top_outcomes"] = slim_outcomes
+                dc = md.get("discover_card")
+                if isinstance(dc, dict):
+                    raw_pts = dc.get("threshold_points")
+                    if isinstance(raw_pts, list) and raw_pts:
+                        slim_pts = [
+                            {
+                                pk: pt[pk]
+                                for pk in ("label", "value", "probability", "source", "unit")
+                                if pk in pt
+                            }
+                            for pt in raw_pts
+                            if isinstance(pt, dict)
+                        ]
+                        if slim_pts:
+                            slim_dc: dict[str, Any] = {"threshold_points": slim_pts}
+                            if dc.get("suggested_format") is not None:
+                                slim_dc["suggested_format"] = dc["suggested_format"]
+                            if dc.get("threshold_points_truncated") is True:
+                                slim_dc["threshold_points_truncated"] = True
+                            dup_md = dc.get("duplicate_date_month_days")
+                            if isinstance(dup_md, list):
+                                slim_dc["duplicate_date_month_days"] = list(dup_md)
+                            dist_out = dc.get("distribution_outcomes")
+                            if isinstance(dist_out, list) and dist_out:
+                                slim_dist = [
+                                    {dk: d[dk] for dk in ("name", "label") if dk in d}
+                                    for d in dist_out
+                                    if isinstance(d, dict) and (d.get("name") is not None or d.get("label") is not None)
+                                ]
+                                if slim_dist:
+                                    slim_dc["distribution_outcomes"] = slim_dist
+                            s_md["discover_card"] = slim_dc
+                slim_member: dict[str, Any] = {"data": s_md}
+                if "type" in member and member["type"] is not None:
+                    slim_member["type"] = member["type"]
+                slim_members.append(slim_member)
             d_out["items"] = slim_members
         elif kind == "tournament":
             for key in ("name", "start_date", "commence_time"):
@@ -3834,12 +3913,13 @@ async def _load_owner_kept_triage_cards(
 
     cand_by_key: dict[str, dict[str, Any]] = {}
     for slate in slates_ordered:
+        slate_ref_now = slate_captured_at(slate)
         for cand in slate.get("candidates") or ():
             if not isinstance(cand, dict):
                 continue
             ckey = str(cand.get("item_key") or "").strip()
             if ckey in seen_keys and ckey not in cand_by_key:
-                card_item = feed_candidate_to_triage_card(cand)
+                card_item = feed_candidate_to_triage_card(cand, reference_now=slate_ref_now)
                 if card_item is not None:
                     cand_by_key[ckey] = card_item
     result = [cand_by_key[k] for k in wanted_keys if k in cand_by_key]
@@ -6143,6 +6223,9 @@ async def export_unified_label_answers_with_keys(
         prev_idx = deduped_indices.get(dedupe_key)
         if prev_idx is not None:
             if not is_check_key:
+                prev_first = exported[prev_idx].get("first_answered_at")
+                if prev_first is not None:
+                    entry["first_answered_at"] = prev_first
                 exported[prev_idx] = entry
         else:
             deduped_indices[dedupe_key] = len(exported)

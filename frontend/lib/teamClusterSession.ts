@@ -85,6 +85,12 @@ export function rollbackVerdict(state: SessionState, uid: number): SessionState 
   };
 }
 
+// Drop an entry without going back to it: undoing a merge clears its record, but
+// the teams stay merged, so there is no pair left to show again.
+export function forgetVerdict(state: SessionState, uid: number): SessionState {
+  return { ...state, history: state.history.filter((h) => h.uid !== uid) };
+}
+
 // Undo the most recent verdict: pop it and step the pointer back so the cluster
 // reappears. Returns the popped entry so the caller can DELETE its server row.
 export function undoLast(state: SessionState): {

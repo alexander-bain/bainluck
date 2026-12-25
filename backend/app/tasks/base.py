@@ -4,6 +4,7 @@ Shared infrastructure for Celery tasks: engine, session, async helpers.
 
 import asyncio
 import logging
+import sys
 
 from contextlib import asynccontextmanager, nullcontext
 from sqlalchemy import text
@@ -240,10 +241,40 @@ async def tag_task_session(
         return {"application_name": tag, "backend_pid": None, "applied": False}
 
 
+#: The longest a finished job may spend closing its cache connection.
+CACHE_CLOSE_CAP_S = 2.0
+
+
+async def _close_job_cache_connection() -> None:
+    """Close the shared cache connection, if this job opened one."""
+    request_cache = sys.modules.get("app.utils.request_cache")
+    if request_cache is None:
+        return
+    try:
+        await asyncio.wait_for(
+            request_cache.close_shared_async_redis(), timeout=CACHE_CLOSE_CAP_S
+        )
+    except Exception:  # a finished job is never lost over a close
+        logger.debug("job cache connection close failed", exc_info=True)
+
+
+async def _run_then_close_cache(coro):
+    try:
+        return await coro
+    finally:
+        await _close_job_cache_connection()
+
+
 def run_async(coro):
     """Helper to run async code in sync context.
 
     Uses asyncio.run() which properly manages the event loop lifecycle,
     ensuring clean startup and shutdown of the loop and any pending tasks.
+
+    #14798: the loop is closed when the job ends, so the shared cache connection
+    the job opened is closed first, while its loop still runs, whether the job
+    finished or failed. Left open, it made the next job in the same process lose
+    its first cache read and log "Fatal error on SSL protocol". Start a job's
+    loop through here, never through a bare ``asyncio.run``.
     """
-    return asyncio.run(coro)
+    return asyncio.run(_run_then_close_cache(coro))

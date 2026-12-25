@@ -168,6 +168,9 @@ class _Receipts:
     def stage(self, marks):
         self.trace.append(("receipt", tuple(sorted(marks))))
 
+    def note_commit_ack(self, marks, wall):
+        """The worker's log notes when a price was committed; no case here reads it."""
+
 
 #: #10693: every rig's price owner, closed by `pg` before engine disposal.
 _OWNERS: list = []
@@ -269,6 +272,10 @@ async def _wait_for_a_lock_wait(side):
                 "SELECT count(*) FROM pg_stat_activity "
                 "WHERE datname = current_database() AND wait_event_type = 'Lock'"
             )):
+                # PostgreSQL keeps the first look's list of connections for the whole
+                # transaction (#14355), so without this a flush that connects a moment
+                # after the first look is never seen, however long it waits.
+                await conn.rollback()
                 await asyncio.sleep(0.01)
 
 
@@ -296,10 +303,14 @@ async def test_a_held_game_lets_the_later_games_commit(pg):
     ns, trace, stats = _rig(engine, ids, batch)
 
     async with _holding(side, legs["a1"]) as held:
+        # The watcher looks first on purpose: the flush has no connection yet, and a
+        # busy machine can bring the two about in this order by itself.
+        watching = asyncio.create_task(_wait_for_a_lock_wait(side))
+        await asyncio.sleep(0.05)
         # #10090 (a5b06f85fa): the retained game holds its own retry delay
         # rather than returning False to slow the whole cadence.
         task = asyncio.create_task(ns["flush_prices"]())
-        await _wait_for_a_lock_wait(side)
+        await watching
         # A newer tick for A1 arrives while A's transaction is waiting on A1.
         batch[legs["a1"]] = (0.8, None, None)
         assert await asyncio.wait_for(task, 5) is True

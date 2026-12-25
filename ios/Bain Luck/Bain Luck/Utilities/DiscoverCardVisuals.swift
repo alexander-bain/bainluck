@@ -402,8 +402,14 @@ enum DiscoverBundleVisual12840 {
         items: [FeedItem]
     ) -> ResolvedBanner {
         let primaryFutures = items.first?.futures
-        let primaryURL = validBannerURL(bundleImageUrl) ?? validBannerURL(primaryFutures?.imageUrl)
-        let presentation = (bundlePresentation?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        // #13255: a group with no picture of its own takes the first member's that has one, in that member's
+        // own style, so a crest is never stretched like a photo.
+        let bundleURL = validBannerURL(bundleImageUrl)
+        let pictured = items.compactMap { $0.futures }.first { validBannerURL($0.imageUrl) != nil }
+        let primaryURL = bundleURL ?? validBannerURL(pictured?.imageUrl)
+        let ownStyle = bundleURL == nil ? pictured?.imagePresentation : nil
+        let presentation = (ownStyle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (bundlePresentation?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? (primaryFutures?.imagePresentation?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
 
         let fallbackCrestURL: URL? = {
@@ -630,8 +636,14 @@ struct DiscoverGroupBannerView12840: View {
                         .strokeBorder(Color.white.opacity(0.26), lineWidth: 1)
                 )
                 .overlay(
-                    Text(monogram.initials)
-                        .font(.system(size: 20, weight: .bold, design: .monospaced))
+                    // #13255: the group's symbol. Two letters here ("ND") read as a code.
+                    Image(systemName: monogram.kind == "song"
+                        ? "music.note"
+                        : FirstRunCard212A.sfSymbol(
+                            forCategory: category ?? "",
+                            isSports: DiscoverCategory.sportsCategories.contains(category ?? "")
+                        ))
+                        .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(.white)
                 )
                 .shadow(color: .black.opacity(0.22), radius: 6, x: 0, y: 2)

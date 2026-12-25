@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from app.utils.migration_lock_budget import (
     DEFAULT_ATTEMPTS,
@@ -49,6 +50,12 @@ class _LockTimeout(Exception):
     """Stands in for psycopg2's error: classification is by ``pgcode`` (55P03)."""
 
     pgcode = "55P03"
+
+
+class _Deadlock(Exception):
+    """psycopg2's ``DeadlockDetected`` (40P01), the error of 2026-09-03 (#2782)."""
+
+    pgcode = "40P01"
 
 
 class _RealMigrationBug(Exception):
@@ -223,6 +230,52 @@ class TestShouldRetry:
 
     def test_a_version_appearing_where_there_was_none_blocks_the_retry(self):
         assert should_retry(_LockTimeout(), 1, _settings(), None, "abc") is False
+
+
+class TestADeadlockIsRetriedLikeALockTimeout:
+    """#2782: the deploy failed four times on a deadlock no attempt came back from."""
+
+    @pytest.mark.parametrize(
+        ("attempt", "before", "after", "again"),
+        [
+            (1, "abc", "abc", True),
+            (1, None, None, True),
+            (4, "abc", "abc", False),  # the last attempt
+            (1, "abc", "def", False),  # part of the batch was committed
+            (1, None, "abc", False),
+        ],
+    )
+    def test_the_same_checks_decide(self, attempt, before, after, again):
+        settings = _settings(attempts=4)
+        assert should_retry(_Deadlock(), attempt, settings, before, after) is again
+        assert should_retry(_LockTimeout(), attempt, settings, before, after) is again
+
+    def test_sqlalchemys_wrapper_is_read_through(self):
+        wrapped = OperationalError("ALTER TABLE t ADD COLUMN c", {}, _Deadlock())
+        assert should_retry(wrapped, 1, _settings(), "abc", "abc") is True
+
+    def test_words_about_a_deadlock_are_not_a_deadlock(self):
+        assert should_retry(RuntimeError("deadlock detected"), 1, _settings(), "a", "a") is False
+
+    def test_it_lands_on_the_next_attempt_and_the_log_names_the_deadlock(self, caplog):
+        errors = [_Deadlock(), _LockTimeout()]
+
+        def attempt_once():
+            if errors:
+                raise errors.pop(0)
+            return "landed"
+
+        slept = []
+        with caplog.at_level("WARNING", logger="alembic.runtime.migration"):
+            result = run_with_lock_retry(
+                attempt_once,
+                _settings(attempts=4, backoff_ms=2_000),
+                read_version=lambda: "abc",
+                sleep=slept.append,
+            )
+        assert (result, slept) == ("landed", [2.0, 2.0])
+        named = [r.getMessage() for r in caplog.records if "deadlock" in r.getMessage()]
+        assert len(named) == 1 and "attempt 1/4" in named[0]
 
 
 class TestRunWithLockRetry:
@@ -477,6 +530,34 @@ class TestEnvPyArmsTheLockTimeout:
         monkeypatch.setenv("ALEMBIC_LOCK_BACKOFF_MS", "0")
         self._run_env_py(monkeypatch, run_migrations=flaky)
         assert state["n"] == 2, "env.py did not retry a transient lock timeout"
+
+    def test_a_deadlock_during_migrations_is_retried(self, monkeypatch):
+        state = {"n": 0}
+
+        def flaky():
+            state["n"] += 1
+            if state["n"] == 1:
+                raise _Deadlock()
+
+        monkeypatch.setenv("ALEMBIC_LOCK_BACKOFF_MS", "0")
+        self._run_env_py(monkeypatch, run_migrations=flaky)
+        assert state["n"] == 2, "env.py did not come back after a deadlock"
+
+    def test_a_deadlock_in_a_batch_that_commits_mid_flight_is_not(self, monkeypatch):
+        state = {"n": 0}
+
+        def deadlocked():
+            state["n"] += 1
+            raise _Deadlock()
+
+        monkeypatch.setenv("ALEMBIC_LOCK_BACKOFF_MS", "0")
+        with pytest.raises(_Deadlock):
+            self._run_env_py(
+                monkeypatch,
+                run_migrations=deadlocked,
+                pending_sources=['def upgrade():\n    op.execute("COMMIT")\n'],
+            )
+        assert state["n"] == 1
 
     @pytest.mark.parametrize(
         "source",

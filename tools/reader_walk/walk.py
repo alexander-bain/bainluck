@@ -47,6 +47,10 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_QUERIES = REPO / "evals" / "reader-walk" / "queries" / "search-v1.json"
 DEFAULT_API = "https://api.bainluck.com"
 USER_AGENT = "bainluck-reader-walk/1 (+https://github.com/alexander-bain/bainluck/issues/12528)"
+#: Tells the site these searches come from a script, so its log of what readers search for leaves
+#: them out (#12031). Spelled here because this file imports nothing from the app; a test holds
+#: it to `ORIGIN_HEADER` in `backend/app/utils/agent_origin.py`.
+ASKED_BY = {"x-bainluck-origin": "reader-walk"}
 
 #: The lists a search answer can carry.
 LISTS = (
@@ -361,7 +365,7 @@ def summarize(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 def fetch(api: str, path: str, timeout: float = 35.0) -> tuple[int, int, Any]:
     """GET one public path. Returns (status, milliseconds, payload); status 0 means no answer."""
     started = time.time()
-    request = urllib.request.Request(api + path, headers={"User-Agent": USER_AGENT})
+    request = urllib.request.Request(api + path, headers={"User-Agent": USER_AGENT, **ASKED_BY})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read()

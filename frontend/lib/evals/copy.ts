@@ -63,17 +63,20 @@ export const TOP_COPY = {
   truthChartLabel:
     "How often things happened against the probability we gave them, one dot per group of past markets, on a grey line where the two are equal.",
   reviewerTitle: "Does our AI reviewer spot mistakes?",
-  // Counts tries, as the topic's legend does ("Every one gets 3 tries"), so a
-  // mistake caught on all three of its tries reads 3 of 3 above one green bug.
+  // Counts tries, as the topic's legend does ("Every one had 3 tries planned"), so
+  // a mistake caught on all three of its tries reads 3 of 3 above one green bug.
   reviewerCaughtBefore: "Caught the hidden mistake in",
   reviewerCaughtMiddle: "of",
-  reviewerCaughtAfter: "tries so far",
+  reviewerCaughtAfter: "tries with a result",
   reviewerNoneChecked: "It has not tried any yet",
   reviewerHidBefore: "We hid",
   reviewerHidMiddle: "mistakes in real code changes, plus",
-  reviewerHidAfter: "harmless decoys; grey ones are not checked yet.",
+  reviewerHidAfter: "harmless decoys.",
+  // The study ended with these still empty (Decide 81-A): lost on the way, or never started.
+  reviewerNoResultOf: "of",
+  reviewerNoResultAfter: "planned tries were lost or never ran.",
   reviewerChartLabel:
-    "One bug per hidden mistake, green when it was caught, red when it was missed, grey when not checked yet; one page per harmless decoy.",
+    "One bug per hidden mistake, green when it was caught, red when it was missed, grey when no try has a result; one page per harmless decoy.",
   // Alex, Nov 6: his son read the page and did not know what an "automatic
   // check" was. The card says what one is: a program, watching, for problems.
   watchersTitle: "Are our site watchers working?",
@@ -109,10 +112,34 @@ export const PROGRAM_TOP_COPY = {
   codeWatchersAfter: "site watchers reporting",
   speedTitle: "Pages open fast",
   speedPlan: "Share of page reads taking over two seconds",
-  speedMeasuredBefore: "Reads over two seconds:",
+  speedSevenDayBefore: "Seven-day reads over two seconds:",
+  speedHighestDayLabel: "highest day",
+  speedClearedFirstStep: "clears the five-percent first-step bar",
+  speedMeasuredBefore: "Last twenty-four hours by page:",
   speedDiscoverLabel: "Discover",
   speedSearchLabel: "Search",
   speedRelatedLabel: "Related markets",
+  speedRelatedMissesNote: "still misses the five-percent bar",
+  speedCoverageNote:
+    "Counts include tests, admin and health reads, leave out streams, and include reads a person gave up on.",
+  observationsHeading: "Early single snapshots (not full bars yet)",
+  mixSnapshotTitle: "Discover mix (one moment, separate from blind grading)",
+  mixSnapshotBeforePolitics: "Signed-out first ten cards held",
+  mixSnapshotAfterPolitics: "politics and world affairs (target",
+  mixSnapshotEndDatesMiddle: "past end date,",
+  mixSnapshotSettledAfter: "settled.",
+  mixSnapshotNote:
+    "One reading at one moment; blind sample still not measured yet. Counting world affairs with politics is this reading's choice.",
+  storedAgeTitle: "Shown number age (stored clock, separate from source lag)",
+  storedAgeLiveBefore: "In",
+  storedAgeLiveAfter: "live games, every number was under two minutes old:",
+  storedAgeFirstSiteLabel: "first site",
+  storedAgeSecondSiteLabel: "second site",
+  storedAgeUpcomingLabel: "before-start games on second site median",
+  storedAgeOldestLabel: "oldest",
+  storedAgeDiscoverLabel: "Discover over one day old",
+  storedAgeNote:
+    "Age is measured from the time we stored each number, not from the source's own clock.",
   cardQualityTitle: "Daily game cards players like",
   cardQualityLead: "Fourteen-night thumbs up:",
   cardQualityWriterLabel: "server-written",
@@ -164,10 +191,28 @@ export const NEEDS_LIST_COPY = {
   matchingExamOr: "or",
   matchingExamAfterWrong:
     "pairs that belong apart (fewest and most across three runs on the same pairs; a person still checks every match).",
+  matchingAuditBefore: "Check of",
+  matchingAuditGames: "games on the Sports page:",
+  matchingAuditTwo: "had numbers from two or more sources,",
+  matchingAuditOne: "from one and",
+  matchingAuditNone: "from none.",
+  matchingAuditLinkBefore: "Of",
+  matchingAuditLinkMiddle: "NBA and NHL games,",
+  matchingAuditLinkAfter:
+    "had a page that named the same two teams and held at least one market from the prediction market we check. We did not check that each market belongs to its game.",
+  matchingAuditSeasonAfter: "showed every season market we look for.",
+  matchingAuditKindsBefore: "Of the next",
+  matchingAuditKindsMiddle: "to start,",
+  matchingAuditKindsAfter:
+    "showed every kind of game market we look for: each had player lines, totals and margins, but no total or margin from the prediction market we check, which may not have opened them.",
   matchingListBefore: "On real markets against our fixed market list, placed",
   matchingListAfter: "in the right spot.",
   groupingsExamBefore: "On set-aside grouped cards, a person rated",
   groupingsExamAfter: "better than a single market alone.",
+  groupingsOf: "of",
+  groupingsKept: "groups kept",
+  // Shown until the owner has set GROUPS_KEPT_BAR_PCT; after that, the verdict.
+  groupingsNoBar: "No pass mark is set for this yet.",
   coverageBeforeShown: "NBA points, rebounds and assists ·",
   coverageShownMiddle: "of",
   coverageShownAfter: "shown before tip-off.",
@@ -179,16 +224,29 @@ export const NEEDS_LIST_COPY = {
   cardQualityScheduledLabel: "on scheduled nights:",
   cardQualityOf: "of",
   cardQualityRatingsSuffix: "ratings",
-  speedLeadBefore: "Over twenty-four hours, reads taking over two seconds:",
+  speedSevenDayBefore: "Seven-day reads over two seconds:",
+  speedHighestDayLabel: "highest day",
+  speedClearedFirstStep: "clears the five-percent first-step bar",
+  speedLeadBefore: "Last twenty-four hours by page:",
   speedDiscoverLabel: "Discover and feed reads",
   speedSearchLabel: "Search",
   speedRelatedMarketsLabel: "Game page related markets",
+  speedRelatedMissesNote: "misses the five-percent bar",
+  speedCoverageNote:
+    "Counts include tests, admin and health reads, leave out streams, and include reads a person gave up on.",
   speedOf: "of",
+  searchBefore: "A person graded the first result for",
+  searchOf: "of",
+  searchMiddle: "searches. Weighted by how often each search is typed, the right result was first",
+  searchAfter:
+    "of the time. Only the first result is graded, so this does not say whether the right one was further down.",
+  searchLoading: "loading…",
+  searchUnavailable: "not available right now",
   items: {
     search: {
       title: "Search",
       need: "Search puts the team, person, event or market you asked for first, and says plainly when nothing fits.",
-      howWeKnow: "We check how often a fixed search list returns the right page first.",
+      howWeKnow: "A person grades the first result for a fixed list of real searches.",
       example: "Typing “Lakers” puts the Lakers team page and tonight's game at the top, ahead of minor side props.",
     },
     cardQuality: {
@@ -220,7 +278,7 @@ export const NEEDS_LIST_COPY = {
   matching: {
       title: "Matching",
       need: "The same event or market across different sites combines into one view, while different markets stay apart so their numbers never mix.",
-      howWeKnow: "We test the matcher on never-seen market pairs across three tries and run real markets against our fixed market list.",
+      howWeKnow: "We test the matcher on never-seen market pairs across three tries, run real markets against our fixed market list, and check game pages for missing sources and markets.",
       example: "Two sites listing “Boston to win the title” combine onto one card, while “Boston to win the first round” stays separate.",
     },
     coverage: {
@@ -307,7 +365,7 @@ export const STORY_COPY = {
     step: "Step one",
     title: "Where the numbers come from",
     paragraphs: [
-      "Bain Luck does not invent its own odds. We read them from betting sites, prediction markets where people put real money behind their views, and a few sports forecasters.",
+      "Bain Luck does not invent its own odds. We read them from odds sites, prediction markets where people put real money behind their views, and a few sports forecasters.",
       "Every site uses its own shorthand, so we turn each one into a simple chance out of a hundred that anyone can read.",
     ],
   },
@@ -323,7 +381,7 @@ export const STORY_COPY = {
     step: "Step three",
     title: "One number instead of many",
     paragraphs: [
-      "When several sources cover the same outcome, we merge them into one probability. Before a game, betting sites count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match betting sites and fresher reads count more.",
+      "When several sources cover the same outcome, we merge them into one probability. Before a game, odds sites count most, then ESPN, then our statistical model, then the prediction markets and MLB's forecast; during a game, fast prediction markets match odds sites and fresher reads count more.",
       "When three or more sources agree on covering an outcome, no single one can take over. We check every source's accuracy side by side on the live record below (alongside all measured outcomes pooled together), while scoring the merged multi-source number head-to-head on the exact same games is queued next.",
     ],
   },
@@ -331,7 +389,7 @@ export const STORY_COPY = {
     step: "Step four",
     title: "Finding and pairing markets worth playing",
     paragraphs: [
-      "Some markets are much more fun to read and guess on than others, and some separate markets become far sharper when paired side by side. Blind grading rounds and head-to-head play in Taste Arena let real people judge cards without knowing which idea made them, keeping Great and Keep grades distinct.",
+      "Some markets are much more fun to read and guess on than others, and some separate markets become far stronger when paired side by side. Blind grading rounds and head-to-head play in Taste Arena let real people judge cards without knowing which idea made them, keeping Great and Keep grades distinct.",
       "Grouped rounds are compared against separate matched and shuffled pairing groups. On a checked subset of paired cards where both parts were graded separately, we also check whether the pair beat its strongest single part.",
     ],
   },
@@ -361,11 +419,11 @@ export const STORY_COPY = {
     ],
   },
   exampleLabel: "For example",
-  exampleBetting: "A betting site",
+  exampleBetting: "An odds site",
   exampleMarket: "A prediction market",
   exampleUs: "On Bain Luck",
   exampleAriaBefore: "For example, odds of",
-  exampleAriaMiddle: "on a betting site and a share costing",
+  exampleAriaMiddle: "on an odds site and a share costing",
   exampleAriaCents: "cents",
   exampleAriaAfter: "on a prediction market both mean a chance of",
   recordLead:
@@ -510,8 +568,11 @@ export const TOPIC_COPY = {
   },
   reviewer: {
     legendBefore:
-      "Each bug is a hidden mistake and each page a harmless decoy. Green means it made the right call, red the wrong one, and grey means it has not looked yet. Every one gets",
-    legendAfter: "tries.",
+      "Each bug is a hidden mistake and each page a harmless decoy. Green means it made the right call, red the wrong one, and grey means no try has a result. Every one had",
+    legendAfter: "tries planned.",
+    passedBefore: "It let the harmless change through in",
+    passedOf: "of",
+    passedAfter: "tries with a result.",
   },
   tests: {
     caughtBefore: "Caught",
@@ -622,7 +683,7 @@ export const LIBRARY_COPY = {
   detail:
     "Most of these tests check a simplified copy of a decision the site makes, not the site's own code. The answer key is the exception: it runs real markets through the real matcher.",
   recordedBefore: "Results as recorded on",
-  inventoryBefore: "Check list and case counts checked on",
+  inventoryBefore: "Check list and case counts as of",
   recordedAt: "on code version",
   checksIn: "checks in",
   families: "families.",
@@ -646,6 +707,14 @@ export const LIBRARY_COPY = {
   goldenAfter: "real markets right, sending each to its correct event or to none.",
   floorBefore: "It may not drop below",
   floorAfter: ": a change that lowers the count fails unless it names each market that stopped matching.",
+  chanceTitle: "Failing by chance",
+  chanceBefore: "In the seven days to",
+  chanceOf: "of",
+  chanceRuns: "test runs on the main branch had a check fail and then pass on the same code:",
+  chanceLikely: "of runs, with a likely range of",
+  chanceAgain: "runs, or",
+  chanceAgainAfter: ", were run again.",
+  chanceLimit: "This covers the main branch only. It counts what happened; it does not name the cause.",
 } as const;
 
 export const TESTS_FOR_TESTS_COPY = {
@@ -666,9 +735,23 @@ export const TESTS_FOR_TESTS_COPY = {
   reviewerLeadAfter: "healthy changes mixed in, to see whether the AI code reviewer can tell them apart.",
   reviewerOursAll:
     "Our own tests catch every planted bug and pass every healthy change. When these squares were recorded, the AI reviewer had not reviewed any of them, so each reads NOT RUN.",
-  fullStudyBefore: "The reviews started after these squares were recorded. The full study's first result came in at",
-  fullStudyAfter: ", and each new result follows it on the same thread:",
-  fullStudyLink: "results so far",
+  fullStudyBefore: "The reviews ran after these squares were recorded. The full study's first result came in at",
+  fullStudyAfter: ".",
+  fullStudyFirstLink: "See the first result",
+  studyEndBefore: "The study ended on",
+  studyEndCaught: ". In the tries with a result, the reviewer caught the planted bug in",
+  studyEndOf: "of",
+  studyEndPassed: "and let the healthy change through in",
+  studyEndNotAll: "Not every planned try got a result:",
+  studyEndNoResult: "have none,",
+  studyEndOnBugs: "on planted bugs and",
+  studyEndOnHealthy: "on healthy changes.",
+  studyEndLost: "reviews were lost on the way and",
+  studyEndNeverRan: "never ran.",
+  studyEndUsed: "The study used",
+  studyEndFewer: "healthy changes, fewer than",
+  studyEndAsksFor: "asks for.",
+  studyEndLink: "See the final count",
   droppedBefore:
     "One more planted bug was left out: it was never fixed, so there is no healthy version of the code to plant it into. It is filed as",
   pickHint: "Tap a square to read what changed.",
@@ -1006,12 +1089,12 @@ export const COMBINATIONS_COPY = {
     freshVsArchivedCombosHeading: "Fresh versus archived (model and matched controls)",
     freshLabelControls: "Fresh post-archive (matched controls)",
     archivedLabelControls: "Archived (matched controls)",
-    colCohortSize: "Cohort size",
+    colCohortSize: "Group size",
     noObservations: "No observations",
     freshnessAddendumLabel: "Wave six freshness addendum",
     freshnessPendingNote:
       "Prior-prediction wording for wave six is a reported claim pending independent verification of the original forecast and first display.",
-    colCohort: "Cohort",
+    colCohort: "Group",
     freshLabel: "Fresh post-archive",
     archivedLabel: "Archived",
     statFreshVsRandomGreat: "Fresh versus random picks (Great, one-sided p)",
@@ -1078,7 +1161,7 @@ export const COMBINATIONS_COPY = {
     comboControlNote:
       "The matched controls carried no rubric score and defaulted to zero in the all-card separation score; one received a Great grade. Wave seven B's model-only separation rests on one Great combination among forty model combinations.",
     exactAddendumLabel: "Wave seven B exact-match addendum",
-    freshVsArchivedCombosHeading: "Fresh versus archived (exact cohort split)",
+    freshVsArchivedCombosHeading: "Fresh versus archived (exact group split)",
     freshModelLabel: "Fresh post-archive (model)",
     archivedModelLabel: "Archived (model)",
     freshControlLabel: "Fresh post-archive (matched controls)",

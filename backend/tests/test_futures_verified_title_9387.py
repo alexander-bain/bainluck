@@ -216,12 +216,14 @@ def odds_market(*, anchor="default", rows=ODDS_ROWS, at=POLLED, meta_extra=None,
 
 
 def kalshi_market(*, mid=KALSHI_ID, ticker="KXSB-27", rows=KALSHI_ROWS,
-                  resolution_date=datetime(2027, 2, 14, 23, 30, tzinfo=timezone.utc), **kw):
+                  resolution_date=datetime(2027, 2, 14, 23, 30, tzinfo=timezone.utc),
+                  expiration_time=datetime(2029, 2, 13, 23, 30, tzinfo=timezone.utc), **kw):
     return _market(
         mid, "kalshi", ticker, "2027 Pro Football Champion",
         [_outcome(i, n, p, KALSHI_AT, external_id=t) for i, n, t, p in rows],
         metadata={"kalshi_event_ticker": ticker, "competition": "Pro Football"},
         resolution_date=resolution_date,
+        expiration_time=expiration_time,
         commence_time=datetime(2029, 2, 13, 23, 30, tzinfo=timezone.utc),
         **kw,
     )
@@ -451,8 +453,12 @@ def by_name(payload, name, key="outcomes"):
     return next(o for o in payload[key] if o["name"] == name)
 
 
+@pytest.mark.parametrize("feed_query", ["", "&mode=discover", "&mode=sports"])
 @pytest.mark.usefixtures("opening_seating_off")
-async def test_sports_feed_and_saved_pin_read_the_same_title_13500(monkeypatch, caplog):
+async def test_every_feed_and_saved_pin_read_the_same_title_13500(
+    feed_query, monkeypatch, caplog
+):
+    """#14071: Discover showed the sportsbooks' number beside the page's combined one."""
     from unittest.mock import AsyncMock
 
     from fastapi import FastAPI
@@ -505,7 +511,7 @@ async def test_sports_feed_and_saved_pin_read_the_same_title_13500(monkeypatch, 
     monkeypatch.setattr(futures_routes, "_verified_title_cache_seconds", lambda: 30)
     request_cache._reset_last_good_for_tests()
     futures_page_cache._reset_for_tests()
-    feed_url = "/api/feed?limit=50&offset=0&mode=sports"
+    feed_url = "/api/feed?limit=50&offset=0" + feed_query
     detail_url = f"/api/futures/{ODDS_ID}"
 
     def top(payload):

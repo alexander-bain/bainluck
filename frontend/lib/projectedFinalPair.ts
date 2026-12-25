@@ -490,10 +490,11 @@ export function liveCardProjectedFinal(
  * its projection.
  *
  * Before kickoff, a sport whose sportsbook spread IS a margin but whose format
- * this file refuses (hockey's pinned puck line) answers null, not the ladders:
- * the forecast is withheld, never swapped for another source while the card
- * one tap back prints nothing. Baseball's run line is not a margin at all, so
- * it keeps its ladder fallback (#8617).
+ * this file refuses (rugby, cricket) answers null, not the ladders: the
+ * forecast is withheld, never swapped for another source while the card one
+ * tap back prints nothing. Baseball's run line is not a margin at all, so it
+ * keeps its ladder fallback (#8617). Hockey has its own rule, see
+ * `scheduledHockeyPair`.
  */
 export interface LadderProjectedPair {
   home_score: number;
@@ -520,6 +521,41 @@ export function ladderPairUsesSportsbooks(
   );
 }
 
+function isHockey(sportKey: string | null | undefined): boolean {
+  return (sportKey ?? "").trim().toLowerCase().startsWith("icehockey_");
+}
+
+/**
+ * Ruling 266: A (#13007) — hockey's projected final, for a scheduled game only,
+ * from the prediction markets' lines. The sportsbooks pin hockey's handicap at
+ * 1.5 goals whatever the matchup, so a pair whose spread came from them, or
+ * that does not say where its spread came from, is not a forecast. The server
+ * sends no pair for a live hockey game; one left over from before the start is
+ * refused here.
+ */
+function scheduledHockeyPair(
+  ladderPair: LadderProjectedPair | null | undefined,
+  isLive: boolean,
+): LadderProjectedPair | null {
+  if (isLive || !ladderPair?.spread_source) return null;
+  if (ladderPair.spread_source === "sportsbook" || ladderPair.spread_sources?.includes("sportsbook")) {
+    return null;
+  }
+  return ladderPair;
+}
+
+/**
+ * One side of the event page's pair as its Proj. column prints it: hockey to
+ * one decimal, where 3.4 to 3.1 names a winner, and every other sport as the
+ * page has always compared it, to a whole number.
+ */
+export function eventPageProjectedValue(
+  value: number,
+  sportKey: string | null | undefined,
+): number {
+  return isHockey(sportKey) ? Math.round(value * 10) / 10 : Math.round(value);
+}
+
 export function eventPageProjectedPair(opts: {
   odds: SportsbookProjectionFields | null | undefined;
   sportKey: string | null | undefined;
@@ -530,6 +566,7 @@ export function eventPageProjectedPair(opts: {
   booksSittingOut?: boolean;
   ladderPair: LadderProjectedPair | null | undefined;
 }): { home_score: number; away_score: number } | null {
+  if (isHockey(opts.sportKey)) return scheduledHockeyPair(opts.ladderPair, opts.isLive);
   if (opts.isLive) {
     const live = admittedLiveProjection(opts.odds, opts.sportKey, opts.commenceTime);
     if (live) return { home_score: live.home, away_score: live.away };

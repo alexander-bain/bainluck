@@ -3541,13 +3541,17 @@ async def backfill_missing_scores(session, stats):
     # RECALLS a candidate and then requires both teams to agree, so its failure
     # mode and its cost are different. `test_the_backfill_rail_keeps_its_aliases_6215`
     # pins the nine.
-    from app.utils.name_normalization import names_match as _canonical_names_match
+    #
+    # #15647 is the narrower refusal this rail does take: it writes a score, and
+    # South Dakota's final is never South Dakota State's. None of the nine is one
+    # school's name inside another's, so all nine still match.
+    from app.utils.name_normalization import names_match_one_team
     from sqlalchemy.orm import selectinload
 
     def names_match(our_names: list, espn_name: str) -> bool:
         if not espn_name:
             return False
-        return any(_canonical_names_match(name, espn_name) for name in our_names if name)
+        return any(names_match_one_team(name, espn_name) for name in our_names if name)
 
     score_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     missing_scores_result = await session.execute(

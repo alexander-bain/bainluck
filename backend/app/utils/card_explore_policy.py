@@ -12,6 +12,10 @@ Two arms, never mixed:
 
 A card is only as good as its weakest option. Every option must clear every
 check, so no average can hide a dull one. Missing facts refuse a card.
+
+Every allowed card also says which surface may show it (``card_surfaces``). Three-way
+and four-way cards are puzzles, for the games only. So is a pair of strangers.
+``discover_slots`` is the only way from here to Discover.
 """
 
 from __future__ import annotations
@@ -22,6 +26,12 @@ from decimal import ROUND_FLOOR, Context, Decimal
 from enum import Enum
 from itertools import pairwise
 
+from app.utils.card_surfaces import (
+    Bridge,
+    Decision,
+    decide,
+    one_claim_at_two_marks,
+)
 from app.utils.exceptional_discover_cards import is_discover_junk_v9
 
 # Hard bounds, inclusive. A policy cannot loosen them. A spread between
@@ -175,6 +185,8 @@ class CardVerdict:
     reasons: tuple[Reason, ...]
     min_gap: Decimal | None = None
     weakest_quality: Decimal | None = None
+    #: Discover or the games. None when the card is refused altogether.
+    surface: Decision | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +196,7 @@ class CardSlot:
     tier: DifficultyTier
     min_gap: Decimal
     weakest_quality: Decimal
+    surface: Decision
 
 
 @dataclass(frozen=True)
@@ -240,60 +253,12 @@ def _overlaps(sets: Sequence[frozenset[str]]) -> bool:
     return len(frozenset().union(*sets)) != sum(map(len, sets))
 
 
-_MONTH_WORDS = frozenset(
-    {
-        "jan",
-        "january",
-        "feb",
-        "february",
-        "mar",
-        "march",
-        "apr",
-        "april",
-        "may",
-        "jun",
-        "june",
-        "jul",
-        "july",
-        "aug",
-        "august",
-        "sep",
-        "sept",
-        "september",
-        "oct",
-        "october",
-        "nov",
-        "november",
-        "dec",
-        "december",
-    }
-)
-
-
-def _deadline_skeleton(title: str) -> tuple[str, tuple[str, ...]]:
-    """Split a title into non-numeric words and varying date/threshold tokens."""
-    words: list[str] = []
-    markers: list[str] = []
-    for raw in _norm(title).split():
-        cleaned = raw.strip(".,?!:;()[]\"'$%")
-        if not cleaned:
-            continue
-        has_digit = any(ch.isdigit() for ch in cleaned)
-        if has_digit or cleaned in _MONTH_WORDS:
-            markers.append(cleaned)
-        else:
-            words.append(cleaned)
-    return " ".join(words), tuple(markers)
-
-
 def _is_monotone_deadline_pair(a: CardLeg, b: CardLeg) -> bool:
     """True when two legs look like the same ladder/threshold/deadline question."""
     da, db = _norm(a.deadline_family), _norm(b.deadline_family)
     if da and db and da == db:
         return True
-    skel_a, markers_a = _deadline_skeleton(a.title)
-    skel_b, markers_b = _deadline_skeleton(b.title)
-    return bool(skel_a and skel_a == skel_b and markers_a and markers_b and markers_a != markers_b)
+    return one_claim_at_two_marks(a.title, b.title)
 
 
 def _allows_fate_paradox(legs: Sequence[CardLeg]) -> bool:
@@ -302,6 +267,23 @@ def _allows_fate_paradox(legs: Sequence[CardLeg]) -> bool:
         return False
     pa, pb = _norm(legs[0].predicate_family), _norm(legs[1].predicate_family)
     return bool(pa and pb and pa != pb and not _is_monotone_deadline_pair(legs[0], legs[1]))
+
+
+def _surface(legs: Sequence[CardLeg]) -> Decision:
+    """Which surface may show an allowed card.
+
+    Entities are already checked: legs share one only as two fates of one subject.
+    """
+    if len(legs) != 2:
+        return decide("policy_multiway", len(legs))
+    shared = sorted(
+        frozenset(map(_norm, legs[0].entities)) & frozenset(map(_norm, legs[1].entities))
+    )
+    if not shared:
+        return decide("policy_pair", 2)
+    return decide(
+        "policy_pair", 2, bridge=Bridge.SAME_SUBJECT, bridge_name=shared[0]
+    )
 
 
 def _wide_pair_reasons(
@@ -389,7 +371,9 @@ def _evaluate(
     qualities = [leg.quality for leg in legs if leg.quality is not None]
     weakest = min(qualities) if len(qualities) == len(legs) else None
     ordered = tuple(reason for reason in Reason if reason in reasons)
-    return CardVerdict(None if ordered else arm, tier, ordered, min_gap, weakest)
+    if ordered:
+        return CardVerdict(None, tier, ordered, min_gap, weakest)
+    return CardVerdict(arm, tier, (), min_gap, weakest, _surface(legs))
 
 
 def explore_quota(slots: int, policy: CardPolicy = DEFAULT_POLICY) -> int:
@@ -480,6 +464,7 @@ def allocate_slots(
             or verdict.tier is None
             or verdict.min_gap is None
             or verdict.weakest_quality is None
+            or verdict.surface is None
         ):
             rejected.append((card, verdict.reasons))
             continue
@@ -490,6 +475,7 @@ def allocate_slots(
                 verdict.tier,
                 verdict.min_gap,
                 verdict.weakest_quality,
+                verdict.surface,
             )
         )
     allowed.sort(key=_rank)
@@ -531,3 +517,8 @@ def exploit_pool(
 ) -> tuple[CardSlot, ...]:
     """Slots for the main 8 to 30 point comparison. Explore needs an explicit opt-in."""
     return tuple(slot for slot in slots if include_explore or slot.arm is Arm.EXPLOIT)
+
+
+def discover_slots(slots: Iterable[CardSlot]) -> tuple[CardSlot, ...]:
+    """The slots whose card Discover may show too. The games use every slot."""
+    return tuple(slot for slot in slots if slot.surface.on_discover)

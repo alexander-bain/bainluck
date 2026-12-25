@@ -98,12 +98,12 @@ async def test_the_newest_week_is_served_by_default_and_an_unknown_week_is_404(w
 
 async def test_a_grade_is_stored_as_its_meaning_against_the_screen(wired):
     db = FakeDB()
-    body = admin.ScreenGradeIn(week=WEEK, n=3, grader="  Alex ", grade="wall")
+    body = admin.ScreenGradeIn(week=WEEK, n=3, grader="  Casey ", grade="wall")
     assert await admin.post_screen_grade(body, _request(), secret=None, db=db) == {"status": "ok"}
     (row,) = db.added
     assert isinstance(row, RankingGrade)
     assert row.surface == "screens" and row.slate_id == f"screens-{WEEK}"
-    assert row.item_key == "screen:a3" and row.position == 3 and row.grader == "Alex"
+    assert row.item_key == "screen:a3" and row.position == 3 and row.grader == "Casey"
     assert row.grade == "neither"  # inside ck_ranking_grades_grade: no migration
     assert set(admin._SCREEN_TO_DB_GRADE.values()) == {"shareable", "interesting", "neither"}
 
@@ -116,28 +116,28 @@ async def test_a_grade_is_stored_as_its_meaning_against_the_screen(wired):
 async def test_bad_grades_and_unknown_screens_are_refused(wired, week, n, grade, code):
     with pytest.raises(HTTPException) as e:
         await admin.post_screen_grade(
-            admin.ScreenGradeIn(week=week, n=n, grader="Alex", grade=grade), _request(), secret=None, db=FakeDB())
+            admin.ScreenGradeIn(week=week, n=n, grader="Casey", grade=grade), _request(), secret=None, db=FakeDB())
     assert e.value.status_code == code
 
 
 async def test_the_first_grade_stands(wired):
-    earlier = RankingGrade(slate_id=f"screens-{WEEK}", surface="screens", grader="Alex", expert=True,
+    earlier = RankingGrade(slate_id=f"screens-{WEEK}", surface="screens", grader="Casey", expert=True,
                            position=2, item_key="screen:a2", grade="shareable")
     with pytest.raises(HTTPException) as e:
         await admin.post_screen_grade(
-            admin.ScreenGradeIn(week=WEEK, n=2, grader="Alex", grade="fine"), _request(), secret=None,
+            admin.ScreenGradeIn(week=WEEK, n=2, grader="Casey", grade="fine"), _request(), secret=None,
             db=FakeDB([earlier]))
     assert e.value.status_code == 409
 
 
 async def test_grades_come_back_beside_each_screens_counts(wired):
-    rows = [RankingGrade(slate_id=f"screens-{WEEK}", surface="screens", grader="Alex", expert=True,
+    rows = [RankingGrade(slate_id=f"screens-{WEEK}", surface="screens", grader="Casey", expert=True,
                          position=1, item_key="screen:a1", grade="shareable")]
     rows[0].graded_at, rows[0].id = datetime(2026, 1, 1), 1
     out = await admin.get_screen_grades(_request(), week=WEEK, secret=None, db=FakeDB(rows))
     first = out["screens"][0]
     assert first["counts"] == {"pictures": 1, "longest_run": 2}
-    assert first["grades"] == {"Alex": "fun"}
+    assert first["grades"] == {"Casey": "fun"}
     assert out["screens"][1]["grades"] == {}
 
 
@@ -155,10 +155,10 @@ def test_a_malformed_week_is_left_out(tmp_path):
 
 
 async def test_undo_removes_only_the_last_grade_and_keeps_older_grades_locked(wired):
-    r1 = RankingGrade(slate_id=f"screens-{WEEK}", surface="screens", grader="Alex", expert=True,
+    r1 = RankingGrade(slate_id=f"screens-{WEEK}", surface="screens", grader="Casey", expert=True,
                       position=1, item_key="screen:a1", grade="shareable")
     r1.graded_at, r1.id = datetime(2026, 1, 1, 10, 0), 1
-    r2 = RankingGrade(slate_id=f"screens-{WEEK}", surface="screens", grader="Alex", expert=True,
+    r2 = RankingGrade(slate_id=f"screens-{WEEK}", surface="screens", grader="Casey", expert=True,
                       position=2, item_key="screen:a2", grade="neither")
     r2.graded_at, r2.id = datetime(2026, 1, 1, 10, 1), 2
     db = FakeDB([r1, r2])
@@ -166,13 +166,13 @@ async def test_undo_removes_only_the_last_grade_and_keeps_older_grades_locked(wi
     # Older screen #1 cannot be undone — "first grade stands" for anything older.
     with pytest.raises(HTTPException) as err:
         await admin.undo_last_screen_grade(
-            admin.ScreenGradeUndoIn(week=WEEK, n=1, grader="Alex"), _request(), secret=None, db=db)
+            admin.ScreenGradeUndoIn(week=WEEK, n=1, grader="Casey"), _request(), secret=None, db=db)
     assert err.value.status_code == 409
     assert r1.surface == admin.SURFACE_SCREENS and r2.surface == admin.SURFACE_SCREENS
 
     # Most recent screen #2 CAN be undone (non-destructive soft retraction off SURFACE_SCREENS).
     out = await admin.undo_last_screen_grade(
-        admin.ScreenGradeUndoIn(week=WEEK, n=2, grader="Alex"), _request(), secret=None, db=db)
+        admin.ScreenGradeUndoIn(week=WEEK, n=2, grader="Casey"), _request(), secret=None, db=db)
     assert out == {"status": "undone", "n": 2}
     assert r1.surface == admin.SURFACE_SCREENS
     assert r2.surface == admin.SURFACE_SCREENS_UNDONE
@@ -182,5 +182,5 @@ async def test_undo_removes_only_the_last_grade_and_keeps_older_grades_locked(wi
 async def test_undo_with_no_prior_grade_returns_404(wired):
     with pytest.raises(HTTPException) as err:
         await admin.undo_last_screen_grade(
-            admin.ScreenGradeUndoIn(week=WEEK, n=1, grader="Alex"), _request(), secret=None, db=FakeDB())
+            admin.ScreenGradeUndoIn(week=WEEK, n=1, grader="Casey"), _request(), secret=None, db=FakeDB())
     assert err.value.status_code == 404

@@ -92,6 +92,8 @@ _REBUILD_STOPS = (
     "staged:rebuild_stop:no_window_after_publish",
     "staged:rebuild_stop:overlap_lock",
     "staged:rebuild_stop:error",
+    "staged:rebuild_stop:no_handoff",
+    "staged:rebuild_stop:handoff_spent",
 )
 
 

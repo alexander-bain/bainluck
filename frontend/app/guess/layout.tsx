@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 
+import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "@/lib/brandCopy";
+import { getSiteUrl } from "@/lib/siteUrl";
+
 import GuessRetryScope from "./GuessRetryScope";
 
 const DESCRIPTION = "Fifteen cards in three steps. Guess what the world thinks will happen, then send it to your group.";
@@ -10,6 +13,8 @@ export const metadata: Metadata = {
   title: "Oddly Fun",
   description: DESCRIPTION,
   alternates: { canonical: "/guess" },
+  // #16275: Safari's banner opens the app on the game, not wherever it was last.
+  other: { "apple-itunes-app": smartAppBannerContent(APP_STORE_CAMPAIGNS.banner, `${getSiteUrl()}/guess`) },
   // Unlisted: reached only by a link someone sends. Kept out of search indexes
   // while it is being tried with a few groups.
   robots: { index: false, follow: false },

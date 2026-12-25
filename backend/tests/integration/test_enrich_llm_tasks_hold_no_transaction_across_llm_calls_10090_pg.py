@@ -962,6 +962,74 @@ def _option_names(prompt):
     return re.findall(r"Option [A-K]", prompt)
 
 
+async def test_hooks_are_about_the_leader_the_card_shows_in_any_arrival_order(
+    pg_engine, monkeypatch, arrivals
+):
+    """The hook writer and the cards must pick one leader, or the hook is hidden (#16369)."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    from app.models.models import FuturesMarket
+    from app.tasks import enrich_markets
+    from app.utils.hook_staleness import is_hook_stale
+    from app.utils.outcome_display import chance_order_key
+
+    # The hook queue only asks about a fixture that has not started, and the card
+    # ranks by chance, so the options at rank 1 share one here.
+    async with pg_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE events SET status = 'scheduled', commence_time = :c WHERE id = :i"),
+            {"c": datetime.now(timezone.utc) + timedelta(hours=3), "i": EVENT_ID},
+        )
+        await conn.execute(
+            text("UPDATE futures_markets SET llm_sport_category = 'politics' WHERE id = :m"),
+            {"m": M1},
+        )
+    prompts, leaders, hidden = [], [], []
+
+    def _chat(_kind, _client, **kwargs):
+        prompts.append(kwargs["messages"][0]["content"])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=HOOK))])
+
+    monkeypatch.setattr(enrich_markets, "complete_chat", _chat)
+
+    async for _ in arrivals():
+        async with pg_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE futures_outcomes SET current_probability = 0.21 "
+                    "WHERE market_id = :m AND rank = 1"
+                ),
+                {"m": M1},
+            )
+            await conn.execute(
+                text("UPDATE futures_markets SET hook_description = NULL WHERE id = :m"), {"m": M1}
+            )
+        assert (await enrich_markets.enrich_market_hooks(limit=1))["generated"] == 1
+        async with enrich_markets.get_task_session() as session:
+            market = (await session.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id == M1)
+            )).scalar_one()
+        leaders.append(market.hook_leader_at_generation)
+        shown = sorted(market.outcomes, key=chance_order_key)[0]
+        hidden.append(is_hook_stale(
+            hook_description=market.hook_description,
+            hook_generated_at=market.hook_generated_at,
+            hook_leader_at_generation=market.hook_leader_at_generation,
+            current_leader_name=shown.name,
+            current_leader_probability=float(shown.current_probability),
+            market_metadata=market.market_metadata,
+        ))
+
+    _assert_every_arrival_reads("Option G", leaders)
+    _assert_every_arrival_reads(False, hidden)
+    _assert_every_arrival_reads(
+        [name for _, name, _ in TIED_LEADERS[:5]], [_option_names(prompt) for prompt in prompts]
+    )
+
+
 async def test_snippets_feature_the_same_tied_leader_in_any_arrival_order(
     pg_engine, monkeypatch, arrivals
 ):

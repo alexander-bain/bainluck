@@ -46,6 +46,11 @@ _REG = ActivityKitRegistration.__table__
 KICKOFF_LOOKBACK = timedelta(hours=6)
 #: Allow slight early-live transitions where a game goes live a few minutes before scheduled tip.
 KICKOFF_LEAD = timedelta(minutes=15)
+#: A pinned game that has not started is asked about at its score source from this
+#: long before its scheduled start until this long after it (#14347). A later start
+#: is found by the ordinary score pass.
+TIP_OFF_LEAD = timedelta(minutes=2)
+TIP_OFF_WAIT = timedelta(minutes=15)
 #: Once-per-(device, event) dedup TTL in Redis.
 DEDUP_TTL_SECONDS = 24 * 3600
 #: Maximum live candidate events scanned per 30 s beat.
@@ -178,9 +183,21 @@ def build_kickoff_event_ids_query(*, now: datetime, limit: int = MAX_EVENTS_PER_
     than ``limit`` live games are truly pinned, a start push goes to the game
     that went live most recently rather than queuing behind hours-old slates.
     """
-    window_start = now - KICKOFF_LOOKBACK
-    window_end = now + KICKOFF_LEAD
+    return _pinned_event_ids_query(
+        "live", now - KICKOFF_LOOKBACK, now + KICKOFF_LEAD, limit
+    )
 
+
+def build_tip_off_event_ids_query(*, now: datetime, limit: int = MAX_EVENTS_PER_BEAT):
+    """The same pinned games around their scheduled start, still marked scheduled."""
+    return _pinned_event_ids_query(
+        "scheduled", now - TIP_OFF_WAIT, now + TIP_OFF_LEAD, limit
+    )
+
+
+def _pinned_event_ids_query(
+    status: str, window_start: datetime, window_end: datetime, limit: int
+):
     has_device_start_pin = event_has_pinned_device(
         _DEVICES.c.la_start_token.is_not(None),
         _DEVICES.c.platform != "appclip",
@@ -188,7 +205,7 @@ def build_kickoff_event_ids_query(*, now: datetime, limit: int = MAX_EVENTS_PER_
     return (
         select(Event.id)
         .where(
-            Event.status == "live",
+            Event.status == status,
             Event.commence_time.is_not(None),
             Event.commence_time >= window_start,
             Event.commence_time <= window_end,
@@ -197,6 +214,30 @@ def build_kickoff_event_ids_query(*, now: datetime, limit: int = MAX_EVENTS_PER_
         .order_by(Event.commence_time.desc(), Event.id.desc())
         .limit(limit)
     )
+
+
+async def refresh_games_at_tip_off(
+    sessions: async_sessionmaker[AsyncSession],
+    score_refresher: Callable[[list[int]], Awaitable[dict]],
+    *,
+    now: datetime,
+) -> int:
+    """Ask the score source now whether a pinned game has started (#14347).
+
+    A card starts only for a game marked live, and the ordinary score pass marks it
+    one to three minutes after the first play. Nothing is asked when no pinned game
+    is near its start, and a failed answer leaves the pass as it was.
+    """
+    try:
+        async with sessions() as db:
+            rows = await db.execute(build_tip_off_event_ids_query(now=now))
+            event_ids = [row[0] for row in rows.all()]
+        if event_ids:
+            await score_refresher(event_ids)
+        return len(event_ids)
+    except Exception as exc:
+        logger.warning("activitykit_tip_off_refresh_failed %s", type(exc).__name__)
+        return 0
 
 
 async def find_kickoff_event_candidates(
@@ -261,6 +302,7 @@ async def dispatch_kickoff_starts(
         Callable[[AsyncSession, datetime], Awaitable[list[int] | tuple[list[int], int]]]
         | None
     ) = None,
+    score_refresher: Callable[[list[int]], Awaitable[dict]] | None = None,
 ) -> StartDispatchSummary:
     """One bounded sweep of live pinned games that should auto-start Live Activities."""
     if now is not None:
@@ -271,6 +313,9 @@ async def dispatch_kickoff_starts(
         clock = datetime.now(timezone.utc)
 
     reader = detail_reader or _canonical_detail_reader
+
+    if score_refresher is not None:
+        await refresh_games_at_tip_off(sessions, score_refresher, now=clock)
 
     async with sessions() as db:
         if candidate_finder is not None:

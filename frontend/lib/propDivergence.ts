@@ -529,7 +529,7 @@ export const PROP_DROP_REASON_LABEL: Record<PropDropReason, string> = {
   wrong_game: "linked to another game",
   ungraded: "settled but never graded",
   no_line: "no over/under line",
-  conflicting_legs: "with conflicting prices",
+  conflicting_legs: "with conflicting probabilities",
   unknown: "couldn't be read at all",
 };
 

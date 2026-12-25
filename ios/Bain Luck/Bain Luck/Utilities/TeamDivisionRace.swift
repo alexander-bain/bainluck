@@ -168,6 +168,7 @@ enum TeamDivisionRace {
         "americanfootball_ncaaf": "ncaa-football",
         "basketball_nba": "nba",
         "basketball_ncaab": "ncaa-basketball",
+        "basketball_wncaab": "ncaa-women-basketball",
         "basketball_wnba": "wnba",
         "icehockey_nhl": "nhl",
         "baseball_mlb": "mlb",

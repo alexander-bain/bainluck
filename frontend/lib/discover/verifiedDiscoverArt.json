@@ -159,6 +159,516 @@
       "source_page": "https://commons.wikimedia.org/wiki/File:Nicol%C3%A1s_Maduro_official_portrait_(cropped_2).png"
     },
     {
+      "entity_key": "amanda-seyfried",
+      "aliases": [
+        "Amanda Seyfried"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 71070,
+      "verified_subject": "Amanda Seyfried, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/gtBUIpZ3dvLpOMIVORxE6sHSyZj.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/71070"
+    },
+    {
+      "entity_key": "tao-okamoto",
+      "aliases": [
+        "Tao Okamoto"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 1156024,
+      "verified_subject": "Tao Okamoto, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/ztnb6OVslOSaTILOvGVpUOCY88W.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/1156024"
+    },
+    {
+      "entity_key": "carey-mulligan",
+      "aliases": [
+        "Carey Mulligan"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 36662,
+      "verified_subject": "Carey Mulligan, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/iwVHhqoz5b62FR0SDpZ7wfsuTBI.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/36662"
+    },
+    {
+      "entity_key": "sally-field",
+      "aliases": [
+        "Sally Field"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 35,
+      "verified_subject": "Sally Field, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/iMeq1j9Xwvaf6PbTJ0FQz69fpuA.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/35"
+    },
+    {
+      "entity_key": "brad-pitt",
+      "aliases": [
+        "Brad Pitt"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 287,
+      "verified_subject": "Brad Pitt, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/ajNaPmXVVMJFg9GWmu6MJzTaXdV.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/287"
+    },
+    {
+      "entity_key": "hannah-einbinder",
+      "aliases": [
+        "Hannah Einbinder"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 2559506,
+      "verified_subject": "Hannah Einbinder, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/iWMeyJAghUYP3zxmOxzcYLU5G8Z.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/2559506"
+    },
+    {
+      "entity_key": "michelle-pfeiffer",
+      "aliases": [
+        "Michelle Pfeiffer"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 1160,
+      "verified_subject": "Michelle Pfeiffer, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/8qwNMFzmM3BxGKIj1iIqiHHBpx3.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/1160"
+    },
+    {
+      "entity_key": "linda-cardellini",
+      "aliases": [
+        "Linda Cardellini"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 1817,
+      "verified_subject": "Linda Cardellini, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/bcycvynDprC1rrhBNrnBjn5uOUd.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/1817"
+    },
+    {
+      "entity_key": "stephen-root",
+      "aliases": [
+        "Stephen Root"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 17401,
+      "verified_subject": "Stephen Root, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/2Zwi6AydqQQ9InVdhjYcfJXNzkp.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/17401"
+    },
+    {
+      "entity_key": "charles-melton",
+      "aliases": [
+        "Charles Melton"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 1907002,
+      "verified_subject": "Charles Melton, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/sxWslNRZdiBcPgwdVqoj7nSclr6.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/1907002"
+    },
+    {
+      "entity_key": "aaron-sorkin",
+      "aliases": [
+        "Aaron Sorkin"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 13520,
+      "verified_subject": "Aaron Sorkin, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/rcRPzHLGQIKZ6BWu5EVeDFDy75Y.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/13520"
+    },
+    {
+      "entity_key": "callum-turner",
+      "aliases": [
+        "Callum Turner"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 1371041,
+      "verified_subject": "Callum Turner, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/b9Sz10HU71SQ5wrx7CfWPKQ4vDJ.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/1371041"
+    },
+    {
+      "entity_key": "jesse-plemons",
+      "aliases": [
+        "Jesse Plemons"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 88124,
+      "verified_subject": "Jesse Plemons, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/v6WBJbm02mfzLhs8zeUzFRDtoly.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/88124"
+    },
+    {
+      "entity_key": "leonardo-dicaprio",
+      "aliases": [
+        "Leonardo DiCaprio"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 6193,
+      "verified_subject": "Leonardo DiCaprio, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/wo2hJpn04vbtmh0B9utCFdsQhxM.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/6193"
+    },
+    {
+      "entity_key": "evan-mobley-nba",
+      "aliases": [
+        "Evan Mobley"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4432158,
+      "verified_subject": "Evan Mobley, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4432158.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4432158"
+    },
+    {
+      "entity_key": "jalen-brunson-nba",
+      "aliases": [
+        "Jalen Brunson"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 3934672,
+      "verified_subject": "Jalen Brunson, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/3934672.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/3934672"
+    },
+    {
+      "entity_key": "chet-holmgren-nba",
+      "aliases": [
+        "Chet Holmgren"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4433255,
+      "verified_subject": "Chet Holmgren, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4433255.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4433255"
+    },
+    {
+      "entity_key": "jaren-jackson-jr-nba",
+      "aliases": [
+        "Jaren Jackson Jr."
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4277961,
+      "verified_subject": "Jaren Jackson Jr., NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4277961.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4277961"
+    },
+    {
+      "entity_key": "darius-garland-nba",
+      "aliases": [
+        "Darius Garland"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4396907,
+      "verified_subject": "Darius Garland, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4396907.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4396907"
+    },
+    {
+      "entity_key": "norman-powell-nba",
+      "aliases": [
+        "Norman Powell"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 2595516,
+      "verified_subject": "Norman Powell, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/2595516.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/2595516"
+    },
+    {
+      "entity_key": "deandre-hunter-nba",
+      "aliases": [
+        "De'Andre Hunter"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4065732,
+      "verified_subject": "De'Andre Hunter, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4065732.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4065732"
+    },
+    {
+      "entity_key": "naz-reid-nba",
+      "aliases": [
+        "Naz Reid"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4396971,
+      "verified_subject": "Naz Reid, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4396971.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4396971"
+    },
+    {
+      "entity_key": "donovan-mitchell-nba",
+      "aliases": [
+        "Donovan Mitchell"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 3908809,
+      "verified_subject": "Donovan Mitchell, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/3908809.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/3908809"
+    },
+    {
+      "entity_key": "scottie-barnes-nba",
+      "aliases": [
+        "Scottie Barnes"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4433134,
+      "verified_subject": "Scottie Barnes, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4433134.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4433134"
+    },
+    {
+      "entity_key": "amen-thompson-nba",
+      "aliases": [
+        "Amen Thompson"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4684740,
+      "verified_subject": "Amen Thompson, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4684740.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4684740"
+    },
+    {
+      "entity_key": "lamelo-ball-nba",
+      "aliases": [
+        "LaMelo Ball"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4432816,
+      "verified_subject": "LaMelo Ball, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4432816.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4432816"
+    },
+    {
+      "entity_key": "alperen-sengun-nba",
+      "aliases": [
+        "Alperen Sengun",
+        "Alperen Şengün"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4871144,
+      "verified_subject": "Alperen Sengun, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4871144.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4871144"
+    },
+    {
+      "entity_key": "hugh-jackman",
+      "aliases": [
+        "Hugh Jackman"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 6968,
+      "verified_subject": "Hugh Jackman, Australian actor",
+      "url": "https://image.tmdb.org/t/p/w185/4Xujtewxqt6aU0Y81tsS9gkjizk.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/6968"
+    },
+    {
+      "entity_key": "lana-del-rey",
+      "aliases": [
+        "Lana Del Rey"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 579551,
+      "verified_subject": "Lana Del Rey, American singer-songwriter",
+      "url": "https://image.tmdb.org/t/p/w185/oFPUe4EzhIhGfnkjoA82rhMcjqX.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/579551"
+    },
+    {
+      "entity_key": "penelope-cruz",
+      "aliases": [
+        "Penélope Cruz",
+        "Penelope Cruz"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 955,
+      "verified_subject": "Penélope Cruz, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/n5SFgmvJSENQt8poE4qYacUnKOi.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/955"
+    },
+    {
+      "entity_key": "john-leguizamo",
+      "aliases": [
+        "John Leguizamo"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 5723,
+      "verified_subject": "John Leguizamo, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/kwYCdxTlDh9zauUCg4mp2XTCQTw.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/5723"
+    },
+    {
+      "entity_key": "sam-rockwell",
+      "aliases": [
+        "Sam Rockwell"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 6807,
+      "verified_subject": "Sam Rockwell, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/afYhNpLwpa65Yy0Q0g00FNFhzx5.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/6807"
+    },
+    {
+      "entity_key": "samantha-morton",
+      "aliases": [
+        "Samantha Morton"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "tmdb_person_id": 2206,
+      "verified_subject": "Samantha Morton, actor/filmmaker",
+      "url": "https://image.tmdb.org/t/p/w185/kHSfnDFbfeKah823y0Gr14lbt31.jpg",
+      "credit": "TMDB",
+      "source_page": "https://www.themoviedb.org/person/2206"
+    },
+    {
+      "entity_key": "victor-wembanyama-nba",
+      "aliases": [
+        "Victor Wembanyama"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 5104157,
+      "verified_subject": "Victor Wembanyama, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/5104157.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/5104157"
+    },
+    {
+      "entity_key": "luka-doncic-nba",
+      "aliases": [
+        "Luka Doncic",
+        "Luka Dončić"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 3945274,
+      "verified_subject": "Luka Doncic, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/3945274.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/3945274"
+    },
+    {
+      "entity_key": "shai-gilgeous-alexander-nba",
+      "aliases": [
+        "Shai Gilgeous-Alexander"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4278073,
+      "verified_subject": "Shai Gilgeous-Alexander, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4278073.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4278073"
+    },
+    {
+      "entity_key": "jayson-tatum-nba",
+      "aliases": [
+        "Jayson Tatum"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4065648,
+      "verified_subject": "Jayson Tatum, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4065648.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4065648"
+    },
+    {
+      "entity_key": "dyson-daniels-nba",
+      "aliases": [
+        "Dyson Daniels"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 4869342,
+      "verified_subject": "Dyson Daniels, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4869342.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4869342"
+    },
+    {
+      "entity_key": "karl-anthony-towns-nba",
+      "aliases": [
+        "Karl-Anthony Towns"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "espn_nba_id": 3136195,
+      "verified_subject": "Karl-Anthony Towns, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/3136195.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/3136195"
+    },
+    {
       "entity_key": "adama-barrow",
       "aliases": [
         "Adama Barrow"

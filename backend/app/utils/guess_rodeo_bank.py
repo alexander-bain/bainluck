@@ -75,6 +75,8 @@ from app.utils.guess_rodeo_rules import (
 )
 from app.utils.guess_sheet_v3_rules import rodeo_writer_sheet_v3_faults
 from app.utils.ladder_monotonicity import cumulative_outcome_ladder
+from app.utils.league_classification import is_not_promoted_league
+from app.utils.market_team_sport import market_event_slug, market_league_sport_key
 from app.utils.owner_card_ratings import (
     OWNER_CARD_RATINGS_PATH,
     OWNER_POSITIVE_VERDICTS,
@@ -1002,15 +1004,15 @@ def _market_edition_year(market: FuturesMarket, *, now: datetime) -> Optional[st
     if (getattr(market, "source", "") or "").lower() != "odds_api":
         return None
     try:
-        from app.utils.futures_verified_title import read_odds_api_anchor  # noqa: PLC0415
+        from app.utils.futures_verified_title import read_odds_api_edition  # noqa: PLC0415
 
-        anchor_read = read_odds_api_anchor(
+        edition_read = read_odds_api_edition(
             getattr(market, "market_metadata", None),
             getattr(market, "external_id", None),
             now,
         )
-        if isinstance(anchor_read, tuple):
-            return str(anchor_read[0].year)
+        if isinstance(edition_read, tuple):
+            return edition_read[0]
     except Exception:
         return None
     return None
@@ -1450,6 +1452,46 @@ def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
     return is_owner_positive_verdict(owner_card_rating_for_statement(row.prompt))
 
 
+def _is_not_promoted_market(market: FuturesMarket) -> bool:
+    """True for a market about an AHL, Liiga or Mestis game (ruling 645, #14727).
+
+    A market linked to its game carries the game's league. One not linked yet
+    can still name its league in the venue's own id (``KXAHLGAME-...``).
+    """
+    if is_not_promoted_league(getattr(market.sport, "key", None)):
+        return True
+    return is_not_promoted_league(
+        market_league_sport_key(
+            market.source,
+            market.external_id,
+            market_event_slug(market.market_metadata),
+        )
+    )
+
+
+def _rodeo_market_taste_rank_score(market: FuturesMarket) -> float:
+    """Rank open Rodeo/Showdown candidate markets using taste + discover_llm profile."""
+    from app.utils.live_taste_model import score_standalone_taste
+
+    base = score_standalone_taste(
+        str(market.name or ""),
+        str(market.llm_sport_category or market.category or ""),
+        volume_24h=float(market.volume_24h or 0.0),
+    )
+    raw_meta = market.market_metadata if isinstance(market.market_metadata, dict) else None
+    profile = get_discover_llm_view(raw_meta) if raw_meta is not None else None
+    if isinstance(profile, Mapping):
+        base += 0.06 * (int(profile.get("salience_score") or 3) - 3)
+        scope = str(profile.get("audience_scope") or "").lower()
+        if scope == "broad":
+            base += 0.05
+        elif scope in ("niche", "local"):
+            base -= 0.06
+        if profile.get("junk_flags"):
+            base -= 0.12
+    return round(base, 4)
+
+
 async def scan_rodeo_open_markets(
     db: AsyncSession,
     *,
@@ -1457,6 +1499,7 @@ async def scan_rodeo_open_markets(
 ) -> list[FuturesMarket]:
     """Scan open non-crypto markets in Rodeo's exact volume/tier order, plus Great-flagged fun markets."""
     from app.utils.fun_flag import load_fun_flagged_market_ids
+    from app.utils.live_taste_model import is_live_taste_scoring_enabled
 
     markets = list(
         (
@@ -1500,8 +1543,17 @@ async def scan_rodeo_open_markets(
                 )
             ).all()
             markets.extend(extra)
+    if is_live_taste_scoring_enabled():
+        fun_set = fun_ids or set()
+        markets.sort(
+            key=lambda m: (
+                0 if int(m.id) in fun_set else 1,
+                -_rodeo_market_taste_rank_score(m),
+            )
+        )
+    elif fun_ids:
         markets.sort(key=lambda m: (0 if int(m.id) in fun_ids else 1))
-    return markets
+    return [m for m in markets if not _is_not_promoted_market(m)]
 
 
 async def refresh_guess_rodeo_cards_bank(

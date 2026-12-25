@@ -83,7 +83,7 @@ final class EvolutionArchiveProvenance683Tests: XCTestCase {
 
     func testTheChartSaysWhichPricesAreKalshisHourlyRecord() throws {
         XCTAssertEqual(try note(),
-                       "Some probabilities here are from Kalshi's hourly record of trades and quotes, not live readings.")
+                       "Some probabilities here are from the market's hourly record of trades and quotes, not live readings.")
     }
 
     func testAWindowHoldingOnlyLiveCapturesSaysNothing() throws {
@@ -106,21 +106,21 @@ final class EvolutionArchiveProvenance683Tests: XCTestCase {
         let marks = [Self.mark("2026-04-01T13:00:00+00:00", P.tradedInterval),
                      Self.mark("2026-04-01T14:00:00+00:00", P.tradedInterval)]
         XCTAssertEqual(P.note(marks: marks, drawnValues: 2),
-                       "These probabilities are from Kalshi's hourly record of trades, not live readings.")
+                       "These probabilities are from the market's hourly record of trades, not live readings.")
     }
 
     func testTheBasisAndGrainWordsAreOnlyTheOnesEveryMarkSupports() {
         let quote = Self.mark("a", P.quoteOnly)
         XCTAssertEqual(P.note(marks: [quote], drawnValues: 5),
-                       "Some probabilities here are from Kalshi's hourly record of quotes (no trades), not live readings.")
+                       "Some probabilities here are from the market's hourly record of quotes (no trades), not live readings.")
         let minute = Self.mark("a", P.tradedInterval, period: 1)
         XCTAssertEqual(P.note(marks: [minute], drawnValues: 5),
-                       "Some probabilities here are from Kalshi's minute-by-minute record of trades, not live readings.")
+                       "Some probabilities here are from the market's minute-by-minute record of trades, not live readings.")
         XCTAssertEqual(P.note(marks: [minute, Self.mark("a", P.tradedInterval)], drawnValues: 5),
-                       "Some probabilities here are from Kalshi's record of trades, not live readings.",
+                       "Some probabilities here are from the market's record of trades, not live readings.",
                        "mixed grains drop the grain word")
         XCTAssertEqual(P.note(marks: [Self.mark("a", "something_new")], drawnValues: 5),
-                       "Some probabilities here are from Kalshi's hourly record, not live readings.",
+                       "Some probabilities here are from the market's hourly record, not live readings.",
                        "an unknown basis claims neither trades nor quotes")
         XCTAssertNil(P.note(marks: [], drawnValues: 5))
     }
@@ -140,10 +140,10 @@ final class EvolutionArchiveProvenance683Tests: XCTestCase {
     // MARK: - The scrub readout
 
     func testTheReadoutNamesTheRecordAndItsBasis() {
-        XCTAssertEqual(P.readoutLine(marks: [Self.mark("a", P.tradedInterval)]), "From Kalshi's record · traded")
-        XCTAssertEqual(P.readoutLine(marks: [Self.mark("a", P.quoteOnly)]), "From Kalshi's record · quote, no trades")
+        XCTAssertEqual(P.readoutLine(marks: [Self.mark("a", P.tradedInterval)]), "From the market's record · traded")
+        XCTAssertEqual(P.readoutLine(marks: [Self.mark("a", P.quoteOnly)]), "From the market's record · quote, no trades")
         XCTAssertEqual(P.readoutLine(marks: [Self.mark("a", P.quoteOnly), Self.mark("a", P.tradedInterval)]),
-                       "From Kalshi's record")
+                       "From the market's record")
         XCTAssertNil(P.readoutLine(marks: []))
     }
 

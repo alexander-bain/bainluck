@@ -353,15 +353,19 @@ final class PlayDoorReminder15236Tests: XCTestCase {
             runClockLoop: false
         )
 
-        let delayedAuthReader: @Sendable () async -> UNAuthorizationStatus = {
-            try? await Task.sleep(nanoseconds: 350_000_000)
+        // The answer about notifications stays out until the test lets it go. What counts is the order:
+        // the game has to start loading while that answer is still out, however slow this Mac is.
+        let permissionAnswer = HeldAnswer12982()
+        defer { permissionAnswer.release() }
+        let heldAuthReader: @Sendable () async -> UNAuthorizationStatus = {
+            await permissionAnswer.wait()
             return .denied
         }
 
         let nav = NavigationCoordinator()
         nav.dailyGameEnabledForTabRouting = true
         nav.selectedTab = .play
-        let hostView = DailyGameTabHost12619(vm: vm, notificationAuthStatusReader: delayedAuthReader)
+        let hostView = DailyGameTabHost12619(vm: vm, notificationAuthStatusReader: heldAuthReader)
             .environmentObject(nav)
             .environmentObject(AuthManager(restoreOnInit: false))
         let host = hostForMeasurement(hostView, at: .large)
@@ -379,19 +383,15 @@ final class PlayDoorReminder15236Tests: XCTestCase {
             window.rootViewController = nil
         }
 
-        let deadline = ContinuousClock.now + .milliseconds(800)
-        while loaderStartedAt.elapsedMs == nil && ContinuousClock.now < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-
-        let elapsedMs = try XCTUnwrap(loaderStartedAt.elapsedMs, "Edition loader did not run")
-        print("[PlayTabHostAuthMeasure] edition loader started after \(elapsedMs) ms (vs 350 ms delayed auth reader)")
-        XCTAssertLessThan(
-            elapsedMs,
-            150.0,
-            "DailyGameTabHost12619 must start edition load concurrently without waiting for notification auth XPC (took \(elapsedMs) ms)"
+        _ = await waitUntil12982({
+            loaderStartedAt.elapsedMs != nil && permissionAnswer.wasAskedFor
+        }, each: { host.view.layoutIfNeeded() })
+        XCTAssertTrue(permissionAnswer.wasAskedFor, "The Play tab never asked about notifications")
+        let elapsedMs = try XCTUnwrap(
+            loaderStartedAt.elapsedMs,
+            "DailyGameTabHost12619 must start the edition load without waiting for the answer about notifications"
         )
+        print("[PlayTabHostAuthMeasure] edition loader started after \(elapsedMs) ms, with the answer about notifications still out")
     }
 
     private final class LockedTimestampBox15236: @unchecked Sendable {

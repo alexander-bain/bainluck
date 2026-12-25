@@ -334,7 +334,7 @@ const familySections: Record<string, Record<string, { title: string; note: strin
   departure: {
     departure_announced: { title: "An announced exit counts", note: "An announced resignation or removal counts, even if it takes effect later. Each date covers everything up to that date." },
     departure_vacated: { title: "Only an actual departure counts", note: "Only actually leaving the job counts. An announcement alone doesn't. Each date covers everything up to that date." },
-    departure_rules_unread: { title: "Leaving the job · rules not checked yet", note: "How each of these settles hasn't been checked, so their numbers may not be comparable." },
+    departure_rules_unread: { title: "Leaving the job · rules not compared yet", note: "We haven't compared how each of these settles, so their numbers may not be comparable." },
     departure_left_administration: { title: "Leaving the administration", note: "About leaving the administration altogether, not only this job." },
     after_role: { title: "What comes next", note: "About the next job, not about whether or when this one ends." },
     side_question: { title: "About the job", note: "Not about leaving it." },

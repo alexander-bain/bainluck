@@ -1,0 +1,38 @@
+.ranks caption {
+  caption-side: bottom;
+  padding-top: 8px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--kit-secondary);
+}
+.contender {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  container-type: inline-size;
+}
+.contender img {
+  flex: none;
+  object-fit: contain;
+}
+@container (max-width: 103px) {
+  .contender img { display: none; }
+}
+.ranks tbody td a {
+  min-height: 44px;
+  flex-direction: column;
+  gap: 5px;
+}
+.scale {
+  width: 72%;
+  height: 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+  overflow: hidden;
+}
+.scale span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+}

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useAuthContext } from "@/components/AuthProvider";
 import { searchTeamsByLocation, searchTeams, submitOnboarding, fetchUserPreferences, addFavorite, removeFavorite } from "@/lib/api";
 import { SPORT_CATEGORIES, getLeagueDisplay, getEmojiForLeague } from "@/lib/sportCategories";
+import { isLikedLevel, levelAfterTap, levelsAfterChecklist, likesTapped, NORMAL_LEVEL, type Levels } from "@/lib/onboardingLevels";
 import type { TeamSearchResult, OnboardingSubmission, UserFavoriteItem } from "@/lib/types";
 import { usePageTracking, useScrollDepth, useEngagementTime, useAnalytics } from "@/hooks";
 import { trackFollowTeam } from "@/lib/analytics/followPin";
@@ -23,8 +24,6 @@ interface SelectedTeam {
   logo_url: string | null;
   selected: boolean; // For toggle-able chips (location teams)
 }
-
-type SportLevel = 1.0 | 0.3 | 0.1 | 0 | -1.0;
 
 // Non-sports categories from prediction markets (Polymarket, Kalshi)
 const BEYOND_SPORTS_KEYS = new Set([
@@ -55,7 +54,7 @@ function sportLabel(sportKey: string | null): string | null {
 }
 
 // Default affinities — Big US sports default to "More", others stay "Normal"
-const DEFAULT_AFFINITIES: Record<string, SportLevel> = {};
+const DEFAULT_AFFINITIES: Levels = {};
 for (const sport of ONBOARDING_SPORTS) {
   if (["nfl", "nba", "baseball"].includes(sport.key)) {
     DEFAULT_AFFINITIES[sport.key] = 1.0;
@@ -126,9 +125,10 @@ export default function OnboardingPage() {
   const [schoolSearchError, setSchoolSearchError] = useState(false);
 
   // Step 4: Sport affinities
-  const [sportAffinities, setSportAffinities] = useState<Record<string, SportLevel>>(
-    { ...DEFAULT_AFFINITIES }
-  );
+  const [sportAffinities, setSportAffinities] = useState<Levels>({ ...DEFAULT_AFFINITIES });
+  // What the account already holds, as served; null for a person who has set nothing yet.
+  const [storedLevels, setStoredLevels] = useState<Levels | null>(null);
+  const [tappedSports, setTappedSports] = useState<ReadonlySet<string>>(new Set());
 
   // Step 5: Rivals
   const [rivalQuery, setRivalQuery] = useState("");
@@ -211,23 +211,16 @@ export default function OnboardingPage() {
           );
           if (rivals.length > 0) setRivalTeams(toSelected(rivals));
 
-          // Sport affinities
-          if (
-            prefs.sport_affinities &&
-            Object.keys(prefs.sport_affinities).length > 0
-          ) {
-            const mapped: Record<string, SportLevel> = {
-              ...DEFAULT_AFFINITIES,
-            };
-            for (const [key, val] of Object.entries(prefs.sport_affinities)) {
-              if (key in mapped) {
-                if (val < 0) mapped[key] = -1.0;
-                else if (val >= 0.8) mapped[key] = 1.0;
-                else if (val >= 0.2) mapped[key] = 0.3;
-                else mapped[key] = 0.1;
-              }
+          // Sport affinities. The first run suggests five big sports. A person who has
+          // finished before, or set levels, sees their own, and Normal where nothing is set.
+          const levels: Levels = prefs.sport_affinities ?? {};
+          if (prefs.onboarding_completed || Object.keys(levels).length > 0) {
+            const shown: Levels = {};
+            for (const key of Object.keys(DEFAULT_AFFINITIES)) {
+              shown[key] = levels[key] ?? NORMAL_LEVEL;
             }
-            setSportAffinities(mapped);
+            setSportAffinities(shown);
+            setStoredLevels(levels);
           }
         }
 
@@ -525,7 +518,9 @@ export default function OnboardingPage() {
       follow_teams: followTeams.map((t) => ({ team_id: t.id })),
       alma_mater_teams: almaMaterTeams.map((t) => ({ team_id: t.id })),
       rival_teams: rivalTeams.map((t) => ({ team_id: t.id })),
-      sport_affinities: sportAffinities,
+      sport_affinities: storedLevels
+        ? levelsAfterChecklist(storedLevels, sportAffinities, tappedSports)
+        : sportAffinities,
       raw_inputs: {
         location_query: locationQuery,
         follow_selections: followTeams.map((t) => t.name),
@@ -560,11 +555,23 @@ export default function OnboardingPage() {
 
       if (!token) {
         setError(
-          "Your session expired. Please sign in again from the homepage and return to finish onboarding — your selections are saved in the browser."
+          "Your sign-in has ended. Tap Done to sign in again. Your choices stay here while this page is open."
         );
         setSubmitting(false);
         return;
       }
+    }
+
+    // The account's levels were not there when the page opened (one failed read), so the page
+    // showed the first run's suggestions. Those are only for a new account: ask once more, and
+    // for anybody else, or without an answer, add only what was liked here. This save adds, and
+    // an untouched suggestion would lift a Hide or a Less that the page never saw.
+    if (!preferencesLoaded) {
+      const isNewAccount = await fetchUserPreferences().then(
+        (prefs) => !prefs.onboarding_completed && Object.keys(prefs.sport_affinities ?? {}).length === 0,
+        () => false
+      );
+      if (!isNewAccount) data.sport_affinities = likesTapped(sportAffinities, tappedSports);
     }
 
     // Submit with retry — pass the token directly to bypass the global getter.
@@ -745,9 +752,13 @@ export default function OnboardingPage() {
         {step === 4 && (
           <StepSports
             affinities={sportAffinities}
-            onChange={(key, value) =>
-              setSportAffinities((prev) => ({ ...prev, [key]: value }))
-            }
+            onToggle={(key) => {
+              setSportAffinities((prev) => ({
+                ...prev,
+                [key]: levelAfterTap(prev[key], storedLevels?.[key]),
+              }));
+              setTappedSports((prev) => new Set(prev).add(key));
+            }}
           />
         )}
 
@@ -778,7 +789,11 @@ export default function OnboardingPage() {
 
         {/* Error message */}
         {error && (
-          <div className="mt-4 p-3 bg-red-500/150/15 text-red-400 rounded-lg text-sm">
+          <div
+            role="alert"
+            data-testid="onboarding-error"
+            className="mt-4 rounded-lg border border-accent-danger/30 bg-accent-danger/10 p-3 text-sm text-text-primary"
+          >
             {error}
           </div>
         )}
@@ -1034,6 +1049,7 @@ function StepFollow({
               )}
               <button
                 onClick={() => onRemove(team.id)}
+                aria-label={`Remove ${team.name}`}
                 className="ml-1 hover:text-surface-deep/70"
               >
                 <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20">
@@ -1149,6 +1165,7 @@ function StepAlmaMaters({
               )}
               <button
                 onClick={() => onRemove(team.id)}
+                aria-label={`Remove ${team.name}`}
                 className="ml-1 hover:text-surface-deep/70"
               >
                 <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20">
@@ -1169,15 +1186,12 @@ function StepAlmaMaters({
 
 function StepSports({
   affinities,
-  onChange,
+  onToggle,
 }: {
-  affinities: Record<string, SportLevel>;
-  onChange: (key: string, value: SportLevel) => void;
+  affinities: Levels;
+  onToggle: (key: string) => void;
 }) {
-  const isLiked = (key: string) => (affinities[key] ?? 0.3) >= 0.8;
-  const toggleSport = (key: string) => {
-    onChange(key, isLiked(key) ? 0.3 : 1.0);
-  };
+  const isLiked = (key: string) => isLikedLevel(affinities[key]);
 
   return (
     <div>
@@ -1192,7 +1206,7 @@ function StepSports({
             <button
               key={sport.key}
               type="button"
-              onClick={() => toggleSport(sport.key)}
+              onClick={() => onToggle(sport.key)}
               aria-pressed={liked}
               className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-sm font-medium transition-colors ${
                 liked
@@ -1223,7 +1237,7 @@ function StepSports({
                 <button
                   key={cat.key}
                   type="button"
-                  onClick={() => toggleSport(cat.key)}
+                  onClick={() => onToggle(cat.key)}
                   aria-pressed={liked}
                   className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-sm font-medium transition-colors ${
                     liked
@@ -1317,7 +1331,7 @@ function StepRivals({
           {selected.map((team) => (
             <span
               key={team.id}
-              className="inline-flex items-center gap-2 px-3 py-2 bg-red-500/150/15 text-red-400 border border-red-500/30 rounded-xl text-sm"
+              className="inline-flex items-center gap-2 px-3 py-2 bg-accent-danger/10 text-text-primary border border-accent-danger/30 rounded-xl text-sm"
             >
               {team.logo_url && (
                 <img src={team.logo_url} alt="" className="w-4 h-4 object-contain" />
@@ -1328,7 +1342,8 @@ function StepRivals({
               )}
               <button
                 onClick={() => onRemove(team.id)}
-                className="ml-1 hover:text-red-300"
+                aria-label={`Remove ${team.name}`}
+                className="ml-1 hover:text-accent-danger"
               >
                 <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20">
                   <path
@@ -1369,11 +1384,9 @@ function OnboardingSummary({
   followTeams: SelectedTeam[];
   almaMaterTeams: SelectedTeam[];
   rivalTeams: SelectedTeam[];
-  sportAffinities: Record<string, SportLevel>;
+  sportAffinities: Levels;
 }) {
-  const activeSports = Object.entries(sportAffinities)
-    .filter(([, v]) => v > 0)
-    .sort(([, a], [, b]) => b - a);
+  const likedSports = Object.keys(sportAffinities).filter((key) => isLikedLevel(sportAffinities[key]));
 
   const hasAnything =
     location ||
@@ -1381,7 +1394,7 @@ function OnboardingSummary({
     followTeams.length > 0 ||
     almaMaterTeams.length > 0 ||
     rivalTeams.length > 0 ||
-    activeSports.length > 0;
+    likedSports.length > 0;
 
   if (!hasAnything) return null;
 
@@ -1389,12 +1402,6 @@ function OnboardingSummary({
     ONBOARDING_SPORTS.find((s) => s.key === key)?.name ||
     ONBOARDING_BEYOND_SPORTS.find((s) => s.key === key)?.name ||
     key;
-
-  const levelEmoji = (val: number) => {
-    if (val >= 0.8) return "❤️";
-    if (val >= 0.2) return "👀";
-    return "🤏";
-  };
 
   return (
     <div className="mt-6 p-4 bg-surface-card border border-surface-border rounded-xl">
@@ -1431,10 +1438,10 @@ function OnboardingSummary({
             {rivalTeams.map((t) => t.name).join(", ")}
           </p>
         )}
-        {activeSports.length > 0 && (
+        {likedSports.length > 0 && (
           <p>
-            <span className="text-text-secondary">Sports:</span>{" "}
-            {activeSports.map(([key, val]) => `${levelEmoji(val)} ${sportLabel(key)}`).join(", ")}
+            <span className="text-text-secondary">More of:</span>{" "}
+            {likedSports.map(sportLabel).join(", ")}
           </p>
         )}
       </div>

@@ -67,7 +67,7 @@ GOLF_TIMELINE_PRE_RANGE_MAX_DAYS = 7
 GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT = 6
 GOLF_TIMELINE_FINISHED_ANCHOR_COUNT = 10
 
-GOLF_TIMELINE_CACHE_PREFIX = "bainluck:golf:prob-timeline:v7:"
+GOLF_TIMELINE_CACHE_PREFIX = "bainluck:golf:prob-timeline:v8:"
 GOLF_TIMELINE_CACHE_TTL_LIVE_S = 120
 GOLF_TIMELINE_CACHE_TTL_IDLE_S = 600
 GOLF_TIMELINE_CACHE_TTL_COMPLETED_S = 3600
@@ -1165,6 +1165,69 @@ def filter_datagolf_pre_tournament_overwrites(
     return combined
 
 
+#: From here a golfer has won, or as good as.
+_WON_AT = 0.99
+
+
+def rows_that_total_one(rows: Sequence[tuple[str, Mapping[str, float], bool]]) -> list[dict]:
+    """The chart's rows, each adding up to 1 (#13426).
+
+    ``rows`` is ``(timestamp, {named golfer: chance}, has a Field line)`` in time
+    order. A row used to print each golfer's price as it was read and cap only
+    "Field", so most Masters rows totalled over 120 percent and one Valero row
+    totalled 947.
+
+    * Named golfers at 1 or less keep their number, so the newest point is still
+      the number on the page, and "Field" is what they leave. A small field where
+      somebody has no price yet leaves something too, and says so the same way.
+    * Named golfers over 1 are each divided by their total.
+    * Once a golfer has won, that golfer's number is the one that is right: the
+      others hold prices from before the finish. They share what it leaves. Only
+      the run of rows at the end counts, so one odd reading in the middle of the
+      week cannot empty its row.
+    """
+    winner: str | None = None
+    won_from = len(rows)
+    if rows and rows[-1][1]:
+        leader, chance = max(rows[-1][1].items(), key=lambda kv: kv[1])
+        if chance >= _WON_AT:
+            winner = leader
+            while won_from and rows[won_from - 1][1].get(leader, 0.0) >= _WON_AT:
+                won_from -= 1
+
+    out: list[dict] = []
+    for index, (timestamp, named, has_field) in enumerate(rows):
+        total = sum(named.values())
+        if winner is not None and index >= won_from:
+            lead = min(named[winner], 1.0)
+            others = total - named[winner]
+            share = min(1.0, (1.0 - lead) / others) if others > 0 else 0.0
+            outcomes = {n: lead if n == winner else p * share for n, p in named.items()}
+        elif total > 1.0:
+            outcomes = {n: p / total for n, p in named.items()}
+        else:
+            outcomes = dict(named)
+        outcomes = {n: round(p, 6) for n, p in outcomes.items()}
+        left = round(max(0.0, 1.0 - sum(outcomes.values())), 6)
+        if has_field or left > 0.001:
+            outcomes["Field"] = left
+        out.append({"timestamp": timestamp, "outcomes": outcomes})
+    return out
+
+
+def end_on_the_winner(timeline: list[dict]) -> list[dict]:
+    """A finished tournament's last row is the winner alone at 1 (#13426)."""
+    if timeline:
+        outcomes = timeline[-1]["outcomes"]
+        leader = max(outcomes, key=outcomes.__getitem__)
+        if leader != "Field" and outcomes[leader] >= _WON_AT:
+            timeline[-1] = {
+                **timeline[-1],
+                "outcomes": {n: 1.0 if n == leader else 0.0 for n in outcomes},
+            }
+    return timeline
+
+
 def trim_finished_settled_tail(
     timeline: list[dict],
     *,
@@ -1357,25 +1420,18 @@ def build_golf_blended_timeline(
         bucket_at: datetime,
         pairs: tuple[tuple[str, float], ...],
         overflow: float,
-        hist_count: int,
     ) -> None:
-        outcomes_map: dict[str, float] = {}
-        field_prob = overflow
+        named: dict[str, float] = {}
+        unnamed = overflow
         for mk, prob in pairs:
             canonical = top_name_by_key.get(mk)
             if canonical is not None:
-                outcomes_map[canonical] = round(prob, 6)
+                named[canonical] = float(prob)
             else:
-                field_prob += prob
-
-        if len(current_golfers) > top and (field_prob > 0 or len(top_name_by_key) < hist_count):
-            outcomes_map["Field"] = round(min(field_prob, 1.0), 6)
-
-        if outcomes_map:
-            timeline.append({
-                "timestamp": bucket_at.isoformat(),
-                "outcomes": outcomes_map,
-            })
+                unnamed += prob
+        has_field = len(current_golfers) > top
+        if named or (has_field and unnamed > 0):
+            rows.append((bucket_at.isoformat(), named, has_field))
 
     top_golfers, top_name_by_key = _project_top(current_golfers)
     peak_floor = (
@@ -1385,9 +1441,9 @@ def build_golf_blended_timeline(
     )
     peak_by_mk_window: dict[str, float] = {}
     peak_by_mk_all: dict[str, float] = {}
-    raw_buckets: list[tuple[datetime, tuple[tuple[str, float], ...], float, int]] = []
+    raw_buckets: list[tuple[datetime, tuple[tuple[str, float], ...], float]] = []
 
-    timeline: list[dict] = []
+    rows: list[tuple[str, dict[str, float], bool]] = []
     evaluated_count = 0
     reused_count = 0
     if winner_markets and eval_points and current_golfers:
@@ -1460,7 +1516,7 @@ def build_golf_blended_timeline(
                 continue
 
             if rank_by_peak:
-                raw_buckets.append((bucket_at, pairs, overflow, hist_count))
+                raw_buckets.append((bucket_at, pairs, overflow))
                 in_peak_win = bucket_at >= peak_floor
                 for mk, prob in pairs:
                     p_val = float(prob)
@@ -1470,7 +1526,7 @@ def build_golf_blended_timeline(
                         peak_by_mk_window[mk] = p_val
                 continue
 
-            _emit_bucket_point(bucket_at, pairs, overflow, hist_count)
+            _emit_bucket_point(bucket_at, pairs, overflow)
 
         if rank_by_peak and raw_buckets:
             peaks = peak_by_mk_window or peak_by_mk_all
@@ -1484,11 +1540,14 @@ def build_golf_blended_timeline(
                 ),
             )
             top_golfers, top_name_by_key = _project_top(current_golfers)
-            for bucket_at, pairs, overflow, hist_count in raw_buckets:
-                _emit_bucket_point(bucket_at, pairs, overflow, hist_count)
+            for bucket_at, pairs, overflow in raw_buckets:
+                _emit_bucket_point(bucket_at, pairs, overflow)
 
+    timeline = rows_that_total_one(rows)
     if trim_settled_after is not None:
         timeline = trim_finished_settled_tail(timeline, end_day_start=trim_settled_after)
+    if rank_by_peak:  # a finished tournament
+        timeline = end_on_the_winner(timeline)
 
     if build_stats is not None:
         build_stats["evaluated"] = evaluated_count
@@ -1506,11 +1565,11 @@ def build_golf_blended_timeline(
             "opening_probability": round(float(g["opening_probability"]), 4) if g.get("opening_probability") is not None else None,
         })
     if len(current_golfers) > top:
-        field_current = sum(float(g.get("probability") or 0.0) for g in current_golfers[top:])
+        priced = [o["current_probability"] for o in outcomes_meta if o["current_probability"] is not None]
         outcomes_meta.append({
             "id": None,
             "name": "Field",
-            "current_probability": round(min(field_current, 1.0), 6),
+            "current_probability": round(max(0.0, 1.0 - sum(priced)), 6) if priced else 0.0,
         })
 
     sources = sorted(set(current_entry.get("market_sources") or []))

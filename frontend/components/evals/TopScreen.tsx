@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 
 import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import Figure, { Exhibit } from "@/components/evals/Figure";
+import OneEvening from "@/components/evals/OneEvening";
 import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
@@ -18,6 +19,7 @@ import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
+import { DISCOVER_MIX_OBSERVATION, STORED_AGE_OBSERVATION } from "@/lib/evals/observations572";
 import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import {
   TRUTH_PLOT,
@@ -290,6 +292,7 @@ function ReviewerCard({ results, study }: { results: ReviewerResults; study: Rev
   );
   const bugs = caseMarks(results, study, "defect");
   const decoys = caseMarks(results, study, "control");
+  const noResult = results.planned - results.results.length;
   return (
     <Card id="reviewer" title={COPY.reviewerTitle} scope={truth.kind} footer={<TruthChip truth={truth} showClock />}>
       <p className="text-caption text-text-secondary" data-review-kind="mistakes">
@@ -307,6 +310,12 @@ function ReviewerCard({ results, study }: { results: ReviewerResults; study: Rev
       <p className="text-caption text-text-primary" data-review-kind="harmless">
         {COPY.reviewerHidBefore} {n(bugs.length, caseTruth)} {COPY.reviewerHidMiddle} {n(decoys.length, caseTruth)}{" "}
         {COPY.reviewerHidAfter}
+        {noResult > 0 && (
+          <>
+            {" "}
+            {n(noResult)} {COPY.reviewerNoResultOf} {n(results.planned)} {COPY.reviewerNoResultAfter}
+          </>
+        )}
       </p>
     </Card>
   );
@@ -408,11 +417,7 @@ function WatchersCard({ list }: { list: WatcherList }) {
   );
 }
 
-export const PROGRAM_TOP_PLANNED_KEYS = [
-  "pages-open-fast",
-  "search-finds-it",
-] as const;
-
+/** The rows the owner asked this page to name (511: A) that still have no reading. */
 export const PROGRAM_PLANNED_KEYS = [
   "matching-audit",
   "biggest-first",
@@ -603,32 +608,54 @@ function ProgramTopSection({
           </div>
         </li>
 
-        {/* 4. Speed — measured from 24-hour production HTTP log (#14074 / #15603) */}
+        {/* 4. Speed — 7-day + 24-hour production HTTP log (#14074 / #15603) */}
         <li
           data-evals-program-row="pages-open-fast"
           data-truth-scope={speed.truth.kind}
-          className="rounded-xl border border-surface-border bg-surface-deep/50 px-3.5 py-3 space-y-1"
+          className="rounded-xl border border-surface-border bg-surface-deep/50 px-3.5 py-3 space-y-1.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.speedTitle}</span>
             <TruthChip truth={speed.truth} />
           </div>
           <p className="text-caption text-text-secondary">
+            {PROGRAM_TOP_COPY.speedSevenDayBefore}{" "}
+            <Figure truth={speed.truth} value={String(speed.sevenDay.sharePct)} className="font-semibold text-text-primary">
+              {`${speed.sevenDay.sharePct.toFixed(1)}%`}
+            </Figure>{" "}
+            (
+            <Figure truth={speed.truth} value={String(speed.sevenDay.overTwoSec)} className="font-semibold text-text-primary">
+              {speed.sevenDay.overTwoSec.toLocaleString("en-US")}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.codeOf}{" "}
+            <Figure truth={speed.truth} value={String(speed.sevenDay.reads)} className="font-semibold text-text-primary">
+              {speed.sevenDay.reads.toLocaleString("en-US")}
+            </Figure>
+            , {PROGRAM_TOP_COPY.speedHighestDayLabel}{" "}
+            <Figure truth={speed.truth} value={String(speed.sevenDay.maxDaySharePct)} className="font-semibold text-text-primary">
+              {`${speed.sevenDay.maxDaySharePct.toFixed(1)}%`}
+            </Figure>
+            ) · {PROGRAM_TOP_COPY.speedClearedFirstStep}.{" "}
+            <time dateTime={speed.sevenDay.windowStart}>Dec 16, 5:48 AM PT</time> to{" "}
+            <time dateTime={speed.sevenDay.windowEnd}>Dec 23, 5:48 AM PT</time>.
+          </p>
+          <p className="text-caption text-text-secondary">
             {PROGRAM_TOP_COPY.speedMeasuredBefore}{" "}
             {PROGRAM_TOP_COPY.speedDiscoverLabel}{" "}
             <Figure truth={speed.truth} value={String(speed.discover.sharePct)} className="font-semibold text-text-primary">
-              {`${speed.discover.sharePct}%`}
+              {`${speed.discover.sharePct.toFixed(1)}%`}
             </Figure>
             , {PROGRAM_TOP_COPY.speedSearchLabel}{" "}
             <Figure truth={speed.truth} value={String(speed.search.sharePct)} className="font-semibold text-text-primary">
-              {`${speed.search.sharePct}%`}
+              {`${speed.search.sharePct.toFixed(1)}%`}
             </Figure>
             , {PROGRAM_TOP_COPY.speedRelatedLabel}{" "}
             <Figure truth={speed.truth} value={String(speed.relatedMarkets.sharePct)} className="font-semibold text-text-primary">
               {`${speed.relatedMarkets.sharePct.toFixed(1)}%`}
-            </Figure>
-            .
+            </Figure>{" "}
+            ({PROGRAM_TOP_COPY.speedRelatedMissesNote}).
           </p>
+          <p className="text-micro text-text-secondary">{PROGRAM_TOP_COPY.speedCoverageNote}</p>
         </li>
 
         {/* 5. 14-night player card ratings (#12619 / #15598) */}
@@ -670,6 +697,96 @@ function ProgramTopSection({
           </p>
         </li>
       </ol>
+
+      <div
+        data-evals-posted-observations=""
+        className="rounded-xl border border-surface-border bg-surface-deep/30 p-3.5 space-y-3"
+      >
+        <h3 className="text-caption font-semibold text-text-primary">
+          {PROGRAM_TOP_COPY.observationsHeading}
+        </h3>
+        <div data-evals-observation="discover-mix" data-truth-scope={DISCOVER_MIX_OBSERVATION.truth.kind} className="space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-caption font-semibold text-text-primary">{PROGRAM_TOP_COPY.mixSnapshotTitle}</span>
+            <TruthChip truth={DISCOVER_MIX_OBSERVATION.truth} />
+          </div>
+          <p className="text-caption text-text-secondary">
+            {PROGRAM_TOP_COPY.mixSnapshotBeforePolitics}{" "}
+            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.politicsAndWorldCount)} className="font-semibold text-text-primary">
+              {String(DISCOVER_MIX_OBSERVATION.politicsAndWorldCount)}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.codeOf}{" "}
+            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.cardsChecked)} className="font-semibold text-text-primary">
+              {String(DISCOVER_MIX_OBSERVATION.cardsChecked)}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.mixSnapshotAfterPolitics}{" "}
+            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.politicsAndWorldTarget)}>
+              {String(DISCOVER_MIX_OBSERVATION.politicsAndWorldTarget)}
+            </Figure>
+            );{" "}
+            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.pastEndDate)} className="font-semibold text-text-primary">
+              {String(DISCOVER_MIX_OBSERVATION.pastEndDate)}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.mixSnapshotEndDatesMiddle}{" "}
+            <Figure truth={DISCOVER_MIX_OBSERVATION.truth} value={String(DISCOVER_MIX_OBSERVATION.settled)} className="font-semibold text-text-primary">
+              {String(DISCOVER_MIX_OBSERVATION.settled)}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.mixSnapshotSettledAfter}{" "}
+            <RepoRefLink repoRef={issueRef(14075)} />
+          </p>
+          <p className="text-micro text-text-secondary">{PROGRAM_TOP_COPY.mixSnapshotNote}</p>
+        </div>
+
+        <div data-evals-observation="stored-age" data-truth-scope={STORED_AGE_OBSERVATION.truth.kind} className="space-y-1 border-t border-surface-border pt-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-caption font-semibold text-text-primary">{PROGRAM_TOP_COPY.storedAgeTitle}</span>
+            <TruthChip truth={STORED_AGE_OBSERVATION.truth} />
+          </div>
+          <p className="text-caption text-text-secondary">
+            {PROGRAM_TOP_COPY.storedAgeLiveBefore}{" "}
+            <Figure truth={STORED_AGE_OBSERVATION.truth} value={String(STORED_AGE_OBSERVATION.liveGamesChecked)} className="font-semibold text-text-primary">
+              {String(STORED_AGE_OBSERVATION.liveGamesChecked)}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.storedAgeLiveAfter}{" "}
+            {PROGRAM_TOP_COPY.storedAgeFirstSiteLabel}{" "}
+            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.kalshiLiveMedianSec}s`} className="font-semibold text-text-primary">
+              {`${STORED_AGE_OBSERVATION.kalshiLiveMedianSec}s`}
+            </Figure>
+            /
+            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.kalshiLiveOldestSec}s`}>
+              {`${STORED_AGE_OBSERVATION.kalshiLiveOldestSec}s`}
+            </Figure>
+            , {PROGRAM_TOP_COPY.storedAgeSecondSiteLabel}{" "}
+            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketLiveMedianSec}s`} className="font-semibold text-text-primary">
+              {`${STORED_AGE_OBSERVATION.polymarketLiveMedianSec}s`}
+            </Figure>
+            /
+            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketLiveOldestSec}s`}>
+              {`${STORED_AGE_OBSERVATION.polymarketLiveOldestSec}s`}
+            </Figure>
+            ; {PROGRAM_TOP_COPY.storedAgeUpcomingLabel}{" "}
+            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketUpcomingMedianHours.toFixed(1)}h`} className="font-semibold text-text-primary">
+              {`${STORED_AGE_OBSERVATION.polymarketUpcomingMedianHours.toFixed(1)}h`}
+            </Figure>{" "}
+            ({PROGRAM_TOP_COPY.storedAgeOldestLabel}{" "}
+            <Figure truth={STORED_AGE_OBSERVATION.truth} value={`${STORED_AGE_OBSERVATION.polymarketUpcomingOldestDays.toFixed(1)}d`}>
+              {`${STORED_AGE_OBSERVATION.polymarketUpcomingOldestDays.toFixed(1)}d`}
+            </Figure>
+            ); {PROGRAM_TOP_COPY.storedAgeDiscoverLabel}{" "}
+            <Figure truth={STORED_AGE_OBSERVATION.truth} value={String(STORED_AGE_OBSERVATION.discoverOverOneDayCount)} className="font-semibold text-text-primary">
+              {String(STORED_AGE_OBSERVATION.discoverOverOneDayCount)}
+            </Figure>{" "}
+            {PROGRAM_TOP_COPY.codeOf} ~
+            <Figure truth={STORED_AGE_OBSERVATION.truth} value={String(STORED_AGE_OBSERVATION.discoverMarketsApprox)}>
+              {String(STORED_AGE_OBSERVATION.discoverMarketsApprox)}
+            </Figure>
+            . <RepoRefLink repoRef={issueRef(14076)} />
+          </p>
+          <p className="text-micro text-text-secondary">{PROGRAM_TOP_COPY.storedAgeNote}</p>
+        </div>
+
+        <OneEvening />
+      </div>
 
       <div className="pt-0.5">
         <a

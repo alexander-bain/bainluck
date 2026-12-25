@@ -401,6 +401,16 @@ class Venue:
             markets.append({**entry, "candlesticks": candles})
         return httpx.Response(200, json={"markets": markets})
 
+    def _kalshi_archive(self, request: httpx.Request) -> httpx.Response:
+        """#12818: where Kalshi keeps old settled markets. It holds none of ours,
+        and the venue's word for that is a 404."""
+        path = request.url.path
+        self.requests.append({"venue": "kalshi-archive", "path": path})
+        if path.endswith("/historical/cutoff"):
+            cutoff = FROZEN_NOW - timedelta(days=61)
+            return httpx.Response(200, json={"market_settled_ts": cutoff.isoformat()})
+        return httpx.Response(404, json={"error": {"code": "not_found"}})
+
     # -- Polymarket (every body SYNTHETIC) --------------------------------
     def _gamma(self, request: httpx.Request) -> httpx.Response:
         event_id = request.url.path.rsplit("/", 1)[-1]
@@ -436,6 +446,8 @@ class Venue:
         host, path = request.url.host, request.url.path
         if "kalshi" in host and path.endswith("/markets/candlesticks"):
             return self._kalshi(request)
+        if "kalshi" in host and "/historical/" in path:
+            return self._kalshi_archive(request)
         if "gamma" in host and "/events/" in path:
             return self._gamma(request)
         if ("data-api" in host and path.endswith("/v2/prices-history")) or (
@@ -447,6 +459,10 @@ class Venue:
 
     def provider_requests(self) -> list[dict]:
         return list(self.requests)
+
+    def archive_reads(self) -> list[dict]:
+        return [r for r in self.requests if r["venue"] == "kalshi-archive"
+                and r["path"].endswith("/candlesticks")]
 
 
 class _HttpxProxy:
@@ -1189,6 +1205,8 @@ def test_B12_a_venue_that_purged_a_settled_market_is_asked_a_bounded_number_of_t
     )
     assert _timeline()["venue_history"]["fill"] == "settled_and_already_answered"
     assert broker.calls == []
+    # #12818: its archive was asked too, inside the same ceiling.
+    assert len(venue.archive_reads()) == MAX_SETTLED_EMPTY_ATTEMPTS
     # Spending the ceiling costs the reader nothing: the chart still draws every
     # observation it had.
     assert _in_week(_timeline_points(_timeline())) == healthy
@@ -1240,6 +1258,8 @@ def test_B13_failed_settled_attempts_do_not_exhaust_the_silence_ceiling(
         hours=4 * (MAX_SETTLED_EMPTY_ATTEMPTS + 1)
     )
     assert _timeline()["venue_history"]["fill"] == "requested"
+    # #12818: a venue that refused us is not asked a second question elsewhere.
+    assert venue.archive_reads() == []
 
     # …and the healthy answer lands and ends them.
     venue.kalshi_mode = "recorded"

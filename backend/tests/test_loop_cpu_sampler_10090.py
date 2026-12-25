@@ -100,8 +100,44 @@ def test_real_timer_charges_cpu_to_the_function_that_spent_it(restore_sigprof):
     assert signal.getitimer(ATTRIBUTION_TIMER) == (0.0, 0.0)
 
 
+def _at_depth(depth, fn):
+    return fn() if depth == 0 else _at_depth(depth - 1, fn)
+
+
+SAMPLES_PER_BATCH = 4000  # about 0.1 s of CPU
+
+
+def _cpu_per_sample(sampler, *, batches=5, calls=SAMPLES_PER_BATCH):
+    """CPU seconds one sample costs on an 80-deep stack, timed over a batch.
+
+    The handler's own stopwatch cannot judge this (#14508). It times some 25
+    microseconds with a clock that on some runners moves in steps of 10 ms, and
+    a sample arrives exactly when that clock moves: a shared runner charged 30
+    samples 0.295 s, one whole step each. A batch is long beside a step, and the
+    cheapest of five batches leaves out what the machine did in between.
+    """
+
+    def batch():
+        me = sys._getframe()
+        return _cpu_per_call(lambda: sampler._on_signal(sampler.signum, me), calls=calls)
+
+    return min(_at_depth(80, batch) for _ in range(batches))
+
+
 def test_sampler_costs_under_half_a_percent_at_10hz(restore_sigprof):
-    """The cost bound at production's rate, on a deep stack."""
+    """The cost bound at production's rate, on a deep stack: what one sample
+    costs, times how many the real timer takes in a second of CPU."""
+    # The price of a sample. Each call also re-arms the timer, as in production;
+    # at this interval none of those timers goes off while the batch runs.
+    priced = LoopCpuSampler(interval_s=600.0, enabled=_on).start(thread=False)
+    try:
+        cost = _cpu_per_sample(priced)
+    finally:
+        priced.stop()
+    assert priced._window.errors == 0
+    assert priced._window.n == 5 * SAMPLES_PER_BATCH  # every call was a whole sample
+
+    # The rate: the real timer at production's interval.
     sampler = LoopCpuSampler(enabled=_on).start(thread=False)
     try:
         cpu0 = time.process_time()
@@ -109,13 +145,53 @@ def test_sampler_costs_under_half_a_percent_at_10hz(restore_sigprof):
         spent = time.process_time() - cpu0
     finally:
         sampler.stop()
-    w = sampler._window
-    assert w.n >= 15, w.n  # ~10 per CPU second
-    assert w.handler_cpu / spent < 0.005, (w.handler_cpu, spent, w.n)
+    rate = sampler._window.n / spent
+    assert 5 <= rate <= 20, (sampler._window.n, spent)  # ~10 per CPU second
+    share = cost * rate
+    assert share < 0.005, f"{share:.2%}: {cost * 1e6:.0f} us a sample, {rate:.1f} a second"
+
     # The thread's share: one line per window, built off the loop.
     t0 = time.thread_time()
     sampler.line()
     assert time.thread_time() - t0 < 0.05
+
+
+def test_a_clock_that_moves_in_steps_does_not_change_the_price(restore_sigprof, monkeypatch):
+    """The runner of #14508: every stopwatch reading lands on a 10 ms step, and
+    the second reading inside the handler is always one step on."""
+    real, step, reads = time.thread_time, 0.01, {"n": 0}
+
+    def stepped():
+        reads["n"] += 1
+        return (int(real() / step) + reads["n"] % 2) * step
+
+    sampler = LoopCpuSampler(interval_s=600.0, enabled=_on).start(thread=False)
+    try:
+        monkeypatch.setattr(time, "thread_time", stepped)
+        cost = _cpu_per_sample(sampler)
+    finally:
+        monkeypatch.undo()
+        sampler.stop()
+    w = sampler._window
+    assert w.handler_cpu / w.n > 0.004  # what the old test judged: a step a sample
+    assert cost * 10 < 0.005
+
+
+def test_a_sampler_that_costs_too_much_is_over_the_bound(restore_sigprof, monkeypatch):
+    sampler = LoopCpuSampler(interval_s=600.0, enabled=_on).start(thread=False)
+    fold = sampler.fold
+
+    def slow(frame, window):
+        fold(frame, window)
+        end = time.thread_time() + 0.0008
+        while time.thread_time() < end:
+            pass
+
+    monkeypatch.setattr(sampler, "fold", slow)
+    try:
+        assert _cpu_per_sample(sampler, batches=2, calls=100) * 10 > 0.005
+    finally:
+        sampler.stop()
 
 
 def test_selector_wait_is_counted_as_select_not_a_hot_function():

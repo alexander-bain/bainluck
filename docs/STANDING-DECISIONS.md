@@ -78,7 +78,7 @@
 | Dec 2, his words | A roast never ends with "the world said ..." |
 | 588: A | A roast is rated once, by the five faces a player taps to go on. The card keeps its thumbs |
 | 606: A, 609: A | A first-time player sees "Chance you're back tomorrow", and it settles the next day. It belongs to the first run, not to every day |
-| 607: A | A cold open of the app lands on today's game |
+| 836: A | A new iPhone player's first screen is the checklist, and "Play today's game" is its first row (replaces 607) |
 | 613: A | The website's game shows card one first. Start works with no name |
 | 757 | The reveal shows the miss beside the points, and a finished Daily says when new cards arrive |
 | 728 | Under the curve the game asks "Back tomorrow?". A yes opens a short checklist: sign in, get the app, challenge a friend |

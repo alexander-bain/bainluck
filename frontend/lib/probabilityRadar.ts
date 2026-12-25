@@ -1,0 +1,192 @@
+// Your Probability Radar & Taste Profile (#16662).
+//
+// Every number and every sentence here is worked out by the server from the
+// signed-in person's own picks (`backend/app/utils/probability_radar.py`). This
+// file only fetches and names them: the page never computes a number of its own,
+// so the website and the app can never disagree about one.
+
+import { API_URL } from "./api";
+
+export interface RadarAccuracyRow {
+  picks: number;
+  percent: number;
+  /** Points above (or below) the 50% a random guess gets. */
+  vs_luck: number;
+  /** False while there are too few picks to call this a strength. */
+  enough: boolean;
+}
+
+export interface RadarTopicAccuracy extends RadarAccuracyRow {
+  key: string;
+  label: string;
+}
+
+export interface RadarBiasBucket {
+  key: string;
+  label: string;
+  range: string;
+  picks: number;
+  /** Guess minus the world's number, in whole points. */
+  points: number;
+  lean: "high" | "low" | "close";
+  enough: boolean;
+}
+
+export interface RadarTasteTopic {
+  key: string;
+  label: string;
+  cards: number;
+  fun: number;
+  percent: number;
+  enough: boolean;
+}
+
+/** The one row of each section worth saying out loud, or null. */
+export interface RadarHeadline {
+  sharpest: RadarTopicAccuracy | null;
+  lean: RadarBiasBucket | null;
+  favorite: RadarTasteTopic | null;
+}
+
+export interface RadarEdition {
+  number: number;
+  unlocked_at: string;
+  scout: { text: string; written_by: "model" | "plain" };
+  accuracy: { overall: RadarAccuracyRow | null; topics: RadarTopicAccuracy[] };
+  bias: RadarBiasBucket[];
+  taste: { pairs: number; cards: number; percent: number | null; topics: RadarTasteTopic[] };
+  headline: RadarHeadline;
+  delta_line: string | null;
+  /** What this person had played and graded when the edition was made. */
+  counts: { game_rounds: number; daily_rounds: number; game_picks: number; graded_pairs: number };
+}
+
+export interface RadarStep {
+  kind: "grade" | "daily" | "game";
+  left: number;
+  words: string;
+  href: string;
+}
+
+export interface RadarProgress {
+  /** The edition this bar is filling. */
+  edition: number;
+  earned: boolean;
+  percent: number;
+  steps: RadarStep[];
+  /** The one sentence under the bar, the same on every page that shows it. */
+  line: string;
+}
+
+export interface RadarWheelhouseMarket {
+  market_id: number;
+  title: string;
+  /** The leading answer, or null for a Yes-or-No market (then `percent` is Yes). */
+  answer: string | null;
+  percent: number;
+  topic_label: string;
+  href: string;
+}
+
+export interface ProbabilityRadar {
+  edition: RadarEdition | null;
+  progress: RadarProgress;
+  /** True when the page should ask the server to add an earned edition or its report. */
+  refresh: boolean;
+  wheelhouse: RadarWheelhouseMarket[];
+}
+
+export class RadarError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "RadarError";
+  }
+}
+
+export const RADAR_LOAD_FAILED = "Could not load your radar. Try again in a minute.";
+
+async function ask(path: string, method: "GET" | "POST", token: string, signal?: AbortSignal): Promise<ProbabilityRadar> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      method,
+      cache: "no-store",
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new RadarError(0, RADAR_LOAD_FAILED);
+  }
+  if (!res.ok) throw new RadarError(res.status, RADAR_LOAD_FAILED);
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    throw new RadarError(res.status, RADAR_LOAD_FAILED);
+  }
+  // A reply that is not a radar (an older server, a stand-in, a proxy's page) is a
+  // failed read. It is never handed on to be drawn: the page it sits on must stand.
+  if (!isRadar(body)) throw new RadarError(res.status, RADAR_LOAD_FAILED);
+  return body;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Enough of the shape that every part the pages draw is there. */
+export function isRadar(body: unknown): body is ProbabilityRadar {
+  if (!isObject(body)) return false;
+  const { progress, edition, wheelhouse } = body;
+  if (!isObject(progress) || !Array.isArray(wheelhouse)) return false;
+  if (typeof progress.edition !== "number" || typeof progress.percent !== "number") return false;
+  if (typeof progress.line !== "string" || !Array.isArray(progress.steps)) return false;
+  if (edition === null) return true;
+  if (!isObject(edition) || typeof edition.number !== "number") return false;
+  const { scout, accuracy, taste, headline, counts } = edition;
+  return (
+    isObject(scout) &&
+    typeof scout.text === "string" &&
+    isObject(accuracy) &&
+    Array.isArray(accuracy.topics) &&
+    Array.isArray(edition.bias) &&
+    isObject(taste) &&
+    Array.isArray(taste.topics) &&
+    isObject(headline) &&
+    isObject(counts)
+  );
+}
+
+/** Read the radar. Changes nothing on the server. */
+export function fetchProbabilityRadar(token: string, signal?: AbortSignal): Promise<ProbabilityRadar> {
+  return ask("/api/radar/me", "GET", token, signal);
+}
+
+/** Add the edition that has been earned, and its report. Safe to call twice. */
+export function refreshProbabilityRadar(token: string, signal?: AbortSignal): Promise<ProbabilityRadar> {
+  return ask("/api/radar/me/refresh", "POST", token, signal);
+}
+
+/** "+25" / "-2" / "0": points against pure luck, always with its sign. */
+export function signedPoints(points: number): string {
+  if (points > 0) return `+${points}`;
+  if (points < 0) return `\u2212${Math.abs(points)}`;
+  return "0";
+}
+
+/** What a bias bucket says: "You guess 14 points high", "Within 2 points of the world's number". */
+export function leanWords(bucket: Pick<RadarBiasBucket, "points" | "lean">): string {
+  const size = Math.abs(bucket.points);
+  const points = `${size} ${size === 1 ? "point" : "points"}`;
+  if (bucket.lean === "close") {
+    return size === 0 ? "Right on the world's number" : `Within ${points} of the world's number`;
+  }
+  return `You guess ${points} ${bucket.lean === "high" ? "high" : "low"}`;
+}
+
+export function countWords(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}

@@ -274,3 +274,34 @@ async def test_the_event_graph_screen_holds_for_this_statement_too(pg_session):
     assert (await _row(pg_session, m_ahead)).status == "open"
     assert (await _row(pg_session, m_done)).status == "resolved"
     assert stats["marked_resolved_venue_winner"] == 1, stats
+
+
+async def test_a_market_with_no_options_is_withdrawn_a_week_after_its_date(pg_session):
+    """#13916: no legs, so no price or settlement task can ever reach the row.
+    Each control differs from the subject in one input."""
+    ids = {
+        ext: await _board(pg_session, ext=ext, shape=None, legs=legs)
+        for ext, legs in {
+            "EMPTY-PAST": (),
+            "EMPTY-THIS-WEEK": (),
+            "EMPTY-AHEAD": (),
+            "ONE-LEG-PAST": (("L", None, None),),
+        }.items()
+    }
+    for ext, age in {"EMPTY-PAST": 8, "EMPTY-THIS-WEEK": 6, "ONE-LEG-PAST": 8}.items():
+        await pg_session.execute(
+            text("UPDATE futures_markets SET resolution_date = :rd WHERE id = :id"),
+            {"rd": NOW - timedelta(days=age), "id": ids[ext]},
+        )
+
+    stats = await _run(pg_session)
+
+    rows = {ext: await _row(pg_session, market_id) for ext, market_id in ids.items()}
+    assert {ext: row.status for ext, row in rows.items()} == {
+        "EMPTY-PAST": "withdrawn",
+        "EMPTY-THIS-WEEK": "open",
+        "EMPTY-AHEAD": "open",
+        "ONE-LEG-PAST": "open",
+    }
+    assert rows["EMPTY-PAST"].settled_at is None, "a withdrawal is not a settlement"
+    assert stats["marked_withdrawn_no_options"] == 1, stats

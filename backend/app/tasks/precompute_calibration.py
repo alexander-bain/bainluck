@@ -6491,6 +6491,8 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
     # -- Stage 1: freeze the generation ---------------------------------------
     take_plan_fn = getattr(runner, "take_deferred_rebuild_plan", None)
     handoff = take_plan_fn() if (rebuild_only and callable(take_plan_fn)) else None
+    #: #14845: keys of the units the publish pass handed over, or None for all of them.
+    handed_over: frozenset[str] | None = None
     roster_timings: dict = {}
     try:
         if handoff is None:
@@ -6498,7 +6500,7 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
                 roster = await _read_futures_roster(db, roster_timings)
         else:
             with runner.stage("read:futures_generation"):
-                gen_digest, chunks, assignment = handoff
+                gen_digest, chunks, assignment, handed_over = handoff
             roster = None
     finally:
         _record_roster_timings(runner, roster_timings)
@@ -6660,31 +6662,40 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
                 ] + list(planned_order[last_unbanked + 1:])
             else:
                 runnable_chunks = []
+            runnable_units = len(runnable_chunks)
+            if defer_rebuild:
+                # #14845: Stage 2 will not run in this call, so do not retain a
+                # full 2M-entry assignment dict across finalize/publish. Hand over
+                # the first units the rebuild pass will reach, as many whole ones as
+                # fit under the cap, so it never has to stream the full roster again.
+                units_fn = getattr(runner, "units_to_hand_over", None)
+                runnable_chunks = units_fn(runnable_chunks) if callable(units_fn) else []
             needed_market_ids = {
                 int(mid)
                 for ch in runnable_chunks
                 for mid in ch.market_ids
             }
-            del unbanked_indices, runnable_chunks
             if defer_rebuild:
-                # #14845: Stage 2 will not run in this call, so do not retain a
-                # full 2M-entry assignment dict across finalize/publish. Stash
-                # only the unbanked markets when bounded so _deferred_rebuild_pass
-                # skips re-streaming the full roster.
                 assignment = {}
-                can_stash_fn = getattr(runner, "should_stash_deferred_plan", None)
                 stash_plan_fn = getattr(runner, "stash_deferred_rebuild_plan", None)
-                if (
-                    callable(can_stash_fn)
-                    and can_stash_fn(len(needed_market_ids))
-                    and callable(stash_plan_fn)
-                ):
-                    handoff_assignment = {
-                        int(row.market_id): (str(row.vm_id), bool(row.is_grouped))
-                        for row in roster
-                        if int(row.market_id) in needed_market_ids
-                    }
-                    stash_plan_fn(gen_digest, chunks, handoff_assignment)
+                if callable(stash_plan_fn):
+                    stash_plan_fn(
+                        gen_digest,
+                        chunks,
+                        {
+                            int(row.market_id): (str(row.vm_id), bool(row.is_grouped))
+                            for row in roster
+                            if int(row.market_id) in needed_market_ids
+                        },
+                        units=(
+                            frozenset(ch.key for ch in runnable_chunks)
+                            if len(runnable_chunks) < runnable_units
+                            else None
+                        ),
+                    )
+                    runner.ledger.record_gauge(
+                        "staged:rebuild_units_handed_over", len(runnable_chunks)
+                    )
             elif needed_market_ids:
                 assignment = {
                     int(row.market_id): (str(row.vm_id), bool(row.is_grouped))
@@ -6693,7 +6704,7 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
                 }
             else:
                 assignment = {}
-            del needed_market_ids
+            del needed_market_ids, unbanked_indices, runnable_chunks
     else:
         assignment = {}
 
@@ -6791,6 +6802,15 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
         if cursor.has(chunk.key):
             done += 1
             continue
+        if handed_over is not None and chunk.key not in handed_over:
+            # #14845: the publish pass handed over the front of this same order, and
+            # every unit of it has had its turn. The rest wait for tomorrow's list.
+            runner.ledger.record_stage("staged:rebuild_stop:handoff_spent", 0)
+            logger.info(
+                "calibration staged futures: all %d units handed over have had their "
+                "turn, %d/%d units banked", len(handed_over), done, len(chunks),
+            )
+            break
         remaining_ms = runner.ledger.remaining_ms(elapsed_ms=runner.elapsed_ms())
         if not _unit_fits_in_window(
             remaining_ms,
@@ -9831,9 +9851,10 @@ async def _deferred_rebuild_pass(runner) -> dict:
 
     **Its own session, deliberately.** The build's session is closed by the
     ``async with`` in the caller before the payload is even serialized, so there
-    is no session left to borrow. Opening a second one costs one engine setup
-    and one roster read (measured 2026-09-03: ``read:futures_generation``
-    32,968 ms) — both paid AFTER the curve is out, which is the entire point.
+    is no session left to borrow. Opening a second one costs one engine setup,
+    paid AFTER the curve is out, which is the entire point. The roster is NOT read
+    again (#14845): the publish pass hands over the units this pass will reach. Only a
+    night that carried the futures phase, and so never read it, reads it here (#4275).
     The overlap lock is re-acquired on the new session and released on the way
     out, so the single-writer invariant this build has always had is unbroken:
     if the next beat has already started, this pass stands down rather than
@@ -9874,6 +9895,17 @@ async def _deferred_rebuild_pass(runner) -> dict:
             # wearing a green terminal.
             runner.ledger.record_stage("staged:rebuild_stop:no_window_after_publish", 0)
             return {"status": "no_window", "window_ms": 0}
+
+        if getattr(runner, "handoff_refused", False):
+            # #14845: the publish pass read the list of about 2 million markets and could
+            # hand over none of it. Reading it again in this process is what the job was
+            # being stopped in, before it could record that it had finished.
+            runner.ledger.record_stage("staged:rebuild_stop:no_handoff", 0)
+            logger.warning(
+                "calibration deferred rebuild: nothing was handed over, so nothing is "
+                "rebuilt tonight (the curve already published)"
+            )
+            return {"status": "no_handoff", "window_ms": int(window_ms)}
 
         runner.ledger.record_gauge("staged:rebuild_window_ms", int(window_ms))
         started = time.monotonic()

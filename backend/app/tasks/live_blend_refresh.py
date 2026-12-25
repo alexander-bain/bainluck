@@ -2955,6 +2955,7 @@ PREPARED_EVENT_FIELDS = (
 # not participate in the live reading and must not hydrate/copy on every quote.
 PREPARED_MARKET_FIELDS = (
     "id", "source", "external_id", "event_id", "name", "status", "market_metadata",
+    "llm_sport_category",  # #8814: `market_prices_a_draw`
 )
 PREPARED_OUTCOME_FIELDS = (
     "id", "market_id", "name", "rank", "current_probability", "last_updated", "is_winner",
@@ -6367,7 +6368,8 @@ class LiveBlendRefresher:
         from app.utils.live_blend import MarketOutcomes
         from app.utils.content_understanding import CONTENT_UNDERSTANDING_KEY
         from app.utils.prediction_market_matching import (
-            COMBAT_FIGHT_WINNER_PREFIXES, TENNIS_MATCH_WINNER_PREFIXES,
+            COMBAT_FIGHT_WINNER_PREFIXES, OTHER_MATCH_WINNER_PREFIXES,
+            TENNIS_MATCH_WINNER_PREFIXES,
         )
 
         # One fresh statement snapshot of graph, admission and quotes. No ORM
@@ -6386,6 +6388,7 @@ class LiveBlendRefresher:
                     prefix.endswith("game"),
                     prefix.in_(sorted(
                         COMBAT_FIGHT_WINNER_PREFIXES | TENNIS_MATCH_WINNER_PREFIXES
+                        | OTHER_MATCH_WINNER_PREFIXES
                     )),
                 ),
             )

@@ -594,7 +594,7 @@ describe("ruling 8 as amended — a family is a subject AND a topic", () => {
     // why a question they saw yesterday is not a card of its own today.
     expect(html).toContain('data-testid="props-combined"');
     expect(html).toContain(
-      "2 of the questions above ask the same thing, so they share one card."
+      "2 of the markets above ask the same thing, so they share one card."
     );
     // Not our vocabulary: no "family", no "template", no "combined", no
     // "collapsed" — the reader is told what happened, not what we call it.

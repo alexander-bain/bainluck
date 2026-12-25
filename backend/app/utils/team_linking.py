@@ -569,6 +569,56 @@ def _same_club_roster(a: set[str], b: set[str]) -> bool:
     return shared >= 2 and shared * 2 > min(len(a), len(b))
 
 
+#: A stored roster shorter than this cannot say who is NOT on the club (#11593).
+_ROSTER_CAN_SAY_NO = 10
+
+
+def league_rosters(teams: list[dict]) -> dict[int, set[str]]:
+    """``{team_id: the full names on its stored roster}``, clubs with none left out."""
+    rosters: dict[int, set[str]] = {}
+    for team in teams:
+        entries = team.get("roster_players")
+        names = [
+            entry.get("name") if isinstance(entry, dict) else entry
+            for entry in (entries if isinstance(entries, list) else [])
+        ]
+        # A full name only, for the reason `match_outcome_to_roster` gives.
+        players = _roster_key_set(
+            [n.strip() for n in names if isinstance(n, str) and " " in n.strip()]
+        )
+        if players:
+            rosters[team["id"]] = players
+    return rosters
+
+
+def players_club_now(
+    outcome_name: str, stored_team_id: int, rosters: dict[int, set[str]]
+) -> Optional[int]:
+    """The club a player has moved to, or ``None`` when nothing shows a move (#11593).
+
+    A stored link is only out of date when BOTH clubs say so: the stored club's
+    roster is on file and does not list the player, and one other club in the
+    league does. A name two clubs carry is no answer (#8072), a name nobody
+    carries is a player without a club, and a missing or very short roster says
+    nothing. The whole name has to be the player's: "Over 20.5" boards and team
+    names never reach a roster.
+    """
+    name = _strip_diacritics((outcome_name or "").strip().lower())
+    own = rosters.get(stored_team_id, set())
+    if len(own) < _ROSTER_CAN_SAY_NO or name in own:
+        return None
+    clubs = [team_id for team_id, players in rosters.items() if name in players]
+    if not clubs:
+        return None
+    # Two rows of one club carry one roster: they are one answer, and never a move.
+    first = rosters[clubs[0]]
+    if _same_club_roster(own, first) or not all(
+        _same_club_roster(first, rosters[other]) for other in clubs[1:]
+    ):
+        return None
+    return clubs[0]
+
+
 # =============================================================================
 # Sport category → sport key mapping (for scoping team search)
 # =============================================================================

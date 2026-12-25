@@ -48,6 +48,8 @@
  * every assertion about exact text pins the zone here rather than around jest.
  */
 
+import { withReaderZone } from "@/lib/readerClock";
+
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
@@ -117,4 +119,14 @@ export function formatAxisTime(
     case "day":
       return day();
   }
+}
+
+/** #14670 — the axis is one row of times, so its LAST label names the zone for the row. */
+export function formatLastAxisTime(
+  ts: number,
+  format: AxisTimeFormat,
+  timeZone?: string,
+): string {
+  const label = formatAxisTime(ts, format, timeZone);
+  return format === "day" ? label : withReaderZone(label, new Date(ts), timeZone);
 }

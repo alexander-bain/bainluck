@@ -76,12 +76,16 @@ const CHOICE_LABELS: Record<string, string> = {
 };
 
 const CHOICE_COLORS: Record<string, string> = {
-  a: "bg-blue-600 text-white hover:bg-blue-700",
-  b: "bg-purple-600 text-white hover:bg-purple-700",
-  both: "bg-green-600 text-white hover:bg-green-700",
-  neither: "bg-gray-500 text-white hover:bg-gray-600",
-  skip: "bg-gray-300 text-gray-700 hover:bg-gray-400",
+  a: "bg-text-primary text-text-inverse hover:opacity-90",
+  b: "bg-text-primary text-text-inverse hover:opacity-90",
+  both: "border border-surface-border bg-surface-card text-text-primary hover:bg-surface-elevated",
+  neither: "border border-surface-border bg-surface-card text-text-primary hover:bg-surface-elevated",
+  skip: "border border-surface-border bg-surface-card text-text-secondary-strong hover:bg-surface-elevated",
 };
+
+/** One list, not a new `[]` per render: a new one each time asked for a new pair
+ *  on every render, without end. */
+const NO_ITEMS: DebugItem[] = [];
 
 const CHOICE_SHORTCUTS: Record<string, string> = {
   a: "1",
@@ -208,7 +212,7 @@ function buildFeedContextPairs(items: DebugItem[], batchId: string): PairRespons
 
 // --- Page ---
 
-export default function PairwiseTab({ debugItems = [] }: { debugItems?: DebugItem[] }) {
+export default function PairwiseTab({ debugItems = NO_ITEMS }: { debugItems?: DebugItem[] }) {
   const { secret: submittedSecret } = useAdminAuth();
   const [reviewer] = useState("alex");
   const [batchId] = useState(createBatchId);

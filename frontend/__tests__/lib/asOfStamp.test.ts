@@ -6,7 +6,7 @@ describe("formatAsOfStamp (Ruling 198-B & #12759)", () => {
   it("formats same-day timestamps as 'As of h:mm AM/PM'", () => {
     const sameDay = new Date(NOW.getTime() - 2 * 60 * 60 * 1000).toISOString();
     const out = formatAsOfStamp(sameDay, NOW);
-    expect(out).toMatch(/^As of \d{1,2}:\d{2}\s?[AP]M$/);
+    expect(out).toMatch(/^As of \d{1,2}:\d{2}\s?[AP]M UTC$/);
   });
 
   it("formats older days in the same year as 'As of Mon D'", () => {

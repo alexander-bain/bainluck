@@ -157,7 +157,7 @@ describe("#3459 — what the two screens do with it", () => {
     // `—%` is the defect verbatim: a 48px em-dash reads as a redaction bar and
     // the `%` after it has nothing to qualify.
     expect(html).not.toContain("—%");
-    expect(html).toContain("No price yet");
+    expect(html).toContain("No probability yet");
     // The rail's contract selector must survive the empty state (UX-P003).
     expect(html).toContain('data-testid="event-hero-probability"');
   });
@@ -188,6 +188,6 @@ describe("#3459 — what the two screens do with it", () => {
     );
     expect(hero).toContain("62");
     expect(hero).toContain("38");
-    expect(hero).not.toContain("No price yet");
+    expect(hero).not.toContain("No probability yet");
   });
 });

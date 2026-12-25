@@ -297,19 +297,19 @@ final class CompactGameCard12616Tests: XCTestCase {
                 calendar: cal, timeZone: tz),
             "In 42m"
         )
-        // Today >= 1h away -> "Today 7:00 PM".
+        // Today >= 1h away -> "Today 7:00 PM PT".
         XCTAssertEqual(
             StatusBadge.scheduledGameCardTimeText(
                 commenceTime: "2026-11-14T03:00:00Z", startIsTbd: false, now: now,
                 calendar: cal, timeZone: tz),
-            "Today 7:00 PM"
+            "Today 7:00 PM PT"
         )
-        // Tomorrow -> "Tomorrow 3:30 PM".
+        // Tomorrow -> "Tomorrow 3:30 PM PT".
         XCTAssertEqual(
             StatusBadge.scheduledGameCardTimeText(
                 commenceTime: "2026-11-14T23:30:00Z", startIsTbd: false, now: now,
                 calendar: cal, timeZone: tz),
-            "Tomorrow 3:30 PM"
+            "Tomorrow 3:30 PM PT"
         )
         // Days away -> plain date ("Sun, Nov 15"), never duplicate countdown + clock.
         XCTAssertEqual(

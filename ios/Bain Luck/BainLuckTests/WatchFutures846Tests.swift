@@ -310,9 +310,9 @@ final class WatchFutures846Tests: XCTestCase {
             XCTAssertFalse(detailOpenLines.contains(where: { $0.contains("…") || $0.contains("...") }), "\(spec.tag) open detail ellipsis: \(detailOpenJoined)")
             XCTAssertTrue(detailOpenJoined.contains("42%"), "\(spec.tag) open detail missing 42%: \(detailOpenJoined)")
             XCTAssertTrue(detailOpenJoined.contains("Harbor City"), "\(spec.tag) open detail missing runner-up: \(detailOpenJoined)")
-            // Verify "42%" and "Blended chance" sit cleanly separated in vertical coordinates (bar lives in between).
+            // Verify "42%" and "Combined chance" sit cleanly separated in vertical coordinates (bar lives in between).
             if let pctBox = detailOpenObs.first(where: { $0.topCandidates(1).first?.string.contains("42%") == true })?.boundingBox,
-               let clockBox = detailOpenObs.first(where: { $0.topCandidates(1).first?.string.contains("Blended") == true })?.boundingBox {
+               let clockBox = detailOpenObs.first(where: { $0.topCandidates(1).first?.string.contains("Combined") == true })?.boundingBox {
                 XCTAssertGreaterThan(pctBox.minY - clockBox.maxY, 0.02, "\(spec.tag) pct too close to clock/bar")
             }
 

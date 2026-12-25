@@ -33,7 +33,7 @@ describe("#11872: absence of a price is one note, not a wall of unavailable rows
     expect(html).toContain("91%");
     expect(html).not.toContain("68%");
     expect(html).toContain("19 more");
-    expect(html).not.toContain("without a price yet");
+    expect(html).not.toContain("without a probability yet");
     expect(html).not.toContain("State 5");
   });
 
@@ -66,7 +66,7 @@ describe("#11872: absence of a price is one note, not a wall of unavailable rows
 
   test("an entirely unpriced open market gets one honest count and no invented numbers", () => {
     const html = renderToStaticMarkup(<CollectionMemberCard member={member({ top_outcomes: specimen.card.top_outcomes.map(o => ({ ...o, probability: null })) })} />);
-    expect(html).toContain("24 outcomes without a price yet");
+    expect(html).toContain("24 outcomes without a probability yet");
     expect(html).not.toContain("Probability unavailable");
     expect(html).not.toContain("%");
   });
@@ -78,7 +78,7 @@ describe("#11872: absence of a price is one note, not a wall of unavailable rows
       { name: "Texas", probability: null, is_winner: null, resolution_source: null },
     ] })} presentation="field" />);
     for (const label of ["Georgia", "Won", "Kansas", "Lost", "Texas", "Result unavailable"]) expect(html).toContain(label);
-    expect(html).not.toContain("without a price yet");
+    expect(html).not.toContain("without a probability yet");
     expect(html).not.toContain("%");
   });
 

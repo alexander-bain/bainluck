@@ -23,7 +23,7 @@ const MOOD_LABEL: Record<CloverState["mood"], string> = {
   streak: "On a roll",
 };
 
-function CloverSvg({ stage, mood }: { stage: CloverState["stage"]; mood: CloverState["mood"] }) {
+export function CloverSvg({ stage, mood }: { stage: CloverState["stage"]; mood: CloverState["mood"] }) {
   const leafColor =
     stage === 5
       ? "text-accent-warning"

@@ -100,6 +100,15 @@ FUNNEL_STEPS: Tuple[str, ...] = (
     "check_in_difficulty_easier",
     "check_in_difficulty_right",
     "check_in_difficulty_harder",
+    # Which of the four moments asked for the account, beside the plain yes and no: #15210.
+    "account_yes_first_pin",
+    "account_yes_first_guess_finish",
+    "account_yes_discover_like",
+    "account_yes_my_stuff",
+    "account_no_first_pin",
+    "account_no_first_guess_finish",
+    "account_no_discover_like",
+    "account_no_my_stuff",
 )
 
 FunnelDoor = Literal["G", "S", "E"]
@@ -157,6 +166,14 @@ FunnelStep = Literal[
     "check_in_difficulty_easier",
     "check_in_difficulty_right",
     "check_in_difficulty_harder",
+    "account_yes_first_pin",
+    "account_yes_first_guess_finish",
+    "account_yes_discover_like",
+    "account_yes_my_stuff",
+    "account_no_first_pin",
+    "account_no_first_guess_finish",
+    "account_no_discover_like",
+    "account_no_my_stuff",
 ]
 
 _APP_VERSION_RE = re.compile(r"^(?:web|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})$")

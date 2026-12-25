@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import useSWR from "swr";
 import { ChevronDown, ExternalLink } from "lucide-react";
 
+import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
+import { useEvalsSearch } from "@/components/evals/useEvalsSearch";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { adminFetchJSON } from "@/lib/adminFetch";
 import {
@@ -18,6 +20,7 @@ import {
 import { loadReviewerResults } from "@/lib/evals/reviewerResults";
 import { loadReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { loadScoreboard } from "@/lib/evals/scoreboard";
+import { loadSiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { loadWatchers } from "@/lib/evals/watchers";
 
 const STATUS_BADGE: Record<EvalRowStatus, string> = {
@@ -67,6 +70,8 @@ export default function AdminEvalsStrip({
   secret,
 }: AdminEvalsStripProps) {
   const forward = useForwardRecord();
+  const searchGrades = useEvalsSearch();
+  const groupingGrades = useEvalsGroupings();
 
   const {
     data: latencyData,
@@ -89,7 +94,8 @@ export default function AdminEvalsStrip({
     const reviewerStudy = loadReviewerStudy();
     const reviewerResults = loadReviewerResults(reviewerStudy);
     const watchers = loadWatchers();
-    return { scoreboard, reviewerStudy, reviewerResults, watchers };
+    const siblingExam = loadSiblingFamilyExam();
+    return { scoreboard, reviewerStudy, reviewerResults, watchers, siblingExam };
   }, []);
 
   const dashboardStatus: "loading" | "ready" | "unavailable" = dashboardError
@@ -119,6 +125,9 @@ export default function AdminEvalsStrip({
         reviewerResults: staticRecords.reviewerResults,
         reviewerStudy: staticRecords.reviewerStudy,
         watchers: staticRecords.watchers,
+        searchGrades,
+        groupingGrades,
+        siblingExam: staticRecords.siblingExam,
         now: new Date(),
       }),
     [
@@ -127,6 +136,8 @@ export default function AdminEvalsStrip({
       dashboardStatus,
       latencyData,
       latencyStatus,
+      searchGrades,
+      groupingGrades,
       guessData,
       guessStatus,
       staticRecords,
@@ -393,6 +404,14 @@ const FUNNEL_STEP_LABEL: Record<string, string> = {
   reminder_no: "Reminder no",
   account_yes: "Account yes",
   account_no: "Account no",
+  account_yes_first_pin: "Account yes, first pin",
+  account_yes_first_guess_finish: "Account yes, after the game",
+  account_yes_discover_like: "Account yes, Discover like",
+  account_yes_my_stuff: "Account yes, My Stuff",
+  account_no_first_pin: "Account no, first pin",
+  account_no_first_guess_finish: "Account no, after the game",
+  account_no_discover_like: "Account no, Discover like",
+  account_no_my_stuff: "Account no, My Stuff",
   bet_check_yes: "Bet check yes",
   bet_check_no: "Bet check no",
   invite_sent: "Invite sent",
@@ -400,7 +419,7 @@ const FUNNEL_STEP_LABEL: Record<string, string> = {
   opened_within_week: "Within week",
 };
 
-type CampaignShareDenominator = "arrived" | "d1_finishers" | "reminders";
+type CampaignShareDenominator = "arrived" | "d1_finishers" | "reminders" | "finishers" | "answers";
 
 const CAMPAIGN_TABLE_COLUMNS: readonly {
   step: string;
@@ -421,10 +440,22 @@ const CAMPAIGN_TABLE_COLUMNS: readonly {
   { step: "opened_within_week", label: "Back in week", denominator: "arrived" },
   { step: "reminder_yes", label: "Reminder yes", denominator: "reminders" },
   { step: "account_yes", label: "Account yes", denominator: "arrived" },
+  // The same yes by the moment that asked (#15210). The game's result has no "Not now",
+  // so its share is of the people who finished; the others are of those who answered.
+  { step: "account_yes_first_guess_finish", label: "Yes after the game, of finishers", denominator: "finishers" },
+  { step: "account_yes_first_pin", label: "Yes after a first pin, of answers", denominator: "answers" },
+  { step: "account_yes_discover_like", label: "Yes after a Discover like, of answers", denominator: "answers" },
+  { step: "account_yes_my_stuff", label: "Yes in My Stuff, of answers", denominator: "answers" },
 ];
+
+/** `account_no_first_pin` for `account_yes_first_pin`. */
+function noStepFor(yesStep: string): string {
+  return yesStep.replace("_yes_", "_no_");
+}
 
 const CAMPAIGN_SUM_STEPS: readonly string[] = [
   ...CAMPAIGN_TABLE_COLUMNS.map((c) => c.step),
+  ...CAMPAIGN_TABLE_COLUMNS.filter((c) => c.denominator === "answers").map((c) => noStepFor(c.step)),
   "d1_all_fifteen_finished",
   "reminder_no",
 ];
@@ -436,8 +467,11 @@ function formatSharePercent(value: number, denominator: number): string {
 
 function campaignColumnDenominator(
   counts: Record<string, number>,
-  mode: CampaignShareDenominator
+  mode: CampaignShareDenominator,
+  step: string
 ): number {
+  if (mode === "answers") return (counts[step] ?? 0) + (counts[noStepFor(step)] ?? 0);
+  if (mode === "finishers") return counts.all_fifteen_finished ?? 0;
   if (mode === "d1_finishers") return counts.d1_all_fifteen_finished ?? 0;
   if (mode === "reminders") return (counts.reminder_yes ?? 0) + (counts.reminder_no ?? 0);
   return counts.arrived ?? 0;
@@ -584,7 +618,7 @@ export function AdminFunnelSummarySection({ secret }: { secret: string }) {
                         </td>
                         {CAMPAIGN_TABLE_COLUMNS.map((col) => {
                           const count = row.counts[col.step] ?? 0;
-                          const denominator = campaignColumnDenominator(row.counts, col.denominator);
+                          const denominator = campaignColumnDenominator(row.counts, col.denominator, col.step);
                           return (
                             <td
                               key={`${row.campaign}-${col.step}`}

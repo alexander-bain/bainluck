@@ -51,6 +51,14 @@ export function isGuessLandingPath(pathname: string | null | undefined): boolean
 }
 
 /**
+ * A friends-and-family round (#16556) is held to the same rule: whoever opens the
+ * link meets a pair of cards, and the notice waits for the end of the first round.
+ */
+export function isRoundLandingPath(pathname: string | null | undefined): boolean {
+  return pathname === '/grade';
+}
+
+/**
  * Ruling 279: A + Decision 613: A — navigating between two `/guess` routes
  * (e.g. `/guess/start` -> `/guess`) is still the game's first-run arrival and
  * keeps the deferred consent banner held until the player's first result.

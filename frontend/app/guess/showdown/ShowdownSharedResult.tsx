@@ -8,13 +8,17 @@ import { readerSafeRoundActionError } from "@/lib/guess/api";
 import {
   bestHumanByCards,
   boardChances,
+  type CardStanding,
   cardsWonBySeat,
+  finalTiebreakNote,
   placeChancesByCards,
   PURE_LUCK,
   type Seat,
   seededShowdownChanceRandom,
+  sharedCardNote,
   SHOWDOWN_CARDS,
   SHOWDOWN_CARD_RULE_LINE,
+  SHOWDOWN_MISS_RULE_LINE,
   standingsByCards,
   winnersByCards,
 } from "@/lib/guess/showdown";
@@ -308,10 +312,33 @@ export function ShowdownBoard({
       </table>
       {hasPlayedCards && (
         <p className="border-t border-surface-border pt-2 text-xs text-text-secondary" data-testid="showdown-miss-rule">
-          Smaller miss is better: closest wins each card, and lower total miss breaks ties.
+          {SHOWDOWN_MISS_RULE_LINE}
         </p>
       )}
     </div>
+  );
+}
+
+/** The rule a finished round was won by, then what this round needs explained (#16138). */
+export function ShowdownResultRules({ standings, winners }: { standings: CardStanding[]; winners: CardStanding[] }) {
+  const tiebreak = finalTiebreakNote(standings, winners);
+  const shared = sharedCardNote(standings);
+  return (
+    <>
+      <p className="text-base text-text-primary" data-testid="showdown-rule-line">
+        {SHOWDOWN_CARD_RULE_LINE}
+      </p>
+      {tiebreak && (
+        <p className="break-words text-base font-semibold text-text-primary" data-testid="showdown-tiebreak-note">
+          {tiebreak}
+        </p>
+      )}
+      {shared && (
+        <p className="text-base font-semibold text-text-primary" data-testid="showdown-shared-card-note">
+          {shared}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -512,9 +539,7 @@ export function ShowdownSharedResult({
           {won.map((w) => w.name).join(" and ")} {won.length > 1 ? "tie" : "wins"} with {won[0]?.cardsWon ?? 0} of{" "}
           {SHOWDOWN_CARDS} cards
         </h2>
-        <p className="text-base text-text-primary" data-testid="showdown-rule-line">
-          {SHOWDOWN_CARD_RULE_LINE}
-        </p>
+        <ShowdownResultRules standings={finalRows} winners={won} />
 
         {luckTookMostCards && (
           <div className="space-y-1.5 rounded-2xl border border-surface-border bg-surface-elevated p-3">

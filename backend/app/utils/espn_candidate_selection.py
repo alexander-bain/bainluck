@@ -169,7 +169,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 from app.utils.espn_start_time import espn_start_time
 from app.utils.event_merge_invariant import MAX_ABSORPTION_SEPARATION_SECONDS
-from app.utils.name_normalization import names_match
+from app.utils.name_normalization import names_match_one_team
 
 #: The **merge** window, reachable here only WITH corroboration.
 #:
@@ -404,8 +404,8 @@ def select_espn_candidate(
         candidates,
         commence_time,
         is_name_match=lambda ee: (
-            names_match(home_team, _display(ee.home_team))
-            and names_match(away_team, _display(ee.away_team))
+            names_match_one_team(home_team, _display(ee.home_team))
+            and names_match_one_team(away_team, _display(ee.away_team))
         ),
         anchor_espn_id=anchor_espn_id,
     )

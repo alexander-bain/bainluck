@@ -101,6 +101,22 @@ async def ordinary_capacity(capacity, monkeypatch):
     return capacity
 
 
+@pytest.fixture
+def unhurried_pass(monkeypatch):
+    """One upkeep pass ends when its batch is done, not when this machine's second is.
+
+    Production gives a pass one second and each retirement 250 ms, and what a pass
+    does not reach waits for the next one, 30 s later. On a loaded runner a pass
+    got through 0 to 31 of the batch's 32 retirements, each a Redis ticket, a
+    database read and a commit (#13555, #15544). A case that counts what ONE pass
+    retires, and never waits for a budget to run out, therefore gets longer ones.
+    The batch bound, the order and every fence are unchanged.
+    """
+    real_timeout = asyncio.timeout
+    monkeypatch.setattr(asyncio, 'timeout',
+                        lambda delay: real_timeout(None if delay is None else max(delay, 60)))
+
+
 async def fresh_event(rig, eid, ticket):
     """An actual canonical row read after its Redis ticket."""
     from types import SimpleNamespace
@@ -112,7 +128,8 @@ async def fresh_event(rig, eid, ticket):
 
 
 @pytest.mark.parametrize('state', ['suspended', 'scheduled', 'deleted'])
-async def test_full_stale_slate_retires_and_new_live_event_publishes(rig, ordinary_capacity, state):
+async def test_full_stale_slate_retires_and_new_live_event_publishes(
+        rig, ordinary_capacity, unhurried_pass, state):
     worker, registry, client, reads = ordinary_capacity
     before_disappearance = await fresh_event(rig, 1, 0)
     async with rig.engine.begin() as conn:
@@ -138,7 +155,7 @@ async def test_full_stale_slate_retires_and_new_live_event_publishes(rig, ordina
             assert await session.scalar(select(Event.win_probability_sources_rev).where(Event.id == 1)) == 11
     subscriber = client.pubsub()
     await subscriber.subscribe(event_channel(513))
-    await subscriber.get_message(timeout=1)
+    assert await subscriber.get_message(timeout=30), 'the subscription was never confirmed'
     try:
         ticket = await worker._preview_admission_read()
         event = await fresh_event(rig, 513, ticket)
@@ -146,7 +163,7 @@ async def test_full_stale_slate_retires_and_new_live_event_publishes(rig, ordina
                                row_sources=BASE10, row_rev=10,
                                stamped_at=datetime.now(timezone.utc))
         await registry.execute(ops, client.execute_command, event_channel, worker.preview_stats)
-        msg = await subscriber.get_message(ignore_subscribe_messages=True, timeout=1)
+        msg = await subscriber.get_message(ignore_subscribe_messages=True, timeout=30)
         assert msg is not None
         frame = json.loads(msg['data'])
         assert frame['event_id'] == 513 and frame['preview']['kind'] == 'blend'

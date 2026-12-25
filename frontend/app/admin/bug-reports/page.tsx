@@ -7,8 +7,9 @@ import { useScrollDepth } from "@/hooks/useScrollDepth";
 import { useEngagementTime } from "@/hooks/useEngagementTime";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch } from "@/lib/adminFetch";
+import { adminSection } from "@/lib/adminSections";
+import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
 import PageHeader from "@/components/admin/PageHeader";
-import MetricSection from "@/components/admin/MetricSection";
 
 interface BugReport {
   id: number;
@@ -37,10 +38,10 @@ interface LLMAnalysis {
 const API = process.env.NEXT_PUBLIC_API_URL || "https://api.bainluck.com";
 
 const SEVERITY_COLORS: Record<string, string> = {
-  P0: "bg-red-600 text-white",
-  P1: "bg-orange-500 text-white",
-  P2: "bg-yellow-400 text-gray-900",
-  P3: "bg-gray-200 text-gray-600",
+  P0: "bg-accent-danger/10 text-accent-danger",
+  P1: "bg-accent-warning/10 text-kit-warn",
+  P2: "bg-surface-border text-text-primary",
+  P3: "bg-surface-elevated text-text-secondary-strong",
 };
 
 function analyzeBug(r: BugReport): LLMAnalysis {
@@ -115,6 +116,8 @@ export default function BugReportsPage() {
 
   const [reports, setReports] = useState<BugReport[]>([]);
   const [loading, setLoading] = useState(true);
+  // Kept apart from "no reports": a failed read used to say "Healthy, 0 new".
+  const [loadFailed, setLoadFailed] = useState(false);
   const [filter, setFilter] = useState("all");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const autoSelectedFromQueryRef = useRef(false);
@@ -138,6 +141,7 @@ export default function BugReportsPage() {
 
   const loadReports = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const headers = await getAuthHeaders();
       const statusParam = filter === "all" ? "" : `&status=${filter}`;
@@ -146,6 +150,7 @@ export default function BugReportsPage() {
         : await fetch(`${API}/api/admin/bug-reports?limit=100${statusParam}`, { headers });
       if (!res.ok) {
         setReports([]);
+        setLoadFailed(true);
         setLoading(false);
         return;
       }
@@ -153,6 +158,7 @@ export default function BugReportsPage() {
       setReports(data.reports || []);
     } catch {
       setReports([]);
+      setLoadFailed(true);
     }
     setLoading(false);
   }, [secret, filter, getAuthHeaders]);
@@ -245,39 +251,39 @@ export default function BugReportsPage() {
   // No gate — auth is checked server-side via Firebase token or secret
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-7xl mx-auto px-4 py-6">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <a href="/admin" className="text-sm text-blue-600 hover:underline">&larr; Admin Dashboard</a>
-            <PageHeader
-              question="What bugs have users reported?"
-              status={reports.length === 0 ? "good" : reports.some(r => r.status === "new") ? "warning" : "good"}
-              summary={`${reports.filter(r => r.status === "new").length} new · ${reports.length} total`}
-              ideal="Zero unreviewed reports. All bugs triaged within 24h."
-            />
-            <p className="text-sm text-gray-500">{reports.length} reports</p>
-          </div>
-          <div className="flex gap-2">
+    <div className="max-w-7xl">
+        <AdminSectionHeader section={adminSection("bugs")} />
+        <div className="mt-6 flex flex-wrap items-start justify-between gap-3 mb-6">
+          <PageHeader
+            as="h2"
+            question="What bugs have users reported?"
+            status={loadFailed ? "critical" : loading && reports.length === 0 ? "loading" : reports.some(r => r.status === "new") ? "warning" : "good"}
+            summary={
+              loadFailed
+                ? "The reports could not be loaded."
+                : loading && reports.length === 0
+                  ? "Loading…"
+                  : `${reports.filter(r => r.status === "new").length} new · ${reports.length} total`
+            }
+            ideal="Zero unreviewed reports. All bugs triaged within 24h."
+          />
+          <div className="flex flex-wrap gap-2">
             {["all", "new", "reviewed", "actioned", "dismissed"].map((s) => {
               const count = s === "all" ? reports.length : reports.filter(r => r.status === s).length;
               return (
                 <button
                   key={s}
                   onClick={() => { setFilter(s); setSelectedId(null); }}
-                  className={`px-3 py-1.5 rounded-full text-sm font-medium ${
+                  aria-pressed={filter === s}
+                  className={`min-h-[36px] px-3.5 rounded-full border text-sm font-medium ${
                     filter === s
-                      ? "bg-blue-600 text-white"
-                      : "bg-white text-gray-600 border hover:bg-gray-50"
+                      ? "border-kit-accent bg-accent-brand/10 text-kit-accent"
+                      : "border-surface-border bg-surface-card text-text-secondary-strong hover:bg-surface-elevated"
                   }`}
                 >
                   {s.charAt(0).toUpperCase() + s.slice(1)}
                   {count > 0 && (
-                    <span className={`ml-1.5 text-xs rounded-full px-1.5 ${
-                      filter === s ? "bg-blue-500 text-white" :
-                      s === "new" ? "bg-red-500 text-white" :
-                      "bg-gray-200 text-gray-600"
-                    }`}>
+                    <span className={`ml-1.5 text-xs ${s === "new" ? "font-bold text-accent-danger" : "text-text-secondary"}`}>
                       {count}
                     </span>
                   )}
@@ -292,7 +298,7 @@ export default function BugReportsPage() {
           <div className="mb-6">
             <button
               onClick={() => setShowAnalytics(!showAnalytics)}
-              className="flex items-center gap-2 text-sm text-gray-500 hover:text-gray-700 mb-3"
+              className="flex items-center gap-2 text-sm text-text-secondary hover:text-text-secondary-strong mb-3"
             >
               <span className="text-xs">{showAnalytics ? "▼" : "▶"}</span>
               Analytics
@@ -307,9 +313,16 @@ export default function BugReportsPage() {
         )}
 
         {loading ? (
-          <div className="text-center py-12 text-gray-400">Loading...</div>
+          <div className="text-center py-12 text-text-muted">Loading...</div>
+        ) : loadFailed ? (
+          <div role="alert" className="text-center py-12 text-sm text-accent-danger">
+            The reports could not be loaded.{" "}
+            <button type="button" onClick={() => void loadReports()} className="font-medium underline">
+              Try again
+            </button>
+          </div>
         ) : reports.length === 0 ? (
-          <div className="text-center py-12 text-gray-400">
+          <div className="text-center py-12 text-text-muted">
             No bug reports{filter !== "all" ? ` with status "${filter}"` : ""}
           </div>
         ) : (
@@ -324,8 +337,8 @@ export default function BugReportsPage() {
                     onClick={() => selectReport(r.id)}
                     className={`p-4 rounded-xl border cursor-pointer transition-all ${
                       selectedId === r.id
-                        ? "border-blue-500 bg-blue-50 shadow-md"
-                        : "border-gray-200 bg-white hover:border-gray-300"
+                        ? "border-accent-brand bg-accent-brand/10 shadow-md"
+                        : "border-surface-border bg-surface-card hover:border-surface-border"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -338,20 +351,20 @@ export default function BugReportsPage() {
                           {r.description || "(no description)"}
                         </p>
                         <div className="flex items-center gap-2 mt-1">
-                          <span className="text-xs text-gray-400">
+                          <span className="text-xs text-text-muted">
                             {r.created_at ? timeAgo(r.created_at) : ""}
                           </span>
                           {r.app_state?.platform && (
-                            <span className="text-xs text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded">
+                            <span className="text-xs text-text-muted bg-surface-elevated px-1.5 py-0.5 rounded">
                               {r.app_state.platform}
                             </span>
                           )}
                           {r.category && (
-                            <span className="text-xs text-blue-500 bg-blue-50 px-1.5 py-0.5 rounded">
+                            <span className="text-xs text-kit-accent bg-accent-brand/10 px-1.5 py-0.5 rounded">
                               {r.category.replace(/_/g, " ")}
                             </span>
                           )}
-                          <span className="text-xs text-gray-400">
+                          <span className="text-xs text-text-muted">
                             {r.app_state?.user_name && r.app_state.user_name !== "anonymous"
                               ? r.app_state.user_name
                               : r.app_state?.user_id ? `user ${r.app_state.user_id}` : "anonymous"}
@@ -359,7 +372,7 @@ export default function BugReportsPage() {
                         </div>
                       </div>
                       {r.has_screenshot && (
-                        <div className="w-10 h-10 rounded bg-gray-100 flex items-center justify-center text-gray-400 text-xs shrink-0">
+                        <div className="w-10 h-10 rounded bg-surface-elevated flex items-center justify-center text-text-muted text-xs shrink-0">
                           📷
                         </div>
                       )}
@@ -373,16 +386,16 @@ export default function BugReportsPage() {
             {selected && analysis ? (
               <div className="lg:col-span-3 space-y-4">
                 {/* Header + Description */}
-                <div className="bg-white rounded-xl border p-5">
+                <div className="bg-surface-card rounded-xl border p-5">
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-3">
                       <h2 className="font-bold text-lg">Bug #{selected.id}</h2>
                       <span className={`px-2 py-0.5 rounded text-xs font-bold ${analysis.severityColor}`}>{analysis.severity}</span>
                       <StatusBadge status={selected.status} />
                     </div>
-                    <div className="text-xs text-gray-400">
+                    <div className="text-xs text-text-muted">
                       {selected.app_state?.user_name && selected.app_state.user_name !== "anonymous"
-                        ? <span className="font-medium text-gray-600 mr-2">{selected.app_state.user_name}</span>
+                        ? <span className="font-medium text-text-secondary-strong mr-2">{selected.app_state.user_name}</span>
                         : null}
                       {selected.created_at ? new Date(selected.created_at).toLocaleString() : ""}
                     </div>
@@ -391,25 +404,25 @@ export default function BugReportsPage() {
                 </div>
 
                 {/* Analysis + Copy Prompt — prominent, right after description */}
-                <div className="bg-blue-50 rounded-xl border border-blue-200 p-5 space-y-3">
+                <div className="bg-accent-brand/10 rounded-xl border border-accent-brand/30 p-5 space-y-3">
                   <div className="flex items-center justify-between">
-                    <h3 className="font-semibold text-sm text-blue-700 uppercase tracking-wider">Diagnosis</h3>
+                    <h3 className="font-semibold text-sm text-kit-accent uppercase tracking-wider">Diagnosis</h3>
                     <span className={`px-2 py-0.5 rounded text-xs font-bold ${analysis.severityColor}`}>{analysis.severity}</span>
                   </div>
                   <div className="grid grid-cols-2 gap-4 text-sm">
                     <div>
-                      <span className="text-blue-400 text-xs">Likely Root Cause</span>
-                      <p className="font-medium text-blue-900">{analysis.rootCause}</p>
+                      <span className="text-kit-accent text-xs">Likely Root Cause</span>
+                      <p className="font-medium text-kit-accent">{analysis.rootCause}</p>
                     </div>
                     <div>
-                      <span className="text-blue-400 text-xs">Where to Look</span>
-                      <p className="font-medium text-blue-900">{analysis.likelyFix}</p>
+                      <span className="text-kit-accent text-xs">Where to Look</span>
+                      <p className="font-medium text-kit-accent">{analysis.likelyFix}</p>
                     </div>
                   </div>
                   <div className="flex gap-2">
                     <button
                       onClick={() => copyPrompt(analysis.prompt)}
-                      className="flex-1 py-3 rounded-lg bg-gray-900 text-white text-sm font-semibold hover:bg-gray-800 transition-colors flex items-center justify-center gap-2"
+                      className="flex-1 py-3 rounded-lg bg-text-primary text-text-inverse text-sm font-semibold hover:bg-text-secondary-strong transition-colors flex items-center justify-center gap-2"
                     >
                       {copied ? (
                         <><span>✓</span> Copied — paste into Claude CLI</>
@@ -419,13 +432,13 @@ export default function BugReportsPage() {
                     </button>
                     <button
                       onClick={() => setShowPrompt(!showPrompt)}
-                      className="px-4 py-3 rounded-lg bg-gray-200 text-gray-700 text-sm font-medium hover:bg-gray-300 transition-colors"
+                      className="px-4 py-3 rounded-lg bg-surface-border text-text-secondary-strong text-sm font-medium hover:bg-surface-border transition-colors"
                     >
                       {showPrompt ? "Hide" : "Preview"}
                     </button>
                   </div>
                   {showPrompt && (
-                    <pre className="mt-2 p-3 bg-gray-900 text-gray-100 text-xs rounded-lg overflow-x-auto whitespace-pre-wrap max-h-64 overflow-y-auto font-mono">
+                    <pre className="mt-2 p-3 bg-text-primary text-text-inverse text-xs rounded-lg overflow-x-auto whitespace-pre-wrap max-h-64 overflow-y-auto font-mono">
                       {analysis.prompt}
                     </pre>
                   )}
@@ -433,24 +446,24 @@ export default function BugReportsPage() {
 
                 {/* Screenshot */}
                 {selected.screenshot_base64 && (
-                  <div className="bg-white rounded-xl border p-4">
+                  <div className="bg-surface-card rounded-xl border p-4">
                     <img
                       src={`data:${selected.screenshot_base64.startsWith("iVBOR") ? "image/png" : "image/jpeg"};base64,${selected.screenshot_base64}`}
                       alt="Bug screenshot"
-                      className="rounded-lg border max-h-[500px] w-full object-contain bg-gray-50"
+                      className="rounded-lg border max-h-[500px] w-full object-contain bg-surface-elevated"
                     />
                   </div>
                 )}
 
                 {/* App State */}
                 {selected.app_state && (
-                  <div className="bg-white rounded-xl border p-5">
-                    <h3 className="font-semibold text-sm text-gray-500 uppercase tracking-wider mb-2">App State</h3>
+                  <div className="bg-surface-card rounded-xl border p-5">
+                    <h3 className="font-semibold text-sm text-text-secondary uppercase tracking-wider mb-2">App State</h3>
                     <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs">
                       {Object.entries(selected.app_state).map(([k, v]) => (
                         <div key={k} className="flex justify-between py-0.5">
-                          <span className="text-gray-400">{k.replace(/_/g, " ")}</span>
-                          <span className="text-gray-700 font-mono">{v}</span>
+                          <span className="text-text-muted">{k.replace(/_/g, " ")}</span>
+                          <span className="text-text-secondary-strong font-mono">{v}</span>
                         </div>
                       ))}
                     </div>
@@ -458,15 +471,15 @@ export default function BugReportsPage() {
                 )}
 
                 {/* Category & Lifecycle */}
-                <div className="bg-white rounded-xl border p-5 space-y-4">
-                  <h3 className="font-semibold text-sm text-gray-500 uppercase tracking-wider">Triage</h3>
+                <div className="bg-surface-card rounded-xl border p-5 space-y-4">
+                  <h3 className="font-semibold text-sm text-text-secondary uppercase tracking-wider">Triage</h3>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs text-gray-500 mb-1">Category</label>
+                      <label className="block text-xs text-text-secondary mb-1">Category</label>
                       <select
                         value={selected.category || ""}
                         onChange={e => updateField(selected.id, "category", e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-300"
+                        className="w-full px-3 py-2 rounded-lg border border-surface-border text-sm bg-surface-card focus:outline-none focus:ring-2 focus:ring-accent-brand/40"
                       >
                         <option value="">Uncategorized</option>
                         <option value="ui">UI</option>
@@ -478,7 +491,7 @@ export default function BugReportsPage() {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs text-gray-500 mb-1">Backlog Ref</label>
+                      <label className="block text-xs text-text-secondary mb-1">Backlog Ref</label>
                       <input
                         type="text"
                         placeholder="e.g. BR42"
@@ -489,12 +502,12 @@ export default function BugReportsPage() {
                             updateField(selected.id, "backlog_ref", val);
                           }
                         }}
-                        className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300"
+                        className="w-full px-3 py-2 rounded-lg border border-surface-border text-sm focus:outline-none focus:ring-2 focus:ring-accent-brand/40"
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs text-gray-500 mb-1">Resolution Summary</label>
+                    <label className="block text-xs text-text-secondary mb-1">Resolution Summary</label>
                     <textarea
                       placeholder="How was this resolved?"
                       rows={2}
@@ -505,20 +518,20 @@ export default function BugReportsPage() {
                           updateField(selected.id, "resolution_summary", val);
                         }
                       }}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300 resize-none"
+                      className="w-full px-3 py-2 rounded-lg border border-surface-border text-sm focus:outline-none focus:ring-2 focus:ring-accent-brand/40 resize-none"
                     />
                   </div>
                 </div>
 
                 {/* Actions */}
-                <div className="bg-white rounded-xl border p-5 space-y-3">
+                <div className="bg-surface-card rounded-xl border p-5 space-y-3">
                   <div className="flex items-center gap-3">
                     <button
                       onClick={() => updateStatus(selected.id, "actioned")}
                       className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
                         selected.status === "actioned"
-                          ? "bg-green-100 text-green-700 ring-1 ring-green-300"
-                          : "bg-green-50 text-green-700 hover:bg-green-100 border border-green-200"
+                          ? "bg-accent-brand/10 text-kit-accent ring-1 ring-accent-live/30"
+                          : "bg-accent-brand/10 text-kit-accent hover:bg-accent-brand/10 border border-accent-live/30"
                       }`}
                     >
                       {selected.status === "actioned" ? "Added to Backlog" : "Mark as Added to Backlog"}
@@ -527,8 +540,8 @@ export default function BugReportsPage() {
                       onClick={() => updateStatus(selected.id, "dismissed")}
                       className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
                         selected.status === "dismissed"
-                          ? "bg-gray-200 text-gray-500 ring-1 ring-gray-300"
-                          : "bg-gray-50 text-gray-500 hover:bg-gray-100 border border-gray-200"
+                          ? "bg-surface-border text-text-secondary ring-1 ring-surface-border"
+                          : "bg-surface-elevated text-text-secondary hover:bg-surface-elevated border border-surface-border"
                       }`}
                     >
                       {selected.status === "dismissed" ? "Dismissed" : "Dismiss"}
@@ -541,17 +554,16 @@ export default function BugReportsPage() {
             )}
           </div>
         )}
-      </div>
     </div>
   );
 }
 
 function StatusBadge({ status }: { status: string }) {
   const colors: Record<string, string> = {
-    new: "bg-red-100 text-red-700",
-    reviewed: "bg-yellow-100 text-yellow-700",
-    actioned: "bg-green-100 text-green-700",
-    dismissed: "bg-gray-100 text-gray-500",
+    new: "bg-accent-danger/10 text-accent-danger",
+    reviewed: "bg-accent-warning/10 text-kit-warn",
+    actioned: "bg-accent-brand/10 text-kit-accent",
+    dismissed: "bg-surface-elevated text-text-secondary",
   };
   return (
     <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${colors[status] || colors.new}`}>
@@ -607,10 +619,10 @@ function BugDashboard({ reports, allReports }: { reports: BugReport[]; allReport
 
   if (total === 0) {
     return (
-      <div className="lg:col-span-3 bg-white rounded-xl border p-12 text-center">
+      <div className="lg:col-span-3 bg-surface-card rounded-xl border p-12 text-center">
         <div className="text-4xl mb-3">📱</div>
         <h3 className="font-bold text-lg mb-1">No bug reports yet</h3>
-        <p className="text-sm text-gray-500">Shake your phone to file the first one!</p>
+        <p className="text-sm text-text-secondary">Shake your phone to file the first one!</p>
       </div>
     );
   }
@@ -618,56 +630,56 @@ function BugDashboard({ reports, allReports }: { reports: BugReport[]; allReport
   return (
     <div className="lg:col-span-3 space-y-4">
       {/* Stats Row */}
-      <div className="grid grid-cols-4 gap-3">
-        <StatCard label="Total" value={total} color="text-gray-900" bg="bg-white" />
-        <StatCard label="Open" value={open} color="text-red-700" bg="bg-red-50" />
-        <StatCard label="Backlogged" value={statusCounts.actioned} color="text-green-700" bg="bg-green-50" />
-        <StatCard label="Dismissed" value={statusCounts.dismissed} color="text-gray-500" bg="bg-gray-50" />
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <StatCard label="Total" value={total} color="text-text-primary" bg="bg-surface-card" />
+        <StatCard label="Open" value={open} color="text-accent-danger" bg="bg-accent-danger/10" />
+        <StatCard label="Backlogged" value={statusCounts.actioned} color="text-kit-accent" bg="bg-accent-brand/10" />
+        <StatCard label="Dismissed" value={statusCounts.dismissed} color="text-text-secondary" bg="bg-surface-elevated" />
       </div>
 
       {/* Progress Bar */}
-      <div className="bg-white rounded-xl border p-4">
+      <div className="bg-surface-card rounded-xl border p-4">
         <div className="flex items-center justify-between mb-2">
-          <h3 className="text-sm font-semibold text-gray-700">Triage Progress</h3>
-          <span className="text-xs text-gray-400">{resolved} of {total} resolved</span>
+          <h3 className="text-sm font-semibold text-text-secondary-strong">Triage Progress</h3>
+          <span className="text-xs text-text-muted">{resolved} of {total} resolved</span>
         </div>
-        <div className="h-3 rounded-full bg-gray-100 overflow-hidden flex">
+        <div className="h-3 rounded-full bg-surface-elevated overflow-hidden flex">
           {statusCounts.actioned > 0 && (
-            <div className="h-full bg-green-500 transition-all" style={{ width: `${(statusCounts.actioned / total) * 100}%` }} />
+            <div className="h-full bg-accent-live transition-all" style={{ width: `${(statusCounts.actioned / total) * 100}%` }} />
           )}
           {statusCounts.dismissed > 0 && (
-            <div className="h-full bg-gray-300 transition-all" style={{ width: `${(statusCounts.dismissed / total) * 100}%` }} />
+            <div className="h-full bg-surface-border transition-all" style={{ width: `${(statusCounts.dismissed / total) * 100}%` }} />
           )}
           {statusCounts.reviewed > 0 && (
-            <div className="h-full bg-yellow-400 transition-all" style={{ width: `${(statusCounts.reviewed / total) * 100}%` }} />
+            <div className="h-full bg-accent-warning transition-all" style={{ width: `${(statusCounts.reviewed / total) * 100}%` }} />
           )}
           {statusCounts.new > 0 && (
-            <div className="h-full bg-red-400 transition-all" style={{ width: `${(statusCounts.new / total) * 100}%` }} />
+            <div className="h-full bg-accent-danger transition-all" style={{ width: `${(statusCounts.new / total) * 100}%` }} />
           )}
         </div>
         <div className="flex gap-4 mt-2">
-          <Legend color="bg-green-500" label="Backlogged" />
-          <Legend color="bg-gray-300" label="Dismissed" />
-          <Legend color="bg-yellow-400" label="Reviewed" />
-          <Legend color="bg-red-400" label="New" />
+          <Legend color="bg-accent-live" label="Backlogged" />
+          <Legend color="bg-surface-border" label="Dismissed" />
+          <Legend color="bg-accent-warning" label="Reviewed" />
+          <Legend color="bg-accent-danger" label="New" />
         </div>
       </div>
 
       {/* Severity Breakdown */}
-      <div className="bg-white rounded-xl border p-4">
-        <h3 className="text-sm font-semibold text-gray-700 mb-3">By Severity</h3>
+      <div className="bg-surface-card rounded-xl border p-4">
+        <h3 className="text-sm font-semibold text-text-secondary-strong mb-3">By Severity</h3>
         <div className="space-y-2">
           {(["P0", "P1", "P2", "P3"] as const).map(sev => {
             const count = severityCounts[sev];
             const pct = total > 0 ? (count / total) * 100 : 0;
-            const colors = { P0: "bg-red-500", P1: "bg-orange-400", P2: "bg-yellow-400", P3: "bg-gray-300" };
+            const colors = { P0: "bg-accent-danger", P1: "bg-accent-warning", P2: "bg-accent-warning", P3: "bg-surface-border" };
             return (
               <div key={sev} className="flex items-center gap-3">
                 <span className={`text-xs font-bold w-6 ${SEVERITY_COLORS[sev]} px-1 py-0.5 rounded text-center`}>{sev}</span>
-                <div className="flex-1 h-2 rounded-full bg-gray-100 overflow-hidden">
+                <div className="flex-1 h-2 rounded-full bg-surface-elevated overflow-hidden">
                   <div className={`h-full rounded-full ${colors[sev]} transition-all`} style={{ width: `${pct}%` }} />
                 </div>
-                <span className="text-xs text-gray-500 w-6 text-right">{count}</span>
+                <span className="text-xs text-text-secondary w-6 text-right">{count}</span>
               </div>
             );
           })}
@@ -675,10 +687,10 @@ function BugDashboard({ reports, allReports }: { reports: BugReport[]; allReport
       </div>
 
       {/* Reporter Leaderboard */}
-      <div className="bg-white rounded-xl border p-4">
-        <h3 className="text-sm font-semibold text-gray-700 mb-3">Top Bug Reporters</h3>
+      <div className="bg-surface-card rounded-xl border p-4">
+        <h3 className="text-sm font-semibold text-text-secondary-strong mb-3">Top Bug Reporters</h3>
         {reporters.length === 0 ? (
-          <p className="text-xs text-gray-400">No reports yet</p>
+          <p className="text-xs text-text-muted">No reports yet</p>
         ) : (
           <div className="space-y-2">
             {reporters.map(([name, data], i) => (
@@ -688,9 +700,9 @@ function BugDashboard({ reports, allReports }: { reports: BugReport[]; allReport
                 </span>
                 <div className="flex-1 min-w-0">
                   <span className="text-sm font-medium">{name}</span>
-                  <span className="text-xs text-gray-400 ml-2">{data.latest ? timeAgo(data.latest) : ""}</span>
+                  <span className="text-xs text-text-muted ml-2">{data.latest ? timeAgo(data.latest) : ""}</span>
                 </div>
-                <span className="text-sm font-bold text-gray-700">{data.count}</span>
+                <span className="text-sm font-bold text-text-secondary-strong">{data.count}</span>
               </div>
             ))}
           </div>
@@ -698,17 +710,17 @@ function BugDashboard({ reports, allReports }: { reports: BugReport[]; allReport
       </div>
 
       {/* Recent Reports */}
-      <div className="bg-white rounded-xl border p-4">
-        <h3 className="text-sm font-semibold text-gray-700 mb-3">Recent Reports</h3>
+      <div className="bg-surface-card rounded-xl border p-4">
+        <h3 className="text-sm font-semibold text-text-secondary-strong mb-3">Recent Reports</h3>
         <div className="space-y-2">
           {allReports.slice(0, 5).map(r => (
             <div key={r.id} className="flex items-start gap-2 text-xs">
               <span className={`px-1 py-0.5 rounded text-[10px] font-bold shrink-0 ${SEVERITY_COLORS[analyzeBug(r).severity]}`}>
                 {analyzeBug(r).severity}
               </span>
-              <span className="text-gray-700 line-clamp-1 flex-1">{r.description || "(no description)"}</span>
+              <span className="text-text-secondary-strong line-clamp-1 flex-1">{r.description || "(no description)"}</span>
               <StatusBadge status={r.status} />
-              <span className="text-gray-400 shrink-0">{r.created_at ? timeAgo(r.created_at) : ""}</span>
+              <span className="text-text-muted shrink-0">{r.created_at ? timeAgo(r.created_at) : ""}</span>
             </div>
           ))}
         </div>
@@ -753,22 +765,22 @@ function SummaryStats({ reports }: { reports: BugReport[] }) {
   }
 
   return (
-    <div className="grid grid-cols-4 gap-3">
-      <div className="bg-white rounded-xl border p-4 text-center">
-        <div className="text-2xl font-bold text-gray-900">{total}</div>
-        <div className="text-xs text-gray-500 mt-0.5">Total Filed</div>
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="bg-surface-card rounded-xl border p-4 text-center">
+        <div className="text-2xl font-bold text-text-primary">{total}</div>
+        <div className="text-xs text-text-secondary mt-0.5">Total Filed</div>
       </div>
-      <div className="bg-red-50 rounded-xl border p-4 text-center">
-        <div className="text-2xl font-bold text-red-700">{open}</div>
-        <div className="text-xs text-gray-500 mt-0.5">Open</div>
+      <div className="bg-accent-danger/10 rounded-xl border p-4 text-center">
+        <div className="text-2xl font-bold text-accent-danger">{open}</div>
+        <div className="text-xs text-text-secondary mt-0.5">Open</div>
       </div>
-      <div className="bg-green-50 rounded-xl border p-4 text-center">
-        <div className="text-2xl font-bold text-green-700">{fixed}</div>
-        <div className="text-xs text-gray-500 mt-0.5">Fixed / Actioned</div>
+      <div className="bg-accent-brand/10 rounded-xl border p-4 text-center">
+        <div className="text-2xl font-bold text-kit-accent">{fixed}</div>
+        <div className="text-xs text-text-secondary mt-0.5">Fixed / Actioned</div>
       </div>
-      <div className="bg-blue-50 rounded-xl border p-4 text-center">
-        <div className="text-2xl font-bold text-blue-700">{avgResolutionLabel}</div>
-        <div className="text-xs text-gray-500 mt-0.5">Avg Resolution</div>
+      <div className="bg-accent-brand/10 rounded-xl border p-4 text-center">
+        <div className="text-2xl font-bold text-kit-accent">{avgResolutionLabel}</div>
+        <div className="text-xs text-text-secondary mt-0.5">Avg Resolution</div>
       </div>
     </div>
   );
@@ -864,10 +876,10 @@ function BurndownChart({ reports }: { reports: BugReport[] }) {
   const xLabelIndices = [0, 7, 14, 21, 29].filter(i => i < days.length);
 
   return (
-    <div className="bg-white rounded-xl border p-4">
+    <div className="bg-surface-card rounded-xl border p-4">
       <div className="flex items-center justify-between mb-2">
-        <h3 className="text-sm font-semibold text-gray-700">Open Bugs (Last 30 Days)</h3>
-        <span className="text-xs text-gray-400">{openCounts[openCounts.length - 1]} open now</span>
+        <h3 className="text-sm font-semibold text-text-secondary-strong">Open Bugs (Last 30 Days)</h3>
+        <span className="text-xs text-text-muted">{openCounts[openCounts.length - 1]} open now</span>
       </div>
       <svg
         viewBox={`0 0 ${W} ${H}`}
@@ -882,19 +894,19 @@ function BurndownChart({ reports }: { reports: BugReport[] }) {
             y1={yl.y}
             x2={padL + chartW}
             y2={yl.y}
-            stroke="#e5e7eb"
+            stroke="var(--surface-border)"
             strokeWidth="1"
           />
         ))}
 
         {/* Area fill */}
-        <path d={areaPath} fill="#dbeafe" opacity="0.6" />
+        <path d={areaPath} fill="var(--series-1)" opacity="0.12" />
 
         {/* Line */}
         <polyline
           points={polyline}
           fill="none"
-          stroke="#2563eb"
+          stroke="var(--series-1)"
           strokeWidth="2"
           strokeLinejoin="round"
           strokeLinecap="round"
@@ -910,7 +922,7 @@ function BurndownChart({ reports }: { reports: BugReport[] }) {
               cx={x}
               cy={y}
               r="2.5"
-              fill="#2563eb"
+              fill="var(--series-1)"
               stroke="white"
               strokeWidth="1"
             />
@@ -924,7 +936,7 @@ function BurndownChart({ reports }: { reports: BugReport[] }) {
             x={padL - 6}
             y={yl.y + 3}
             textAnchor="end"
-            fill="#9ca3af"
+            fill="var(--text-muted)"
             fontSize="10"
           >
             {yl.value}
@@ -942,7 +954,7 @@ function BurndownChart({ reports }: { reports: BugReport[] }) {
               x={x}
               y={H - 4}
               textAnchor="middle"
-              fill="#9ca3af"
+              fill="var(--text-muted)"
               fontSize="10"
             >
               {label}
@@ -958,7 +970,7 @@ function StatCard({ label, value, color, bg }: { label: string; value: number; c
   return (
     <div className={`${bg} rounded-xl border p-4 text-center`}>
       <div className={`text-2xl font-bold ${color}`}>{value}</div>
-      <div className="text-xs text-gray-500 mt-0.5">{label}</div>
+      <div className="text-xs text-text-secondary mt-0.5">{label}</div>
     </div>
   );
 }
@@ -967,7 +979,7 @@ function Legend({ color, label }: { color: string; label: string }) {
   return (
     <div className="flex items-center gap-1">
       <div className={`w-2 h-2 rounded-full ${color}`} />
-      <span className="text-[10px] text-gray-400">{label}</span>
+      <span className="text-[10px] text-text-muted">{label}</span>
     </div>
   );
 }

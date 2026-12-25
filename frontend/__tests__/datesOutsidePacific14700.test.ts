@@ -29,6 +29,7 @@ function transpileAndRunInZone(tz: "America/New_York" | "America/Los_Angeles") {
 
   const modules = {
     "lib/publicationJourney.ts": compile("lib/publicationJourney.ts"),
+    "lib/readerClock.ts": compile("lib/readerClock.ts"),
     "lib/gameTimeLabel.ts": compile("lib/gameTimeLabel.ts"),
     "components/atlas/atlasStateCopy.ts": compile("components/atlas/atlasStateCopy.ts"),
     "components/searchFamilyDisplay.ts": compile("components/searchFamilyDisplay.ts"),
@@ -45,6 +46,7 @@ function transpileAndRunInZone(tz: "America/New_York" | "America/Los_Angeles") {
       const origLoad = m.require.bind(m);
       m.require = (req) => {
         if (req === "@/lib/gameTimeLabel") return loadMod("lib/gameTimeLabel.ts");
+        if (req === "@/lib/readerClock") return loadMod("lib/readerClock.ts");
         if (req === "@/lib/marketMapUtils") return {};
         if (req === "@/lib/probabilityDisplay") return { formatProbabilityPercent: (p) => Math.round(p * 100) + "%" };
         if (req === "@/lib/searchSuggestionDisplay") return { stripSeasonYear: (s) => s };

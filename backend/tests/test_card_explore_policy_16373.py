@@ -513,6 +513,7 @@ def test_the_policy_reads_nothing_and_changes_nothing():
         "decimal",
         "enum",
         "itertools",
+        "app.utils.card_surfaces",
         "app.utils.exceptional_discover_cards",
     }
     cards = deck(10, 3, 3, 3)

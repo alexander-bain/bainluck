@@ -9,22 +9,13 @@
     "ratchet": "Both directions. Fixing errors without lowering this file also fails — a baseline above the real count is headroom new debt can be added into unnoticed.",
     "note": "4,491 of the 4,612 errors that existed before L2-234 were missing jest globals; declaring @types/jest@30.0.0 removed them. What remains is real."
   },
-  "total": 65,
+  "total": 41,
   "byFile": {
     "__tests__/components/feedEmptyEnvelope.test.tsx": 2,
     "__tests__/lib/analyticsConsentDurability.test.ts": 3,
     "__tests__/lib/analyticsTelemetryRevoke.test.ts": 3,
     "__tests__/lib/eventKeyStats.test.ts": 3,
     "app/admin/analytics/page.tsx": 3,
-    "app/admin/discover-quality/page.tsx": 1,
-    "app/admin/eval/page.tsx": 1,
-    "app/admin/feed-review/page.tsx": 3,
-    "app/admin/label-pass/page.tsx": 5,
-    "app/admin/labeling-coverage/page.tsx": 3,
-    "app/admin/labeling/page.tsx": 3,
-    "app/admin/page.tsx": 2,
-    "app/admin/source-intelligence/page.tsx": 3,
-    "app/admin/team-clusters/page.tsx": 3,
     "app/calibration/page.tsx": 2,
     "app/challenge/[id]/page.tsx": 4,
     "app/daily/page.tsx": 4,
@@ -38,10 +29,9 @@
     "components/discover/ThemeBundleCard.tsx": 2
   },
   "byCode": {
-    "TS18048": 2,
-    "TS2322": 47,
+    "TS2322": 27,
     "TS2339": 5,
-    "TS2345": 3,
+    "TS2345": 1,
     "TS2352": 2,
     "TS2353": 4,
     "TS2367": 2
