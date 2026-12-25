@@ -217,12 +217,42 @@ def metadata(client: Client, vid: str) -> dict:
         for loc in locs
     }
     detail = client.get(f"/appStoreVersions/{vid}/appStoreReviewDetail", soft404=True)
+    clip = client.get(
+        f"/appStoreVersions/{vid}/appClipDefaultExperience?include=appClip",
+        soft404=True,
+    )
     return {
         "version": version,
         "localizations": locs,
         "screenshots": sets,
         "review": detail.get("data"),
+        "clip_experience": clip.get("data"),
     }
+
+
+def find_template_clip_experience(
+    client: Client, versions: list[dict], version: str, snapshot: dict
+) -> dict | None:
+    if snapshot.get("clip_experience") is not None:
+        return snapshot["clip_experience"]
+    prior = sorted(
+        (
+            r
+            for r in versions
+            if r["attributes"].get("platform") == "IOS"
+            and version_key(r["attributes"]["versionString"]) < version_key(version)
+        ),
+        key=lambda r: version_key(r["attributes"]["versionString"]),
+        reverse=True,
+    )
+    for row in prior:
+        exp = client.get(
+            f"/appStoreVersions/{row['id']}/appClipDefaultExperience?include=appClip",
+            soft404=True,
+        ).get("data")
+        if exp is not None:
+            return exp
+    return None
 
 
 def app_info(client: Client, app_id: str) -> list[dict]:
@@ -405,6 +435,7 @@ def plan_gets(vid: str, locale_id: str, app_id: str) -> list[str]:
         f"/appStoreVersions/{vid}/appStoreVersionLocalizations",
         f"/appStoreVersionLocalizations/{locale_id}/appScreenshotSets?include=appScreenshots",
         f"/appStoreVersions/{vid}/appStoreReviewDetail",
+        f"/appStoreVersions/{vid}/appClipDefaultExperience?include=appClip",
         f"/appStoreVersions/{vid}/build",
         f"/appStoreVersionLocalizations/{locale_id}",
         f"/apps/{app_id}/appInfos?include=primaryCategory,ageRatingDeclaration",
@@ -437,6 +468,7 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
             f"Source snapshot: IOS {source['attributes']['versionString']} {source['attributes'].get('appStoreState')}"
         )
     snapshot = metadata(client, source["id"]) if source else {}
+    template_clip = find_template_clip_experience(client, versions, version, snapshot)
     infos = app_info(client, app_id)
     submissions_path = (
         f"/apps/{app_id}/reviewSubmissions?filter[platform]=IOS&limit=200"
@@ -472,6 +504,11 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
     print(
         f"PATCH /appStoreVersions/{vid}/relationships/build: {args.build or '<build-number>'}"
     )
+    if template_clip is not None and not (target and snapshot.get("clip_experience")):
+        clip_action = (template_clip.get("attributes") or {}).get("action") or "OPEN"
+        print(
+            f"POST /appClipDefaultExperiences: template={template_clip['id']}, action={clip_action}"
+        )
     print(f"PATCH /appStoreVersionLocalizations/{lid}: What's New ({args.locale})")
     print("PATCH /appStoreReviewDetails/<review-detail-id>: review note")
     print(
@@ -606,6 +643,50 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
     attached = client.get(f"/appStoreVersions/{vid}/build")
     if identity(attached, "builds") != build["id"]:
         raise Refusal("attached build readback differs from the plan")
+    existing_clip = client.get(
+        f"/appStoreVersions/{vid}/appClipDefaultExperience?include=appClip",
+        soft404=True,
+    ).get("data")
+    if template_clip and not existing_clip:
+        clip_id = (
+            (template_clip.get("relationships") or {})
+            .get("appClip", {})
+            .get("data")
+            or {}
+        ).get("id")
+        if not clip_id:
+            raise Refusal(
+                "source appClipDefaultExperience has no appClip id", 2
+            )
+        clip_action = (template_clip.get("attributes") or {}).get("action") or "OPEN"
+        made_clip = client.request(
+            "POST",
+            "/appClipDefaultExperiences",
+            {
+                "data": {
+                    "type": "appClipDefaultExperiences",
+                    "attributes": {"action": clip_action},
+                    "relationships": {
+                        "appClip": {"data": {"type": "appClips", "id": clip_id}},
+                        "releaseWithAppStoreVersion": {
+                            "data": {"type": "appStoreVersions", "id": vid}
+                        },
+                        "appClipDefaultExperienceTemplate": {
+                            "data": {
+                                "type": "appClipDefaultExperiences",
+                                "id": template_clip["id"],
+                            }
+                        },
+                    },
+                }
+            },
+        )
+        created_clip_id = identity(made_clip, "appClipDefaultExperiences")
+        readback_clip = client.get(
+            f"/appStoreVersions/{vid}/appClipDefaultExperience?include=appClip"
+        )
+        if identity(readback_clip, "appClipDefaultExperiences") != created_clip_id:
+            raise Refusal("App Clip default experience readback differs from the plan")
     lid = loc["id"]
     client.request(
         "PATCH",
@@ -831,6 +912,7 @@ def self_check() -> int:
             self.states = {"v5": "READY_FOR_SALE"}
             self.release_types = {"v5": "AFTER_APPROVAL"}
             self.attached = {"v5": "old-build"}
+            self.clip_experiences = {}
             self.news, self.notes = {}, {}
             self.submissions = []
             self.contact = dict(
@@ -889,6 +971,19 @@ def self_check() -> int:
                 if path.endswith("/relationships/build"):
                     self.attached[path.split("/")[2]] = data["id"]
                     return Response({}, 204)
+                if path == "/appClipDefaultExperiences":
+                    rel_vid = data["relationships"]["releaseWithAppStoreVersion"][
+                        "data"
+                    ]["id"]
+                    self.clip_experiences[rel_vid] = {
+                        "id": "clip-exp-" + rel_vid,
+                        "type": "appClipDefaultExperiences",
+                        "attributes": data["attributes"],
+                        "relationships": {
+                            "appClip": data["relationships"]["appClip"]
+                        },
+                    }
+                    return Response({"data": self.clip_experiences[rel_vid]}, 201)
                 if path.startswith("/appStoreVersionLocalizations/"):
                     self.news[path.split("/")[-1]] = data["attributes"]["whatsNew"]
                     return Response({"data": data})
@@ -1039,6 +1134,8 @@ def self_check() -> int:
                             }
                         }
                     )
+                if path.endswith("/appClipDefaultExperience"):
+                    return Response({"data": self.clip_experiences.get(vid)})
                 attrs = {
                     "version": "5650",
                     "processingState": "VALID",
@@ -1266,6 +1363,54 @@ def self_check() -> int:
             self.assertEqual(
                 post_body["data"]["attributes"]["releaseType"], "AFTER_APPROVAL"
             )
+            self.assertEqual(
+                apple.submissions[0]["attributes"]["state"], "WAITING_FOR_REVIEW"
+            )
+
+        def test_clones_app_clip_default_experience_when_source_has_one(self):
+            source_clip = {
+                "id": "clip-exp-v5",
+                "type": "appClipDefaultExperiences",
+                "attributes": {"action": "OPEN"},
+                "relationships": {
+                    "appClip": {"data": {"type": "appClips", "id": "clip-app-1"}}
+                },
+            }
+            dry_apple = Apple()
+            dry_apple.clip_experiences["v5"] = source_clip
+            _, dry_out = self.run_flow(dry_apple, submit=False)
+            self.assertIn(
+                "POST /appClipDefaultExperiences: template=clip-exp-v5, action=OPEN",
+                dry_out,
+            )
+            self.assertTrue(all(m == "GET" for m, _, _ in dry_apple.calls))
+
+            apple = Apple()
+            apple.clip_experiences["v5"] = source_clip
+            result, _ = self.run_flow(apple, submit=True)
+            self.assertEqual(result, "1.0.6")
+            clip_post = next(
+                body
+                for m, p, body in apple.calls
+                if m == "POST" and p == "/appClipDefaultExperiences"
+            )
+            self.assertEqual(
+                clip_post["data"]["relationships"]["appClipDefaultExperienceTemplate"][
+                    "data"
+                ]["id"],
+                "clip-exp-v5",
+            )
+            self.assertEqual(
+                clip_post["data"]["relationships"]["appClip"]["data"]["id"],
+                "clip-app-1",
+            )
+            self.assertEqual(
+                clip_post["data"]["relationships"]["releaseWithAppStoreVersion"][
+                    "data"
+                ]["id"],
+                "v6",
+            )
+            self.assertEqual(apple.clip_experiences["v6"]["id"], "clip-exp-v6")
             self.assertEqual(
                 apple.submissions[0]["attributes"]["state"], "WAITING_FOR_REVIEW"
             )
