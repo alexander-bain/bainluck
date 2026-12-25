@@ -228,11 +228,42 @@ function roundOneDecimal(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+/** A card the Rodeo bank serves: `srv-4501` is CARD 4501. Its number is not a market's. */
+const SERVED_CARD_ID_RE = /^srv-\d+$/i;
+
+/**
+ * The market a card id names outright (`m-77`, `market-77`), or null.
+ *
+ * #16675: a served card (`srv-4501`) is NOT read here any more. Its number is a row of
+ * the card bank; the market it is about is a different number, sent with the card.
+ * Saving the card number as the market made every signed-in Rodeo and Showdown answer
+ * name the wrong market.
+ */
 export function parseMarketIdFromCardId(cardId: string): number | null {
-  const m = /^(?:srv|m|market)-(\d+)(?:-|$)/i.exec(cardId.trim());
+  const m = /^(?:m|market)-(\d+)(?:-|$)/i.exec(cardId.trim());
   if (!m) return null;
   const parsed = Number.parseInt(m[1], 10);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** A market id as the server sends it with a card (a number, or digits), or null. */
+export function readMarketId(raw: unknown): number | null {
+  const text = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
+  if (!/^[1-9]\d{0,9}$/.test(text)) return null;
+  const parsed = Number.parseInt(text, 10);
+  return parsed <= 2147483647 ? parsed : null;
+}
+
+/**
+ * The market to save with an answer.
+ *
+ * For a served card it is the market the server sent with that card, or nothing when
+ * the page does not have it (the server then fills it from the card bank by the card
+ * id). It is never the card's own number. Any other card names its market in its id.
+ */
+export function marketIdForSave(cardId: string, served: unknown): number | null {
+  if (SERVED_CARD_ID_RE.test(cardId.trim())) return readMarketId(served);
+  return parseMarketIdFromCardId(cardId);
 }
 
 function cardAnswerPercent(card: PackCard): number {
@@ -461,7 +492,7 @@ export function buildRodeoRunSyncPayload(
       card_index: idx,
       card_id: cardId,
       card_kind: "chance",
-      market_id: parseMarketIdFromCardId(cardId),
+      market_id: marketIdForSave(cardId, play.marketId),
       outcome_id: null,
       topic: (play.topic || "general").trim().slice(0, 40) || "general",
       categories_snapshot: [],
@@ -514,7 +545,7 @@ export function buildShowdownSyncPayload(
       card_index: idx,
       card_id: cardId,
       card_kind: "chance",
-      market_id: parseMarketIdFromCardId(cardId),
+      market_id: marketIdForSave(cardId, card.marketId ?? card.market_id),
       outcome_id: null,
       topic: (card.topic || "general").trim().slice(0, 40) || "general",
       categories_snapshot: [],
