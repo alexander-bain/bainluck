@@ -1,0 +1,141 @@
+{
+ "markets": 2409,
+ "markets_tied_any": 869,
+ "markets_tied_sure": 694,
+ "share_tied_any": 0.3607,
+ "share_tied_sure": 0.2881,
+ "entities_linked": 703,
+ "entities_linked_sure": 604,
+ "entities_unresolved_candidates": 567,
+ "unresolved_never_searched": 0,
+ "distinct_candidate_names": 1265,
+ "names_searched": 1265,
+ "kinds_linked": {
+  "person": 601,
+  "creative_work": 20,
+  "organisation": 17,
+  "team": 40,
+  "place": 25
+ },
+ "kinds_linked_sure": {
+  "person": 547,
+  "organisation": 5,
+  "team": 31,
+  "place": 8,
+  "creative_work": 13
+ },
+ "market_entity_links": 5279,
+ "market_entity_links_sure": 4663,
+ "by_category": {
+  "politics": {
+   "markets": 412,
+   "tied": 126,
+   "share": 0.306
+  },
+  "entertainment": {
+   "markets": 386,
+   "tied": 169,
+   "share": 0.438
+  },
+  "soccer": {
+   "markets": 367,
+   "tied": 151,
+   "share": 0.411
+  },
+  "basketball": {
+   "markets": 365,
+   "tied": 141,
+   "share": 0.386
+  },
+  "economics": {
+   "markets": 208,
+   "tied": 34,
+   "share": 0.163
+  },
+  "football": {
+   "markets": 194,
+   "tied": 99,
+   "share": 0.51
+  },
+  "tech": {
+   "markets": 190,
+   "tied": 19,
+   "share": 0.1
+  },
+  "hockey": {
+   "markets": 75,
+   "tied": 16,
+   "share": 0.213
+  },
+  "esports": {
+   "markets": 38,
+   "tied": 16,
+   "share": 0.421
+  },
+  "chess": {
+   "markets": 37,
+   "tied": 37,
+   "share": 1.0
+  },
+  "geopolitics": {
+   "markets": 35,
+   "tied": 2,
+   "share": 0.057
+  },
+  "weather": {
+   "markets": 28,
+   "tied": 17,
+   "share": 0.607
+  },
+  "golf": {
+   "markets": 20,
+   "tied": 18,
+   "share": 0.9
+  },
+  "mma": {
+   "markets": 17,
+   "tied": 7,
+   "share": 0.412
+  },
+  "tennis": {
+   "markets": 15,
+   "tied": 15,
+   "share": 1.0
+  },
+  "boxing": {
+   "markets": 8,
+   "tied": 0,
+   "share": 0.0
+  },
+  "pickleball": {
+   "markets": 6,
+   "tied": 0,
+   "share": 0.0
+  },
+  "legal": {
+   "markets": 2,
+   "tied": 0,
+   "share": 0.0
+  },
+  "crypto": {
+   "markets": 2,
+   "tied": 0,
+   "share": 0.0
+  },
+  "lacrosse": {
+   "markets": 2,
+   "tied": 2,
+   "share": 1.0
+  },
+  "rugby": {
+   "markets": 1,
+   "tied": 0,
+   "share": 0.0
+  },
+  "cricket": {
+   "markets": 1,
+   "tied": 0,
+   "share": 0.0
+  }
+ }
+}
