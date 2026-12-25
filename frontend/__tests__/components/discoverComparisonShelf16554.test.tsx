@@ -129,7 +129,7 @@ it("mounts all seven comparisons with separate links for all three placements an
       row => ({ ...row, market_id: "1" + row.market_id }),
     ) }, second, revenue(6), revenue(9),
   ]);
-  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1");
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1&college=1");
   expect(host.querySelectorAll("article")).toHaveLength(7);
   expect(Array.from(host.querySelectorAll("tbody tr:first-child a"), a => a.getAttribute("href")))
     .toEqual(["/futures/21", "/futures/22", "/futures/23"]);
@@ -144,7 +144,7 @@ it("mounts all seven comparisons with separate links for all three placements an
 it("supports a build-time rollout without a query string", async () => {
   process.env.NEXT_PUBLIC_DISCOVER_COMPARISONS = "1";
   await mount("", [podium]);
-  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1", { credentials: "omit" });
+  expect(global.fetch).toHaveBeenCalledWith("/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1&college=1", { credentials: "omit" });
   expect(host.querySelectorAll("article")).toHaveLength(1);
 });
 
