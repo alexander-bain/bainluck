@@ -43,3 +43,19 @@
   border-radius: 0;
   box-shadow: inset 0 -2px currentColor;
 }
+
+.ranks .stage {
+  flex-direction: column;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.threshold {
+  display: block;
+  padding: 10px 0;
+  text-align: center;
+}
+.ranks th[aria-sort] .threshold {
+  color: var(--kit-accent);
+  box-shadow: inset 0 -2px currentColor;
+}

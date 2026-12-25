@@ -24,6 +24,7 @@ export function ComparisonLinkProvider({ children }: { children: ReactNode }) {
 
 function linkLabel(card: Comparison) {
   switch (card.kind) {
+    case "milestones": return card.subject === "Department" ? "Compare departments" : "Compare " + card.section.toLowerCase();
     case "podium":
       if (card.rank_type === "top") return "Compare rank cutoffs";
       if (card.rank_type === "team") return "Compare team selections";
@@ -59,12 +60,11 @@ export function useComparisonLinks(cards: Comparison[], jump: (index: number, or
       const label = linkLabel(card);
       const expires = Date.parse(card.expires_at);
       if (!label || !(expires > Date.now())) return;
-      // Podium columns and opening weekend films each have their own market.
-      // All other tables link by subject row. Never join on a child outcome ID.
+      // Use every linked parent exactly once. Never join on a child outcome ID.
       const ids = "market_ids" in card ? card.market_ids : card.rows.map(row => row.market_id);
       if (ids.length < 2 || new Set(ids).size !== ids.length ||
           !ids.every(id => typeof id === "string" && /^[1-9][0-9]*$/.test(id))) return;
-      const target = { label, ranked: card.kind === "podium", expires, open: () => jump(index, "feed") };
+      const target = { label, ranked: card.kind === "podium" || card.kind === "milestones", expires, open: () => jump(index, "feed") };
       for (const id of ids) {
         const key = card.source + "/" + id;
         // Never guess between two different tables for the same contract.
