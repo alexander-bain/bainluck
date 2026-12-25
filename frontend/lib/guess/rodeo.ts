@@ -274,13 +274,24 @@ export function insightLines(plays: RodeoPlay[]): string[] {
 }
 
 /** The length of the run that ends the list: safe cards counted back from the last play. */
-export function currentRun(plays: RodeoPlay[]): number {
+export function currentRun(plays: readonly RodeoPlay[]): number {
   let run = 0;
   for (let i = plays.length - 1; i >= 0; i -= 1) {
     if (!isSafe(missOf(plays[i]))) break;
     run += 1;
   }
   return run;
+}
+
+/**
+ * The safe plays belonging to the active run at the tail of `plays` (#16679).
+ * Never reaches past a miss into an earlier finished run, and never returns
+ * more plays than `activeRun`.
+ */
+export function currentRunPlays(plays: readonly RodeoPlay[], activeRun: number): RodeoPlay[] {
+  const bounded = Number.isFinite(activeRun) ? Math.max(0, Math.floor(activeRun)) : 0;
+  const count = Math.min(bounded, currentRun(plays));
+  return count > 0 ? plays.slice(-count) : [];
 }
 
 /**

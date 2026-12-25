@@ -24,6 +24,7 @@ import {
 } from "@/lib/guess/analytics";
 import {
   byTopic,
+  currentRunPlays,
   dealUnplayedFirst,
   handicap,
   HANDICAP_CARDS,
@@ -209,8 +210,10 @@ function RodeoGame({
     if (frame) {
       setOrder(index < 0 ? resumed.order : [index, ...resumed.order.filter((i) => i !== index)]);
       setRun(frame.run);
+      setRunPlays(currentRunPlays(saved.plays, frame.run));
     } else {
       setRun(resumed.run);
+      setRunPlays(currentRunPlays(saved.plays, resumed.run));
       setOrder(resumed.order);
     }
     setPhase(frame?.phase ?? "guess");
