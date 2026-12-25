@@ -62,6 +62,7 @@ type Ladder = Base & {
 } & (
   | { measure: "rotten tomatoes score"; method: "peak_quoted_bin"; score_lines?: ScoreLine[]; rows: (Subject & { band_probability: number })[] }
   | { measure: "peak daily youtube views"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
+  | { measure: "government budget balance"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
   | { measure: "revenue"; method: "linear_quartiles"; rows: (Subject & { median: number; logo_url?: string })[] }
 );
 export type Comparison = Podium | Milestones | Ladder | OpeningWeekend | AwardCount | SeasonTotal | FootballWins | CollegeWins;
@@ -308,11 +309,16 @@ function RevenueMark({ url }: { url: string }) {
   );
 }
 
+function gdpShare(value: number) {
+  return `${value.toFixed(Number.isInteger(value) ? 0 : 2).replace("-", "−")}%`;
+}
+
 function LadderChart({ card }: { card: Ladder }) {
   const scores = card.method === "peak_quoted_bin";
-  const format = card.measure === "peak daily youtube views" ? views : dollars;
+  const balances = card.measure === "government budget balance";
+  const format = balances ? gdpShare : card.measure === "peak daily youtube views" ? views : dollars;
   const [showPercent, setShowPercent] = useState(false);
-  const limit = scores ? null : relativeLimit(card.rows);
+  const limit = scores || balances ? null : relativeLimit(card.rows);
   const relative = showPercent && limit !== null;
   const [min, max] = relative ? [-limit, limit] : card.axis;
   const pos = (x: number) => ((x - min) / (max - min)) * 100;
@@ -333,6 +339,7 @@ function LadderChart({ card }: { card: Ladder }) {
           const high = relative && !score ? deviation(row.high, row.median) : row.high;
           const range = score
             ? (row.low === row.high ? `${row.low}%` : `${row.low}–${row.high}%`)
+            : balances ? `${format(low)} to ${format(high)}`
             : relative ? `${signedPercent(low)} to ${signedPercent(high)}`
             : `${format(low)} – ${format(high)}`;
           return (
@@ -410,6 +417,10 @@ function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
   if (card.kind === "opening_weekend") {
     return { Icon: Clapperboard, section: "Movies", title: "Opening weekend box office",
       detail: "Shared ranges only · Settles in " + month.format(new Date(card.period + "-01T00:00:00Z")) };
+  }
+  if (card.measure === "government budget balance") {
+    return { Icon: Landmark, section: "Economy", title: "Government budget balances",
+      detail: `${card.period} estimates as a share of GDP. A larger deficit sits farther left.` };
   }
   if (card.measure === "peak daily youtube views") {
     return { Icon: PlayCircle, section: "Music", title: "Peak daily YouTube views",

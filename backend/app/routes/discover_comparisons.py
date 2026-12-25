@@ -14,6 +14,7 @@ from app.models import FuturesMarket as Market
 from app.models import FuturesOutcome as Outcome
 from app.services import get_db
 from app.utils.discover_award_counts import build_award_counts
+from app.utils.discover_budget_balances import build_budget_balances
 from app.utils.discover_college_wins import build_college_wins
 from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_comparison_marks import add_comparison_marks
@@ -37,6 +38,7 @@ router = APIRouter()
 _MAX_QUOTES = 8192
 _MAX_MILESTONES = 1536
 _MAX_FIELDS = 512
+_MAX_BALANCES = 64
 _MAX_CARDS = 12
 _SHELF_SIZE = 16
 
@@ -52,6 +54,7 @@ def _quotes(
     ranks_only: bool = False,
     milestones_only: bool = False,
     fields_only: bool = False,
+    balances_only: bool = False,
 ):
     # One snapshot. Never limit a parent's outcomes, select a representative
     # group_id or collapse venue contracts that share a canonical market key.
@@ -131,6 +134,14 @@ def _quotes(
             Market.mutually_exclusive.is_(False),
             Market.external_id.regexp_match(FIELD_PATTERN),
         )
+    if balances_only:
+        wanted = and_(
+            Market.source == "kalshi",
+            Market.category == "economics",
+            Market.market_type == "quantity",
+            Market.mutually_exclusive.is_(False),
+            Market.external_id.like("KXGOVBAL-%"),
+        )
     query = (
         select(
             Market.id,
@@ -184,6 +195,8 @@ def _quotes(
             )
         )
         query = query.where(Market.id.in_(viable))
+    if balances_only:
+        return query.limit(_MAX_BALANCES + 1)
     if fields_only:
         return query.limit(_MAX_FIELDS + 1)
     return query.limit((_MAX_MILESTONES if milestones_only else _MAX_QUOTES) + 1)
@@ -304,6 +317,7 @@ def _cards(
     rank_quotes=(),
     milestone_quotes=(),
     field_quotes=(),
+    balance_quotes=(),
 ) -> list[dict]:
     if len(quotes) > _MAX_QUOTES:
         # A partial result could omit a favorite or make a crossed curve look valid.
@@ -391,6 +405,10 @@ def _cards(
                     add_comparison_marks(table, fields, _load_verified_register())
                     ordered.append(table)
                     used.update(table["market_ids"])
+    if balance_quotes and len(balance_quotes) <= _MAX_BALANCES:
+        for card in build_budget_balances(_parents(balance_quotes).values(), as_of=now):
+            if used.isdisjoint(r["market_id"] for r in card["rows"]):
+                ordered.append(card)
     return ordered
 
 
@@ -408,6 +426,7 @@ async def discover_comparisons(
     ranks: bool = False,
     milestones: bool = False,
     fields: bool = False,
+    balances: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -438,6 +457,7 @@ async def discover_comparisons(
     rank_quotes = []
     milestone_quotes = []
     field_quotes = []
+    balance_quotes = []
     if (
         ranks
         and include_college
@@ -451,8 +471,21 @@ async def discover_comparisons(
             extra = await db.execute(_quotes(datetime.now(UTC), milestones_only=True))
             milestone_quotes = extra.mappings().all()
             if fields:
-                matched = await db.execute(_quotes(datetime.now(UTC), fields_only=True))
-                field_quotes = matched.mappings().all()
+                stamp = datetime.now(UTC)
+                query = _quotes(stamp, fields_only=True)
+                if balances:
+                    # Two independently bounded scans in one round trip. A
+                    # truncated ladder batch must never evict an existing table.
+                    budgets = _quotes(stamp, balances_only=True)
+                    query = select(query.subquery()).union_all(
+                        select(budgets.subquery())
+                    )
+                matched = await db.execute(query)
+                for row in matched.mappings().all():
+                    if balances and row["market_type"] == "quantity":
+                        balance_quotes.append(row)
+                    else:
+                        field_quotes.append(row)
     now = datetime.now(UTC)
     cards = _cards(
         quotes,
@@ -460,6 +493,7 @@ async def discover_comparisons(
         rank_quotes=rank_quotes,
         milestone_quotes=milestone_quotes,
         field_quotes=field_quotes,
+        balance_quotes=balance_quotes,
         include_awards=include_awards,
         include_seasons=include_seasons,
         include_football=include_football,

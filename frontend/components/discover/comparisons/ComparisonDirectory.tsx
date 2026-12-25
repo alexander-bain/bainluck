@@ -12,6 +12,7 @@ function title(card: Comparison) {
     case "podium": return card.title;
     case "opening_weekend": return "Opening weekend · " + month.format(new Date(card.period + "-01T00:00:00Z"));
     case "shared_ladder":
+      if (card.measure === "government budget balance") return "Government budget balances · " + card.period + " · % of GDP";
       if (card.measure === "revenue") return "Quarterly revenue · " + card.period.toUpperCase();
       if (card.measure === "rotten tomatoes score") {
         return "Rotten Tomatoes · " + month.format(new Date(card.period + "-01T00:00:00Z"));
