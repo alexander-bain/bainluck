@@ -28,6 +28,7 @@ from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
 router = APIRouter()
 _MAX_QUOTES = 8192
 _MAX_CARDS = 12
+_SHELF_SIZE = 16
 
 
 def _quotes(
@@ -299,9 +300,13 @@ def _cards(
         card["oldest_quote"] = min(stamps).isoformat() if all(stamps) else None
     for family in families:
         family.sort(key=lambda c: c["expires_at"])
-    cards = [card for batch in zip_longest(*families) for card in batch if card][
-        :_MAX_CARDS
-    ]
+    # The current shelf has 12 general places plus two season totals and
+    # one table each for football and college. Append already eligible
+    # comparisons in vacant sports places. Preserve older clients' limits.
+    limit = _MAX_CARDS
+    if include_awards and include_seasons and include_football and include_college:
+        limit = _SHELF_SIZE - len(seasons) - len(football) - len(college)
+    cards = [card for batch in zip_longest(*families) for card in batch if card][:limit]
     # Keep the existing order and space the sports cards three comparisons apart.
     return (
         cards[:3] + seasons + cards[3:6] + football + cards[6:9] + college + cards[9:]
