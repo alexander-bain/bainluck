@@ -1,0 +1,167 @@
+{
+ "markets": 1579,
+ "markets_tied_any": 795,
+ "markets_tied_sure": 678,
+ "share_tied_any": 0.5035,
+ "share_tied_sure": 0.4294,
+ "entities_linked": 1467,
+ "entities_linked_sure": 1193,
+ "entities_unresolved_candidates": 1121,
+ "unresolved_never_searched": 0,
+ "distinct_candidate_names": 2582,
+ "names_searched": 2582,
+ "kinds_linked": {
+  "team": 94,
+  "person": 1140,
+  "organisation": 66,
+  "place": 40,
+  "creative_work": 126,
+  "event_concept": 1
+ },
+ "kinds_linked_sure": {
+  "person": 985,
+  "organisation": 38,
+  "place": 21,
+  "team": 72,
+  "creative_work": 77
+ },
+ "market_entity_links": 2854,
+ "market_entity_links_sure": 2320,
+ "by_category": {
+  "politics": {
+   "markets": 490,
+   "tied": 217,
+   "share": 0.443
+  },
+  "entertainment": {
+   "markets": 302,
+   "tied": 199,
+   "share": 0.659
+  },
+  "economics": {
+   "markets": 183,
+   "tied": 51,
+   "share": 0.279
+  },
+  "basketball": {
+   "markets": 149,
+   "tied": 91,
+   "share": 0.611
+  },
+  "soccer": {
+   "markets": 106,
+   "tied": 78,
+   "share": 0.736
+  },
+  "football": {
+   "markets": 103,
+   "tied": 55,
+   "share": 0.534
+  },
+  "tech": {
+   "markets": 59,
+   "tied": 22,
+   "share": 0.373
+  },
+  "hockey": {
+   "markets": 58,
+   "tied": 22,
+   "share": 0.379
+  },
+  "esports": {
+   "markets": 33,
+   "tied": 9,
+   "share": 0.273
+  },
+  "mma": {
+   "markets": 23,
+   "tied": 16,
+   "share": 0.696
+  },
+  "geopolitics": {
+   "markets": 16,
+   "tied": 8,
+   "share": 0.5
+  },
+  "weather": {
+   "markets": 14,
+   "tied": 6,
+   "share": 0.429
+  },
+  "golf": {
+   "markets": 12,
+   "tied": 11,
+   "share": 0.917
+  },
+  "crypto": {
+   "markets": 5,
+   "tied": 0,
+   "share": 0.0
+  },
+  "pickleball": {
+   "markets": 4,
+   "tied": 0,
+   "share": 0.0
+  },
+  "legal": {
+   "markets": 3,
+   "tied": 3,
+   "share": 1.0
+  },
+  "tennis": {
+   "markets": 3,
+   "tied": 0,
+   "share": 0.0
+  },
+  "motorsports": {
+   "markets": 3,
+   "tied": 2,
+   "share": 0.667
+  },
+  "chess": {
+   "markets": 2,
+   "tied": 0,
+   "share": 0.0
+  },
+  "darts": {
+   "markets": 2,
+   "tied": 2,
+   "share": 1.0
+  },
+  "lacrosse": {
+   "markets": 2,
+   "tied": 2,
+   "share": 1.0
+  },
+  "olympics": {
+   "markets": 2,
+   "tied": 0,
+   "share": 0.0
+  },
+  "auto": {
+   "markets": 1,
+   "tied": 0,
+   "share": 0.0
+  },
+  "health": {
+   "markets": 1,
+   "tied": 0,
+   "share": 0.0
+  },
+  "energy": {
+   "markets": 1,
+   "tied": 0,
+   "share": 0.0
+  },
+  "rugby": {
+   "markets": 1,
+   "tied": 0,
+   "share": 0.0
+  },
+  "cricket": {
+   "markets": 1,
+   "tied": 1,
+   "share": 1.0
+  }
+ }
+}
