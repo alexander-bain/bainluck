@@ -444,6 +444,34 @@ def plan_gets(vid: str, locale_id: str, app_id: str) -> list[str]:
     ]
 
 
+def find_reusable_submission(
+    client: Client, submissions: list[dict]
+) -> tuple[bool, str | None, str]:
+    non_terminal = [
+        s
+        for s in submissions
+        if s.get("attributes", {}).get("state") not in TERMINAL_SUBMISSIONS
+    ]
+    if not non_terminal:
+        return True, None, "no unfinished review submission"
+    if len(non_terminal) == 1:
+        cand = non_terminal[0]
+        attrs = cand.get("attributes", {})
+        if (
+            attrs.get("state") == "READY_FOR_REVIEW"
+            and not attrs.get("submittedDate")
+            and cand.get("id")
+        ):
+            items = client.pages(f"/reviewSubmissions/{cand['id']}/items")["data"]
+            if not items:
+                return (
+                    True,
+                    cand["id"],
+                    f"reusing empty draft review submission {cand['id']}",
+                )
+    return False, None, "no unfinished review submission"
+
+
 def execute(client: Client, args, stream=sys.stdin) -> str:
     ready = readiness()
     if args.build and not re.fullmatch(r"\d+(?:\.\d+){0,2}", args.build):
@@ -474,6 +502,7 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
         f"/apps/{app_id}/reviewSubmissions?filter[platform]=IOS&limit=200"
     )
     submissions = client.pages(submissions_path)["data"]
+    subs_ok, reusable_sid, subs_detail = find_reusable_submission(client, submissions)
     build = None
     if args.build:
         builds = client.pages(
@@ -517,9 +546,14 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
     print(
         "Readiness gate before writes, then again on actual target before review submission."
     )
-    print(
-        "POST /reviewSubmissions; POST /reviewSubmissionItems; PATCH /reviewSubmissions/<submission-id>: submitted=true"
-    )
+    if reusable_sid:
+        print(
+            f"Reuse empty draft /reviewSubmissions/{reusable_sid}; POST /reviewSubmissionItems; PATCH /reviewSubmissions/{reusable_sid}: submitted=true"
+        )
+    else:
+        print(
+            "POST /reviewSubmissions; POST /reviewSubmissionItems; PATCH /reviewSubmissions/<submission-id>: submitted=true"
+        )
     print(
         "GETs after confirmation / writes (pagination links are followed and printed):"
     )
@@ -549,16 +583,7 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
                 "target is still editable",
             )
         )
-    preflight.append(
-        (
-            "review submissions",
-            all(
-                s["attributes"].get("state") in TERMINAL_SUBMISSIONS
-                for s in submissions
-            ),
-            "no unfinished review submission",
-        )
-    )
+    preflight.append(("review submissions", subs_ok, subs_detail))
     require_pass(
         preflight
     )  # No Apple mutation or confirmation prompt before this passes.
@@ -776,18 +801,23 @@ def execute(client: Client, args, stream=sys.stdin) -> str:
         raise Refusal("target build changed before review submission")
     if client.pages(submissions_path)["data"] != submissions:
         raise Refusal("review submissions changed; refusing a duplicate")
-    submission = client.request(
-        "POST",
-        "/reviewSubmissions",
-        {
-            "data": {
-                "type": "reviewSubmissions",
-                "attributes": {"platform": "IOS"},
-                "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
-            }
-        },
-    )
-    sid = identity(submission, "reviewSubmissions")
+    if reusable_sid:
+        if client.pages(f"/reviewSubmissions/{reusable_sid}/items")["data"]:
+            raise Refusal("draft review submission gained items; refusing to reuse")
+        sid = reusable_sid
+    else:
+        submission = client.request(
+            "POST",
+            "/reviewSubmissions",
+            {
+                "data": {
+                    "type": "reviewSubmissions",
+                    "attributes": {"platform": "IOS"},
+                    "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
+                }
+            },
+        )
+        sid = identity(submission, "reviewSubmissions")
     item = client.request(
         "POST",
         "/reviewSubmissionItems",
@@ -915,6 +945,7 @@ def self_check() -> int:
             self.clip_experiences = {}
             self.news, self.notes = {}, {}
             self.submissions = []
+            self.submission_items = {}
             self.contact = dict(
                 contactFirstName="A",
                 contactLastName="B",
@@ -1000,13 +1031,18 @@ def self_check() -> int:
                     ]
                     return Response({"data": self.submissions[0]}, 201)
                 if path == "/reviewSubmissionItems":
+                    sub_id = data["relationships"]["reviewSubmission"]["data"]["id"]
+                    self.submission_items.setdefault(sub_id, []).append(data)
                     return Response({"data": {**data, "id": "item"}}, 201)
-                if path == "/reviewSubmissions/submission":
-                    self.submissions[0]["attributes"] = {
+                if path.startswith("/reviewSubmissions/"):
+                    sub_id = path.split("/")[2]
+                    target_sub = next(s for s in self.submissions if s["id"] == sub_id)
+                    target_sub["attributes"] = {
+                        **target_sub["attributes"],
                         "state": "WAITING_FOR_REVIEW",
                         "submittedDate": "2026-11-03T20:00:00Z",
                     }
-                    return Response({"data": self.submissions[0]})
+                    return Response({"data": target_sub})
                 raise AssertionError((method, path))
             if path == "/apps":
                 return Response({"data": [{"type": "apps", "id": "app"}]})
@@ -1185,8 +1221,15 @@ def self_check() -> int:
                 return Response(
                     {"data": {"attributes": {"whatsNew": self.news.get(lid)}}}
                 )
-            if path == "/reviewSubmissions/submission":
-                return Response({"data": self.submissions[0]})
+            if path.startswith("/reviewSubmissions/") and path.endswith("/items"):
+                sub_id = path.split("/")[2]
+                return Response(
+                    {"data": copy.deepcopy(self.submission_items.get(sub_id, []))}
+                )
+            if path.startswith("/reviewSubmissions/"):
+                sub_id = path.split("/")[2]
+                match = next(s for s in self.submissions if s["id"] == sub_id)
+                return Response({"data": match})
             raise AssertionError((method, path))
 
     class Terminal(io.StringIO):
@@ -1414,6 +1457,40 @@ def self_check() -> int:
             self.assertEqual(
                 apple.submissions[0]["attributes"]["state"], "WAITING_FOR_REVIEW"
             )
+
+        def test_reuses_single_empty_ready_for_review_draft_submission(self):
+            draft = {
+                "id": "draft-sub-1",
+                "type": "reviewSubmissions",
+                "attributes": {"state": "READY_FOR_REVIEW", "submittedDate": None},
+            }
+            dry_apple = Apple()
+            dry_apple.submissions = [copy.deepcopy(draft)]
+            _, dry_out = self.run_flow(dry_apple, submit=False)
+            self.assertIn("Reuse empty draft /reviewSubmissions/draft-sub-1", dry_out)
+            self.assertTrue(all(m == "GET" for m, _, _ in dry_apple.calls))
+
+            apple = Apple()
+            apple.submissions = [copy.deepcopy(draft)]
+            result, _ = self.run_flow(apple, submit=True)
+            self.assertEqual(result, "1.0.6")
+            self.assertFalse(
+                any(
+                    m == "POST" and p == "/reviewSubmissions" for m, p, _ in apple.calls
+                )
+            )
+            self.assertEqual(
+                apple.submissions[0]["attributes"]["state"], "WAITING_FOR_REVIEW"
+            )
+            self.assertEqual(len(apple.submission_items["draft-sub-1"]), 1)
+
+            nonempty_apple = Apple()
+            nonempty_apple.submissions = [copy.deepcopy(draft)]
+            nonempty_apple.submission_items["draft-sub-1"] = [{"id": "existing-item"}]
+            with self.assertRaises(Refusal):
+                self.run_flow(nonempty_apple, submit=True)
+            self.assertFalse(nonempty_apple.confirmed)
+            self.assertTrue(all(m == "GET" for m, _, _ in nonempty_apple.calls))
 
         def test_manual_release_on_new_version_and_dry_run(self):
             dry_apple = Apple()
