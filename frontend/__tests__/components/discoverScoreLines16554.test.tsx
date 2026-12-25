@@ -41,7 +41,8 @@ function movies(): Extract<Comparison, { measure: "rotten tomatoes score" }> {
     rows, axis: [0, 100], period: "2030-01", oldest_quote: null,
     expires_at: new Date(Date.now() + 30000).toISOString(),
     score_lines: [70, 80].map((minimum, i) => ({
-      minimum, expires_at: new Date(Date.now() + (i + 1) * 1000).toISOString(),
+      minimum, oldest_quote: new Date(Date.now() - 3600000).toISOString(),
+      expires_at: new Date(Date.now() + (i + 1) * 1000).toISOString(),
       prices: rows.map((r, j) => ({
         market_id: r.market_id, outcome_id: r.market_id + minimum,
         probability: (i ? [.48, .29, .003] : [.81, .62, .333])[j],
@@ -75,7 +76,9 @@ it("compares one cutoff without swapping links or rounding a tiny chance to zero
   expect(Array.from(host.querySelectorAll("option"), o => o.textContent)).toEqual([
     "Most likely score ranges", "Score of 70% or higher", "Score of 80% or higher",
   ]);
+  expect(host.querySelector("footer")?.textContent).toBe("Update time unavailable");
   await choose("80");
+  expect(host.querySelector("footer")?.textContent).toContain("Oldest update ·");
   expect(host.querySelector("ul")?.getAttribute("aria-label")).toContain("80% or higher");
   expect(Array.from(host.querySelectorAll("li a"), a => [
     a.getAttribute("href"), a.querySelector("strong")?.textContent,
@@ -86,6 +89,7 @@ it("compares one cutoff without swapping links or rounding a tiny chance to zero
     ["/futures/3", "<1%", expect.closeTo(0.3, 6)],
   ]);
   await choose("");
+  expect(host.querySelector("footer")?.textContent).toBe("Update time unavailable");
   expect(host.querySelectorAll(".range")).toHaveLength(3);
   expect(global.fetch).toHaveBeenCalledTimes(1);
 });

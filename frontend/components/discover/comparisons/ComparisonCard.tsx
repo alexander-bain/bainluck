@@ -234,11 +234,31 @@ function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
     detail: card.period.toUpperCase() + " · Estimated in US dollars" };
 }
 
+function renderFooter(stamp: string | null) {
+  const oldest = stamp ? new Date(stamp) : null;
+  return (
+    <footer>
+      {oldest && Number.isFinite(oldest.getTime())
+        ? `Oldest update · ${readerStamp(oldest)}`
+        : "Update time unavailable"}
+    </footer>
+  );
+}
+
 export function ComparisonCard({ card }: { card: Comparison }) {
   if (card.kind === "award_count") return <AwardCountCard card={card} />;
   if (card.kind === "season_total") return <SeasonTotalsCard card={card} />;
   const { Icon, section, title, detail } = heading(card);
-  const oldest = card.oldest_quote ? new Date(card.oldest_quote) : null;
+  const content = (
+    <>
+      {card.kind === "podium" ? <RankTable card={card} />
+        : card.kind === "opening_weekend" ? <WeekendTable card={card} />
+        : card.kind === "college_wins" ? <CollegeWinsChart card={card} />
+        : card.kind === "football_wins" ? <FootballWinsTable card={card} />
+        : <LadderChart card={card} />}
+      {renderFooter(card.oldest_quote)}
+    </>
+  );
   return (
     <article className={styles.card} aria-label={title}>
       <div className={styles.caption}>
@@ -247,20 +267,11 @@ export function ComparisonCard({ card }: { card: Comparison }) {
       </div>
       <h3>{title}</h3>
       <p className={styles.detail}>{detail}</p>
-      {card.kind === "podium" ? <RankTable card={card} />
-        : card.kind === "opening_weekend" ? <WeekendTable card={card} />
-        : card.kind === "college_wins" ? <CollegeWinsChart card={card} />
-        : card.kind === "football_wins" ? <FootballWinsTable card={card} />
-        : card.method === "peak_quoted_bin" && card.score_lines?.length ? (
-          <ScoreLines rows={card.rows} lines={card.score_lines}>
-            <LadderChart card={card} />
-          </ScoreLines>
-        ) : <LadderChart card={card} />}
-      <footer>
-        {oldest && Number.isFinite(oldest.getTime())
-          ? `Oldest update · ${readerStamp(oldest)}`
-          : "Update time unavailable"}
-      </footer>
+      {card.kind === "shared_ladder" && card.method === "peak_quoted_bin" && card.score_lines?.length ? (
+        <ScoreLines rows={card.rows} lines={card.score_lines} renderFooter={renderFooter}>
+          {content}
+        </ScoreLines>
+      ) : content}
     </article>
   );
 }

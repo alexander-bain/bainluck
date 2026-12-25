@@ -8,14 +8,16 @@ import controls from "./scoreLines.module.css";
 export type ScoreLine = {
   minimum: number;
   expires_at: string;
+  oldest_quote: string;
   prices: { market_id: string; outcome_id: string; probability: number }[];
 };
 
 type Film = { name: string; market_id: string };
 
-export function ScoreLines({ rows, lines, children }: {
+export function ScoreLines({ rows, lines, renderFooter, children }: {
   rows: Film[];
   lines: ScoreLine[];
+  renderFooter: (stamp: string) => ReactNode;
   children: ReactNode;
 }) {
   const [choice, setChoice] = useState("");
@@ -65,6 +67,7 @@ export function ScoreLines({ rows, lines, children }: {
             })}
           </ul>
           <div className={styles.axis} aria-hidden><span>0%</span><span>50%</span><span>100%</span></div>
+          {renderFooter(selected.oldest_quote)}
         </>
       )}
     </>

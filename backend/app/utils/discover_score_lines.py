@@ -74,6 +74,7 @@ def shared_score_lines(
         lines.append(
             {
                 "minimum": minimum,
+                "oldest_quote": oldest.isoformat(),
                 "expires_at": min(
                     instant(card["expires_at"]), oldest + timedelta(days=1)
                 ).isoformat(),

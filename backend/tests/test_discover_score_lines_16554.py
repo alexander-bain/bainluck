@@ -45,11 +45,15 @@ def quotes(now):
 
 def test_exact_prices_follow_market_links_in_every_order(now):
     rows = list(quotes(now))
+    rows[0]["last_updated"] = now - timedelta(hours=7)
     (card,) = _cards(rows, now)
+    assert card["oldest_quote"] == rows[0]["last_updated"].isoformat()
     lines = card["score_lines"]
     assert [line["minimum"] for line in lines] == [60, 80, 90]
     for line in lines:
-        assert line["expires_at"] == (now + timedelta(hours=21)).isoformat()
+        oldest = now - timedelta(hours=7 if line["minimum"] == 60 else 3)
+        assert line["oldest_quote"] == oldest.isoformat()
+        assert line["expires_at"] == (oldest + timedelta(days=1)).isoformat()
         for subject, p in zip(card["rows"], line["prices"], strict=True):
             src = next(r for r in rows if str(r["outcome_id"]) == p["outcome_id"])
             assert p["market_id"] == subject["market_id"] == str(src["id"])
