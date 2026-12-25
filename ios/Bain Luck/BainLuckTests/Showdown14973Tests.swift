@@ -145,7 +145,7 @@ final class Showdown14973Tests: XCTestCase {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let smallBank = makeBank(count: 6)
+        let smallBank = makeBank(count: 4)
         let vm = ShowdownViewModel14973(
             cardsFetcher: {
                 RodeoCardsResponse14919(

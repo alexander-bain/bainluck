@@ -2904,7 +2904,8 @@ struct DiscoverView: View {
                 // exist, keep fetching for fresh content (the card grid can't
                 // drive pagination when it renders zero rows); otherwise show
                 // the quiet, VoiceOver-labeled caught-up state with a refresh.
-                if grouped.isEmpty, !vm.items.isEmpty {
+                // A reader who hid every sport gets no cards at all, and lands here too (#14346).
+                if grouped.isEmpty, !vm.items.isEmpty || vm.everyCardIsHidden14346 {
                     if vm.error != nil {
                         // Pagination stalled or failed while cards exist but none
                         // are eligible (C26 P2): offer an explicit retry rather
@@ -2950,7 +2951,9 @@ struct DiscoverView: View {
                         // so this branch no longer pairs it with a separate button.
                         NativeFeedEndCard(
                             onRefresh: { Task { await refreshFeed(returningToTopWith: feedProxy) } },
-                            phase: footerRefreshPhase
+                            phase: footerRefreshPhase,
+                            hiddenSportsNotice: vm.hiddenSportsNotice,
+                            onReviewInterests: { openYourInterests14346() }
                         )
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal)
@@ -2988,7 +2991,9 @@ struct DiscoverView: View {
                         // now the guard rather than the only defence.)
                         NativeFeedEndCard(
                             onRefresh: { Task { await refreshFeed(returningToTopWith: feedProxy) } },
-                            phase: footerRefreshPhase
+                            phase: footerRefreshPhase,
+                            hiddenSportsNotice: vm.hiddenSportsNotice,
+                            onReviewInterests: { openYourInterests14346() }
                         )
                             .padding(.horizontal)
                             .padding(.bottom, 24)
@@ -3004,7 +3009,9 @@ struct DiscoverView: View {
                         // else on this half of the page does.
                         NativeFeedEndCard(
                             onRefresh: { Task { await refreshFeed(returningToTopWith: feedProxy) } },
-                            phase: footerRefreshPhase
+                            phase: footerRefreshPhase,
+                            hiddenSportsNotice: vm.hiddenSportsNotice,
+                            onReviewInterests: { openYourInterests14346() }
                         )
                             .padding(.horizontal)
                             .padding(.bottom, 24)
@@ -4103,6 +4110,11 @@ struct DiscoverView: View {
             userId: authManager.user.map { String($0.id) },
             isLoading: authManager.isLoading
         )
+    }
+
+    /// #14346: from the end card to the four choices, where a hidden sport can come back.
+    private func openYourInterests14346() {
+        navigationPath.append(Route.preferences)
     }
 
     private func inviteSignInForFeedback() {

@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useReducer, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, List } from "lucide-react";
 import useSWR from "swr";
 import { API_URL } from "@/lib/api";
 import { ComparisonCard, comparisonId, type Comparison } from "./ComparisonCard";
+import { ComparisonDirectory } from "./ComparisonDirectory";
+import directory from "./comparisonDirectory.module.css";
 import styles from "./comparisons.module.css";
 
 const path = "/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1&college=1";
@@ -61,6 +63,7 @@ export default function ComparisonShelf({ preview }: { preview: boolean }) {
 }
 
 function Rail({ cards }: { cards: Comparison[] }) {
+  const dialog = useRef<HTMLDialogElement>(null);
   const rail = useRef<HTMLDivElement>(null);
   const [[start, end], setRange] = useState([1, 1]);
   useEffect(() => {
@@ -90,11 +93,30 @@ function Rail({ cards }: { cards: Comparison[] }) {
     if (target) node.scrollTo({ left: target.offsetLeft });
   }
 
+  function jump(index: number) {
+    const node = rail.current;
+    const card = node?.children[index] as HTMLElement | undefined;
+    if (!node || !card) return;
+    dialog.current?.close();
+    node.scrollTo({ left: card.offsetLeft, behavior: "instant" });
+    // Announce the chosen card. Tab continues to its first control or market.
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+  }
+
+  const visible = start === end ? start : `${start}–${end}`;
+  const range = `${visible} of ${cards.length}`;
   return (
     <section className={styles.shelf} aria-label="Compare markets">
       <div className={styles.controls}>
         <h2>Side by side</h2>
-        <span aria-live="polite">{start === end ? start : `${start}–${end}`} of {cards.length}</span>
+        {cards.length > 1 ? (
+          <button type="button" className={directory.browse} aria-haspopup="dialog"
+            aria-label={`Browse comparisons, ${range}`} onClick={() => dialog.current?.showModal()}>
+            <List size={16} aria-hidden />
+            <span aria-live="polite">{range}</span>
+          </button>
+        ) : <span>{range}</span>}
         <button type="button" disabled={start <= 1} aria-label="Previous comparison" onClick={() => step(-1)}>
           <ChevronLeft size={18} />
         </button>
@@ -105,6 +127,12 @@ function Rail({ cards }: { cards: Comparison[] }) {
       <div className={styles.rail} ref={rail}>
         {cards.map(card => <ComparisonCard key={comparisonId(card)} card={card} />)}
       </div>
+      {cards.length > 1 && (
+        <dialog ref={dialog} className={directory.panel} aria-label="All comparisons">
+          <ComparisonDirectory cards={cards} start={start} end={end}
+            onChoose={jump} onClose={() => dialog.current?.close()} />
+        </dialog>
+      )}
     </section>
   );
 }
