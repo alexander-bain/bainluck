@@ -62,7 +62,6 @@ from app.utils.guess_rodeo_rules import (
     writer_context_requirement_faults,
 )
 from app.utils.guess_sheet_v3_pairings import (
-    DAILY_MAX_TWO_MARKET_CARDS,
     validate_sheet_v3_pair_card,
 )
 from app.utils.guess_sheet_v3_rules import daily_writer_sheet_v3_faults
@@ -6328,19 +6327,13 @@ async def write_guess_daily_day(
     approved_pairs: Optional[frozenset[tuple[int, int]] | set[tuple[int, int]]] = None,
     max_daily_pairs: Optional[int] = None,
     enforce_pairing_groups: bool = False,
+    require_owner_pair_approval: bool = False,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
-    from app.utils.live_taste_model import is_live_taste_scoring_enabled
-
-    taste_scoring_live = is_live_taste_scoring_enabled()
     ranking_approved_pairs = frozenset(approved_pairs) if approved_pairs else None
-    validation_approved_pairs = None if taste_scoring_live else approved_pairs
-    effective_enforce_pairing_groups = bool(enforce_pairing_groups or taste_scoring_live)
-    effective_max_daily_pairs = (
-        DAILY_MAX_TWO_MARKET_CARDS
-        if (max_daily_pairs is None and taste_scoring_live)
-        else max_daily_pairs
-    )
+    validation_approved_pairs = approved_pairs if require_owner_pair_approval else None
+    effective_enforce_pairing_groups = enforce_pairing_groups
+    effective_max_daily_pairs = max_daily_pairs
     call_day_early = today or reference_time.date()
     resolved_writer_model = resolve_model(
         WRITER_TASK_NAME, today=call_day_early, model_override=model_override

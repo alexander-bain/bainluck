@@ -570,7 +570,8 @@ def test_choose_messages_filters_non_g1_g8_pairs_when_enforce_pairing_groups_tru
 
 
 @pytest.mark.asyncio
-async def test_taste_enabled_allows_one_g1_g8_two_market_versus_without_manual_approval(monkeypatch):
+@pytest.mark.parametrize("taste_flag", [False, True])
+async def test_amended_839a_policy_decoupled_from_taste_flag(monkeypatch, taste_flag):
     from types import SimpleNamespace
     from tests.test_guess_daily_writer_14482 import _market_details_for_sample, _sample_written_cards
 
@@ -580,9 +581,6 @@ async def test_taste_enabled_allows_one_g1_g8_two_market_versus_without_manual_a
     details = _market_details_for_sample(now)
     cards = _sample_written_cards()
 
-    # Replace the first two-market versus card with a G2 parallel pair (no owner grade),
-    # add an unrelated two-market pair (must be rejected as pair_no_valid_relation),
-    # and replace the second versus card with a single-market multi-contender versus card.
     details[810001] = {
         "id": 810001,
         "name": "Chicago teams win 1+ championships before July 2026?",
@@ -679,10 +677,14 @@ async def test_taste_enabled_allows_one_g1_g8_two_market_versus_without_manual_a
             "o": [[o["name"], o.get("rendered_percent", round(o["probability"] * 100))] for o in det["outcomes"]],
         }
 
-    candidates = []
-    for mid, det in details.items():
-        candidates.append(_cand_from_detail(mid, det, "Sports" if mid in (810001, 810002) else ("Stars" if mid == 810005 else "Odd stuff")))
-
+    candidates = [
+        _cand_from_detail(
+            mid,
+            det,
+            "Sports" if mid in (810001, 810002) else ("Stars" if mid == 810005 else "Odd stuff"),
+        )
+        for mid, det in details.items()
+    ]
     fixed_plan = {
         "easy": [{"kind": c["kind"], "market_id": c["source"]["market_id"]} for c in easy_cards if c["kind"] == "side"]
         + [
@@ -716,8 +718,14 @@ async def test_taste_enabled_allows_one_g1_g8_two_market_versus_without_manual_a
     monkeypatch.setattr(writer, "_run_second_look_check", lambda cards_in, **_kw: ({i: (None, "") for i in range(len(cards_in))}, (10, 10, 0.0), None))
     monkeypatch.setattr(writer, "_run_day_subject_overlap_check", lambda *_a, **_kw: ([], (10, 10, 0.0), None))
 
-    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
-    entry_on, metrics_on = await writer.write_guess_daily_day(
+    if taste_flag:
+        monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
+    else:
+        monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
+
+    # Under amended 839: A (require_owner_pair_approval=False), behavior is identical
+    # whether LIVE_TASTE_SCORING_ENABLED is on or off.
+    entry, metrics = await writer.write_guess_daily_day(
         target_day=date(2024, 6, 2),
         candidates=candidates,
         market_details=details,
@@ -727,28 +735,76 @@ async def test_taste_enabled_allows_one_g1_g8_two_market_versus_without_manual_a
         second_look_client=object(),
         fixed_plan=fixed_plan,
         approved_pairs=frozenset(),
+        max_daily_pairs=1,
         enforce_pairing_groups=True,
+        require_owner_pair_approval=False,
     )
-    assert entry_on is not None, f"expected staged entry, got metrics={metrics_on}"
-    assert metrics_on["rejections"].get("pair_not_owner_approved", 0) == 0
-    assert metrics_on["rejections"].get("pair_no_valid_relation", 0) >= 1
-    primaries = [c for sk in ("easy", "medium", "hard") for c in entry_on["step_cards"][sk]]
+    assert entry is not None, f"expected staged entry, got metrics={metrics}"
+    assert metrics["rejections"].get("pair_not_owner_approved", 0) == 0
+    assert metrics["rejections"].get("pair_no_valid_relation", 0) >= 1
+    primaries = [c for sk in ("easy", "medium", "hard") for c in entry["step_cards"][sk]]
     assert len(primaries) == 15
     assert sum(1 for c in primaries if c["kind"] == "versus") >= 1
     assert sum(1 for c in primaries if writer._cross_market_pair_ids(c) is not None) <= 1
 
-    # When LIVE_TASTE_SCORING_ENABLED is off, unapproved two-market pairs remain blocked by R17.
-    monkeypatch.delenv("LIVE_TASTE_SCORING_ENABLED", raising=False)
-    off_reasons: list[str] = []
-    assert not writer.validate_written_card(
-        g2_pair,
-        expected_step="easy",
+    # When require_owner_pair_approval=True, an ungraded pair is STILL refused
+    # even when LIVE_TASTE_SCORING_ENABLED=1.
+    monkeypatch.setenv("LIVE_TASTE_SCORING_ENABLED", "1")
+    _entry_strict, metrics_strict = await writer.write_guess_daily_day(
+        target_day=date(2024, 6, 2),
+        candidates=candidates,
         market_details=details,
-        reference_time=now,
-        day_seed="2024-06-02",
         played_fps=set(),
+        reference_time=now,
+        client=object(),
+        second_look_client=object(),
+        fixed_plan=fixed_plan,
         approved_pairs=frozenset(),
+        max_daily_pairs=1,
         enforce_pairing_groups=True,
-        reasons_out=off_reasons,
+        require_owner_pair_approval=True,
     )
-    assert off_reasons == ["pair_not_owner_approved"]
+    assert metrics_strict["rejections"].get("pair_not_owner_approved", 0) >= 1
+
+
+def test_parallel_stop_words_ignore_will_and_does():
+    from app.utils.guess_sheet_v3_pairings import validate_sheet_v3_pair_card
+
+    tmpl = {
+        "kind": "versus",
+        "prompt": "Which is more likely?",
+        "short": "Disney vs Fed",
+        "context": "",
+        "options": [
+            {"market_id": 1, "outcome_name": "Yes", "label": "Will Disney open a new park?", "short": "Disney"},
+            {"market_id": 2, "outcome_name": "Yes", "label": "Will Federal Reserve cut rates?", "short": "Fed"},
+        ],
+    }
+    details = {
+        1: {"id": 1, "name": "Will Disney open a new park?"},
+        2: {"id": 2, "name": "Will Federal Reserve cut rates?"},
+    }
+    group, faults = validate_sheet_v3_pair_card(
+        tmpl,
+        market_details=details,
+        approved_pairs=None,
+        enforce_relation_classification=True,
+    )
+    assert group is None
+    assert "pair_no_valid_relation" in faults
+
+    tmpl_does = {
+        **tmpl,
+        "options": [
+            {"market_id": 1, "outcome_name": "Yes", "label": "Does Disney open a park?", "short": "Disney"},
+            {"market_id": 2, "outcome_name": "Yes", "label": "Does Fed cut rates?", "short": "Fed"},
+        ],
+    }
+    group_d, faults_d = validate_sheet_v3_pair_card(
+        tmpl_does,
+        market_details=details,
+        approved_pairs=None,
+        enforce_relation_classification=True,
+    )
+    assert group_d is None
+    assert "pair_no_valid_relation" in faults_d

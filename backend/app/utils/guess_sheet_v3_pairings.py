@@ -6,9 +6,12 @@ Pure stdlib module (no database, network, LLM, or app imports) implementing:
   evidence is refused, and any pair fitting none of G1..G8 is refused).
 - Side-by-side market rule comparison (deadlines, tie rules, proof standards) so
   any hidden asymmetry between choices is refused.
-- Ruling 839 A pair constraints: exact owner ``Great`` grade on the unordered
-  market pair (never inferred from two singles), Daily limit of at most 1
-  two-market card per set, and independent side-by-side reveal values.
+- Ruling 839 A pair constraints (amended Dec 24, #16553, #12538): Daily allows
+  at most 1 two-market card per set passing G1..G8 comparability + field-difference
+  rules (with owner ``Great`` grades in "Fun pairings" ranked first, and optional
+  R17 exact owner ``Great`` grade enforcement whenever ``approved_pairs`` is
+  supplied to ``validate_sheet_v3_pair_card``), plus independent side-by-side
+  reveal values.
 """
 
 from __future__ import annotations
@@ -416,7 +419,7 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
     return None
 
 
-_PARALLEL_STOP_WORDS = frozenset({"the", "and", "for", "not", "are", "was", "has", "can", "its", "more", "than"})
+_PARALLEL_STOP_WORDS = frozenset({"the", "and", "for", "not", "are", "was", "has", "can", "its", "more", "than", "will", "does"})
 _RIVAL_OR_SAME_CONTEST_RE = re.compile(
     r"\b(?:both|same|each|parallel|rival(?:s|ry)?|"
     r"same\s+(?:prize|cup|award|trophy|race|contest|title|seat|crown|medal|series))\b",
