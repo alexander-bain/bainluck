@@ -2416,18 +2416,241 @@ describe("#16314 Web Back unconfirmed revision stays visible across Next and Bac
     },
   );
 
-  test("failed request before save (HTTP 500) preserves the earlier confirmed Current answer", async () => {
-    installScenarioFetch(async (body, attempt) => {
-      if (attempt === 2) {
-        return jsonRes({ detail: "Temporary server error" }, 500);
+  test.each([400, 422])(
+    "definite refusal before save (HTTP %i) preserves the earlier confirmed Current answer",
+    async (status) => {
+      installScenarioFetch(async (body, attempt) => {
+        if (attempt === 2) {
+          return jsonRes({ detail: "Invalid revision" }, status);
+        }
+        return okAnswer(body);
+      });
+
+      const { container, unmount } = await mountAndOpen();
+      try {
+        await act(async () => {
+          findChoiceButton(container, "Great").click();
+        });
+        await flushEffects();
+        await act(async () => {
+          (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+
+        // Revision fails with definite 4xx refusal before save
+        await act(async () => {
+          findChoiceButton(container, "Drop").click();
+        });
+        await flushEffects();
+        expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
+        expect(findChoiceButton(container, "Great").textContent).toContain("Current");
+
+        // Navigating Next and Back still shows the confirmed Great answer
+        await act(async () => {
+          (container.querySelector('[data-testid="label-forward-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        await act(async () => {
+          (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
+        expect(container.querySelector('[data-testid="label-revising-banner"]')?.textContent).toContain("Great");
+        expect(findChoiceButton(container, "Great").getAttribute("aria-pressed")).toBe("true");
+        expect(findChoiceButton(container, "Great").textContent).toContain("Current");
+      } finally {
+        await unmount();
       }
+    },
+  );
+
+  test.each([
+    { status: 500, mode: "click" as const, committed: true },
+    { status: 500, mode: "keys" as const, committed: false },
+    { status: 502, mode: "click" as const, committed: true },
+    { status: 502, mode: "keys" as const, committed: true },
+  ])(
+    "ambiguous HTTP $status (committed=$committed) via $mode marks revision unconfirmed across Next and Back",
+    async ({ status, mode, committed }) => {
+      const realSetTimeout = globalThis.setTimeout;
+      jest.spyOn(globalThis, "setTimeout").mockImplementation(((fn: TimerHandler) => {
+        if (typeof fn === "function") fn();
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }) as unknown as typeof setTimeout);
+      const serverState: Record<string, string> = {};
+      let failRevision = false;
+      try {
+        installScenarioFetch(async (body) => {
+          if (failRevision) {
+            if (committed) serverState[body.item_key] = body.answer;
+            return jsonRes({ detail: "Server or gateway fault" }, status);
+          }
+          serverState[body.item_key] = body.answer;
+          return okAnswer(body);
+        });
+
+        const { container, unmount } = await mountAndOpen();
+        try {
+          await act(async () => {
+            if (mode === "keys") pressKey("1");
+            else findChoiceButton(container, "Great").click();
+          });
+          await flushEffects();
+          await act(async () => {
+            if (mode === "keys") pressKey("z");
+            else (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+          });
+          await flushEffects();
+
+          // Revise to Drop -> ambiguous 500/502 (both before and after commit look identical to browser)
+          failRevision = true;
+          await act(async () => {
+            if (mode === "keys") pressKey("5");
+            else findChoiceButton(container, "Drop").click();
+          });
+          await flushEffects(12);
+          expect(serverState["inv-card-1"]).toBe(committed ? "drop" : "great");
+          expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+          expectNoChoiceMarkedCurrent(container);
+
+          // Navigate Next and Back -> unconfirmed warning persists and old choice stays unmarked
+          await act(async () => {
+            (container.querySelector('[data-testid="label-forward-button"]') as HTMLButtonElement).click();
+          });
+          await flushEffects();
+          await act(async () => {
+            if (mode === "keys") pressKey("Backspace");
+            else (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+          });
+          await flushEffects();
+          expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')?.textContent).toContain("Drop");
+          expect(container.querySelector('[data-testid="label-revising-banner"]')).toBeNull();
+          expectNoChoiceMarkedCurrent(container);
+
+          // Retry succeeds -> clears uncertainty and marks Drop as Current
+          failRevision = false;
+          await act(async () => {
+            if (mode === "keys") pressKey("5");
+            else findChoiceButton(container, "Drop").click();
+          });
+          await flushEffects();
+          await act(async () => {
+            if (mode === "keys") pressKey("z");
+            else (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+          });
+          await flushEffects();
+          expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
+          expect(findChoiceButton(container, "Drop").getAttribute("aria-pressed")).toBe("true");
+          expect(findChoiceButton(container, "Drop").textContent).toContain("Current");
+        } finally {
+          await unmount();
+        }
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+      }
+    },
+  );
+
+  test.each([
+    { initialNote: "", editedNote: "New review note", expectedRetryNote: "New review note" },
+    { initialNote: "Old note", editedNote: "Updated note", expectedRetryNote: "Updated note" },
+    { initialNote: "Old note", editedNote: "", expectedRetryNote: null },
+  ])(
+    "retains attempted optional note ($initialNote -> $editedNote) across Next and Back and sends it on retry",
+    async ({ initialNote, editedNote, expectedRetryNote }) => {
+      const calls = installScenarioFetch(async (body, attempt) => {
+        if (attempt === 2) throw new TypeError("Failed to fetch");
+        return okAnswer(body);
+      });
+
+      const { container, unmount } = await mountAndOpen();
+      try {
+        if (initialNote) {
+          await act(async () => {
+            (container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement).click();
+          });
+          await flushEffects(2);
+          await act(async () => {
+            setInputValue(container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement, initialNote);
+          });
+        }
+        await act(async () => {
+          findChoiceButton(container, "Great").click();
+        });
+        await flushEffects();
+        await act(async () => {
+          (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+
+        // Open note if empty, then apply editedNote (including deliberate clearing to "")
+        if (!initialNote) {
+          await act(async () => {
+            (container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement).click();
+          });
+          await flushEffects(2);
+        }
+        await act(async () => {
+          setInputValue(container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement, editedNote);
+        });
+        await act(async () => {
+          findChoiceButton(container, "Drop").click();
+        });
+        await flushEffects();
+        expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+
+        // Navigate Next and Back -> unconfirmed draft note must come back verbatim
+        await act(async () => {
+          (container.querySelector('[data-testid="label-forward-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        await act(async () => {
+          (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+        const noteInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement | null;
+        if (editedNote) {
+          expect(noteInput).not.toBeNull();
+          expect(noteInput!.value).toBe(editedNote);
+        } else {
+          expect(noteInput === null || noteInput.value === "").toBe(true);
+        }
+
+        // Retry sends the exact attempted note (never reverting to empty or old note)
+        await act(async () => {
+          findChoiceButton(container, "Drop").click();
+        });
+        await flushEffects();
+        expect(calls[2]).toMatchObject({
+          item_key: "inv-card-1",
+          answer: "drop",
+          note: expectedRetryNote,
+          revise: true,
+        });
+
+        await act(async () => {
+          (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
+        expect(findChoiceButton(container, "Drop").textContent).toContain("Current");
+      } finally {
+        await unmount();
+      }
+    },
+  );
+
+  test("retains Fix text and reason tag across Next and Back after lost reply and sends both on retry", async () => {
+    const calls = installScenarioFetch(async (body, attempt) => {
+      if (attempt === 2) throw new TypeError("Failed to fetch");
       return okAnswer(body);
     });
 
     const { container, unmount } = await mountAndOpen();
     try {
       await act(async () => {
-        findChoiceButton(container, "Great").click();
+        findChoiceButton(container, "Keep").click();
       });
       await flushEffects();
       await act(async () => {
@@ -2435,15 +2658,32 @@ describe("#16314 Web Back unconfirmed revision stays visible across Next and Bac
       });
       await flushEffects();
 
-      // Revision fails with HTTP 500 before save
+      // Open Fix panel, type Fix text, tap first Fix reason chip -> lost reply
       await act(async () => {
-        findChoiceButton(container, "Drop").click();
+        findChoiceButton(container, "Fix").click();
+      });
+      await flushEffects(2);
+      const fixInput = container.querySelector('input[aria-label="What should change? A few words is enough."]') as HTMLInputElement;
+      expect(fixInput).not.toBeNull();
+      await act(async () => {
+        setInputValue(fixInput, "Clarify dates");
+      });
+      const firstReasonBtn = container.querySelector('[data-testid="label-fix-reasons"] button') as HTMLButtonElement;
+      expect(firstReasonBtn).not.toBeNull();
+      await act(async () => {
+        firstReasonBtn.click();
       });
       await flushEffects();
-      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
-      expect(findChoiceButton(container, "Great").textContent).toContain("Current");
+      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+      const firstAttemptNote = calls[1].note;
+      expect(firstAttemptNote).toContain("Clarify dates");
+      expect(firstAttemptNote).toContain("[");
 
-      // Navigating Next and Back still shows the confirmed Great answer
+      // Exit Fix panel, step Next, step Back -> banner persists; reopen Fix panel -> text & tag restored
+      await act(async () => {
+        findChoiceButton(container, "Back").click();
+      });
+      await flushEffects(2);
       await act(async () => {
         (container.querySelector('[data-testid="label-forward-button"]') as HTMLButtonElement).click();
       });
@@ -2452,50 +2692,86 @@ describe("#16314 Web Back unconfirmed revision stays visible across Next and Bac
         (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
       });
       await flushEffects();
-      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
-      expect(container.querySelector('[data-testid="label-revising-banner"]')?.textContent).toContain("Great");
-      expect(findChoiceButton(container, "Great").getAttribute("aria-pressed")).toBe("true");
-      expect(findChoiceButton(container, "Great").textContent).toContain("Current");
-    } finally {
-      await unmount();
-    }
-  });
+      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')?.textContent).toContain("Fix");
+      expectNoChoiceMarkedCurrent(container);
 
-  test("failed retry (HTTP 500) after a lost reply keeps the revision unconfirmed", async () => {
-    installScenarioFetch(async (body, attempt) => {
-      if (attempt === 2) throw new TypeError("Failed to fetch");
-      if (attempt === 3) return jsonRes({ detail: "Still unavailable" }, 500);
-      return okAnswer(body);
-    });
-
-    const { container, unmount } = await mountAndOpen();
-    try {
       await act(async () => {
-        findChoiceButton(container, "Great").click();
+        findChoiceButton(container, "Fix").click();
+      });
+      await flushEffects(2);
+      const restoredFixInput = container.querySelector('input[aria-label="What should change? A few words is enough."]') as HTMLInputElement;
+      expect(restoredFixInput.value).toBe("Clarify dates");
+
+      // Save Fix retry must send the exact same formatted note (tag + text) and clear uncertainty
+      await act(async () => {
+        findChoiceButton(container, "Save Fix").click();
       });
       await flushEffects();
+      expect(calls[2]).toMatchObject({
+        item_key: "inv-card-1",
+        answer: "fix",
+        note: firstAttemptNote,
+        revise: true,
+      });
+
       await act(async () => {
         (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
       });
       await flushEffects();
-      await act(async () => {
-        findChoiceButton(container, "Drop").click();
-      });
-      await flushEffects();
-      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
-      expectNoChoiceMarkedCurrent(container);
-
-      // Retry fails with HTTP 500: must stay unconfirmed with no Current badge
-      await act(async () => {
-        findChoiceButton(container, "Drop").click();
-      });
-      await flushEffects();
-      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
-      expectNoChoiceMarkedCurrent(container);
+      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
+      expect(findChoiceButton(container, "Fix").textContent).toContain("Current");
     } finally {
       await unmount();
     }
   });
+
+  test.each([422, 500])(
+    "failed retry (HTTP %i) after a lost reply keeps the revision unconfirmed",
+    async (retryStatus) => {
+      const realSetTimeout = globalThis.setTimeout;
+      jest.spyOn(globalThis, "setTimeout").mockImplementation(((fn: TimerHandler) => {
+        if (typeof fn === "function") fn();
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }) as unknown as typeof setTimeout);
+      try {
+        installScenarioFetch(async (body, attempt) => {
+          if (attempt === 2) throw new TypeError("Failed to fetch");
+          if (attempt >= 3) return jsonRes({ detail: "Still unavailable" }, retryStatus);
+          return okAnswer(body);
+        });
+
+        const { container, unmount } = await mountAndOpen();
+        try {
+          await act(async () => {
+            findChoiceButton(container, "Great").click();
+          });
+          await flushEffects();
+          await act(async () => {
+            (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+          });
+          await flushEffects();
+          await act(async () => {
+            findChoiceButton(container, "Drop").click();
+          });
+          await flushEffects();
+          expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+          expectNoChoiceMarkedCurrent(container);
+
+          // Retry fails with 422 or 500: must stay unconfirmed with no Current badge
+          await act(async () => {
+            findChoiceButton(container, "Drop").click();
+          });
+          await flushEffects(12);
+          expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+          expectNoChoiceMarkedCurrent(container);
+        } finally {
+          await unmount();
+        }
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+      }
+    },
+  );
 
   test("normal revision success updates Current cleanly with no unconfirmed banner", async () => {
     installScenarioFetch(async (body) => okAnswer(body));
