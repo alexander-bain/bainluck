@@ -8,6 +8,7 @@ const month = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric"
 
 function title(card: Comparison) {
   switch (card.kind) {
+    case "milestones":
     case "podium": return card.title;
     case "opening_weekend": return "Opening weekend · " + month.format(new Date(card.period + "-01T00:00:00Z"));
     case "shared_ladder":
@@ -76,6 +77,7 @@ export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
       terms.push(rankSection(card));
       if (card.rank_type === "top") terms.push(...card.columns.map(n => "Top " + n));
     }
+    if (card.kind === "milestones") terms.push(card.section, ...card.columns);
     const topic = normalize(terms.join(" ")).split(" ");
     const remaining = words.filter(word => !topic.includes(word));
     const required = remaining.length ? remaining : words;

@@ -24,6 +24,7 @@ from app.utils.discover_kalshi_ranks import (
     build_kalshi_ranks,
 )
 from app.utils.discover_ladders import build_ladder_cards
+from app.utils.discover_milestones import MILESTONE_PATTERN, build_milestones
 from app.utils.discover_opening_weekends import build_opening_weekends
 from app.utils.discover_podium import build_podium_cards
 from app.utils.discover_score_lines import shared_score_lines
@@ -32,6 +33,7 @@ from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
 
 router = APIRouter()
 _MAX_QUOTES = 8192
+_MAX_MILESTONES = 1536
 _MAX_CARDS = 12
 _SHELF_SIZE = 16
 
@@ -45,6 +47,7 @@ def _quotes(
     football: bool = False,
     college: bool = False,
     ranks_only: bool = False,
+    milestones_only: bool = False,
 ):
     # One snapshot. Never limit a parent's outcomes, select a representative
     # group_id or collapse venue contracts that share a canonical market key.
@@ -110,6 +113,13 @@ def _quotes(
             Market.market_type == "field",
             Market.external_id.regexp_match(RANK_PATTERN),
         )
+    if milestones_only:
+        wanted = and_(
+            Market.source == "kalshi",
+            Market.market_type.in_(("field", "quantity")),
+            Market.mutually_exclusive.is_(False),
+            Market.external_id.regexp_match(MILESTONE_PATTERN),
+        )
     query = (
         select(
             Market.id,
@@ -163,7 +173,7 @@ def _quotes(
             )
         )
         query = query.where(Market.id.in_(viable))
-    return query.limit(_MAX_QUOTES + 1)
+    return query.limit((_MAX_MILESTONES if milestones_only else _MAX_QUOTES) + 1)
 
 
 def _agent_marks(rows: list[dict]) -> None:
@@ -279,6 +289,7 @@ def _cards(
     include_football: bool = False,
     include_college: bool = False,
     rank_quotes=(),
+    milestone_quotes=(),
 ) -> list[dict]:
     if len(quotes) > _MAX_QUOTES:
         # A partial result could omit a favorite or make a crossed curve look valid.
@@ -348,19 +359,21 @@ def _cards(
     ordered = (
         cards[:3] + seasons + cards[3:6] + football + cards[6:9] + college + cards[9:]
     )
-    # Independent budget so an oversized rank scan cannot evict the baseline.
-    if rank_quotes and len(rank_quotes) <= _MAX_QUOTES:
-        used = {
-            mid
-            for card in ordered
-            for mid in (
-                card.get("market_ids") or [r["market_id"] for r in card["rows"]]
-            )
-        }
-        for table in build_kalshi_ranks(_parents(rank_quotes).values(), as_of=now):
-            if used.isdisjoint(table["market_ids"]):
-                ordered.append(table)
-                used.update(table["market_ids"])
+    # Never let an oversized supplemental scan evict baseline cards.
+    used = {
+        mid
+        for card in ordered
+        for mid in (card.get("market_ids") or [r["market_id"] for r in card["rows"]])
+    }
+    for batch, limit, build in (
+        (rank_quotes, _MAX_QUOTES, build_kalshi_ranks),
+        (milestone_quotes, _MAX_MILESTONES, build_milestones),
+    ):
+        if batch and len(batch) <= limit:
+            for table in build(_parents(batch).values(), as_of=now):
+                if used.isdisjoint(table["market_ids"]):
+                    ordered.append(table)
+                    used.update(table["market_ids"])
     return ordered
 
 
@@ -376,6 +389,7 @@ async def discover_comparisons(
     football: bool = False,
     college: bool = False,
     ranks: bool = False,
+    milestones: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -404,6 +418,7 @@ async def discover_comparisons(
     )
     quotes = result.mappings().all()
     rank_quotes = []
+    milestone_quotes = []
     if (
         ranks
         and include_college
@@ -413,11 +428,15 @@ async def discover_comparisons(
     ):
         ranked = await db.execute(_quotes(datetime.now(UTC), ranks_only=True))
         rank_quotes = ranked.mappings().all()
+        if milestones:
+            extra = await db.execute(_quotes(datetime.now(UTC), milestones_only=True))
+            milestone_quotes = extra.mappings().all()
     now = datetime.now(UTC)
     cards = _cards(
         quotes,
         now,
         rank_quotes=rank_quotes,
+        milestone_quotes=milestone_quotes,
         include_awards=include_awards,
         include_seasons=include_seasons,
         include_football=include_football,

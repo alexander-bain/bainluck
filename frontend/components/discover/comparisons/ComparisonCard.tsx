@@ -30,6 +30,17 @@ type Podium = Base & {
   | { rank_type?: "place" | "team"; columns?: number[] }
   | { rank_type: "top"; columns: [5, 10] | [5, 25] | [5, 10, 25] }
 );
+type Milestones = Base & {
+  kind: "milestones";
+  title: string;
+  section: string;
+  subject: string;
+  columns: string[];
+  by_subject: boolean;
+  market_ids: string[];
+  field_highs: (number | null)[];
+  rows: Podium["rows"];
+};
 type OpeningWeekend = Base & {
   kind: "opening_weekend";
   period: string;
@@ -47,7 +58,7 @@ type Ladder = Base & {
   | { measure: "peak daily youtube views"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
   | { measure: "revenue"; method: "linear_quartiles"; rows: (Subject & { median: number; logo_url?: string })[] }
 );
-export type Comparison = Podium | Ladder | OpeningWeekend | AwardCount | SeasonTotal | FootballWins | CollegeWins;
+export type Comparison = Podium | Milestones | Ladder | OpeningWeekend | AwardCount | SeasonTotal | FootballWins | CollegeWins;
 
 export function comparisonId(card: Comparison) {
   const ids = "market_ids" in card ? card.market_ids : card.rows.map(row => row.market_id);
@@ -56,41 +67,61 @@ export function comparisonId(card: Comparison) {
 
 const month = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 
-function RankTable({ card }: { card: Podium }) {
+function RankTable({ card }: { card: Podium | Milestones }) {
   const [column, setColumn] = useState(0);
-  const top = card.rank_type === "top";
-  const team = card.rank_type === "team";
+  const milestones = card.kind === "milestones";
+  const top = !milestones && card.rank_type === "top";
+  const team = !milestones && card.rank_type === "team";
+  const bySubject = milestones && card.by_subject;
+  const columns = milestones ? card.columns : card.market_ids;
   function label(i: number, spoken = false) {
+    if (milestones) return card.columns[i];
     if (card.rank_type === "top") return "Top " + card.columns[i];
     if (team) return ["1st team", "2nd team", "3rd team"][i];
     return (spoken ? "rank " : "#") + (i + 1);
   }
   // Stable ties keep the server order, even after switching ranks.
-  const rows = column === 0 ? card.rows
-    : [...card.rows].sort((a, b) => b.probabilities[column] - a.probabilities[column]);
+  // Bind each subject's own market before sorting the display rows.
+  const rows = card.rows.map((row, i) => ({ ...row, market: bySubject ? card.market_ids[i] : null }));
+  if (column) rows.sort((a, b) => b.probabilities[column] - a.probabilities[column]);
 
   // Null keeps a column neutral when the best quote isn't a complete row.
   const highs = card.field_highs ?? [];
+  const roundedTie = milestones && highs.some((high, i) =>
+    high != null && rows.some(({ probabilities }) => probabilities[i] < high &&
+      formatProbabilityPercent(probabilities[i]) === formatProbabilityPercent(high))
+  );
   const outside = highs.flatMap((high, i) =>
     high != null && high > 0 && card.rows.every(row => row.probabilities[i] < high)
       ? [`${label(i)} at ${formatProbabilityPercent(high)}`] : []
   );
   const table = (
     <table className={styles.table + " " + podium.ranks} aria-label={
-      top ? "Chance of finishing inside each cutoff" : team ? "Chance of making each team"
+      milestones ? card.title : top ? "Chance of finishing inside each cutoff" : team ? "Chance of making each team"
         : "Chance of finishing in each position"
     }>
-      {outside.length > 0 && (
+      {milestones && (
+        <caption>{roundedTie
+          ? "Green marks the highest chance before rounding. Two chances can round to the same percentage."
+          : highs.includes(null)
+          ? `Selected ${card.subject.toLowerCase()}s · A column stays neutral when its highest chance is outside this table.`
+          : `Green marks the highest chance among these ${card.subject.toLowerCase()}s in each column.`}</caption>
+      )}
+      {!milestones && outside.length > 0 && (
         <caption>{outside.length === 1 ? "Top chance" : "Top chances"} outside the table · {outside.join(" · ")}</caption>
       )}
       <thead>
         <tr>
-          <th scope="col">Contender</th>
-          {card.market_ids.map((id, index) => (
+          <th scope="col">{milestones ? card.subject : "Contender"}</th>
+          {columns.map((id, index) => (
             <th scope="col" key={id} aria-sort={index === column ? "descending" : undefined}>
-              <Link prefetch={false} href={`/futures/${id}`} aria-label={`Open market for ${label(index, true)}`}>
-                {team ? <span style={{ maxWidth: "4em" }}>{label(index)}</span> : label(index)} <ArrowUpRight size={13} aria-hidden />
-              </Link>
+              {bySubject ? <span className={podium.threshold}>{label(index)}</span> : (
+                <Link prefetch={false} href={`/futures/${card.market_ids[index]}`} aria-label={`Open market for ${label(index, true)}`}
+                  className={milestones ? podium.stage : undefined}>
+                  {team ? <span style={{ maxWidth: "4em" }}>{label(index)}</span> : label(index)}
+                  <ArrowUpRight size={13} aria-hidden />
+                </Link>
+              )}
             </th>
           ))}
         </tr>
@@ -117,10 +148,10 @@ function RankTable({ card }: { card: Podium }) {
             {row.probabilities.map((p, index) => (
               <td key={row.outcome_ids[index]}>
                 <Link
-                  href={`/futures/${card.market_ids[index]}`}
+                  href={`/futures/${row.market ?? card.market_ids[index]}`}
                   prefetch={false}
                   aria-label={`${row.name}, ${label(index, true)}, ${formatProbabilityPercent(p)}` +
-                    (p > 0 && p === highs[index] ? ", highest chance" : "")}
+                    (p > 0 && p === highs[index] ? (milestones ? ", highest chance shown" : ", highest chance") : "")}
                   className={p > 0 && p === highs[index] ? styles.leader : undefined}
                 >
                   {formatProbabilityPercent(p)}
@@ -138,10 +169,10 @@ function RankTable({ card }: { card: Podium }) {
   return (
     <>
       <label className={controls.picker}>
-        <span className="sr-only">Sort contenders by finish</span>
+        <span className="sr-only">{milestones ? "Sort by chance" : "Sort contenders by finish"}</span>
         <select value={column} onChange={event => setColumn(Number(event.currentTarget.value))}>
-          {card.market_ids.map((id, index) => (
-            <option key={id} value={index}>Sort by {label(index)} chance</option>
+          {columns.map((id, index) => (
+            <option key={id} value={index}>{milestones ? `Sort by · ${label(index)}` : `Sort by ${label(index)} chance`}</option>
           ))}
         </select>
         <ChevronDown aria-hidden size={17} />
@@ -297,6 +328,15 @@ export function rankSection(card: Podium) {
 }
 
 function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
+  if (card.kind === "milestones") {
+    const detail = card.subject === "Department" ? "Chance of winning each department in the first round."
+      : card.section === "Award wins" ? "Chance of winning at least this many awards."
+      : card.by_subject ? "Chance of hosting at least this many games."
+      : card.section === "Selections" ? "Chance of selection as an All-Star or a starter."
+      : card.subject === "Player" ? "Chance of reaching each season total."
+      : "Chance of reaching each round.";
+    return { Icon: Trophy, section: card.section, title: card.title, detail };
+  }
   if (card.kind === "podium") {
     if (card.rank_type) {
       const section = rankSection(card);
@@ -349,7 +389,7 @@ export function ComparisonCard({ card }: { card: Comparison }) {
   const { Icon, section, title, detail } = heading(card);
   const content = (
     <>
-      {card.kind === "podium" ? <RankTable key={comparisonId(card)} card={card} />
+      {card.kind === "podium" || card.kind === "milestones" ? <RankTable key={comparisonId(card)} card={card} />
         : card.kind === "opening_weekend" ? <WeekendTable card={card} />
         : card.kind === "college_wins" ? <CollegeWinsChart card={card} />
         : card.kind === "football_wins" ? <FootballWinsTable card={card} />
@@ -363,7 +403,7 @@ export function ComparisonCard({ card }: { card: Comparison }) {
         <span><Icon size={16} aria-hidden />{section}</span>
         {card.source === "kalshi" ? "Kalshi" : "Polymarket"}
       </div>
-      <h3 style={card.kind === "podium" && card.rank_type ? { textWrap: "balance" } : undefined}>{title}</h3>
+      <h3 style={card.kind === "milestones" || (card.kind === "podium" && card.rank_type) ? { textWrap: "balance" } : undefined}>{title}</h3>
       <p className={styles.detail}>{detail}</p>
       {card.kind === "shared_ladder" && card.method === "peak_quoted_bin" && card.score_lines?.length ? (
         <ScoreLines rows={card.rows} lines={card.score_lines} renderFooter={renderFooter}>
