@@ -24,6 +24,7 @@ it("compares two direct chances on one scale and keeps each school on its own ma
   flags.IS_REACT_ACT_ENVIRONMENT = true;
   const host = document.createElement("div");
   const root = createRoot(host);
+  jest.useFakeTimers({ now: new Date("2030-12-14T12:00:00Z") });
   try {
     act(() => root.render(<ComparisonCard card={card} />));
     expect(comparisonId(card)).toBe("kalshi/1/2/3");
@@ -38,6 +39,7 @@ it("compares two direct chances on one scale and keeps each school on its own ma
       .toEqual(["95%", "52%", "78%", "27%", "37%", "0.5%"]);
   } finally {
     act(() => root.unmount());
+    jest.useRealTimers();
     flags.IS_REACT_ACT_ENVIRONMENT = initial;
   }
 });
