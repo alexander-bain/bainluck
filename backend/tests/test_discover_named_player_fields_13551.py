@@ -91,6 +91,16 @@ def test_exact_portrait_survives_price_order_and_cache(title, rows, sport, leagu
             assert resolve(dict(raw, image_url=backdrop, image_presentation=presentation)) == result
 
 
+def test_next_team_accepts_the_feeds_expanded_la_names_for_basketball_only():
+    labels = ("Los Angeles Clippers", "Los Angeles Lakers")
+    for rows in (labels, labels[::-1]):
+        view = field("Zion Williamson Next Team", rows, "basketball")
+        assert resolve(view)["image_source_page"].endswith("/4395628")
+        assert resolve(field(rows=rows))["image_presentation"] != "portrait"
+    mixed = field("Zion Williamson Next Team", ("Miami", "Los Angeles Rams"), "basketball")
+    assert resolve(mixed)["image_presentation"] != "portrait"
+
+
 @pytest.mark.parametrize(
     "patch",
     [

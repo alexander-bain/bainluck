@@ -1664,7 +1664,11 @@ def _field_player(data: dict[str, Any], sport: str) -> str | None:
         from app.utils.discover_football_wins import _CLUBS
         from app.utils.discover_season_totals import _NBA
 
-        teams = _NBA.values() if sport == "basketball" else {city for city, _ in _CLUBS.values()}
+        if sport == "basketball":
+            # The feed expands both LA abbreviations before image selection.
+            teams = {*_NBA.values(), "Los Angeles Clippers", "Los Angeles Lakers"}
+        else:
+            teams = {city for city, _ in _CLUBS.values()}
         if all(label in teams or label == "Retires / No Team" for label in labels):
             return match[1]
     elif data.get("mutually_exclusive") is False:
