@@ -4941,6 +4941,160 @@
       "url": "https://a.espncdn.com/i/headshots/nhl/players/full/3114727.png",
       "credit": "ESPN NHL",
       "source_page": "https://www.espn.com/nhl/player/_/id/3114727"
+    },
+    {
+      "entity_key": "ncaa-jeremiah-smith",
+      "aliases": [
+        "Jeremiah Smith"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_ncaaf_id": 5079720,
+      "verified_subject": "Jeremiah Smith, college football player",
+      "url": "https://a.espncdn.com/i/headshots/college-football/players/full/5079720.png",
+      "credit": "ESPN College Football",
+      "source_page": "https://www.espn.com/college-football/player/_/id/5079720"
+    },
+    {
+      "entity_key": "ncaa-cj-carr",
+      "aliases": [
+        "CJ Carr"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_ncaaf_id": 5079369,
+      "verified_subject": "CJ Carr, college football player",
+      "url": "https://a.espncdn.com/i/headshots/college-football/players/full/5079369.png",
+      "credit": "ESPN College Football",
+      "source_page": "https://www.espn.com/college-football/player/_/id/5079369"
+    },
+    {
+      "entity_key": "trevor-lawrence-nfl",
+      "aliases": [
+        "Trevor Lawrence"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4360310,
+      "verified_subject": "Trevor Lawrence, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4360310.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4360310"
+    },
+    {
+      "entity_key": "jordan-love-nfl",
+      "aliases": [
+        "Jordan Love"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4036378,
+      "verified_subject": "Jordan Love, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4036378.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4036378"
+    },
+    {
+      "entity_key": "lamar-jackson-nfl",
+      "aliases": [
+        "Lamar Jackson"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3916387,
+      "verified_subject": "Lamar Jackson, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3916387.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3916387"
+    },
+    {
+      "entity_key": "jared-goff-nfl",
+      "aliases": [
+        "Jared Goff"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 3046779,
+      "verified_subject": "Jared Goff, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/3046779.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/3046779"
+    },
+    {
+      "entity_key": "caleb-williams-nfl",
+      "aliases": [
+        "Caleb Williams"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4431611,
+      "verified_subject": "Caleb Williams, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4431611.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4431611"
+    },
+    {
+      "entity_key": "justin-herbert-nfl",
+      "aliases": [
+        "Justin Herbert"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_nfl_id": 4038941,
+      "verified_subject": "Justin Herbert, NFL player",
+      "url": "https://a.espncdn.com/i/headshots/nfl/players/full/4038941.png",
+      "credit": "ESPN NFL",
+      "source_page": "https://www.espn.com/nfl/player/_/id/4038941"
+    },
+    {
+      "entity_key": "nathan-mackinnon-nhl",
+      "aliases": [
+        "Nathan MacKinnon"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "hockey",
+      "espn_nhl_id": 3041969,
+      "verified_subject": "Nathan MacKinnon, NHL player",
+      "url": "https://a.espncdn.com/i/headshots/nhl/players/full/3041969.png",
+      "credit": "ESPN NHL",
+      "source_page": "https://www.espn.com/nhl/player/_/id/3041969"
+    },
+    {
+      "entity_key": "macklin-celebrini-nhl",
+      "aliases": [
+        "Macklin Celebrini"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "hockey",
+      "espn_nhl_id": 5206628,
+      "verified_subject": "Macklin Celebrini, NHL player",
+      "url": "https://a.espncdn.com/i/headshots/nhl/players/full/5206628.png",
+      "credit": "ESPN NHL",
+      "source_page": "https://www.espn.com/nhl/player/_/id/5206628"
+    },
+    {
+      "entity_key": "jack-eichel-nhl",
+      "aliases": [
+        "Jack Eichel"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "hockey",
+      "espn_nhl_id": 3648002,
+      "verified_subject": "Jack Eichel, NHL player",
+      "url": "https://a.espncdn.com/i/headshots/nhl/players/full/3648002.png",
+      "credit": "ESPN NHL",
+      "source_page": "https://www.espn.com/nhl/player/_/id/3648002"
     }
   ]
 }
