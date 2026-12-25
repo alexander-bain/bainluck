@@ -106,8 +106,9 @@ function rowArt(card: Podium | Milestones, row: Podium["rows"][number]) {
 }
 
 function RankTable({ card }: { card: Podium | Milestones }) {
-  const [column, setColumn] = useState(0);
   const milestones = card.kind === "milestones";
+  const dated = milestones && card.by_subject && (card.subject === "Date" || card.subject === "Month");
+  const [column, setColumn] = useState(dated ? -1 : 0);
   const top = !milestones && card.rank_type === "top";
   const team = !milestones && card.rank_type === "team";
   const bySubject = milestones && card.by_subject;
@@ -122,10 +123,11 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   // Stable ties keep the server order, even after switching ranks.
   // Bind each subject's own market before sorting the display rows.
   const rows = card.rows.map((row, i) => ({
+    time: dated ? /^(.*) (\d{1,2}:\d{2}[ap]m)$/.exec(row.name) : null,
     ...row, market: bySubject ? card.market_ids[i] : null, image: rowArt(card, row),
     logo: row.logo_url?.startsWith("https://thumb.wikimedia.org/wikipedia/commons/thumb/") ? row.logo_url : null,
   }));
-  if (column) rows.sort((a, b) => b.probabilities[column] - a.probabilities[column]);
+  if (column > 0 || (dated && column === 0)) rows.sort((a, b) => b.probabilities[column] - a.probabilities[column]);
 
   // Null keeps a column neutral when the best quote isn't a complete row.
   const highs = card.field_highs ?? [];
@@ -156,10 +158,16 @@ function RankTable({ card }: { card: Podium | Milestones }) {
       )}
       <thead>
         <tr>
-          <th scope="col">{milestones ? card.subject : "Contender"}</th>
+          <th scope="col" aria-sort={column === -1 ? "ascending" : undefined}>{milestones ? card.subject : "Contender"}</th>
           {columns.map((id, index) => (
             <th scope="col" key={id} aria-sort={index === column ? "descending" : undefined}>
-              {bySubject ? <span className={podium.threshold}>{label(index)}</span> : (
+              {bySubject ? (
+                <span className={podium.threshold}>
+                  {dated && label(index).startsWith("Above ")
+                    ? <>Above <span style={{ display: "block" }}>{label(index).slice(6)}</span></>
+                    : label(index)}
+                </span>
+              ) : (
                 <Link prefetch={false} href={`/futures/${card.market_ids[index]}`} aria-label={`Open market for ${label(index, true)}`}
                   className={milestones ? podium.stage : undefined}>
                   {team ? <span style={{ maxWidth: "4em" }}>{label(index)}</span> : label(index)}
@@ -187,7 +195,9 @@ function RankTable({ card }: { card: Podium | Milestones }) {
                     onError={event => { event.currentTarget.hidden = true; }}
                   />
                 )}
-                {row.name}
+                {row.time ? (
+                  <span>{row.time[1]} <span style={{ display: "block", fontWeight: 500 }}>{row.time[2]}</span></span>
+                ) : row.name}
               </span>
             </th>
             {row.probabilities.map((p, index) => (
@@ -214,8 +224,9 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   return (
     <>
       <label className={controls.picker}>
-        <span className="sr-only">{milestones ? "Sort by chance" : "Sort contenders by finish"}</span>
+        <span className="sr-only">{dated ? "Sort by date or chance" : milestones ? "Sort by chance" : "Sort contenders by finish"}</span>
         <select value={column} onChange={event => setColumn(Number(event.currentTarget.value))}>
+          {dated && <option value={-1}>Sort by · Earliest first</option>}
           {columns.map((id, index) => (
             <option key={id} value={index}>{milestones ? `Sort by · ${label(index)}` : `Sort by ${label(index)} chance`}</option>
           ))}
@@ -386,6 +397,15 @@ export function rankSection(card: Podium) {
 function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
   if (card.kind === "milestones") {
     const { section, title } = card;
+    if (section === "Monthly inflation") {
+      return { Icon: ChartColumn, section, title, detail: "Chance prices rise by more than each amount from the previous month." };
+    }
+    if (section === "Treasury yields") {
+      return { Icon: Landmark, section, title, detail: "Chance the yield exceeds each rate at the listed time in New York (ET)." };
+    }
+    if (section === "Exchange rates") {
+      return { Icon: ChartColumn, section, title, detail: "Chance one euro buys more than each dollar amount at the time shown (ET)." };
+    }
     if (section === "Weather") {
       return { Icon: CloudRain, section, title, detail: "Chance of snow and chance of rain in each city. Both can happen." };
     }

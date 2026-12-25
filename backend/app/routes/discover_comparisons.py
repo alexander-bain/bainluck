@@ -18,6 +18,7 @@ from app.utils.discover_budget_balances import build_budget_balances
 from app.utils.discover_college_wins import build_college_wins
 from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_comparison_marks import add_comparison_marks
+from app.utils.discover_economic_dates import ECONOMIC_PATTERN, build_economic_dates
 from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_image_policy import _load_verified_register
 from app.utils.discover_joint_fields import FIELD_PATTERN, build_field_comparisons
@@ -39,6 +40,7 @@ _MAX_QUOTES = 8192
 _MAX_MILESTONES = 1536
 _MAX_FIELDS = 512
 _MAX_BALANCES = 64
+_MAX_DATES = 1024
 _MAX_CARDS = 12
 _SHELF_SIZE = 16
 
@@ -55,6 +57,7 @@ def _quotes(
     milestones_only: bool = False,
     fields_only: bool = False,
     balances_only: bool = False,
+    dates_only: bool = False,
 ):
     # One snapshot. Never limit a parent's outcomes, select a representative
     # group_id or collapse venue contracts that share a canonical market key.
@@ -134,13 +137,15 @@ def _quotes(
             Market.mutually_exclusive.is_(False),
             Market.external_id.regexp_match(FIELD_PATTERN),
         )
-    if balances_only:
+    if balances_only or dates_only:
         wanted = and_(
             Market.source == "kalshi",
             Market.category == "economics",
             Market.market_type == "quantity",
             Market.mutually_exclusive.is_(False),
-            Market.external_id.like("KXGOVBAL-%"),
+            Market.external_id.regexp_match(ECONOMIC_PATTERN)
+            if dates_only
+            else Market.external_id.like("KXGOVBAL-%"),
         )
     query = (
         select(
@@ -195,6 +200,8 @@ def _quotes(
             )
         )
         query = query.where(Market.id.in_(viable))
+    if dates_only:
+        return query.limit(_MAX_DATES + 1)
     if balances_only:
         return query.limit(_MAX_BALANCES + 1)
     if fields_only:
@@ -318,6 +325,7 @@ def _cards(
     milestone_quotes=(),
     field_quotes=(),
     balance_quotes=(),
+    date_quotes=(),
 ) -> list[dict]:
     if len(quotes) > _MAX_QUOTES:
         # A partial result could omit a favorite or make a crossed curve look valid.
@@ -409,6 +417,12 @@ def _cards(
         for card in build_budget_balances(_parents(balance_quotes).values(), as_of=now):
             if used.isdisjoint(r["market_id"] for r in card["rows"]):
                 ordered.append(card)
+                used.update(r["market_id"] for r in card["rows"])
+    if date_quotes and len(date_quotes) <= _MAX_DATES:
+        for card in build_economic_dates(_parents(date_quotes).values(), as_of=now):
+            if used.isdisjoint(card["market_ids"]):
+                ordered.append(card)
+                used.update(card["market_ids"])
     return ordered
 
 
@@ -427,6 +441,7 @@ async def discover_comparisons(
     milestones: bool = False,
     fields: bool = False,
     balances: bool = False,
+    dates: bool = False,
 ):
     """Use the existing Kit preview access check until the public rollout."""
     if not kit:
@@ -458,6 +473,7 @@ async def discover_comparisons(
     milestone_quotes = []
     field_quotes = []
     balance_quotes = []
+    date_quotes = []
     if (
         ranks
         and include_college
@@ -474,16 +490,21 @@ async def discover_comparisons(
                 stamp = datetime.now(UTC)
                 query = _quotes(stamp, fields_only=True)
                 if balances:
-                    # Two independently bounded scans in one round trip. A
-                    # truncated ladder batch must never evict an existing table.
-                    budgets = _quotes(stamp, balances_only=True)
+                    # Keep separate limits in one round trip. An oversized
+                    # batch must never evict another family's comparisons.
+                    batches = [_quotes(stamp, balances_only=True)]
+                    if dates:
+                        batches.append(_quotes(stamp, dates_only=True))
                     query = select(query.subquery()).union_all(
-                        select(budgets.subquery())
+                        *(select(batch.subquery()) for batch in batches)
                     )
                 matched = await db.execute(query)
                 for row in matched.mappings().all():
                     if balances and row["market_type"] == "quantity":
-                        balance_quotes.append(row)
+                        if dates and re.match(ECONOMIC_PATTERN, row["external_id"]):
+                            date_quotes.append(row)
+                        else:
+                            balance_quotes.append(row)
                     else:
                         field_quotes.append(row)
     now = datetime.now(UTC)
@@ -494,6 +515,7 @@ async def discover_comparisons(
         milestone_quotes=milestone_quotes,
         field_quotes=field_quotes,
         balance_quotes=balance_quotes,
+        date_quotes=date_quotes,
         include_awards=include_awards,
         include_seasons=include_seasons,
         include_football=include_football,
