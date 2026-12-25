@@ -9,6 +9,11 @@ nonisolated enum ShowdownCopy14973 {
     static let navigationTitle = "Oddly Fun Showdown"
     static let parentBackTitle = "Oddly Fun"
     static let tagline = "Ten sliders. One phone, read aloud. No clock."
+    static func tagline(cardCount: Int) -> String {
+        let word = ShowdownRules14919.cardWord(cardCount)
+        let capitalized = word.prefix(1).uppercased() + word.dropFirst()
+        return "\(capitalized) sliders. One phone, read aloud. No clock."
+    }
     static let quizNote = "Nothing to bet, nothing to buy. Just a fun quiz."
 
     // MARK: - Loading & Error States
@@ -19,7 +24,17 @@ nonisolated enum ShowdownCopy14973 {
 
     // MARK: - Setup Phase
     static let cardRuleLine = ShowdownRules14919.cardRuleLine
+    static func cardRuleLine(cardCount: Int) -> String {
+        ShowdownRules14919.cardRuleLine(cardCount: cardCount)
+    }
     static let setupBulletAllTenCards = "All ten cards always play."
+    static func setupBulletAllCards(count: Int) -> String {
+        "All \(ShowdownRules14919.cardWord(count)) cards always play."
+    }
+    static let howManyCardsHeading = "How many cards?"
+    static func cardCountOptionLabel(_ count: Int) -> String {
+        "\(count) cards"
+    }
     static let setupBulletPureLuckRandom = "\(ShowdownRules14919.pureLuck) plays too: it picks a random whole number from 0 to 100 on every card, and it never sees the answer."
     static func setupBulletPureLuck(_ guess: Int) -> String {
         "\(ShowdownRules14919.pureLuck) plays too, and always says \(guess)%."
@@ -35,6 +50,14 @@ nonisolated enum ShowdownCopy14973 {
     static let addPlayerButton = "Add a player"
     static let removeLastPlayerButton = "Remove the last player"
     static let dealTenCardsButton = "Deal ten cards"
+    static func dealCardsButton(count: Int) -> String {
+        "Deal \(ShowdownRules14919.cardWord(count)) cards"
+    }
+    static let quitGameButton = "Quit game"
+    static let quitConfirmTitle = "Quit this game?"
+    static let quitConfirmMessage = "This unfinished round will be discarded and no result will be saved."
+    static let quitConfirmAction = "Quit game"
+    static let quitCancelAction = "Keep playing"
 
     // MARK: - Guess & Reveal Phases
     static func cardProgressLabel(current: Int, total: Int) -> String {
@@ -89,11 +112,14 @@ nonisolated enum ShowdownCopy14973 {
     }
 
     // MARK: - Final Phase
-    static func finalHeadline(winners: [ShowdownRules14919.CardStanding]) -> String {
+    static func finalHeadline(
+        winners: [ShowdownRules14919.CardStanding],
+        totalCards: Int = ShowdownRules14919.cardsPerRound
+    ) -> String {
         let names = winners.map(\.name).joined(separator: " and ")
         let verb = winners.count > 1 ? "tie" : "wins"
         let cardsWon = winners.first?.cardsWon ?? 0
-        return "\(names) \(verb) with \(cardsWon) of \(ShowdownRules14919.cardsPerRound) cards"
+        return "\(names) \(verb) with \(cardsWon) of \(totalCards) cards"
     }
 
     /// Explains a human-vs-human win decided on lower total miss when card counts tied (`#16138`, Call 481).
@@ -121,10 +147,11 @@ nonisolated enum ShowdownCopy14973 {
 
     /// Explains why total cards won across seats can exceed ten when tied closest players each earn a card (`#16138`, Call 481).
     static func sharedCardNote(
-        standings: [ShowdownRules14919.CardStanding]
+        standings: [ShowdownRules14919.CardStanding],
+        totalCards: Int = ShowdownRules14919.cardsPerRound
     ) -> String? {
         let totalAwarded = standings.reduce(0) { $0 + $1.cardsWon }
-        guard totalAwarded > ShowdownRules14919.cardsPerRound else { return nil }
+        guard totalAwarded > totalCards else { return nil }
         return "Cards won add up to \(totalAwarded) because tied closest guesses each earn a card."
     }
 
@@ -139,8 +166,11 @@ nonisolated enum ShowdownCopy14973 {
         return "\(ShowdownRules14919.pureLuck) matched the top card count with random guesses from 0 to 100, and \(names) won the total-miss tiebreak."
     }
 
-    static func pureLuckGuessesLine(_ guesses: [Int]) -> String {
-        let formatted = guesses.prefix(ShowdownRules14919.cardsPerRound).map { "\($0)%" }.joined(separator: ", ")
+    static func pureLuckGuessesLine(
+        _ guesses: [Int],
+        totalCards: Int = ShowdownRules14919.cardsPerRound
+    ) -> String {
+        let formatted = guesses.prefix(totalCards).map { "\($0)%" }.joined(separator: ", ")
         return "\(ShowdownRules14919.pureLuck)'s guesses: \(formatted)"
     }
 
@@ -161,6 +191,12 @@ nonisolated enum ShowdownCopy14973 {
     }
     static let playAgainNewCardsButton = "Same players, ten new cards"
     static let playAgainMoreCardsButton = "Same players, ten more cards"
+    static func playAgainNewCardsButton(count: Int) -> String {
+        "Same players, \(ShowdownRules14919.cardWord(count)) new cards"
+    }
+    static func playAgainMoreCardsButton(count: Int) -> String {
+        "Same players, \(ShowdownRules14919.cardWord(count)) more cards"
+    }
     static let changePlayersButton = "Change players"
 
     // MARK: - Navigation Footer
@@ -175,6 +211,7 @@ nonisolated enum ShowdownLinkCopy15350 {
     static let startingLinkRoundButton = "Starting link round..."
     static let playByLinkDescription = "Play all ten cards first, then share your link in any chat so a friend on any phone can play the same ten."
     static let linkFallbackToLocalNote = "Link rounds are unavailable right now, so these ten cards stay on this phone."
+    static let linkShortBankUnavailableNote = "Link rounds need ten cards, so they are unavailable right now. You can still play five cards on this phone."
     static let yourNameHeading = "Your name"
     static let yourNamePlaceholder = "Player 1"
     static let recentLinkRoundsHeading = "Your link rounds"

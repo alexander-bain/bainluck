@@ -4,6 +4,8 @@ import Foundation
 /// No UI, no network, no storage.
 nonisolated enum ShowdownRules14919 {
     static let cardsPerRound = 10
+    static let minimumCardsPerRound = 5
+    static let roundLengthOptions = [5, 10, 15]
     static let pureLuck = RodeoRules14919.coinName
     static let pureLuckGuess = 50
     static let maxPlayers = 6
@@ -11,6 +13,31 @@ nonisolated enum ShowdownRules14919 {
     static let startingMisses = [4, 7, 9, 11, 13, 16, 19, 23, 28, 34]
     static let startingWeight = 18.0
     static let cardRuleLine = "Closest guess wins each card. Most cards of ten wins (smaller total miss breaks ties)."
+
+    static func availableRoundLengths(bankCount: Int) -> [Int] {
+        roundLengthOptions.filter { $0 <= bankCount }
+    }
+
+    static func defaultRoundLength(bankCount: Int) -> Int {
+        let available = availableRoundLengths(bankCount: bankCount)
+        if available.contains(cardsPerRound) {
+            return cardsPerRound
+        }
+        return available.last ?? cardsPerRound
+    }
+
+    static func cardWord(_ count: Int) -> String {
+        switch count {
+        case 5: return "five"
+        case 10: return "ten"
+        case 15: return "fifteen"
+        default: return "\(count)"
+        }
+    }
+
+    static func cardRuleLine(cardCount: Int) -> String {
+        "Closest guess wins each card. Most cards of \(cardWord(cardCount)) wins (smaller total miss breaks ties)."
+    }
 
     /// Seed string for Showdown win-chance simulations, shared across platforms (Call 284).
     static func chanceSeed(roundKey: String, card: Int) -> String {
@@ -183,6 +210,7 @@ nonisolated enum ShowdownRules14919 {
         cards: [RodeoCard14919],
         seenIds: [String],
         priorRoundCards: [RodeoCard14919] = [],
+        count: Int = cardsPerRound,
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> [Int] {
         let clusterById = Dictionary(
@@ -209,16 +237,17 @@ nonisolated enum ShowdownRules14919 {
                 initialRecentClusters: recentClusters,
                 lastRecentCluster: lastRecentCluster,
                 random: random
-            ).prefix(cardsPerRound)
+            ).prefix(max(0, count))
         )
     }
 
     static func dealRound(
         bankIds: [String],
         seenIds: [String],
+        count: Int = cardsPerRound,
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> [Int] {
-        Array(RodeoRules14919.dealUnplayedFirst(bankIds: bankIds, playedIds: seenIds, random: random).prefix(cardsPerRound))
+        Array(RodeoRules14919.dealUnplayedFirst(bankIds: bankIds, playedIds: seenIds, random: random).prefix(max(0, count)))
     }
 
     static func unseenCount(bankIds: [String], seenIds: [String]) -> Int {
