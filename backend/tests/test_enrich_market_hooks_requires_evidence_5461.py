@@ -114,6 +114,9 @@ class _FakeSession:
             return _Result([self.event_row] if self.event_row else [])
         return _Result([self.market], scalars=[self.market])
 
+    def expunge_all(self):
+        """The task detaches its candidates; these are plain objects already."""
+
     async def commit(self):
         self.committed = True
 
