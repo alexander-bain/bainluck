@@ -241,6 +241,135 @@ def tickers_in(title, alias, info):
     return found
 
 
+# --- Tightened Dec 25 from the eight misses of the graded plain-rule sheet -----------------
+# (mint_dry_run/grade_sheet_plain_rule_answers.jsonl; no sealed row was read). Each check
+# below turns a link into "left", never into another link: the name then waits for a model
+# or a person, as every other name the rule will not take does.
+_YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+PLACE_CODES = {"us", "usa", "uk", "uae", "eu", "dc", "nyc"}   # the few codes everyone writes for a place
+COLLEGE_TITLE = re.compile(
+    r"\b(college|ncaa\w*|cfb|cbb|ap poll|division i{1,3}|march madness|final four|heisman|frozen four|"
+    r"conference tournament|sec|acc|big ten|big 12|big east|pac-12|ivy league|mountain west|sun belt)\b", re.I)
+PRO_TITLE = re.compile(r"\b(nba|nfl|mlb|nhl|wnba|mls|premier league|super bowl|stanley cup|world series)\b", re.I)
+COLLEGE_ITEM = ("college", "university", "ncaa", "collegiate")
+WOMEN_SIDE = re.compile(r"\bwomen'?s?\b|\(w\)|\bwnba\b|\bnwsl\b|\bladies\b|\bfemenin[oa]\b|\bféminin", re.I)
+OTHER_SIDE = re.compile(r"\breserves?\b|\byouth (?:team|side|system|squad)\b|\bunder-?\s?\d\d\b|\bu-?\d\d\b|\bfutsal\b|"
+                        r"\bjunior (?:team|side)\b|\bb team\b|\bsecond team\b", re.I)   # a club NAMED an academy is not one
+STAFF_ITEM = ("coach", "manager", "owner", "executive", "referee", "umpire", "commentator", "broadcaster", "sportscaster",
+              "journalist", "administrator", "official")
+PLAYING_AGE_SPORTS = {"football", "basketball", "hockey", "baseball", "soccer", "tennis"}   # not golf, darts, chess
+ROOKIE_TITLE = re.compile(r"\b(draft\w*|rookie\w*|overall pick|prospects?)\b", re.I)
+TITLE_MEDIUM = [  # (what the title calls its subject, what the work's own description must then say)
+    (re.compile(r"\b(movies?|films?|box office|gross|short film|animated feature)\b", re.I), ("film", "movie")),
+    (re.compile(r"\b(series|seasons?|episodes?|tv show|netflix|hbo)\b", re.I), ("series", "show", "television", "miniseries", "anime")),
+    (re.compile(r"\b(albums?|songs?|singles?|billboard|hot 100|spotify)\b", re.I), ("song", "single", "album", "ep ", "recording", "mixtape", "soundtrack", "composition", "work")),
+    (re.compile(r"\b(video games?|steam|metacritic)\b", re.I), ("video game", "game")),
+]
+AWARD_LABEL = re.compile(r"\b(award|awards|prize|trophy)\b", re.I)
+NOT_A_NAME_WORD = {"the", "a", "an", "you", "we", "my", "your", "our", "can", "all", "one", "new", "big", "i"}
+STAFF_TITLE = re.compile(r"\b(coach\w*|manager|owner\w*|hall of fame|general manager|gm|commissioner|president|"
+                         r"broadcast\w*|announcer|analyst|hire[ds]?|fired|inductees?|executive)\b", re.I)
+AWARD_BODIES = {"academy": ("academy", "oscar"), "emmy": ("emmy",), "grammy": ("grammy",), "golden": ("golden globe",),
+                "globe": ("golden globe",), "bafta": ("bafta",), "tony": ("tony",), "critics": ("critics",),
+                "primetime": ("emmy",), "screen": ("sag", "screen actors", "actor awards"), "actors": ("sag", "screen actors", "actor awards"),
+                "guild": ("guild", "sag", "dga", "pga", "wga")}
+GENERIC_LABEL_WORDS = {"award", "awards", "for", "the", "of", "best", "in", "a", "an", "and", "prize", "outstanding"}
+PERSON_SHAPED = re.compile(r"^(?:[A-Z](?:\.|[a-zà-ÿ'’-]+)\s*){1,3}[A-Z][a-zà-ÿ'’-]+$")
+_COMMON = None
+
+
+def common_words():
+    """Words the roster's own titles write in lower case in the middle of a sentence, three
+    titles or more: "rain", "snow", "gold". A one-word name that is such a word is a word."""
+    global _COMMON
+    if _COMMON is None:
+        seen = collections.Counter()
+        for src in (os.path.join(R, "markets_r2.jsonl.gz"),):
+            for r in rows(src):
+                words = re.findall(r"[A-Za-zÀ-ÿ'’-]+", r.get("name") or "")
+                for w in set(words[1:]):
+                    if w.islower() and len(w) > 2:
+                        seen[w] += 1
+        _COMMON = {w for w, n in seen.items() if n >= 3}
+    return _COMMON
+
+
+def window_of(m):
+    y = _YEAR.search(m.get("title") or "")
+    if y:
+        return int(y.group(1))
+    return int(m["resolution_date"][:4]) if (m.get("resolution_date") or "")[:4].isdigit() else None
+
+
+def birth_year(e):
+    dob = (e.get("facts") or {}).get("date_of_birth")
+    value = dob.get("value") if isinstance(dob, dict) else None
+    return int(value[:4]) if isinstance(value, str) and value[:4].isdigit() else None
+
+
+def refuse(name, role, m, e):
+    """-> why the plain rule will not make this link after all, or None."""
+    title = m.get("title") or ""
+    area, f = field_of(m)
+    kind, label = e["kind"], e.get("label") or ""
+    n, by_label = ex.norm(name), ex.norm(name) == ex.norm(e.get("label") or "")
+    text = text_of(e)
+    bare = name.strip()
+    # a short code in capitals: "NG" is natural gas, "PRI" a party; only a handful mean a place
+    if re.fullmatch(r"[A-Z]{2,3}", bare) and kind == "place" and n not in PLACE_CODES:
+        return "a short code in capitals, tied to a place"
+    if role == "title" and re.search(r"\(\s*" + re.escape(bare) + r"\s*\)", title) and not by_label:
+        return "a code in brackets: it abbreviates the words before it"
+    # a word, not a name: "Rain in Denver"
+    if kind == "place" and len(bare.split()) == 1 and bare.lower() in common_words():
+        return "an ordinary word the roster writes in lower case, tied to a place"
+    if kind == "team" and area == "sport":
+        college_title = bool(COLLEGE_TITLE.search(title))
+        college_item = has(text, COLLEGE_ITEM)
+        if college_title and not college_item:
+            return "a professional side named in a college market"
+        if college_item and not college_title and PRO_TITLE.search(title):
+            return "a college side named in a professional market"
+        side_text = label + " | " + text
+        if bool(WOMEN_SIDE.search(title)) != bool(WOMEN_SIDE.search(side_text)):
+            return "the women's side and the men's side are different teams"
+        if OTHER_SIDE.search(side_text) and not OTHER_SIDE.search(title):
+            return "a reserve or youth side"
+    # a name in a list of players (a title may well speak of a retired star by name)
+    if kind == "person" and area == "sport" and role == "option" and not STAFF_TITLE.search(title) and not has(text, STAFF_ITEM):
+        window, born = window_of(m), birth_year(e)
+        if window and born:
+            age = window - born
+            if age > 26 and COLLEGE_TITLE.search(title):
+                return "too old for a college market: a namesake"
+            if age > 27 and ROOKIE_TITLE.search(title):
+                return "too old for a draft or a rookie market: a namesake"
+            if age >= 45 and f in PLAYING_AGE_SPORTS:
+                return "long past a playing career: a namesake"
+        elif window:
+            years = [int(y) for y in _YEAR.findall(e.get("description") or "")]
+            if years and max(years) < window - 8:
+                return "the item's own years end long before this market: a namesake"
+    # "Best Production Design" is the Academy Award's name only in an Oscars market
+    if kind in ("event_concept", "competition") and not by_label and AWARD_LABEL.search(label) and f" {n} " in f" {ex.norm(label)} ":
+        # the name is a PART of an award's own name: the category without the body that gives it
+        title_l = title.lower()
+        for word in set(ex.norm(label).split()) - set(n.split()) - GENERIC_LABEL_WORDS:
+            if not any(alt in title_l for alt in AWARD_BODIES.get(word, (word,))):
+                return "the item's own name carries a word this title lacks"
+    # a work that bears a person's name, where the title speaks of the person
+    if kind == "creative_work" and role == "title":
+        said = [words for rx, words in TITLE_MEDIUM if rx.search(title)]
+        source = re.search(r"\bfrom\s+[\"“”'‘’]?" + re.escape(bare), title, re.I)     # 'a song "from" this film': the work itself
+        if len(said) == 1 and not source and not has(text, said[0]):
+            return "the title speaks of another medium than the work's"
+    quoted = re.search(r"[\"“”'‘]" + re.escape(bare) + r"[\"“”'’]", title)
+    if kind == "creative_work" and role == "title" and not quoted and PERSON_SHAPED.match(bare) and not any(
+            w.lower() in NOT_A_NAME_WORD or w.lower() in common_words() for w in re.findall(r"[A-Za-zÀ-ÿ'’-]{2,}", bare)):
+        return "a title name written like a person's, tied to a work of that name"
+    return None
+
+
 def decide(name, role, m, alias, info, untied, short, tickers):
     """-> (outcome, item id or None, reason)"""
     n = ex.norm(name)
@@ -262,6 +391,12 @@ def decide(name, role, m, alias, info, untied, short, tickers):
         q = fit[0]
         if info[q].get("link_confidence") != "sure":
             return ("left: the item itself is unsure", None, "")
+        why_not = refuse(name, role, m, info[q])
+        if why_not:
+            # A wrong side or a namesake is still a team or a person: the third value tells a
+            # caller that types the list by its members what kind this member is.
+            same_kind = info[q]["kind"] in ("team", "person") and "code" not in why_not and "word" not in why_not
+            return ("left: " + why_not, None, "kind:" + info[q]["kind"] if same_kind else "")
         return ("linked", q, "exact name, and the field fits")
     if len(fit) > 1:
         return ("left: several candidates fit the field", None, "")

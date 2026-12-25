@@ -440,8 +440,10 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
             if men["norm"] in seen:
                 continue
             seen.add(men["norm"])
-            outcome, q, _ = lk.decide(men["surface"], men.get("role") or "title", m, alias, info, untied, short, tick)
+            outcome, q, kind_note = lk.decide(men["surface"], men.get("role") or "title", m, alias, info, untied, short, tick)
             name_counts["names (counted once a market)"] += 1
+            if kind_note.startswith("kind:") and men.get("rule") == "option":
+                linked_kinds.append(kind_note[5:])     # the wrong side of a team is still a team: the list is typed as before
             if outcome == "linked":
                 name_counts["linked by rule"] += 1
                 links.setdefault((m["market_id"], "wikidata:" + q), {

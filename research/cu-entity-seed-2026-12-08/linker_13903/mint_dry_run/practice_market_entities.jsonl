@@ -224,12 +224,10 @@
 {"market_id": 412, "entity": "wikidata:Q88234141", "kind": "person", "name": "Chet Holmgren", "role": "option", "how": "linked by rule"}
 {"market_id": 412, "entity": "wikidata:Q89162230", "kind": "person", "name": "Josh Giddey", "role": "option", "how": "linked by rule"}
 {"market_id": 412, "entity": "wikidata:Q89443831", "kind": "person", "name": "Jaime Jaquez Jr", "role": "option", "how": "linked by rule"}
-{"market_id": 412, "entity": "wikidata:Q974738", "kind": "person", "name": "Jabari Smith", "role": "option", "how": "linked by rule"}
 {"market_id": 53673, "entity": "wikidata:Q213837", "kind": "team", "name": "Green Bay", "role": "option", "how": "linked by rule"}
 {"market_id": 53673, "entity": "wikidata:Q925668", "kind": "competition", "name": "NFC North Division", "role": "title", "how": "linked by rule"}
 {"market_id": 53674, "entity": "wikidata:Q594428", "kind": "event_concept", "name": "NFC East Division", "role": "title", "how": "linked by rule"}
 {"market_id": 108237, "entity": "wikidata:Q108106738", "kind": "person", "name": "Olivia Dean", "role": "option", "how": "linked by rule"}
-{"market_id": 108237, "entity": "wikidata:Q109931388", "kind": "creative_work", "name": "James Bond Theme", "role": "title", "how": "linked by rule"}
 {"market_id": 108237, "entity": "wikidata:Q110037412", "kind": "creative_work", "name": "Miley Cyrus", "role": "option", "how": "linked by rule"}
 {"market_id": 108237, "entity": "wikidata:Q110281146", "kind": "person", "name": "Chappell Roan", "role": "option", "how": "linked by rule"}
 {"market_id": 108237, "entity": "wikidata:Q13476175", "kind": "person", "name": "Lorde", "role": "option", "how": "linked by rule"}
@@ -268,7 +266,6 @@
 {"market_id": 109287, "entity": "wikidata:Q359442", "kind": "person", "name": "Bernie Sanders", "role": "option", "how": "linked by rule"}
 {"market_id": 109287, "entity": "wikidata:Q6294", "kind": "person", "name": "Hillary Clinton", "role": "option", "how": "linked by rule"}
 {"market_id": 109287, "entity": "wikidata:Q76", "kind": "person", "name": "Barack Obama", "role": "option", "how": "linked by rule"}
-{"market_id": 109403, "entity": "wikidata:Q11231", "kind": "place", "name": "DHS", "role": "title", "how": "linked by rule"}
 {"market_id": 114173, "entity": "wikidata:Q103783008", "kind": "person", "name": "Reinier de Ridder", "role": "option", "how": "linked by rule"}
 {"market_id": 114173, "entity": "wikidata:Q107641405", "kind": "person", "name": "Nassourdine Imavov", "role": "option", "how": "linked by rule"}
 {"market_id": 114173, "entity": "wikidata:Q120264548", "kind": "person", "name": "Caio Borralho", "role": "option", "how": "linked by rule"}
@@ -394,15 +391,12 @@
 {"market_id": 57368169, "entity": "wikidata:Q455898", "kind": "person", "name": "Sebastian Stan", "role": "option", "how": "linked by rule"}
 {"market_id": 57368169, "entity": "wikidata:Q4678990", "kind": "person", "name": "Adam Driver", "role": "option", "how": "linked by rule"}
 {"market_id": 57368169, "entity": "wikidata:Q507322", "kind": "person", "name": "Andrew Scott", "role": "option", "how": "linked by rule"}
-{"market_id": 58015855, "entity": "wikidata:Q11231", "kind": "place", "name": "DHS", "role": "title", "how": "linked by rule"}
-{"market_id": 58015855, "entity": "wikidata:Q407199", "kind": "place", "name": "OPT", "role": "title", "how": "linked by rule"}
 {"market_id": 58420058, "entity": "wikidata:Q16256406", "kind": "event_concept", "name": "College Football Playoff National Championship", "role": "title", "how": "linked by rule"}
 {"market_id": 58492234, "entity": "wikidata:Q124714245", "kind": "creative_work", "name": "Dune: Part Three", "role": "option", "how": "linked by rule"}
 {"market_id": 58492234, "entity": "wikidata:Q131109043", "kind": "creative_work", "name": "I Love Boosters", "role": "option", "how": "linked by rule"}
 {"market_id": 58492234, "entity": "wikidata:Q131853471", "kind": "creative_work", "name": "Werwulf", "role": "option", "how": "linked by rule"}
 {"market_id": 58492234, "entity": "wikidata:Q136387857", "kind": "creative_work", "name": "The Social Reckoning", "role": "option", "how": "linked by rule"}
 {"market_id": 58492234, "entity": "wikidata:Q136933245", "kind": "creative_work", "name": "Cry to Heaven", "role": "option", "how": "linked by rule"}
-{"market_id": 58492234, "entity": "wikidata:Q137779249", "kind": "event_concept", "name": "Best Makeup", "role": "title", "how": "linked by rule"}
 {"market_id": 58492234, "entity": "wikidata:Q139596561", "kind": "creative_work", "name": "UNABOMBER", "role": "option", "how": "linked by rule"}
 {"market_id": 58492236, "entity": "wikidata:Q130590402", "kind": "creative_work", "name": "The Drama", "role": "option", "how": "linked by rule"}
 {"market_id": 58492236, "entity": "wikidata:Q133341572", "kind": "creative_work", "name": "Wild Horse Nine", "role": "option", "how": "linked by rule"}
@@ -497,9 +491,6 @@
 {"market_id": 60527872, "entity": "wikidata:Q39109", "kind": "place", "name": "Minas Gerais", "role": "title", "how": "linked by rule"}
 {"market_id": 60607595, "entity": "wikidata:Q21708200", "kind": "organisation", "name": "OpenAI", "role": "title", "how": "linked by rule"}
 {"market_id": 60607659, "entity": "wikidata:Q19317", "kind": "event_concept", "name": "World Cup", "role": "title", "how": "linked by rule"}
-{"market_id": 60607659, "entity": "wikidata:Q42267", "kind": "team", "name": "Spain", "role": "option", "how": "linked by rule"}
-{"market_id": 60607659, "entity": "wikidata:Q47762", "kind": "team", "name": "England", "role": "option", "how": "linked by rule"}
-{"market_id": 60607659, "entity": "wikidata:Q47774", "kind": "team", "name": "France", "role": "option", "how": "linked by rule"}
 {"market_id": 60627565, "entity": "wikidata:Q805", "kind": "place", "name": "Yemen", "role": "title", "how": "linked by rule"}
 {"market_id": 60627565, "entity": "wikidata:Q843", "kind": "place", "name": "Pakistan", "role": "title", "how": "linked by rule"}
 {"market_id": 60629708, "entity": "wikidata:Q136818860", "kind": "person", "name": "Qiulae Wong", "role": "option", "how": "linked by rule"}
@@ -738,8 +729,6 @@
 {"market_id": 70208633, "entity": "bl:creative_work:recording:pais portatil", "kind": "creative_work", "name": "Pais Portatil", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
 {"market_id": 70208633, "entity": "bl:creative_work:recording:todo suena mejor en cumbia", "kind": "creative_work", "name": "Todo Suena Mejor En Cumbia", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
 {"market_id": 70208633, "entity": "wikidata:Q41254", "kind": "event_concept", "name": "Grammys", "role": "title", "how": "linked by rule"}
-{"market_id": 70239540, "entity": "wikidata:Q313381", "kind": "person", "name": "Tom Brady", "role": "option", "how": "linked by rule"}
-{"market_id": 70239540, "entity": "wikidata:Q7539", "kind": "person", "name": "Peyton Manning", "role": "option", "how": "linked by rule"}
 {"market_id": 70239540, "entity": "wikidata:Q7836292", "kind": "person", "name": "Travis Kelce", "role": "option", "how": "linked by rule"}
 {"market_id": 70400892, "entity": "wikidata:Q189", "kind": "place", "name": "Iceland", "role": "option", "how": "linked by rule"}
 {"market_id": 70400892, "entity": "wikidata:Q20", "kind": "place", "name": "Norway", "role": "option", "how": "linked by rule"}
