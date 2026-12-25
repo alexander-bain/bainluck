@@ -5,6 +5,10 @@
   font-size: 13px;
   color: var(--kit-secondary);
 }
+/* Reserve room for the image without splitting names like Philadelphia. */
+.ranks.illustrated th:first-child {
+  width: 41%;
+}
 .contender {
   display: flex;
   align-items: center;
@@ -14,6 +18,16 @@
 .contender img {
   flex: none;
   object-fit: contain;
+}
+.contender .portrait {
+  object-fit: cover;
+  border-radius: 50%;
+  background: var(--kit-track);
+}
+.credit {
+  color: var(--kit-secondary);
+  font-size: 12px;
+  margin-top: 6px;
 }
 @container (max-width: 103px) {
   .contender img { display: none; }

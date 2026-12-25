@@ -3,6 +3,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight, ChartColumn, ChevronDown, Clapperboard, ListOrdered, PlayCircle, Trophy } from "lucide-react";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
+import { seasonClub } from "./seasonClubs";
 import { readerStamp } from "@/lib/readerClock";
 import styles from "./comparisons.module.css";
 import controls from "./scoreLines.module.css";
@@ -20,12 +22,16 @@ type Base = {
   expires_at: string;
   oldest_quote: string | null;
 };
+type RowMark =
+  | { kind: "nba"; detail: string }
+  | { kind: "crest" | "portrait"; url: string }
+  | { kind: "tmdb_poster"; url: string; detail: string };
 type Podium = Base & {
   kind: "podium";
   title: string;
   market_ids: string[];
   field_highs?: (number | null)[];
-  rows: { name: string; logo_url?: string; outcome_ids: string[]; probabilities: number[] }[];
+  rows: { name: string; logo_url?: string; mark?: RowMark; outcome_ids: string[]; probabilities: number[] }[];
 } & (
   | { rank_type?: "place" | "team"; columns?: number[] }
   | { rank_type: "top"; columns: [5, 10] | [5, 25] | [5, 10, 25] }
@@ -67,6 +73,28 @@ export function comparisonId(card: Comparison) {
 
 const month = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 
+function rowArt(card: Podium | Milestones, row: Podium["rows"][number]) {
+  const mark = row.mark;
+  if (!mark || card.source !== "kalshi") return null;
+  if (mark.kind === "crest" && /^https:\/\/a\.espncdn\.com\/(?:i\/teamlogos\/(?:ncaa|soccer)\/500\/[1-9]\d*\.png|guid\/8df51f32-296a-31ef-913b-cd0845841945\/logos\/default\.png)$/.test(mark.url)) {
+    return mark.url;
+  }
+  if (card.kind !== "milestones") return null;
+  if (mark.kind === "portrait" && card.subject === "Player" &&
+    /^https:\/\/a\.espncdn\.com\/i\/headshots\/(?:nba|nhl)\/players\/full\/[1-9]\d*\.png$/.test(mark.url)) return mark.url;
+  if (!card.by_subject) return null;
+  if (mark.kind === "nba" && card.subject === "Team" && card.title.startsWith("NBA home playoff games · ") &&
+    mark.detail === (row.name === "LA Lakers" ? "Los Angeles L" : row.name)) {
+    return seasonClub("nba_wins", mark.detail)?.logo;
+  }
+  if (mark.kind === "tmdb_poster" && card.subject === "Film" && card.section === "Award wins" &&
+    card.title.endsWith(" Critics Choice Awards · " + (Number(mark.detail) + 1)) &&
+    /^https:\/\/image\.tmdb\.org\/t\/p\/w\d+\/[A-Za-z0-9]+\.jpg$/.test(mark.url)) {
+    return verifiedFilmPosterUrl(mark);
+  }
+  return null;
+}
+
 function RankTable({ card }: { card: Podium | Milestones }) {
   const [column, setColumn] = useState(0);
   const milestones = card.kind === "milestones";
@@ -82,7 +110,10 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   }
   // Stable ties keep the server order, even after switching ranks.
   // Bind each subject's own market before sorting the display rows.
-  const rows = card.rows.map((row, i) => ({ ...row, market: bySubject ? card.market_ids[i] : null }));
+  const rows = card.rows.map((row, i) => ({
+    ...row, market: bySubject ? card.market_ids[i] : null, image: rowArt(card, row),
+    logo: row.logo_url?.startsWith("https://thumb.wikimedia.org/wikipedia/commons/thumb/") ? row.logo_url : null,
+  }));
   if (column) rows.sort((a, b) => b.probabilities[column] - a.probabilities[column]);
 
   // Null keeps a column neutral when the best quote isn't a complete row.
@@ -95,8 +126,9 @@ function RankTable({ card }: { card: Podium | Milestones }) {
     high != null && high > 0 && card.rows.every(row => row.probabilities[i] < high)
       ? [`${label(i)} at ${formatProbabilityPercent(high)}`] : []
   );
+  const illustrated = rows.some(row => row.image);
   const table = (
-    <table className={styles.table + " " + podium.ranks} aria-label={
+    <table className={styles.table + " " + podium.ranks + (illustrated ? " " + podium.illustrated : "")} aria-label={
       milestones ? card.title : top ? "Chance of finishing inside each cutoff" : team ? "Chance of making each team"
         : "Chance of finishing in each position"
     }>
@@ -131,14 +163,15 @@ function RankTable({ card }: { card: Podium | Milestones }) {
           <tr key={row.outcome_ids.join("/")}>
             <th scope="row">
               <span className={podium.contender}>
-                {row.logo_url?.startsWith("https://thumb.wikimedia.org/wikipedia/commons/thumb/") && (
+                {(row.image || row.logo) && (
                   <Image
                     unoptimized
-                    key={row.logo_url}
-                    src={row.logo_url}
+                    key={row.image || row.logo}
+                    src={(row.image || row.logo)!}
+                    className={row.mark?.kind === "portrait" ? podium.portrait : undefined}
                     alt=""
-                    width={20}
-                    height={20}
+                    width={row.image ? 22 : 20}
+                    height={row.image ? (row.mark?.kind === "tmdb_poster" ? 33 : 22) : 20}
                     onError={event => { event.currentTarget.hidden = true; }}
                   />
                 )}
@@ -178,6 +211,11 @@ function RankTable({ card }: { card: Podium | Milestones }) {
         <ChevronDown aria-hidden size={17} />
       </label>
       {table}
+      {illustrated && (
+        <div className={podium.credit}>
+          {rows.some(row => row.image && row.mark?.kind === "tmdb_poster") ? "Posters by TMDB" : "Images by ESPN"}
+        </div>
+      )}
     </>
   );
 }
