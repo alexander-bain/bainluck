@@ -5143,6 +5143,148 @@
       "author": "Broadcom Inc.",
       "license": "Public domain",
       "source_page": "https://commons.wikimedia.org/wiki/File:Broadcom_logo_(2016-present).svg"
+    },
+    {
+      "entity_key": "giannis-antetokounmpo-nba",
+      "aliases": [
+        "Giannis Antetokounmpo"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 3032977,
+      "verified_subject": "Giannis Antetokounmpo, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/3032977.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/3032977"
+    },
+    {
+      "entity_key": "nikola-jokic-nba",
+      "aliases": [
+        "Nikola Jokic",
+        "Nikola Jokić"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 3112335,
+      "verified_subject": "Nikola Jokic, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/3112335.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/3112335"
+    },
+    {
+      "entity_key": "anthony-edwards-nba",
+      "aliases": [
+        "Anthony Edwards"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 4594268,
+      "verified_subject": "Anthony Edwards, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4594268.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4594268"
+    },
+    {
+      "entity_key": "zion-williamson-nba",
+      "aliases": [
+        "Zion Williamson"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 4395628,
+      "verified_subject": "Zion Williamson, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4395628.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4395628"
+    },
+    {
+      "entity_key": "tyrese-haliburton-nba",
+      "aliases": [
+        "Tyrese Haliburton"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 4396993,
+      "verified_subject": "Tyrese Haliburton, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4396993.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4396993"
+    },
+    {
+      "entity_key": "cade-cunningham-nba",
+      "aliases": [
+        "Cade Cunningham"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 4432166,
+      "verified_subject": "Cade Cunningham, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4432166.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4432166"
+    },
+    {
+      "entity_key": "ausar-thompson-nba",
+      "aliases": [
+        "Ausar Thompson"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "basketball",
+      "espn_nba_id": 4684742,
+      "verified_subject": "Ausar Thompson, NBA player",
+      "url": "https://a.espncdn.com/i/headshots/nba/players/full/4684742.png",
+      "credit": "ESPN NBA",
+      "source_page": "https://www.espn.com/nba/player/_/id/4684742"
+    },
+    {
+      "entity_key": "ncaa-darian-mensah",
+      "aliases": [
+        "Darian Mensah"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "football",
+      "espn_ncaaf_id": 5121169,
+      "verified_subject": "Darian Mensah, college football player",
+      "url": "https://a.espncdn.com/i/headshots/college-football/players/full/5121169.png",
+      "credit": "ESPN College Football",
+      "source_page": "https://www.espn.com/college-football/player/_/id/5121169"
+    },
+    {
+      "entity_key": "david-pastrnak-nhl",
+      "aliases": [
+        "David Pastrnak",
+        "David Pastrňák"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "hockey",
+      "espn_nhl_id": 3114778,
+      "verified_subject": "David Pastrnak, NHL player",
+      "url": "https://a.espncdn.com/i/headshots/nhl/players/full/3114778.png",
+      "credit": "ESPN NHL",
+      "source_page": "https://www.espn.com/nhl/player/_/id/3114778"
+    },
+    {
+      "entity_key": "cale-makar-nhl",
+      "aliases": [
+        "Cale Makar"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "player_sport": "hockey",
+      "espn_nhl_id": 4233563,
+      "verified_subject": "Cale Makar, NHL player",
+      "url": "https://a.espncdn.com/i/headshots/nhl/players/full/4233563.png",
+      "credit": "ESPN NHL",
+      "source_page": "https://www.espn.com/nhl/player/_/id/4233563"
     }
   ]
 }
