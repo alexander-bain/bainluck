@@ -1220,7 +1220,7 @@ private struct MyStuffMarketCardActions13727: ViewModifier {
         guard let mark = market.sourceMark, mark.draws else { return [] }
         return [SourceNote(
             id: market.id, mark: mark, number: market.probability,
-            renderedPercent: nil, subject: market.outcomeLabel
+            renderedPercent: market.renderedPercent, subject: market.outcomeLabel
         )]
     }
 

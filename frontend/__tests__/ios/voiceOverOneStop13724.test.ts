@@ -65,6 +65,9 @@ describe("VoiceOver: one stop that says the name first", () => {
     expect(actions).toContain(".accessibilityActions {");
     expect(actions).toContain('pinManager.togglePin(type: "future", id: market.marketId)');
     expect(actions).toContain("SourceMarkSheet(");
+    // The note opens with the number the card prints, not with one rounded again (#16327).
+    expect(actions).toContain("renderedPercent: market.renderedPercent, subject: market.outcomeLabel");
+    expect(actions).not.toContain("renderedPercent: nil");
 
     // The controls drawn inside the button are not spoken twice.
     const content = source.slice(source.indexOf("struct MyStuffMarketRowCardContent15205: View {"));

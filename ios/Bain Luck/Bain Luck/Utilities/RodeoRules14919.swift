@@ -69,7 +69,7 @@ nonisolated enum RodeoRules14919 {
         } else {
             verdict = "You are behind by \(oneDecimal(abs(gap)))."
         }
-        return "\(coinName), picking at random, missed \(cards) by \(oneDecimal(luck))\(average). \(verdict)"
+        return "\(coinName), guessing at random, missed \(cards) by \(oneDecimal(luck))\(average). \(verdict)"
     }
 
     static func byTopic(_ plays: [RodeoPlay14919]) -> [RodeoTopicLine14919] {

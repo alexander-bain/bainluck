@@ -817,7 +817,7 @@ final class Rodeo14973Tests: XCTestCase {
                 "61%",
                 "+1",
                 "Lock it in",
-                "Pure Luck, picking at random",
+                "Pure Luck, guessing at random",
                 "Movies, TV and music",
                 "The numbers on these cards were read at 4:21 AM PT on Mon Dec 7.",
             ],

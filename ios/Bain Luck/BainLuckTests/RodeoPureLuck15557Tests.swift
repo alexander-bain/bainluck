@@ -43,8 +43,8 @@ final class RodeoPureLuck15557Tests: XCTestCase {
         let one = try XCTUnwrap(RodeoRules14919.yardstickLine(Array(plays.prefix(1))))
         XCTAssertEqual(
             many,
-            "Pure Luck, picking at random, missed the same cards by 20.6 on average. You are ahead by 3.6.")
-        XCTAssertEqual(one, "Pure Luck, picking at random, missed the same card by 21.0. You are ahead by 9.0.")
+            "Pure Luck, guessing at random, missed the same cards by 20.6 on average. You are ahead by 3.6.")
+        XCTAssertEqual(one, "Pure Luck, guessing at random, missed the same card by 21.0. You are ahead by 9.0.")
         for line in [many, one] {
             XCTAssertFalse(line.contains("always says"))
             XCTAssertFalse(line.contains("50%"))
