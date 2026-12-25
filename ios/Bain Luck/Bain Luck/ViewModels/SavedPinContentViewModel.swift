@@ -127,20 +127,30 @@ final class SavedPinContentViewModel: ObservableObject {
     typealias Lookup = @Sendable (SavedPin) async -> SavedPinContent
     @Published private(set) var content: [SavedPin: SavedPinContent] = [:]
     private let lookup: Lookup
+    /// #16327: the read for a pull or a return. The ordinary read of a game may answer from the
+    /// client's own copy for 15 seconds, and that copy is the old score the reader wants replaced.
+    private let reread: Lookup
     private var generation = UUID()
     /// #16327: shown pins whose re-read was asked for and has not been answered. A later load
     /// calls off the one before it, and the screen starts a plain load of its own each time it
     /// comes back, so that load finishes these instead of leaving their old number up.
     private var awaitingReread: Set<SavedPin> = []
 
-    init(lookup: @escaping Lookup = SavedPinContentViewModel.lookupPin) {
-        self.lookup = lookup
+    init(client: APIClient = .shared) {
+        lookup = { await SavedPinContentViewModel.lookupPin($0, client: client, fresh: false) }
+        reread = { await SavedPinContentViewModel.lookupPin($0, client: client, fresh: true) }
     }
 
-    /// `refresh` re-reads every pin (pull to refresh, or coming back to the
-    /// screen) while the previous card stays up; a failed re-read keeps the card
-    /// it had rather than turning a shown game into an error row. Otherwise only
-    /// unread pins (and failed ones when `retryFailed`) are fetched.
+    /// One lookup for both reads.
+    init(lookup: @escaping Lookup) {
+        self.lookup = lookup
+        reread = lookup
+    }
+
+    /// `refresh` re-reads every pin from the server (pull to refresh, or coming
+    /// back to the screen) while the previous card stays up; a failed re-read
+    /// keeps the card it had rather than turning a shown game into an error row.
+    /// Otherwise only unread pins (and failed ones when `retryFailed`) are fetched.
     @MainActor
     func load(_ pins: [SavedPin], refresh: Bool = false, retryFailed: Bool = false) async {
         let token = UUID()
@@ -153,11 +163,14 @@ final class SavedPinContentViewModel: ObservableObject {
             if case .failed = known { return retryFailed }
             return false
         }
-        let lookup = lookup
+        let rereading = awaitingReread
         await withTaskGroup(of: (SavedPin, SavedPinContent).self) { group in
             var iterator = needed.makeIterator()
             for _ in 0..<min(3, needed.count) {
-                if let pin = iterator.next() { group.addTask { (pin, await lookup(pin)) } }
+                if let pin = iterator.next() {
+                    let read = rereading.contains(pin) ? reread : lookup
+                    group.addTask { (pin, await read(pin)) }
+                }
             }
             while let (pin, result) = await group.next() {
                 guard !Task.isCancelled, generation == token else {
@@ -171,7 +184,10 @@ final class SavedPinContentViewModel: ObservableObject {
                 } else {
                     content[pin] = result
                 }
-                if let next = iterator.next() { group.addTask { (next, await lookup(next)) } }
+                if let next = iterator.next() {
+                    let read = rereading.contains(next) ? reread : lookup
+                    group.addTask { (next, await read(next)) }
+                }
             }
         }
     }
@@ -184,12 +200,19 @@ final class SavedPinContentViewModel: ObservableObject {
         content = [:]
     }
 
-    nonisolated static func lookupPin(_ pin: SavedPin) async -> SavedPinContent {
+    /// `fresh` leaves the phone for a game. A market's read always does.
+    nonisolated static func lookupPin(_ pin: SavedPin, client: APIClient, fresh: Bool) async -> SavedPinContent {
         do {
             if pin.type == "event" {
-                return .event(FeedEventData(savedPinDetail: try await APIClient.shared.fetchEvent(id: pin.value)))
+                let detail: EventDetail
+                if fresh {
+                    detail = try await client.fetchFreshEvent(id: pin.value)
+                } else {
+                    detail = try await client.fetchEvent(id: pin.value)
+                }
+                return .event(FeedEventData(savedPinDetail: detail))
             }
-            return .market(FeedFuturesData(savedPinDetail: try await APIClient.shared.fetchFuturesDetail(
+            return .market(FeedFuturesData(savedPinDetail: try await client.fetchFuturesDetail(
                 id: pin.value, representation: .verifiedTitle
             )))
         } catch APIError.httpError(let code, _) where code == 404 || code == 410 {

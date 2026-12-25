@@ -1507,25 +1507,15 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         return card.topOutcomes?.first?.probability
     }
 
-    func testReturningToMyStuffReadsAPinnedCardAgain16327() async throws {
-        UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
-        defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
-
-        let before = try makeCupCard16327(chance: 0.42)
-        let after = try makeCupCard16327(chance: 0.61)
+    /// My Stuff beside another tab, with one pin and nothing else on it.
+    private func mountMyStuffTab16327(
+        pinned pin: SavedPin,
+        content pinContent: SavedPinContentViewModel
+    ) throws -> (harness: HostedHarness14337, nav: NavigationCoordinator, landingVM: MyStuffLandingViewModel295A) {
         let emptyDiscover = try makeDiscoverFeedResponse()
-        let hasMoved = FlagBox14337(false)
-        let isOffline = FlagBox14337(false)
-        let reads = ReadCount16327()
-        let pinContent = SavedPinContentViewModel { _ in
-            reads.add()
-            if isOffline.get() { return .failed }
-            return .market(hasMoved.get() ? after : before)
-        }
-
         let defaults = makeIsolatedDefaults()
         let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
-        pinManager.togglePin(type: "future", id: cupPin16327.value)
+        pinManager.togglePin(type: pin.type, id: pin.value)
         let landingVM = MyStuffLandingViewModel295A(
             defaults: defaults,
             singleSubjectHydrator: { _ in MyStuffLandingViewModel295A.HydratedSubjectPack() },
@@ -1549,7 +1539,25 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         .environmentObject(nav)
         .environmentObject(AuthManager(restoreOnInit: false))
 
-        let harness = mountHarness(tabContainer)
+        return (mountHarness(tabContainer), nav, landingVM)
+    }
+
+    func testReturningToMyStuffReadsAPinnedCardAgain16327() async throws {
+        UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
+        defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
+
+        let before = try makeCupCard16327(chance: 0.42)
+        let after = try makeCupCard16327(chance: 0.61)
+        let hasMoved = FlagBox14337(false)
+        let isOffline = FlagBox14337(false)
+        let reads = ReadCount16327()
+        let pinContent = SavedPinContentViewModel { _ in
+            reads.add()
+            if isOffline.get() { return .failed }
+            return .market(hasMoved.get() ? after : before)
+        }
+
+        let (harness, nav, landingVM) = try mountMyStuffTab16327(pinned: cupPin16327, content: pinContent)
         defer { harness.tearDown() }
         for _ in 0..<40 where drawnChance16327(pinContent) == nil || !landingVM.hasSettledInitialLoad {
             try? await Task.sleep(for: .milliseconds(25))
@@ -1627,6 +1635,168 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let readsBefore = reads.value()
         await model.load([pin])
         XCTAssertEqual(reads.value(), readsBefore)
+    }
+
+    /// The server behind the app's real client. Only the wire is replaced, so the client's own
+    /// 15-second copy of a game answers here as it does in the app.
+    private nonisolated final class PinnedGameServer16327: URLProtocol, @unchecked Sendable {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var homeScore: Int?
+        nonisolated(unsafe) private static var askedFresh: [Bool] = []
+
+        static func makeClient(homeScore: Int) -> APIClient {
+            serve(homeScore: homeScore)
+            lock.lock()
+            askedFresh = []
+            lock.unlock()
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [PinnedGameServer16327.self]
+            return APIClient(session: URLSession(configuration: configuration))
+        }
+
+        /// The home side's score from now on. Nil is a phone with no connection.
+        static func serve(homeScore next: Int?) {
+            lock.lock()
+            homeScore = next
+            lock.unlock()
+        }
+
+        /// One entry for each read of the game that left the phone: did it ask for a fresh one?
+        static var reads: [Bool] {
+            lock.lock()
+            defer { lock.unlock() }
+            return askedFresh
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            Self.lock.lock()
+            Self.askedFresh.append(request.url?.query?.contains("fresh=true") == true)
+            let score = Self.homeScore
+            Self.lock.unlock()
+            guard let score else {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            let body = """
+            {"id": 9163273, "sport": "basketball_nba", "status": "live",
+             "home_team": "Harbor Herons", "away_team": "Ridge Foxes",
+             "commence_time": "2026-12-03T02:00:00Z", "home_score": \(score), "away_score": 60,
+             "current_odds": {"home_probability": 0.6, "away_probability": 0.4}}
+            """
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    private let gamePin16327 = SavedPin(type: "event", value: 9163273)
+
+    /// The home side's score on the card in the pinned slot, as the screen picks it.
+    private func drawnScore16327(_ model: SavedPinContentViewModel) -> Int? {
+        let state = MyStuffPinnedSlotState14337.resolve(pin: gamePin16327, feed: [], content: model.content)
+        guard case .event(let card) = state else { return nil }
+        return card.homeScore
+    }
+
+    /// The client answers a second read of a game from its own copy for 15 seconds. A pull or a
+    /// return inside those seconds used to get that copy, and the old score stayed up.
+    func testARereadOfAPinnedGameGoesPastTheClientsOwnCopy16327() async throws {
+        let client = PinnedGameServer16327.makeClient(homeScore: 60)
+        let model = SavedPinContentViewModel(client: client)
+        await model.load([gamePin16327])
+        XCTAssertEqual(drawnScore16327(model), 60)
+
+        // The score moves, and an ordinary read still answers with the copy.
+        PinnedGameServer16327.serve(homeScore: 62)
+        let copy = try await client.fetchEvent(id: gamePin16327.value)
+        XCTAssertEqual(copy.homeScore, 60)
+        XCTAssertEqual(PinnedGameServer16327.reads, [false], "That read never left the phone")
+
+        await model.load([gamePin16327], refresh: true)
+        XCTAssertEqual(drawnScore16327(model), 62)
+        XCTAssertEqual(PinnedGameServer16327.reads, [false, true])
+
+        // With no connection the last good card stays up.
+        PinnedGameServer16327.serve(homeScore: nil)
+        await model.load([gamePin16327], refresh: true)
+        XCTAssertEqual(drawnScore16327(model), 62)
+        XCTAssertEqual(PinnedGameServer16327.reads, [false, true, true])
+    }
+
+    /// The same on the screen itself. `refresh` is what the reader does there.
+    private func checkAPinnedGameFollows16327(
+        _ name: String,
+        refresh: (HostedHarness14337, NavigationCoordinator) throws -> Void
+    ) async throws {
+        UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
+        defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
+
+        let pinContent = SavedPinContentViewModel(client: PinnedGameServer16327.makeClient(homeScore: 60))
+        let (harness, nav, landingVM) = try mountMyStuffTab16327(pinned: gamePin16327, content: pinContent)
+        defer { harness.tearDown() }
+
+        func pump(until done: () -> Bool) async {
+            for turn in 0..<60 where turn < 8 || !done() {
+                try? await Task.sleep(for: .milliseconds(25))
+                _ = harness.pumpAndSnapshot(loops: 2)
+            }
+        }
+        func picture(_ step: String) throws {
+            guard let outDir = renderOutDir() else { return }
+            try harness.pumpAndSnapshot(loops: 2).pngData()?
+                .write(to: outDir.appendingPathComponent("pinned-game-16327-\(name)-\(step).png"))
+        }
+
+        await pump { drawnScore16327(pinContent) == 60 && landingVM.hasSettledInitialLoad }
+        XCTAssertEqual(drawnScore16327(pinContent), 60)
+        try picture("1-before")
+        let opening = PinnedGameServer16327.reads.count
+
+        PinnedGameServer16327.serve(homeScore: 62)
+        try refresh(harness, nav)
+        await pump { drawnScore16327(pinContent) == 62 }
+        XCTAssertEqual(drawnScore16327(pinContent), 62)
+        try picture("2-after")
+
+        // With no connection the last good card stays up.
+        PinnedGameServer16327.serve(homeScore: nil)
+        let answered = PinnedGameServer16327.reads.count
+        try refresh(harness, nav)
+        await pump { PinnedGameServer16327.reads.count > answered }
+        XCTAssertGreaterThan(PinnedGameServer16327.reads.count, answered)
+        XCTAssertEqual(drawnScore16327(pinContent), 62)
+        try picture("3-no-connection")
+
+        XCTAssertFalse(PinnedGameServer16327.reads.dropFirst(opening).contains(false), "Each asked for a fresh game")
+    }
+
+    func testComingBackToMyStuffShowsAPinnedGamesNewScore16327() async throws {
+        try await checkAPinnedGameFollows16327("return") { harness, nav in
+            nav.selectedTab = .discover
+            _ = harness.pumpAndSnapshot(loops: 4)
+            nav.selectedTab = .myStuff
+        }
+    }
+
+    func testPullingMyStuffShowsAPinnedGamesNewScore16327() async throws {
+        try await checkAPinnedGameFollows16327("pull") { harness, _ in
+            let control = try XCTUnwrap(refreshControl16327(under: harness.window), "My Stuff offers a pull")
+            control.sendActions(for: .valueChanged)
+        }
+    }
+
+    /// SwiftUI hangs its refresh control on the scroll view, and a finger's pull fires its value change.
+    private func refreshControl16327(under view: UIView) -> UIRefreshControl? {
+        if let control = (view as? UIScrollView)?.refreshControl { return control }
+        for child in view.subviews {
+            if let control = refreshControl16327(under: child) { return control }
+        }
+        return nil
     }
 
     /// A market row prints the whole number the server fitted, as the market's own page does.
