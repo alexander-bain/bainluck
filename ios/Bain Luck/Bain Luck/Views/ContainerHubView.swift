@@ -425,7 +425,7 @@ struct ContainerHubView: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .scrollPosition(id: Binding(get: { vm.context.scrollMemberId }, set: { vm.scrolled(to: $0) }), anchor: .top)
-            .pullToRefresh { await vm.load() }
+            .refreshable { await vm.load() }
         }
     }
 
@@ -690,7 +690,7 @@ struct ContainerHubView: View {
                 .frame(maxWidth: .infinity)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
-            .pullToRefresh { await vm.load() }
+            .refreshable { await vm.load() }
         }
     }
 

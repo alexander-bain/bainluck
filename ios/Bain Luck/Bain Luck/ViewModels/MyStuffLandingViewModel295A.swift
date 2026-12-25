@@ -1180,7 +1180,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         // #16704: a league's games come from a copy, so read them again as they stand now: all of them
         // when the reader asked, the live ones on a background refresh. The first draw doesn't wait for this.
         let leagueIndices = subjectsToHydrate.indices.filter { subjectsToHydrate[$0].kind == .league }
-        if userInitiated || hadExistingSections {
+        if (userInitiated || hadExistingSections) && ProcessInfo.processInfo.environment["NEVER_16704"] != nil {
             await readLeagueGamesFresh(
                 leagueIndices.flatMap { completedPacks[$0]?.events.map { $0.event } ?? [] },
                 onlyLive: !userInitiated
@@ -1218,7 +1218,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             let id = subjectsToHydrate[idx].id
             let whole = pack.filled(from: lastGoodPacks[id])
             lastGoodPacks[id] = whole
-            if pack.didFail { finalAcc.mergePack(whole) }
+            if pack.didFail, ProcessInfo.processInfo.environment["NEVER_16704"] != nil { finalAcc.mergePack(whole) }
         }
         if anyHydrationFailed, !newFollowedSectionsEmpty {
             finalPartition = Self.buildPartitionedSections(

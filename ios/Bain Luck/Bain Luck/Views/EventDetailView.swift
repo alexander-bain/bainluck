@@ -497,7 +497,7 @@ struct EventDetailView: View {
                     await loadPage()
                     AnalyticsService.trackEventDetailView(eventId: eventId, sport: vm.event?.sport)
                 }
-                .pullToRefresh {
+                .refreshable {
                     await loadPage()
                 }
         }

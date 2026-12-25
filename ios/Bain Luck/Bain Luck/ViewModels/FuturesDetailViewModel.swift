@@ -222,8 +222,7 @@ final class FuturesDetailViewModel: ObservableObject {
     @MainActor
     func refresh() async {
         let token = chartRefreshToken
-        // In a task of its own: a pull's task ends when the page redraws under it (#16703).
-        await Task { await performLoad(allowLayoutRebuild: true) }.value
+        await performLoad(allowLayoutRebuild: true)
         if chartRefreshToken == token { chartRefreshToken += 1 }
     }
 

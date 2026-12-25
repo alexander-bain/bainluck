@@ -44,7 +44,7 @@ struct WeatherView: View {
         #endif
         .onAppear { AnalyticsService.trackScreen(name: "weather", type: "weather") }
         .task { await viewModel.load() }
-        .pullToRefresh { await viewModel.load() }
+        .refreshable { await viewModel.load() }
     }
 
     private var weatherContent: some View {
