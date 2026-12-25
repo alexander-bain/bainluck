@@ -1,10 +1,11 @@
 import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowUpRight, ChartColumn, Clapperboard, ListOrdered, PlayCircle, Trophy } from "lucide-react";
+import { ArrowUpRight, ChartColumn, ChevronDown, Clapperboard, ListOrdered, PlayCircle, Trophy } from "lucide-react";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { readerStamp } from "@/lib/readerClock";
 import styles from "./comparisons.module.css";
+import controls from "./scoreLines.module.css";
 import podium from "./podium.module.css";
 import { AwardCountCard, type AwardCount } from "./AwardCountCard";
 import { CollegeWinsChart, type CollegeWins } from "./CollegeWinsChart";
@@ -52,6 +53,11 @@ export function comparisonId(card: Comparison) {
 const month = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 
 function RankTable({ card }: { card: Podium }) {
+  const [column, setColumn] = useState(0);
+  // Stable ties keep the server's first-place order, even after switching ranks.
+  const rows = column === 0 ? card.rows
+    : [...card.rows].sort((a, b) => b.probabilities[column] - a.probabilities[column]);
+
   // Rows are selected by first-place chance. The highest price for another
   // position might be outside the table. Older responses get neutral cells.
   const highs = card.field_highs ?? [];
@@ -59,7 +65,7 @@ function RankTable({ card }: { card: Podium }) {
     high > 0 && card.rows.every(row => row.probabilities[i] < high)
       ? [`#${i + 1} at ${formatProbabilityPercent(high)}`] : []
   );
-  return (
+  const table = (
     <table className={styles.table + " " + podium.ranks} aria-label="Chance of finishing in each position">
       {outside.length > 0 && (
         <caption>{outside.length === 1 ? "Top chance" : "Top chances"} outside the table · {outside.join(" · ")}</caption>
@@ -68,7 +74,7 @@ function RankTable({ card }: { card: Podium }) {
         <tr>
           <th scope="col">Contender</th>
           {card.market_ids.map((id, index) => (
-            <th scope="col" key={id}>
+            <th scope="col" key={id} aria-sort={index === column ? "descending" : undefined}>
               <Link prefetch={false} href={`/futures/${id}`} aria-label={`Open market for rank ${index + 1}`}>
                 #{index + 1} <ArrowUpRight size={13} aria-hidden />
               </Link>
@@ -77,7 +83,7 @@ function RankTable({ card }: { card: Podium }) {
         </tr>
       </thead>
       <tbody>
-        {card.rows.map(row => (
+        {rows.map(row => (
           <tr key={row.outcome_ids.join("/")}>
             <th scope="row">
               <span className={podium.contender}>
@@ -115,6 +121,20 @@ function RankTable({ card }: { card: Podium }) {
         ))}
       </tbody>
     </table>
+  );
+  return (
+    <>
+      <label className={controls.picker}>
+        <span className="sr-only">Sort contenders by finish</span>
+        <select value={column} onChange={event => setColumn(Number(event.currentTarget.value))}>
+          {card.market_ids.map((id, index) => (
+            <option key={id} value={index}>Sort by #{index + 1} chance</option>
+          ))}
+        </select>
+        <ChevronDown aria-hidden size={17} />
+      </label>
+      {table}
+    </>
   );
 }
 
@@ -220,7 +240,7 @@ function LadderChart({ card }: { card: Ladder }) {
 function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
   if (card.kind === "podium") {
     return { Icon: ListOrdered, section: "Podium", title: card.title,
-      detail: "Chance of each finish · Sorted by first place" };
+      detail: "Contenders selected by #1 chance" };
   }
   if (card.kind === "college_wins") {
     return { Icon: Trophy, section: "Men’s college basketball", title: "Who reaches 24 wins?",
@@ -263,7 +283,7 @@ export function ComparisonCard({ card }: { card: Comparison }) {
   const { Icon, section, title, detail } = heading(card);
   const content = (
     <>
-      {card.kind === "podium" ? <RankTable card={card} />
+      {card.kind === "podium" ? <RankTable key={comparisonId(card)} card={card} />
         : card.kind === "opening_weekend" ? <WeekendTable card={card} />
         : card.kind === "college_wins" ? <CollegeWinsChart card={card} />
         : card.kind === "football_wins" ? <FootballWinsTable card={card} />
