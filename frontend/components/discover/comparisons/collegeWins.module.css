@@ -26,9 +26,19 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  min-height: 28px;
+  overflow-wrap: anywhere;
   font-size: 16px;
   font-weight: 700;
 }
+.school img {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  margin-right: 4px;
+}
+.school img[hidden] { display: none; }
 .school svg { color: var(--kit-secondary); }
 .winLine {
   display: grid;
