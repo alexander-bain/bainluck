@@ -169,6 +169,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 from app.utils.espn_start_time import espn_start_time
 from app.utils.event_merge_invariant import MAX_ABSORPTION_SEPARATION_SECONDS
+from app.utils.game_pairing import Pairing, pair_verdict
 from app.utils.name_normalization import names_match_one_team
 
 #: The **merge** window, reachable here only WITH corroboration.
@@ -372,6 +373,48 @@ def select_authorized_espn_candidate(
     if not authorized:
         return (None, reason)
     return (best, reason)
+
+
+def held_game_named_by_row(
+    candidates: Sequence[Any],
+    commence_time: Optional[datetime],
+    *,
+    free_match: Any,
+    held_ids: Iterable[str],
+    is_name_match: Callable[[Any], bool],
+    is_distinct_match: Callable[[Any], bool],
+) -> Optional[Any]:
+    """The HELD game this row describes better than ``free_match``, or None (#14432).
+
+    :func:`select_authorized_espn_candidate` drops every game another row holds
+    before it compares anything. For a second copy of a held game that leaves
+    only look-alikes: a copy of "X State v Y State" was handed the next "State v
+    State" game, hours later, and took its start until the pre-game pass moved
+    it back a minute later, all day.
+
+    So the two are asked together, by the same rules: the game that names both
+    clubs outright beats a look-alike, then the nearer start wins, and a tie
+    keeps the free game. Only a held game on the row's own day counts. This can
+    only refuse a match, never make one.
+    """
+    if commence_time is None:
+        return None
+    held = {str(x) for x in held_ids}
+    ours = _as_utc(commence_time)
+    pool = [free_match] + [
+        ee for ee in candidates
+        if ee is not free_match
+        and getattr(ee, "home_team", None) and getattr(ee, "away_team", None)
+        and str(getattr(ee, "espn_id", None) or "") in held
+        and pair_verdict(ours, _as_utc(getattr(ee, "date", None))) is Pairing.SAME
+        and is_name_match(ee)
+    ]
+    best = min(
+        prefer_distinct_matches(pool, is_distinct_match),
+        # `min` is stable and `free_match` is first, so a tie keeps it.
+        key=lambda ee: abs((_as_utc(ee.date) - ours).total_seconds()),
+    )
+    return None if best is free_match else best
 
 
 def _display(team: Any) -> str:

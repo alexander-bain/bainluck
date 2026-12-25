@@ -3073,6 +3073,9 @@ async def _process_live_sport(
         play_evidence,
         stamp_authority_not_started,
     )
+    from app.utils.espn_id_stamp import espn_game_own_row
+    from app.utils.espn_start_time import espn_start_time
+    from app.utils.game_pairing import live_write_is_premature
     from app.utils.live_state_write import write_live_state_if_unmoved
 
     events_result = await session.execute(
@@ -3316,6 +3319,19 @@ async def _process_live_sport(
             continue
 
         ee = matched_espn
+        # #14432: `claimed_espn_ids` knows the rows this pass loaded, and a game
+        # still ahead of its start is on none of them. Another row that is that
+        # game makes this one a second copy, which takes nothing from it.
+        ee_start = espn_start_time(ee)
+        if match_method == "name" and live_write_is_premature(
+            ee_start, datetime.now(timezone.utc), grace=timedelta(0)
+        ):
+            own_row = await espn_game_own_row(
+                session, ee.espn_id, ee_start, exclude_event_id=event.id
+            )
+            if own_row is not None:
+                stats["live_second_copies"] = stats.get("live_second_copies", 0) + 1
+                continue
         stats["events_synced"] += 1
         stats[f"match_{match_method}"] = stats.get(f"match_{match_method}", 0) + 1
         changed = False

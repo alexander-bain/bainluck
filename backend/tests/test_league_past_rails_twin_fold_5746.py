@@ -272,8 +272,12 @@ class TestTheRailsAreStillWiredUp:
 
     def test_the_route_takes_back_the_upcoming_rail_before_anything_reads_it(self):
         """#5532. The drop is only real if the reassignment lands upstream of
-        every reader — a returned list nobody binds changes no page."""
-        source = inspect.getsource(league_futures)
+        every reader — a returned list nobody binds changes no page.
+
+        Read from `build_league`, the one function that owns these rails: the
+        in-play read (#13893) hands the same `fold_card_fn` to the same reader for
+        rows this build has already folded, so it is not one of their readers."""
+        source = inspect.getsource(league_futures.build_league)
         fold_at = source.index(
             "_r_events, _u_events, _g_events = _folded_past_rails("
         )

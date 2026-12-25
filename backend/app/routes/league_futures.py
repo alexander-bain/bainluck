@@ -162,6 +162,19 @@ LEAGUE_GAMES_MIRROR_MAX_AGE = 600
 #: far behind that page can be drops with it.
 LEAGUE_EARLY_REVALIDATE_AFTER = 120
 
+#: How old a game IN PLAY may be on a served league page (#13893).
+#:
+#: The two numbers above are about the whole page, and a page is slow: about 4 s
+#: of database to build and up to 167 s to arrive. So a live game's chance sat 2
+#: to 7 minutes behind its own page (70% here, 79% there). The games in play are
+#: one small batch, so THEY are read again when the page is served and laid over
+#: the stored copy (`with_rows_in_play`). One read serves every reader for this
+#: long. A page with no game in play is served exactly as before.
+LEAGUE_IN_PLAY_ROWS_TTL = 20
+
+#: The longest a reader waits for that read. Past it, the stored page is served.
+LEAGUE_IN_PLAY_READ_BUDGET_S = 3.0
+
 router = APIRouter()
 
 # Sport key → league name patterns for filtering (case-insensitive SQL ILIKE).
@@ -1746,6 +1759,28 @@ async def _attach_card_projected_pairs(
         attach_card_projected_pair(brief.get("current_odds"), pairs.get(brief.get("id")))
 
 
+def _withhold_sat_out_projections(
+    events: Sequence[Event], briefs: list[dict], reads_by_id: dict
+) -> None:
+    """Clear the projected pair on a live card whose books sit out the blend (763: A)."""
+    from app.utils.aggregation import sportsbooks_sitting_out_live_blend
+    from app.utils.card_projected_pair import withhold_live_projected_score
+    from app.utils.proven_duplicates import FoldedBlendView
+
+    by_id = {int(e.id): e for e in events}
+    for brief in briefs:
+        event, read = by_id.get(brief.get("id")), reads_by_id.get(brief.get("id"))
+        if (
+            event is not None
+            and read is not None
+            and read.folded_sources is not None
+            and sportsbooks_sitting_out_live_blend(
+                FoldedBlendView(event, read.folded_sources), brief.get("status")
+            )
+        ):
+            withhold_live_projected_score(brief.get("current_odds"))
+
+
 async def _attach_pregame_projections(
     db: AsyncSession, events: Sequence[Event], briefs: list[dict]
 ) -> None:
@@ -2331,6 +2366,147 @@ def mirror_is_too_old(payload: dict, now: datetime) -> bool:
     return age is None or age > LEAGUE_GAMES_MIRROR_MAX_AGE
 
 
+#: What a fresh reading may take AWAY as well as change: a game that has lost its
+#: price or its clock must not keep the stored one. Every other stored key (crests,
+#: projected pair, opening line) stays when the fresh row does not carry it.
+_IN_PLAY_KEYS = (
+    "current_odds",
+    "source_mark",
+    "away_source_mark",
+    "espn",
+    "score_source_unavailable",
+)
+
+
+def rows_in_play(payload: dict, now: datetime) -> list[dict]:
+    """The stored rows that are live, or were due to start since the page was built.
+
+    The second half matters as much as the first: a page built before tonight's
+    kickoffs holds no live row at all (`mirror_is_too_old` makes the same point).
+    """
+    rows = []
+    for row in payload.get("upcoming_games") or ():
+        if not isinstance(row, dict) or not isinstance(row.get("id"), int):
+            continue
+        if row.get("status") == "live":
+            rows.append(row)
+        elif row.get("status") == "scheduled":
+            try:
+                start = datetime.fromisoformat(row.get("commence_time") or "")
+            except (TypeError, ValueError):
+                continue
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            if start <= now:
+                rows.append(row)
+    return rows
+
+
+async def _read_rows_in_play(sport_key: str, ids: list[int], db: AsyncSession) -> dict:
+    """``{event id: row}`` for these games now, by the same reader the build uses.
+
+    The same reader is the point: a second formula here would be a second answer
+    to "what chance does this game have", which is what #13893 is about.
+    """
+    from app.utils.unified_game_read import load_unified_game_reads
+
+    events = list(
+        (
+            await db.execute(
+                select(Event).options(selectinload(Event.sport)).where(Event.id.in_(ids))
+            )
+        ).scalars().all()
+    )
+    reads = await load_unified_game_reads(
+        db,
+        events,
+        sport_key=sport_key,
+        collapse_in_page=False,
+        include_same_league_external=True,
+        include_odds=True,
+        fold_card_fn=_tag_folded_rows,
+        fault_tolerant_external=True,
+        fault_tolerant_odds=True,
+    )
+    fresh: dict[int, dict] = {}
+    for event in events:
+        try:
+            read = reads.by_id.get(int(event.id))
+            fresh[int(event.id)] = _format_game_brief(
+                event,
+                sport_key,
+                None,  # the stored row keeps its crests
+                three_way_books=read.three_way_books if read is not None else None,
+                unified_read=read,
+            )
+        except Exception:  # noqa: BLE001 - gotcha #42: one bad row costs only itself
+            logger.exception("league page: in-play row %s kept its stored copy", event.id)
+    _withhold_sat_out_projections(events, list(fresh.values()), reads.by_id)
+    return fresh
+
+
+def _lay_over(stored: dict, fresh: dict) -> dict:
+    """One stored row with the fresh reading on top."""
+    from app.utils.card_projected_pair import CARD_PROJECTION_KEYS
+
+    row = {k: v for k, v in stored.items() if k not in _IN_PLAY_KEYS}
+    row.update(fresh)
+    was, odds = stored.get("current_odds"), row.get("current_odds")
+    # The build adds the projected pair to `current_odds` (#11295) and this read does
+    # not, so it carries over, unless the fresh row has just withheld it.
+    if isinstance(was, dict) and isinstance(odds, dict) and "projected_home_score" not in odds:
+        row["current_odds"] = {
+            **{k: was[k] for k in CARD_PROJECTION_KEYS if k in was}, **odds
+        }
+    return row
+
+
+async def with_rows_in_play(
+    payload: dict, sport_key: str, db: AsyncSession, rc, keys: ConceptCacheKeys, now: datetime
+) -> dict:
+    """The stored page with its games in play as they are now (#13893).
+
+    Never raises and never empties anything: a read that fails, or runs past
+    `LEAGUE_IN_PLAY_READ_BUDGET_S`, serves the stored page as it is.
+    """
+    due = rows_in_play(payload, now)
+    age = payload_age_seconds(payload, now)
+    if not due or (age is not None and age < LEAGUE_IN_PLAY_ROWS_TTL):
+        return payload
+    ids = [row["id"] for row in due]
+    slot = f"{keys.primary}:in-play"
+    try:
+        held = None
+        raw = rc.get(slot)
+        if raw:
+            held = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+        if not isinstance(held, dict) or not set(map(str, ids)) <= set(held.get("rows") or ()):
+            fresh = await asyncio.wait_for(
+                _read_rows_in_play(sport_key, ids, db), timeout=LEAGUE_IN_PLAY_READ_BUDGET_S
+            )
+            held = {
+                "read_at": now.isoformat(),
+                "rows": {str(i): fresh.get(i) for i in ids},
+            }
+            encoded = json.dumps(held, default=str)
+            rc.setex(slot, LEAGUE_IN_PLAY_ROWS_TTL, encoded)
+            held = json.loads(encoded)
+        rows = held["rows"]
+        return {
+            **payload,
+            "in_play_read_at": held["read_at"],
+            "upcoming_games": [
+                _lay_over(row, rows[str(row.get("id"))])
+                if isinstance(row, dict) and rows.get(str(row.get("id")))
+                else row
+                for row in payload["upcoming_games"]
+            ],
+        }
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.exception("league page: in-play read failed; serving the stored page")
+        return payload
+
+
 async def build_and_cache_league(sport_key: str, db: AsyncSession, rc=None) -> dict:
     """Build one league, write both slots, return the payload.
 
@@ -2391,7 +2567,7 @@ async def get_league_futures(
         age = payload_age_seconds(cached, now)
         if has_games(cached) and (age is None or age >= LEAGUE_EARLY_REVALIDATE_AFTER):
             _schedule_league_refresh(rc, keys, sport_key)
-        return cached
+        return await with_rows_in_play(cached, sport_key, db, rc, keys, now)
 
     stale = _read_league_slot(rc, keys.stale)
     if stale is not None and not mirror_is_too_old(stale, now):
@@ -2413,7 +2589,7 @@ async def get_league_futures(
         _schedule_league_refresh(rc, keys, sport_key)
         stale["availability"] = AVAILABILITY_STALE
         stale["stale_age_seconds"] = payload_age_seconds(stale, now)
-        return stale
+        return await with_rows_in_play(stale, sport_key, db, rc, keys, now)
 
     built = await build_and_cache_league(sport_key, db, rc)
 
@@ -4107,25 +4283,9 @@ async def build_league(sport_key: str, db: AsyncSession) -> dict:
                 logger.exception(
                     "league page: projected-pair attach failed; cards keep no pair"
                 )
-            from app.utils.aggregation import sportsbooks_sitting_out_live_blend
-            from app.utils.card_projected_pair import withhold_live_projected_score
-            from app.utils.proven_duplicates import FoldedBlendView
-
-            _g_by_id = {int(ev.id): ev for ev in _g_events}
-            for _brief in upcoming_games:
-                _bid = _brief.get("id")
-                _read = _unified_rails.by_id.get(_bid) if _bid is not None else None
-                _bev = _g_by_id.get(_bid) if _bid is not None else None
-                if (
-                    _bev is not None
-                    and _read is not None
-                    and _read.folded_sources is not None
-                    and sportsbooks_sitting_out_live_blend(
-                        FoldedBlendView(_bev, _read.folded_sources),
-                        _brief.get("status"),
-                    )
-                ):
-                    withhold_live_projected_score(_brief.get("current_odds"))
+            _withhold_sat_out_projections(
+                _g_events, upcoming_games, _unified_rails.by_id
+            )
 
         # ── #11296: a finished card's pregame projection ──
         #
