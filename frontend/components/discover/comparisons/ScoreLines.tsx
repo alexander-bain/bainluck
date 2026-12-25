@@ -1,3 +1,4 @@
+import { ScoreLadders } from "./ScoreLadders";
 import Link from "next/link";
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -17,7 +18,7 @@ type Film = { name: string; market_id: string };
 
 // Compare only complete direct quotes for the same films. A higher cutoff
 // cannot be more likely. Equal prices are valid, including ties across films.
-function scoreWindows(rows: Film[], lines: ScoreLine[]) {
+function scoreColumns(rows: Film[], lines: ScoreLine[]) {
   if (lines.length < 3) return [];
   const outcomes = new Set<string>();
   const columns = [...lines].sort((a, b) => a.minimum - b.minimum).map(line => {
@@ -33,6 +34,10 @@ function scoreWindows(rows: Film[], lines: ScoreLine[]) {
       outcomes.add(price.outcome_id);
     }
   }
+  return columns;
+}
+
+function scoreWindows(columns: ReturnType<typeof scoreColumns>) {
   return columns.slice(2).map((_, index) => {
     const group = columns.slice(index, index + 3);
     // Remember all three cutoffs so expiry never silently substitutes another.
@@ -103,7 +108,16 @@ export function ScoreLines({ rows, lines, renderFooter, children }: {
   if (!available.length || new Set(available.map(l => l.minimum)).size !== available.length) {
     return <>{children}</>;
   }
-  const windows = scoreWindows(rows, available);
+  const columns = scoreColumns(rows, available);
+  const windows = scoreWindows(columns);
+  // A linear slider must land on an actual shared quote at every stop.
+  // Keep the ordinary picker for sparse, partial or crowded ladders.
+  const canExplore = rows.length <= 6 && columns.length >= 4 && columns.length <= 12 &&
+    columns.length === lines.length &&
+    columns.every(({ minimum }, i) =>
+      minimum === columns[0].minimum + i * (columns[1].minimum - columns[0].minimum));
+  const active = canExplore && columns.find(c => choice === `all-${c.minimum}`);
+  const explore = canExplore && (active || columns[Math.floor(columns.length / 2)]);
   const index = windows.findIndex(w => w.value === choice);
   const shown = windows[index];
   const selected = available.find(line => String(line.minimum) === choice);
@@ -111,18 +125,26 @@ export function ScoreLines({ rows, lines, renderFooter, children }: {
     <>
       <label className={controls.picker}>
         <span className="sr-only">Compare Rotten Tomatoes scores</span>
-        <select value={selected || shown ? choice : ""} onChange={event => setChoice(event.target.value)}>
+        <select value={selected || shown || active ? choice : ""} onChange={event => setChoice(event.target.value)}>
           <option value="">Most likely score ranges</option>
           {windows.length > 0 && (
             <option value={(shown ?? windows[0]).value}>Compare three scores</option>
           )}
+          {explore && <option value={`all-${explore.minimum}`}>Explore all cutoffs</option>}
           {available.map(line => (
             <option key={line.minimum} value={line.minimum}>Score of {line.minimum}% or higher</option>
           ))}
         </select>
         <ChevronDown aria-hidden size={17} />
       </label>
-      {shown ? (
+      {active ? (
+        <>
+          <ScoreLadders rows={rows} columns={columns} minimum={active.minimum}
+            onChange={minimum => setChoice(`all-${minimum}`)} />
+          {renderFooter(columns.reduce((a, b) =>
+            Date.parse(a.oldest_quote) < Date.parse(b.oldest_quote) ? a : b).oldest_quote)}
+        </>
+      ) : shown ? (
         <>
           <div className={controls.steps}>
             <span aria-live="polite">

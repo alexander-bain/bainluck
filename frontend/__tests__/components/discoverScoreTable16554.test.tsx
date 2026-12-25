@@ -99,3 +99,61 @@ it.each(["crossed", "duplicate", "reused", "foreign"])("refuses %s quotes", defe
   expect(host.textContent).not.toContain("Compare three scores");
   expect(host.textContent).toContain("Ranges");
 });
+
+function explore() {
+  lines[3].minimum = 85;
+  render();
+  choose("all-80");
+  return host.querySelector("input[type=range]") as HTMLInputElement;
+}
+
+it("steps through every shared cutoff, keeping the selected film prices and links together", () => {
+  const slider = explore();
+  expect([slider.min, slider.max, slider.step, slider.value]).toEqual(["70", "85", "5", "80"]);
+  expect(host.querySelectorAll("[data-selected]")).toHaveLength(12);
+  expect(host.querySelector("footer")?.textContent).toBe(lines[3].oldest_quote);
+  const prices = () => Array.from(host.querySelectorAll("li a"), a => [
+    a.getAttribute("href"), a.querySelector("strong")?.textContent,
+  ]);
+  expect(prices()).toEqual([["/futures/1", "40%"], ["/futures/2", "60%"], ["/futures/3", "20%"]]);
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "85");
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(slider.getAttribute("aria-valuetext")).toBe("85% or higher");
+  expect(prices()).toEqual([["/futures/1", "<1%"], ["/futures/2", "20%"], ["/futures/3", "10%"]]);
+  const bars = host.querySelectorAll<HTMLElement>('[data-selected="true"] > span');
+  expect(Array.from(bars, b => b.style.height)).toEqual(["0.3%", "20%", "10%"]);
+  lines[3].prices.reverse();
+  lines[3].prices[0].probability = .08;
+  render();
+  expect(prices()[0]).toEqual(["/futures/1", "8%"]);
+  expect(slider.value).toBe("85");
+  choose("75");
+  expect(host.querySelector("input")).toBeNull();
+  expect(host.querySelector("ul")?.getAttribute("aria-label")).toContain("75%");
+});
+
+it("keeps irregular cutoffs in the table without inventing stops in the gap", () => {
+  render();
+  expect(host.textContent).not.toContain("Explore all cutoffs");
+  choose("70/75/80");
+  act(() => host.querySelectorAll("button")[1].click());
+  expect(host.querySelector("thead")?.textContent).toContain("90%+");
+  expect(host.querySelectorAll("td")).toHaveLength(9);
+});
+
+it.each(["crossed", "missing", "expired", "reused", "bad stamp"])(
+  "retires the full chart if even an unselected cutoff is %s", defect => {
+    expect(explore()).toBeTruthy();
+    if (defect === "crossed") lines[0].prices[0].probability = .1;
+    if (defect === "missing") lines[0].prices.pop();
+    if (defect === "expired") jest.advanceTimersByTime(1000);
+    if (defect === "reused") lines[0].prices[0].outcome_id = lines[1].prices[0].outcome_id;
+    if (defect === "bad stamp") lines[0].oldest_quote = "";
+    render();
+    expect(host.textContent).not.toContain("Explore all cutoffs");
+    expect(host.querySelector("input")).toBeNull();
+    expect(host.textContent).toContain("Ranges");
+  },
+);
