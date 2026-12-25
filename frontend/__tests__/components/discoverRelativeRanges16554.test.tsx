@@ -15,6 +15,7 @@ let root: Root;
 let host: HTMLElement;
 
 beforeEach(() => {
+  jest.useFakeTimers({ now: Date.UTC(2030, 0, 5) });
   flags.IS_REACT_ACT_ENVIRONMENT = true;
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -25,6 +26,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   flags.IS_REACT_ACT_ENVIRONMENT = previous;
+  jest.useRealTimers();
 });
 
 const revenue = {
