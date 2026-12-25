@@ -56,7 +56,9 @@ def _subject(row: Record, review: Record, now: datetime) -> tuple | None:
         or profile.get("writer_rev") != 10
         or profile.get("frame_slot_drops") != {}
         or profile.get("frame_drop_reason", "missing") is not None
-        or profile.get("junk_flags") != []
+        # The writer adds "ladder" from child labels. It is admissible
+        # only here, with independent venue, strike and curve validation.
+        or profile.get("junk_flags") not in ([], ["ladder"])
         or not text(profile.get("geography"))
         or profile.get("subject_resolved") is not True
         or not isinstance(subjects, list)

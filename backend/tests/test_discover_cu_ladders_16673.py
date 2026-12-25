@@ -1,5 +1,6 @@
 """Offline, invented venue and CU data only."""
 
+import time
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -7,6 +8,7 @@ from runpy import run_path
 
 import pytest
 
+from app.utils.cu_junk_flags import cu_junk_flags
 from app.utils.discover_cu_ladders import build_cu_ladders
 from app.utils.discover_ladders import build_ladder_cards
 
@@ -21,6 +23,11 @@ NAMES = (
     "Canal Press",
     "Bay Books",
 )
+
+
+@pytest.fixture(autouse=True)
+def snapshot_clock(monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: NOW.timestamp())
 
 
 def sample(count=3, *, views=False, quarter=4):
@@ -81,7 +88,7 @@ def sample(count=3, *, views=False, quarter=4):
             writer_rev=10,
             generated_at=(NOW - 4 * HOUR).isoformat(),
             geography="us",
-            junk_flags=[],
+            junk_flags=cu_junk_flags([leg["name"] for leg in legs], []),
             frame_drop_reason=None,
             frame_slot_drops={},
             frame=dict(
@@ -124,12 +131,14 @@ def sample(count=3, *, views=False, quarter=4):
 
 
 def build(rows, reviews, reserved=()):
-    return build_cu_ladders(rows, reviews, as_of=NOW, reserved_market_ids=reserved)
+    snapshot = datetime.fromtimestamp(time.time(), UTC)
+    return build_cu_ladders(rows, reviews, as_of=snapshot, reserved_market_ids=reserved)
 
 
 @pytest.mark.parametrize("views", [False, True])
 def test_exact_prices_parity_and_incremental_links(views):
     rows, reviews = sample(7, views=views)
+    assert all(r["profile"]["junk_flags"] == ["ladder"] for r in reviews)
     saved = deepcopy((rows, reviews))
     cards = build(rows, reviews)
     assert cards == build(reversed(rows), reversed(reviews))
@@ -320,3 +329,24 @@ def test_near_name_rejected_even_if_profile_and_review_agree():
     reviews[0]["subject_name"] = "Cedar Work"
     reviews[0]["profile"]["subjects"][0]["name"] = "Cedar Work"
     assert not build(rows, reviews)
+
+
+@pytest.mark.parametrize("views", [False, True])
+def test_only_the_ladder_flag_can_accompany_verified_thresholds(views):
+    rows, reviews = sample(views=views)
+    profile = reviews[0]["profile"]
+    labels = [leg["name"] for leg in rows[0]["outcomes"]]
+    assert profile["junk_flags"] == ["ladder"]
+    assert len(build(rows, reviews)) == 1
+    profile["junk_flags"] = cu_junk_flags(labels, ["dated_bucket"])
+    assert profile["junk_flags"] == ["dated_bucket", "ladder"]
+    assert not build(rows, reviews)
+    for flags in (
+        ["dated_bucket"],
+        ["ladder", "other"],
+        ["ladder", "ladder"],
+        None,
+        "ladder",
+    ):
+        profile["junk_flags"] = flags
+        assert not build(rows, reviews)
