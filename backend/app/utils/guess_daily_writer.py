@@ -7070,8 +7070,8 @@ async def write_guess_daily_day(
                         used_subject_keys=batch_seen_subjects,
                         reasons_out=reasons,
                         reserved_stories=reserved_stories,
-                        approved_pairs=approved_pairs,
-                        enforce_pairing_groups=enforce_pairing_groups,
+                        approved_pairs=validation_approved_pairs,
+                        enforce_pairing_groups=effective_enforce_pairing_groups,
                     )
                     if passed:
                         card = sanitized_card

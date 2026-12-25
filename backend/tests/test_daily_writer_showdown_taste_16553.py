@@ -808,3 +808,198 @@ def test_parallel_stop_words_ignore_will_and_does():
     )
     assert group_d is None
     assert "pair_no_valid_relation" in faults_d
+
+
+@pytest.mark.asyncio
+async def test_second_validation_call_after_ground_repair_uses_same_839a_policy(monkeypatch):
+    """Regression for #16683: post-repair validate_written_card uses validation_approved_pairs."""
+    from types import SimpleNamespace
+    from tests.test_guess_daily_writer_14482 import _market_details_for_sample, _sample_written_cards
+
+    now = datetime(2024, 6, 1, 12, 0, tzinfo=timezone.utc)
+    stamp = now.isoformat()
+    end_a = (now + timedelta(days=90)).isoformat()
+    end_b = (now + timedelta(days=180)).isoformat()
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+
+    details[820001] = {
+        "id": 820001,
+        "name": "Chicago teams win 1+ championships before July 2026?",
+        "status": "open",
+        "representation": "verified_title",
+        "resolution_date": end_a,
+        "outcomes": [{"id": 8200011, "name": "Yes", "probability": 0.40, "rendered_percent": 40, "last_updated": stamp}],
+    }
+    details[820002] = {
+        "id": 820002,
+        "name": "Minnesota teams win 1+ championships before July 2026?",
+        "status": "open",
+        "representation": "verified_title",
+        "resolution_date": end_a,
+        "outcomes": [{"id": 8200021, "name": "Yes", "probability": 0.58, "rendered_percent": 58, "last_updated": stamp}],
+    }
+    details[820003] = {
+        "id": 820003,
+        "name": "Seattle teams win 1+ championships?",
+        "status": "open",
+        "representation": "verified_title",
+        "resolution_date": end_a,
+        "outcomes": [{"id": 8200031, "name": "Yes", "probability": 0.35, "rendered_percent": 35, "last_updated": stamp}],
+    }
+    details[820004] = {
+        "id": 820004,
+        "name": "Denver teams win 1+ championships?",
+        "status": "open",
+        "representation": "verified_title",
+        "resolution_date": end_b,
+        "outcomes": [{"id": 8200041, "name": "Yes", "probability": 0.55, "rendered_percent": 55, "last_updated": stamp}],
+    }
+
+    # Comparable pair whose optional subtitle carries an unsupported year so the
+    # first validate_written_card rejects with context_ungrounded_fact, forcing
+    # ground_ancillary_copy -> second validate_written_card call.
+    repaired_pair = {
+        "kind": "versus",
+        "topic": "Sports",
+        "emoji": "🏆",
+        "prompt": "Which is more likely?",
+        "short": "Chicago vs Minnesota title before July 2026",
+        "context": "Both Chicago and Minnesota count any major championship before July 2026.",
+        "sub": "The league began in 1899.",
+        "options": [
+            {"market_id": 820001, "outcome_name": "Yes", "label": "Chicago wins 1+ championships", "short": "Chicago 1+", "emoji": "🐻"},
+            {"market_id": 820002, "outcome_name": "Yes", "label": "Minnesota wins 1+ championships", "short": "Minnesota 1+", "emoji": "🐺"},
+        ],
+    }
+    # Undisclosed conflicting deadlines — MUST stay rejected even after repair.
+    conflicting_deadline_pair = {
+        "kind": "versus",
+        "topic": "Sports",
+        "emoji": "⏰",
+        "prompt": "Which is more likely?",
+        "short": "Seattle vs Denver championships",
+        "context": "Both Seattle and Denver count any major championship.",
+        "sub": "The trophy weighs 35 pounds.",
+        "options": [
+            {"market_id": 820003, "outcome_name": "Yes", "label": "Seattle wins 1+ championships", "short": "Seattle 1+", "emoji": "🌲"},
+            {"market_id": 820004, "outcome_name": "Yes", "label": "Denver wins 1+ championships", "short": "Denver 1+", "emoji": "⛰️"},
+        ],
+    }
+
+    clean_side = [c for c in cards if c["kind"] == "side"]
+    details[820005] = {
+        "id": 820005,
+        "name": "Which studio wins the 2024 Animation Cup?",
+        "status": "open",
+        "representation": "verified_title",
+        "resolution_date": end_a,
+        "outcomes": [
+            {"id": 8200051, "name": "Pixar", "probability": 0.48, "rendered_percent": 48, "last_updated": stamp},
+            {"id": 8200052, "name": "DreamWorks", "probability": 0.26, "rendered_percent": 26, "last_updated": stamp},
+            {"id": 8200053, "name": "Illumination", "probability": 0.14, "rendered_percent": 14, "last_updated": stamp},
+        ],
+    }
+    single_versus = {
+        "kind": "versus",
+        "topic": "Stars",
+        "emoji": "🎬",
+        "market_id": 820005,
+        "prompt": "Which is more likely?",
+        "short": "Pixar vs DreamWorks for Animation Cup",
+        "context": "Pixar, DreamWorks and Illumination all compete for the 2024 Animation Cup.",
+        "options": [
+            {"outcome_name": "Pixar", "label": "Pixar wins Animation Cup", "short": "Pixar", "emoji": "🎨"},
+            {"outcome_name": "DreamWorks", "label": "DreamWorks wins Animation Cup", "short": "DreamWorks", "emoji": "🌙"},
+        ],
+    }
+
+    easy_cards = clean_side + [repaired_pair, conflicting_deadline_pair, single_versus]
+    medium_cards = [c for c in cards if c["kind"] in ("four", "leader")]
+    hard_cards = [c for c in cards if c["kind"] == "chance"]
+
+    def _cand(mid: int, det: dict, topic: str) -> dict:
+        return {
+            "id": mid,
+            "q": det["name"],
+            "t": topic,
+            "end": det.get("resolution_date") or end_a,
+            "o": [[o["name"], o.get("rendered_percent", round(o["probability"] * 100))] for o in det["outcomes"]],
+        }
+
+    candidates = [
+        _cand(mid, det, "Sports" if mid in (820001, 820002, 820003, 820004) else ("Stars" if mid == 820005 else "Odd stuff"))
+        for mid, det in details.items()
+    ]
+    fixed_plan = {
+        "easy": [{"kind": c["kind"], "market_id": c["source"]["market_id"]} for c in clean_side]
+        + [
+            {"kind": "versus", "market_ids": [820001, 820002]},
+            {"kind": "versus", "market_ids": [820003, 820004]},
+            {"kind": "versus", "market_id": 820005},
+        ],
+        "medium": [
+            {"kind": c["kind"], "market_id": c["source"]["market_id"]} if "source" in c else {"kind": c["kind"], "market_id": c["market_id"]}
+            for c in medium_cards
+        ],
+        "hard": [{"kind": c["kind"], "market_id": c["source"]["market_id"]} for c in hard_cards],
+    }
+
+    def _fake_chat(_task, _client, *, messages, **_kwargs):
+        sys_txt = messages[0]["content"]
+        if 'Write ONLY "easy"' in sys_txt:
+            body = json.dumps({"cards": easy_cards})
+        elif 'Write ONLY "medium"' in sys_txt:
+            body = json.dumps({"cards": medium_cards})
+        else:
+            body = json.dumps({"cards": hard_cards})
+        resp = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=body), finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=100, completion_tokens=100, total_tokens=200),
+            model="gpt-4o-mini",
+        )
+        return SimpleNamespace(response=resp, model="gpt-4o-mini", cost_usd=0.01)
+
+    calls_seen: list[tuple[bool, object, bool]] = []
+    real_validate = writer.validate_written_card
+
+    def _spy_validate(tmpl, **kwargs):
+        mids = writer._cross_market_pair_ids(tmpl)
+        if mids == (820001, 820002):
+            ok = real_validate(tmpl, **kwargs)
+            calls_seen.append((ok, kwargs.get("approved_pairs"), bool(kwargs.get("enforce_pairing_groups"))))
+            return ok
+        return real_validate(tmpl, **kwargs)
+
+    monkeypatch.setattr(writer, "validate_written_card", _spy_validate)
+    monkeypatch.setattr(writer, "complete_chat_detailed", _fake_chat)
+    monkeypatch.setattr(writer, "_run_second_look_check", lambda cards_in, **_kw: ({i: (None, "") for i in range(len(cards_in))}, (10, 10, 0.0), None))
+    monkeypatch.setattr(writer, "_run_day_subject_overlap_check", lambda *_a, **_kw: ([], (10, 10, 0.0), None))
+
+    entry, metrics = await writer.write_guess_daily_day(
+        target_day=date(2024, 6, 2),
+        candidates=candidates,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=object(),
+        second_look_client=object(),
+        fixed_plan=fixed_plan,
+        approved_pairs=frozenset(),
+        max_daily_pairs=1,
+        enforce_pairing_groups=True,
+        require_owner_pair_approval=False,
+    )
+    assert entry is not None, f"expected staged entry, got metrics={metrics}"
+    # First call rejected on context_ungrounded_fact, second (post-repair) call PASSED
+    # using validation_approved_pairs=None (NOT the empty approved_pairs ranking set!).
+    assert calls_seen == [(False, None, True), (True, None, True)]
+    assert metrics["rejections"].get("pair_not_owner_approved", 0) == 0
+    assert metrics["rejections"].get("pair_deadline_difference_hidden", 0) >= 1
+    accepted_pairs = [
+        writer._cross_market_pair_ids(c)
+        for sk in ("easy", "medium", "hard")
+        for c in entry["step_cards"][sk]
+        if writer._cross_market_pair_ids(c) is not None
+    ]
+    assert accepted_pairs == [(820001, 820002)]
