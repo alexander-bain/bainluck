@@ -35,6 +35,17 @@ MARKET_WORDS = {
     "largest company", "improved player", "conference tournament champion", "conference tournament",
     "peak severe drought", "pro division playoffs", "ai", "pc", "td", "family",
 }
+# Added after reading the roster queue (the practice set has few prop and bracket markets).
+MARKET_WORDS |= {
+    "receiving yards", "receiving touchdowns", "rushing yards", "rushing touchdowns", "passing yards",
+    "passing touchdowns", "receptions", "clean sheets", "overall pick", "seed", "finishers", "general",
+    "women", "men", "relegation survivor", "college basketball", "college football", "fantasy football",
+    "fantasy", "buy back", "buyback", "conference championship", "divisional round", "regular season",
+    "rated", "stage of elimination", "wildcard round", "place finish", "debut date",
+    "maintain current rate", "cast", "championships", "finalists", "retirement", "acquisition", "core",
+    "drama", "gas", "gold", "silver", "wins presidency", "oscar nominees", "overall arena",
+    "pro football playoffs", "pro football draft",
+}
 EXTRACTOR_WORDS = ex.NON_ENTITY_OPTIONS | ex.GENERIC_SINGLE   # the Dec 8 extractor's own lists
 
 RULES = [  # (reason, pattern) on the name as written
@@ -57,9 +68,12 @@ RULES = [  # (reason, pattern) on the name as written
 CITY_INITIAL = re.compile(r"^[A-Z][a-z.]+(?:\s[A-Z][a-z.]+)*\s([A-Z]{1,2})$")
 CITY_INITIAL_FIELDS = {"baseball", "football", "basketball", "hockey"}
 CLUB_TAGS = {"FC", "SC", "AC", "CF", "AS", "SS", "UC", "SK", "FK", "BK", "IF", "CD", "SD", "US", "SV", "VV", "JR", "II"}
-SUFFIX = re.compile(r"\s+(?:Exact Score|Score|O\s?/?\s?U|Winner)$")
+SUFFIX = re.compile(r"\s+(?:Exact Score|Score|O\s?/?\s?U|Winner|D/ST|Republican|Democratic|\d+(?:\.\d+)?\+)$")
 DRAW = re.compile(r"^Draw\s*\((.+)\)$")
-VS = re.compile(r"\s+vs?\.?\s+")
+VS = re.compile(r"\s+(?:vs?\.?|beats|defeats|def\.)\s+")
+AS_ROLE = re.compile(r"^(.+?)\s+as\s+([A-Z].*)$")
+MONEY_PAIR = re.compile(r"^[A-Z]{3}\s?/?\s?[A-Z]{3}(?:\s+at\s+\d+)?$")
+MONEY = {"USD", "EUR", "GBP", "JPY", "MXN", "CAD", "AUD", "CHF", "CNY", "INR", "BRL", "KRW", "TRY", "ZAR"}
 
 
 def verdict(name, mention, market, parent_surface):
@@ -76,6 +90,11 @@ def verdict(name, mention, market, parent_surface):
     for reason, rx in RULES:
         if rx.search(name):
             return ("drop", reason)
+    if re.search(r"\bsweeps?\b", name, re.I) or ";" in name:
+        return ("drop", "an outcome written as a phrase, not a name")
+    mp = MONEY_PAIR.match(name)
+    if mp and name[:3] in MONEY and name.replace("/", " ").split()[0][-3:] in MONEY | {name[:3]} and re.sub(r"[^A-Z]", "", name)[3:6] in MONEY:
+        return ("drop", "a currency pair")
     if re.fullmatch(r"[A-Z]{1,5}", name) and f"({name})" in title:
         return ("drop", "a ticker in brackets: the ticker rule ties it when the catalog has the company")
     ci = CITY_INITIAL.match(name)
@@ -92,8 +111,17 @@ def verdict(name, mention, market, parent_surface):
         parts = [(work.strip(), "by " + artists.strip())]
         parts += [(a.strip(), None) for a in artists.split(", ") if a.strip()]
         return ("apart", parts, "a work and who made it, written as one option")
-    if SUFFIX.search(name):
-        return ("apart", [(SUFFIX.sub("", name).strip(), None)], "a name with a market word after it")
+    ar = AS_ROLE.match(name)
+    if ar and lk.field_of(market)[0] == "entertainment":
+        return ("apart", [(ar.group(1).strip(), None), (ar.group(2).strip(), "a role played by " + ar.group(1).strip())],
+                "an actor and the role, written as one option")
+    sx = SUFFIX.search(name)
+    if sx:
+        stem = SUFFIX.sub("", name).strip()
+        party = sx.group(0).strip() in ("Republican", "Democratic")
+        # "Nevada Republican", "IL-08 Democratic" name a primary; "New Democratic" is a party's own name
+        if not party or stem in ex.US_STATES.values() or re.fullmatch(r"[A-Z]{2}-(?:\d{1,2}|AL)", stem):
+            return ("apart", [(stem, None)], "a name with a market word after it")
     if " / " in name:
         return ("apart", [(p.strip(), None) for p in name.split(" / ") if p.strip()], "two options written as one")
     if name.endswith(" & family"):
@@ -101,15 +129,8 @@ def verdict(name, mention, market, parent_surface):
     return ("keep", None)
 
 
-def main():
-    path = sys.argv[1]
-    out_dir = sys.argv[sys.argv.index("--out") + 1] if "--out" in sys.argv else HERE
-    raw = open(path, "rb").read()
-    if hashlib.sha256(raw).hexdigest() != lk.PRACTICE_SHA:  # checked before a single row is read
-        sys.exit("REFUSED: this tool reads the practice set only (cu_dev_200_v1.json, by name and by hash).")
-    data = json.loads(raw)
-    alias, info, untied, short, _ = lk.load_catalog()
-
+def sort_names(markets, alias, info, untied, short):
+    """Sort every name with no catalog item in `markets` (frozen-set shape) into keep / dropped."""
     keep = {}      # norm -> row
     dropped = {}   # norm -> row
     known = collections.Counter()
@@ -118,8 +139,8 @@ def main():
 
     def to_keep(surface, market, mention, hint=None, came_from=None):
         n = ex.norm(surface)
-        row = keep.setdefault(n, {"name": surface, "practice_markets": set(), "fields": set(), "roles": set()})
-        row["practice_markets"].add(market["market_id"])
+        row = keep.setdefault(n, {"name": surface, "markets": set(), "fields": set(), "roles": set()})
+        row["markets"].add(market["market_id"])
         row["fields"].add(lk.field_of(market)[1])
         row["roles"].add(mention.get("role") or "title")
         if hint:
@@ -132,21 +153,24 @@ def main():
 
     def to_drop(surface, reason, market):
         n = ex.norm(surface)
-        row = dropped.setdefault(n, {"name": surface, "reason": reason, "practice_markets": set()})
-        row["practice_markets"].add(market["market_id"])
+        row = dropped.setdefault(n, {"name": surface, "reason": reason, "markets": set()})
+        row["markets"].add(market["market_id"])
 
-    for m in data["markets"]:
+    for m in markets:
         mm = lk.as_market(m)
         rows = ex.mentions_for(mm)
         surface_of = {r["norm"]: r["surface"] for r in rows}
         tickers = lk.tickers_in(m.get("title") or "", alias, info)
         seen = set()
+        tally["markets"] += 1
         for r in rows:
             if r["norm"] in seen:
                 continue
             seen.add(r["norm"])
+            tally["names (counted once a market)"] += 1
             outcome, _, _ = lk.decide(r["surface"], r.get("role") or "title", m, alias, info, untied, short, tickers)
             if not outcome.startswith("no candidate"):
+                tally["linked by rule" if outcome == "linked" else "left for a model or a person (a candidate exists)"] += 1
                 continue
             tally["names with no catalog item (counted once a market)"] += 1
             parent = surface_of.get(r.get("parent_norm") or "")
@@ -178,28 +202,64 @@ def main():
     for n in list(dropped):          # a name kept from one market is not dropped because of another
         if n in keep:
             del dropped[n]
+    return keep, dropped, known, mentions_out, tally
 
-    def plain(row):
-        return {k: (sorted(v) if isinstance(v, set) else v) for k, v in row.items()}
+
+def plain(row, cap=None):
+    out = {}
+    for k, v in row.items():
+        if isinstance(v, set):
+            v = sorted(v)
+            if k == "markets" and cap is not None:
+                out["market_count"] = len(v)
+                v = v[:cap]
+        out[k] = v
+    return out
+
+
+def report(keep, dropped, known, tally):
+    for k in ("markets", "names (counted once a market)", "linked by rule",
+              "left for a model or a person (a candidate exists)",
+              "names with no catalog item (counted once a market)"):
+        if k in tally:
+            print(f"{tally[k]:7d}  {k}")
+    print(f"{len(keep):7d}  distinct names to look up")
+    print(f"{len(dropped):7d}  distinct names dropped")
+    print(f"{len(known):7d}  distinct parts the catalog or the short-name rule already has (no look-up)")
+    by = collections.Counter(r["reason"] for r in dropped.values())
+    for reason, c in by.most_common():
+        print(f"        {c:6d}  {reason}")
+
+
+def main():
+    path = sys.argv[1]
+    out_dir = sys.argv[sys.argv.index("--out") + 1] if "--out" in sys.argv else HERE
+    for i, a in enumerate(sys.argv):
+        if a == "--add-seed":
+            lk.ADDED.append(sys.argv[i + 1])
+    raw = open(path, "rb").read()
+    if hashlib.sha256(raw).hexdigest() != lk.PRACTICE_SHA:  # checked before a single row is read
+        sys.exit("REFUSED: this tool reads the practice set only (cu_dev_200_v1.json, by name and by hash).")
+    data = json.loads(raw)
+    alias, info, untied, short, _ = lk.load_catalog()
+    keep, dropped, known, mentions_out, tally = sort_names(data["markets"], alias, info, untied, short)
+
+    def named(row):   # the practice files keep their first column names
+        r = plain(row)
+        r["practice_markets"] = r.pop("markets")
+        return r
 
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "lookup_queue_practice.jsonl"), "w") as f:
-        for n, row in sorted(keep.items(), key=lambda x: (-len(x[1]["practice_markets"]), x[1]["name"].lower())):
-            f.write(json.dumps(plain(row), ensure_ascii=False) + "\n")
+        for n, row in sorted(keep.items(), key=lambda x: (-len(x[1]["markets"]), x[1]["name"].lower())):
+            f.write(json.dumps(named(row), ensure_ascii=False) + "\n")
     with open(os.path.join(out_dir, "lookup_queue_practice_dropped.jsonl"), "w") as f:
         for n, row in sorted(dropped.items(), key=lambda x: (x[1]["reason"], x[1]["name"].lower())):
-            f.write(json.dumps(plain(row), ensure_ascii=False) + "\n")
+            f.write(json.dumps(named(row), ensure_ascii=False) + "\n")
     with open(os.path.join(out_dir, "lookup_mentions_practice.jsonl"), "w") as f:
         for r in mentions_out:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
-
-    print(f"{tally['names with no catalog item (counted once a market)']:5d}  names with no catalog item (counted once a market)")
-    print(f"{len(keep):5d}  distinct names to look up")
-    print(f"{len(dropped):5d}  distinct names dropped")
-    print(f"{len(known):5d}  distinct parts the catalog or the short-name rule already has (no look-up)")
-    by = collections.Counter(r["reason"] for r in dropped.values())
-    for reason, c in by.most_common():
-        print(f"      {c:4d}  {reason}")
+    report(keep, dropped, known, tally)
 
 
 if __name__ == "__main__":

@@ -101,3 +101,53 @@ with database access can do the same in one query; this script is for when there
 
 What code alone adds without a look-up: a team's short name inside its own sport (63 names
 here), and a ticker written beside its company in a title. The rest needs the public source.
+
+## After the look-ups and the export (Dec 24, late)
+
+Another lane added two things to this folder: `practice_519_wd/` (the 519 queued practice
+names looked up at the public source with the Dec 8 resolver: 304 found an item, 224 of them
+rated sure; 213 found none) and `markets_all_options.jsonl.gz` (every option of the 7,300
+non-sealed markets the Dec 8 run read in part, from a read-only database export: 121,942
+option names).
+
+**Practice set again, with the new items added** (`link.py ... --add-seed
+practice_519_wd/entities_seed.jsonl.gz`):
+
+| Where a name ends | Before | After |
+|---|---|---|
+| Linked by rule | 501 · 32.7% | 719 · 46.9% |
+| Left for a model or a person (a candidate exists) | 329 · 21.5% | 407 · 26.5% |
+| No catalog item | 703 · 45.9% | 407 · 26.5% |
+
+Markets with at least one link: 122 to 134. Against the Dec 8 run nothing moved (141 of 152
+sure ties the same item, none different). All 218 new links are the item the other lane's
+resolver also chose on that market, and it rated every one of them sure; that is agreement
+between two readers of the same look-up, not an independent check. The author read 156 of the
+218 and found none wrong. Of the resolver's 77 unsure ties, these rules link none.
+
+This is not a forecast for unseen markets: the look-ups were made for exactly these names.
+What it shows is the ceiling the public source gives. 213 of 519 names found nothing: show
+contestants, club professionals in a golf field, songs and albums too new to have a page,
+and college teams where the resolver saw candidates (10 each for "Georgia Tech", "Kennesaw
+State") but none fit by its rule. Those last are for a model to settle; the rest need an item
+of our own.
+
+**The roster** (`roster_queue.py`, same rules, export only, sealed ids checked absent):
+
+| 7,300 markets, 95,955 names | Names | Share |
+|---|---|---|
+| Linked by rule | 32,233 | 33.6% |
+| Left for a model or a person (a candidate exists) | 22,565 | 23.5% |
+| No catalog item | 41,157 | 42.9% |
+
+The names with no item come to **16,196 distinct names to look up** (`lookup_queue_roster.jsonl.gz`;
+as resolver rows, 35,036, in `lookup_mentions_roster.jsonl.gz`) and 3,827 dropped with a
+reason. 10,942 of the 16,196 sit on one market only; 1,265 sit on five or more.
+
+The roster showed classes the practice set does not have, and the filter gained rules for
+them: "Houston beats San Francisco" (taken apart like a match-up), a player with a prop line
+("Lamar Jackson 20.0+"), a team's defence ("Bears D/ST"), an actor with the role, a state with
+a party word ("Nevada Republican"), currency pairs, and stat words ("Receiving Yards"). With
+those rules the practice queue would be 518, one fewer ("South Carolina Republican"); the
+practice files here are left as they were looked up. The roster queue has had one read of
+its most frequent names and one random draw, not a full review: expect more non-names in it.

@@ -11,7 +11,7 @@ Anything else is left for a model or a person, with the reason kept. It never gu
 The catalog is the research seed of Dec 8-9 (draft #15287). This file refuses any input
 that is not the practice set.
 
-Usage: python3 -I link.py cu_dev_200_v1.json [--sample N] [--queue out.jsonl]
+Usage: python3 -I link.py cu_dev_200_v1.json [--add-seed FILE] [--sample N] [--queue out.jsonl]
 """
 import collections, gzip, hashlib, importlib.util, json, os, random, re, sys
 
@@ -148,9 +148,13 @@ def rows(p):
                 yield json.loads(line)
 
 
+ADDED = []   # extra catalog files, in the seed's own shape (--add-seed FILE, may repeat)
+
+
 def load_catalog():
     alias = collections.defaultdict(set); info = {}; untied = set()
-    for e in rows(os.path.join(R, "entities_seed_r2.jsonl.gz")):
+    seeds = [os.path.join(R, "entities_seed_r2.jsonl.gz")] + ADDED
+    for e in (e for p in seeds for e in rows(p)):
         names = list(e.get("surfaces") or []) + [x for x in (e.get("label"), e.get("surface")) if x]
         if e["status"] == "linked":
             info[e["wikidata_id"]] = e
@@ -159,6 +163,7 @@ def load_catalog():
                     alias[ex.norm(n)].add(e["wikidata_id"])
         else:
             untied.update(ex.norm(n) for n in names if ex.norm(n))
+    untied -= set(alias)   # a later look-up that found the name outranks an earlier one that did not
     # Team short forms, by sport: "Sharks" and "San Jose" for the San Jose Sharks.
     short = collections.defaultdict(lambda: collections.defaultdict(set))
     for q, e in info.items():
@@ -270,6 +275,9 @@ def decide(name, role, m, alias, info, untied, short, tickers):
 
 def main():
     path = sys.argv[1]
+    for i, a in enumerate(sys.argv):
+        if a == "--add-seed":
+            ADDED.append(sys.argv[i + 1])
     raw = open(path, "rb").read()
     if hashlib.sha256(raw).hexdigest() != PRACTICE_SHA:  # checked before a single row is read
         sys.exit("REFUSED: this tool reads the practice set only (cu_dev_200_v1.json, by name and by hash).")
