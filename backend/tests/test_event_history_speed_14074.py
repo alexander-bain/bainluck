@@ -1678,3 +1678,34 @@ async def test_live_since_start_respects_hours_cutoff_for_omission_and_refill(mo
         assert payload["pre_window_omitted"] is expect_omitted, f"hours={hours}"
         assert refill_seen == [expect_points], f"hours={hours}: {refill_seen}"
         assert payload["on_demand_backfill"]["enqueue"] is (not expect_omitted)
+
+
+def test_certain_since_start_venue_points_excludes_boundary_candles_and_estimates():
+    wp_floor = NOW - timedelta(minutes=25)
+    win_prob_history = {
+        "kalshi": [
+            # Boundary row strictly before wp_floor — excluded.
+            {"timestamp": (wp_floor - timedelta(minutes=2)).isoformat(), "game_state": {}},
+            # Candle inside >= wp_floor — could be dropped by hidden pre-floor live reading.
+            {
+                "timestamp": (wp_floor + timedelta(minutes=1)).isoformat(),
+                "game_state": {"poll_type": "history_backfill", "backfill_source": "kalshi_candlesticks"},
+            },
+            # Estimated-time backfill row inside >= wp_floor — excluded.
+            {
+                "timestamp": (wp_floor + timedelta(minutes=2)).isoformat(),
+                "game_state": {"backfilled": True, "seconds_left": 120},
+            },
+            # Genuine observations (plain and observed span) at/after wp_floor — counted.
+            {"timestamp": wp_floor.isoformat(), "game_state": {}},
+            {"timestamp": (wp_floor + timedelta(minutes=5)).isoformat(), "game_state": {}},
+        ],
+        "polymarket": [
+            {"timestamp": (wp_floor + timedelta(minutes=10)).isoformat(), "game_state": {}},
+        ],
+        # Non-venue series ignored.
+        "espn": [
+            {"timestamp": (wp_floor + timedelta(minutes=10)).isoformat(), "game_state": {}},
+        ],
+    }
+    assert events_route._certain_since_start_venue_points(win_prob_history, wp_floor) == 3

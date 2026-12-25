@@ -37499,6 +37499,30 @@ async def _read_win_prob_since_start_pg(
     return sorted(rows, key=lambda s: s.captured_at)
 
 
+def _certain_since_start_venue_points(
+    win_prob_history: dict, wp_floor: datetime
+) -> int:
+    """Lower bound on eligible Kalshi/Polymarket points that cannot be dropped by pre-window rows.
+
+    Boundary rows strictly before ``wp_floor``, candles (which a hidden live reading
+    before ``wp_floor`` could cover), and estimated-time ESPN backfill points are
+    excluded so the raw count can never bypass ``_count_eligible_venue_win_prob_pg``.
+    """
+    from app.utils.winprob_evidence import served_evidence
+
+    total = 0
+    for src in ("kalshi", "polymarket"):
+        for pt in win_prob_history.get(src, ()):
+            ts = pt.get("timestamp")
+            if ts is None or not _ts_at_or_after(datetime.fromisoformat(ts), wp_floor):
+                continue
+            ev = served_evidence(pt)
+            if ev is not None and ev.get("kind") in ("candle", "estimated_time"):
+                continue
+            total += 1
+    return total
+
+
 async def _count_eligible_venue_win_prob_pg(
     db,
     event_id: int,
@@ -37529,7 +37553,7 @@ async def _count_eligible_venue_win_prob_pg(
         drop_superseded_estimates,
     )
 
-    fetch_limit = max(max(limit, 0) * 20, 500)
+    fetch_limit = max(max(limit, 0) * 20, 5000)
     total = 0
     for src in ("kalshi", "polymarket"):
         if src not in win_prob_history:
@@ -37540,8 +37564,19 @@ async def _count_eligible_venue_win_prob_pg(
             if (ts := pt.get("timestamp")) is not None
             and _ts_at_or_after(datetime.fromisoformat(ts), before)
         ]
+        stored_in_or_after = []
+        synthetic_tail = []
+        for pt in in_or_after:
+            state = pt.get("game_state")
+            is_synthetic = bool(pt.get("live_edge")) or (
+                isinstance(state, dict) and state.get("final") is True
+            )
+            if is_synthetic:
+                synthetic_tail.append(pt)
+            else:
+                stored_in_or_after.append(pt)
         if min_captured_at is not None and min_captured_at >= before:
-            total += len(in_or_after)
+            total += len(stored_in_or_after) + len(synthetic_tail)
             continue
         stmt = select(WinProbSnapshot).where(
             WinProbSnapshot.event_id == int(event_id),
@@ -37562,7 +37597,7 @@ async def _count_eligible_venue_win_prob_pg(
             .all()
         )
         if not pre_rows:
-            total += len(in_or_after)
+            total += len(stored_in_or_after) + len(synthetic_tail)
             continue
         pre_rows.reverse()
         pre_rows = turned_series_rows(pre_rows, turned_ids)
@@ -37584,13 +37619,13 @@ async def _count_eligible_venue_win_prob_pg(
             }
             for snap in pre_rows
         ]
-        combined.extend(in_or_after)
+        combined.extend(stored_in_or_after)
         combined.sort(key=lambda pt: datetime.fromisoformat(pt["timestamp"]))
         combined, _ = drop_superseded_estimates(combined)
         combined, _ = drop_candles_under_live_readings(combined)
         if state_window is not None:
             combined, _ = _filter_state_bearing_rows(combined, state_window)
-        total += len(combined)
+        total += len(combined) + len(synthetic_tail)
     return total
 
 
@@ -41879,27 +41914,27 @@ async def get_event_odds_history(
             for source_key, points in win_prob_history.items()
             if source_key in ("kalshi", "polymarket")
         )
-        if (
-            since_start_pushed
-            and venue_points < THIN_MAX_EXPECTED_POINTS
-            and _since_start_window is not None
-        ):
+        if since_start_pushed and _since_start_window is not None:
             _wp_floor = _since_start_window - _WIN_PROB_SINCE_START_LOOKBACK
             if cutoff is not None and cutoff > _wp_floor:
                 _wp_floor = cutoff
-            venue_points = await _count_eligible_venue_win_prob_pg(
-                db,
-                _series_single_id,
-                before=_wp_floor,
-                end_cap=end_cap,
-                min_captured_at=cutoff,
-                limit=THIN_MAX_EXPECTED_POINTS - venue_points,
-                win_prob_history=win_prob_history,
-                turned_ids=turned_ids,
-                is_finished=bool(is_finished),
-                event=event,
-                state_window=_state_window,
+            _certain_venue_points = _certain_since_start_venue_points(
+                win_prob_history, _wp_floor
             )
+            if _certain_venue_points < THIN_MAX_EXPECTED_POINTS:
+                venue_points = await _count_eligible_venue_win_prob_pg(
+                    db,
+                    _series_single_id,
+                    before=_wp_floor,
+                    end_cap=end_cap,
+                    min_captured_at=cutoff,
+                    limit=THIN_MAX_EXPECTED_POINTS - _certain_venue_points,
+                    win_prob_history=win_prob_history,
+                    turned_ids=turned_ids,
+                    is_finished=bool(is_finished),
+                    event=event,
+                    state_window=_state_window,
+                )
         on_demand_backfill = await plan_on_demand_fill(
             db,
             event,

@@ -1007,6 +1007,65 @@ async def _assert_live_since_start_pushdown_matches_oracle(
                 ),
                 {"eid": eid, "ct": kickoff},
             )
+        # Fixtures 1360610-1360612 (#16718 Checker 120-point cutoff):
+        # Two covered candles at -27m and -24m straddling the -25m lookback boundary,
+        # bracketed by ordinary readings at -30m and -20m.
+        # - 1360610: in-game minutes 4..120 (117 shown) -> 119 eligible -> enqueue=True
+        # - 1360611: in-game minutes 5..120 (116 shown) -> 118 eligible -> enqueue=True
+        # - 1360612: in-game minutes 3..120 (118 shown) -> 120 eligible -> enqueue=False
+        for eid, ext_id, mid, m_ext, start_min, home_team, away_team in (
+            (1360610, "ext_10", 77010, "KXNBA-1360610", 4, "Atlanta Hawks", "Chicago Bulls"),
+            (1360611, "ext_11", 77011, "KXNBA-1360611", 5, "Denver Nuggets", "Utah Jazz"),
+            (1360612, "ext_12", 77012, "KXNBA-1360612", 3, "Phoenix Suns", "Dallas Mavericks"),
+        ):
+            await conn.execute(
+                text(
+                    "INSERT INTO events (id, sport_id, external_id, home_team_name, away_team_name, "
+                    "commence_time, status, commence_time_source, completed_at, "
+                    "win_probability_sources, box_score_data) "
+                    "VALUES (:eid, 2, :ext_id, :home_team, :away_team, "
+                    ":ct, 'live', 'espn', NULL, '{}'::jsonb, '{}'::jsonb)"
+                ),
+                {"eid": eid, "ext_id": ext_id, "home_team": home_team, "away_team": away_team, "ct": kickoff},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO futures_markets (id, source, external_id, sport_id, event_id, name, category, "
+                    "mutually_exclusive, status, created_at) "
+                    "VALUES (:mid, 'kalshi', :m_ext, 2, :eid, :m_name, 'winner', true, 'open', :created)"
+                ),
+                {"mid": mid, "m_ext": m_ext, "eid": eid, "m_name": f"{home_team} vs {away_team}", "created": kickoff - timedelta(hours=120)},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, "
+                    "away_win_probability, reading_count, game_state) VALUES "
+                    "(:eid, 'kalshi', :t30, 0.50, 0.50, 1, '{}'::jsonb), "
+                    "(:eid, 'kalshi', :t27, 0.55, 0.45, 1, CAST(:candle AS jsonb)), "
+                    "(:eid, 'kalshi', :t24, 0.54, 0.46, 1, CAST(:candle AS jsonb)), "
+                    "(:eid, 'kalshi', :t20, 0.51, 0.49, 1, '{}'::jsonb)"
+                ),
+                {
+                    "eid": eid,
+                    "t30": kickoff - timedelta(minutes=30),
+                    "t27": kickoff - timedelta(minutes=27),
+                    "t24": kickoff - timedelta(minutes=24),
+                    "t20": kickoff - timedelta(minutes=20),
+                    "candle": '{"poll_type":"history_backfill","backfill_source":"kalshi_candlesticks"}',
+                },
+            )
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, away_win_probability, reading_count, game_state)
+                    SELECT :eid, 'kalshi',
+                           CAST(:ct AS timestamptz) + (g * interval '1 minute'),
+                           0.52, 0.48, 1, '{}'::jsonb
+                    FROM generate_series(:start_min, 120) g
+                    """
+                ),
+                {"eid": eid, "ct": kickoff, "start_min": start_min},
+            )
 
     async def _stub_plan(
         db,
@@ -1046,6 +1105,9 @@ async def _assert_live_since_start_pushdown_matches_oracle(
         (1360607, {24: (False, 12, True), 48: (False, 12, True), 168: (True, None, False)}),
         (1360608, {6: (False, 23, True), 24: (True, 25, True), 48: (True, 25, True), 168: (True, 25, True)}),
         (1360609, {6: (False, 23, True), 24: (True, 26, False), 48: (True, 26, False), 168: (True, 26, False)}),
+        (1360610, {6: (True, 119, True), 24: (True, 119, True), 48: (True, 119, True), 168: (True, 119, True)}),
+        (1360611, {6: (True, 118, True), 24: (True, 118, True), 48: (True, 118, True), 168: (True, 118, True)}),
+        (1360612, {6: (True, 120, False), 24: (True, 120, False), 48: (True, 120, False), 168: (True, 120, False)}),
     ):
         for hours, (exp_omitted, exp_pts, exp_enqueue) in expected_by_hours.items():
             with monkeypatch.context() as mp:
@@ -1057,6 +1119,14 @@ async def _assert_live_since_start_pushdown_matches_oracle(
                 oracle = await _fetch(event_id, hours, fresh=False)
 
             assert pushed["pre_window_omitted"] == oracle["pre_window_omitted"] == fresh_payload["pre_window_omitted"] is exp_omitted, (event_id, hours)
+            if event_id in (1360610, 1360611, 1360612):
+                expected_shown = {1360610: 117, 1360611: 116, 1360612: 118}[event_id]
+                assert (
+                    len(pushed["win_prob_history"]["kalshi"])
+                    == len(oracle["win_prob_history"]["kalshi"])
+                    == len(fresh_payload["win_prob_history"]["kalshi"])
+                    == expected_shown
+                ), (event_id, hours)
             if exp_pts is not None:
                 assert (
                     pushed["on_demand_backfill"]["served_points"]
