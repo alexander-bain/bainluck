@@ -37499,6 +37499,101 @@ async def _read_win_prob_since_start_pg(
     return sorted(rows, key=lambda s: s.captured_at)
 
 
+async def _count_eligible_venue_win_prob_pg(
+    db,
+    event_id: int,
+    *,
+    before: datetime,
+    end_cap=None,
+    min_captured_at: Optional[datetime] = None,
+    limit: int,
+    win_prob_history: dict,
+    turned_ids,
+    is_finished: bool,
+    event,
+    state_window,
+) -> int:
+    """Count eligible Kalshi/Polymarket venue points matching the full read's filters (#16718).
+
+    Combines bounded pre-window DB rows (`captured_at < before`) with the
+    already-built `>= before` points in `win_prob_history`, then runs the exact
+    same filters (`drop_superseded_estimates`, `drop_candles_under_live_readings`,
+    `_filter_state_bearing_rows`, and `result_written_before_start` on finished
+    kickoff-known events) so covered candles never suppress a thin-chart refill.
+    """
+    from app.models.models import WinProbSnapshot
+    from app.utils.backdated_results import result_written_before_start
+    from app.utils.proven_duplicates import turned_series_rows
+    from app.utils.winprob_evidence import (
+        drop_candles_under_live_readings,
+        drop_superseded_estimates,
+    )
+
+    fetch_limit = max(max(limit, 0) * 20, 500)
+    total = 0
+    for src in ("kalshi", "polymarket"):
+        if src not in win_prob_history:
+            continue
+        in_or_after = [
+            pt
+            for pt in win_prob_history[src]
+            if (ts := pt.get("timestamp")) is not None
+            and _ts_at_or_after(datetime.fromisoformat(ts), before)
+        ]
+        if min_captured_at is not None and min_captured_at >= before:
+            total += len(in_or_after)
+            continue
+        stmt = select(WinProbSnapshot).where(
+            WinProbSnapshot.event_id == int(event_id),
+            WinProbSnapshot.source == src,
+            WinProbSnapshot.captured_at < before,
+        )
+        if end_cap is not None:
+            stmt = stmt.where(WinProbSnapshot.captured_at <= end_cap)
+        if min_captured_at is not None:
+            stmt = stmt.where(WinProbSnapshot.captured_at >= min_captured_at)
+        pre_rows = list(
+            (
+                await db.execute(
+                    stmt.order_by(WinProbSnapshot.captured_at.desc()).limit(fetch_limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not pre_rows:
+            total += len(in_or_after)
+            continue
+        pre_rows.reverse()
+        pre_rows = turned_series_rows(pre_rows, turned_ids)
+        if is_finished and not _commence_time_is_venue_expiration(event):
+            pre_rows = [
+                s
+                for s in pre_rows
+                if not result_written_before_start(
+                    s, event.commence_time, event.completed_at
+                )
+            ]
+        combined = [
+            {
+                "timestamp": snap.captured_at.isoformat(),
+                "home_probability": float(snap.home_win_probability) if snap.home_win_probability is not None else None,
+                "away_probability": float(snap.away_win_probability) if snap.away_win_probability is not None else None,
+                "draw_probability": float(snap.draw_probability) if snap.draw_probability is not None else None,
+                "game_state": snap.game_state,
+            }
+            for snap in pre_rows
+        ]
+        combined.extend(in_or_after)
+        combined.sort(key=lambda pt: datetime.fromisoformat(pt["timestamp"]))
+        combined, _ = drop_superseded_estimates(combined)
+        combined, _ = drop_candles_under_live_readings(combined)
+        if state_window is not None:
+            combined, _ = _filter_state_bearing_rows(combined, state_window)
+        total += len(combined)
+    return total
+
+
 async def _count_pre_window_venue_win_prob_pg(
     db,
     event_id: int,
@@ -41792,20 +41887,18 @@ async def get_event_odds_history(
             _wp_floor = _since_start_window - _WIN_PROB_SINCE_START_LOOKBACK
             if cutoff is not None and cutoff > _wp_floor:
                 _wp_floor = cutoff
-            _in_or_near_venue = sum(
-                1
-                for source_key in ("kalshi", "polymarket")
-                for pt in win_prob_history.get(source_key, ())
-                if (ts := pt.get("timestamp")) is not None
-                and _ts_at_or_after(datetime.fromisoformat(ts), _wp_floor)
-            )
-            venue_points = _in_or_near_venue + await _count_pre_window_venue_win_prob_pg(
+            venue_points = await _count_eligible_venue_win_prob_pg(
                 db,
                 _series_single_id,
                 before=_wp_floor,
                 end_cap=end_cap,
                 min_captured_at=cutoff,
-                limit=THIN_MAX_EXPECTED_POINTS - _in_or_near_venue,
+                limit=THIN_MAX_EXPECTED_POINTS - venue_points,
+                win_prob_history=win_prob_history,
+                turned_ids=turned_ids,
+                is_finished=bool(is_finished),
+                event=event,
+                state_window=_state_window,
             )
         on_demand_backfill = await plan_on_demand_fill(
             db,

@@ -738,6 +738,7 @@ async def test_snapshots_with_split_budget_pg_matches_range_all_oracle(
     assert len(e2e_since) == len(bd_rows) + 5
     assert {r.id for r in e2e_since} == {r.id for r in bd_rows + win_rows}
     await _assert_live_scheduled_pushdown_matches_oracle(pg_seeded, monkeypatch)
+    await _assert_live_since_start_pushdown_matches_oracle(pg_seeded, monkeypatch)
 
 
 async def _assert_live_scheduled_pushdown_matches_oracle(
@@ -821,10 +822,10 @@ async def _assert_live_scheduled_pushdown_matches_oracle(
             assert pushed[key] == oracle[key], f"1360605 mismatch on {key}"
 
 
-async def test_live_since_start_pushdown_matches_oracle_across_24_48_168_hours(
+async def _assert_live_since_start_pushdown_matches_oracle(
     pg_seeded, monkeypatch
 ):
-    """#16718: live since_start pushdown matches non-PG oracle and fresh=True at 24/48/168h."""
+    """#16718: live since_start pushdown matches non-PG oracle and fresh=True at 6/24/48/168h."""
     from app.tasks import event_chart_backfill as ecb
 
     engine, _, _ = pg_seeded
@@ -832,8 +833,10 @@ async def test_live_since_start_pushdown_matches_oracle_across_24_48_168_hours(
     now_dt = datetime.now(UTC)
     kickoff = (now_dt - timedelta(hours=2)).replace(second=0, microsecond=0)
 
-    # Fixture 1360606: 119 post-kickoff kalshi rows + 1 row 120h pre-kickoff +
-    # expired vs valid-carry pre-cutoff odds rows.
+    # Fixture 1360606: 118 post-kickoff kalshi rows + 1 row 120h pre-kickoff + expired/valid carry odds.
+    # Fixture 1360607: 140 pre-kickoff kalshi rows + 12 in-game rows.
+    # Fixture 1360608: covered-candle case (23 in-game + 2 live pregame + 1 covered candle -> 25 eligible -> enqueue=True at 6/24/48/168h).
+    # Fixture 1360609: ordinary-reading control (23 in-game + 3 live pregame -> 26 eligible -> enqueue=True at 6h, False at 24/48/168h).
     async with engine.begin() as conn:
         await conn.execute(
             text(
@@ -861,9 +864,6 @@ async def test_live_since_start_pushdown_matches_oracle_across_24_48_168_hours(
             ),
             {"old_t": kickoff - timedelta(hours=120)},
         )
-        # Fixture 1360606: 118 post-kickoff kalshi rows + 1 row 120h pre-kickoff +
-        # expired vs valid-carry pre-cutoff odds rows (with 1 live synthetic point
-        # added on all 3 paths -> 119 < 120 at 24h/48h, 120 >= 120 at 168h).
         await conn.execute(
             text(
                 """
@@ -876,7 +876,6 @@ async def test_live_since_start_pushdown_matches_oracle_across_24_48_168_hours(
             ),
             {"ct": kickoff},
         )
-        # Expired pre-cutoff row vs still-valid pre-cutoff carry row for 24h/48h tests.
         await conn.execute(
             text(
                 "INSERT INTO odds_snapshots (event_id, bookmaker, captured_at, home_win_probability, "
@@ -891,7 +890,6 @@ async def test_live_since_start_pushdown_matches_oracle_across_24_48_168_hours(
                 "carry_vu": kickoff + timedelta(minutes=30),
             },
         )
-        # Live 1360604 variant: 140 pre-kickoff kalshi rows + 12 in-game rows.
         await conn.execute(
             text(
                 "INSERT INTO events (id, sport_id, external_id, home_team_name, away_team_name, "
@@ -934,6 +932,62 @@ async def test_live_since_start_pushdown_matches_oracle_across_24_48_168_hours(
             ),
             {"ct": kickoff},
         )
+        for eid, ext_id, mid, m_ext, mid_state in (
+            (
+                1360608,
+                "ext_8",
+                77008,
+                "KXNBA-1360608",
+                '{"poll_type":"history_backfill","backfill_source":"kalshi_candlesticks"}',
+            ),
+            (1360609, "ext_9", 77009, "KXNBA-1360609", "{}"),
+        ):
+            await conn.execute(
+                text(
+                    "INSERT INTO events (id, sport_id, external_id, home_team_name, away_team_name, "
+                    "commence_time, status, commence_time_source, completed_at, "
+                    "win_probability_sources, box_score_data) "
+                    "VALUES (:eid, 2, :ext_id, 'Miami Heat', 'New York Knicks', "
+                    ":ct, 'live', 'espn', NULL, '{}'::jsonb, '{}'::jsonb)"
+                ),
+                {"eid": eid, "ext_id": ext_id, "ct": kickoff},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO futures_markets (id, source, external_id, sport_id, event_id, name, category, "
+                    "mutually_exclusive, status, created_at) "
+                    "VALUES (:mid, 'kalshi', :m_ext, 2, :eid, 'Heat vs Knicks', 'winner', true, 'open', :created)"
+                ),
+                {"mid": mid, "m_ext": m_ext, "eid": eid, "created": kickoff - timedelta(hours=24)},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, "
+                    "away_win_probability, reading_count, game_state) VALUES "
+                    "(:eid, 'kalshi', :t1, 0.50, 0.50, 1, '{}'::jsonb), "
+                    "(:eid, 'kalshi', :t2, 0.55, 0.45, 1, CAST(:mid_state AS jsonb)), "
+                    "(:eid, 'kalshi', :t3, 0.51, 0.49, 1, '{}'::jsonb)"
+                ),
+                {
+                    "eid": eid,
+                    "t1": kickoff - timedelta(minutes=600),
+                    "t2": kickoff - timedelta(minutes=595),
+                    "t3": kickoff - timedelta(minutes=590),
+                    "mid_state": mid_state,
+                },
+            )
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO win_prob_snapshots (event_id, source, captured_at, home_win_probability, away_win_probability, reading_count, game_state)
+                    SELECT :eid, 'kalshi',
+                           CAST(:ct AS timestamptz) + ((g * 5) * interval '1 minute'),
+                           0.52, 0.48, 1, '{}'::jsonb
+                    FROM generate_series(2, 24) g
+                    """
+                ),
+                {"eid": eid, "ct": kickoff},
+            )
 
     async def _stub_plan(
         db,
@@ -943,8 +997,9 @@ async def test_live_since_start_pushdown_matches_oracle_across_24_48_168_hours(
         allow_claim=True,
         prefetched_first_venue_market_at=None,
     ):
+        threshold = 26 if event.id in (1360608, 1360609) else ecb.THIN_MAX_EXPECTED_POINTS
         return {
-            "enqueue": served_points < ecb.THIN_MAX_EXPECTED_POINTS,
+            "enqueue": served_points < threshold,
             "served_points": served_points,
         }
 
@@ -969,6 +1024,8 @@ async def test_live_since_start_pushdown_matches_oracle_across_24_48_168_hours(
     for event_id, expected_by_hours in (
         (1360606, {24: (True, 119, True), 48: (True, 119, True), 168: (True, None, False)}),
         (1360607, {24: (False, 12, True), 48: (False, 12, True), 168: (True, None, False)}),
+        (1360608, {6: (False, 23, True), 24: (True, 25, True), 48: (True, 25, True), 168: (True, 25, True)}),
+        (1360609, {6: (False, 23, True), 24: (True, 26, False), 48: (True, 26, False), 168: (True, 26, False)}),
     ):
         for hours, (exp_omitted, exp_pts, exp_enqueue) in expected_by_hours.items():
             with monkeypatch.context() as mp:
@@ -986,11 +1043,17 @@ async def test_live_since_start_pushdown_matches_oracle_across_24_48_168_hours(
                     == oracle["on_demand_backfill"]["served_points"]
                     == fresh_payload["on_demand_backfill"]["served_points"]
                     == exp_pts
-                ), (event_id, hours)
+                ), (
+                    event_id,
+                    hours,
+                    pushed["on_demand_backfill"]["served_points"],
+                    oracle["on_demand_backfill"]["served_points"],
+                    fresh_payload["on_demand_backfill"]["served_points"],
+                )
             else:
-                assert pushed["on_demand_backfill"]["served_points"] >= ecb.THIN_MAX_EXPECTED_POINTS, (event_id, hours)
-                assert oracle["on_demand_backfill"]["served_points"] >= ecb.THIN_MAX_EXPECTED_POINTS, (event_id, hours)
-                assert fresh_payload["on_demand_backfill"]["served_points"] >= ecb.THIN_MAX_EXPECTED_POINTS, (event_id, hours)
+                assert pushed["on_demand_backfill"]["served_points"] >= ecb.THIN_MAX_EXPECTED_POINTS
+                assert oracle["on_demand_backfill"]["served_points"] >= ecb.THIN_MAX_EXPECTED_POINTS
+                assert fresh_payload["on_demand_backfill"]["served_points"] >= ecb.THIN_MAX_EXPECTED_POINTS
             assert (
                 pushed["on_demand_backfill"]["enqueue"]
                 == oracle["on_demand_backfill"]["enqueue"]

@@ -1654,18 +1654,18 @@ async def test_live_since_start_respects_hours_cutoff_for_omission_and_refill(mo
                 rows.insert(0, old_row)
             return rows
 
-        async def _spy_pre_count(db, event_id, *, before, end_cap=None, min_captured_at=None, limit):
+        async def _spy_eligible_count(db, event_id, *, before, end_cap=None, min_captured_at=None, limit, **kw):
             if min_captured_at is not None and min_captured_at >= before:
-                return 0
+                return len(in_game_rows)
             if min_captured_at is not None and old_row.captured_at < min_captured_at:
-                return 0
-            return 1 if old_row.captured_at < before else 0
+                return len(in_game_rows)
+            return len(in_game_rows) + (1 if old_row.captured_at < before else 0)
 
         db, _ = _make_live_history_test_env(
             monkeypatch, event=ev, odds_pg_rows=[], wp_pg_rows=[], split_rows=[]
         )
         monkeypatch.setattr(events_route, "_read_win_prob_since_start_pg", _spy_wp_pg)
-        monkeypatch.setattr(events_route, "_count_pre_window_venue_win_prob_pg", _spy_pre_count)
+        monkeypatch.setattr(events_route, "_count_eligible_venue_win_prob_pg", _spy_eligible_count)
         refill_seen.clear()
         payload = await events_route.get_event_odds_history(
             9505,
