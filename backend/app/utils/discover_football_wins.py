@@ -1,19 +1,12 @@
 """Compare the same three regular-season win targets across NFL clubs."""
 
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-from app.utils.discover_comparison_inputs import (
-    Record,
-    identifier,
-    instant,
-    live,
-    markets,
-    probability,
-    text,
-)
+from app.utils.discover_comparison_inputs import Record, instant, markets, text
+from app.utils.discover_win_targets import FRESH_FOR, priced_teams
 
 # Venue title fragment and club name. Both the city and ticker must match.
 _CLUBS = {
@@ -51,48 +44,7 @@ _CLUBS = {
     "WAS": ("Washington", "Commanders"),
 }
 _TARGETS = (9, 10, 11)
-_FRESH = timedelta(days=1)
-
-
-def _prices(row: Record, now: datetime) -> dict | None:
-    # The last leg says "17 wins" because 17 is the regular-season ceiling.
-    # Check every rung, including tails we don't display.
-    legs = row["outcomes"]
-    if len(legs) != 17:
-        return None
-    by_line = {o.get("name"): o for o in legs if isinstance(o.get("name"), str)}
-    previous = 1.0
-    stamps, prices, ids = [], [], []
-    for n in range(1, 18):
-        leg = by_line.get("17 wins" if n == 17 else f"{n}+ wins")
-        if not leg or leg.get("external_id") != f"{row['external_id']}-{n}":
-            return None
-        p = probability(leg)
-        if p is None or p > previous or not live(leg, now, parent=row):
-            return None
-        previous = p
-        if n not in _TARGETS:
-            continue
-        stamp = instant(leg.get("last_updated"))
-        bid, ask = leg.get("current_yes_bid"), leg.get("current_yes_ask")
-        if (
-            not stamp
-            or stamp + _FRESH <= now
-            or bid is None
-            or ask is None
-            or not 0 < bid <= p <= ask < 1
-            or ask - bid > 0.10 + 1e-12
-        ):
-            return None
-        stamps.append(stamp)
-        prices.append(p)
-        ids.append(identifier(leg))
-    return {
-        "oldest": min(stamps),
-        "market_id": identifier(row),
-        "outcome_ids": ids,
-        "probabilities": prices,
-    }
+_LADDERS = {17: {**{n: f"{n}+ wins" for n in range(1, 17)}, 17: "17 wins"}}
 
 
 def build_football_wins(rows: Iterable[Record], *, as_of: datetime) -> list[dict]:
@@ -126,24 +78,10 @@ def build_football_wins(rows: Iterable[Record], *, as_of: datetime) -> list[dict
             if ticker[2] in {"NYJ", "NYG", "LAR", "LAC"}
             else label
         )
-        groups[end, scope].append((row, now, city, club))
+        groups[end, scope, now].append((row, {"city": city, "name": club}))
 
-    for (end, scope), group in sorted(groups.items()):
-        names = Counter(club for _, _, _, club in group)
-        subjects = Counter(str(r.get("subject_id")) for r, *_ in group)
-        legs = Counter(identifier(o) for r, *_ in group for o in r["outcomes"])
-        teams = []
-        for row, now, city, club in group:
-            if names[club] != 1 or any(
-                legs[identifier(o)] != 1 for o in row["outcomes"]
-            ):
-                continue
-            if "subject_id" in row and (
-                not row["subject_id"] or subjects[str(row["subject_id"])] != 1
-            ):
-                continue
-            if prices := _prices(row, now):
-                teams.append({"city": city, "name": club, **prices})
+    for (end, scope, now), group in sorted(groups.items()):
+        teams = priced_teams(group, now, ladders=_LADDERS, targets=_TARGETS)
         if len(teams) < 3:
             continue
         teams.sort(
@@ -151,7 +89,7 @@ def build_football_wins(rows: Iterable[Record], *, as_of: datetime) -> list[dict
         )
         teams = teams[:6]
         oldest = min(t.pop("oldest") for t in teams)
-        cutoff = min(datetime(end.year, 1, 1, tzinfo=UTC), oldest + _FRESH)
+        cutoff = min(datetime(end.year, 1, 1, tzinfo=UTC), oldest + FRESH_FOR)
         return [
             {
                 "kind": "football_wins",
