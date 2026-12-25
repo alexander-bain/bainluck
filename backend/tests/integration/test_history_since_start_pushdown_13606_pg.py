@@ -822,6 +822,25 @@ async def _assert_live_scheduled_pushdown_matches_oracle(
             assert pushed[key] == oracle[key], f"1360605 mismatch on {key}"
 
 
+def _frozen_clock(at: datetime):
+    """Pin ``events_route.datetime.now()`` to one instant across reads."""
+
+    class _AcceptsRealDatetimes(type(datetime)):
+        def __instancecheck__(cls, obj):
+            return isinstance(obj, datetime)
+
+    class _Frozen(datetime, metaclass=_AcceptsRealDatetimes):
+        @classmethod
+        def now(cls, tz=None):
+            return at if tz is None else at.astimezone(tz)
+
+        @classmethod
+        def utcnow(cls):
+            return at.astimezone(UTC).replace(tzinfo=None)
+
+    return _Frozen
+
+
 async def _assert_live_since_start_pushdown_matches_oracle(
     pg_seeded, monkeypatch
 ):
@@ -830,8 +849,8 @@ async def _assert_live_since_start_pushdown_matches_oracle(
 
     engine, _, _ = pg_seeded
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    now_dt = datetime.now(UTC)
-    kickoff = (now_dt - timedelta(hours=2)).replace(second=0, microsecond=0)
+    kickoff = (datetime.now(UTC) - timedelta(hours=2)).replace(second=0, microsecond=0)
+    now_dt = kickoff + timedelta(hours=2, seconds=30)
 
     # Fixture 1360606: 118 post-kickoff kalshi rows + 1 row 120h pre-kickoff + expired/valid carry odds.
     # Fixture 1360607: 140 pre-kickoff kalshi rows + 12 in-game rows.
@@ -1021,6 +1040,7 @@ async def _assert_live_since_start_pushdown_matches_oracle(
             )
         return json.loads(resp.body)
 
+    monkeypatch.setattr(events_route, "datetime", _frozen_clock(now_dt))
     for event_id, expected_by_hours in (
         (1360606, {24: (True, 119, True), 48: (True, 119, True), 168: (True, None, False)}),
         (1360607, {24: (False, 12, True), 48: (False, 12, True), 168: (True, None, False)}),
