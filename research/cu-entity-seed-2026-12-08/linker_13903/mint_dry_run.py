@@ -43,6 +43,46 @@ HEAD_WORK = re.compile(r"\b(picture|film|feature|screenplay|song|album|record|pe
                        r"short|video|recording|movie|game of the year|musical|play|soundtrack|special)\b", re.I)
 SHOW = re.compile(r"\bseason\s+\d{1,3}\b", re.I)
 SHOW_PLACING = re.compile(r"\b(winner|wins?|place|finalists?|eliminated|elimination|top\s+\d+|runner.?up|champion)\b", re.I)
+# "The Voice S30: Winner?" is the same show and season as "The Voice Season 30". The short
+# form counts only beside a word a show's list uses, so a phone called S26 is not a season.
+SHOW_SHORT = re.compile(r"\bS(\d{1,2})\b")
+SHOW_LIST = re.compile(r"\b(winner|wins?|place|finalists?|eliminated|elimination|top\s+\d+|runner.?up|champion|cast|"
+                       r"contestants?|voted off|bachelor(?:ette)?)\b", re.I)
+
+# --- graded Dec 25 (the model-typed sheet, 268 of 300): what is not one real thing --------
+# A stand-in the venue lists until it knows the names ("Placeholder R", "placeholder H",
+# "Company Q"), and a catch-all ("None of these", "Any team", "Position abolished").
+STAND_IN = re.compile(r"^(?:placeholder\b.*|(?:company|person|player|candidate|team|option|driver|party|fighter|lab|"
+                      r"country|artist|actor|brand|nominee|contestant|entrant)\s+(?:[A-Za-z]|\d{1,2}))$", re.I)
+CATCH_ALL = re.compile(r"^(?:none|no one|nobody|someone|somebody|neither|both|others?|field|the field|tbd|tba|n/a|"
+                       r"unknown|everyone|anyone)$|"
+                       r"^(?:any|no)\s+(?:other\s+)?(?:team|player|candidate|party|company|driver|conference|country|"
+                       r"club|one|winner|nominee|artist)\b|"
+                       r"\b(?:any other|none of|someone else|somebody else|or other|and others|position abolished|"
+                       r"no winner|not listed|to be announced)\b", re.I)
+BRACKET_TAIL = re.compile(r"^(.+?)\s*\((?:a\.?k\.?a\.?\s*)?([^()]+)\)$")
+# Lists the model called people or organisations that code cannot settle one name at a time.
+MUSIC_ACTS = re.compile(r"\b(headliners?|line-?up|festival|musical guests?|opening acts?|halftime|"
+                        r"featured on)\b", re.I)                              # a solo artist beside a band
+BRAND_LIST = re.compile(r"\b(brands?|products?|apps?|chatbots?|tokens?|coins?|cryptocurrenc\w+|devices?|phones?|"
+                        r"drinks?)\b", re.I)                                  # a product beside its maker
+COMPANY_LIST = re.compile(r"\b(compan(?:y|ies)|firms?|banks?|airlines?|automakers?|carmakers?|retailers?|"
+                          r"restaurants?|startups?|studios?|networks?|streamers?|publishers?|sponsors?|"
+                          r"stocks?|shares|s&p|msci|nasdaq|ipos?)\b", re.I)
+CHARACTERS = re.compile(r"\b(die|dies|killed|survives?|characters?|villains?)\b", re.I)   # who dies in a film
+# --- and what keeps an entity apart from a namesake (its scope) ----------------------------
+POLITICS_LIST = re.compile(r"\b(elections?|electoral|parliament\w*|part(?:y|ies)|coalitions?|council|assembly|senat\w+|"
+                           r"congress\w*|governor\w*|mayor\w*|president\w*|referendum|seats|ministers?|government|"
+                           r"endors\w+|nominees?|primary|caucus|legislat\w+|cabinet|unions?)\b", re.I)
+BUSINESS_DOING = re.compile(r"\b(partnership|sponsor\w*|deal|advertis\w+|work next|employer|acquir\w+|merger|"
+                            r"invest\w*|stake|michelin|market cap|earnings|revenue|valuation)\b", re.I)
+ELECTION_PLACE = re.compile(r"\b(city council|council election|mayor\w*|parliament\w*|governor\w*|senat\w+|"
+                            r"(?:presidential|general|legislative|regional|municipal) election)\b", re.I)
+ROLE_BUSINESS = re.compile(r"\b(ceo|cfo|coo|cto|founder|billionaire|board of directors|board member)\b|'s board\b", re.I)
+ROLE_ENTERTAINMENT = re.compile(r"\b(actor|actress|cast|singer|rapper|musician|comedian|celebrity|influencer|"
+                                r"streamer|youtuber|film|movie|album|song)\b", re.I)
+MUSIC_AWARD = re.compile(r"\b(grammys?|billboard|iheartradio|music awards?|cmas?|amas?|brit awards?|vmas?)\b", re.I)
+SEASON_NAME = re.compile(r"\bSeason\s+(?:\d{1,3}|SP\d+)\b|\(Season\s+\d+\)", re.I)
 ACT = re.compile(r"\s(?:&|and|And|AND|x|\+)\s")
 MINTABLE = {"person", "team", "organisation", "creative_work"}
 YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
@@ -78,12 +118,18 @@ ONE_MEDIUM_AWARDS = [  # an award whose every category is one medium, when its h
     (re.compile(r"\b(grammys?|latin grammys?|billboard music|cmas?|amas?|brit awards?)\b", re.I), RECORDING),
     (re.compile(r"\bemmys?\b", re.I), ("series", "show", "television", "miniseries")),
 ]
+SERIES = ("series", "show", "television", "miniseries")
 PLAIN_MEDIA = [  # with no award at all, what the title itself calls its options
     (re.compile(r"\b(songs?|albums?|singles?|tracks?|halftime show|billboard|spotify|hot 100)\b", re.I), RECORDING),
-    (re.compile(r"\b(tv shows?|series|netflix|disney\+|hbo|streaming|episodes?)\b", re.I), ("series", "show", "television", "miniseries")),
+    # the word for the medium comes before the name of a platform: "Most viewed movie on
+    # Netflix" is a list of films, "Most viewed season on Paramount+" a list of series
+    (re.compile(r"\b(tv shows?|series|seasons?|episodes?|sitcoms?)\b", re.I), SERIES),
     (re.compile(r"\b(movies?|films?|box office|opening week(?:end)?|rotten tomatoes)\b", re.I), ("film", "movie")),
     (re.compile(r"\b(video games?|steam|metacritic|game of the year)\b", re.I), ("video game",)),
+    (re.compile(r"\b(netflix|disney\+|hbo|streaming)\b", re.I), SERIES),
 ]
+PLAIN_GAME = re.compile(r"(?<!big )\bgames?\b(?! of thrones)", re.I)    # "#1 Searched Game on Google", outside sport
+MIXED_MEDIA = re.compile(r"\badaptation\b", re.I)                       # a film or a series made from a game
 MUSIC = re.compile(r"\b(songs?|albums?|singles?|tracks?|grammys?|billboard|spotify|hot 100|charts?|music|halftime show|"
                    r"record of the year|rap|r&b|tropical|latin|dj)\b", re.I)
 
@@ -106,6 +152,8 @@ def media_for(m):
     for rx, words in PLAIN_MEDIA:
         if rx.search(title):
             return words
+    if PLAIN_GAME.search(title) and lk.field_of(m)[0] != "sport":
+        return ("video game",)
     return None
 
 
@@ -141,6 +189,8 @@ _ASKING = {"who", "will", "which", "what", "win", "wins", "winner", "of", "on", 
 def show_scope(title):
     """ "Who will win The Voice Season 30?" and "The Voice Season 30 · 2nd Place" -> "the voice season 30" """
     m = re.search(r"\bSeason\s+(\d{1,3})\b", title or "", re.I)
+    if not m and SHOW_LIST.search(title or ""):
+        m = SHOW_SHORT.search(title or "")
     if not m:
         return None
     words, name = (title[: m.start()]).split(), []
@@ -181,6 +231,8 @@ def type_list(m, linked_kinds):
         cat = head[1] if len(head) > 1 else title
         if HEAD_PERSON.search(cat):
             return "person", "the award's category header"
+        if re.search(r"\bperformance\b", cat, re.I) and not MUSIC_AWARD.search(title) and not MUSIC.search(cat):
+            return "person", "the award's category header"      # Game Awards: Best Performance is an actor
         if HEAD_WORK.search(cat):
             return "creative_work", "the award's category header"
     counts = collections.Counter(linked_kinds)
@@ -223,6 +275,8 @@ def judge(cands, norm, kind, m, hint):
     elif (m.get("resolution_date") or "")[:4].isdigit():
         window = int(m["resolution_date"][:4])
     media = media_for(m) if kind == "creative_work" else None
+    if media and AWARD.search(m.get("title") or "") and MIXED_MEDIA.search(m.get("title") or ""):
+        media = None        # "Best Adaptation": the award's own medium is the one thing the nominee is not
     sporty = kind in ("person", "team") and area == "sport" and f in lk.SPORTS
     if not (sporty or (kind == "creative_work" and media and window)):
         return ("model", None, "no narrow rule for this kind of list") if cands else ("mint", None, "the look-up found no candidate")
@@ -277,11 +331,47 @@ def judge(cands, norm, kind, m, hint):
 MEDIUM_NAME = {("film", "movie"): "film", ("series", "show", "television", "miniseries"): "series", ("video game",): "game"}
 
 
-def medium_of(m, hint):
+def medium_of(m, hint, name=""):
+    """The medium that keeps a work apart from a namesake, or None when code cannot know it."""
+    if SEASON_NAME.search(name or ""):
+        return "series"                  # "NCIS Season 23", "Fallout (Season 2)": the option says so itself
+    title = m.get("title") or ""
+    if AWARD.search(title) and MIXED_MEDIA.search(title):
+        if re.search(r"\b(movie|film)\b", name or "", re.I):
+            return "film"
+        return None                      # "Best Adaptation": a film or a series, never the game it came from
     words = media_for(m)
     if words:
         return MEDIUM_NAME.get(words, "recording")
     return "recording" if hint and hint.startswith("by ") else "work"
+
+
+def not_one_thing(name, kind):
+    """-> why this option is not one real thing, or None. Works keep their titles as written."""
+    if STAND_IN.match(name.strip()):
+        return "a stand-in the venue lists until it knows the name"
+    if kind == "creative_work":
+        return None
+    if CATCH_ALL.search(name.strip()):
+        return "a catch-all option, not a name"
+    if kind == "person" and re.search(r"\s+or\s+", name):
+        return "two names joined by 'or'"
+    if kind in ("person", "organisation") and " / " in name:
+        return "two names joined by a slash"
+    return None
+
+
+def cannot_settle(kind, title, area, typed_by):
+    """-> why code cannot say what the names of this model-typed list are, or None."""
+    if typed_by != "the model's one answer for the list":
+        return None
+    if kind in ("person", "organisation") and area == "entertainment" and MUSIC_ACTS.search(title):
+        return "an act in a music list: a person or a band, the model's question"
+    if kind == "organisation" and BRAND_LIST.search(title) and not COMPANY_LIST.search(title):
+        return "a brand or a product in a list of them: its maker or the product, the model's question"
+    if kind == "person" and area == "entertainment" and CHARACTERS.search(title):
+        return "a character in a story, not a person: the model's question"
+    return None
 
 
 def not_a_persons_name(name, typed_by):
@@ -294,18 +384,40 @@ def not_a_persons_name(name, typed_by):
     return False
 
 
-def scope_of(kind, m, hint):
+def scope_of(kind, m, hint, name=""):
     area, f = lk.field_of(m)
+    title = m.get("title") or ""
     if kind == "creative_work":
         # One work across every category and every ceremony of its season. The year and the
         # maker are kept as facts on the entity; run() flags a name whose years lie far apart
         # or whose makers differ, since that is two works under one title.
-        return medium_of(m, hint)
+        return medium_of(m, hint, name)
+    if area == "sport" and ELECTION_PLACE.search(title):
+        area, f = "politics", "politics"      # "Barcelona City Council Election" filed under soccer
     if kind in ("person", "team") and area == "sport":
-        return f + (" women" if kind == "team" and WOMEN.search(m.get("title") or "") else "")
-    show = show_scope(m.get("title")) if area != "sport" else None
+        return f + (" women" if kind == "team" and WOMEN.search(title) else "")
+    show = show_scope(title) if area != "sport" else None
     if show and kind in ("person", "organisation"):
         return show
+    if kind == "organisation":
+        # Graded Dec 25: a company is kept apart as a company whatever the market is about
+        # ("Which companies will the US take a stake in?", a tennis player's partnership deal).
+        if COMPANY_LIST.search(title) or BRAND_LIST.search(title):
+            return "business"
+        if POLITICS_LIST.search(title):
+            return "politics"
+        if BUSINESS_DOING.search(title):
+            return "business"
+        if area == "sport":
+            return f                          # a conference or a league belongs to its sport
+    if kind == "person" and area in ("business", "entertainment"):
+        # the trade the list names, when it names one: an actor in a search-trends market, a
+        # chief executive in a magazine's award. A politics market keeps its people in politics
+        # ("Chair of House Financial Services" is not a company's chair).
+        if ROLE_BUSINESS.search(title):
+            return "business"
+        if ROLE_ENTERTAINMENT.search(title):
+            return "entertainment"
     # Graded Dec 25 by an independent lane: one market's title is too narrow, the same person
     # in a second market would be filed twice. Outside sport and shows the scope is the
     # domain, as the sport is for an athlete.
@@ -397,6 +509,10 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                                            else "a word someone might say, not a name")
                     elif k not in MINTABLE:
                         row["decision"] = f"its list says {k}: a place or an event is never minted by code"
+                    elif not_one_thing(name, k):
+                        row["decision"] = "not one real thing: " + not_one_thing(name, k)
+                    elif cannot_settle(k, title, lk.field_of(m)[0], how):
+                        row["decision"] = cannot_settle(k, title, lk.field_of(m)[0], how)
                     elif k == "person" and name.split()[0] in ("Team", "FC", "Club"):
                         row["decision"] = "in a list of people but not written like a person's name: the model's question"
                     elif k == "person" and lk.field_of(m)[0] == "sport" and len(n.split()) == 1:
@@ -404,8 +520,35 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                     elif k == "person" and not act and lk.field_of(m)[0] != "sport" and not_a_persons_name(name, how):
                         row["decision"] = "in a list of people but not written like a person's name: the model's question"
                     else:
+                        # "NVIDIA (NVDA)", "Nuevas Ideas (NI)", "Donald Glover (a.k.a. Childish Gambino)":
+                        # the entity is the name before the brackets. The plain rule gets that
+                        # name first, so a company the catalog has is not minted a second time.
+                        tail = BRACKET_TAIL.match(name) if k in ("person", "organisation") else None
+                        base_outcome = None
+                        if tail:
+                            base = tail.group(1).strip()
+                            base_outcome, q, _ = lk.decide(base, "option", m, alias, info, untied, short, tick)
+                            n = fold(base)
+                        if base_outcome == "linked" and info[q]["kind"] == k:
+                            row.update(decision="link by rule, a bracketed alias or ticker dropped", qid=q, kind=k,
+                                       item=info[q].get("label"))
+                            links.setdefault((m["market_id"], "wikidata:" + q), {
+                                "market_id": m["market_id"], "entity": "wikidata:" + q, "kind": k, "name": name,
+                                "role": "option", "how": "linked by rule, brackets dropped"})
+                            tally[row["decision"]] += 1
+                            decisions.append(row)
+                            continue
+                        if base_outcome and not base_outcome.startswith("no candidate"):
+                            row.update(decision="candidates remain: the model picks one or none", kind=k,
+                                       why="the name before the brackets has a candidate the plain rule will not take")
+                            tally[row["decision"]] += 1
+                            decisions.append(row)
+                            continue
                         verdict, cand, why = judge(cands.get(n) or cands.get(ex.norm(name)) or [], n, k, m, hint)
-                        if verdict == "link":
+                        sc = scope_of(k, m, hint, name) if verdict == "mint" else ""
+                        if verdict == "mint" and sc is None:
+                            row.update(decision="its medium is unknown, a film or a series: the model's question", kind=k)
+                        elif verdict == "link":
                             row.update(decision="link by narrow fit", qid=cand["qid"], item=cand.get("label"),
                                        item_description=cand.get("description"), kind=k, why=why)
                             links.setdefault((m["market_id"], "wikidata:" + cand["qid"]), {
@@ -414,11 +557,11 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                         elif verdict == "model":
                             row.update(decision="candidates remain: the model picks one or none", kind=k, why=why)
                         else:
-                            sc = scope_of(k, m, hint)
                             key = f"bl:{k}:{sc}:{n}"
                             row.update(decision="mint" if (n in looked or ex.norm(name) in looked) else "mint, if its look-up finds nothing that fits",
                                        key=key, kind=k, scope=sc, typed_by=how, why=why)
-                            e = entities.setdefault(key, {"key": key, "kind": k, "scope": sc, "name": name, "names": set(),
+                            e = entities.setdefault(key, {"key": key, "kind": k, "scope": sc,
+                                                          "name": tail.group(1).strip() if tail else name, "names": set(),
                                                           "typed_by": set(), "markets": set(), "groups": set(),
                                                           "why": set(), "by": set(), "looked_up": n in looked or ex.norm(name) in looked})
                             e["names"].add(name); e["typed_by"].add(how); e["markets"].add(m["market_id"]); e["why"].add(why)

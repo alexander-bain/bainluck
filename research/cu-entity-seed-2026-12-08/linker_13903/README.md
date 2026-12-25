@@ -282,3 +282,66 @@ been measured.
 `grade_sample_model_typed.py` draws `mint_dry_run/grade_sheet_model_typed.jsonl` (300 rows)
 with `mint_dry_run/GRADING-model-typed.md`. `PRODUCTION-OUTLINE.md` is the outline of the
 step into the product.
+
+## Dec 25, second round: the model-typed sheet's misses
+
+An independent lane graded `grade_sheet_model_typed.jsonl` at **268 of 300 (89.3%)**, below
+the 98% bar: 9 rows were not one real thing (all stand-ins such as "Placeholder R"), 2 had the
+wrong kind, 21 only the wrong scope. `mint_dry_run.py` was changed for each class:
+
+| Miss | Rows | Rule now |
+|---|---|---|
+| A stand-in ("Placeholder R", "placeholder H"; also "Company Q") | 9 | never minted; a catch-all ("None of these", "Any team", "Position abolished"), two people joined by "or" and two names joined by " / " go the same way |
+| A solo musician in a festival's list the model called organisations (Jack White) | 1 | an act in a headliner, line-up or festival list is not minted by code: a person or a band is the model's question |
+| A product in a list of brands (ChatGPT) | 1 | a list of brands or products is not minted by code, unless the title calls its members companies |
+| A company filed under the market's subject (politics, tennis) | 7 | an organisation is `business` when the title calls the list companies, stocks or brands, or is about a deal, a stake or a job; `politics` when it is about an election or parties; its sport only when neither |
+| A party filed under soccer ("Barcelona City Council Election") | 1 | a council, mayoral or parliamentary election is politics whatever field the market carries |
+| A contestant without the show ("The Voice S30: Winner?") | 3 | "S30" beside a show-list word is read as "Season 30", the same scope as the long form |
+| A season, film or game under the wrong medium | 10 | the word for the medium comes before a platform's name ("Most viewed movie on Netflix" is films); an option that says "Season 23" is a series; "#1 Searched Game" is games; "Best Adaptation" at a game award is a film or a series, never the game, and is left to the model when the name does not say which |
+
+Found while reading, not on the sheet: a list of people in a business or entertainment market
+takes the trade its title names (an actor in a search-trends market is `entertainment`, a
+chief executive in a magazine's award is `business`; a politics market keeps its people in
+politics); "Best Performance" outside a music award is a performer, not a recording
+(11 names were minted as recordings); a character in a film ("Who will die in …") is not
+minted as a person; and a name with an alias or a ticker in brackets ("NVIDIA (NVDA)",
+"Nuevas Ideas (NI)") is the name before the brackets: the plain rule gets that name first, so
+a company the catalog has is tied to its public item and never minted beside it.
+
+**No regression.** `check_against_grades.py`: all 297 right rows of the first sheet's part A
+are decided exactly as graded (96 linked, 201 minted). `check_against_model_typed_grades.py`
+(new): of the 268 right rows 264 are decided as graded and 4 are no longer minted (a ticker in
+brackets: one is now tied to its public item, three have a candidate the plain rule will not
+take); none is minted under another kind or scope. All 32 wrong rows are decided differently.
+
+**Coverage, apart from precision** (full roster, 28,830 markets, sealed ones left out):
+
+| | Before | Now |
+|---|---|---|
+| Distinct market-and-entity links | 85,020 | 84,855 |
+| To a public item | 74,854 | 74,878 (24 more: brackets dropped) |
+| To our own entity, looked up | 2,930 links, 875 entities | 2,865 links, 804 entities |
+| To our own entity, look-up pending | 7,236 links | 7,112 links |
+| Entities on paper | 8,111 | 7,915 |
+| Markets with at least one link | 21,437 | 21,432 |
+
+189 names are no longer minted: 117 stand-ins, 21 characters, 17 acts, 14 brands, 5
+catch-alls, 4 joined by "or", 1 of unknown medium, and the bracketed names now tied or left
+to the model. 124 names changed kind or scope. The plain rule (`link.py`) is not touched: its
+72,602 links are being graded from the sheet drawn before this round.
+
+**Anthropic, NVIDIA, AMD, CoreWeave (#16673).** Every written form goes to one public item
+and none is minted: Anthropic 227 of the 233 markets that name it, NVIDIA 235 of 265
+("NVIDIA", "Nvidia" and "NVIDIA (NVDA)"), AMD 23 of 23 ("AMD" and "Advanced Micro Devices"),
+CoreWeave 32 of 32. The 36 untied markets are the plain rule's: a company named in a title
+of a politics or entertainment market with no evidence for it there, or a longer phrase taken
+as the name ("Another NVIDIA", "NVIDIA Chair Harvey Jones"). Tying those is a new kind of link
+that would need its own grade, and the plain rule is held still while its sheet is graded.
+
+**The second sheet.** `grade_sample_model_typed_v2.py` draws
+`mint_dry_run/grade_sheet_model_typed_v2.jsonl` (300 rows) with
+`mint_dry_run/GRADING-model-typed-v2.md`. Of 3,628 model-typed entities it leaves out 1,793
+that share a market or a name with the first sheet and 938 on a market the author read while
+writing these rules (a hash of the market id cut the markets in two before the rules were
+written; the author read only one half). The pool is 897: the draw is 116 people, 115 teams,
+44 organisations and 25 works. The author has not read its rows.
