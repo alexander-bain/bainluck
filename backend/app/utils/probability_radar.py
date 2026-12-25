@@ -639,6 +639,53 @@ def wheelhouse_topics(summary: Mapping[str, Any]) -> list[str]:
     return order
 
 
+#: A Rodeo or Showdown card as it is served and saved: "srv-4501" is CARD 4501.
+_BANK_CARD = re.compile(r"^srv-(\d+)$", re.IGNORECASE)
+
+#: One thing a saved answer was about: ("card", n) for a Rodeo-bank card, whose
+#: market has to be looked up, or ("market", n) for a market named outright.
+PlayedRef = tuple[str, int]
+
+
+def played_refs(answers: Iterable[Mapping[str, Any]]) -> list[PlayedRef]:
+    """What these saved answers were about, newest first, each named once.
+
+    The website saves a Rodeo or Showdown answer under its card id ("srv-4501") and
+    puts that same number in the answer's market field. That number is a row of the
+    card bank, NOT a market: the market is whatever that card points to, and the two
+    numbers are unrelated. Reading it as a market would let a market the person has
+    just played be offered back to them, and would hide an unrelated market that
+    happens to share the number. So a bank card is always returned as a card, and
+    only an answer that is not a bank card may name its market directly.
+    """
+    refs: list[PlayedRef] = []
+    for answer in answers:
+        card = _BANK_CARD.match(str(answer.get("card_id") or "").strip())
+        if card:
+            refs.append(("card", int(card.group(1))))
+            continue
+        market = _whole(answer.get("market_id"))
+        if market is not None and market > 0:
+            refs.append(("market", market))
+    return list(dict.fromkeys(refs))
+
+
+def played_markets(
+    refs: Iterable[PlayedRef], market_of_card: Mapping[int, int | None]
+) -> list[int]:
+    """The markets behind ``refs``, in the same order, each once.
+
+    A card that is not in ``market_of_card`` (it was removed, or it is about a game
+    and not a market) names no market. Its number is never used in a market's place.
+    """
+    markets: list[int] = []
+    for kind, number in refs:
+        market = market_of_card.get(number) if kind == "card" else number
+        if market is not None:
+            markets.append(int(market))
+    return list(dict.fromkeys(markets))
+
+
 def pick_wheelhouse(
     cards: Sequence[Mapping[str, Any]],
     topics: Sequence[str],

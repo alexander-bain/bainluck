@@ -38,6 +38,7 @@ from app.main import app
 from app.models.models import (
     Base,
     GuessGroupEntry,
+    GuessRodeoCard,
     GuessUserAnswer,
     GuessUserGame,
     RankingGrade,
@@ -115,6 +116,7 @@ class World:
                 GuessGroupEntry.__table__,
                 GuessUserGame.__table__,
                 GuessUserAnswer.__table__,
+                GuessRodeoCard.__table__,
             ],
         )
         self.sessions = sessionmaker(engine, expire_on_commit=False)
@@ -170,9 +172,41 @@ class World:
         return said
 
     # Made-up play.
-    def game(self, who: str, kind: str = "daily", day: date = TODAY, cards: int = 5, **answer):
-        """One finished round of ``cards`` slider cards, all guessed 70 against 80."""
+    def bank(self, card: int, market: int | None) -> None:
+        """A card of the Rodeo bank. Its number has nothing to do with its market's."""
+        with self.sessions() as s:
+            s.add(
+                GuessRodeoCard(
+                    id=card,
+                    market_id=market,
+                    # A card is about a market or about a game, never about neither.
+                    event_id=None if market is not None else 900_000 + card,
+                    card_kind="single_outcome" if market is not None else "game_winner",
+                    card_key=f"made-up-card-{card}",
+                    prompt=f"Made-up card {card}",
+                    topic="Stars",
+                    formula={},
+                    tags={},
+                    sub="",
+                    active=True,
+                    version=1,
+                )
+            )
+            s.commit()
+
+    def game(
+        self, who: str, kind: str = "daily", day: date = TODAY, cards: int = 5,
+        served: list[int] | None = None, **answer,
+    ):
+        """One finished round of ``cards`` slider cards, all guessed 70 against 80.
+
+        ``served`` are Rodeo-bank card numbers. They are saved the way the website
+        saves a Rodeo or Showdown answer: the card id is ``srv-<card>`` and the
+        market field holds that same CARD number.
+        """
         row = {"topic": "Stars", "guess": 70, "answer": 80} | answer
+        if served is not None:
+            cards = len(served)
         with self.sessions() as s:
             game = GuessUserGame(
                 id=next(self.ids),
@@ -195,9 +229,9 @@ class World:
                         game_kind=kind,
                         day_pt=day,
                         card_index=index,
-                        card_id=f"m-{20 + index}-x",
+                        card_id=f"srv-{served[index]}" if served else f"m-{20 + index}-x",
                         card_kind="chance",
-                        market_id=20 + index,
+                        market_id=served[index] if served else 20 + index,
                         topic=row["topic"],
                         categories_snapshot=[],
                         guess_value=row["guess"],
@@ -703,6 +737,84 @@ async def test_three_live_markets_from_the_persons_topics(client, world, monkeyp
         (34, None, 38, "/futures/34"),
     ]
     assert {c["topic_label"] for c in got} == {"Movies, TV and music"}
+
+
+def film_pool(*markets: int) -> list[rules.PoolCard]:
+    pool = []
+    for n in markets:
+        card = {
+            "market_id": n,
+            "title": f"Who wins the made-up prize {n}?",
+            "kind": rules.NAMED,
+            "options": [
+                {"id": f"o{n}1", "label": f"Made-up name {n}", "percent": 55},
+                {"id": f"o{n}2", "label": "Somebody else", "percent": 30},
+            ],
+            "category": "entertainment",
+            "llm_sport_category": "entertainment",
+            "image_url": None,
+            "resolution_date": None,
+        }
+        profile = {
+            "topic": "entertainment", "geography": "us", "story_key": f"s{n}", "entities": [],
+            "stakes": 3, "breadth": 4, "oddity": 4, "junk_flags": [],
+        }
+        pool.append(rules.PoolCard(card, rules.make_leg(card, profile, volume_24h=1000)))
+    return pool
+
+
+# Found by the Checker on the first head. A Rodeo or Showdown answer is saved under
+# its card number ("srv-4501"), and the website puts that number in the market field
+# too. The card's market is a different number (80001). Reading 4501 as a market let
+# the market just played come straight back as a recommendation.
+@pytest.mark.parametrize("kind", ["rodeo", "showdown"])
+async def test_a_market_just_played_in_the_rodeo_or_a_showdown_is_not_offered_back(
+    client, world, monkeypatch, kind
+):
+    world.bank(4501, 80001)
+    for card in range(4502, 4511):
+        world.bank(card, 70000 + card)
+    world.game("player", kind=kind, served=list(range(4501, 4511)))
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(80001, 90001, 90002, 90003)))
+    got = (await page(client))["wheelhouse"]
+    assert [card["market_id"] for card in got] == [90001, 90002, 90003]
+    seen = world.edition("player")["seen"]
+    assert 80001 in seen and len(seen) == 10
+    assert not set(seen) & set(range(4501, 4511))  # no card number is kept as a market
+
+
+async def test_a_card_number_never_hides_the_market_that_shares_it(client, world, monkeypatch):
+    world.bank(4501, 80001)
+    world.game("player", kind="rodeo", served=[4501, 4501])  # the same card twice
+    # Market 4501 is a different thing from card 4501, and it was never played.
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(4501, 80001, 90001, 90002)))
+    got = (await page(client))["wheelhouse"]
+    assert [card["market_id"] for card in got] == [4501, 90001, 90002]
+    assert world.edition("player")["seen"] == [80001]
+
+
+async def test_a_run_saved_long_before_counts_as_played_too(client, world, monkeypatch):
+    """Plays saved before this change carry the card number as well; they are read the same way."""
+    world.bank(4501, 80001)
+    world.bank(4502, 80002)
+    world.game("player", kind="rodeo", day=date(2030, 11, 2), served=[4501, 4502])
+    assert (await page(client))["edition"]["number"] == 1
+    world.game("player")  # today's Daily earns Edition 2; its own cards name markets 20 to 24
+    monkeypatch.setattr(
+        rounds, "_pool", (time.monotonic(), film_pool(80001, 20, 80002, 90001, 90002, 90003))
+    )
+    got = await page(client)
+    assert got["edition"]["number"] == 2
+    assert [card["market_id"] for card in got["wheelhouse"]] == [90001, 90002, 90003]
+
+
+async def test_a_card_that_is_gone_or_about_a_game_names_no_market(client, world, monkeypatch):
+    world.bank(4502, None)  # a card about a game, not a market
+    world.game("player", kind="showdown", served=[4501, 4502])  # 4501 is no longer in the bank
+    monkeypatch.setattr(rounds, "_pool", (time.monotonic(), film_pool(4501, 4502, 90001)))
+    got = await page(client)
+    assert world.edition("player")["seen"] == []
+    assert [card["market_id"] for card in got["wheelhouse"]] == [4501, 4502, 90001]
 
 
 async def test_no_cards_in_hand_means_no_markets_and_no_waiting(client, world, monkeypatch):

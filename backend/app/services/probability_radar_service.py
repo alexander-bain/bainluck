@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
     FuturesMarket,
+    GuessRodeoCard,
     GuessUserAnswer,
     GuessUserGame,
     RankingGrade,
@@ -148,6 +149,7 @@ async def load_answers(db: AsyncSession, user_id: int) -> list[dict[str, Any]]:
                 GuessUserAnswer.abs_error,
                 GuessUserAnswer.is_correct,
                 GuessUserAnswer.market_id,
+                GuessUserAnswer.card_id,
             )
             .where(GuessUserAnswer.user_id == user_id)
             .order_by(GuessUserAnswer.answered_at.desc(), GuessUserAnswer.id.desc())
@@ -163,9 +165,33 @@ async def load_answers(db: AsyncSession, user_id: int) -> list[dict[str, Any]]:
             "abs_error": miss,
             "is_correct": right,
             "market_id": market_id,
+            "card_id": card_id,
         }
-        for kind, topic, guess, answer, miss, right, market_id in rows
+        for kind, topic, guess, answer, miss, right, market_id, card_id in rows
     ]
+
+
+async def load_played_markets(
+    db: AsyncSession, answers: Iterable[Mapping[str, Any]]
+) -> list[int]:
+    """The markets this person has already played, newest first.
+
+    A Rodeo or Showdown answer is saved under its card number, so its market is
+    read from the card bank here (see ``radar.played_refs``). One read by key.
+    """
+    refs = radar.played_refs(answers)
+    cards = sorted({number for kind, number in refs if kind == "card"})
+    market_of_card: dict[int, int | None] = {}
+    if cards:
+        rows = (
+            await db.execute(
+                select(GuessRodeoCard.id, GuessRodeoCard.market_id).where(
+                    GuessRodeoCard.id.in_(cards)
+                )
+            )
+        ).all()
+        market_of_card = {int(card): market for card, market in rows}
+    return radar.played_markets(refs, market_of_card)
 
 
 async def load_picks(db: AsyncSession, user_id: int) -> list[dict[str, Any]]:
@@ -472,7 +498,7 @@ async def _new_edition(
         ],
         counts,
     )
-    seen = [int(a["market_id"]) for a in answers if a["market_id"]] + sorted(markets)
+    seen = await load_played_markets(db, answers) + sorted(markets)
     # Reading is done. Nothing is held open while the document is changed.
     await db.rollback()
 
