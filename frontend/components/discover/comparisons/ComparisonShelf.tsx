@@ -10,7 +10,7 @@ import { ComparisonDirectory } from "./ComparisonDirectory";
 import directory from "./comparisonDirectory.module.css";
 import styles from "./comparisons.module.css";
 
-const path = "/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1&college=1&ranks=1&milestones=1&fields=1";
+const path = "/api/markets/comparisons?kit=1&extended=1&awards=1&seasons=1&football=1&college=1&ranks=1&milestones=1&fields=1&balances=1";
 
 async function readCards(preview: boolean): Promise<Comparison[]> {
   if (preview) {

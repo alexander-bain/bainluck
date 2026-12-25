@@ -1,4 +1,4 @@
-"""Offline only. PYTHONPATH=backend python milestone_replay.py CATALOG.zip [--fields]"""
+"""Offline only. PYTHONPATH=backend python milestone_replay.py CATALOG.zip [--fields | --balances]"""
 
 import hashlib
 import json
@@ -9,6 +9,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from app.utils.discover_award_counts import build_award_counts
+from app.utils.discover_budget_balances import build_budget_balances
 from app.utils.discover_college_wins import build_college_wins
 from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_joint_fields import build_field_comparisons
@@ -33,7 +34,7 @@ def counts(cards):
     return dict(cards=len(cards), markets=len(links))
 
 
-def replay(path: Path, *, fields=False):
+def replay(path: Path, *, fields=False, balances=False):
     if hashlib.sha256(path.read_bytes()).hexdigest() != SHA256:
         raise ValueError(f"Expected an open catalog with SHA-256 {SHA256}")
     with ZipFile(path) as archive:
@@ -54,9 +55,13 @@ def replay(path: Path, *, fields=False):
     ):
         baseline.extend(builder(rows, as_of=now))
     by_id = {str(m["id"]): m for m in rows}
-    if fields:
+    build = build_milestones
+    if fields or balances:
         baseline.extend(build_milestones(rows, as_of=now))
-    build = build_field_comparisons if fields else build_milestones
+        build = build_field_comparisons
+    if balances:
+        baseline.extend(build_field_comparisons(rows, as_of=now))
+        build = build_budget_balances
     additions = build(rows, as_of=now)
     if additions != build(reversed(rows), as_of=now):
         raise ValueError("Unstable selection")
@@ -64,6 +69,35 @@ def replay(path: Path, *, fields=False):
     cells = set()
     stamps = []
     for card in additions:
+        if balances:
+            for row in card["rows"]:
+                mid = row["market_id"]
+                market = by_id[mid]
+                families[market["external_id"].split("-")[0]] += 1
+                if (
+                    market["name"].split(" government")[0].removesuffix("’s")
+                    != row["name"]
+                    or len(market["outcomes"]) != 7
+                    or not card["axis"][0]
+                    <= row["low"]
+                    <= row["median"]
+                    <= row["high"]
+                    <= 0
+                ):
+                    raise ValueError("Mismatched country or range")
+                for leg in market["outcomes"]:
+                    oid = str(leg["id"])
+                    point = leg["name"].removeprefix("Above ").removesuffix("% of GDP")
+                    if (
+                        oid in cells
+                        or str(leg["market_id"]) != mid
+                        or leg["external_id"] != f"{market['external_id']}-T{point}"
+                        or not _book(leg, now)
+                    ):
+                        raise ValueError("Mismatched threshold or destination")
+                    cells.add(oid)
+                    stamps.append(datetime.fromisoformat(leg["last_updated"]))
+            continue
         for mid in card["market_ids"]:
             families[by_id[mid]["external_id"].split("-")[0]] += 1
         for j, row in enumerate(card["rows"]):
@@ -108,7 +142,11 @@ def replay(path: Path, *, fields=False):
 if __name__ == "__main__":
     print(
         json.dumps(
-            replay(Path(sys.argv[1]), fields="--fields" in sys.argv[2:]),
+            replay(
+                Path(sys.argv[1]),
+                fields="--fields" in sys.argv[2:],
+                balances="--balances" in sys.argv[2:],
+            ),
             sort_keys=True,
             indent=2,
         )
