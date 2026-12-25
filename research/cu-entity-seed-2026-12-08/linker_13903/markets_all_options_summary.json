@@ -1,0 +1,11 @@
+{
+  "dec8_partial_markets": 7398,
+  "sealed_skipped": 98,
+  "queried_markets": 7300,
+  "exported_markets": 7300,
+  "gone_markets": 0,
+  "total_option_names": 121942,
+  "dec8_missing_option_estimate": 98898,
+  "output": "markets_all_options.jsonl.gz",
+  "source": "heroku pg:psql bainluck (read-only futures_markets + futures_outcomes)"
+}
