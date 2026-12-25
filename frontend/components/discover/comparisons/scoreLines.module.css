@@ -1,0 +1,40 @@
+.picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-bottom: 14px;
+  color: var(--kit-accent);
+}
+
+.picker select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  appearance: none;
+  padding: 8px 34px 8px 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: 10px;
+  background: var(--kit-track);
+  color: inherit;
+  font-size: 16px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.picker select:focus-visible {
+  outline: 2px solid var(--kit-accent);
+  outline-offset: 2px;
+}
+
+.picker svg {
+  position: absolute;
+  right: 11px;
+  pointer-events: none;
+}
+
+.fill {
+  display: block;
+  height: 100%;
+  background: var(--kit-accent);
+  border-radius: inherit;
+}
