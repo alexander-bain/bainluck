@@ -19,7 +19,6 @@ from app.utils.discover_comparison_inputs import instant
 from app.utils.discover_football_wins import build_football_wins
 from app.utils.discover_image_policy import _load_verified_register
 from app.utils.discover_kalshi_ranks import (
-    MAX_AGE,
     MIN_ROWS,
     RANK_PATTERN,
     build_kalshi_ranks,
@@ -148,7 +147,8 @@ def _quotes(
     )
     if ranks_only:
         # Discard whole fields with too few possible two-sided rows. Always
-        # reload ALL legs for the settlement, identity and ordering checks.
+        # reload ALL legs. The builder checks poll recency at response time
+        # so an aging book cannot change a three-column group into a pair.
         viable = (
             query.with_only_columns(Market.id)
             .group_by(Market.id)
@@ -156,8 +156,6 @@ def _quotes(
                 func.count(Outcome.resolution_source) == 0,
                 func.count().filter(Outcome.is_winner.is_(True)) == 0,
                 func.count().filter(
-                    Outcome.last_updated > now - MAX_AGE,
-                    Outcome.last_updated <= now,
                     Outcome.current_yes_bid > 0,
                     Outcome.current_yes_ask < 1,
                 )

@@ -260,6 +260,20 @@ def test_rank_sql_and_route_opt_in(monkeypatch):
         statement = feed._quotes(NOW, ranks_only=True)
         quotes = conn.execute(statement).mappings().all()
         assert len(quotes) == 12
+        # A stale third field must remain visible to the builder. Removing
+        # it in SQL would silently replace this table with a Top 5/10 pair.
+        conn.exec_driver_sql(
+            "UPDATE futures_outcomes SET last_updated=? WHERE market_id=725",
+            ((NOW - timedelta(days=1)).isoformat(" "),),
+        )
+        stale = conn.execute(statement).mappings().all()
+        assert len(stale) == 12
+        assert not feed._cards([], NOW, rank_quotes=stale)
+        conn.exec_driver_sql(
+            "UPDATE futures_outcomes SET last_updated=? WHERE market_id=725",
+            (NOW.isoformat(" "),),
+        )
+        assert feed._cards([], NOW, rank_quotes=conn.execute(statement).mappings().all())
         conn.exec_driver_sql(
             """INSERT INTO futures_outcomes VALUES
             (705,9999,'OUT',NULL,NULL,NULL,NULL,0,'void','KXNCAAMBTOPAPRANK-30JAN07T5-OUT')"""

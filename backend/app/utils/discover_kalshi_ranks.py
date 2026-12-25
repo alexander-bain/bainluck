@@ -180,6 +180,8 @@ def _column(m: Record, now: datetime) -> Column | None:
 
 
 def _book(o: Record, now: datetime) -> bool:
+    # #2024 POLLER ALIVE. A repeated observation of an unchanged price
+    # qualifies. price_changed_at would discard steady, actively read books.
     stamp = instant(o.get("last_updated"))
     p = probability(o)
     bid, ask = o.get("current_yes_bid"), o.get("current_yes_ask")
