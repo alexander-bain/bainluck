@@ -25,7 +25,24 @@ _PLAYERS = [
     ("basketball", "Jrue Holiday", 3995),
     ("hockey", "Connor McDavid", 3895074),
     ("hockey", "Leon Draisaitl", 3114727),
+    ("football", "Jeremiah Smith", 5079720),
+    ("football", "CJ Carr", 5079369),
+    ("football", "Trevor Lawrence", 4360310),
+    ("football", "Jordan Love", 4036378),
+    ("football", "Lamar Jackson", 3916387),
+    ("football", "Jared Goff", 3046779),
+    ("football", "Caleb Williams", 4431611),
+    ("football", "Justin Herbert", 4038941),
+    ("hockey", "Nathan MacKinnon", 3041969),
+    ("hockey", "Macklin Celebrini", 5206628),
+    ("hockey", "Jack Eichel", 3648002),
 ]
+
+
+def _league(sport, name):
+    if name in ("Jeremiah Smith", "CJ Carr"):
+        return "college-football"
+    return _SPORTS[sport]
 
 
 def _card(sport, leader, *, title="Player of the year", previous=None):
@@ -54,13 +71,14 @@ def test_each_player_already_has_the_same_verified_row_portrait():
     for sport, name, player_id in _PLAYERS:
         (row,) = [r for r in rows if name in r["aliases"] and r["kind"] == "person"]
         assert row["url"] == (
-            f"https://a.espncdn.com/i/headshots/{_SPORTS[sport]}/players/full/{player_id}.png"
+            f"https://a.espncdn.com/i/headshots/{_league(sport, name)}/players/full/{player_id}.png"
         )
 
 
 @pytest.mark.parametrize(("sport", "name", "player_id"), _PLAYERS)
 def test_full_player_and_sport_required_even_after_cache(sport, name, player_id):
-    league = _SPORTS[sport]
+    league = _league(sport, name)
+    credit = "College Football" if league == "college-football" else league.upper()
     url = f"https://a.espncdn.com/i/headshots/{league}/players/full/{player_id}.png"
     source = f"https://www.espn.com/{league}/player/_/id/{player_id}"
     original = _card(sport, name)
@@ -74,7 +92,7 @@ def test_full_player_and_sport_required_even_after_cache(sport, name, player_id)
         ),
     ):
         assert exact["image_url"] == url
-        assert exact["image_credit"] == f"ESPN {league.upper()}"
+        assert exact["image_credit"] == f"ESPN {credit}"
         assert exact["image_source_page"] == source
         assert exact["image_presentation"] == "portrait"
         assert "image_author" not in exact
@@ -103,8 +121,11 @@ def test_full_player_and_sport_required_even_after_cache(sport, name, player_id)
             )
 
 
-def test_changes_between_verified_players_replace_both_picture_and_credit():
-    first = _card("football", "Jahmyr Gibbs")
+@pytest.mark.parametrize("leader", ["Jahmyr Gibbs", "CJ Carr"])
+def test_changes_between_verified_players_replace_both_picture_and_credit(leader):
+    first = _card("football", leader)
     second = _card("football", "Jaxon Smith-Njigba", previous=first)
     assert second == _card("football", "Jaxon Smith-Njigba")
     assert second["image_source_page"] != first["image_source_page"]
+    if leader == "CJ Carr":
+        assert second["image_credit"] != first["image_credit"]

@@ -1154,6 +1154,7 @@ def _is_player_headshot(url: str | None) -> bool:
         and url.startswith(
             (
                 _NBA_HEADSHOT,
+                "https://a.espncdn.com/i/headshots/college-football/players/full/",
                 "https://a.espncdn.com/i/headshots/nfl/players/full/",
                 "https://a.espncdn.com/i/headshots/nhl/players/full/",
             )
