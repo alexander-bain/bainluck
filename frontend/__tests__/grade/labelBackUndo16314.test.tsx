@@ -627,7 +627,9 @@ describe("#16314 Back / Undo on /grade/label", () => {
       await flushEffects();
       expect(container.textContent).toContain("Orchard Festival Attendance");
       expect(container.textContent).toContain("Could not verify this answer");
-      expect(findChoiceButton(container, "Keep").getAttribute("aria-pressed")).toBe("true");
+      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+      expect(findChoiceButton(container, "Keep").getAttribute("aria-pressed")).toBe("false");
+      expect(findChoiceButton(container, "Keep").textContent).not.toContain("Current");
     } finally {
       await act(async () => {
         root.unmount();
@@ -2136,6 +2138,390 @@ describe("#16314 Back / Undo on /grade/label", () => {
         root.unmount();
       });
       container.remove();
+    }
+  });
+});
+
+describe("#16314 Web Back unconfirmed revision stays visible across Next and Back", () => {
+  const BATCH_3 = "label-drafts-invented-unconfirmed-16314";
+
+  function makeThreeItems() {
+    return [
+      ...makeItems(),
+      {
+        position: 3,
+        item_key: "inv-card-3",
+        kind: "keep_fix_drop",
+        prompt: "Keep, fix, dull, or drop this card?",
+        card: {
+          kind: "keep_fix_drop",
+          headline: "Canal Bridge Opening Date",
+          title: "Will the canal bridge open before September?",
+          eyebrow: "Practice Card 3",
+          what_to_check: ["Is the question clear and worth guessing?"],
+        },
+      },
+    ];
+  }
+
+  function installScenarioFetch(
+    onAnswer: (
+      body: { item_key: string; position: number; answer: string; note: string | null; revise?: boolean },
+      attempt: number,
+    ) => Promise<Response>,
+  ) {
+    const items = makeThreeItems();
+    const calls: Array<{ item_key: string; position: number; answer: string; note: string | null; revise?: boolean }> = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({
+          grader: "user:grader-a",
+          batches: [
+            {
+              batch_id: BATCH_3,
+              title: "Practice Drafts",
+              short_label: "Practice",
+              surface: "label_game_cards",
+              question_kind: "keep_fix_drop",
+              total_items: items.length,
+              completed_count: 0,
+              example_count: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/admin/ranking/label/batch/${BATCH_3}`)) {
+        return jsonRes({
+          batch_id: BATCH_3,
+          title: "Practice Drafts",
+          intro: "Grade each practice card.",
+          surface: "label_game_cards",
+          question_kind: "keep_fix_drop",
+          total_items: items.length,
+          already_completed: 0,
+          choices: CHOICES,
+          examples: [],
+          items,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        calls.push({
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+          note: body.note ?? null,
+          revise: body.revise,
+        });
+        return onAnswer(body, calls.length);
+      }
+      if (url.includes("/api/admin/ranking/label/summary")) {
+        return jsonRes({
+          batch_id: BATCH_3,
+          surface: "label_game_cards",
+          grader: "user:grader-a",
+          grader_expert: true,
+          title: "Practice Drafts",
+          total_items: items.length,
+          done_count: items.length,
+          answer_counts: { great: 0, keep: 1, fix: 0, dull: 0, drop: 2 },
+          check_performance: {
+            planted_seen: 0,
+            planted_caught: 0,
+            known_clean_seen: 0,
+            known_clean_right: 0,
+          },
+        });
+      }
+      return jsonRes({ batches: [], total: 0, graded: 0, held: 0 });
+    }) as typeof fetch;
+    return calls;
+  }
+
+  function okAnswer(body: { item_key: string; position: number; answer: string }) {
+    return jsonRes({
+      status: "ok",
+      batch_id: BATCH_3,
+      surface: "label_game_cards",
+      item_key: body.item_key,
+      position: body.position,
+      answer: body.answer,
+      grader: "user:grader-a",
+      expert: true,
+    });
+  }
+
+  async function mountAndOpen() {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<UnifiedLabelPage />);
+    });
+    await flushEffects();
+    await openFirstCard(container);
+    return {
+      container,
+      unmount: async () => {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      },
+    };
+  }
+
+  function pressKey(key: string) {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  }
+
+  function expectNoChoiceMarkedCurrent(container: HTMLElement) {
+    for (const choice of CHOICES) {
+      const btn = findChoiceButton(container, choice.label);
+      expect(btn.getAttribute("aria-pressed")).toBe("false");
+      expect(btn.textContent).not.toContain("Current");
+    }
+  }
+
+  beforeAll(() => {
+    window.scrollTo = jest.fn();
+  });
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    jest.restoreAllMocks();
+    mockAuthState = {
+      secret: "tok-grader-a",
+      mode: "account" as const,
+      email: "grader-a@example.com",
+      displayName: "Morgan",
+      accessLevel: "owner" as const,
+      clearSecret: jest.fn(),
+    };
+  });
+
+  test.each([
+    { mode: "click" as const, failure: "lost-reply" as const },
+    { mode: "keys" as const, failure: "lost-reply" as const },
+    { mode: "click" as const, failure: "interrupted-body" as const },
+    { mode: "keys" as const, failure: "interrupted-body" as const },
+    { mode: "click" as const, failure: "truncated-body" as const },
+  ])(
+    "keeps revision visibly unconfirmed across Next and Back after $failure via $mode, then confirms on retry",
+    async ({ mode, failure }) => {
+      // Simulate server committing the revision even when the reply is lost/interrupted.
+      const serverState: Record<string, string> = {};
+      const calls = installScenarioFetch(async (body, attempt) => {
+        if (attempt === 2) {
+          serverState[body.item_key] = body.answer;
+          if (failure === "lost-reply") {
+            throw new TypeError("Failed to fetch");
+          }
+          if (failure === "interrupted-body") {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({ "content-type": "application/json" }),
+              json: async () => {
+                throw new Error("Body stream interrupted");
+              },
+              text: async () => "",
+            } as unknown as Response;
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ "content-type": "application/json" }),
+            json: async () => null,
+            text: async () => "",
+          } as unknown as Response;
+        }
+        serverState[body.item_key] = body.answer;
+        return okAnswer(body);
+      });
+
+      const { container, unmount } = await mountAndOpen();
+      try {
+        // Save card 1 as Great (key "1" or click)
+        await act(async () => {
+          if (mode === "keys") pressKey("1");
+          else findChoiceButton(container, "Great").click();
+        });
+        await flushEffects();
+        expect(container.textContent).toContain("Orchard Festival Attendance");
+        expect(serverState["inv-card-1"]).toBe("great");
+
+        // Go Back to card 1 (key "z" or Back button)
+        await act(async () => {
+          if (mode === "keys") pressKey("z");
+          else (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        expect(findChoiceButton(container, "Great").textContent).toContain("Current");
+
+        // Attempt revision to Drop (key "5" or click); server commits but reply fails/breaks
+        await act(async () => {
+          if (mode === "keys") pressKey("5");
+          else findChoiceButton(container, "Drop").click();
+        });
+        await flushEffects();
+        expect(serverState["inv-card-1"]).toBe("drop");
+        expect(container.textContent).toContain("Harbor Ferries On-Time Share");
+        expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+        expectNoChoiceMarkedCurrent(container);
+
+        // Navigate Next to card 2, then Back to card 1: unconfirmed warning MUST persist
+        await act(async () => {
+          (container.querySelector('[data-testid="label-forward-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        expect(container.textContent).toContain("Orchard Festival Attendance");
+
+        await act(async () => {
+          if (mode === "keys") pressKey("Backspace");
+          else (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        expect(container.textContent).toContain("Harbor Ferries On-Time Share");
+        const banner = container.querySelector('[data-testid="label-unconfirmed-revision-banner"]');
+        expect(banner).not.toBeNull();
+        expect(banner?.textContent).toContain("Drop");
+        expect(banner?.textContent).toContain("unconfirmed");
+        expect(container.querySelector('[data-testid="label-revising-banner"]')).toBeNull();
+        expectNoChoiceMarkedCurrent(container);
+
+        // Retry Drop and receive confirmed ok reply -> warning clears, Drop becomes Current on Back
+        await act(async () => {
+          if (mode === "keys") pressKey("5");
+          else findChoiceButton(container, "Drop").click();
+        });
+        await flushEffects();
+        expect(container.textContent).toContain("Orchard Festival Attendance");
+        expect(calls[2]).toMatchObject({ item_key: "inv-card-1", answer: "drop", revise: true });
+
+        await act(async () => {
+          if (mode === "keys") pressKey("z");
+          else (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
+        expect(container.querySelector('[data-testid="label-revising-banner"]')?.textContent).toContain("Drop");
+        const dropBtn = findChoiceButton(container, "Drop");
+        expect(dropBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(dropBtn.textContent).toContain("Current");
+      } finally {
+        await unmount();
+      }
+    },
+  );
+
+  test("failed request before save (HTTP 500) preserves the earlier confirmed Current answer", async () => {
+    installScenarioFetch(async (body, attempt) => {
+      if (attempt === 2) {
+        return jsonRes({ detail: "Temporary server error" }, 500);
+      }
+      return okAnswer(body);
+    });
+
+    const { container, unmount } = await mountAndOpen();
+    try {
+      await act(async () => {
+        findChoiceButton(container, "Great").click();
+      });
+      await flushEffects();
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+
+      // Revision fails with HTTP 500 before save
+      await act(async () => {
+        findChoiceButton(container, "Drop").click();
+      });
+      await flushEffects();
+      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
+      expect(findChoiceButton(container, "Great").textContent).toContain("Current");
+
+      // Navigating Next and Back still shows the confirmed Great answer
+      await act(async () => {
+        (container.querySelector('[data-testid="label-forward-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
+      expect(container.querySelector('[data-testid="label-revising-banner"]')?.textContent).toContain("Great");
+      expect(findChoiceButton(container, "Great").getAttribute("aria-pressed")).toBe("true");
+      expect(findChoiceButton(container, "Great").textContent).toContain("Current");
+    } finally {
+      await unmount();
+    }
+  });
+
+  test("failed retry (HTTP 500) after a lost reply keeps the revision unconfirmed", async () => {
+    installScenarioFetch(async (body, attempt) => {
+      if (attempt === 2) throw new TypeError("Failed to fetch");
+      if (attempt === 3) return jsonRes({ detail: "Still unavailable" }, 500);
+      return okAnswer(body);
+    });
+
+    const { container, unmount } = await mountAndOpen();
+    try {
+      await act(async () => {
+        findChoiceButton(container, "Great").click();
+      });
+      await flushEffects();
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      await act(async () => {
+        findChoiceButton(container, "Drop").click();
+      });
+      await flushEffects();
+      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+      expectNoChoiceMarkedCurrent(container);
+
+      // Retry fails with HTTP 500: must stay unconfirmed with no Current badge
+      await act(async () => {
+        findChoiceButton(container, "Drop").click();
+      });
+      await flushEffects();
+      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).not.toBeNull();
+      expectNoChoiceMarkedCurrent(container);
+    } finally {
+      await unmount();
+    }
+  });
+
+  test("normal revision success updates Current cleanly with no unconfirmed banner", async () => {
+    installScenarioFetch(async (body) => okAnswer(body));
+    const { container, unmount } = await mountAndOpen();
+    try {
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects();
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      await act(async () => {
+        findChoiceButton(container, "Drop").click();
+      });
+      await flushEffects();
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      expect(container.querySelector('[data-testid="label-unconfirmed-revision-banner"]')).toBeNull();
+      expect(container.querySelector('[data-testid="label-revising-banner"]')?.textContent).toContain("Drop");
+      expect(findChoiceButton(container, "Drop").textContent).toContain("Current");
+    } finally {
+      await unmount();
     }
   });
 });

@@ -217,7 +217,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [sessionAnswers, setSessionAnswers] = useState<
     Record<
       string,
-      { answer: string; note: string; fixNote: string; fixTag: string | null; lockedCheck?: boolean }
+      {
+        answer: string;
+        note: string;
+        fixNote: string;
+        fixTag: string | null;
+        lockedCheck?: boolean;
+        unconfirmedRevision?: { attemptedAnswer: string };
+      }
     >
   >({});
   const canUseBack = !inInbox && !comparing && !searchTask && !played;
@@ -786,6 +793,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const submittedOwnerKey = sessionOwnerKey;
       const submittedDetailGen = batchDetailRequest.current;
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      const markUnconfirmedRevision = () => {
+        if (!canUseBack || !sessionAnswers[item.item_key] || sessionAnswers[item.item_key]?.lockedCheck) return;
+        setSessionAnswers((prev) => {
+          const existing = prev[item.item_key];
+          if (!existing || existing.lockedCheck) return prev;
+          return {
+            ...prev,
+            [item.item_key]: {
+              ...existing,
+              unconfirmedRevision: { attemptedAnswer: answer },
+            },
+          };
+        });
+      };
       try {
         const rawOptionalNote = note.trim();
         const rawFixNote = fixNote.trim();
@@ -897,6 +918,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               answerPayload?.expert !== effectiveExpert),
         );
         if (graderMismatch || surfaceMismatch || expertMismatch) {
+          markUnconfirmedRevision();
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
         }
@@ -950,6 +972,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           answerPayload.position !== item.position ||
           answerPayload.answer !== answer
         ) {
+          markUnconfirmedRevision();
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
         }
@@ -1042,6 +1065,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         clearNotice();
+        markUnconfirmedRevision();
         setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
       } finally {
         if (submittedDetailGen === batchDetailRequest.current && submittedOwnerKey === sessionOwnerKeyRef.current) {
@@ -2058,6 +2082,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const priorAnswer = item.prior_answer ?? item.saved_answer ?? item.owner_answer ?? null;
     const savedSessionEntry = canUseBack ? (sessionAnswers[item.item_key] ?? null) : null;
     const revisingAnswer = savedSessionEntry?.answer ?? null;
+    const unconfirmedRevision = savedSessionEntry?.unconfirmedRevision ?? null;
+    const confirmedRevisingAnswer = unconfirmedRevision ? null : revisingAnswer;
     const isLockedCheckCard = Boolean(savedSessionEntry?.lockedCheck);
 
     return (
@@ -2191,7 +2217,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               </div>
             )}
 
-            {revisingAnswer && (
+            {unconfirmedRevision && savedSessionEntry && (
+              <p
+                data-testid="label-unconfirmed-revision-banner"
+                role="alert"
+                className="mt-2.5 rounded-lg border border-accent-warning bg-accent-warning/10 px-3 py-2 text-xs font-medium text-text-primary"
+              >
+                Change to {formatAnswerLabel(unconfirmedRevision.attemptedAnswer)} is unconfirmed (earlier grade:{" "}
+                {formatAnswerLabel(savedSessionEntry.answer)}). The server may have saved it. Choose your answer again to confirm.
+              </p>
+            )}
+
+            {revisingAnswer && !unconfirmedRevision && (
               <p
                 data-testid={isLockedCheckCard ? "label-locked-check-banner" : "label-revising-banner"}
                 role="status"
@@ -2309,7 +2346,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       choice={c}
                       shortcut={CHOICE_KEY_HINTS[idx]}
                       compact={useTwoByTwo}
-                      selected={revisingAnswer === c.value}
+                      selected={confirmedRevisingAnswer === c.value}
                       fullWidth={useTwoByTwo && ((inInbox && c.value === "skip") || idx === oddAnswerFullWidthIdx)}
                       disabled={saving || isLockedCheckCard || activeItemNoWords || (c.value === "typed" && !note.trim())}
                       onClick={() => handleChoiceTrigger(c.value)}
