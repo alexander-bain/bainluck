@@ -73,7 +73,7 @@ import { keepRoundupsApart } from "@/lib/discover/roundupsApart";
 import { spaceBySport } from "@/lib/discover/spacedOrder";
 import { feedItemHasRenderableContent, collectSuppressedEnvelopes, feedItemCanBeGuessed } from "@/components/discover/utils";
 import { releaseHeldSentences } from "@/components/discover/shared";
-import { PodiumLinkProvider } from "@/components/discover/comparisons/PodiumLink";
+import { ComparisonLinkProvider } from "@/components/discover/comparisons/ComparisonLink";
 import FirstRunOrientation from "@/components/discover/FirstRunOrientation";
 import SignInToPersonalizeInvite from "@/components/discover/SignInToPersonalizeInvite";
 import {
@@ -2461,7 +2461,7 @@ export default function DiscoverPage() {
           each against ~300px before, which is the "comfortably readable" half of the ask. A fifth
           column at this width would take them back down to ~291px, narrower than the defect, so
           the column ladder is deliberately untouched. */}
-      <PodiumLinkProvider>
+      <ComparisonLinkProvider>
       <DiscoverFeedbackAttemptContext.Provider value={handleFeedbackAttempt}>
       <main className="max-w-content mx-auto px-4 py-4">
         {pinnedCollection && <div className="mb-4"><DiscoverCollectionCard entry={pinnedCollection} /></div>}
@@ -2621,7 +2621,7 @@ export default function DiscoverPage() {
         )}
       </main>
       </DiscoverFeedbackAttemptContext.Provider>
-      </PodiumLinkProvider>
+      </ComparisonLinkProvider>
     </div>
     </ErrorBoundary>
   );

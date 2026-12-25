@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { PodiumLink } from "./discover/comparisons/PodiumLink";
+import { ComparisonLink } from "./discover/comparisons/ComparisonLink";
 import { discoverCardForm } from "@/lib/discoverCardForm";
 import type { DiscoverFeedbackKind } from "@/lib/discoverFeedbackGate";
 import { useRouter } from "next/navigation";
@@ -205,7 +205,7 @@ function SingleCard({ item, onDismiss, positionIndex, showProbabilityHint, pinFo
           <FuturesCard item={item} data={item.data as FeedFuturesData} liked={liked} setLiked={setLikedWithTracking} onDismiss={handleLessLike} trending={trending} showProbabilityHint={showProbabilityHint} pin={pinFor?.((item.data as FeedFuturesData).id)} onDetailClick={() => trackAction("detail_click")} onShare={() => trackAction("share")} onContextExpand={() => trackAction("context_expand")} onContextCollapse={() => trackAction("context_collapse")} />
         ) : null}
         {item.type === "futures" && !isHeldFieldCoverageNotice(item) && (
-          <PodiumLink market={item.data as FeedFuturesData} />
+          <ComparisonLink market={item.data as FeedFuturesData} />
         )}
         {item.type === "tournament" && <TournamentCard data={item.data as FeedTournamentData} liked={liked} setLiked={setLikedWithTracking} onDismiss={handleLessLike} onDetailClick={() => trackAction("detail_click")} onShare={() => trackAction("share")} />}
         {/* L2-166: a `concept` item (UFC card / F1 GP / cycling grand tour) reaches

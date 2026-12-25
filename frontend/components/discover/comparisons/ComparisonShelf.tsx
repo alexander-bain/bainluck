@@ -5,7 +5,7 @@ import { ChevronLeft, ChevronRight, List } from "lucide-react";
 import useSWR from "swr";
 import { API_URL } from "@/lib/api";
 import { ComparisonCard, comparisonId, type Comparison } from "./ComparisonCard";
-import { usePodiumLinks } from "./PodiumLink";
+import { useComparisonLinks } from "./ComparisonLink";
 import { ComparisonDirectory } from "./ComparisonDirectory";
 import directory from "./comparisonDirectory.module.css";
 import styles from "./comparisons.module.css";
@@ -94,7 +94,7 @@ function Rail({ cards }: { cards: Comparison[] }) {
     if (target) node.scrollTo({ left: target.offsetLeft });
   }
 
-  const jump = useCallback((index: number, fromFeed = false) => {
+  const jump = useCallback((index: number, origin?: "feed") => {
     const node = rail.current;
     const card = node?.children[index] as HTMLElement | undefined;
     if (!node || !card) return;
@@ -103,9 +103,9 @@ function Rail({ cards }: { cards: Comparison[] }) {
     // Announce the chosen card. Tab continues to its first control or market.
     card.tabIndex = -1;
     card.focus({ preventScroll: true });
-    if (fromFeed) node.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
+    if (origin === "feed") node.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
   }, []);
-  usePodiumLinks(cards, jump);
+  useComparisonLinks(cards, jump);
 
   const visible = start === end ? start : `${start}–${end}`;
   const range = `${visible} of ${cards.length}`;
