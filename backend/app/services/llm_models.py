@@ -190,6 +190,7 @@ TASKS: dict[str, str] = {
     # other
     "admin_diagnosis": "admin ops diagnosis panel",
     "bug_fixed_email": "bug-fixed notification email body",
+    "radar_scout_report": "Probability Radar scout report, once per edition (#16662)",
     "factory_notes": "Factory floor and station captions",
     "testflight_screenshot_summary": "TestFlight bug-report screenshot description (249-A)",
     # utils/discover_fun_scout.py (#13102, Ruling 276: B)

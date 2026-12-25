@@ -229,7 +229,7 @@ enum FuturesAtlasPresentation11666 {
     // MARK: - Public Builder
 
     /// Decision 170-A & Ruling 188: readings older than 30 minutes keep their number
-    /// and display `"As of 1:29 PM"` (`"As of Nov 12, 4:52 PM"` across calendar days);
+    /// and display `"As of 1:29 PM PT"` (`"As of Nov 12, 4:52 PM PT"` across calendar days);
     /// there is no hard hiding limit for old priced numbers.
     nonisolated static let staleThresholdSeconds: TimeInterval = 30 * 60
 
@@ -261,7 +261,7 @@ enum FuturesAtlasPresentation11666 {
         } else {
             formatter.dateFormat = "MMM d, yyyy, h:mm a"
         }
-        return "As of \(formatter.string(from: date))"
+        return "As of \(formatter.string(from: date)) \(clockZoneLabel(for: date, in: timeZone))"
     }
 
     nonisolated static func outcomeAsOfText(
@@ -996,6 +996,21 @@ enum FuturesAtlasPresentation11666 {
         }
     }
 
+    /// `#15378` Fault 4: the names the chart draws. While a market is open, an option that is
+    /// out has no line; a settled market keeps the lines of its result.
+    nonisolated static func chartContenderNames15378(for body: BodyModel) -> [String] {
+        let rows = firstScreenHeadlineRows192A(for: body)
+        guard !body.isResolved else { return rows.map(\.name) }
+        return rows.compactMap { row -> String? in
+            switch row.displayValue {
+            case .out, .lost:
+                return nil
+            default:
+                return row.name
+            }
+        }
+    }
+
     /// #14373 — First-screen inline chart only plots the headline contenders (<= 4).
     /// Request `top = 10` instead of `50` whenever all headline contenders sit inside
     /// the top 10 by probability, avoiding a 6.5x slower 50-outcome timeline rebuild.
@@ -1098,20 +1113,23 @@ enum FuturesAtlasPresentation11666 {
         return "Chance over time"
     }
 
+    /// What the card says under the chart about how its lines go together, or nil when there is
+    /// nothing to say. The range on screen is the chart's own caption (#14007): only the chart
+    /// knows what came back.
     nonisolated static func chartFooterCaption192A(
         market: FuturesMarketDetail,
         shape: MarketShape
-    ) -> String {
+    ) -> String? {
         if isPropMarket192A(market) && shape == .participationField {
             return "Each player graded independently"
         }
         switch shape {
         case .participationField:
-            return "Independent chances · Tap Full chart for more"
+            return "Independent chances"
         case .quantityLadder:
             return "Each threshold has its own probability"
         case .twoWayDuel, .mutuallyExclusiveField, .numericalScale, .singleLegPredicate:
-            return "Past 7 days · Tap Full chart for more"
+            return nil
         }
     }
 
@@ -1201,7 +1219,14 @@ struct FuturesAtlasPageView11666: View {
                 )
             }
 
-            if !market.outcomes.isEmpty {
+            if presentation.body.leadsWithUnpricedInPlay {
+                NoRecentProbabilityChartCard15378(
+                    title: FuturesAtlasPresentation11666.chartCardTitle192A(
+                        market: market,
+                        shape: presentation.body.shape
+                    )
+                )
+            } else if !market.outcomes.isEmpty {
                 EvolutionChartView(
                     marketId: marketId,
                     hours: 168,
@@ -1223,7 +1248,9 @@ struct FuturesAtlasPageView11666: View {
                         market: market,
                         shape: presentation.body.shape
                     ),
-                    headlineContenderNames: headlineRows.map(\.name),
+                    headlineContenderNames: FuturesAtlasPresentation11666.chartContenderNames15378(
+                        for: presentation.body
+                    ),
                     footerCaption192A: FuturesAtlasPresentation11666.chartFooterCaption192A(
                         market: market,
                         shape: presentation.body.shape
@@ -1299,6 +1326,7 @@ struct FuturesAtlasHeadlineCard192A: View {
     var unpricedInPlayRows: [FuturesAtlasPresentation11666.ContenderRow] = []
     var outNames: [String] = []
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var cleanEyebrow: String {
@@ -1319,9 +1347,16 @@ struct FuturesAtlasHeadlineCard192A: View {
             hex: EvolutionOutcomeColour.markHex(
                 name: row.name,
                 outcomes: timelineOutcomes,
-                index: index
+                index: index,
+                colorScheme: colorScheme
             )
         )
+    }
+
+    /// The letters printed on a contender's colour. White on the deep light-mode colours; the
+    /// lighter dark-mode ones take black or white, whichever reads better (#13764).
+    private func badgeLetterInk(on color: Color) -> Color {
+        colorScheme == .dark ? TeamLogoView.initialsBackdropFill(for: color, isDarkAppearance: true) : .white
     }
 
     nonisolated static func matchingTimelineOutcome(
@@ -1607,7 +1642,7 @@ struct FuturesAtlasHeadlineCard192A: View {
         } else {
             Text(badgeInitials(for: name, outcomeId: outcomeId))
                 .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(badgeLetterInk(on: color))
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
                 .frame(width: 22, height: 22)
@@ -2613,5 +2648,34 @@ struct OutOutcomesDisclosure15378: View {
             }
             .accessibilityIdentifier("futures-out-outcomes")
         }
+    }
+}
+
+/// `#15378` Fault 4: what stands where the chart would be while no option still in play has a
+/// recent probability. No line is drawn, least of all for an option that is out.
+struct NoRecentProbabilityChartCard15378: View {
+    let title: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(EventAtlasStates11666.noRecentPrice)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 0.75)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("futures-no-recent-probability-chart")
     }
 }

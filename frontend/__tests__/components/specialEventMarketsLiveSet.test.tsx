@@ -132,7 +132,7 @@ describe("Additional Markets on a live tennis match: the rows say what they are"
     // `US Open WTA: … Total Sets: O/U 2.5` used to parse to player "US Open
     // WTA" and render as a Player Prop, headed "Player Props · by statistic".
     const text = visible(render(1));
-    expect(text).not.toContain("US Open WTA O/U");
+    expect(text).not.toContain("US Open WTA: at least");
     expect(text).not.toContain("Player Props");
   });
 });

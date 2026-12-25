@@ -8,6 +8,7 @@ import type { TournamentPayload } from "@/lib/tournament";
 import type { ClosedPeriodRow } from "@/lib/marketMapUtils";
 import type { HistoryRangeRequest } from "@/lib/historyRange";
 import type { GameNuggetItem, KindCountEntry } from "@/lib/ranking/gameNuggetsSession";
+import { withReaderZone } from "@/lib/readerClock";
 import type {
   SettledBatchResult,
   SourceMark,
@@ -1071,13 +1072,13 @@ export function getBestProbability(event: {
  */
 export function formatGameTime(isoString: string): string {
   const date = new Date(isoString);
-  return date.toLocaleString("en-US", {
+  return withReaderZone(date.toLocaleString("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-  });
+  }), date);
 }
 
 /**
@@ -2002,9 +2003,30 @@ let _inFlightPreferences: {
 } | null = null;
 
 /**
+ * Settles when no save of the levels is on its way any more; one that never comes back counts for
+ * ten seconds (#16633). A save sends the whole list. So a read must not overtake it, or that page's
+ * next save would put the old list back, and a quick save must not overtake a slow one before it.
+ */
+let _levelsLanded: Promise<unknown> = Promise.resolve();
+const LEVELS_WAIT_MS = 10_000;
+
+/** Resolves when `work` has ended, well or badly, or after `ms`. */
+function settled(work: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const limit = setTimeout(resolve, ms);
+    const done = () => {
+      clearTimeout(limit);
+      resolve();
+    };
+    work.then(done, done);
+  });
+}
+
+/**
  * Fetch the current user's preferences and team favorites
  */
 export async function fetchUserPreferences(): Promise<UserPreferencesResponse> {
+  await _levelsLanded;
   const token = await getAuthTokenWithTimeout();
 
   // Reuse an in-flight request only for the SAME auth identity.
@@ -2106,9 +2128,28 @@ export async function removeFavorite(
 export async function updateSportAffinities(
   affinities: Record<string, number>
 ): Promise<void> {
-  await apiMutate("/api/me/preferences/sport-affinities", "PUT", {
-    sport_affinities: affinities,
-  });
+  const earlier = _levelsLanded;
+  const getToken = _getAuthToken;
+  const inTurn = async () => {
+    // The account of the tap: when its turn comes, another one may have signed in (#1496).
+    const token = getToken ? await getToken() : null;
+    if (getToken && !token) throw new Error("Authentication required");
+    await earlier;
+    await apiMutate(
+      "/api/me/preferences/sport-affinities",
+      "PUT",
+      { sport_affinities: affinities },
+      token,
+    );
+  };
+  const save = inTurn();
+  _levelsLanded = earlier
+    .then(() => settled(save, LEVELS_WAIT_MS))
+    .then(() => {
+      // A read that began before this save can still bring the old list. Nobody may join it now.
+      _inFlightPreferences = null;
+    });
+  await save;
 }
 
 // ============================================================================
@@ -2699,6 +2740,9 @@ export interface PoliticsCandidate {
   kalshi: number | null;
   poly: number | null;
   merged: number;
+  // The whole percent to print for `merged`, when the server shared the field out
+  // to 100. Absent when it did not.
+  rendered_percent?: number | null;
   change_7d: number | null;
   history: { t: string; p: number }[];
 }
@@ -2707,6 +2751,8 @@ export interface PoliticsThemePresidential {
   count: number;
   headline_q: string | null;
   candidates: PoliticsCandidate[];
+  /** Priced candidates beyond the ones in `candidates`. Absent on an older payload. */
+  more_count?: number;
   has_dual_source: boolean;
   kalshi_market_id: number | null;
   poly_market_id: number | null;

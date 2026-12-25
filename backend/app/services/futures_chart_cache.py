@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover - fallback when optional wheel absent
 
 from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 
 from app.models.models import FuturesChartCache, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
 from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
@@ -124,7 +124,22 @@ BEAT_SOFT_DEADLINE_SECONDS = 150.0
 BEAT_MAX_DB_SECONDS = 120.0
 DAILY_PRUNE_INTERVAL_SECONDS = 86_400
 PREWARM_TOP_MARKETS_LIMIT = 100
+# The comparison of stored charts with the live readings (#14002). It used to open every run,
+# before any budget was looked at, and a week of runs was stopped at the task's 240 seconds
+# with nothing built. It now closes a run: after the refreshes and pre-builds, at most once a
+# day, and never past ``BEAT_LAST_WORK_SECONDS`` of the run.
+FOLD_CHECK_INTERVAL_SECONDS = 86_400
+FOLD_CHECK_MAX_SECONDS = 60.0
+BEAT_LAST_WORK_SECONDS = 210.0
+# A signature counts every reading a chart holds. Past this limit the chart goes without one.
+SIGNATURE_STATEMENT_TIMEOUT_MS = 5_000
+#: ``fold_sig_text`` of a chart too long to sign in time: served as usual, never compared.
+FOLD_SIG_TOO_SLOW = "too_slow"
+#: ``last_fill_error`` of a ready chart the comparison found out of step. Readers keep the
+#: stored chart (the same line, spaced differently) until the next build replaces it in full.
+OUT_OF_STEP_MARK = "out_of_step"
 _LAST_PRUNE_REDIS_KEY = "futures_chart_cache:last_prune_ts"
+_LAST_FOLD_CHECK_REDIS_KEY = "futures_chart_cache:last_fold_check_ts"
 _LAST_READ_HASH_REDIS_KEY = "futures_chart_cache:last_read_touches"
 _READ_TOUCH_THROTTLE_FMT = "futures_chart_cache:read_touch:{market_id}:{scope_key}"
 _FILL_LOCK_KEY_FMT = "futures_chart_cache:fill_lock:{market_id}:{scope_key}"
@@ -616,20 +631,33 @@ def decode_carry_state(blob: bytes | None) -> dict[tuple[int, str], dict[str, An
     return out
 
 
-def _format_fold_sig(sig: Sequence[int] | None) -> str | None:
+def _format_fold_sig(
+    sig: Sequence[int] | None, signed_from: datetime | None = None
+) -> str | None:
     if sig is None:
         return None
-    return ",".join(str(int(v)) for v in sig)
+    body = ",".join(str(int(v)) for v in sig)
+    return body if signed_from is None else f"{body}@{dt_to_us(signed_from)}"
 
 
 def _parse_fold_sig(raw: str | None) -> tuple[int, ...] | None:
     if not raw:
         return None
     try:
-        parts = [int(part.strip()) for part in str(raw).split(",") if part.strip() != ""]
+        parts = [
+            int(part.strip()) for part in str(raw).partition("@")[0].split(",") if part.strip() != ""
+        ]
     except ValueError:
         return None
     return tuple(parts) if len(parts) == 5 else None
+
+
+def _signed_range_start(raw: str | None, window_cutoff: datetime | None) -> datetime | None:
+    """Where a windowed chart's signature begins: its first build's window, which slides on."""
+    start_us = str(raw or "").partition("@")[2]
+    if start_us.isdigit():
+        return us_to_dt(int(start_us))
+    return ensure_utc(window_cutoff) if window_cutoff is not None else None
 
 
 def _looks_like_zlib_header(header_raw: Any, blob_len: int) -> bool:
@@ -2688,6 +2716,43 @@ def _restore_fill_state_from_row(
     )
 
 
+# The outcome is asked for as a range of one, and leads the order, so that only the index on
+# (outcome_id, captured_at) can answer; with ``=`` the index on time alone would do as well.
+_FIRST_READING_SQL = text(
+    """
+    SELECT min(f.captured_at)
+    FROM unnest(CAST(:oids AS bigint[])) AS o(outcome_id)
+    CROSS JOIN LATERAL (
+        SELECT s.captured_at
+        FROM futures_odds_snapshots s
+        WHERE s.outcome_id >= o.outcome_id
+          AND s.outcome_id <= o.outcome_id
+          AND s.probability IS NOT NULL
+        ORDER BY s.outcome_id, s.captured_at
+        LIMIT 1
+    ) f
+    """
+)
+
+
+async def _first_reading_at(db: AsyncSession, outcome_ids: Sequence[int]) -> datetime | None:
+    """When a market's readings begin, one index lookup per outcome (#14002).
+
+    PostgreSQL answers ``min(captured_at)`` over a list of outcomes by walking the table from its
+    oldest row until it meets one of them. For a young market that is most of the table.
+    """
+    if session_is_postgres(db):
+        res = await db.execute(_FIRST_READING_SQL, {"oids": [int(oid) for oid in outcome_ids]})
+        return res.scalar_one_or_none()
+    res = await db.execute(
+        select(func.min(FuturesOddsSnapshot.captured_at)).where(
+            FuturesOddsSnapshot.outcome_id.in_(outcome_ids),
+            FuturesOddsSnapshot.probability.is_not(None),
+        )
+    )
+    return res.scalar_one_or_none()
+
+
 async def _execute_market_slice_query(
     db: AsyncSession,
     *,
@@ -3229,6 +3294,14 @@ async def fill_futures_chart_cache_scope_async(
             worker_timeout_ms=resp_timeout_ms,
         )
 
+    if session_is_postgres(db):
+        # The reads before the first slice had no limit of their own.
+        await db.execute(text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}"))
+    # A chart marked out of step is rebuilt in full by whichever build comes first, this job's
+    # or a reader's: a refresh would keep its old rows and sign them as if they matched.
+    if existing is not None and existing.last_fill_error == OUT_OF_STEP_MARK:
+        force_full_rebuild = True
+
     if not all_oids:
         tail_from = bin_start_utc(now_utc, 3600)
         empty_sig = (0, 0, 0, 0, 0)
@@ -3317,14 +3390,7 @@ async def fill_futures_chart_cache_scope_async(
         align_sec = 3600
         dense_mode = False
         if parsed.full_range:
-            min_ts = (
-                await db.execute(
-                    select(func.min(FuturesOddsSnapshot.captured_at)).where(
-                        FuturesOddsSnapshot.outcome_id.in_(all_oids),
-                        FuturesOddsSnapshot.probability.is_not(None),
-                    )
-                )
-            ).scalar_one_or_none()
+            min_ts = await _first_reading_at(db, all_oids)
             if min_ts is None:
                 tail_from = bin_start_utc(now_utc, 3600)
                 empty_sig = (0, 0, 0, 0, 0)
@@ -3417,6 +3483,8 @@ async def fill_futures_chart_cache_scope_async(
         dict[tuple[int, str], dict[str, Any]],
         datetime,
     ]:
+        nonlocal signed
+        signed = None
         await db.rollback()
         reloaded = await _load_existing_row()
         if reloaded is None:
@@ -3497,6 +3565,27 @@ async def fill_futures_chart_cache_scope_async(
         force_full_rebuild=force_full_rebuild,
         now_utc=now_utc,
     )
+    # What the kept rows looked like when they were read, and the range that covers. A refresh
+    # adds its own new rows to that and never signs the kept ones again: that read the whole
+    # history for every refresh, and it hid from the daily comparison that they had changed.
+    # Read here, because a rollback below expires ``existing``.
+    signed: tuple[tuple[int, ...], datetime | None, datetime] | None = None
+    known_too_slow_to_sign = False
+    if existing is not None and existing.fill_status == "ready" and not effective_force_full:
+        known_too_slow_to_sign = existing.fold_sig_text == FOLD_SIG_TOO_SLOW
+        kept_sig = _parse_fold_sig(existing.fold_sig_text)
+        if (
+            kept_sig is not None
+            and not existing.dirty
+            and existing.tail_from is not None
+            and cursor == ensure_utc(existing.tail_from) <= tail_from
+        ):
+            signed_from = (
+                None
+                if parsed.full_range
+                else _signed_range_start(existing.fold_sig_text, existing.window_cutoff)
+            )
+            signed = (kept_sig, signed_from, cursor)
 
     # Ensure initial status='filling' with optimistic CAS protection.
     if effective_force_full or existing is None or existing.fill_status != "ready":
@@ -3550,6 +3639,32 @@ async def fill_futures_chart_cache_scope_async(
             ) = await _recover_after_cas_conflict()
     else:
         expected_row_version = int(getattr(existing, "row_version", 0) or 0)
+
+    async def _sign_prefix() -> tuple[tuple[int, ...] | None, str]:
+        """The finished chart's signature and its ``fold_sig_text``."""
+        nonlocal db_statement_seconds
+        signed_from = None if parsed.full_range else desired_window_cutoff
+        sig: tuple[int, ...] | None = None
+        t_sig0 = time.monotonic()
+        if signed is not None:
+            kept_sig, signed_from, signed_to = signed
+            added: tuple[int, ...] | None = (0, 0, 0, 0, 0)
+            if signed_to < tail_from:
+                added = await _prefix_fold_signature_in_time(
+                    db,
+                    outcome_ids=all_oids,
+                    prefix_start=signed_to,
+                    prefix_end=tail_from,
+                    straddling=False,
+                )
+            if added is not None:
+                sig = tuple(kept + new for kept, new in zip(kept_sig, added, strict=True))
+        elif not known_too_slow_to_sign:
+            sig = await _prefix_fold_signature_in_time(
+                db, outcome_ids=all_oids, prefix_start=signed_from, prefix_end=tail_from
+            )
+        db_statement_seconds += time.monotonic() - t_sig0
+        return sig, _format_fold_sig(sig, signed_from) or FOLD_SIG_TOO_SLOW
 
     # Edge case: cursor already caught up to or past tail_from.
     slice_day_idx = 0
@@ -3755,13 +3870,9 @@ async def fill_futures_chart_cache_scope_async(
 
             is_done = slice_end >= tail_from
             fold_sig: tuple[int, ...] | None = None
+            fold_sig_text: str | None = None
             if is_done:
-                fold_sig = await _compute_prefix_fold_signature(
-                    db,
-                    outcome_ids=all_oids,
-                    prefix_start=None if parsed.full_range else desired_window_cutoff,
-                    prefix_end=tail_from,
-                )
+                fold_sig, fold_sig_text = await _sign_prefix()
 
             next_blob = encode_cached_rows_payload(
                 next_rows,
@@ -3834,7 +3945,7 @@ async def fill_futures_chart_cache_scope_async(
                     "built_at": now_utc if is_done else None,
                     "last_read_at": preserved_last_read,
                     "dirty": False if is_done else True,
-                    "fold_sig_text": _format_fold_sig(fold_sig) if is_done else None,
+                    "fold_sig_text": fold_sig_text,
                     "_expected_row_version": expected_row_version,
                 },
             )
@@ -3895,12 +4006,7 @@ async def fill_futures_chart_cache_scope_async(
 
         # Handle case where cursor was already >= tail_from (e.g., incremental refresh).
         if slices_completed == 0 or (cursor >= tail_from and not final_blob):
-            fold_sig = await _compute_prefix_fold_signature(
-                db,
-                outcome_ids=all_oids,
-                prefix_start=None if parsed.full_range else desired_window_cutoff,
-                prefix_end=tail_from,
-            )
+            fold_sig, fold_sig_text = await _sign_prefix()
             final_blob = encode_cached_rows_payload(
                 accumulated_rows,
                 dense_mode=dense_mode,
@@ -3930,7 +4036,7 @@ async def fill_futures_chart_cache_scope_async(
                     "built_at": now_utc,
                     "last_read_at": preserved_last_read,
                     "dirty": False,
-                    "fold_sig_text": _format_fold_sig(fold_sig),
+                    "fold_sig_text": fold_sig_text,
                     "_expected_row_version": expected_row_version,
                 },
             )
@@ -4071,22 +4177,42 @@ async def enforce_futures_chart_cache_limits(
     }
 
 
-def _should_run_daily_prune(now_utc: datetime, *, force_prune: bool = False) -> bool:
-    if force_prune:
-        return True
+def _claim_periodic_slot(
+    redis_key: str, now_utc: datetime, *, interval_seconds: int, when_unknown: bool
+) -> bool:
+    """Take the slot at most once per ``interval_seconds``; ``when_unknown`` if Redis is away."""
     try:
         from app.tasks.redis_state import get_redis_client
 
         rc = get_redis_client(socket_timeout=2.0, socket_connect_timeout=2.0)
-        raw = rc.get(_LAST_PRUNE_REDIS_KEY)
+        raw = rc.get(redis_key)
         if raw:
             last_ts = float(raw)
-            if (now_utc.timestamp() - last_ts) < DAILY_PRUNE_INTERVAL_SECONDS:
+            if (now_utc.timestamp() - last_ts) < interval_seconds:
                 return False
-        rc.set(_LAST_PRUNE_REDIS_KEY, str(now_utc.timestamp()), ex=DAILY_PRUNE_INTERVAL_SECONDS * 2)
+        rc.set(redis_key, str(now_utc.timestamp()), ex=interval_seconds * 2)
         return True
     except Exception:  # noqa: BLE001
-        return True
+        return when_unknown
+
+
+def _should_run_daily_prune(now_utc: datetime, *, force_prune: bool = False) -> bool:
+    return force_prune or _claim_periodic_slot(
+        _LAST_PRUNE_REDIS_KEY,
+        now_utc,
+        interval_seconds=DAILY_PRUNE_INTERVAL_SECONDS,
+        when_unknown=True,
+    )
+
+
+def _should_run_daily_fold_check(now_utc: datetime, *, force_fold_check: bool = False) -> bool:
+    """The prune is cheap, so it runs when Redis cannot say; this check is not, so it waits."""
+    return force_fold_check or _claim_periodic_slot(
+        _LAST_FOLD_CHECK_REDIS_KEY,
+        now_utc,
+        interval_seconds=FOLD_CHECK_INTERVAL_SECONDS,
+        when_unknown=False,
+    )
 
 
 async def select_futures_chart_cache_candidates(
@@ -4118,9 +4244,13 @@ async def select_futures_chart_cache_candidates(
             seen.add(key)
             candidates.append(key)
 
+    # The stored charts themselves stay on disk: only their small columns decide.
     cached_rows = (
         await db.execute(
             select(FuturesChartCache, FuturesMarket)
+            .options(
+                defer(FuturesChartCache.rows_zlib), defer(FuturesChartCache.carry_state_zlib)
+            )
             .join(FuturesMarket, FuturesMarket.id == FuturesChartCache.market_id)
             .order_by(FuturesChartCache.last_read_at.desc())
             .limit(400)
@@ -4367,12 +4497,16 @@ async def _compute_prefix_fold_signature(
     outcome_ids: Sequence[int],
     prefix_start: datetime | None,
     prefix_end: datetime,
+    straddling: bool = True,
 ) -> tuple[int, int, int, int, int]:
     """Return a deterministic integer signature of rows & folded keepers in a prefix.
 
     Any post-cache ``retention.py`` collapse (without a dirty mark) changes at least
     one counter or timestamp sum in ``[prefix_start, prefix_end)`` so refresh can
     bring the stored chart back timestamp-for-timestamp with live (Condition 3).
+
+    Five plain sums, so two ranges that touch add up. ``straddling=False`` leaves out keepers
+    that began before ``prefix_start``: the range before it has counted them.
     """
     oids = sorted({int(oid) for oid in outcome_ids if oid is not None})
     if not oids:
@@ -4390,6 +4524,8 @@ async def _compute_prefix_fold_signature(
                 " OR (COALESCE(reading_count, 1) > 1"
                 " AND valid_until IS NOT NULL"
                 " AND valid_until >= :prefix_start))"
+                if straddling
+                else " AND captured_at >= :prefix_start"
             )
         sql = text(
             "SELECT"
@@ -4434,7 +4570,7 @@ async def _compute_prefix_fold_signature(
         rc = max(1, int(rc_raw or 1))
         vu_utc = ensure_utc(vu_raw) if vu_raw is not None else None
         if start_utc is not None:
-            in_left_fold = rc > 1 and vu_utc is not None and vu_utc >= start_utc
+            in_left_fold = straddling and rc > 1 and vu_utc is not None and vu_utc >= start_utc
             if cap_utc < start_utc and not in_left_fold:
                 continue
         total += 1
@@ -4447,12 +4583,60 @@ async def _compute_prefix_fold_signature(
     return (total, folded, sum_rc, sum_folded_id, sum_vu_s)
 
 
+async def _prefix_fold_signature_in_time(
+    db: AsyncSession,
+    *,
+    outcome_ids: Sequence[int],
+    prefix_start: datetime | None,
+    prefix_end: datetime,
+    straddling: bool = True,
+) -> tuple[int, ...] | None:
+    """The prefix signature under its own short limit, or ``None`` when that ran out.
+
+    SAVEPOINT, ``SET LOCAL statement_timeout``, the read, ROLLBACK TO SAVEPOINT. The read writes
+    nothing, so the savepoint is always rolled back and never released: only a rollback gives
+    the caller its own statement limit back, and after a cancelled statement it is what leaves
+    the caller's transaction, and the chart it is about to store, usable.
+    """
+    savepoint = await db.begin_nested() if session_is_postgres(db) else None
+    try:
+        if savepoint is not None:
+            await db.execute(
+                text(f"SET LOCAL statement_timeout = {int(SIGNATURE_STATEMENT_TIMEOUT_MS)}")
+            )
+        return await _compute_prefix_fold_signature(
+            db,
+            outcome_ids=outcome_ids,
+            prefix_start=prefix_start,
+            prefix_end=prefix_end,
+            straddling=straddling,
+        )
+    except Exception as exc:
+        if not is_statement_timeout(exc):
+            raise
+        return None
+    finally:
+        if savepoint is not None:
+            await savepoint.rollback()
+
+
 async def _select_out_of_step_cache_scopes(
     db: AsyncSession,
     *,
     limit: int = 400,
+    deadline: float | None = None,
+    tally: dict[str, list[tuple[int, str]]] | None = None,
 ) -> list[tuple[int, str]]:
-    """Find ready, non-dirty cached charts whose prefix ``fold_sig`` drifted or blob is corrupt."""
+    """Find ready, non-dirty cached charts whose prefix ``fold_sig`` drifted or blob is corrupt.
+
+    Stops at ``deadline`` (``time.monotonic()``). ``tally`` receives the charts it ``compared``,
+    the ones ``too_slow`` to sign and the ones it did ``not_reach``, so an unfinished pass can
+    never read as "nothing is out of step".
+    """
+    tally = tally if tally is not None else {}
+    compared = tally.setdefault("compared", [])
+    too_slow = tally.setdefault("too_slow", [])
+    not_reached = tally.setdefault("not_reached", [])
     byte_len_fn = func.octet_length if session_is_postgres(db) else func.length
     ready_rows = (
         await db.execute(
@@ -4470,6 +4654,8 @@ async def _select_out_of_step_cache_scopes(
                 FuturesChartCache.dirty.is_(False),
                 FuturesChartCache.tail_from.is_not(None),
                 ~FuturesChartCache.scope_key.startswith("resp:"),
+                func.coalesce(FuturesChartCache.fold_sig_text, "") != FOLD_SIG_TOO_SLOW,
+                func.coalesce(FuturesChartCache.last_fill_error, "") != OUT_OF_STEP_MARK,
             )
             .order_by(FuturesChartCache.last_read_at.desc())
             .limit(limit)
@@ -4492,11 +4678,14 @@ async def _select_out_of_step_cache_scopes(
     for mid in oids_by_market:
         oids_by_market[mid].sort()
 
-    sig_cache: dict[tuple[int, datetime | None, datetime], tuple[int, ...]] = {}
+    sig_cache: dict[tuple[int, datetime | None, datetime], tuple[int, ...] | None] = {}
     drifted: list[tuple[int, str]] = []
     for mid_raw, skey_raw, win_cut, tail_from_val, fold_sig_raw, blob_len_raw, hdr_raw in ready_rows:
         mid = int(mid_raw)
         skey = str(skey_raw)
+        if deadline is not None and time.monotonic() >= deadline:
+            not_reached.append((mid, skey))
+            continue
         blob_len = int(blob_len_raw or 0)
         if not _looks_like_zlib_header(hdr_raw, blob_len):
             logger.error(
@@ -4541,23 +4730,77 @@ async def _select_out_of_step_cache_scopes(
             continue
         if parsed.scope_type == "response":
             continue
-        prefix_start = (
-            None
-            if parsed.full_range
-            else (ensure_utc(win_cut) if win_cut is not None else None)
-        )
+        prefix_start = None if parsed.full_range else _signed_range_start(fold_sig_raw, win_cut)
         prefix_end = ensure_utc(tail_from_val)
         sig_key = (mid, prefix_start, prefix_end)
         if sig_key not in sig_cache:
-            sig_cache[sig_key] = await _compute_prefix_fold_signature(
+            sig_cache[sig_key] = await _prefix_fold_signature_in_time(
                 db,
                 outcome_ids=oids_by_market.get(mid, ()),
                 prefix_start=prefix_start,
                 prefix_end=prefix_end,
             )
-        if tuple(sig_cache[sig_key]) != tuple(stored_sig):
+        live_sig = sig_cache[sig_key]
+        if live_sig is None:
+            too_slow.append((mid, skey))
+            continue
+        compared.append((mid, skey))
+        if tuple(live_sig) != tuple(stored_sig):
             drifted.append((mid, skey))
     return drifted
+
+
+async def _set_on_ready_scopes(
+    db: AsyncSession, scopes: Sequence[tuple[int, str]], **values: Any
+) -> None:
+    """Note something on stored charts without taking them away from readers."""
+    from sqlalchemy import tuple_
+
+    for start in range(0, len(scopes), 200):
+        await db.execute(
+            update(FuturesChartCache)
+            .where(
+                tuple_(FuturesChartCache.market_id, FuturesChartCache.scope_key).in_(
+                    list(scopes[start : start + 200])
+                ),
+                FuturesChartCache.fill_status == "ready",
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+
+
+async def _scopes_marked_out_of_step(db: AsyncSession) -> list[tuple[int, str]]:
+    """Charts the last comparison marked and no build has replaced yet, last read first."""
+    rows = (
+        await db.execute(
+            select(FuturesChartCache.market_id, FuturesChartCache.scope_key)
+            .where(FuturesChartCache.last_fill_error == OUT_OF_STEP_MARK)
+            .order_by(FuturesChartCache.last_read_at.desc())
+        )
+    ).all()
+    return [(int(mid), str(skey)) for mid, skey in rows]
+
+
+async def _run_fold_check(db: AsyncSession, *, deadline: float) -> dict[str, Any]:
+    """Compare stored charts with the live readings until ``deadline`` and mark what differs."""
+    if session_is_postgres(db):
+        # Every other read of the comparison is small, and is held to the same limit.
+        await db.execute(
+            text(f"SET LOCAL statement_timeout = {int(SIGNATURE_STATEMENT_TIMEOUT_MS)}")
+        )
+    tally: dict[str, list[tuple[int, str]]] = {}
+    out_of_step = await _select_out_of_step_cache_scopes(db, deadline=deadline, tally=tally)
+    await _set_on_ready_scopes(db, out_of_step, last_fill_error=OUT_OF_STEP_MARK)
+    await _set_on_ready_scopes(db, tally["too_slow"], fold_sig_text=FOLD_SIG_TOO_SLOW)
+    await db.commit()
+    return {
+        "fold_check": "out_of_time" if tally["not_reached"] else "finished",
+        "charts_found_out_of_step": len(out_of_step),
+        "charts_compared": len(tally["compared"]),
+        "charts_too_slow_to_compare": len(tally["too_slow"]),
+        "charts_not_reached": len(tally["not_reached"]),
+    }
 
 
 async def maintain_futures_chart_cache_async(
@@ -4568,8 +4811,10 @@ async def maintain_futures_chart_cache_async(
     soft_deadline_seconds: float = BEAT_SOFT_DEADLINE_SECONDS,
     max_db_seconds: float = BEAT_MAX_DB_SECONDS,
     force_prune: bool = False,
+    force_fold_check: bool = False,
 ) -> dict[str, Any]:
-    """Single 30-min beat coordinator: drift rebuilds, incremental refreshes, pre-warming, & 24h prune."""
+    """Single 30-min beat coordinator: refreshes, pre-builds and rebuilds, the 24h prune, and last
+    of all the once-a-day comparison with the live readings (``_run_fold_check``)."""
     if not is_chart_cache_enabled():
         logger.info("futures_chart_cache kill switch active; skipping beat maintenance")
         return {
@@ -4579,6 +4824,7 @@ async def maintain_futures_chart_cache_async(
             "fills_started": 0,
             "fills_finished": 0,
             "charts_brought_back_in_step": 0,
+            "charts_found_out_of_step": 0,
             "slices_completed": 0,
             "fills_timed_out": 0,
             "scopes_failed_after_3_tries": 0,
@@ -4591,21 +4837,21 @@ async def maintain_futures_chart_cache_async(
     t0 = time.monotonic()
     now_utc = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     await flush_recorded_chart_cache_reads(db)
-    drifted_scopes = await _select_out_of_step_cache_scopes(db)
-    drifted_key_set = set(drifted_scopes)
-    candidates = await select_futures_chart_cache_candidates(
-        db, now=now_utc, limit=max_fills + len(drifted_scopes)
-    )
+    marked_scopes = await _scopes_marked_out_of_step(db)
+    marked_key_set = set(marked_scopes)
+    candidates = await select_futures_chart_cache_candidates(db, now=now_utc, limit=max_fills)
+    # Refreshes and pre-builds go first. Marked charts are still being served, so they follow,
+    # with up to half of the run kept for them so that neither kind can starve the other.
+    candidate_key_set = set(candidates)
+    rebuilds = [key for key in marked_scopes if key not in candidate_key_set][: max_fills // 2]
     ordered_jobs: list[tuple[int, str, bool]] = [
-        (mid, skey, True) for mid, skey in drifted_scopes
+        (mid, skey, (mid, skey) in marked_key_set)
+        for mid, skey in [*candidates[: max_fills - len(rebuilds)], *rebuilds]
     ]
-    for mid, skey in candidates:
-        if (mid, skey) not in drifted_key_set:
-            ordered_jobs.append((mid, skey, False))
-    ordered_jobs = ordered_jobs[:max_fills]
 
     fills_started = 0
     fills_finished = 0
+    fills_errored = 0
     charts_brought_back_in_step = 0
     slices_completed = 0
     fills_timed_out = 0
@@ -4619,14 +4865,23 @@ async def maintain_futures_chart_cache_async(
             had_partial_or_budget_stop = True
             break
         fills_started += 1
-        res = await fill_futures_chart_cache_scope_async(
-            db,
-            mid,
-            skey,
-            now=now_utc,
-            force_full_rebuild=force_rebuild,
-            max_elapsed_seconds=max(5.0, remaining_wall_s - 2.0),
-        )
+        try:
+            res = await fill_futures_chart_cache_scope_async(
+                db,
+                mid,
+                skey,
+                now=now_utc,
+                force_full_rebuild=force_rebuild,
+                max_elapsed_seconds=max(5.0, remaining_wall_s - 2.0),
+            )
+        except Exception:  # one chart never ends the run (gotcha 42)
+            await db.rollback()
+            logger.exception(
+                "maintain_futures_chart_cache: build failed market=%s scope=%s", mid, skey
+            )
+            fills_errored += 1
+            had_partial_or_budget_stop = True
+            continue
         slices_completed += int(res.get("slices_completed") or 0)
         fills_timed_out += int(res.get("fills_timed_out") or 0)
         scopes_failed_after_3_tries += int(res.get("scopes_failed_after_3_tries") or 0)
@@ -4705,7 +4960,23 @@ async def maintain_futures_chart_cache_async(
             standing_failed_samples,
         )
 
-    if fills_started > 0 and fills_finished == 0 and scopes_failed_after_3_tries > 0:
+    # Last, and only with time in hand: whatever it costs, the charts above are already built.
+    fold_check: dict[str, Any] = {"fold_check": "not_due", "charts_found_out_of_step": 0}
+    t_check0 = time.monotonic()
+    check_deadline = min(t_check0 + FOLD_CHECK_MAX_SECONDS, t0 + BEAT_LAST_WORK_SECONDS)
+    if check_deadline - t_check0 < SIGNATURE_STATEMENT_TIMEOUT_MS / 1000.0:
+        fold_check["fold_check"] = "no_time_left"
+    elif _should_run_daily_fold_check(now_utc, force_fold_check=force_fold_check):
+        try:
+            fold_check = await _run_fold_check(db, deadline=check_deadline)
+        except Exception:  # the charts are built, and the summary below still says so
+            await db.rollback()
+            logger.exception("maintain_futures_chart_cache: comparison failed")
+            fold_check["fold_check"] = "failed"
+
+    if fills_started > 0 and fills_finished == 0 and (
+        scopes_failed_after_3_tries > 0 or fills_errored == fills_started
+    ):
         terminal = "failed"
         status = "failed"
     elif (
@@ -4728,6 +4999,8 @@ async def maintain_futures_chart_cache_async(
         "slices_completed": slices_completed,
         "fills_timed_out": fills_timed_out,
         "scopes_failed_after_3_tries": scopes_failed_after_3_tries,
+        "fills_errored": fills_errored,
+        **fold_check,
         "standing_failed_scopes": standing_failed_scopes,
         "standing_failed_samples": standing_failed_samples,
         "evicted_cache_rows": evicted_cache_rows,

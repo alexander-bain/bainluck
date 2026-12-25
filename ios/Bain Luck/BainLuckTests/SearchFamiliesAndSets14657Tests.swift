@@ -44,12 +44,33 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
         }
     }
 
+    /// 8,000 pixels at the scale used here; a layer holds 8,192.
+    private static let tallestPicture: CGFloat = 4_000
+
+    /// How many points of the page lie below the picture: 0 when its last row is in it.
+    private static func pointsBelowPicture(in root: UIView) -> CGFloat {
+        var page: UIScrollView?
+        var views: [UIView] = [root]
+        while let view = views.popLast() {
+            if let scroll = view as? UIScrollView, scroll.contentSize.height > page?.contentSize.height ?? 0 {
+                page = scroll
+            }
+            views.append(contentsOf: view.subviews)
+        }
+        guard let page else { return 0 }
+        let end = page.convert(CGPoint(x: 0, y: page.contentSize.height), to: root).y
+        return max(0, end - root.bounds.height)
+    }
+
+    /// `wholePage` takes a taller picture when the page goes on below this one, so a row that is
+    /// missing from the picture is missing from the page.
     private func renderAndRecognizeWithAccessibility<V: View>(
         _ view: V,
         dynamicTypeSize: DynamicTypeSize,
         width: CGFloat = 390,
         height: CGFloat = 844,
         wrapInNavigationStack: Bool = false,
+        wholePage: Bool = false,
         renderFileName: String? = nil
     ) throws -> (ocr: String, accessibilityText: String) {
         let uiSize: UIContentSizeCategory = dynamicTypeSize == .accessibility5
@@ -98,6 +119,23 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
             container.view.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.015))
         } while Date() < until
+
+        if wholePage, height < Self.tallestPicture {
+            let below = Self.pointsBelowPicture(in: container.view)
+            if below > 0 {
+                window.isHidden = true
+                window.rootViewController = nil
+                return try renderAndRecognizeWithAccessibility(
+                    view,
+                    dynamicTypeSize: dynamicTypeSize,
+                    width: width,
+                    height: min(ceil(height + max(below, 100)), Self.tallestPicture),
+                    wrapInNavigationStack: wrapInNavigationStack,
+                    wholePage: true,
+                    renderFileName: renderFileName
+                )
+            }
+        }
 
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 2.0
@@ -165,6 +203,7 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
         width: CGFloat = 390,
         height: CGFloat = 844,
         wrapInNavigationStack: Bool = false,
+        wholePage: Bool = false,
         renderFileName: String? = nil
     ) throws -> String {
         try renderAndRecognizeWithAccessibility(
@@ -173,6 +212,7 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
             width: width,
             height: height,
             wrapInNavigationStack: wrapInNavigationStack,
+            wholePage: wholePage,
             renderFileName: renderFileName
         ).ocr
     }
@@ -434,6 +474,7 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
                 view,
                 dynamicTypeSize: size,
                 height: h,
+                wholePage: true,
                 renderFileName: "14657-search-card-4plus-\(tag)-390.png"
             )
             let normalizedOCR = ocr.replacingOccurrences(of: "- ", with: "")

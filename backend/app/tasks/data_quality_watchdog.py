@@ -46,6 +46,31 @@ logger = logging.getLogger(__name__)
 # Check definitions
 # ---------------------------------------------------------------------------
 
+
+def _winner_coverage_query(source: str) -> str:
+    """The share of outcomes that have an answer, over markets that settled
+    between 24 hours and 14 days ago (#4057, #6564).
+
+    It used to divide by every resolved outcome ever stored. That number moves
+    by tenths of a point whatever the graders do, and an outcome that can never
+    have a winner pulled it down for good, so it read as a stalled job for weeks
+    while the job ran. Inside this window a market has had a day to be graded,
+    and a real gap shows at full size.
+
+    An outcome the venue gave no winner for (a void) carries the no-result mark:
+    that is an answer, and it counts as one.
+    """
+    return (
+        "SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE fo.is_winner IS NOT NULL "
+        "OR fo.resolution_source = 'ungradeable_result') "
+        "/ NULLIF(COUNT(*), 0), 1) "
+        "FROM futures_outcomes fo JOIN futures_markets fm ON fo.market_id = fm.id "
+        f"WHERE fm.source = '{source}' AND fm.status = 'resolved' "
+        "AND fm.settled_at >= NOW() - INTERVAL '14 days' "
+        "AND fm.settled_at < NOW() - INTERVAL '24 hours'"
+    )
+
+
 #: C-1 / B-8 (worker audit 2026-11-06): the longest one check's statement may run.
 #: The watchdog was killed at its 300 s soft limit on 2026-11-06 14:45-14:50Z
 #: because its Kalshi winner-coverage scan alone ran 173.9 s; nothing after it
@@ -148,37 +173,33 @@ CHECKS: list[dict[str, Any]] = [
     # --- Winner coverage (P1) ---
     {
         "name": "kalshi_winner_coverage",
-        "query": (
-            "SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE fo.is_winner IS NOT NULL) "
-            "/ NULLIF(COUNT(*), 0), 1) "
-            "FROM futures_outcomes fo JOIN futures_markets fm ON fo.market_id = fm.id "
-            "WHERE fm.source = 'kalshi' AND fm.status = 'resolved'"
-        ),
-        # #10090: a full resolved-outcome census (~300k blocks a run on
-        # 2026-10-31); it waits for the evening while the database is busy.
+        "query": _winner_coverage_query("kalshi"),
+        # #10090: it waits for the evening while the database is busy. (It was a
+        # census of every resolved outcome until #4057 gave it a window.)
         "busy_db_deferrable": True,
         "timeout_ms": WATCHDOG_COVERAGE_TIMEOUT_MS,
         "threshold": 99.0,
         "comparison": "gte",
         "severity": "P1",
-        "message": "Kalshi winner coverage below 99% — backfill may be stalled",
+        "message": (
+            "More than 1% of Kalshi outcomes that settled between 1 and 14 days ago "
+            "have no result"
+        ),
     },
     {
         "name": "polymarket_winner_coverage",
-        "query": (
-            "SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE fo.is_winner IS NOT NULL) "
-            "/ NULLIF(COUNT(*), 0), 1) "
-            "FROM futures_outcomes fo JOIN futures_markets fm ON fo.market_id = fm.id "
-            "WHERE fm.source = 'polymarket' AND fm.status = 'resolved'"
-        ),
-        # #10090: a full resolved-outcome census (~300k blocks a run on
-        # 2026-10-31); it waits for the evening while the database is busy.
+        "query": _winner_coverage_query("polymarket"),
+        # #10090: it waits for the evening while the database is busy. (It was a
+        # census of every resolved outcome until #4057 gave it a window.)
         "busy_db_deferrable": True,
         "timeout_ms": WATCHDOG_COVERAGE_TIMEOUT_MS,
         "threshold": 99.0,
         "comparison": "gte",
         "severity": "P1",
-        "message": "Polymarket winner coverage below 99% — backfill may be stalled",
+        "message": (
+            "More than 1% of Polymarket outcomes that settled between 1 and 14 days ago "
+            "have no result"
+        ),
     },
     # --- ESPN freshness (P0) ---
     {
@@ -347,6 +368,13 @@ CHECKS: list[dict[str, Any]] = [
     # real mid-game stop. This gate also strictly tightens the other sports.
     # status='live' self-gates against off-season false alarms (no live games =>
     # count 0 => pass).
+    #
+    # #1132 (Dec 2026): ESPN's number going quiet is not our reads stopping. On Dec 19
+    # it published no chance for 50 minutes of event 15363915 while we read the game
+    # about once a minute, and the check paged for it. The same pass writes our own
+    # `stat_model` reading, so a game counts only when NEITHER source has been read for
+    # 15 minutes. And "read" is `valid_until`: a value that holds still (halftime, a
+    # rout) keeps its first `captured_at` and only its `valid_until` moves (#7617).
     {
         "name": "espn_capture_gap",
         "query": (
@@ -359,15 +387,16 @@ CHECKS: list[dict[str, Any]] = [
             # ESPN was actively covering this game (>=1 espn snapshot ever) ...
             "AND EXISTS (SELECT 1 FROM win_prob_snapshots wp "
             "     WHERE wp.event_id = e.id AND wp.source = 'espn') "
-            # ... and has now gone silent for 15 min (a real mid-game stop).
-            "AND (SELECT COUNT(*) FROM win_prob_snapshots wp "
-            "     WHERE wp.event_id = e.id AND wp.source = 'espn' "
-            "     AND wp.captured_at > NOW() - INTERVAL '15 minutes') = 0"
+            # ... and our ESPN pass has read nothing for 15 min (a real mid-game stop).
+            "AND NOT EXISTS (SELECT 1 FROM win_prob_snapshots wp "
+            "     WHERE wp.event_id = e.id AND wp.source IN ('espn', 'stat_model') "
+            "     AND GREATEST(wp.captured_at, COALESCE(wp.valid_until, wp.captured_at)) "
+            "         > NOW() - INTERVAL '15 minutes')"
         ),
         "threshold": 0,
         "comparison": "lte",
         "severity": "P1",
-        "message": "A live NBA/NFL/NHL/MLB game ESPN was covering has no ESPN win-probability snapshot in 15 min — live capture gap; its chart will lose the curve (recoverable via backfill_espn_win_prob)",
+        "message": "A live NBA/NFL/NHL/MLB game ESPN was covering has had no reading from our ESPN pass in 15 min (neither ESPN's chance nor our model's) — live capture gap; its chart will lose the curve (recoverable via backfill_espn_win_prob)",
     },
     # --- Output freshness (P1) ---
     #
@@ -523,7 +552,12 @@ _LINK_RATE = "curl -s -H \"Authorization: Bearer $ADMIN_TOKEN\" \"$BAINLUCK_API/
 
 
 def _dbq(sql: str) -> str:
-    """Render a real /api/admin/db-query POST for the given read-only SQL."""
+    """Render a real /api/admin/db-query POST for the given read-only SQL.
+
+    The body sits in a single-quoted shell word, so a quote in the SQL is written
+    the way a shell reads one. Without that a pasted command lost its quotes.
+    """
+    sql = sql.replace("'", "'\\''")
     return (
         "curl -s -H \"Authorization: Bearer $ADMIN_TOKEN\" -H \"Content-Type: application/json\" "
         f"-X POST \"$BAINLUCK_API/api/admin/db-query\" -d '{{\"sql\":\"{sql}\"}}'"
@@ -607,16 +641,14 @@ def _deterministic_fallback(check: dict[str, Any], value: Any) -> str:
             "curl -s -H \"Authorization: Bearer $ADMIN_TOKEN\" "
             "\"$BAINLUCK_API/api/admin/backfill-winners/status\""
         )
-        gap_sql = _dbq(
-            "SELECT ROUND(100.0*COUNT(*) FILTER (WHERE fo.is_winner IS NOT NULL)"
-            "/NULLIF(COUNT(*),0),1) FROM futures_outcomes fo "
-            "JOIN futures_markets fm ON fo.market_id=fm.id "
-            f"WHERE fm.source='{source}' AND fm.status='resolved'"
-        )
+        # The check's own statement, so the number a responder reads is this one.
+        gap_sql = _dbq(_winner_coverage_query(source))
         return (
-            f"**Root cause:** {source} winner resolution coverage dropped below 99%. "
-            f"The backfill_winners task may be failing or the resolution source may "
-            f"have changed its API.\n\n"
+            f"**What this says:** more than 1% of {source} outcomes in markets that "
+            f"settled between 1 and 14 days ago have no result, and the venue did not "
+            f"void them. It does not say why. The graders can be running and still be "
+            f"behind, so read how many each run selected and graded before calling "
+            f"anything stalled.\n\n"
             f"**Investigation steps:**\n"
             f"1. Backfill status: `{backfill_status}`\n"
             f"2. Celery task health / recent failures: `{_CELERY_DEBUG}`\n"

@@ -934,7 +934,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
                     || box.text.contains("Couldn’t load your")
                     || box.text.contains("teams' futures")
                     || box.text.contains("teams’ futures")
-                    || box.text.contains("Your teams are still saved")
+                    || box.text.contains("Your teams are still here")
             },
             "Late team-futures error must still appear below existing sections; saw: \(afterBoxes.map(\.text))"
         )
@@ -1295,6 +1295,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let harness = mountHarness(
             MyStuffView(viewModelForTest: vm)
                 .environment(\.followManager295A, follow)
+                .environment(\.firstRunChecklistStore364A, makeDismissedChecklistStore(defaults: defaults))
                 .environmentObject(pins)
                 .environmentObject(nav)
                 .environmentObject(auth),
@@ -1389,6 +1390,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let failHarness = mountHarness(
             MyStuffView(viewModelForTest: failingVM)
                 .environment(\.followManager295A, follow)
+                .environment(\.firstRunChecklistStore364A, makeDismissedChecklistStore(defaults: defaults))
                 .environmentObject(pins)
                 .environmentObject(nav)
                 .environmentObject(auth),
@@ -1444,6 +1446,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let settledHarness = mountHarness(
             MyStuffView(viewModelForTest: preloadedVM)
                 .environment(\.followManager295A, follow)
+                .environment(\.firstRunChecklistStore364A, makeDismissedChecklistStore(defaults: defaults))
                 .environmentObject(pins)
                 .environmentObject(nav)
                 .environmentObject(auth),

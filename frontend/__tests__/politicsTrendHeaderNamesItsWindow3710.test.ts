@@ -30,8 +30,8 @@
 // the day the channel really does serve a week, the column says "7d" by
 // itself.
 //
-// Note the "7d" was not invented from nothing: the ADJACENT column, `Δ 7d`, is
-// a genuine 7-day figure (`change_7d`). Two neighbouring columns described two
+// Note the "7d" was not invented from nothing: the ADJACENT column, `Δ 7d` (since
+// #11949 "7-day change"), is a genuine 7-day figure (`change_7d`). Two neighbouring columns described two
 // different windows and only one of them was telling the truth. That column is
 // deliberately left alone here — this guard must not "helpfully" catch it.
 //
@@ -207,11 +207,11 @@ describe("#3710 · the rendered header is derived, not written down", () => {
     expect(PAGE).toMatch(/<CandidateSpark history=\{c\.history\} \/>/);
   });
 
-  test("the ADJACENT 'Δ 7d' column keeps its literal — it is a real 7-day figure", () => {
+  test("the ADJACENT '7-day change' column keeps its literal — it is a real 7-day figure", () => {
     // Scope pin, and the reason this fix is not a search-and-replace: the delta
     // column is served by `change_7d` and genuinely covers a week. Deriving its
     // header from the spark's window would make the honest column lie.
-    expect(PAGE).toContain("Δ 7d");
+    expect(PAGE).toContain(">7-day change<");
     expect(PAGE).toMatch(/<MoveChip change=\{c\.change_7d\} \/>/);
   });
 });

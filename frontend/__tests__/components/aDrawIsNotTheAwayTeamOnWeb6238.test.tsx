@@ -197,7 +197,8 @@ describe("#6238 what the hero actually renders", () => {
     // #3459's both-null case draws words instead of two redaction bars; one
     // withheld side must not be mistaken for that.
     const html = renderFor(LIGA_MX, 0.683, 68, 0.317, 32);
-    expect(html).not.toContain("No price");
+    expect(html).not.toContain("No recent probability");
+    expect(html).not.toContain("No probability yet");
     expect(html).toContain(">68<");
   });
 

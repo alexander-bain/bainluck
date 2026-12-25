@@ -56,7 +56,7 @@ describe("the runs record", () => {
 
   it("every verdict is the receipt's word, translated to a chip and never re-graded", () => {
     const words: Record<string, RegExp> = {
-      fail: /\bFAIL\b|\bfailed\b|never passed/,
+      fail: /\bFAIL\b|\bfail(?:s|ed)\b|never passed/,
       not_eligible: /NO BASELINE MEASURABLE/,
       pass: /\bPASS\b|\bpassed\b/,
     };

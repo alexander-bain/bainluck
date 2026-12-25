@@ -300,6 +300,20 @@ def rig_fingerprint(job: str, day_utc: str) -> str:
     return hashlib.sha256(f"{job}|{day_utc}".encode()).hexdigest()[:12]
 
 
+def whole_run_groups(rig_bursts: list[dict]) -> tuple[list[list[dict]], list[dict]]:
+    """Split bursts into (runs in which several jobs fell over together, the single ones).
+
+    When the database never starts, every shard of that run fails. That is one event: on
+    Dec 23, 2026 it was filed as nine issues for one run of Dec 16 (#16518).
+    """
+    by_run: dict[tuple, list[dict]] = defaultdict(list)
+    for b in rig_bursts:
+        by_run[(b.get("run_id"), b.get("attempt"))].append(b)
+    runs = [g for g in by_run.values() if len({b.get("job") for b in g}) > 1]
+    single = [b for g in by_run.values() if len({b.get("job") for b in g}) == 1 for b in g]
+    return runs, single
+
+
 def _rig_burst_tests_and_count(bursts: list[dict]) -> tuple[list[str], int]:
     unique_tests: set[str] = set()
     max_count = 0
@@ -336,6 +350,34 @@ def rig_issue_body(job: str, day_utc: str, bursts: list[dict]) -> str:
         f"Filed by `backend/scripts/flake_sentinel.py` (#12252 follow-up), daily.\n\n"
         f"<sub>`{RIG_MARKER_KEY}:{rig_fingerprint(job, day_utc)}`  (dedupe key — do not remove)</sub>"
     )
+
+
+def whole_run_issue(bursts: list[dict]) -> dict[str, str]:
+    """Title, body, comment and fingerprint for one run that lost several jobs at once."""
+    bursts = sorted(bursts, key=lambda b: str(b.get("job") or ""))
+    first = bursts[0]
+    run = f"run {first.get('run_id')}, attempt {first.get('attempt')}"
+    rows = "\n".join(f"- `{b.get('job')}`: {b.get('test_count')} tests" for b in bursts)
+    mark = hashlib.sha256(f"run|{first.get('run_id')}|{first.get('attempt')}".encode()).hexdigest()[:12]
+    what = (
+        f"{len(bursts)} jobs of [{run}]({first.get('link')}) lost their tests together "
+        f"({str(first.get('at') or '')[:16].replace('T', ' ')}Z, `{str(first.get('sha') or '')[:10]}`):\n\n{rows}"
+    )
+    return {
+        "title": f"{RIG_TITLE_PREFIX}{len(bursts)} jobs lost their tests together in one run",
+        "fingerprint": mark,
+        "comment": f"Flake sentinel: {what}",
+        "body": (
+            "PILLAR: TRUTH. **Ship:** a run that loses its database or its machine is one ticket, "
+            "and no healthy test is blamed for it.\n\n"
+            f"{what}\n\nEach of these jobs passed later on the same commit. "
+            "**No test was quarantined.** Open one of the jobs and read its first error: with "
+            "several jobs at once it is the shared machine, the database or the network. "
+            "Close this issue when the cause is known or the runs since then are clean.\n\n"
+            "Filed by `backend/scripts/flake_sentinel.py` (#12252 follow-up), daily.\n\n"
+            f"<sub>`{RIG_MARKER_KEY}:{mark}`  (dedupe key — do not remove)</sub>"
+        ),
+    }
 
 
 def rig_evidence_comment(job: str, day_utc: str, bursts: list[dict]) -> str:
@@ -536,40 +578,53 @@ def file_flakes(api: Api, events: list[Event], now: dt.datetime, dry: bool) -> l
 
 
 def file_rig_bursts(rig_bursts: list[dict], now: dt.datetime, dry: bool) -> list[str]:
-    """File or update one ``Rig: N tests failed together in <job>`` issue per job per UTC day."""
+    """File or update one ``Rig:`` issue per run that lost several jobs at once, and one per
+    job per UTC day for the rest.
+
+    Only bursts since the last daily run are filed. Each one passed on a later attempt, so
+    an older one is history: the report names it, but nobody is asked to look (#16518).
+    """
     from app.tasks.sentinel_filing import reconcile_issue
 
-    window = _iso(now - dt.timedelta(days=WINDOW_DAYS))
-    grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
-    for b in rig_bursts:
-        at = str(b.get("at") or "")
-        if at and at < window:
-            continue
-        day_utc = (at or _iso(now))[:10]
-        grouped[(str(b.get("job") or "unknown"), day_utc)].append(b)
+    since = _iso(now - dt.timedelta(hours=NEW_EVIDENCE_HOURS))
+    recent = [b for b in rig_bursts if not b.get("at") or str(b["at"]) >= since]
+    runs, single = whole_run_groups(recent)
 
     lines: list[str] = []
-    for (job, day_utc), day_bursts in sorted(grouped.items(), key=lambda kv: (kv[0][1], kv[0][0])):
-        title = rig_issue_title(job, day_bursts)
+
+    def _file(when: str, count: int, *, title: str, fingerprint: str, body: str, comment: str) -> None:
+        said = f"- `{title}` ({when}): {count} burst run(s) — "
         if dry:
-            lines.append(f"- `{title}` ({day_utc}): {len(day_bursts)} burst run(s) — would file/update")
-            continue
-        body = rig_issue_body(job, day_utc, day_bursts)
+            lines.append(said + "would file/update")
+            return
         result = reconcile_issue(
             red=True,
-            fingerprint=rig_fingerprint(job, day_utc),
+            fingerprint=fingerprint,
             marker_key=RIG_MARKER_KEY,
             labels=["alert-intake", "needs-agent", "area:infra", "type:bug", "priority:p2"],
             title=title,
             body=body,
             title_prefix=None,
             red_body=body,
-            red_comment=rig_evidence_comment(job, day_utc, day_bursts),
+            red_comment=comment,
             add_to_board=False,
         )
-        lines.append(
-            f"- `{title}` ({day_utc}): {len(day_bursts)} burst run(s) — "
-            f"{result.get('action')} #{result.get('issue')}"
+        lines.append(said + f"{result.get('action')} #{result.get('issue')}")
+
+    for bursts in sorted(runs, key=lambda g: str(g[0].get("at") or "")):
+        _file(str(bursts[0].get("at") or _iso(now))[:10], len(bursts), **whole_run_issue(bursts))
+
+    grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for b in single:
+        grouped[(str(b.get("job") or "unknown"), str(b.get("at") or _iso(now))[:10])].append(b)
+    for (job, day_utc), day_bursts in sorted(grouped.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        _file(
+            day_utc,
+            len(day_bursts),
+            title=rig_issue_title(job, day_bursts),
+            fingerprint=rig_fingerprint(job, day_utc),
+            body=rig_issue_body(job, day_utc, day_bursts),
+            comment=rig_evidence_comment(job, day_utc, day_bursts),
         )
     return lines
 
@@ -612,7 +667,7 @@ def report(
         for b in bursts
     ]
     if rig_filed:
-        out.append("\n**Rig burst issues (one per job per day, never quarantined):**")
+        out.append("\n**Rig burst issues (one per run that lost several jobs, else one per job per day; never quarantined):**")
         out += rig_filed
     out.append(f"\n**Jobs that failed then passed with no test named** (setup step or cascade, never filed): "
                f"{len(job_level)}")

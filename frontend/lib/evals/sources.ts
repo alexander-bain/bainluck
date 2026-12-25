@@ -68,6 +68,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     usedBy: ["forward-record"],
   },
   {
+    id: "feed-order-trial",
+    label: "Two new Discover orders, the verdict",
+    date: "2026-11-12",
+    href: `${REPO}/issues/11937#issuecomment-6829001188`,
+    usedBy: ["timeline"],
+  },
+  {
     id: "exam-run-2-receipt",
     label: "Matcher exam, second run results",
     date: "2026-11-05",
@@ -145,6 +152,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     usedBy: ["test-library"],
   },
   {
+    id: "chance-failures",
+    label: "Count of main-branch test runs, seven days",
+    date: "2026-12-22",
+    href: `${REPO}/pull/16339#issuecomment-7956651422`,
+    usedBy: ["test-library"],
+  },
+  {
     id: "reviewer-study",
     label: "Reviewer study receipt",
     date: "2026-11-05",
@@ -174,9 +188,9 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
   },
   {
     id: "reviewer-study-count",
-    label: "Reviewer study, the latest count",
-    date: "2026-11-06",
-    href: `${REPO}/pull/11951#issuecomment-6692550759`,
+    label: "Reviewer study, the final count",
+    date: "2026-11-07",
+    href: `${REPO}/issues/12235#issuecomment-6708298211`,
     usedBy: ["tests-for-tests"],
   },
   {
@@ -312,6 +326,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     label: "Public reads stored-age snapshot",
     date: "2026-12-23",
     href: `${REPO}/issues/14076#issuecomment-7996170938`,
+    usedBy: ["gaps"],
+  },
+  {
+    id: "one-evening-readings",
+    label: "One evening of public pages, the record",
+    date: "2026-12-23",
+    href: `${REPO}/blob/master/frontend/lib/evals/data/surface-readings-2026-12-23.json`,
     usedBy: ["gaps"],
   },
   {

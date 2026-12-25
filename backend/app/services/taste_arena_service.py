@@ -705,7 +705,15 @@ def _draft_item_to_duel_card(
     item_key = str(item.get("item_key") or "").strip()
     if not item_key:
         return None
-    title = str(card.get("headline") or card.get("title") or "").strip()
+    raw_headline = str(card.get("headline") or "").strip()
+    raw_title = str(card.get("title") or "").strip()
+    raw_subtitle = str(card.get("subtitle") or "").strip()
+    if raw_headline:
+        title = raw_headline
+        subtitle = raw_title or raw_subtitle or None
+    else:
+        title = raw_title
+        subtitle = raw_subtitle or None
     if not title:
         return None
     raw_rows = list(card.get("preview_rows") or [])
@@ -754,12 +762,12 @@ def _draft_item_to_duel_card(
         kind = "binary"
     else:
         kind = "multi"
-    category = str(card.get("category") or "Discover").strip()[:40]
-    date_line = str(card.get("date_line") or "Open market").strip()[:40]
-    footer_note = str(card.get("footer_note") or "").strip()[:400] or None
-    return {
+    category = str(card.get("category") or "Discover").strip()[:60]
+    date_line = str(card.get("date_line") or "Open market").strip()[:80]
+    footer_note = str(card.get("footer_note") or "").strip()[:600] or None
+    record: dict[str, Any] = {
         "id": _draft_card_id(batch_id, item_key),
-        "title": title[:160],
+        "title": title[:500],
         "category": category,
         "date_line": date_line,
         "kind": kind,
@@ -768,6 +776,9 @@ def _draft_item_to_duel_card(
         "draft_batch_id": batch_id,
         "draft_item_key": item_key,
     }
+    if subtitle:
+        record["subtitle"] = subtitle[:700]
+    return record
 
 
 def _build_card_record_from_market(
@@ -887,7 +898,7 @@ def _build_card_record_from_market(
 
 def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
     """Ensure NO probabilities leave the server before the player guesses."""
-    return {
+    payload: dict[str, Any] = {
         "id": int(card["id"]),
         "title": str(card["title"]),
         "category": str(card["category"]),
@@ -902,6 +913,10 @@ def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
             for idx, opt in enumerate(card["options"])
         ],
     }
+    subtitle = str(card.get("subtitle") or "").strip()
+    if subtitle:
+        payload["subtitle"] = subtitle
+    return payload
 
 
 async def _load_staged_draft_cards(
@@ -1589,6 +1604,107 @@ def _normalize_offer_request_key(value: Optional[str]) -> Optional[str]:
     return text[:80]
 
 
+def dealt_draft_keys(profile: dict[str, Any], batch_id: str) -> tuple[set[str], bool]:
+    """Item keys of one draft set that this profile was ever dealt (#16355).
+
+    The flag is False when the list has reached its limit, so an older deal may
+    have dropped off the end.
+    """
+    offered = profile.get("offered_draft_keys")
+    offered = offered if isinstance(offered, list) else []
+    found = {str(k) for k in offered}
+    served = profile.get("served_duels")
+    for offer in served.values() if isinstance(served, dict) else ():
+        if isinstance(offer, dict):
+            _collect_draft_key_from_card(offer.get("card_a"), found)
+            _collect_draft_key_from_card(offer.get("card_b"), found)
+    last_turn = profile.get("last_turn")
+    if isinstance(last_turn, dict):
+        _collect_draft_key_from_card(last_turn.get("card_a_full"), found)
+        _collect_draft_key_from_card(last_turn.get("card_b_full"), found)
+    prefix = f"{batch_id}:"
+    return (
+        {k.removeprefix(prefix) for k in found if k.startswith(prefix)},
+        len(offered) < _MAX_OFFERED_DRAFT_KEYS,
+    )
+
+
+async def _record_offer_first_shown(
+    db: AsyncSession, *, user_id: int, card_a: dict[str, Any], card_b: dict[str, Any]
+) -> None:
+    """Stamp the first time each staged draft in an offer is shown (#16355).
+
+    It is the inbox's own write-once record, so whichever place shows a card
+    first sets the time, and offering the same pair again never moves it. If the
+    record cannot be written the pair is not sent: a card shown with no time
+    could later look as if it had been sealed before its first look. The offer
+    is already saved, so asking again with the same key returns this pair.
+    """
+    keys_by_batch: dict[str, list[str]] = {}
+    for card in (card_a, card_b):
+        bid = str(card.get("draft_batch_id") or "").strip()
+        ik = str(card.get("draft_item_key") or "").strip()
+        if bid and ik:
+            keys_by_batch.setdefault(bid, []).append(ik)
+    if not keys_by_batch:
+        return
+    from app.services import private_card_drafts as drafts_svc
+
+    try:
+        for bid, keys in keys_by_batch.items():
+            await drafts_svc._record_first_shown(
+                db, int(user_id), bid, keys, in_arena=True
+            )
+    except Exception as exc:  # noqa: BLE001 — private detail stays out of the reply
+        logger.warning("taste_arena first-shown write failed: %s", type(exc).__name__)
+        raise DurableWriteError("Could not save Taste Arena duel offer") from exc
+
+
+_WAVE_COUNT_KEYS = (
+    "completed_cards",
+    "answered_cards",
+    "offered_unanswered_cards",
+    "unpaired_cards",
+    "total_cards",
+    "remaining_cards",
+)
+
+
+async def _wave_counts_now(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    level: str,
+    profile: dict[str, Any],
+    deck: dict[str, Any],
+    pair_ids: set[int],
+    pair_draft_keys: set[str],
+) -> dict[str, Any]:
+    """The wave's progress today, for a pair dealt earlier that comes back (#16313).
+
+    Cards answered elsewhere since then are counted. The pair itself counts as
+    open, as it did when it was dealt. Empty when the wave cannot be read or has
+    moved on, and the pair then keeps the counts it was dealt with.
+    """
+    seen_ids = {
+        int(raw)
+        for name in ("seen_card_ids", "offered_card_ids")
+        for raw in profile.get(name) or []
+        if str(raw).isdigit()
+    }
+    offered = {str(key) for key in profile.get("offered_draft_keys") or []}
+    _cards, now = await _load_staged_draft_cards(
+        db,
+        user_id=user_id,
+        level=level,
+        seen_ids=seen_ids - pair_ids,
+        prior_offered_draft_keys=offered - pair_draft_keys,
+    )
+    if now is None or now.get("wave_label") != deck.get("wave_label"):
+        return {}
+    return {key: now[key] for key in _WAVE_COUNT_KEYS}
+
+
 async def _find_recoverable_offer(
     db: AsyncSession,
     *,
@@ -1827,6 +1943,12 @@ async def _find_recoverable_offer(
     except Exception:  # noqa: BLE001 — fail closed so saved/unverifiable offers never replay
         return None
 
+    # An offer saved before first looks were kept may already have been on screen,
+    # so bringing it back must not pass for its first look (#16355).
+    if matched_offer.get("first_shown_kept") is True:
+        await _record_offer_first_shown(
+            db, user_id=user_id, card_a=card_a, card_b=card_b
+        )
     is_practice = bool(matched_offer.get("is_practice", False))
     _store_pending_duel(
         matched_id,
@@ -1845,8 +1967,21 @@ async def _find_recoverable_offer(
         "card_a": _strip_odds_for_client(card_a),
         "card_b": _strip_odds_for_client(card_b),
     }
-    if isinstance(matched_offer.get("deck"), dict):
-        response["deck"] = deepcopy(matched_offer["deck"])
+    deck = matched_offer.get("deck")
+    if isinstance(deck, dict):
+        response["deck"] = deepcopy(deck)
+        if deck_mode == "staged_wave":
+            response["deck"].update(
+                await _wave_counts_now(
+                    db,
+                    user_id=uid,
+                    level=level,
+                    profile=profile,
+                    deck=deck,
+                    pair_ids=target_cids,
+                    pair_draft_keys=target_draft_keys,
+                )
+            )
     return response
 
 
@@ -2058,6 +2193,7 @@ async def build_next_duel(
         "is_practice": is_practice,
         "requested_free_play": bool(free_play),
         "deck": deepcopy(deck_meta),
+        "first_shown_kept": True,
     }
     if req_key:
         compact_offer["client_request_id"] = req_key
@@ -2162,6 +2298,7 @@ async def build_next_duel(
             break
     if not persisted:
         raise DurableWriteError("Concurrent conflict while dealing duel; please retry")
+    await _record_offer_first_shown(db, user_id=user_id, card_a=card_a, card_b=card_b)
 
     _store_pending_duel(
         duel_id,
@@ -2500,6 +2637,26 @@ async def _find_existing_grade_row(
     return None
 
 
+def _first_answered_at(existing_row: Any, now: datetime) -> Optional[str]:
+    """When this turn was first answered; a revision keeps it (#16355).
+
+    ``graded_at`` moves with every revision. A turn saved before this was kept
+    gives its ``graded_at`` only if it was never revised, and ``None`` otherwise.
+    """
+    if existing_row is None:
+        return now.isoformat()
+    prior = getattr(existing_row, "served_card_json", None)
+    prior = prior if isinstance(prior, dict) else {}
+    if prior.get("first_answered_at"):
+        return str(prior["first_answered_at"])
+    graded_at = getattr(existing_row, "graded_at", None)
+    if prior.get("revised") or not isinstance(graded_at, datetime):
+        return None
+    if graded_at.tzinfo is None:
+        graded_at = graded_at.replace(tzinfo=timezone.utc)
+    return graded_at.isoformat()
+
+
 async def undo_last_duel_turn(
     db: AsyncSession, *, user_id: int, duel_id: Optional[str] = None
 ) -> Optional[dict[str, Any]]:
@@ -2533,8 +2690,6 @@ async def submit_duel_turn(
     db: AsyncSession,
     *,
     user_id: int,
-    user_email: str,
-    user_display_name: str,
     level: str,
     duel_id: str,
     card_a_id: int,
@@ -2631,7 +2786,6 @@ async def submit_duel_turn(
 
     config = await load_config(db)
     rate_cents = _rate_for_user(config, user_id, level)
-    grader_name = (user_display_name or user_email or f"user_{user_id}").strip()[:40]
 
     async with _get_user_lock(user_id):
         for _attempt in range(_CAS_MAX_RETRIES):
@@ -2932,6 +3086,8 @@ async def submit_duel_turn(
             served_card_payload = {
                 "duel_id": duel_id,
                 "user_id": int(user_id),
+                "grader_id": int(user_id),
+                "audience": "owner" if level == "owner" else "helpers",
                 "card_a_id": int(card_a_id),
                 "card_b_id": int(card_b_id),
                 "card_a_title": str(card_a["title"])[:160],
@@ -2952,6 +3108,7 @@ async def submit_duel_turn(
                 "is_practice": turn_is_practice,
                 "earned_cents": original_earned_cents,
                 "revised": is_revision,
+                "first_answered_at": _first_answered_at(existing_row, now_dt),
             }
             if card_a.get("draft_batch_id"):
                 served_card_payload["draft_batch_a"] = str(card_a["draft_batch_id"])
@@ -2973,7 +3130,7 @@ async def submit_duel_turn(
                 grade_row = build_ranking_grade(
                     slate_id=duel_id[:64],
                     surface=TASTE_ARENA_SURFACE,
-                    grader=grader_name,
+                    grader=f"user:{int(user_id)}",
                     expert=level in ("admin", "owner"),
                     position=1,
                     item_key=f"{card_a_id}:{card_b_id}"[:120],

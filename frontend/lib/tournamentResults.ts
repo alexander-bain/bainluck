@@ -737,7 +737,7 @@ export function prematchCoverage(matches: TournamentResult[]): PrematchCoverage 
  * Two counts, each said in the terms the payload can actually support, and a
  * closing clause that refuses the third. On the men's list as served on
  * 2026-09-03 this reads: *"Of the rest, 55 are fixtures we could not tie to a
- * market of ours and 3 are matches we hold but caught no price on before play
+ * market of ours and 3 are matches we hold but caught no probability on before play
  * started — neither is a statement about whether a venue listed one."*
  *
  * Empty string when every row has a prior; the caller only prints it in the
@@ -756,7 +756,7 @@ export function prematchAbsenceNote(coverage: PrematchCoverage): string {
     clauses.push(
       `${coverage.heldWithoutOpening} ${
         coverage.heldWithoutOpening === 1 ? "is a match" : "are matches"
-      } we hold but caught no price on before play started`
+      } we hold but caught no probability on before play started`
     );
   }
   if (clauses.length === 0) return "";

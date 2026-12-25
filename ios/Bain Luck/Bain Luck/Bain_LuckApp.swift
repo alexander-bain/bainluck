@@ -418,18 +418,20 @@ struct Bain_LuckApp: App {
                 if url.scheme?.contains("googleusercontent") == true {
                     GIDSignIn.sharedInstance.handle(url)
                 } else {
-                    _ = navCoordinator.handleURL(url)
+                    // #12482: every door below opens in front of the reader, not behind a sheet
+                    // or full-screen view they left open.
+                    LinkInFront12482.open(url, with: navCoordinator)
                 }
             }
             .onContinueUserActivity(GameContinuation.activityType) { activity in
-                _ = navCoordinator.handleGameContinuation(activity)
+                LinkInFront12482.closingWhatIsOpen { _ = navCoordinator.handleGameContinuation(activity) }
             }
             .onContinueUserActivity(StoryContinuation.activityType) { activity in
-                _ = navCoordinator.handleStoryContinuation(activity)
+                LinkInFront12482.closingWhatIsOpen { _ = navCoordinator.handleStoryContinuation(activity) }
             }
             .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                 if let url = activity.webpageURL {
-                    _ = navCoordinator.handleURL(url)
+                    LinkInFront12482.open(url, with: navCoordinator)
                 }
             }
             // #10874 — saved/recent Spotlight index + opening a tapped result.

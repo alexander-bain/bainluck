@@ -23,6 +23,10 @@ _OSCARS_PRESENTATION_ORDER: tuple[str, ...] = (
     "oscars-2027-best-animated",
 )
 
+#: One award at two shows, side by side (#13772). Served beside ``sets`` and not
+#: in it: those stand under "Nominated & Wins", which these are not.
+_ACROSS_SHOWS_PREFIX = "award-shows-"
+
 
 @router.get("/paired-metrics")
 async def list_paired_metrics(
@@ -43,7 +47,12 @@ async def list_paired_metrics(
         for sid, val in loaded.items():
             if sid not in _OSCARS_PRESENTATION_ORDER:
                 ordered.append(val)
-        return {"sets": ordered, "count": len(ordered)}
+        across = await load_live_paired_metric_sets(db, prefix=_ACROSS_SHOWS_PREFIX)
+        return {
+            "sets": ordered,
+            "count": len(ordered),
+            "across_shows": list(across.values()),
+        }
 
     loaded = await load_live_paired_metric_sets(db)
     sets_list = list(loaded.values())

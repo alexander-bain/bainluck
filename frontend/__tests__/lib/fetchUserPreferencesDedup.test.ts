@@ -121,4 +121,113 @@ describe("fetchUserPreferences in-flight coalescing (L2-205 Item 2)", () => {
     expect(rB).toEqual({ sport_affinities: { team_b: 1 } }); // B's own data
     expect(rA).toEqual({ sport_affinities: { team_a_leak: 1 } }); // A unaffected
   });
+
+  it("a read that began before a save is not handed to a page that opens after it (#16633)", async () => {
+    const api = loadApi();
+    api.setAuthTokenGetter(async () => "token-A");
+    let answerOldRead!: (r: Response) => void;
+    global.fetch = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((r) => { answerOldRead = r; }))
+      .mockImplementationOnce(async () => jsonResponse({ status: "ok" })) // the save
+      .mockImplementationOnce(async () => jsonResponse({ sport_affinities: { hockey: 1 } }));
+
+    const oldRead = api.fetchUserPreferences();
+    await flush();
+    await api.updateSportAffinities({ hockey: 1 });
+
+    expect(await api.fetchUserPreferences()).toEqual({ sport_affinities: { hockey: 1 } });
+    answerOldRead(jsonResponse({ sport_affinities: {} }));
+    await oldRead;
+  });
+
+  it("a read asked for during a save goes out when the save has landed (#16633)", async () => {
+    const api = loadApi();
+    api.setAuthTokenGetter(async () => "token-A");
+    let land!: (r: Response) => void;
+    const fetchMock = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((r) => { land = r; })) // the save
+      .mockImplementationOnce(async () => jsonResponse({ sport_affinities: { hockey: 1 } }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const save = api.updateSportAffinities({ hockey: 1 });
+    const read = api.fetchUserPreferences();
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    land(jsonResponse({ status: "ok" }));
+    await save;
+    expect(await read).toEqual({ sport_affinities: { hockey: 1 } });
+  });
+
+  it.each([
+    ["is refused", 0, async () => { throw new Error("no connection"); }],
+    ["never comes back", 10_000, () => new Promise<Response>(() => {})],
+  ])("a save that %s holds a read for %d ms, not for ever", async (_how, wait, save) => {
+    jest.useFakeTimers();
+    try {
+      const api = loadApi();
+      api.setAuthTokenGetter(async () => "token-A");
+      const fetchMock = jest
+        .fn()
+        .mockImplementationOnce(save)
+        .mockImplementation(async () => jsonResponse({ sport_affinities: {} }));
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      void api.updateSportAffinities({ hockey: 1 }).catch(() => undefined);
+      const read = api.fetchUserPreferences();
+      if (wait > 0) {
+        await jest.advanceTimersByTimeAsync(wait - 1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      }
+      await jest.advanceTimersByTimeAsync(1);
+      expect(await read).toEqual({ sport_affinities: {} });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("saves land in the order of the taps, each for the account that was signed in at its tap (#16633, #1496)", async () => {
+    const api = loadApi();
+    const sent: { who: string; levels: unknown; land: () => void }[] = [];
+    global.fetch = jest.fn(
+      (_url: string, init: { headers: Record<string, string>; body: string }) =>
+        new Promise<Response>((r) =>
+          sent.push({
+            who: init.headers.Authorization,
+            levels: JSON.parse(init.body).sport_affinities,
+            land: () => r(jsonResponse({ status: "ok" })),
+          }),
+        ),
+    ) as unknown as typeof fetch;
+
+    api.setAuthTokenGetter(async () => "token-A");
+    const first = api.updateSportAffinities({ hockey: 1 });
+    const second = api.updateSportAffinities({ hockey: 1, golf: -1 });
+    api.setAuthTokenGetter(async () => "token-B");
+    await flush();
+    expect(sent).toHaveLength(1);
+
+    sent[0].land();
+    await first;
+    await flush();
+    sent[1].land();
+    await second;
+    expect(sent.map(({ who, levels }) => [who, levels])).toEqual([
+      ["Bearer token-A", { hockey: 1 }],
+      ["Bearer token-A", { hockey: 1, golf: -1 }],
+    ]);
+  });
+
+  it("nothing is saved for another account when nobody was signed in at the tap", async () => {
+    const api = loadApi();
+    global.fetch = jest.fn() as unknown as typeof fetch;
+    api.setAuthTokenGetter(async () => null);
+    const save = api.updateSportAffinities({ hockey: 1 });
+    api.setAuthTokenGetter(async () => "token-B");
+
+    await expect(save).rejects.toThrow("Authentication required");
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
 });

@@ -24,6 +24,7 @@ import { matrixForStat, type DuringPlayerProps } from "@/lib/duringPlayerPropsMa
 import { withoutEventOwnMoneyline } from "@/lib/eventOwnMoneyline";
 import {
   eventPageProjectedPair,
+  eventPageProjectedValue,
   projectedPairConflictsWithChance,
 } from "@/lib/projectedFinalPair";
 import { finalForecastComparison, finalScorePeriod } from "@/lib/finalForecastComparison";
@@ -255,6 +256,7 @@ import {
 import { createFoldedRefetchScheduler, takeFreshRead } from "@/lib/foldedRefetchScheduler";
 import { chartRevisionRefreshKey } from "@/lib/chartRevisionRefresh";
 import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
+import { readerStamp } from "@/lib/readerClock";
 import {
   SPORT_KEY_TO_LEAGUE_PATH,
   hasAnyWinProbData,
@@ -2049,9 +2051,7 @@ export default function EventPage({ params }: EventPageProps) {
     <span className="text-[11px] text-text-muted">
       Last point ·{" "}
       <time dateTime={sharedChartDomain.end}>
-        {new Date(sharedChartDomain.end).toLocaleString("en-US", {
-          month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-        })}
+        {readerStamp(new Date(sharedChartDomain.end))}
       </time>
     </span>
   ) : null;
@@ -2190,8 +2190,8 @@ export default function EventPage({ params }: EventPageProps) {
     projectedFinalPair == null ||
     !projectedPairConflictsWithChance(
       {
-        home: Math.round(projectedFinalPair.home_score),
-        away: Math.round(projectedFinalPair.away_score),
+        home: eventPageProjectedValue(projectedFinalPair.home_score, event?.sport),
+        away: eventPageProjectedValue(projectedFinalPair.away_score, event?.sport),
       },
       heroChanceForProjection,
       event?.sport,
@@ -2252,11 +2252,11 @@ export default function EventPage({ params }: EventPageProps) {
     projectedPairIsReachableFromTheScore &&
     projectedFinalPair.home_score > 0 &&
     projectedFinalPair.away_score > 0
-      ? Math.round(projectedFinalPair.home_score)
+      ? eventPageProjectedValue(projectedFinalPair.home_score, event.sport)
       : null;
   const heroProjectedAway =
     heroProjectedHome != null && projectedFinalPair
-      ? Math.round(projectedFinalPair.away_score)
+      ? eventPageProjectedValue(projectedFinalPair.away_score, event?.sport)
       : null;
   const heroProjectedFinal = useMemo(
     () =>
@@ -3433,6 +3433,16 @@ export default function EventPage({ params }: EventPageProps) {
         stoppageLabel={stoppageLabel}
         atlasMode={atlasOptIn}
         onOpenAtlasDetails={() => setAtlasHeadlineSheetOpen(true)}
+        // #9470 — nothing else on the page dates the chance of a game that has not
+        // started. An opening line already says what it is, and this clock is the
+        // blended number's: it does not date soccer chances read off the win market.
+        priceObservedAt={
+          headlineModel.phase === "before" &&
+          probSourceLabel !== "Opening line" &&
+          !headlineModel.chancesFromWinMarket
+            ? acceptedPriceClock
+            : null
+        }
         ekgControl={
           ekgShowing ? (
             <div className="flex justify-center" data-testid="ekg-row">
@@ -3477,8 +3487,8 @@ export default function EventPage({ params }: EventPageProps) {
           resolutionDate={event.commence_time}
           source={
             isFinished
-              ? settledPregame?.label ?? probSourceLabel ?? "Bain Luck blend"
-              : probSourceLabel || "Bain Luck blend"
+              ? settledPregame?.label ?? probSourceLabel ?? "Combined probability"
+              : probSourceLabel || "Combined probability"
           }
           sourceCount={1}
         />
@@ -3843,7 +3853,7 @@ export default function EventPage({ params }: EventPageProps) {
           is untouched — this is the table finding its way out of the container,
           not the container coming back. */}
       {suppressWinProbabilityCard && hasBookmakerOdds && (
-        <SectionErrorBoundary label="The sportsbook prices" resetKey={event}>
+        <SectionErrorBoundary label="The sportsbook probabilities" resetKey={event}>
           <div
             className="bg-surface-card rounded-card shadow-card overflow-hidden"
             data-testid="sportsbook-prices-card"

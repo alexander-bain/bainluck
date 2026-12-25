@@ -121,14 +121,14 @@ describe("#5013 a half card whose book has stopped", () => {
     expect(text).toContain("2nd half points map");
     // 24.5 is the crossing on both ladders, so both cards say 25 — and
     // 25 + 25 is the game's own projected 48 to within a rounding step.
-    expect(text).toContain("O/U 24.5"); // #10171: the line, not rounded
+    expect(text).toContain("At least 25 points"); // the 24.5 line in plain words (#14670)
     expect(text).toContain("Projected 48");
   });
 
   it("does not print the 11 the reader saw when the 2nd half book is dead", () => {
     const text = renderMaps(DEAD_2H);
 
-    expect(text).not.toContain("O/U 11");
+    expect(text).not.toContain("ore than 11 points");
     expect(text).not.toContain("2nd half points map");
   });
 
@@ -136,7 +136,7 @@ describe("#5013 a half card whose book has stopped", () => {
     const text = renderMaps(DEAD_2H);
 
     expect(text).toContain("1st half points map");
-    expect(text).toContain("O/U 24.5"); // #10171: the line, not rounded
+    expect(text).toContain("At least 25 points"); // the 24.5 line in plain words (#14670)
     expect(text).toContain("Projected 48");
   });
 });

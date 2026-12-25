@@ -335,7 +335,9 @@ The reliability program (Priority #1) is guarded by automated detectors that fil
 
 ## Admin Dashboard & Cleanup Endpoints
 
-The admin dashboard at `/admin` (frontend) shows quota, source coverage, DB storage, worker metrics.
+The admin area is six sections (#16556): Health `/admin`, Analytics, Content Quality `/admin/discover-quality`, Data & Matching `/admin/matching`, Bug Reports, Access & Invites. `frontend/lib/adminSections.ts` is the one map of sections, tabs and old addresses; each tab's screen is in `frontend/app/admin/_views/`; every retired address forwards to its tab from `frontend/app/admin/(moved)/`. Market Fact Check keeps its own address, `/admin/cu-labeling`, because a phone can hold unsent answers for it.
+
+Health shows whether the site is up, the daily game, quota, source coverage, DB storage and worker metrics.
 
 Key admin API endpoints (all require `Authorization: Bearer $ADMIN_TOKEN` header):
 - `POST /api/admin/cleanup/reclassify-events` — move misclassified pm_ events to correct sport based on Kalshi ticker
@@ -597,7 +599,9 @@ Every API request now has a unique `request_id` and logs duration. Request ID mi
 
 **PendingRollbackError filtering** — Database transaction conflicts (usually from Celery task concurrency) now filtered from Sentry to preserve 5K/mo free tier quota. These errors are transient and automatically retried by Celery — they were consuming 40% of monthly quota.
 
-**Filter location:** `app/main.py` `before_send` hook checks exception type and message patterns.
+**Filter location:** `app/utils/sentry_filter.py`. The web process and the workers share it, and it checks exception type and message patterns.
+
+**What a report never holds** — No request bodies and no local variable values: both `sentry_sdk.init` calls switch them off, because they carry what a person signed in with. `_redact_sign_in` then takes emails, tokens and account ids out of the text that is left. To see a value while debugging, put it in the error message or in a log line. In the sign-in code, write an account as `uid=...`: a test checks that the filter recognises it.
 
 ### 404 Sport Key Caching
 

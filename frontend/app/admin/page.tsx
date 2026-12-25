@@ -13,6 +13,8 @@ import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
 import { readLastPolls } from "@/lib/adminLastPolls";
 import AdminAuthNotice from "@/components/admin/AdminAuthNotice";
 import AdminCockpit from "@/components/admin/AdminCockpit";
+import { AdminSectionHeader } from "@/components/admin/AdminSectionPage";
+import HealthStrip from "@/components/admin/HealthStrip";
 import AdminEvalsStrip, { AdminFunnelSummarySection, AdminLatencySampleSection } from "@/components/admin/AdminEvalsStrip";
 import SentinelsCard from "@/components/admin/SentinelsCard";
 import PageHeader from "@/components/admin/PageHeader";
@@ -33,6 +35,7 @@ import {
   CartesianGrid,
   Legend,
 } from "recharts";
+import { adminSection } from "@/lib/adminSections";
 import FleetCodeCard from "@/components/admin/FleetCodeCard";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -222,18 +225,18 @@ interface DashboardData {
 
 function healthColor(health: string): string {
   switch (health) {
-    case "healthy": return "text-green-500";
-    case "degraded": case "warning": return "text-yellow-500";
-    case "critical": case "worker_down": case "unhealthy": return "text-red-500";
+    case "healthy": return "text-kit-accent";
+    case "degraded": case "warning": return "text-kit-warn";
+    case "critical": case "worker_down": case "unhealthy": return "text-accent-danger";
     default: return "text-text-muted";
   }
 }
 
 function healthBg(health: string): string {
   switch (health) {
-    case "healthy": return "bg-green-500/10 border-green-500/20";
-    case "degraded": case "warning": return "bg-yellow-500/10 border-yellow-500/20";
-    case "critical": case "worker_down": case "unhealthy": return "bg-red-500/10 border-red-500/20";
+    case "healthy": return "bg-accent-live/10 border-accent-live/20";
+    case "degraded": case "warning": return "bg-accent-warning/10 border-accent-warning/20";
+    case "critical": case "worker_down": case "unhealthy": return "bg-accent-danger/10 border-accent-danger/20";
     default: return "bg-surface-elevated border-surface-border";
   }
 }
@@ -267,7 +270,7 @@ function CoverageCell({ val, total, expected = true }: { val: number; total: num
   if (val === 0) return <td className="text-right py-1.5 px-1"><span className="text-text-muted/30">-</span></td>;
   return (
     <td className="text-right py-1.5 px-1">
-      <span className={pctVal >= 80 ? "text-green-400" : pctVal >= 40 ? "text-yellow-400" : "text-text-muted"}>
+      <span className={pctVal >= 80 ? "text-kit-accent" : pctVal >= 40 ? "text-kit-warn" : "text-text-muted"}>
         {pctVal}%
       </span>
     </td>
@@ -310,7 +313,7 @@ function CardAction({ tone, children }: { tone: "danger" | "warn" | "muted"; chi
     tone === "danger"
       ? "border-accent-danger/30 bg-accent-danger/10 text-accent-danger"
       : tone === "warn"
-        ? "border-yellow-500/30 bg-yellow-500/10 text-yellow-600"
+        ? "border-accent-warning/30 bg-accent-warning/10 text-kit-warn"
         : "border-surface-border bg-surface-elevated text-text-muted";
   return (
     <div className={"mt-3 rounded-lg border px-2.5 py-2 text-micro leading-relaxed " + cls}>
@@ -426,14 +429,14 @@ function KeyTakeaways({ data }: { data: DashboardData }) {
   }
 
   const severityColors = {
-    ok: "text-green-400",
-    warn: "text-yellow-400",
-    crit: "text-red-400",
+    ok: "text-kit-accent",
+    warn: "text-kit-warn",
+    crit: "text-accent-danger",
   };
   const severityBg = {
-    ok: "bg-green-500/5",
-    warn: "bg-yellow-500/5",
-    crit: "bg-red-500/5",
+    ok: "bg-accent-live/5",
+    warn: "bg-accent-warning/5",
+    crit: "bg-accent-danger/5",
   };
 
   return (
@@ -505,18 +508,18 @@ function QuotaChart({ data, budget }: { data: DailyUsage[]; budget: QuotaBudget 
       <div className="h-64">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={chartData} margin={{ top: 5, right: 20, bottom: 5, left: 10 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-            <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#888" }} interval={Math.max(1, Math.floor(chartData.length / 8))} />
-            <YAxis tickFormatter={formatNum} tick={{ fontSize: 10, fill: "#888" }} />
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--surface-border)" />
+            <XAxis dataKey="date" tick={{ fontSize: 10, fill: "var(--text-secondary)" }} interval={Math.max(1, Math.floor(chartData.length / 8))} />
+            <YAxis tickFormatter={formatNum} tick={{ fontSize: 10, fill: "var(--text-secondary)" }} />
             <Tooltip
-              contentStyle={{ background: "#1a1a2e", border: "1px solid #333", borderRadius: 8, fontSize: 12 }}
-              labelStyle={{ color: "#aaa" }}
+              contentStyle={{ background: "var(--surface-card)", border: "1px solid var(--surface-border)", borderRadius: 8, fontSize: 12 }}
+              labelStyle={{ color: "var(--text-secondary)" }}
               formatter={(val: number, name: string) => [formatNum(val), name === "budget" ? "Budget" : name === "used" ? "Actual" : "Projected"]}
             />
-            <Line type="linear" dataKey="budget" stroke="#555" strokeDasharray="6 3" dot={false} name="budget" connectNulls />
-            <Line type="linear" dataKey="used" stroke="#22c55e" strokeWidth={2} dot={false} name="used" connectNulls={false} />
-            <Line type="linear" dataKey="projected" stroke="#ef4444" strokeDasharray="4 2" strokeWidth={2} dot={false} name="projected" connectNulls />
-            <ReferenceLine y={budget.total} stroke="#ef4444" strokeDasharray="2 2" label="" />
+            <Line type="linear" dataKey="budget" stroke="var(--text-muted)" strokeDasharray="6 3" dot={false} name="budget" connectNulls />
+            <Line type="linear" dataKey="used" stroke="var(--accent-live)" strokeWidth={2} dot={false} name="used" connectNulls={false} />
+            <Line type="linear" dataKey="projected" stroke="var(--accent-danger)" strokeDasharray="4 2" strokeWidth={2} dot={false} name="projected" connectNulls />
+            <ReferenceLine y={budget.total} stroke="var(--accent-danger)" strokeDasharray="2 2" label="" />
           </LineChart>
         </ResponsiveContainer>
       </div>
@@ -563,11 +566,11 @@ function DailyBurnChart({ data, byTask, dailyBudget }: { data: DailyUsage[]; byT
       <div className="h-48">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={chartData} margin={{ top: 5, right: 10, bottom: 5, left: 10 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-            <XAxis dataKey="date" tickFormatter={(v: string) => v.slice(5)} tick={{ fontSize: 10, fill: "#888" }} />
-            <YAxis tickFormatter={formatNum} tick={{ fontSize: 10, fill: "#888" }} />
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--surface-border)" />
+            <XAxis dataKey="date" tickFormatter={(v: string) => v.slice(5)} tick={{ fontSize: 10, fill: "var(--text-secondary)" }} />
+            <YAxis tickFormatter={formatNum} tick={{ fontSize: 10, fill: "var(--text-secondary)" }} />
             <Tooltip
-              contentStyle={{ background: "#1a1a2e", border: "1px solid #333", borderRadius: 8, fontSize: 12 }}
+              contentStyle={{ background: "var(--surface-card)", border: "1px solid var(--surface-border)", borderRadius: 8, fontSize: 12 }}
               formatter={(val: number, name: string) => {
                 const labels: Record<string, string> = {
                   poll_odds: "Live Polling",
@@ -590,11 +593,11 @@ function DailyBurnChart({ data, byTask, dailyBudget }: { data: DailyUsage[]; byT
               }}
               wrapperStyle={{ fontSize: 11 }}
             />
-            <Bar dataKey="poll_odds" stackId="a" fill="#3b82f6" radius={[0, 0, 0, 0]} />
-            <Bar dataKey="discover_events" stackId="a" fill="#f59e0b" radius={[0, 0, 0, 0]} />
-            <Bar dataKey="poll_futures" stackId="a" fill="#8b5cf6" radius={[0, 0, 0, 0]} />
-            <Bar dataKey="score_fetch" stackId="a" fill="#10b981" radius={[3, 3, 0, 0]} />
-            <ReferenceLine y={dailyBudget} stroke="#ef4444" strokeDasharray="6 3" label={{ value: "Budget", fill: "#ef4444", fontSize: 10, position: "right" }} />
+            <Bar dataKey="poll_odds" stackId="a" fill="var(--series-1)" radius={[0, 0, 0, 0]} />
+            <Bar dataKey="discover_events" stackId="a" fill="var(--accent-warning)" radius={[0, 0, 0, 0]} />
+            <Bar dataKey="poll_futures" stackId="a" fill="var(--accent-futures)" radius={[0, 0, 0, 0]} />
+            <Bar dataKey="score_fetch" stackId="a" fill="var(--accent-brand)" radius={[3, 3, 0, 0]} />
+            <ReferenceLine y={dailyBudget} stroke="var(--accent-danger)" strokeDasharray="6 3" label={{ value: "Budget", fill: "var(--accent-danger)", fontSize: 10, position: "right" }} />
           </BarChart>
         </ResponsiveContainer>
       </div>
@@ -641,21 +644,21 @@ function GameStateCoverageChart({ data }: { data: GameStateSportRow[] }) {
                 <div className="flex-1 flex h-4 rounded overflow-hidden bg-surface-elevated">
                   {pctMet > 0 && (
                     <div
-                      className="bg-emerald-500 transition-all"
+                      className="bg-accent-live transition-all"
                       style={{ width: `${pctMet}%` }}
                       title={`Met (=${s.expected}): ${met} events`}
                     />
                   )}
                   {pctUnder > 0 && (
                     <div
-                      className="bg-amber-400 transition-all"
+                      className="bg-accent-warning transition-all"
                       style={{ width: `${pctUnder}%` }}
                       title={`Under (<${s.expected}): ${under} events`}
                     />
                   )}
                   {pctOver > 0 && (
                     <div
-                      className="bg-sky-400 transition-all"
+                      className="bg-[var(--series-5)] transition-all"
                       style={{ width: `${pctOver}%` }}
                       title={`Over (>${s.expected}): ${over} events`}
                     />
@@ -667,9 +670,9 @@ function GameStateCoverageChart({ data }: { data: GameStateSportRow[] }) {
             );
           })}
           <div className="flex items-center gap-3 mt-2 text-[10px] text-text-muted">
-            <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-500" /> Met</span>
-            <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm bg-amber-400" /> Under</span>
-            <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm bg-sky-400" /> Over (OT)</span>
+            <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm bg-accent-live" /> Met</span>
+            <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm bg-accent-warning" /> Under</span>
+            <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm bg-[var(--series-5)]" /> Over (OT)</span>
           </div>
         </div>
       )}
@@ -715,11 +718,11 @@ function MatchingCoverageChart({ data }: { data: MatchingMetricsEntry[] }) {
       <div className="h-48">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={data.map((d) => ({ ...d, date: d.date.slice(5) }))} margin={{ top: 5, right: 20, bottom: 5, left: 10 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-            <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#888" }} interval={Math.max(1, Math.floor(data.length / 8))} />
-            <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "#888" }} tickFormatter={(v: number) => v + "%"} />
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--surface-border)" />
+            <XAxis dataKey="date" tick={{ fontSize: 10, fill: "var(--text-secondary)" }} interval={Math.max(1, Math.floor(data.length / 8))} />
+            <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "var(--text-secondary)" }} tickFormatter={(v: number) => v + "%"} />
             <Tooltip
-              contentStyle={{ background: "#1a1a2e", border: "1px solid #333", borderRadius: 8, fontSize: 12 }}
+              contentStyle={{ background: "var(--surface-card)", border: "1px solid var(--surface-border)", borderRadius: 8, fontSize: 12 }}
               formatter={(val: number, name: string) => {
                 const labels: Record<string, string> = {
                   major_coverage_pct: "Major Sports",
@@ -740,9 +743,9 @@ function MatchingCoverageChart({ data }: { data: MatchingMetricsEntry[] }) {
               }}
               wrapperStyle={{ fontSize: 11 }}
             />
-            <ReferenceLine y={100} stroke="#22c55e" strokeDasharray="4 2" label="" />
-            <Line type="linear" dataKey="major_coverage_pct" stroke="#f59e0b" strokeWidth={2} dot={false} name="major_coverage_pct" />
-            <Line type="linear" dataKey="coverage_pct" stroke="#3b82f6" strokeWidth={1.5} dot={false} name="coverage_pct" />
+            <ReferenceLine y={100} stroke="var(--accent-live)" strokeDasharray="4 2" label="" />
+            <Line type="linear" dataKey="major_coverage_pct" stroke="var(--accent-warning)" strokeWidth={2} dot={false} name="major_coverage_pct" />
+            <Line type="linear" dataKey="coverage_pct" stroke="var(--series-1)" strokeWidth={1.5} dot={false} name="coverage_pct" />
           </LineChart>
         </ResponsiveContainer>
       </div>
@@ -781,7 +784,7 @@ function LinkRateCard({ secret }: { secret: string }) {
   if (!data) return null;
 
   const rateColor = (pct: number) =>
-    pct >= 80 ? "text-green-400" : pct >= 50 ? "text-yellow-400" : "text-red-400";
+    pct >= 80 ? "text-kit-accent" : pct >= 50 ? "text-kit-warn" : "text-accent-danger";
 
   const barWidth = (pct: number) => Math.max(2, Math.min(100, pct));
 
@@ -833,7 +836,7 @@ function LinkRateCard({ secret }: { secret: string }) {
                     <div
                       className={
                         "h-full rounded-full " +
-                        (sp.open_link_rate >= 80 ? "bg-green-500/60" : sp.open_link_rate >= 50 ? "bg-yellow-500/60" : "bg-red-500/60")
+                        (sp.open_link_rate >= 80 ? "bg-accent-live/60" : sp.open_link_rate >= 50 ? "bg-accent-warning/60" : "bg-accent-danger/60")
                       }
                       style={{ width: barWidth(sp.open_link_rate) + "%" }}
                     />
@@ -880,7 +883,7 @@ function DatabaseCard({ db }: { db: DatabaseHealth }) {
     <div className={"rounded-xl border p-4 " + healthBg(health)}>
       <h3 className="text-sm font-semibold text-text-primary mb-2">Database Storage</h3>
       {db.error && (
-        <div className="mb-3 rounded-lg border border-red-500/20 bg-red-500/10 p-2 text-xs text-red-500">
+        <div className="mb-3 rounded-lg border border-accent-danger/20 bg-accent-danger/10 p-2 text-xs text-accent-danger">
           Database health query failed: {db.error}
         </div>
       )}
@@ -895,8 +898,8 @@ function DatabaseCard({ db }: { db: DatabaseHealth }) {
         const deadPct = db.dead_tuple_pct || 0;
         const livePct = Math.min(pct, 100) * (1 - deadPct / 100);
         const deadWidth = Math.min(pct, 100) * (deadPct / 100);
-        const barColor = pct >= 95 ? "bg-red-500" : pct >= 80 ? "bg-yellow-500" : "bg-green-500";
-        const deadColor = pct >= 95 ? "bg-red-300" : pct >= 80 ? "bg-yellow-300" : "bg-green-300";
+        const barColor = pct >= 95 ? "bg-accent-danger" : pct >= 80 ? "bg-accent-warning" : "bg-accent-live";
+        const deadColor = pct >= 95 ? "bg-accent-danger/50" : pct >= 80 ? "bg-accent-warning/50" : "bg-accent-live/50";
         return (
           <div className="h-3 bg-surface-border rounded-full overflow-hidden mb-3 flex">
             <div className={"h-full transition-all " + barColor + (deadWidth > 0 ? "" : " rounded-full")} style={{ width: livePct + "%" }} />
@@ -924,7 +927,7 @@ function DatabaseCard({ db }: { db: DatabaseHealth }) {
         </div>
         <div>
           <span className="text-text-muted">Days until full: </span>
-          <span className={"font-medium " + (db.days_until_full && db.days_until_full < 14 ? "text-red-400" : db.days_until_full && db.days_until_full < 30 ? "text-yellow-400" : "text-text-secondary")}>
+          <span className={"font-medium " + (db.days_until_full && db.days_until_full < 14 ? "text-accent-danger" : db.days_until_full && db.days_until_full < 30 ? "text-kit-warn" : "text-text-secondary")}>
             {db.days_until_full ? "~" + db.days_until_full : "unknown"}
           </span>
         </div>
@@ -944,7 +947,7 @@ function DatabaseCard({ db }: { db: DatabaseHealth }) {
         </div>
         <div>
           <span className="text-text-muted">Live events: </span>
-          <span className="text-green-400 font-medium">{formatMaybeNum(db.live_events)}</span>
+          <span className="text-kit-accent font-medium">{formatMaybeNum(db.live_events)}</span>
         </div>
         <div>
           <span className="text-text-muted">Active events: </span>
@@ -977,7 +980,7 @@ function DatabaseCard({ db }: { db: DatabaseHealth }) {
           <div className="flex items-center justify-between mb-2">
             <div className="text-micro text-text-muted uppercase tracking-wider">Dead Tuples (Reclaimable Space)</div>
             {db.dead_tuple_pct != null && (
-              <span className={"text-xs font-medium " + (db.dead_tuple_pct > 20 ? "text-yellow-400" : "text-text-muted")}>
+              <span className={"text-xs font-medium " + (db.dead_tuple_pct > 20 ? "text-kit-warn" : "text-text-muted")}>
                 {db.dead_tuple_pct}% dead
               </span>
             )}
@@ -988,8 +991,8 @@ function DatabaseCard({ db }: { db: DatabaseHealth }) {
                 <span className="font-mono text-text-secondary w-40 truncate">{t.table}</span>
                 <div className="flex-1 h-2 bg-surface-border rounded-full overflow-hidden">
                   <div className="h-full rounded-full flex">
-                    <div className="h-full bg-green-500/60 rounded-l-full" style={{ width: (100 - t.dead_pct) + "%" }} />
-                    <div className="h-full bg-yellow-500/60 rounded-r-full" style={{ width: t.dead_pct + "%" }} />
+                    <div className="h-full bg-accent-live/60 rounded-l-full" style={{ width: (100 - t.dead_pct) + "%" }} />
+                    <div className="h-full bg-accent-warning/60 rounded-r-full" style={{ width: t.dead_pct + "%" }} />
                   </div>
                 </div>
                 <span className="text-text-muted w-28 text-right">
@@ -1018,15 +1021,15 @@ function DatabaseCard({ db }: { db: DatabaseHealth }) {
                 }))}
                 margin={{ top: 5, right: 10, bottom: 5, left: 10 }}
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-                <XAxis dataKey="date" tick={{ fontSize: 9, fill: "#888" }} interval={Math.max(1, Math.floor(db.size_trend.length / 6))} />
-                <YAxis tick={{ fontSize: 9, fill: "#888" }} domain={[0, db.plan.storage_limit_gb]} tickFormatter={(v: number) => v + " GB"} />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--surface-border)" />
+                <XAxis dataKey="date" tick={{ fontSize: 9, fill: "var(--text-secondary)" }} interval={Math.max(1, Math.floor(db.size_trend.length / 6))} />
+                <YAxis tick={{ fontSize: 9, fill: "var(--text-secondary)" }} domain={[0, db.plan?.storage_limit_gb || 10]} tickFormatter={(v: number) => v + " GB"} />
                 <Tooltip
-                  contentStyle={{ background: "#1a1a2e", border: "1px solid #333", borderRadius: 8, fontSize: 12 }}
+                  contentStyle={{ background: "var(--surface-card)", border: "1px solid var(--surface-border)", borderRadius: 8, fontSize: 12 }}
                   formatter={(val: number) => [val.toFixed(2) + " GB", "Used"]}
                 />
-                <ReferenceLine y={db.plan.storage_limit_gb} stroke="#ef4444" strokeDasharray="4 2" label={{ value: "Limit", fill: "#ef4444", fontSize: 9, position: "right" }} />
-                <Line type="linear" dataKey="size_gb" stroke="#8b5cf6" strokeWidth={2} dot={false} />
+                <ReferenceLine y={db.plan?.storage_limit_gb || 10} stroke="var(--accent-danger)" strokeDasharray="4 2" label={{ value: "Limit", fill: "var(--accent-danger)", fontSize: 9, position: "right" }} />
+                <Line type="linear" dataKey="size_gb" stroke="var(--accent-futures)" strokeWidth={2} dot={false} />
               </LineChart>
             </ResponsiveContainer>
           </div>
@@ -1086,13 +1089,13 @@ function CoverageTrendChart({ data }: { data: CoverageTrendEntry[] }) {
   // collide (e.g. Kalshi green vs the "ESPN WP" green series). Admin-only, not
   // user-facing source identity.
   const sourceColors: Record<string, string> = {
-    "Odds API": "#3b82f6",
-    ESPN: "#f59e0b",
-    StatPal: "#8b5cf6",
-    "ESPN WP": "#22c55e",
-    Model: "#06b6d4",
-    Kalshi: "#ef4444",
-    Polymarket: "#ec4899",
+    "Odds API": "var(--series-1)",
+    ESPN: "var(--accent-warning)",
+    StatPal: "var(--accent-futures)",
+    "ESPN WP": "var(--accent-live)",
+    Model: "var(--series-5)",
+    Kalshi: "var(--accent-danger)",
+    Polymarket: "var(--series-6)",
   };
 
   // Find the index where future starts for reference line
@@ -1126,12 +1129,12 @@ function CoverageTrendChart({ data }: { data: CoverageTrendEntry[] }) {
       <div className="h-56">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={chartData} margin={{ top: 5, right: 20, bottom: 5, left: 10 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-            <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#888" }} interval={Math.max(1, Math.floor(chartData.length / 10))} />
-            <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "#888" }} tickFormatter={(v: number) => v + "%"} />
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--surface-border)" />
+            <XAxis dataKey="date" tick={{ fontSize: 10, fill: "var(--text-secondary)" }} interval={Math.max(1, Math.floor(chartData.length / 10))} />
+            <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "var(--text-secondary)" }} tickFormatter={(v: number) => v + "%"} />
             <Tooltip
-              contentStyle={{ background: "#1a1a2e", border: "1px solid #333", borderRadius: 8, fontSize: 12 }}
-              labelStyle={{ color: "#aaa" }}
+              contentStyle={{ background: "var(--surface-card)", border: "1px solid var(--surface-border)", borderRadius: 8, fontSize: 12 }}
+              labelStyle={{ color: "var(--text-secondary)" }}
               formatter={(val: any, name: string) => [val != null ? val + "%" : "n/a", name]}
               labelFormatter={(label: string, payload: any[]) => {
                 const p = payload?.[0]?.payload;
@@ -1139,7 +1142,7 @@ function CoverageTrendChart({ data }: { data: CoverageTrendEntry[] }) {
               }}
             />
             {futureIdx > 0 && (
-              <ReferenceLine x={chartData[futureIdx]?.date} stroke="#666" strokeDasharray="4 2" label="" />
+              <ReferenceLine x={chartData[futureIdx]?.date} stroke="var(--text-muted)" strokeDasharray="4 2" label="" />
             )}
             {Object.entries(sourceColors).map(([name, color]) => (
               <Line
@@ -1195,7 +1198,7 @@ function SourceCoverageTable({ data }: { data: SourceCoverage[] }) {
                 <td className="py-1.5 px-1 font-mono text-text-secondary">{row.sport}</td>
                 <td className="text-right py-1.5 px-1 text-text-primary font-medium">{row.total}</td>
                 <td className="text-right py-1.5 px-1">
-                  {row.live > 0 && <span className="text-green-400 font-medium">{row.live}</span>}
+                  {row.live > 0 && <span className="text-kit-accent font-medium">{row.live}</span>}
                 </td>
                 <td className="text-right py-1.5 px-1 text-text-muted">
                   {row.snapshots_24h > 0 ? formatNum(row.snapshots_24h) : "-"}
@@ -1296,10 +1299,10 @@ function TasksTable({ tasks }: { tasks: TaskMetric[] }) {
                 <td className={"text-right py-1.5 px-1 font-medium " + healthColor(t.health)}>
                   {t.health === "healthy" ? "OK" : t.health.toUpperCase()}
                 </td>
-                <td className="text-right py-1.5 px-1 text-green-400">{t.successes_24h}</td>
+                <td className="text-right py-1.5 px-1 text-kit-accent">{t.successes_24h}</td>
                 <td className="text-right py-1.5 px-1">
                   {t.failures_24h > 0 ? (
-                    <span className="text-red-400">{t.failures_24h}</span>
+                    <span className="text-accent-danger">{t.failures_24h}</span>
                   ) : (
                     <span className="text-text-muted/30">0</span>
                   )}
@@ -1330,7 +1333,7 @@ function TasksTable({ tasks }: { tasks: TaskMetric[] }) {
 // --- Main ---
 
 export default function AdminDashboard() {
-  usePageTracking({ pageType: "admin_dashboard", pageTitle: "Operations Dashboard" });
+  usePageTracking({ pageType: "admin_dashboard", pageTitle: "Admin: health" });
   useScrollDepth({ pageType: "admin_dashboard" });
   useEngagementTime({ pageType: "admin_dashboard" });
 
@@ -1347,8 +1350,12 @@ export default function AdminDashboard() {
 
   return (
     <div className="space-y-6 max-w-5xl">
+      <AdminSectionHeader section={adminSection("health")} />
+      {!authFailed && <HealthStrip dashboard={data} dashboardFailed={Boolean(error)} />}
+
       <div className="flex items-center justify-between flex-wrap gap-2">
         <PageHeader
+          as="h2"
           question="Is the system healthy?"
           status={
             // #6024: a 403 is a statement about the credential, not the system.
@@ -1364,7 +1371,6 @@ export default function AdminDashboard() {
             : `${data?.source_coverage?.length ?? 0} sports tracked · ${data?.quota?.current?.health ?? "unknown"} quota`
           }
           ideal="All workers healthy, quota on budget, all sources reporting."
-          subtitle="Operations Dashboard"
         />
         {data && (
           <span className="text-micro text-text-muted">
@@ -1383,8 +1389,7 @@ export default function AdminDashboard() {
       ) : (
         <>
           {/* Alex Cockpit (L2-102): quick site-health view, what's waiting on Alex,
-              and the quick human-eval queue. Renders above the full ops dashboard;
-              all existing sub-pages stay reachable via the sidebar. */}
+              and the quick human-eval queue. Renders above the full ops dashboard. */}
           <AdminCockpit />
 
           {/* L2-153: the sentinel family's own cockpit presence — a silent guard
@@ -1402,7 +1407,7 @@ export default function AdminDashboard() {
           <AdminFunnelSummarySection secret={secret} />
 
           {error && (
-            <div className="text-sm text-red-400 bg-red-400/10 p-3 rounded-lg">{error.message}</div>
+            <div className="text-sm text-accent-danger bg-accent-danger/10 p-3 rounded-lg">{error.message}</div>
           )}
         </>
       )}
@@ -1680,7 +1685,7 @@ function DataQualityCard({ secret }: { secret: string }) {
       {data.alerts && data.alerts.length > 0 && (
         <div className="space-y-1 mb-3">
           {data.alerts.map((alert, i) => (
-            <div key={i} className="text-xs p-2 rounded-lg bg-red-500/10 text-red-400">
+            <div key={i} className="text-xs p-2 rounded-lg bg-accent-danger/10 text-accent-danger">
               {alert}
             </div>
           ))}
@@ -1709,7 +1714,7 @@ function DataQualityCard({ secret }: { secret: string }) {
               <div className="text-micro text-text-muted">Markets (24h)</div>
             </div>
             <div className="text-center">
-              <div className={"text-lg font-bold " + (cls.unclassified_rate > 0.15 ? "text-yellow-400" : cls.unclassified_rate > 0.3 ? "text-red-400" : "text-green-400")}>
+              <div className={"text-lg font-bold " + (cls.unclassified_rate > 0.15 ? "text-kit-warn" : cls.unclassified_rate > 0.3 ? "text-accent-danger" : "text-kit-accent")}>
                 {(cls.unclassified_rate * 100).toFixed(1)}%
               </div>
               <div className="text-micro text-text-muted">Unclassified</div>
@@ -1718,7 +1723,7 @@ function DataQualityCard({ secret }: { secret: string }) {
         )}
         {linking && (
           <div className="text-center">
-            <div className={"text-lg font-bold " + (linking.unlinked_rate > 0.4 ? "text-yellow-400" : "text-green-400")}>
+            <div className={"text-lg font-bold " + (linking.unlinked_rate > 0.4 ? "text-kit-warn" : "text-kit-accent")}>
               {((1 - linking.unlinked_rate) * 100).toFixed(0)}%
             </div>
             <div className="text-micro text-text-muted">Sports Team Linked</div>
@@ -1743,11 +1748,11 @@ function DataQualityCard({ secret }: { secret: string }) {
               const pct = cls.total_markets_24h > 0 ? (count / cls.total_markets_24h) * 100 : 0;
               if (pct < 1) return null;
               const colors: Record<string, string> = {
-                "1": "bg-green-500",
-                "2": "bg-blue-500",
-                "3": "bg-purple-500",
-                "4": "bg-yellow-500",
-                "5": "bg-red-400",
+                "1": "bg-accent-live",
+                "2": "bg-[var(--series-1)]",
+                "3": "bg-accent-futures",
+                "4": "bg-accent-warning",
+                "5": "bg-accent-danger",
               };
               return (
                 <div
@@ -1756,7 +1761,7 @@ function DataQualityCard({ secret }: { secret: string }) {
                   style={{ width: pct + "%" }}
                   title={"Tier " + tier + ": " + count + " (" + pct.toFixed(0) + "%)"}
                 >
-                  <span className="absolute inset-0 flex items-center justify-center text-micro text-white font-medium opacity-0 group-hover:opacity-100">
+                  <span className="absolute inset-0 flex items-center justify-center text-micro text-text-inverse font-medium opacity-0 group-hover:opacity-100">
                     T{tier}
                   </span>
                 </div>
@@ -1764,11 +1769,11 @@ function DataQualityCard({ secret }: { secret: string }) {
             })}
           </div>
           <div className="flex gap-3 mt-1 text-micro text-text-muted">
-            <span><span className="inline-block w-2 h-2 rounded-sm bg-green-500 mr-0.5" />Championship</span>
-            <span><span className="inline-block w-2 h-2 rounded-sm bg-blue-500 mr-0.5" />Conference</span>
-            <span><span className="inline-block w-2 h-2 rounded-sm bg-purple-500 mr-0.5" />Award</span>
-            <span><span className="inline-block w-2 h-2 rounded-sm bg-yellow-500 mr-0.5" />Division</span>
-            <span><span className="inline-block w-2 h-2 rounded-sm bg-red-400 mr-0.5" />Other</span>
+            <span><span className="inline-block w-2 h-2 rounded-sm bg-accent-live mr-0.5" />Championship</span>
+            <span><span className="inline-block w-2 h-2 rounded-sm bg-[var(--series-1)] mr-0.5" />Conference</span>
+            <span><span className="inline-block w-2 h-2 rounded-sm bg-accent-futures mr-0.5" />Award</span>
+            <span><span className="inline-block w-2 h-2 rounded-sm bg-accent-warning mr-0.5" />Division</span>
+            <span><span className="inline-block w-2 h-2 rounded-sm bg-accent-danger mr-0.5" />Other</span>
           </div>
         </div>
       )}
@@ -1885,9 +1890,9 @@ function GridHealthCard({ secret }: { secret: string }) {
   if (error) return null;
 
   const scoreColor = (s: number) =>
-    s >= 90 ? "text-green-400" : s >= 70 ? "text-yellow-400" : "text-red-400";
+    s >= 90 ? "text-kit-accent" : s >= 70 ? "text-kit-warn" : "text-accent-danger";
   const scoreBg = (s: number) =>
-    s >= 90 ? "border-green-500/20" : s >= 70 ? "border-yellow-500/20" : "border-red-500/20";
+    s >= 90 ? "border-accent-live/20" : s >= 70 ? "border-accent-warning/20" : "border-accent-danger/20";
   const severityIcon = (s: string) =>
     s === "critical" ? "🔴" : s === "warning" ? "🟡" : "🔵";
 
@@ -2061,9 +2066,9 @@ function PREQCard({ secret }: { secret: string }) {
 
   const latencyColor = (ms: number | null) => {
     if (ms === null) return "text-text-muted";
-    if (ms < 200) return "text-green-400";
-    if (ms < 500) return "text-yellow-400";
-    return "text-red-400";
+    if (ms < 200) return "text-kit-accent";
+    if (ms < 500) return "text-kit-warn";
+    return "text-accent-danger";
   };
 
   const polls = readLastPolls(healthData?.checks?.last_polls);
@@ -2074,7 +2079,7 @@ function PREQCard({ secret }: { secret: string }) {
         <h3 className="text-sm font-semibold text-text-primary">
           PREQ Performance
           {healthData && (
-            <span className={"ml-2 text-micro font-normal " + (healthData.checks?.redis === "ok" ? "text-green-400" : "text-red-400")}>
+            <span className={"ml-2 text-micro font-normal " + (healthData.checks?.redis === "ok" ? "text-kit-accent" : "text-accent-danger")}>
               {healthData.status === "ready" ? "ALL HEALTHY" : "DEGRADED"}
             </span>
           )}
@@ -2091,16 +2096,16 @@ function PREQCard({ secret }: { secret: string }) {
       {healthData && (
         <div className="flex gap-4 mb-3 text-xs">
           <span className="flex items-center gap-1">
-            <span className={"w-2 h-2 rounded-full " + (healthData.checks?.database === "ok" ? "bg-green-400" : "bg-red-400")} />
+            <span className={"w-2 h-2 rounded-full " + (healthData.checks?.database === "ok" ? "bg-accent-live" : "bg-accent-danger")} />
             DB
           </span>
           <span className="flex items-center gap-1">
-            <span className={"w-2 h-2 rounded-full " + (healthData.checks?.redis === "ok" ? "bg-green-400" : "bg-red-400")} />
+            <span className={"w-2 h-2 rounded-full " + (healthData.checks?.redis === "ok" ? "bg-accent-live" : "bg-accent-danger")} />
             Redis
           </span>
           {healthData.checks?.odds_api && (
             <span className="flex items-center gap-1">
-              <span className={"w-2 h-2 rounded-full " + ((healthData.checks.odds_api as Record<string, string>).status === "ok" ? "bg-green-400" : "bg-yellow-400")} />
+              <span className={"w-2 h-2 rounded-full " + ((healthData.checks.odds_api as Record<string, string>).status === "ok" ? "bg-accent-live" : "bg-accent-warning")} />
               Odds API
             </span>
           )}
@@ -2131,7 +2136,7 @@ function PREQCard({ secret }: { secret: string }) {
                 <span className="w-16 text-text-muted">{name}</span>
                 <div className="flex-1 h-3 bg-surface-elevated rounded-full overflow-hidden">
                   <div
-                    className={"h-full rounded-full " + (ms !== null && ms < 200 ? "bg-green-500/60" : ms !== null && ms < 500 ? "bg-yellow-500/60" : "bg-red-500/60")}
+                    className={"h-full rounded-full " + (ms !== null && ms < 200 ? "bg-accent-live/60" : ms !== null && ms < 500 ? "bg-accent-warning/60" : "bg-accent-danger/60")}
                     style={{ width: ms !== null ? Math.min(100, (ms / 1000) * 100) + "%" : "2%" }}
                   />
                 </div>
@@ -2154,7 +2159,7 @@ function PREQCard({ secret }: { secret: string }) {
           <div className="grid grid-cols-2 md:grid-cols-3 gap-1 text-xs">
             {Object.entries(polls.stamps).map(([source, ts]) => (
               <div key={source} className="flex items-center gap-1.5">
-                <span className={"w-2 h-2 rounded-full " + (ts ? "bg-green-400" : "bg-text-muted")} />
+                <span className={"w-2 h-2 rounded-full " + (ts ? "bg-accent-live" : "bg-text-muted")} />
                 <span className="text-text-muted capitalize">{source.replace("_", " ")}</span>
                 <span className="text-text-muted ml-auto">{ts ? timeAgo(ts) : "—"}</span>
               </div>
@@ -2222,9 +2227,9 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 
 const CATEGORY_COLORS: Record<string, string> = {
-  infrastructure: "bg-blue-500",
-  data: "bg-emerald-500",
-  ai: "bg-purple-500",
+  infrastructure: "bg-[var(--series-1)]",
+  data: "bg-accent-live",
+  ai: "bg-accent-futures",
   services: "bg-text-muted",
 };
 
@@ -2289,7 +2294,7 @@ function ProjectCosts() {
                   <div key={item.name} className="flex items-center text-xs py-0.5">
                     <span className="text-text-secondary flex-1">{item.name}</span>
                     {item.note && <span className="text-text-muted text-micro mr-3 hidden sm:inline">{item.note}</span>}
-                    <span className={"font-medium tabular-nums " + (item.monthly > 0 ? "text-text-primary" : "text-green-600")}>
+                    <span className={"font-medium tabular-nums " + (item.monthly > 0 ? "text-text-primary" : "text-kit-accent")}>
                       {item.monthly > 0 ? "$" + item.monthly.toFixed(0) : "Free"}
                     </span>
                     {item.variable && <span className="text-micro text-text-muted ml-1">~</span>}

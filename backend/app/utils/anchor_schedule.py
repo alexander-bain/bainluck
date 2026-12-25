@@ -85,7 +85,7 @@ and collapsing them would let an outage read as a clean bill of health.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -95,6 +95,7 @@ from app.utils.authority_id_collisions import (
     _teams_agree,
 )
 from app.utils.espn_tennis_anchor import SETTLED_STATUSES
+from app.utils.game_pairing import SAME_GAME_MAX_SEPARATION, Pairing, pair_verdict
 from app.utils.start_time_authority import provider_may_set_start
 
 __all__ = [
@@ -108,6 +109,7 @@ __all__ = [
     "SCHEDULE_VERDICTS",
     "AnchoredRow",
     "is_midnight_placeholder_move",
+    "is_same_game_time_change",
     "ScheduleDecision",
     "schedule_decision",
     "summarize_decisions",
@@ -195,6 +197,9 @@ class ScheduleDecision:
     #: still the same fixture, so it does not change the verdict — but a row
     #: whose orientation disagrees with the authority is worth seeing.
     orientation_inverted: bool = False
+    #: The row's own sport and status, for the two automatic classes below.
+    sport_key: str = ""
+    status: str | None = None
     #: The columns to move. Empty for every verdict except
     #: :data:`AUTHORITY_MOVES_US`.
     write: dict[str, Any] = None  # type: ignore[assignment]
@@ -284,6 +289,8 @@ def schedule_decision(
         "theirs": record.starts_at,
         "delta_seconds": _delta(row.commence_time, record.starts_at),
         "authority_label": record.label,
+        "sport_key": row.sport_key,
+        "status": row.status,
     }
 
     if row.completed_at is not None:
@@ -390,6 +397,48 @@ def is_midnight_placeholder_move(decision: ScheduleDecision) -> bool:
     # "Later" needs no clause of its own: nothing on the same Eastern date
     # precedes its midnight, and an equal time is AGREES, not a move.
     return ours_et.time() == PLACEHOLDER_WALL_CLOCK and theirs_et.date() == ours_et.date()
+
+
+#: How far a football or soccer start may move and still be the same game (#2978).
+#: Two of those sides never meet twice in two days, so a match moved from Saturday to
+#: Sunday is still that match. Every other sport keeps the twelve hours the daily ESPN
+#: pass uses (:data:`~app.utils.game_pairing.SAME_GAME_MAX_SEPARATION`): in basketball,
+#: hockey and baseball the next day can hold another game of the same pair.
+ONE_MEETING_IN_TWO_DAYS = timedelta(hours=48)
+_ONE_MEETING_SPORTS = ("americanfootball_", "soccer_")
+
+
+def is_same_game_time_change(decision: ScheduleDecision) -> bool:
+    """Did ESPN change the time of an upcoming game that is clearly the same game?
+
+    #2978, the second class the nightly sentinel may apply without a person. The daily
+    ESPN pass already follows these changes, but only for games on today's board, so a
+    kickoff ESPN moved days ahead stayed wrong until game day: on Dec 22 2026 Chiefs at
+    Chargers still said Sunday Jan 3 while ESPN had Saturday Jan 2 at 5 PM Pacific.
+
+    Every clause is required:
+
+    * the verdict is :data:`AUTHORITY_MOVES_US`: the anchor is the row's own, the teams
+      agree, the row is unfinished and ESPN outranks its clock;
+    * the row is still ``scheduled``: a game under way has its own rails;
+    * the sides are not reversed: that row is worth a person's look first;
+    * ESPN's start is not exactly midnight Eastern, its stand-in for "not announced".
+      Taking it would put a stand-in over a real time;
+    * the two starts are one game by :func:`~app.utils.game_pairing.pair_verdict`,
+      within the sport's window above.
+    """
+    if decision.verdict != AUTHORITY_MOVES_US or decision.orientation_inverted:
+        return False
+    if decision.status != "scheduled" or decision.theirs is None:
+        return False
+    if decision.theirs.astimezone(PLACEHOLDER_ZONE).time() == PLACEHOLDER_WALL_CLOCK:
+        return False
+    window = (
+        ONE_MEETING_IN_TWO_DAYS
+        if decision.sport_key.startswith(_ONE_MEETING_SPORTS)
+        else SAME_GAME_MAX_SEPARATION
+    )
+    return pair_verdict(decision.ours, decision.theirs, window) is Pairing.SAME
 
 
 def summarize_decisions(decisions) -> dict[str, Any]:

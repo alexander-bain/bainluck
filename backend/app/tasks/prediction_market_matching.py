@@ -289,7 +289,15 @@ _PROBE_LIMIT = 5
 # that charges a fake clock has to charge the SAME budget production runs on,
 # and a test that copies the number is a test that can quietly stop describing
 # the task (CERT-837 follow-up).
-_TIME_BUDGET_SECONDS = 780
+#
+# #14183: 780 -> 690. The task is told to stop at 840 seconds. Whatever is under
+# way when the budget is spent still has to finish (one statement, one market, the
+# receipts, the check-in), and 60 seconds were not enough for that on a busy week:
+# on Dec 13-14 and from Dec 21, 2026 nearly every pass was cut off at the limit, so
+# its last steps were lost and it never checked in. All 90 seconds come out of
+# Pass 1, the re-read of markets tried 15 minutes ago; every later share is counted
+# from the END of the budget and keeps its size.
+_TIME_BUDGET_SECONDS = 690
 
 # Phase 1 Pass 3 — the backlog sweep that makes "never attempted" impossible.
 # Pass 2 orders by updated_at DESC and takes the top `limit` rows, so an older
@@ -550,6 +558,9 @@ class _LinkedMarketRef:
     # it survives the per-group rollbacks this class exists for. Excluded from
     # hash/eq: a dict is unhashable, and identity is the scalars above.
     market_metadata: dict | None = field(default=None, hash=False, compare=False)
+    # #8814. `live_blend.market_prices_a_draw` reads it: in a sport with draws, a
+    # market holding only the away team says nothing about the home team.
+    llm_sport_category: str | None = None
 
     @property
     def id(self) -> int:
@@ -590,6 +601,7 @@ def _phase2_linked_select(now: datetime):
             FuturesMarket.name,
             FuturesMarket.status,
             FuturesMarket.market_metadata,
+            FuturesMarket.llm_sport_category,
             Event.id.label("event_id"),
             Event.commence_time.label("event_commence_time"),
             Event.home_team_name,
@@ -624,6 +636,7 @@ def _linked_ref_from_row(row) -> _LinkedMarketRef:
         away_team_name=row.away_team_name,
         status=row.status,
         market_metadata=row.market_metadata,  # #9348
+        llm_sport_category=row.llm_sport_category,  # #8814
         # #5820. Measured from the row that is already joined here, so the
         # clause costs no query. False is the armed state and it is the honest
         # reading of this join: a scheduled or live event with no
@@ -3738,7 +3751,8 @@ async def _inversion_decision(
     a venue quote's side. A single raw sportsbook row is not the admitted
     aggregate, and a peer's publication clock does not date its input.
     """
-    from app.models.models import Event, OddsSnapshot
+    from app.models.models import Event
+    from app.utils.newest_book_price import newest_book_price_query
 
     event = await session.get(Event, event_id)
     if not event:
@@ -3751,15 +3765,7 @@ async def _inversion_decision(
     consensus = None
     consensus_expires_at = None
     if not live:
-        latest_snap = await session.execute(
-            select(OddsSnapshot.home_win_probability)
-            .where(
-                OddsSnapshot.event_id == event_id,
-                OddsSnapshot.home_win_probability.isnot(None),
-            )
-            .order_by(OddsSnapshot.captured_at.desc())
-            .limit(1)
-        )
+        latest_snap = await session.execute(newest_book_price_query(event_id))
         if not historical:
             # A pregame lookup may finish after kickoff.
             now = datetime.now(timezone.utc)
@@ -7819,6 +7825,7 @@ async def _lock_current_retirement_group(session, event_id, source, *, settled_o
             away_team_name=current.away_team_name, status=market.status,
             event_has_result=current.completed_at is not None,
             market_metadata=getattr(market, "market_metadata", None),  # #9348
+            llm_sport_category=getattr(market, "llm_sport_category", None),  # #8814
         ) for market in markets
     ]
     return current, _blend_group_for_refs(refs, outcomes_by_market)
@@ -8429,6 +8436,7 @@ async def _phase2b_completed_catchup(session, now, stats, time_remaining_fn) -> 
                     away_team_name=away_name,
                     status=market_row.status,
                     market_metadata=getattr(market_row, "market_metadata", None),  # #9348
+                    llm_sport_category=getattr(market_row, "llm_sport_category", None),  # #8814
                     # #5820 ABSTAINS HERE, ON PURPOSE. This scan's candidate
                     # predicate is `e.status IN ('completed','closed')` — every
                     # event it touches is a finished game whose blend key is
@@ -8714,6 +8722,7 @@ async def _phase2c_decide_page(
                 away_team_name=away_name,
                 status=market_row.status,
                 market_metadata=getattr(market_row, "market_metadata", None),  # #9348
+                llm_sport_category=getattr(market_row, "llm_sport_category", None),  # #8814
                 # The screen's own predicate, restated as evidence: every row
                 # on this page came back because `completed_at IS NULL`.
                 event_has_result=False,
@@ -8778,9 +8787,13 @@ async def _match_prediction_markets(limit: int = 500):
 
     import time as _time
 
-    # #12042: which phase grows the pass to ~1 GB (see `mark_memory`).
-    from app.tasks.heavy_memory_turns import mark_memory as _mem
+    # #12042: which phase grows the pass to ~1 GB (see `mark_memory`), and #14183:
+    # when each phase ended, so a pass that comes near its limit says where it went.
+    from app.tasks.heavy_memory_turns import mark_memory
     _task_start = _time.monotonic()
+
+    def _mem(into: dict, phase: str) -> None:
+        mark_memory(into, phase, started=_task_start)
 
     def _time_remaining() -> float:
         return _TIME_BUDGET_SECONDS - (_time.monotonic() - _task_start)

@@ -191,7 +191,7 @@ describe("withheldSourcesNote", () => {
   it("names the provider and the remedy", () => {
     const note = withheldSourcesNote(orderSourceRows(LIVE), "Include never-moved");
     expect(note).toContain("DataGolf");
-    expect(note).toContain("no outcomes in this cohort");
+    expect(note).toContain("no outcomes in this group");
     expect(note).toContain("Include never-moved");
   });
 

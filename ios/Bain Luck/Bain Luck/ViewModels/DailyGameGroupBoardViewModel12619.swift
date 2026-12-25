@@ -444,6 +444,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         stepTimes: [Int],
         incomingGroupCode: String?,
         store: DailyGameGroupStore12619,
+        persistKeptCodeBeforeSubmit: Bool = true,
         codeGenerator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
         playerNumberGenerator: () -> Int = { Int.random(in: 1000...9999) },
         packVersion: String? = nil
@@ -454,6 +455,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             stepTimes: stepTimes,
             incomingGroupCode: incomingGroupCode,
             store: store,
+            persistKeptCodeBeforeSubmit: persistKeptCodeBeforeSubmit,
             codeGenerator: codeGenerator,
             playerNumberGenerator: playerNumberGenerator,
             packVersion: packVersion
@@ -468,6 +470,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         stepTimes: [Int],
         incomingGroupCode: String?,
         store: DailyGameGroupStore12619,
+        persistKeptCodeBeforeSubmit: Bool = true,
         codeGenerator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
         playerNumberGenerator: () -> Int = { Int.random(in: 1000...9999) },
         packVersion: String? = nil
@@ -485,7 +488,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         let code = validIncoming ?? store.ensureKeptGroupCode(generator: codeGenerator)
 
         if store.hasSubmitted(groupCode: code, dayPT: dayPT, packVersion: packVersion) {
-            if let validIncoming {
+            if persistKeptCodeBeforeSubmit, let validIncoming {
                 store.saveKeptGroupCode(validIncoming)
             }
             let existingNickname = store.submittedNickname(groupCode: code, dayPT: dayPT)
@@ -538,7 +541,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         }
         switch submitResult {
         case .loaded(let board):
-            if let validIncoming {
+            if persistKeptCodeBeforeSubmit, let validIncoming {
                 store.saveKeptGroupCode(validIncoming)
             }
             let isOwned = Self.isOwnedSubmissionReceipt555(board: board, submittedNickname: nickname)

@@ -1318,7 +1318,7 @@ async def _health_group(db: AsyncSession) -> list[dict]:
             "numeric": worst_hours,
             "status": f_status,
             "detail": detail,
-            "href": "/admin/source-intelligence",
+            "href": "/admin/matching?tab=sources",
         }
     )
 
@@ -1522,7 +1522,7 @@ async def _eval_queue(db: AsyncSession) -> dict:
         "eval_promote_error": eval_promote_error,
         "verdict_endpoint": "/api/admin/label-pass/verdict",
         "undo_endpoint": "/api/admin/label-pass/undo",
-        "eval_href": "/admin/eval",
+        "eval_href": "/admin/matching?tab=playoff-fixes",
         "bug_reports_href": "/admin/bug-reports",
     }
     # The boolean is OMITTED (not nulled) when the switch state is unknown.

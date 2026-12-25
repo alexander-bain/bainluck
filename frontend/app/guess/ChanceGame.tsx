@@ -28,6 +28,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
+import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
 import BainLuckMark from "@/components/BainLuckMark";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
@@ -289,6 +290,7 @@ import {
 } from "@/lib/guess/returnForecast";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
+import { signInFromMoment } from "@/lib/accountAnswer";
 import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
 
 import CardFace, { tintFor } from "./CardFace";
@@ -8717,11 +8719,11 @@ export default function ChanceGame({
                   authError: auth?.authError ?? null,
                   onApple: () => {
                     acceptReturnAsk("account");
-                    void auth?.signInWithApple();
+                    if (auth) void signInFromMoment("first_guess_finish", auth.signInWithApple);
                   },
                   onGoogle: () => {
                     acceptReturnAsk("account");
-                    void auth?.signInWithGoogle();
+                    if (auth) void signInFromMoment("first_guess_finish", auth.signInWithGoogle);
                   },
                 }}
               />
@@ -8747,6 +8749,15 @@ export default function ChanceGame({
           />
         )}
 
+        {/* #16662: how far this game took the next edition of their radar. It waits
+            until this day's game is in their saved record, so somebody who has just
+            finished the Daily is never told to go and finish the Daily. */}
+        {!isLegacyPack &&
+          auth?.isAuthenticated &&
+          myStats?.recent_plays?.some((play) => play.day === pack.id) && (
+            <RadarProgressStrip surface="game" refreshKey={`${pack.id}:${myStats.days_played}`} />
+          )}
+
         {!isLegacyPack && effectiveReturnStage === "first_session" && (
           <ReturnForecastCard
             forecast={liveReturnForecast}
@@ -8771,11 +8782,11 @@ export default function ChanceGame({
                   onGetApp={() => handleGetAppTap("checklist")}
                   onSignInWithApple={() => {
                     acceptReturnAsk("account");
-                    void auth?.signInWithApple();
+                    if (auth) void signInFromMoment("first_guess_finish", auth.signInWithApple);
                   }}
                   onSignInWithGoogle={() => {
                     acceptReturnAsk("account");
-                    void auth?.signInWithGoogle();
+                    if (auth) void signInFromMoment("first_guess_finish", auth.signInWithGoogle);
                   }}
                   onSendChallenge={() => {
                     void handleSendChallenge();

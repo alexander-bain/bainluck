@@ -25,6 +25,7 @@ import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPa
 import type { FuturesOutcome } from "@/lib/types";
 import { NoRecentProbabilityOutcomes } from "@/components/futures/NoRecentProbabilityOutcomes";
 import { ParentLadderNotice } from "@/components/futures/ParentLadderNotice";
+import { RelatedBoardLine } from "@/components/futures/RelatedBoardLine";
 import {
   marketEventKey,
   eventPath,
@@ -142,7 +143,9 @@ import { independentOutcomesNote } from "@/lib/outcomeExclusivity";
 import {
   boardResultCertainty,
   isResultUnknown,
+  isVoided,
   settledChartCaption,
+  VOIDED_CHART_CAPTION,
   withSettledResultCertainty,
 } from "@/lib/settledResultDisplay";
 
@@ -1152,7 +1155,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // #7545's empty state, for the current rung's empty answer — or, #7547, for a
   // held empty rung while the picked one loads, so tapping "Try a longer range"
   // no longer removes the card (and its chips) for the length of the request.
-  const trendEmptyShown = historyOutcomes.length === 0 && !historyIsForeign && !historyMalformed
+  // #13916: a market with no options has nothing to chart, so it draws no chart card.
+  const hasNoOptions = market.outcomes.length === 0;
+  const trendEmptyShown = !hasNoOptions && historyOutcomes.length === 0 && !historyIsForeign && !historyMalformed
     && (heldRangeNote != null || (!historyLoading && !historyError));
   const historyTimedOut = (historyError as { status?: number } | undefined)?.status === 504;
   // #8135 / #10074: the Probability Trend card's ONE cadence sentence. Printed by the
@@ -1312,6 +1317,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // keeps every definite row and says so in the caption. A field whose rows all
   // definitely LOST is not unknown (an independent field may have no winner).
   const resultCertainty = boardResultCertainty(market.outcomes, isResolved);
+  // #12656 — a void is the venue's word about the whole market, so every row has it.
+  const marketVoided = isResolved && market.outcomes.length > 0 && market.outcomes.every(isVoided);
   // #883 Step F1: on a settled one-leg market where the single supplied side
   // explicitly lost (`outcomeRowVerdict === "lost"`), lead with "✗ Lost" and that
   // side's name under `?atlas=1`. Multi-outcome fields with no graded winner keep
@@ -1374,7 +1381,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // decides all three suppressions and the sentence, so a future edit cannot
   // teach the chips and the caption two different answers to the same question.
   // The disclosure also serves as the empty state when it holds the whole field.
-  const noPricesNote = noPricedOutcomesNote(pricedOutcomes.length);
+  const noPricesNote = noPricedOutcomesNote(pricedOutcomes.length, market.outcomes.length);
   const suppressAllOutcomesFurniture = Boolean(noPricesNote) || openFieldNoLivePrices;
   const atlasListedOutcomes = atlasOwnsOutcomes && !isResolved ? pricedOutcomes : market.outcomes;
 
@@ -1509,8 +1516,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         resolvedWon={gradedChampion !== null}
         resolvedLost={settledSingleLostOutcome !== null}
         resultUnknown={resultCertainty === "all"}
+        voided={marketVoided}
         atlas={atlasEnabled}
-        showMissingProbability={!openFieldNoLivePrices && (pricedOutcomes.length > 0 || foldedOutcomes.length === 0)}
+        showMissingProbability={!hasNoOptions && !openFieldNoLivePrices && (pricedOutcomes.length > 0 || foldedOutcomes.length === 0)}
         openingProbability={atlasOpeningProbability}
         renderedOpening={atlasRenderedOpening}
         scheduledResolutionLabel={atlasScheduledResolution}
@@ -1713,7 +1721,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           that did arrive says so inside that card, next to its chips. */}
       {/* #14341: hold the Probability Trend card slot while initial /history
           loads so the settled chart does not shift outcomes & related-by-tag down. */}
-      {historyLoading && !historyError && !trendCardShown && !trendEmptyShown && (
+      {historyLoading && !historyError && !trendCardShown && !trendEmptyShown && !hasNoOptions && (
         <div
           data-testid="futures-trend-loading"
           aria-busy="true"
@@ -1726,7 +1734,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           <div className="h-[290px] w-full animate-pulse rounded-lg bg-surface-elevated" />
         </div>
       )}
-      {((historyError && !historyTimedOut) || historyMalformed) && !historyLoading && !trendCardShown && !trendEmptyShown && (() => {
+      {((historyError && !historyTimedOut) || historyMalformed) && !historyLoading && !trendCardShown && !trendEmptyShown && !hasNoOptions && (() => {
         const histDesc = historyError
           ? describeLoadFailure(
               historyError as { status?: number; message?: string } | null | undefined,
@@ -1951,7 +1959,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
               {/* #698 — and from the same effective verdicts as the rows: a board
                   with no stated result says so instead of a bare "Settled.". */}
               <span data-testid="futures-settled-caption">
-                {settledChartCaption(
+                {marketVoided ? VOIDED_CHART_CAPTION : settledChartCaption(
                   resultCertainty,
                   gradedChampion ? boardOutcomeLabel(gradedChampion.name, market?.name) : null,
                 )}
@@ -2332,6 +2340,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         />
       </div>
       )}
+
+      <RelatedBoardLine board={market.related_board} />
 
       {/* #14341 + #883 Step F4: late-arriving auxiliary sections sit AFTER All Outcomes
           (headline -> journey -> body -> all outcomes -> related games/markets -> attribution)

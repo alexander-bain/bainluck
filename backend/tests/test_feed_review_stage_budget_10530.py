@@ -193,13 +193,15 @@ async def _get(
     enrich=None,
     golf=None,
     concepts=None,
+    futures=None,
 ):
     """Drive ``n`` concurrent real /api/feed requests.
 
     The candidate stages are stubbed (events -> ``db.cards``; futures, golf and
     concepts empty); everything from the review stage on is the real route.
     ``score`` / ``enrich`` replace the events-half stubs (#10534 drives them);
-    ``golf`` / ``concepts`` replace the tier scorers (#10574 drives them).
+    ``golf`` / ``concepts`` replace the tier scorers (#10574 drives them), and
+    ``futures`` the questions stage (#16613).
     """
     from app.main import app
 
@@ -218,10 +220,11 @@ async def _get(
     app.dependency_overrides[get_optional_user] = _mock_user
     try:
         with patch("app.main.init_db", new_callable=AsyncMock), patch(
-            "app.routes.feed._score_futures", new=AsyncMock(return_value=[])
+            "app.routes.feed._score_futures",
+            new=AsyncMock(side_effect=futures or (lambda *a, **k: [])),
         ), patch(
             "app.routes.feed._score_sports_mode_futures",
-            new=AsyncMock(return_value=[]),
+            new=AsyncMock(side_effect=futures or (lambda *a, **k: [])),
         ), patch(
             "app.routes.feed._score_events",
             new=AsyncMock(

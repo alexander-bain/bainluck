@@ -15,6 +15,8 @@ import AdminEvalsStrip, { AdminLatencySampleSection } from "@/components/admin/A
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
 import { calibrationFixture } from "@/lib/evals/fixtures/calibration";
 import { forwardRecordView } from "@/lib/evals/forwardRecord";
+import type { EvalsGroupingsSummary, EvalsSearchSummary } from "@/lib/api";
+import { GROUPS_KEPT_BAR_PCT, SEARCH_RIGHT_FIRST_BAR_PCT, gradeShare } from "@/lib/evals/bars";
 import {
   buildAdminEvalRows,
   PROGRAM_ROWS,
@@ -25,6 +27,7 @@ import {
 import { loadReviewerResults } from "@/lib/evals/reviewerResults";
 import { loadReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { loadScoreboard } from "@/lib/evals/scoreboard";
+import { loadSiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { loadWatchers } from "@/lib/evals/watchers";
 
 const useSWRMock = useSWR as jest.Mock;
@@ -124,8 +127,37 @@ const GUESS_FIXTURE: GuessEvalSummaryInput = {
     "Server tables hold finished games that joined a board only; starts, solo finishes, share opens and post-result taps live in consent-gated analytics.",
 };
 
+/** Made-up grades: 41 of 50 typed searches had the right result first. */
+const SEARCH_FIXTURE: EvalsSearchSummary = {
+  as_of: "2026-12-20T18:00:00Z",
+  weighted_by: "search_count",
+  practice: {
+    searches: 12,
+    graded: 11,
+    total_weight: 50,
+    right_first: 41,
+    wrong_first: 6,
+    unclear: 2,
+    nothing_shown: 1,
+  },
+  held_back: { searches: 4, graded: 0 },
+};
+
+const groupGrades = (keep: number, total: number): EvalsGroupingsSummary => ({
+  as_of: "2026-12-21T18:00:00Z",
+  total,
+  keep,
+  kill: total - keep,
+  keep_rate: keep / total,
+});
+
+/** The day after the newest committed reading (speed, Dec 23), so none of them is "today". */
+const NOW = new Date("2026-12-24T20:00:00Z");
+
 describe("AdminEvalsStrip (#14082)", () => {
+  afterEach(() => jest.useRealTimers());
   beforeEach(() => {
+    jest.useFakeTimers({ now: NOW });
     useSWRMock.mockReset();
     useForwardRecordMock.mockReset();
     useForwardRecordMock.mockReturnValue({
@@ -141,6 +173,8 @@ describe("AdminEvalsStrip (#14082)", () => {
       const k = Array.isArray(key) ? String(key[0]) : "";
       if (k === "admin-evals-latency") return { data: LATENCY_FIXTURE };
       if (k === "admin-evals-guess-summary") return { data: GUESS_FIXTURE };
+      if (key === "evals-search") return { data: SEARCH_FIXTURE };
+      if (key === "evals-groupings") return { data: groupGrades(9, 12) };
       return { data: null };
     });
   });
@@ -177,12 +211,24 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(html).not.toContain("text-green-700");
     expect(html).not.toContain("text-red-700");
 
-    // Extract the search row HTML chunk and confirm it says not measured yet and has NO toggle button
-    const searchStart = html.indexOf('data-eval-row="search-finds-it"');
-    const searchEnd = html.indexOf("</tr>", searchStart);
-    const searchRowHtml = html.slice(searchStart, searchEnd);
-    expect(searchRowHtml).toContain("not measured yet");
-    expect(searchRowHtml).not.toContain("<button");
+    // A row with no reading says so, names the open issue that owns it, and has NO toggle button
+    const judgeStart = html.indexOf('data-eval-row="judge-earns-job"');
+    const judgeRowHtml = html.slice(judgeStart, html.indexOf("</tr>", judgeStart));
+    expect(judgeRowHtml).toContain("not measured yet");
+    expect(judgeRowHtml).toContain("#13906");
+    expect(judgeRowHtml).not.toContain("<button");
+
+    // The live Search and grouping reads reach their rows, each with its own day.
+    const rowHtml = (id: string) => {
+      const start = html.indexOf(`data-eval-row="${id}"`);
+      return html.slice(start, html.indexOf("</tr>", start));
+    };
+    expect(rowHtml("search-finds-it")).toContain("Right result first 82% of the time, weighted by how often each search is typed (11 searches graded)");
+    expect(rowHtml("search-finds-it")).toContain(">No bar set<");
+    expect(rowHtml("search-finds-it")).toContain("Dec 20");
+    expect(rowHtml("sets-hold-together")).toContain("9 of 12 groups kept (75%)");
+    expect(rowHtml("sets-hold-together")).toContain(">No bar set<");
+    expect(rowHtml("sets-hold-together")).toContain("Dec 21");
 
     const sampleHtml = renderToStaticMarkup(<AdminLatencySampleSection secret="test-secret" />);
     expect(sampleHtml).toContain('id="latency-sample"');
@@ -289,6 +335,15 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(speed?.breakdown?.items.some((i) => i.label.includes("related markets") && i.tone === "danger")).toBe(true);
     expect(speed?.breakdown?.summary).toContain("leaves out streams");
 
+    // The reviewer study counts tries with a result, apart from the tries that were planned (#12515).
+    expect(rows.find((r) => r.id === "code-checks")?.breakdown?.items).toContainEqual(
+      expect.objectContaining({
+        label: "AI reviewer study",
+        value: "25/25 planted caught",
+        note: "13/13 harmless passed · 7 of 45 planned tries have no result",
+      })
+    );
+
     // Point 1: /guess shows its numbers with NO Met and NO Missed verdict
     const guess = rows.find((r) => r.id === "guessing-game");
     expect(guess?.status).toBe("no_bar");
@@ -301,21 +356,89 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(labels).toContain("same nickname, next day");
 
     // Unmeasured rows MUST NOT have breakdowns (Done when #4)
-    for (const unmeasuredId of [
-      "search-finds-it",
-      "only-once",
-      "biggest-first",
-      "discover-mix",
-      "numbers-fresh",
-      "combined-probability",
-      "judge-earns-job",
-    ]) {
+    for (const [unmeasuredId, owner] of [
+      ["only-once", 12516],
+      ["biggest-first", 12095],
+      ["discover-mix", 14075],
+      ["numbers-fresh", 14076],
+      ["combined-probability", 11850],
+      ["judge-earns-job", 13906],
+    ] as const) {
       const row = rows.find((r) => r.id === unmeasuredId);
       expect(row?.status).toBe("unmeasured");
       expect(row?.breakdown).toBeUndefined();
+      expect([row?.issue, row?.expectedLabel]).toEqual([owner, "Not scheduled yet"]);
     }
     expect(rows.find((r) => r.id === "discover-mix")?.todayText).toContain("not measured yet (blind sample)");
     expect(rows.find((r) => r.id === "numbers-fresh")?.todayText).toContain("not measured yet (source lag)");
+  });
+
+  it("gives Search and groups a value and a day from the live grades, and no verdict (#14073, #14077)", () => {
+    const rows = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      searchGrades: { status: "ready", data: SEARCH_FIXTURE },
+      groupingGrades: { status: "ready", data: groupGrades(80, 100) },
+      siblingExam: loadSiblingFamilyExam(),
+      now: NOW,
+    });
+    const seen = (id: string) => {
+      const r = rows.find((x) => x.id === id)!;
+      return [r.todayText, r.lastMeasured, r.statusLabel];
+    };
+    expect(seen("search-finds-it")).toEqual([
+      "Right result first 82% of the time, weighted by how often each search is typed (11 searches graded)",
+      "Dec 20",
+      "No bar set",
+    ]);
+    expect(seen("sets-hold-together")).toEqual(["80 of 100 groups kept (80%)", "Dec 21", "No bar set"]);
+
+    // The owner sets both bars and has not yet: no words, no color and no count claims one.
+    expect([SEARCH_RIGHT_FIRST_BAR_PCT, GROUPS_KEPT_BAR_PCT]).toEqual([null, null]);
+    for (const id of ["search-finds-it", "sets-hold-together"]) {
+      const row = rows.find((r) => r.id === id)!;
+      expect([row.bar, row.status, row.breakdown!.items[0].tone]).toEqual(["No bar set yet", "no_bar", "neutral"]);
+    }
+
+    // The Search row says what it does not look at.
+    const search = rows.find((r) => r.id === "search-finds-it")!;
+    expect(search.breakdown!.footnote).toBe(
+      "Only the first result is graded, so this does not say whether the right one was further down. The same live reading is on /evals."
+    );
+
+    // Under each row, what moves it: how the searches split, and the exam beside the live count.
+    const items = (id: string) => rows.find((r) => r.id === id)!.breakdown!.items;
+    expect(items("search-finds-it").map((i) => i.value)).toEqual([
+      "82% (41 of 50 searches typed)",
+      "12% (6 of 50 searches typed)",
+      "4% (2 of 50 searches typed)",
+      "2% (1 of 50 searches typed)",
+      "0 of 4 graded",
+    ]);
+    expect(items("sets-hold-together").find((i) => i.label === "Exam on set-aside groups")).toMatchObject({
+      value: "20 of 20 rated better than a single market",
+      note: "Nov 10",
+    });
+  });
+
+  it("works met or missed out on the counts, never on the rounded share, once there is a bar", () => {
+    for (const [part, whole, share, verdict] of [
+      [400, 500, "80%", "Met"],
+      [39, 49, "79.6%", "Missed"],
+      [399, 499, "79.96%", "Missed"],
+      [398, 499, "79.8%", "Missed"],
+      [79999, 100000, "79.999%", "Missed"],
+      [80001, 100000, "80%", "Met"],
+    ] as const) {
+      expect(gradeShare(part, whole, 80)).toEqual({ share, verdict, status: verdict.toLowerCase() });
+    }
+    // Without a bar the share is one decimal and nothing is claimed.
+    expect(gradeShare(399, 499)).toEqual({ share: "80%", verdict: "No bar set", status: "no_bar" });
+    expect(gradeShare(39, 49)).toEqual({ share: "79.6%", verdict: "No bar set", status: "no_bar" });
+  });
+
+  it("leaves no date on a row and no issue number in a bar", () => {
+    expect(PROGRAM_ROWS.filter((r) => r.expectedDate !== null)).toEqual([]);
+    expect(PROGRAM_ROWS.filter((r) => /#\d/.test(r.bar))).toEqual([]);
   });
 
   it("distinguishes loading and read failures ('loading' / 'could not be read') from 'not measured yet'", () => {
@@ -324,12 +447,14 @@ describe("AdminEvalsStrip (#14082)", () => {
       dashboard: null,
       latency: null,
       guessSummary: null,
+      searchGrades: { status: "unavailable", reason: "error" },
+      groupingGrades: { status: "unavailable", reason: "error" },
       scoreboard: null,
       reviewerResults: null,
       reviewerStudy: null,
       watchers: null,
     });
-    for (const liveId of ["comes-true", "guessing-game"]) {
+    for (const liveId of ["comes-true", "search-finds-it", "guessing-game", "sets-hold-together"]) {
       const row = failedRows.find((r) => r.id === liveId);
       expect(row?.status).toBe("unmeasured");
       expect(row?.statusLabel).toBe("Could not be read");
@@ -340,7 +465,15 @@ describe("AdminEvalsStrip (#14082)", () => {
       .toContain("3.6% (7,233 of 202,521) over 7 nights");
     expect(failedRows.find((r) => r.id === "at-least-once")?.todayText)
       .toBe("1,309 of 1,411 shown before tip-off");
-    expect(failedRows.find((r) => r.id === "search-finds-it")?.todayText).toBe("not measured yet");
+    // A read that worked and holds no grades yet is not a failure to read.
+    const noGrades = buildAdminEvalRows({
+      forward: { status: "unavailable" },
+      searchGrades: { status: "unavailable", reason: "incomplete" },
+      groupingGrades: { status: "unavailable", reason: "incomplete" },
+    });
+    for (const id of ["search-finds-it", "sets-hold-together"]) {
+      expect(noGrades.find((r) => r.id === id)?.todayText).toBe("not measured yet");
+    }
 
     // Rendered <AdminEvalsStrip> under SWR error state
     useSWRMock.mockImplementation(() => ({
@@ -355,6 +488,11 @@ describe("AdminEvalsStrip (#14082)", () => {
     const speedErrEnd = errorHtml.indexOf("</tr>", speedErrIdx);
     expect(errorHtml.slice(speedErrIdx, speedErrEnd)).toContain("3.6% (7,233 of 202,521) over 7 nights");
     expect(errorHtml.slice(speedErrIdx, speedErrEnd)).not.toContain("not measured yet");
+
+    const searchErrIdx = errorHtml.indexOf('data-eval-row="search-finds-it"');
+    const searchErrEnd = errorHtml.indexOf("</tr>", searchErrIdx);
+    expect(errorHtml.slice(searchErrIdx, searchErrEnd)).toContain("could not be read");
+    expect(errorHtml.slice(searchErrIdx, searchErrEnd)).not.toContain("not measured yet");
 
     const guessErrIdx = errorHtml.indexOf('data-eval-row="guessing-game"');
     const guessErrEnd = errorHtml.indexOf("</tr>", guessErrIdx);

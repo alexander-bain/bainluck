@@ -8,6 +8,9 @@ Covers:
 - Email template renders correctly
 """
 
+import json
+import re
+import shlex
 import sys
 
 import pytest
@@ -285,6 +288,40 @@ class TestLLMDiagnosis:
             if "winner_coverage" in check["name"]:
                 result = _deterministic_fallback(check, 95.0)
                 assert "backfill" in result.lower()
+
+    def test_winner_coverage_reads_the_last_two_weeks_and_counts_a_void_as_answered(self):
+        """#4057 / #6564. What the statement DOES is proven on a real Postgres in
+        `tests/integration/test_kalshi_settlement_recency_band_pg.py`."""
+        for check in CHECKS:
+            if "winner_coverage" not in check["name"]:
+                continue
+            query = check["query"]
+            assert "fm.settled_at >= NOW() - INTERVAL '14 days'" in query
+            assert "fm.settled_at < NOW() - INTERVAL '24 hours'" in query
+            assert "fo.resolution_source = 'ungradeable_result'" in query
+            # The number says results are missing; it cannot say a job stalled.
+            assert "stalled" not in check["message"]
+            # A responder is handed the statement the check ran.
+            assert query in self._pasted_sql(check)
+
+    @staticmethod
+    def _pasted_sql(check):
+        """The SQL that arrives when each db-query command an alert prints is pasted
+        into a shell: the shell must keep the quotes, and the body must be JSON."""
+        commands = re.findall(
+            r"`(curl [^`]*db-query[^`]*)`", _deterministic_fallback(check, 1.0)
+        )
+        bodies = []
+        for command in commands:
+            words = shlex.split(command)
+            assert len(words) == 11, words
+            bodies.append(json.loads(words[words.index("-d") + 1])["sql"])
+        return bodies
+
+    def test_every_command_an_alert_prints_survives_a_paste(self):
+        pasted = {check["name"]: self._pasted_sql(check) for check in CHECKS}
+        assert sum(map(len, pasted.values())) >= 10
+        assert any("'live'" in sql for sql in pasted["odds_api_sparsity"])
 
     def test_deterministic_sparsity_diagnosis(self):
         for check in CHECKS:

@@ -140,7 +140,7 @@ describe("#4262 — the futures chart's axis text stays inside the plot", () => 
     // axis and produces the production format before asserting anything.
     const boxes = tickBoxes(render());
     expect(boxes.length).toBeGreaterThanOrEqual(3);
-    expect(boxes[boxes.length - 1].label).toMatch(/^[A-Z][a-z]{2} \d+ \d+ [AP]M$/);
+    expect(boxes[boxes.length - 1].label).toMatch(/^[A-Z][a-z]{2} \d+ \d+ [AP]M UTC$/);
   });
 
   it("keeps every tick label inside the viewBox — the `Sep 8 9 AI` defect", () => {

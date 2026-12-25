@@ -35,14 +35,14 @@ export const SPEED_LOG_SAMPLE = {
     coverageNote:
       "Includes tests, admin and health reads, leaves out streams, and includes reads a person gave up on.",
     days: [
-      { label: "Dec 16, from 5:48 AM", date: "2026-12-16", overTwoSec: 638, reads: 28396, sharePct: 2.2 },
+      { label: "Dec 16, from 5:48 AM PT", date: "2026-12-16", overTwoSec: 638, reads: 28396, sharePct: 2.2 },
       { label: "Dec 17", date: "2026-12-17", overTwoSec: 803, reads: 24268, sharePct: 3.3 },
       { label: "Dec 18", date: "2026-12-18", overTwoSec: 936, reads: 27851, sharePct: 3.4 },
       { label: "Dec 19", date: "2026-12-19", overTwoSec: 852, reads: 25399, sharePct: 3.4 },
       { label: "Dec 20", date: "2026-12-20", overTwoSec: 921, reads: 26647, sharePct: 3.5 },
       { label: "Dec 21", date: "2026-12-21", overTwoSec: 1606, reads: 34792, sharePct: 4.6 },
       { label: "Dec 22", date: "2026-12-22", overTwoSec: 1183, reads: 28876, sharePct: 4.1 },
-      { label: "Dec 23, to 5:48 AM", date: "2026-12-23", overTwoSec: 294, reads: 6292, sharePct: 4.7 },
+      { label: "Dec 23, to 5:48 AM PT", date: "2026-12-23", overTwoSec: 294, reads: 6292, sharePct: 4.7 },
     ] satisfies readonly SpeedDayRow[],
   },
   discover: {

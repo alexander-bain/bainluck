@@ -74,8 +74,8 @@ describe("#6438 — a graded contest says nothing where the price used to be", (
   it("prints neither price sentence on the Liverpool–Fulham specimen", () => {
     const markup = heroMarkup({ venueSettled: settledFromPayload(true, "Draw 0-0") });
 
-    expect(markup).not.toContain("No price");
-    expect(markup).not.toContain("No price yet");
+    expect(markup).not.toContain("No recent probability");
+    expect(markup).not.toContain("No probability yet");
   });
 
   it("keeps the element the two production rails anchor on", () => {
@@ -91,26 +91,26 @@ describe("#6438 — a graded contest says nothing where the price used to be", (
     // `venueSettledSummary` returns the bare label when the result is missing,
     // so the pill still speaks and the hero must still not contradict it.
     expect(settledFromPayload(true, null)).toBe(true);
-    expect(heroMarkup({ venueSettled: settledFromPayload(true, null) })).not.toContain("No price");
+    expect(heroMarkup({ venueSettled: settledFromPayload(true, null) })).not.toContain("No recent probability");
 
     // A blank string is trimmed to nothing by the helper and is still settled.
     expect(settledFromPayload(true, "   ")).toBe(true);
-    expect(heroMarkup({ venueSettled: settledFromPayload(true, "   ") })).not.toContain("No price");
+    expect(heroMarkup({ venueSettled: settledFromPayload(true, "   ") })).not.toContain("No recent probability");
   });
 });
 
 describe("#6438 — and the two states it must not touch (gotcha #43, both directions)", () => {
-  it("still says 'No price' for a started match the venue has NOT graded", () => {
+  it("still says 'No recent probability' for a started match the venue has NOT graded", () => {
     // #5890's case, unchanged: the prices existed and were withdrawn.
     expect(settledFromPayload(false, null)).toBe(false);
-    expect(heroMarkup({ venueSettled: settledFromPayload(false, null) })).toContain("No price");
+    expect(heroMarkup({ venueSettled: settledFromPayload(false, null) })).toContain("No recent probability");
   });
 
-  it("still says 'No price yet' before kick-off", () => {
+  it("still says 'No probability yet' before kick-off", () => {
     // #3459's case, unchanged: a promise about the future that is still true.
     const markup = heroMarkup({ started: false, venueSettled: false });
 
-    expect(markup).toContain("No price yet");
+    expect(markup).toContain("No probability yet");
   });
 
   it("does not touch a settled event that still has a reading to print", () => {
@@ -137,7 +137,7 @@ describe("#6438 — and the two states it must not touch (gotcha #43, both direc
 
   it("defaults to the old behaviour when the page says nothing", () => {
     // Every caller that does not pass the prop keeps the string it had.
-    expect(heroMarkup()).toContain("No price");
+    expect(heroMarkup()).toContain("No recent probability");
   });
 });
 

@@ -111,4 +111,36 @@ enum ProjectTree {
             ($0.path, try String(contentsOf: $0.url, encoding: .utf8))
         }
     }
+
+    /// The conditions of the `if` that directly wraps `mount` in `source`, one entry for each, without
+    /// white space and comments: `if let a = b.c, (x || y), !z {` gives `["leta=b.c", "(x||y)", "!z"]`.
+    ///
+    /// A guard over a gate asks for the conditions it is about, not for the whole line (#12982). One more
+    /// condition only narrows the gate, and the guard stays green; a condition that was dropped or
+    /// widened is no longer in the list. Nil when `mount` does not occur exactly once, or when something
+    /// other than one plain `if` stands around it.
+    static func conditions(wrapping mount: String, in source: String) -> [String]? {
+        let lines: [String] = source.components(separatedBy: "\n").map { line in
+            let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
+            return code.trimmingCharacters(in: .whitespaces)
+        }
+        let mounts = lines.indices.filter { lines[$0].contains(mount) }
+        guard mounts.count == 1,
+              let start = lines[..<mounts[0]].lastIndex(where: { $0.hasPrefix("if ") }) else { return nil }
+        let statement = lines[start..<mounts[0]].filter { !$0.isEmpty }.joined(separator: " ")
+        guard statement.hasSuffix("{") else { return nil }
+
+        var conditions = [""]
+        var depth = 0
+        for character in statement.dropFirst("if ".count).dropLast() where !character.isWhitespace {
+            if "([{".contains(character) { depth += 1 }
+            if ")]}".contains(character) { depth -= 1 }
+            if character == ",", depth == 0 {
+                conditions.append("")
+            } else {
+                conditions[conditions.count - 1].append(character)
+            }
+        }
+        return depth == 0 ? conditions : nil
+    }
 }

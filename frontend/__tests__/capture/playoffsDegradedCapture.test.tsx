@@ -251,7 +251,7 @@ describe("the degraded serve — old numbers stop passing as this minute's", () 
 
   it("dates the numbers it is asking the reader to distrust", () => {
     const text = visibleText(render(SERVED_DEGRADED));
-    expect(text).toMatch(/\w{3} \d+, \d{2}:\d{2} UTC/);
+    expect(text).toMatch(/\w{3} \d+, \d{1,2}:\d{2} [AP]M PT/);
   });
 
   it("CONTROL — the identical payload without the flags shows no notice", () => {
@@ -273,7 +273,7 @@ describe("the routine stale serve — a timestamp, deliberately not an alarm", (
 
   it("dates the grid in the footer", () => {
     const text = visibleText(render(SERVED_STALE, { slug: "epl" }));
-    expect(text).toMatch(/as of \w{3} \d+, \d{2}:\d{2} UTC/);
+    expect(text).toMatch(/as of \w{3} \d+, \d{1,2}:\d{2} [AP]M PT/);
   });
 
   it("does NOT cry wolf — no degraded notice on a healthy between-warms serve", () => {
@@ -292,35 +292,23 @@ describe("the routine stale serve — a timestamp, deliberately not an alarm", (
 
 describe("the timestamp is timezone-pinned", () => {
   /**
-   * ⚠️ THIS SUITE MUST BE RUN UNDER A NON-UTC `TZ` TO MEAN ANYTHING.
-   *
-   * An unpinned `toLocaleString` renders in the runtime's zone, which under
-   * CI's `TZ=UTC` is byte-identical to a correct pin. The first version of this
-   * test swapped `process.env.TZ` inside the test and compared the results —
-   * it passed, and then SURVIVED the mutation that deletes `timeZone: "UTC"`,
-   * because jest has already warmed V8's zone cache by the time a test body
-   * runs and reassigning `process.env.TZ` mid-process does not invalidate it.
-   * (In a fresh `node -e` process the same reassignment works, which is exactly
-   * how a vacuous test like that hides.)
-   *
-   * So: assert a FIXED expected literal instead. Under `TZ=UTC` this is green
-   * either way; under `TZ=America/Los_Angeles` an unpinned render reads
-   * "Aug 29, 10:28" and this fails. `artifacts-ux-p175/mutate.py` runs the
-   * suite under both zones and requires the deletion to go red.
+   * The stamp is pinned to Pacific time (#14670; it was UTC, on a 24-hour clock).
+   * An unpinned `toLocaleString` renders in the runtime's zone, and this suite
+   * runs in UTC, so deleting the pin prints "Aug 29, 5:28 PM UTC" and fails here.
    */
   const ISO_TO_STAMP: [string, string][] = [
     // last_updated of each fixture -> what a reader must see, in every zone.
-    ["2026-08-29T17:28:20.549552+00:00", "Aug 29, 17:28 UTC"],
-    ["2026-08-29T14:56:21.249090+00:00", "Aug 29, 14:56 UTC"],
+    ["2026-08-29T17:28:20.549552+00:00", "Aug 29, 10:28 AM PT"],
+    ["2026-08-29T14:56:21.249090+00:00", "Aug 29, 7:56 AM PT"],
   ];
 
-  it("the degraded grid's stamp is the fixture's time expressed in UTC", () => {
+  it("the degraded grid's stamp is the fixture's time in Pacific time", () => {
     expect(SERVED_DEGRADED.last_updated).toBe(ISO_TO_STAMP[0][0]);
     const text = visibleText(render(SERVED_DEGRADED));
     expect(text).toContain(ISO_TO_STAMP[0][1]);
   });
 
-  it("the stale grid's footer stamp is the fixture's time expressed in UTC", () => {
+  it("the stale grid's footer stamp is the fixture's time in Pacific time", () => {
     expect(SERVED_STALE.last_updated).toBe(ISO_TO_STAMP[1][0]);
     const text = visibleText(render(SERVED_STALE, { slug: "epl" }));
     expect(text).toContain(`as of ${ISO_TO_STAMP[1][1]}`);
@@ -328,7 +316,7 @@ describe("the timestamp is timezone-pinned", () => {
 
   it("names its zone, so the number is never ambiguous to a reader", () => {
     const text = visibleText(render(SERVED_DEGRADED));
-    expect(text).toMatch(/\d{2}:\d{2} UTC/);
+    expect(text).toMatch(/\d{1,2}:\d{2} [AP]M PT/);
   });
 });
 

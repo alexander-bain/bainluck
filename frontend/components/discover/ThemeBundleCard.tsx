@@ -55,6 +55,8 @@ interface ThemeBundleCardProps {
   timeZone?: string;
   setId?: string | null;
   onDismiss?: () => void;
+  /** Draw every member at once (#13551: the kit card's "All N markets"). */
+  startOpen?: boolean;
 }
 
 // Members shown in the collapsed mini-ranked-peek come from `bundleSeatCount`,
@@ -90,8 +92,9 @@ export function ThemeBundleCard({
   timeZone,
   setId,
   onDismiss,
+  startOpen = false,
 }: ThemeBundleCardProps) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(startOpen);
   const [clockNowIso, setClockNowIso] = useState<string | undefined>(nowIso);
   const [clockTimeZone, setClockTimeZone] = useState<string | undefined>(timeZone);
   const collection = admitCollectionRef(collectionRef);

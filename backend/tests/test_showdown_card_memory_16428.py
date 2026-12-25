@@ -21,6 +21,7 @@ from app.models.models import Base, GuessShowdownRound, GuessShowdownSeat
 from app.routes import guess as guess_routes
 from app.routes import guess_showdown as showdown_routes
 from app.services.database import get_db, get_db_rw
+from app.utils.guess_rodeo_rules import RODEO_MAX_PER_TOPIC, RODEO_TOPICS
 from app.utils.showdown_card_memory import (
     cards_since_seen,
     clean_card_ids,
@@ -303,6 +304,25 @@ async def test_four_rounds_in_a_chain_never_repeat_a_card(world):
 
 
 @pytest.mark.asyncio
+async def test_rematches_deal_the_whole_bank_before_any_card_twice(world, monkeypatch):
+    # The bank holds up to 50 cards in each of its four topics. The routes asked
+    # for 120, so the least traded of them were never dealt to anyone (#15481).
+    bank = _bank(RODEO_MAX_PER_TOPIC * len(RODEO_TOPICS))
+
+    async def _load(db, *, limit, **_):
+        return {"cards": bank[:limit]}
+
+    monkeypatch.setattr(showdown_routes, "load_served_rodeo_cards", _load)
+    code = await world.create()
+    dealt = world.cards(code)
+    for _ in range(len(bank) // 10 - 1):
+        token = await world.play(code)
+        code = await world.rematch(code, token)
+        dealt += world.cards(code)
+    assert sorted(dealt) == list(range(1, len(bank) + 1))
+
+
+@pytest.mark.asyncio
 async def test_the_fifth_round_goes_back_to_the_first(world):
     code = await world.create()
     rounds = [world.cards(code)]
@@ -391,7 +411,7 @@ async def test_what_is_kept_is_card_numbers_for_a_week_and_nothing_else(world):
     ((key, fields),) = world.redis.hashes.items()
     assert list(fields) == ["1"]
     kept = json.loads(fields["1"])
-    assert kept == list(range(181, 301))
+    assert kept == list(range(301 - showdown_routes.SHOWDOWN_SEEN_KEPT, 301))
     assert world.redis.ttls[key] == 7 * 24 * 3600
     stored = key + repr(fields)
     assert token not in stored and "P1" not in stored and code not in stored

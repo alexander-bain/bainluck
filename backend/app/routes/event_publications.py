@@ -41,7 +41,7 @@ from app.models.models import ProbabilityPublication
 from app.routes.events import resolve_served_event
 from app.services.database import get_db
 from app.utils import event_publications_cache as _pub_cache
-from app.utils.proven_duplicates import folded_series_event_ids
+from app.utils.proven_duplicates import folded_series_event_ids, turned_series_event_ids
 from app.utils.publication_reader import (
     MAX_VERTICES,
     READ_LIMIT,
@@ -161,7 +161,8 @@ async def _build_publications_payload(
 
     absorbed = await serve_fold_absorbed_rows(db, event)
     fold_ids = await folded_series_event_ids(db, served_event_id, absorbed)
-    folded = len(fold_ids) > 1
+    # A reversed tennis row joins the page's number as well (#16534).
+    folded = len(fold_ids) > 1 or bool(await turned_series_event_ids(db, event))
 
     rows = None
     fallback_recorded_at: datetime | None = None

@@ -138,8 +138,10 @@ def _check_admin_secret(
 ) -> bool:
     """Verify the caller's admin authorization for protected endpoints.
 
-    Four stored levels (#11996, Ruling 537: A):
-    ``reader`` (0) < ``labeler`` (1) < ``admin`` (2) < ``owner`` (3).
+    Five stored levels (#11996, Ruling 537: A; ``friend`` #16556, 1A and 3A):
+    ``reader`` < ``friend`` < ``labeler`` < ``admin`` < ``owner``. A friend plays
+    the unpaid rounds at ``/grade`` and passes no check here: every ``min_level``
+    this function takes is ``labeler`` or higher.
 
     Credentials accepted, all via ``Authorization: Bearer <token>``:
 
@@ -376,7 +378,9 @@ async def _check_admin_auth(
 # Account access levels (#11996, Ruling 537: A) & admin identity (#5952)
 # ---------------------------------------------------------------------------
 
-ACCESS_LEVELS: tuple[str, ...] = ("reader", "labeler", "admin", "owner")
+#: ``friend`` is what an invite link gives (#16556). It sits below ``labeler``, the
+#: paid helper role, so nothing a helper can open or earn comes with it.
+ACCESS_LEVELS: tuple[str, ...] = ("reader", "friend", "labeler", "admin", "owner")
 ACCESS_LEVEL_RANK: dict[str, int] = {lvl: idx for idx, lvl in enumerate(ACCESS_LEVELS)}
 
 

@@ -16,7 +16,7 @@
 // scored in the daily game": one idea, two games.
 
 import { isPlaceholderCardText } from "../text/noWordsRule";
-import { COIN_NAME } from "./engine";
+import { COIN_NAME, seeded } from "./engine";
 
 /** True when a card's title (`prompt`) holds real words under the Call 378 rule. */
 export function hasRodeoCardWords(card: Pick<RodeoCard, "prompt"> | null | undefined): boolean {
@@ -57,6 +57,19 @@ export const LEAN_POINTS = 4;
 export type RodeoTopic = "Sports" | "Screen and music" | "Space and tech" | "World and money";
 
 export const RODEO_TOPICS: RodeoTopic[] = ["Sports", "Screen and music", "Space and tech", "World and money"];
+
+/** What a topic is called on the screen when that is not its stored name (#15557). */
+const TOPIC_LABELS: Record<string, string> = {
+  "Screen and music": "Movies, TV and music",
+};
+
+/**
+ * The name a person reads for a topic. The stored and served name does not
+ * change, so plays already on a device or an account keep their topic.
+ */
+export function topicLabel(topic: string): string {
+  return TOPIC_LABELS[topic] ?? topic;
+}
 
 /** One slider card: one market, one outcome, the world's percent. */
 export interface RodeoCard {
@@ -107,21 +120,27 @@ export function handicap(plays: RodeoPlay[]): number | null {
   return mean(plays.slice(-HANDICAP_CARDS).map(missOf));
 }
 
-/** What the coin says on every card: the middle of the slider, as in the other two games. */
-export const LUCK_GUESS = 50;
-
 /**
- * What saying 50% every time would have missed by, on average, over the same
- * cards the handicap reads. Null before the first card. It is the yardstick:
- * a handicap alone told a first-time player nothing about how they were doing
- * (#14963).
+ * What Pure Luck says on a card: one whole number from 0 to 100, picked at
+ * random, as in the Daily and in Showdown (Call 212, #15557). The card's id
+ * fixes the pick, so a reload, a replay and the iPhone app all show the same
+ * one, and nothing new is stored.
  */
-export function luckHandicap(plays: RodeoPlay[]): number | null {
-  return mean(plays.slice(-HANDICAP_CARDS).map((p) => Math.abs(LUCK_GUESS - p.answer)));
+export function luckGuessFor(cardId: string): number {
+  return Math.floor(seeded(`rodeo-luck:${cardId}`)() * 101);
 }
 
 /**
- * One plain sentence that sets the handicap beside the coin's on the same
+ * What Pure Luck missed by, on average, over the same cards the handicap reads.
+ * Null before the first card. It is the yardstick: a handicap alone told a
+ * first-time player nothing about how they were doing (#14963).
+ */
+export function luckHandicap(plays: RodeoPlay[]): number | null {
+  return mean(plays.slice(-HANDICAP_CARDS).map((p) => Math.abs(luckGuessFor(p.cardId) - p.answer)));
+}
+
+/**
+ * One plain sentence that sets the handicap beside Pure Luck's on the same
  * cards, or null before the first card. Both numbers are compared as they are
  * printed, to one decimal, so the words never disagree with the figures.
  */
@@ -139,7 +158,7 @@ export function yardstickLine(plays: RodeoPlay[]): string | null {
       : gap > 0
         ? `You are ahead by ${oneDecimal(gap)}.`
         : `You are behind by ${oneDecimal(Math.abs(gap))}.`;
-  return `${COIN_NAME}, who always says ${LUCK_GUESS}%, missed ${cards} by ${oneDecimal(luck)}${average}. ${verdict}`;
+  return `${COIN_NAME}, picking at random, missed ${cards} by ${oneDecimal(luck)}${average}. ${verdict}`;
 }
 
 export interface TopicLine {
@@ -221,8 +240,8 @@ export function insightLines(plays: RodeoPlay[]): string[] {
     const worst = topics[0];
     const best = topics[topics.length - 1];
     if (worst.averageMiss - best.averageMiss >= 1) {
-      lines.push(`Your best topic is ${best.topic}: off by ${oneDecimal(best.averageMiss)} on average over ${best.cards} cards.`);
-      lines.push(`${worst.topic} costs you the most: off by ${oneDecimal(worst.averageMiss)} on average over ${worst.cards} cards.`);
+      lines.push(`Your best topic is ${topicLabel(best.topic)}: off by ${oneDecimal(best.averageMiss)} on average over ${best.cards} cards.`);
+      lines.push(`${topicLabel(worst.topic)} costs you the most: off by ${oneDecimal(worst.averageMiss)} on average over ${worst.cards} cards.`);
     }
   }
   const lean = leanOf(plays);
@@ -274,6 +293,8 @@ export function dealOrder(count: number, random: () => number = Math.random): nu
 export const SPREAD_DEAL_BLOCK = 10;
 export const SPREAD_DEAL_TOPIC_CAP = 3;
 export const SPREAD_DEAL_NEAR = 5;
+/** A deal leaves out the cards a person voted down only while this many cards are left (#16312). */
+export const MIN_DEAL_WITHOUT_VOTED_DOWN = 10;
 
 export interface SpreadDealCard {
   id: string;
@@ -339,18 +360,22 @@ function spreadTake<T extends SpreadDealCard>(
 
 /**
  * Partition shuffled `bank` into unplayed (`first`) and already-seen (`rest`),
- * preserving an `id -> card` lookup for cross-round cluster history.
+ * preserving an `id -> card` lookup for cross-round cluster history. A card
+ * the person voted down counts as seen, and is left out of `rest` unless the
+ * deal would fall under `MIN_DEAL_WITHOUT_VOTED_DOWN` cards.
  */
 function partitionUnplayedCards(
   bank: readonly (string | SpreadDealCard)[],
   playedIds: readonly string[],
   random: () => number = Math.random,
+  votedDownIds: readonly string[] = [],
 ): {
   first: (SpreadDealCard & { bankIdx: number })[];
   rest: (SpreadDealCard & { bankIdx: number })[];
   byId: Map<string, SpreadDealCard>;
 } {
-  const played = new Set(playedIds);
+  const votedDown = new Set(votedDownIds);
+  const played = new Set([...playedIds, ...votedDownIds]);
   const shuffled = dealOrder(bank.length, random);
   const first: (SpreadDealCard & { bankIdx: number })[] = [];
   const rest: (SpreadDealCard & { bankIdx: number })[] = [];
@@ -366,7 +391,9 @@ function partitionUnplayedCards(
       first.push(card);
     }
   }
-  return { first, rest, byId };
+  const kept = rest.filter((card) => !votedDown.has(card.id));
+  const enough = first.length + kept.length >= MIN_DEAL_WITHOUT_VOTED_DOWN;
+  return { first, rest: enough ? kept : rest, byId };
 }
 
 /**
@@ -414,7 +441,8 @@ export function spreadDeal<T extends SpreadDealCard>(
  * The order to deal in for someone who has played before: the cards they have
  * not seen yet first, then the ones they have. Each half is shuffled and
  * passed through `spreadDeal` (Call 384), and every card still comes once
- * before any card comes twice.
+ * before any card comes twice. The order holds positions in `bank`; with
+ * `votedDownIds` (solo Rodeo only, #16312) it can be shorter than the bank.
  */
 export function dealUnplayedFirst(
   bank: readonly (string | SpreadDealCard)[],
@@ -422,8 +450,9 @@ export function dealUnplayedFirst(
   random: () => number = Math.random,
   avoidingFirst?: string | null,
   recentIds: readonly string[] = [],
+  votedDownIds: readonly string[] = [],
 ): number[] {
-  const { first, rest, byId } = partitionUnplayedCards(bank, playedIds, random);
+  const { first, rest, byId } = partitionUnplayedCards(bank, playedIds, random, votedDownIds);
   if (avoidingFirst) {
     if (first.length > 0 && first[0].id === avoidingFirst) {
       const alt = first.findIndex((c) => c.id !== avoidingFirst);
@@ -459,6 +488,7 @@ export function resumeRodeo(
   random: () => number = Math.random,
   alsoSeenIds: string[] = [],
   savedRun?: number,
+  votedDownIds: readonly string[] = [],
 ): RodeoResume {
   const run = savedRun ?? currentRun(plays);
   return {
@@ -470,6 +500,9 @@ export function resumeRodeo(
       bank,
       [...plays.map((p) => p.cardId), ...alsoSeenIds],
       random,
+      undefined,
+      [],
+      votedDownIds,
     ),
   };
 }

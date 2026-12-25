@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
+import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { isServedRodeoCardId, readerSafeRoundActionError } from "@/lib/guess/api";
@@ -20,6 +21,7 @@ import {
   hasRodeoCardWords,
   RODEO_TOPICS,
   sanitizeRodeoBank,
+  topicLabel,
   type RodeoCard,
   type RodeoTopic,
 } from "@/lib/guess/rodeo";
@@ -77,6 +79,7 @@ import {
   SHOWDOWN_QUIET,
   ShowdownBoard,
   ShowdownChanceChart,
+  ShowdownResultRules,
   ShowdownSharedResult,
   ShowdownSliderList,
 } from "./ShowdownSharedResult";
@@ -118,6 +121,8 @@ function ShowdownGame({
     return valid.length > 0 ? valid : sanitizeRodeoBank(RODEO_BANK);
   }, [bank]);
   const auth = useOptionalAuthContext();
+  /** Rounds saved to the account on this page, so the radar's bar reads again after each. */
+  const [savedRounds, setSavedRounds] = useState(0);
   const authUserKey = auth?.user?.uid ?? null;
   const freshAnswers = useMemo(() => playableBank.map((c) => c.answer), [playableBank]);
   const [saved] = useState(() => loadShowdownRound(authUserKey, playableBank));
@@ -225,6 +230,7 @@ function ShowdownGame({
       getToken: auth.getToken,
     });
     setAccountSyncPending(res.remaining.length > 0);
+    if (res.remaining.length === 0) setSavedRounds((n) => n + 1);
   }, [auth, authUserKey]);
 
   useEffect(() => {
@@ -446,6 +452,7 @@ function ShowdownGame({
         ).then((res) => {
           if (requestAuthKey === currentAuthKeyRef.current) {
             setAccountSyncPending(!res.saved);
+            if (res.saved) setSavedRounds((n) => n + 1);
           }
         });
       }
@@ -500,6 +507,7 @@ function ShowdownGame({
           { getToken: auth.getToken },
         ).then((res) => {
           setAccountSyncPending(!res.saved);
+          if (res.saved) setSavedRounds((n) => n + 1);
         });
       }
       setPhase("final");
@@ -663,7 +671,7 @@ function ShowdownGame({
           </p>
           <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-card">
             <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
-              {card.topic}
+              {topicLabel(card.topic)}
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
             <p className="text-sm leading-snug text-text-secondary" data-testid="showdown-context">{card.sub}</p>
@@ -789,9 +797,7 @@ function ShowdownGame({
             <h2 className="text-2xl font-black leading-tight text-text-primary">
               {won.map((w) => w.name).join(" and ")} {won.length > 1 ? "tie" : "wins"} with {won[0]?.cardsWon ?? 0} of {SHOWDOWN_CARDS} cards
             </h2>
-            <p className="text-base text-text-primary" data-testid="showdown-rule-line">
-              {SHOWDOWN_CARD_RULE_LINE}
-            </p>
+            <ShowdownResultRules standings={finalRows} winners={won} />
             {luckTookMostCards && (
               <div className="space-y-1.5 rounded-2xl border border-surface-border bg-surface-elevated p-3">
                 <p className="text-sm font-bold text-text-primary" data-testid="showdown-luck-won-note">
@@ -847,6 +853,12 @@ function ShowdownGame({
           />
           <ShowdownChanceChart series={chanceSeries} />
         </>
+      )}
+
+      {/* #16662: how far this round took the next edition of their radar. It reads
+          again once the round is saved to the account. */}
+      {phase === "final" && auth?.isAuthenticated && (
+        <RadarProgressStrip surface="game" refreshKey={savedRounds} />
       )}
 
       <p className="text-sm text-text-secondary" data-testid="showdown-footnote">
