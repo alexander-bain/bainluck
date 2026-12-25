@@ -152,3 +152,122 @@ def test_skill_endpoint_returns_503_on_unavailable():
         r = client.get("/api/radar/skill")
         assert r.status_code == 503
         assert r.headers["cache-control"] == "no-store"
+
+
+async def test_load_answers_exclude_day_cuts_off_edition_and_all_later_games():
+    """Verify real SQLite execution of the exclude_day (answered_at, id) cutoff (#16694)."""
+    from datetime import date, datetime, timezone
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import GuessUserAnswer, GuessUserGame, User
+    from app.services.probability_radar_service import load_answers
+
+    engine = create_engine("sqlite:///:memory:")
+    User.__table__.create(engine)
+    GuessUserGame.__table__.create(engine)
+    GuessUserAnswer.__table__.create(engine)
+    Session = sessionmaker(engine)
+
+    class _AsyncSessionShim:
+        def __init__(self, sync_sess):
+            self._s = sync_sess
+
+        async def execute(self, stmt):
+            return self._s.execute(stmt)
+
+    with Session() as sync_session:
+        sync_session.add(User(id=1, email="p@example.com", firebase_uid="u1"))
+        sync_session.add_all([
+            GuessUserGame(
+                id=1, user_id=1, game_kind="showdown", day_pt=date(2025, 11, 14),
+                cards_count=1, score=10,
+            ),
+            GuessUserGame(
+                id=2, user_id=1, game_kind="daily", day_pt=date(2025, 11, 15),
+                cards_count=1, score=10,
+            ),
+            GuessUserGame(
+                id=3, user_id=1, game_kind="showdown", day_pt=date(2025, 11, 15),
+                cards_count=1, score=10,
+            ),
+            GuessUserGame(
+                id=4, user_id=1, game_kind="showdown", day_pt=date(2025, 11, 15),
+                cards_count=1, score=10,
+            ),
+        ])
+        sync_session.add_all([
+            GuessUserAnswer(
+                id=10, game_id=1, user_id=1, game_kind="showdown", day_pt=date(2025, 11, 14),
+                card_index=0, card_id="prior-1", card_kind="chance", topic="sports",
+                categories_snapshot=[], guess_value=50, answer_value=55, abs_error=5,
+                answered_at=datetime(2025, 11, 14, 18, 0, tzinfo=timezone.utc),
+            ),
+            GuessUserAnswer(
+                id=20, game_id=2, user_id=1, game_kind="daily", day_pt=date(2025, 11, 15),
+                card_index=0, card_id="daily-1", card_kind="chance", topic="politics",
+                categories_snapshot=[], guess_value=50, answer_value=60, abs_error=10,
+                answered_at=datetime(2025, 11, 15, 10, 0, tzinfo=timezone.utc),
+            ),
+            # Same timestamp as daily-1, higher id -> MUST be excluded too!
+            GuessUserAnswer(
+                id=25, game_id=3, user_id=1, game_kind="showdown", day_pt=date(2025, 11, 15),
+                card_index=0, card_id="same-ts-later-1", card_kind="chance", topic="sports",
+                categories_snapshot=[], guess_value=50, answer_value=52, abs_error=2,
+                answered_at=datetime(2025, 11, 15, 10, 0, tzinfo=timezone.utc),
+            ),
+            GuessUserAnswer(
+                id=30, game_id=4, user_id=1, game_kind="showdown", day_pt=date(2025, 11, 15),
+                card_index=0, card_id="later-1", card_kind="chance", topic="weather",
+                categories_snapshot=[], guess_value=50, answer_value=56, abs_error=6,
+                answered_at=datetime(2025, 11, 15, 15, 0, tzinfo=timezone.utc),
+            ),
+        ])
+        sync_session.commit()
+        shim = _AsyncSessionShim(sync_session)
+
+        # Without exclude_day: all 4 answers returned (newest first)
+        all_rows = await load_answers(shim, 1)
+        assert [r["card_id"] for r in all_rows] == [
+            "later-1",
+            "same-ts-later-1",
+            "daily-1",
+            "prior-1",
+        ]
+
+        # With exclude_day=2025-11-15: the Daily, same-second save, AND later Showdown are ALL excluded!
+        pre_daily_rows = await load_answers(shim, 1, exclude_day=date(2025, 11, 15))
+        assert [r["card_id"] for r in pre_daily_rows] == ["prior-1"]
+        expected_profile = build_skill_profile(pre_daily_rows)
+        assert expected_profile["total_picks"] == 1
+        assert expected_profile["overall"]["slider"]["misses"] == [5]
+
+        # Saving an even later 10-card Showdown must leave exclude_day=2025-11-15 profile identical.
+        sync_session.add(
+            GuessUserGame(
+                id=5, user_id=1, game_kind="showdown", day_pt=date(2025, 11, 15),
+                cards_count=10, score=80,
+            )
+        )
+        sync_session.add_all([
+            GuessUserAnswer(
+                id=40 + i, game_id=5, user_id=1, game_kind="showdown", day_pt=date(2025, 11, 15),
+                card_index=i, card_id=f"post-sd-{i}", card_kind="chance", topic="sports",
+                categories_snapshot=[], guess_value=50, answer_value=57, abs_error=7,
+                answered_at=datetime(2025, 11, 15, 19, 0, i, tzinfo=timezone.utc),
+            )
+            for i in range(10)
+        ])
+        sync_session.commit()
+
+        after_sd_pre_daily_rows = await load_answers(shim, 1, exclude_day=date(2025, 11, 15))
+        assert [r["card_id"] for r in after_sd_pre_daily_rows] == ["prior-1"]
+        assert build_skill_profile(after_sd_pre_daily_rows) == expected_profile
+
+        # Unfiltered query sees the newly saved Showdown (14 answers total).
+        assert len(await load_answers(shim, 1)) == 14
+
+        # Unplayed future day: no cutoff, so all 14 completed answers are visible.
+        unplayed_rows = await load_answers(shim, 1, exclude_day=date(2025, 11, 16))
+        assert len(unplayed_rows) == 14
+
+    engine.dispose()

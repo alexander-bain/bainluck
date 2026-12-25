@@ -23,7 +23,7 @@ const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
  * - Never returns a previous account's profile after a `uid` switch.
  */
 export function useGuessSkillProfile(
-  options: { excludeDay?: string | null } = {},
+  options: { excludeDay?: string | null; refreshKey?: string | number | null } = {},
 ): GuessSkillProfile | null {
   const auth = useOptionalAuthContext();
   const uid = auth?.isAuthenticated ? (auth.user?.uid ?? null) : null;
@@ -34,6 +34,7 @@ export function useGuessSkillProfile(
 
   const excludeDay =
     options.excludeDay && ISO_DAY_RE.test(options.excludeDay) ? options.excludeDay : null;
+  const refreshKey = options.refreshKey ?? null;
   const scopeKey = signedIn && uid ? `${uid}:${excludeDay ?? ""}` : null;
 
   const [state, setState] = useState<{ scopeKey: string; profile: GuessSkillProfile | null } | null>(null);
@@ -66,7 +67,7 @@ export function useGuessSkillProfile(
       live = false;
       stop.abort();
     };
-  }, [signedIn, uid, scopeKey, excludeDay]);
+  }, [signedIn, uid, scopeKey, excludeDay, refreshKey]);
 
   if (!scopeKey || !state || state.scopeKey !== scopeKey) return null;
   return state.profile;

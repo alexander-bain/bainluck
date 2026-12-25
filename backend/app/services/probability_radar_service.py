@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, date, datetime
 from typing import Any, TypeVar
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
@@ -156,14 +156,32 @@ async def load_answers(
         GuessUserAnswer.card_id,
     ).where(GuessUserAnswer.user_id == user_id)
     if exclude_day is not None:
-        # Exclude a Daily edition's own saved answers so its pre-game skill profile
-        # stays immutable across save, stats refresh, and reopen (#16694).
-        stmt = stmt.where(
-            ~(
-                (GuessUserAnswer.game_kind == "daily")
-                & (GuessUserAnswer.day_pt == exclude_day)
+        # Cut off at the first saved answer of that Daily edition so both the
+        # edition itself AND any later Showdown/Rodeo/Daily played afterward are
+        # excluded — keeping the saved edition's chart permanently stable (#16694).
+        cutoff = (
+            await db.execute(
+                select(GuessUserAnswer.answered_at, GuessUserAnswer.id)
+                .where(
+                    GuessUserAnswer.user_id == user_id,
+                    GuessUserAnswer.game_kind == "daily",
+                    GuessUserAnswer.day_pt == exclude_day,
+                )
+                .order_by(GuessUserAnswer.answered_at.asc(), GuessUserAnswer.id.asc())
+                .limit(1)
             )
-        )
+        ).first()
+        if cutoff is not None:
+            cutoff_at, cutoff_id = cutoff
+            stmt = stmt.where(
+                or_(
+                    GuessUserAnswer.answered_at < cutoff_at,
+                    and_(
+                        GuessUserAnswer.answered_at == cutoff_at,
+                        GuessUserAnswer.id < cutoff_id,
+                    ),
+                )
+            )
     rows = (
         await db.execute(
             stmt.order_by(GuessUserAnswer.answered_at.desc(), GuessUserAnswer.id.desc())

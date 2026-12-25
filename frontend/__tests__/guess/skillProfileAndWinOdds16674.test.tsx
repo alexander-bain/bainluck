@@ -14,6 +14,23 @@ jest.mock("@/hooks", () => ({
   useEngagementTime: jest.fn(),
 }));
 
+const mockRodeoCards = Array.from({ length: 24 }, (_, idx) => ({
+  id: `srv-demo-16674-${idx + 1}`,
+  topic: "Weather",
+  prompt: `Sample forecast ${idx + 1}: will Station ${idx + 1} hit 50%?`,
+  sub: "Synthetic card for consecutive-round test",
+  answer: 50,
+}));
+
+jest.mock("@/lib/guess/rodeoServed", () => ({
+  useRodeoDeck: () => ({
+    ready: true,
+    cards: mockRodeoCards,
+    readLabel: "Nov 15, 2024",
+    served: true,
+  }),
+}));
+
 const mockAuthState: {
   current: { isAuthenticated: boolean; isLoading: boolean; user: { uid: string }; getToken: () => Promise<string> } | null;
 } = { current: null };
@@ -24,6 +41,7 @@ jest.mock("@/components/AuthProvider", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
+import ShowdownPage from "@/app/guess/showdown/page";
 import { fullGuess, seeded } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer } from "@/lib/guess/storage";
@@ -793,5 +811,291 @@ describe("mounted ChanceGame board and chart agreement with skill profile (#1669
     });
     await flush();
     expect(skillUrls.length).toBe(1);
+  });
+
+  it("refreshes Showdown skill profile after a confirmed save and updates deal 2 Card 1 & Before card 1 odds even if the refresh resolves mid-deal (#16694)", async () => {
+    const emptyProfile = makeProfile({ total_picks: 0 });
+    const sharpAfterSave = makeProfile({
+      total_picks: 10,
+      overall: {
+        two: { picks: 0, hits: 0 },
+        four: { picks: 0, hits: 0 },
+        slider: { picks: 10, within_10: 10, misses: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1] },
+      },
+      topics: {
+        weather: {
+          label: "Weather",
+          two: { picks: 0, hits: 0 },
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 10, within_10: 10, misses: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1] },
+        },
+      },
+    });
+
+    let skillFetchCount = 0;
+    let gameSaved = false;
+    let resolveDelayedSkill: (() => void) | null = null;
+    const holdSecondSkill = new Promise<void>((resolve) => {
+      resolveDelayedSkill = resolve;
+    });
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/radar/skill")) {
+        skillFetchCount += 1;
+        if (skillFetchCount >= 2 && gameSaved) {
+          await holdSecondSkill;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => sharpAfterSave,
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => emptyProfile,
+        } as unknown as Response;
+      }
+      if (url.includes("/api/guess/me/games") && (init?.method ?? "GET").toUpperCase() === "POST") {
+        gameSaved = true;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: "created", game: { id: 901, game_kind: "showdown", score: 100 } }),
+        } as unknown as Response;
+      }
+      if (url.includes("/api/guess/me/games")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ games: [], daily_streak: 0 }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ entries: [] }),
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const readBoardPlayerPct = (): number => {
+      const rows = Array.from(host.querySelectorAll('[data-testid="showdown-board"] tbody tr'));
+      const playerRow = rows.find((r) => r.textContent?.includes("Player 1"));
+      const m = playerRow?.textContent?.match(/(\d+)%/);
+      return m ? Number(m[1]) : -1;
+    };
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ShowdownPage />);
+    });
+    await flush();
+    expect(skillFetchCount).toBe(1);
+
+    // Switch to solo vs Pure Luck and start Deal 1 with 0 history
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-remove"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-start"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="showdown-personal-hit-chance"]')).toBeNull();
+
+    // Play all 10 cards through reveal -> next -> final
+    for (let i = 0; i < 10; i += 1) {
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-show"]') as HTMLButtonElement).click();
+      });
+      await flush(2);
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-next"]') as HTMLButtonElement).click();
+      });
+      await flush(3);
+    }
+
+    // Round 1 save succeeded and triggered the 2nd /api/radar/skill fetch (still in flight!)
+    expect(gameSaved).toBe(true);
+    expect(skillFetchCount).toBe(2);
+
+    // Player clicks "Same players, ten new cards" BEFORE the 2nd /api/radar/skill resolves
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-again"]') as HTMLButtonElement).click();
+    });
+    await flush(3);
+    expect(host.querySelector('[data-testid="showdown-personal-hit-chance"]')).toBeNull();
+    const beforeRefreshPct = readBoardPlayerPct();
+    expect(beforeRefreshPct).toBeGreaterThan(0);
+
+    // Now the in-flight post-save /api/radar/skill resolves while sitting on Card 1 of Deal 2!
+    await act(async () => {
+      resolveDelayedSkill?.();
+    });
+    await flush(8);
+
+    const readout = host.querySelector('[data-testid="showdown-personal-hit-chance"]');
+    expect(readout).not.toBeNull();
+    expect(readout?.textContent).not.toContain("NaN");
+    const afterRefreshPct = readBoardPlayerPct();
+    // With sharp misses of [1..1] vs Pure Luck, "Before card 1" win chance jumps strictly above baseline!
+    expect(afterRefreshPct).toBeGreaterThan(beforeRefreshPct);
+    expect(afterRefreshPct).toBeGreaterThanOrEqual(95);
+  });
+
+  it("keeps an earlier Daily edition chart immutable after a later Showdown via exclude_day (#16694)", async () => {
+    const emptyProfile = makeProfile({ total_picks: 0 });
+    const laterShowdownProfile = makeProfile({
+      total_picks: 10,
+      overall: {
+        two: { picks: 0, hits: 0 },
+        four: { picks: 0, hits: 0 },
+        slider: { picks: 10, within_10: 10, misses: [6, 7, 8, 6, 7, 8, 6, 7, 8, 6] },
+      },
+      topics: {
+        sports: {
+          label: "Sports",
+          two: { picks: 0, hits: 0 },
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 10, within_10: 10, misses: [6, 7, 8, 6, 7, 8, 6, 7, 8, 6] },
+        },
+      },
+    });
+
+    const pack: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "ex2" };
+    const skillUrls: string[] = [];
+    let showdownSavedLater = false;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/radar/skill")) {
+        skillUrls.push(url);
+        // Simulate backend (answered_at, id) cutoff: exclude_day=2025-11-15 hides both
+        // the Daily and any later Showdown, while unfiltered returns the later Showdown.
+        const payload =
+          url.includes("exclude_day=2025-11-15") || !showdownSavedLater
+            ? emptyProfile
+            : laterShowdownProfile;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => payload,
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ entries: [] }),
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    const readResultsCardPct = (svg: Element | null, cardNum: number): string | null => {
+      const texts = Array.from(svg?.querySelectorAll("text") ?? []).map((t) => t.textContent?.trim() ?? "");
+      const titleHit = texts.find((t) => t.startsWith("You ") && t.includes("%"));
+      if (titleHit) {
+        const m = titleHit.match(/(\d+)%/);
+        return m ? m[1] : null;
+      }
+      return svg?.querySelector(`[data-card="${cardNum}"]`)?.getAttribute("data-pct") ?? null;
+    };
+
+    // Play Daily card 0 -> 14 and check saved results chart
+    saveBetCheckAnswer("no");
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />);
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    // Verify math sensitivity: a 10-card Showdown profile WOULD move card 10's odds if leaked.
+    const tiedGuesses = pack.cards.map((c, idx) => (idx < 10 ? fullGuess(c) : null));
+    const baseAt10 = winChances(pack, [makeEntry("You", tiedGuesses), makeEntry("Pure Luck", tiedGuesses, "house")], 10, [emptyProfile, null]);
+    const leakedAt10 = winChances(pack, [makeEntry("You", tiedGuesses), makeEntry("Pure Luck", tiedGuesses, "house")], 10, [laterShowdownProfile, null]);
+    expect(Math.abs(leakedAt10[0] - baseAt10[0])).toBeGreaterThan(0.1);
+
+    for (let i = 0; i < pack.cards.length; i += 1) {
+      const card = pack.cards[i];
+      if (card.kind === "chance") {
+        const slider = host.querySelector('input[type="range"]') as HTMLInputElement | null;
+        if (slider) {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+          await act(async () => {
+            setter?.call(slider, String(fullGuess(card)));
+            slider.dispatchEvent(new Event("input", { bubbles: true }));
+            slider.dispatchEvent(new Event("change", { bubbles: true }));
+          });
+        }
+      } else {
+        const btn = host.querySelector(`[data-testid="tap-${fullGuess(card)}"]`) as HTMLButtonElement | null;
+        if (btn) {
+          await act(async () => {
+            btn.click();
+          });
+        }
+      }
+      await act(async () => {
+        (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+      });
+      await flush(2);
+      const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+      if (nextBtn) {
+        await act(async () => {
+          nextBtn.click();
+        });
+        await flush(2);
+      }
+      const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
+      if (roundBtn) {
+        await act(async () => {
+          roundBtn.click();
+        });
+        await flush(2);
+      }
+    }
+    await flush(4);
+    const detailsBtn1 = host.querySelector('[data-testid="results-more-details-toggle"]') as HTMLButtonElement | null;
+    expect(detailsBtn1).not.toBeNull();
+    await act(async () => {
+      detailsBtn1!.click();
+    });
+    await flush(2);
+    const svgBefore = host.querySelector('svg[aria-label="Chance of winning, card by card"]');
+    expect(svgBefore).not.toBeNull();
+    const beforeSummary = svgBefore!.textContent ?? "";
+    expect(beforeSummary.length).toBeGreaterThan(0);
+    const beforePct = readResultsCardPct(svgBefore, 10);
+
+    // Save a subsequent 10-card solo Showdown the same day, then reopen the Daily results
+    showdownSavedLater = true;
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={false} />);
+    });
+    await flush(6);
+    const detailsBtn2 = host.querySelector('[data-testid="results-more-details-toggle"]') as HTMLButtonElement | null;
+    expect(detailsBtn2).not.toBeNull();
+    await act(async () => {
+      detailsBtn2!.click();
+    });
+    await flush(2);
+    const svgAfter = host.querySelector('svg[aria-label="Chance of winning, card by card"]');
+    expect(svgAfter).not.toBeNull();
+    const afterSummary = svgAfter!.textContent ?? "";
+    const afterPct = readResultsCardPct(svgAfter, 10);
+
+    expect(skillUrls.length).toBeGreaterThanOrEqual(2);
+    expect(skillUrls.every((u) => u.includes("exclude_day=2025-11-15"))).toBe(true);
+    expect(afterPct).toBe(beforePct);
+    expect(afterSummary).toBe(beforeSummary);
   });
 });
