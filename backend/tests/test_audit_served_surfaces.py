@@ -296,6 +296,119 @@ def test_a_player_line_against_the_box_score(line_row, verdict):
     assert sr.judge_prop(line_row, BOX) == verdict
 
 
+@pytest.mark.parametrize(
+    "limit, kind, yes_wins",
+    [
+        (24, "count_at_least", True),
+        (25, "count_at_least", True),  # exactly the number: "25+" is reached
+        (26, "count_at_least", False),
+        (24, None, True),
+        (25, None, False),  # exactly the number: "more than 25" is not
+        (26, None, False),
+    ],
+)
+def test_no_is_judged_as_the_opposite_of_yes(limit, kind, yes_wins):
+    """#14078: a right No was called wrong at, above and below the number."""
+    for said, answer in (
+        ("Yes", yes_wins),
+        ("No", not yes_wins),
+        (" no ", not yes_wins),
+    ):
+        assert sr.judge_prop(prop(said, limit, answer, kind=kind), BOX) == "right"
+        assert sr.judge_prop(prop(said, limit, not answer, kind=kind), BOX) == "wrong"
+    assert sr.judge_prop(prop("No", limit, None, kind=kind), BOX) == "left open"
+
+
+def test_an_under_does_not_win_on_the_number_itself():
+    assert sr.judge_prop(prop("Under", 25, False, kind=None), BOX) == "right"
+    assert sr.judge_prop(prop("Over", 25, False, kind=None), BOX) == "right"
+
+
+@pytest.mark.parametrize("name", ["Noah Vale: 25+", "Underwood: 25+", "Nolan Reyes"])
+def test_a_player_whose_name_begins_like_a_side_is_not_one(name):
+    assert sr.judge_prop(prop(name, 25, True), BOX) == "right"
+
+
+def judged(verdict, *, game=1, market=1, player="a", count="points", reaches=5):
+    row = {
+        "game": game,
+        "market": market,
+        "player": player,
+        "count": count,
+        "reaches": reaches,
+    }
+    return row, verdict
+
+
+@pytest.mark.parametrize("verdict", ["left open", "right", "wrong"])
+@pytest.mark.parametrize("with_both_sides, sides", [(0, 35), (16, 51), (35, 70)])
+def test_the_second_side_of_a_market_is_not_a_second_line(
+    verdict, with_both_sides, sides
+):
+    """Five games of seven three-pointer lines: Over alone, then Under for some, then for all."""
+    overs = [judged(verdict, game=n // 7, market=n, player=f"p{n}") for n in range(35)]
+    counted = sr.count_props(overs + overs[:with_both_sides])
+    key = verdict.replace(" ", "_")
+    assert (counted["sides"][key], counted["markets"][key], counted["lines"][key]) == (
+        sides,
+        35,
+        35,
+    )
+    assert len(counted["wrong_sides"]) == (sides if verdict == "wrong" else 0)
+    assert len(counted["left_open_sides"]) == (sides if verdict == "left open" else 0)
+
+
+def test_a_board_is_one_market_and_two_sources_can_share_a_line():
+    board = [
+        judged("right", market=1, player=who, reaches=n)
+        for who in "ab"
+        for n in (5, 10)
+    ]
+    other_source = [judged("right", market=2, player="a", reaches=5)]
+    another_game = [judged("right", game=2, market=3, player="a", reaches=5)]
+    counted = sr.count_props(board + other_source + another_game)
+    assert {unit: counted[unit]["right"] for unit in ("sides", "markets", "lines")} == {
+        "sides": 6,
+        "markets": 3,
+        "lines": 5,
+    }
+
+
+@pytest.mark.parametrize(
+    "limit, kind, reaches",
+    [
+        (5, "count_at_least", 5),
+        (4.5, "count_at_least", 5),
+        (4.5, None, 5),
+        (5, None, 6),
+        (None, None, None),
+    ],
+)
+def test_five_or_more_and_over_four_and_a_half_reach_the_same_number(
+    limit, kind, reaches
+):
+    assert sr._reaches(prop("Over", limit, True, kind=kind)) == reaches
+
+
+def test_a_line_that_names_nobody_is_told_apart_by_its_market():
+    unnamed = [
+        judged("not checked", market=n, player="", count=None) for n in (1, 1, 2)
+    ]
+    assert sr.count_props(unnamed)["lines"]["not_checked"] == 2
+
+
+def test_a_line_is_counted_once_under_its_worst_side():
+    order = ["wrong", "left open", "right", "not checked"]
+    for worst in range(4):
+        for rows in (order[worst:], order[worst:][::-1]):
+            counted = sr.count_props([judged(verdict) for verdict in rows])
+            for unit in ("markets", "lines"):
+                assert counted[unit] == {
+                    verdict.replace(" ", "_"): int(verdict == order[worst])
+                    for verdict in order
+                }
+
+
 def test_the_whole_reading_counts_what_was_saved(tmp_path):
     def save(name, record, at=SEEN):
         record = {"at": sr.when(at), **record}
@@ -385,16 +498,22 @@ def test_the_whole_reading_counts_what_was_saved(tmp_path):
         "not_judged": [9],
         "minutes_after_the_venue": {"middle": -1.0, "worst": -1.0},
     }
+    over = {
+        "game": 7,
+        "market": 5,
+        "player": "renee apple smith",
+        "count": "points",
+        "reaches": 25,
+        "side": "Over",
+    }
+    one_line = {"wrong": 1, "left_open": 0, "right": 0, "not_checked": 0}
     assert reading["player_lines"] == {
         "games": 1,
-        "right": 0,
-        "wrong": 1,
-        "left_open": 1,
-        "not_checked": 0,
-        "wrong_lines": [{"game": 7, "market": 5, "count": "points", "line": "Over"}],
-        "left_open_lines": [
-            {"game": 7, "market": 5, "count": "points", "line": "Over"}
-        ],
+        "sides": {**one_line, "left_open": 1},
+        "markets": one_line,
+        "lines": one_line,
+        "wrong_sides": [over],
+        "left_open_sides": [over],
     }
     assert reading["live"] == {
         "checks": 2,
@@ -470,7 +589,8 @@ def test_what_is_collected_can_be_judged(tmp_path):
     assert reading["cards"]["read"] == reading["cards"]["same"] == 1
     assert reading["whole_lines"]["from_the_start"] == 1
     assert reading["finished_games"]["read"] == reading["finished_games"]["right"] == 1
-    assert reading["player_lines"]["games"] == reading["player_lines"]["right"] == 1
+    player_lines = reading["player_lines"]
+    assert player_lines["games"] == player_lines["lines"]["right"] == 1
     assert (reading["live"]["checks"], reading["live"]["games"]) == (2, 1)
     assert not any("/futures/23" in path for path in asked), "only the first two cards"
 
