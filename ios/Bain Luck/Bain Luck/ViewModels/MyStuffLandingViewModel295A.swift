@@ -182,14 +182,13 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         var events: [(event: FeedEventData, awayVerified: Bool)] = []
         var markets: [MyStuffMarketItem295A] = []
         var didFail: Bool = false
+        /// A league's games and its playoff grid are two reads, and one can fail alone (#16704).
+        /// Nil for a subject with one read, where `didFail` speaks for both.
+        var gamesWereRead: Bool?
+        var marketsWereRead: Bool?
 
-        /// What this read couldn't bring, from the last one that could (#16704).
-        func filled(from last: HydratedSubjectPack) -> HydratedSubjectPack {
-            var whole = self
-            if events.isEmpty { whole.events = last.events }
-            if markets.isEmpty { whole.markets = last.markets }
-            return whole
-        }
+        var hasItsGames: Bool { gamesWereRead ?? !didFail }
+        var hasItsMarkets: Bool { marketsWereRead ?? !didFail }
     }
 
     typealias SubjectHydrator = @Sendable ([FollowedSubject295A]) async -> [HydratedSubjectPack]
@@ -223,9 +222,11 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     private let coldOpenSettleWindow: TimeInterval
     private var hasRotatedSession = false
     private var refreshGeneration: Int = 0
-    /// Followed leagues' games as they were last read fresh, and what each followed subject last gave (#16704).
+    /// Followed leagues' games as they were last read fresh (#16704).
     private var freshLeagueGames: [Int: (game: FeedEventData, readAt: Date)] = [:]
-    private var lastGoodPacks: [String: (pack: HydratedSubjectPack, readAt: Date)] = [:]
+    /// What each followed subject last gave: its games and its markets, each with the time of its own read.
+    private var lastGames: [String: (pack: HydratedSubjectPack, readAt: Date)] = [:]
+    private var lastMarkets: [String: (pack: HydratedSubjectPack, readAt: Date)] = [:]
     private var hasTopStripForNextRebuild = false
     private var hasChecklistBannerForNextRebuild = false
 
@@ -1176,14 +1177,21 @@ final class MyStuffLandingViewModel295A: ObservableObject {
 
         guard !Task.isCancelled, generation == refreshGeneration else { return }
 
-        // #16704: a followed subject that couldn't be read keeps what it last gave, for a few minutes.
+        // #16704: a followed subject keeps what a failed read couldn't bring, for a few minutes.
         let readAt = now()
         var keptPacks: [Int: HydratedSubjectPack] = [:]
         for idx in subjectsToHydrate.indices {
-            guard let pack = completedPacks[idx], pack.didFail,
-                  let last = lastGoodPacks[subjectsToHydrate[idx].id],
-                  readAt.timeIntervalSince(last.readAt) < Self.leagueAnswerMaxAge else { continue }
-            keptPacks[idx] = pack.filled(from: last.pack)
+            guard var pack = completedPacks[idx], !pack.hasItsGames || !pack.hasItsMarkets else { continue }
+            let id = subjectsToHydrate[idx].id
+            if !pack.hasItsGames, let last = lastGames[id],
+               readAt.timeIntervalSince(last.readAt) < Self.leagueAnswerMaxAge {
+                pack.events = last.pack.events
+            }
+            if !pack.hasItsMarkets, let last = lastMarkets[id],
+               readAt.timeIntervalSince(last.readAt) < Self.leagueAnswerMaxAge {
+                pack.markets = last.pack.markets
+            }
+            keptPacks[idx] = pack
         }
         // A league's games come from a copy, so they are read again as they stand now: all of them when
         // the reader asked, the live ones on a background refresh. The first draw doesn't wait for this.
@@ -1220,12 +1228,10 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         )
         let newFollowedSectionsEmpty = !finalPartition.hasFollowedContent
         for idx in subjectsToHydrate.indices {
-            if let kept = keptPacks[idx] {
-                finalAcc.mergePack(kept)
-                lastGoodPacks[subjectsToHydrate[idx].id]?.pack = kept
-            } else if let pack = completedPacks[idx], !pack.didFail {
-                lastGoodPacks[subjectsToHydrate[idx].id] = (pack, readAt)
-            }
+            guard let pack = completedPacks[idx] else { continue }
+            if pack.hasItsGames { lastGames[subjectsToHydrate[idx].id] = (pack, readAt) }
+            if pack.hasItsMarkets { lastMarkets[subjectsToHydrate[idx].id] = (pack, readAt) }
+            if let kept = keptPacks[idx] { finalAcc.mergePack(kept) }
         }
         if !keptPacks.isEmpty, !newFollowedSectionsEmpty {
             finalPartition = Self.buildPartitionedSections(
@@ -1751,6 +1757,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
 
         if (marketsFailed || gridFailed), !Task.isCancelled {
             pack.didFail = true
+            pack.gamesWereRead = !marketsFailed
+            pack.marketsWereRead = !gridFailed
         }
         return pack
     }

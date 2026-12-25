@@ -46,8 +46,14 @@ describe("a followed league's games on My Stuff (#16704)", () => {
 
   it("stay up when the league can't be read, for as long and no longer", () => {
     expect(model).toMatch(
-      /readAt\.timeIntervalSince\(last\.readAt\) < Self\.leagueAnswerMaxAge else \{ continue \}\s*keptPacks\[idx\] = pack\.filled\(from: last\.pack\)/
+      /if !pack\.hasItsGames, let last = lastGames\[id\],\s*readAt\.timeIntervalSince\(last\.readAt\) < Self\.leagueAnswerMaxAge \{\s*pack\.events = last\.pack\.events/
     );
-    expect(model).toMatch(/if let kept = keptPacks\[idx\] \{\s*finalAcc\.mergePack\(kept\)/);
+    expect(model).toMatch(/if let kept = keptPacks\[idx\] \{ finalAcc\.mergePack\(kept\) \}/);
+  });
+
+  it("are remembered from the read that brought them, whatever the playoff grid did", () => {
+    expect(model).toMatch(/pack\.gamesWereRead = !marketsFailed\s*pack\.marketsWereRead = !gridFailed/);
+    expect(model).toContain("if pack.hasItsGames { lastGames[subjectsToHydrate[idx].id] = (pack, readAt) }");
+    expect(model).toContain("if pack.hasItsMarkets { lastMarkets[subjectsToHydrate[idx].id] = (pack, readAt) }");
   });
 });

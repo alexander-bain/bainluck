@@ -8,14 +8,13 @@ import XCTest
 /// and a read that fails leaves the last good card up.
 @MainActor
 final class AFollowedLeaguesGamesFollowAPull16704Tests: XCTestCase {
-    private typealias Pack = MyStuffLandingViewModel295A.HydratedSubjectPack
-
-    /// The server: a saved answer for each league, and each game as it stands.
+    /// The server: a saved answer for each league, its playoff grid, and each game as it stands.
     private final class Server: @unchecked Sendable {
         private let lock = NSLock()
         private var saved: [String: [FeedItem]] = [:]
         private var games: [Int: FeedItem] = [:]
         private var closed: Set<String> = []
+        private var brokenGrids: Set<String> = []
         private var fresh = true
         private var asked: [[Int]] = []
         private var minutes: Double = 0
@@ -31,8 +30,10 @@ final class AFollowedLeaguesGamesFollowAPull16704Tests: XCTestCase {
         func save(_ league: String, _ items: [FeedItem]) { locked { saved[league] = items } }
         /// A game as it stands from now on.
         func play(_ item: FeedItem) { locked { games[item.event?.id ?? 0] = item } }
-        /// Leagues that can't be read.
+        /// Leagues whose games can't be read.
         func close(_ leagues: Set<String>) { locked { closed = leagues } }
+        /// Leagues whose playoff grid can't be read. The others have none, which is no failure.
+        func breakGrids(of leagues: Set<String>) { locked { brokenGrids = leagues } }
         /// Whether a game can be read fresh.
         func answersFresh(_ next: Bool) { locked { fresh = next } }
         func letMinutesPass(_ more: Double) { locked { minutes += more } }
@@ -41,11 +42,17 @@ final class AFollowedLeaguesGamesFollowAPull16704Tests: XCTestCase {
         /// The games asked for in each fresh read.
         var freshReads: [[Int]] { locked { asked } }
 
-        func page(of league: String) -> Pack {
-            locked {
-                guard !closed.contains(league) else { return Pack(didFail: true) }
-                return Pack(events: (saved[league] ?? []).compactMap { $0.event }.map { ($0, false) })
+        func answer(for league: String) throws -> LeagueMarketsResponse {
+            try locked {
+                guard !closed.contains(league) else { throw URLError(.notConnectedToInternet) }
+                let listed = (saved[league] ?? []).compactMap { $0.event }
+                return LeagueMarketsResponse(sportKey: league, sections: [:], totalMarkets: 0, upcomingGames: listed)
             }
+        }
+
+        func grid(for league: String) throws -> ChampionshipGridResponse {
+            let broken = locked { brokenGrids.contains(league) }
+            throw APIError.httpError(statusCode: broken ? 503 : 404, body: nil)
         }
 
         func read(_ ids: [Int]) throws -> DiscoverPriceCards {
@@ -95,7 +102,13 @@ final class AFollowedLeaguesGamesFollowAPull16704Tests: XCTestCase {
         )
         return MyStuffLandingViewModel295A(
             defaults: try defaults ?? isolatedDefaults(),
-            singleSubjectHydrator: { subject in server.page(of: subject.slug) },
+            singleSubjectHydrator: { subject in
+                await MyStuffLandingViewModel295A.hydrateLeagueSubject(
+                    subject,
+                    fetchMarkets: { _ in try server.answer(for: subject.slug) },
+                    fetchGrid: { _ in try server.grid(for: subject.slug) }
+                )
+            },
             discoverFetcher: { nothing },
             freshGameFetcher: { ids in try server.read(ids) },
             nowProvider: { server.now },
@@ -230,6 +243,52 @@ final class AFollowedLeaguesGamesFollowAPull16704Tests: XCTestCase {
         XCTAssertEqual(score(page), 58, "The league's own answer, with no fresh read to be had")
         XCTAssertNil(score(page, otherLeaguesGame))
         XCTAssertFalse(page.loadFailed)
+    }
+
+    /// A league's games and its playoff grid are two reads. The games stay up whether or not the grid came with them.
+    func testAFailedPlayoffGridDoesNotCostTheGames() async throws {
+        for gridsThatFail in [["nba"], []] as [Set<String>] {
+            let server = Server()
+            server.save("nba", [try game(liveGame, "live", score: 58)])
+            server.save("wnba", [try game(otherLeaguesGame, "live", score: 30)])
+            server.play(try game(liveGame, "live", score: 62))
+            server.play(try game(otherLeaguesGame, "live", score: 33))
+            server.breakGrids(of: gridsThatFail)
+            let page = try myStuff(server)
+            await refresh(page, twoLeagues, pulled: false)
+            XCTAssertEqual(score(page), 58)
+            XCTAssertEqual(score(page, otherLeaguesGame), 30)
+
+            // Three minutes on, that league's games can't be read, and the other league's can.
+            server.close(["nba"])
+            server.letMinutesPass(3)
+            await refresh(page, twoLeagues, pulled: true)
+            XCTAssertEqual(score(page), 62, "Still up, and read fresh")
+            XCTAssertEqual(score(page, otherLeaguesGame), 33)
+
+            // They are as old as the last read that brought them. The failed one didn't make them younger.
+            server.answersFresh(false)
+            server.letMinutesPass(9.5)
+            await refresh(page, twoLeagues, pulled: true)
+            XCTAssertNil(score(page))
+            XCTAssertNotNil(score(page, otherLeaguesGame))
+        }
+    }
+
+    /// "No games" is an answer. A grid that fails beside it doesn't bring the last ones back.
+    func testGamesTheLeagueNoLongerHasGoAway() async throws {
+        let server = Server()
+        server.save("nba", [try game(liveGame, "live", score: 58)])
+        server.save("wnba", [try game(otherLeaguesGame, "live", score: 30)])
+        let page = try myStuff(server)
+        await refresh(page, twoLeagues, pulled: false)
+        XCTAssertEqual(score(page), 58)
+
+        server.save("nba", [])
+        server.breakGrids(of: ["nba"])
+        await refresh(page, twoLeagues, pulled: true)
+        XCTAssertNil(score(page))
+        XCTAssertEqual(score(page, otherLeaguesGame), 30)
     }
 
     /// The same on the screen, by the pull a finger makes.
