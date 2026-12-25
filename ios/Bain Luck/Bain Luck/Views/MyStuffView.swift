@@ -30,6 +30,8 @@ struct MyStuffView: View {
     /// refresh emit its new generation while a stale re-appear cannot double-emit.
     @State private var lastEmittedRenderGenerationId: Int?
     @State private var hasLeftMyStuffTab14337 = false
+    /// The room each pinned game gets, read at launch and when the reader leaves (#16702).
+    @State private var pinnedGameRooms16702 = PinnedGameRoom16702.all()
     @State private var lastAppliedFollowRevision14337: Int = -1
     @State private var leftToBackground14363 = false
     @State private var lastConsumedFeedPublishRevision14363: Int = 0
@@ -342,6 +344,7 @@ struct MyStuffView: View {
                         dailyLabelingStreak14562: dailyLabelingStore14562.dailyStreak,
                         dailyLabelingNextSetLabel14562: dailyLabelingStore14562.nextOpenNonDailyLabel
                     )
+                    .environment(\.pinnedGameRooms16702, pinnedGameRooms16702)
                     .onAppear {
                         let hasStrip = hasTopStripForInitialLock14460
                         if hasLeftMyStuffTab14337 {
@@ -381,6 +384,7 @@ struct MyStuffView: View {
                     .onChange(of: navCoordinator.selectedTab) { oldTab, newTab in
                         if oldTab == .myStuff && newTab != .myStuff {
                             hasLeftMyStuffTab14337 = true
+                            pinnedGameRooms16702 = PinnedGameRoom16702.all()
                         } else if oldTab != .myStuff && newTab == .myStuff {
                             hasLeftMyStuffTab14337 = false
                             handleExplicitReturnToMyStuffTab14337()
@@ -482,6 +486,7 @@ struct MyStuffView: View {
                         switch newPhase {
                         case .background:
                             leftToBackground14363 = true
+                            pinnedGameRooms16702 = PinnedGameRoom16702.all()
                             liveFeedRefreshTask14363?.cancel()
                             liveFeedRefreshTask14363 = nil
                             vm.stopRefresh()

@@ -147,6 +147,33 @@ nonisolated enum MyStuffPinnedSlotLayout14337 {
             }
         }
 
+        // For a game this phone hasn't drawn here before (#16702). Measured with a Draw row, before,
+        // during and after the game, on phones 375 to 440 points wide. Two short names fit in it too.
+        switch dynamicTypeSize {
+        case .xSmall, .small, .medium, .large:
+            return 184
+        case .xLarge:
+            return 187
+        case .xxLarge, .xxxLarge:
+            return 189
+        case .accessibility1:
+            return 334
+        case .accessibility2:
+            return 394
+        case .accessibility3:
+            return 451
+        case .accessibility4:
+            return 603
+        case .accessibility5:
+            return 742
+        @unknown default:
+            return 184
+        }
+    }
+
+    /// The least room a game gets, whatever its card needed last time (`PinnedGameRoom16702`): enough
+    /// for "Couldn't load this pin" and its two buttons at every text size.
+    static func leastGameHeight(for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
         switch dynamicTypeSize {
         case .xSmall, .small, .medium, .large:
             return 132
