@@ -1,0 +1,12 @@
+{
+ "right": 395,
+ "a public item: right": 353,
+ "our own entity: right": 42,
+ "wrong": 5,
+ "a public item: wrong": 5,
+ "rows": 400,
+ "graded": 400,
+ "allowed_wrong": 8,
+ "share_right": 0.9875,
+ "passes": true
+}
