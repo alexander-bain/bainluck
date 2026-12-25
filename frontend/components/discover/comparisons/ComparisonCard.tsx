@@ -38,6 +38,7 @@ type Milestones = Base & {
   columns: string[];
   by_subject: boolean;
   market_ids: string[];
+  field_highs: (number | null)[];
   rows: Podium["rows"];
 };
 type OpeningWeekend = Base & {
@@ -85,9 +86,7 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   if (column) rows.sort((a, b) => b.probabilities[column] - a.probabilities[column]);
 
   // Null keeps a column neutral when the best quote isn't a complete row.
-  const highs = milestones
-    ? columns.map((_, i) => Math.max(...rows.map(row => row.probabilities[i])))
-    : card.field_highs ?? [];
+  const highs = card.field_highs ?? [];
   const outside = highs.flatMap((high, i) =>
     high != null && high > 0 && card.rows.every(row => row.probabilities[i] < high)
       ? [`${label(i)} at ${formatProbabilityPercent(high)}`] : []
@@ -97,7 +96,11 @@ function RankTable({ card }: { card: Podium | Milestones }) {
       milestones ? card.title : top ? "Chance of finishing inside each cutoff" : team ? "Chance of making each team"
         : "Chance of finishing in each position"
     }>
-      {milestones && <caption>Green marks the highest chance among these {card.subject.toLowerCase()}s in each column.</caption>}
+      {milestones && (
+        <caption>{highs.includes(null)
+          ? `Selected ${card.subject.toLowerCase()}s · A column stays neutral when its highest chance is outside this table.`
+          : `Green marks the highest chance among these ${card.subject.toLowerCase()}s in each column.`}</caption>
+      )}
       {outside.length > 0 && (
         <caption>{outside.length === 1 ? "Top chance" : "Top chances"} outside the table · {outside.join(" · ")}</caption>
       )}

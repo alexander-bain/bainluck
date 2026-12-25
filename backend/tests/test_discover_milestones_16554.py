@@ -385,3 +385,40 @@ def test_all_star_selection_and_starter_fields_never_mix_years():
     for o in starter["outcomes"]:
         o["external_id"] = o["external_id"].replace("-31-", "-30-")
     assert not build([roster, starter])
+
+
+def test_never_highlight_runner_up_when_higher_quote_lacks_a_complete_row():
+    a, b = goals()
+    a["outcomes"].append(
+        dict(
+            a["outcomes"][0],
+            id=89,
+            name="LAKE",
+            external_id=a["external_id"] + "-LAKE",
+            current_probability=0.92,
+            current_yes_bid=0.91,
+            current_yes_ask=0.93,
+        )
+    )
+    assert build([a, b])[0]["field_highs"] == [None, 0.35]
+    items = awards()
+    extra = field(
+        5,
+        "KXGRAMMYCOUNT-07FEB30ART5",
+        "How many awards will Artist 5 win at the 72nd Grammy Awards?",
+        0.5,
+    )
+    extra.update(
+        market_type="quantity",
+        category="entertainment",
+        resolution_date=items[0]["resolution_date"],
+    )
+    for n, o in enumerate(extra["outcomes"], 1):
+        o.update(
+            name=f"At least {n}",
+            external_id=f"{extra['external_id']}-{n}",
+            current_probability=0.5 if n > 2 else 0.95,
+            current_yes_bid=0.46 if n > 2 else 0.9,
+            current_yes_ask=0.54 if n > 2 else 1,
+        )
+    assert build([*items, extra])[0]["field_highs"] == [None, 0.64, 0.54]

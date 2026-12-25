@@ -12,7 +12,7 @@ jest.mock("next/link", () => ({
 
 const card: Extract<Comparison, { kind: "milestones" }> = {
   kind: "milestones", source: "kalshi", title: "Example awards", subject: "Artist",
-  section: "Award wins", columns: ["2+", "3+", "4+"], by_subject: true,
+  section: "Award wins", columns: ["2+", "3+", "4+"], by_subject: true, field_highs: [.9, .7, .6],
   expires_at: "2030-02-01T00:00:00Z", oldest_quote: null,
   market_ids: ["75", "30", "42", "36"],
   rows: ["Fir", "Ash", "Pine", "Elm"].map((name, i) => ({
@@ -86,4 +86,12 @@ it("finds a real column label and a subject together", () => {
   expect(host.querySelector("li button")?.textContent).toContain("Ash");
   act(() => host.querySelector<HTMLButtonElement>("li button")!.click());
   expect(choose).toHaveBeenCalledWith(0);
+});
+
+it("does not promote a visible runner-up when the highest chance is missing", () => {
+  act(() => root.render(<ComparisonCard card={{ ...card, field_highs: [.9, null, .6] }} />));
+  sort(1);
+  expect(host.querySelector("caption")?.textContent).toContain("outside this table");
+  expect(host.querySelectorAll('a[aria-label*="highest chance"]')).toHaveLength(2);
+  expect(host.querySelectorAll('td:nth-child(3) a[aria-label*="highest chance"]')).toHaveLength(0);
 });

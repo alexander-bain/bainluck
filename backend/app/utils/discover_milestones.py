@@ -255,7 +255,7 @@ def _fields(items, now):
                     tuple(c[3] for c in columns),
                     cutoff,
                 )
-                yield spec, parents, rows
+                yield spec, parents, rows, [p.values() for p in pools]
 
 
 def _count_spec(m, scope):
@@ -375,7 +375,31 @@ def _counts(items, now):
             legs = [pool.get(col[:-1]) for col in board.columns]
             if all(o and _book(o, now) for o in legs):
                 rows.append((name, legs, m))
-        yield board, [], rows
+        fields = [
+            [
+                o
+                for _, m in group
+                for o in m["outcomes"]
+                if o.get("external_id") == m["external_id"] + "-" + label[:-1]
+            ]
+            for label in board.columns
+        ]
+        yield board, [], rows, fields
+
+
+def _field_highs(entries, fields):
+    # A better quote on an omitted or one-sided row must not promote
+    # the next contender. Never send that unusable price as a highlight.
+    highs = []
+    for i, field in enumerate(fields):
+        best = max(legs[i]["current_probability"] for _, legs, _ in entries)
+        hidden = any(
+            o.get("current_probability") is not None
+            and (probability(o) is None or o["current_probability"] > best)
+            for o in field
+        )
+        highs.append(None if hidden else best)
+    return highs
 
 
 def build_milestones(rows: Iterable[Record], *, as_of: datetime) -> list[dict]:
@@ -402,7 +426,7 @@ def build_milestones(rows: Iterable[Record], *, as_of: datetime) -> list[dict]:
         and all(outcomes[identifier(o)] == 1 for o in m["outcomes"])
     ]
     choices = {}
-    for board, parents, entries in [*_fields(items, now), *_counts(items, now)]:
+    for board, parents, entries, fields in [*_fields(items, now), *_counts(items, now)]:
         if len(entries) < MIN_ROWS:
             continue
         entries.sort(
@@ -437,6 +461,7 @@ def build_milestones(rows: Iterable[Record], *, as_of: datetime) -> list[dict]:
             subject=board.subject,
             columns=list(board.columns),
             by_subject=by_subject,
+            field_highs=_field_highs(entries, fields),
             market_ids=[identifier(m) for m in parents],
             rows=[
                 dict(
