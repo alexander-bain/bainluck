@@ -1,6 +1,7 @@
 /**
  * #16702: a game pinned in My Stuff is never cut to the room kept for it, and
- * that room is what its card needed last time. What the reader sees is tested in
+ * that room is what its card needed last time. The room holds for the whole
+ * visit (#14337), so a taller card is drawn smaller. What the reader sees is tested in
  * `BainLuckTests/APinnedGamesCardIsWhole16702Tests.swift`. Hosted checks compile
  * no Swift, so this guard pins the wiring.
  */
@@ -23,13 +24,17 @@ describe("a game pinned in My Stuff (#16702)", () => {
   const page = read("Views/MyStuffView.swift");
   const card = slice(slot, "case .event(let event):", "case .market(let futures):");
 
-  it("keeps at least its room and is never cut to it", () => {
-    expect(card).toContain("minHeight: slotHeight");
-    expect(card).not.toContain("maxHeight");
+  it("keeps its room for the whole visit, and a taller card is drawn smaller", () => {
+    // Measured at its full size first, then scaled, then given the room.
+    expect(card).toMatch(
+      /\.onAppear \{ measured\(card\.size\.height\) \}\s*\.onChange\(of: card\.size\.height\) \{ _, height in measured\(height\) \}\s*\}\)\s*\.scaleEffect\(MyStuffPinnedSlotLayout14337\.gameScale\(needs: cardNeeds, room: slotHeight\)\)\s*\.frame\(maxWidth: \.infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: \.leading\)/
+    );
   });
 
   it("remembers what its card needed", () => {
-    expect(card.match(/PinnedGameRoom16702\.keep\([\w.]+, for: pin, at: dynamicTypeSize\)/g)).toHaveLength(2);
+    expect(slice(slot, "private func measured(_ height: CGFloat) {", "\n    }")).toMatch(
+      /cardNeeds = height\s*PinnedGameRoom16702\.keep\(height, for: pin, at: dynamicTypeSize\)/
+    );
     expect(slice(slot, "private var slotHeight: CGFloat {", "\n    }")).toContain(
       "gameRooms[PinnedGameRoom16702.name(pin, dynamicTypeSize)]"
     );

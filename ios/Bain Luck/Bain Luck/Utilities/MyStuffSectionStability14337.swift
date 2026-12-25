@@ -149,6 +149,7 @@ nonisolated enum MyStuffPinnedSlotLayout14337 {
 
         // For a game this phone hasn't drawn here before (#16702). Measured with a Draw row, before,
         // during and after the game, on phones 375 to 440 points wide. Two short names fit in it too.
+        // Long names can need more: see `gameScale`.
         switch dynamicTypeSize {
         case .xSmall, .small, .medium, .large:
             return 184
@@ -169,6 +170,12 @@ nonisolated enum MyStuffPinnedSlotLayout14337 {
         @unknown default:
             return 184
         }
+    }
+
+    /// How large a pinned game's card is drawn. Its room holds for the whole visit, so nothing under
+    /// Pinned moves. A card that needs more is drawn smaller, and is whole (#16702).
+    static func gameScale(needs: CGFloat, room: CGFloat) -> CGFloat {
+        needs > room ? room / needs : 1
     }
 
     /// The least room a game gets, whatever its card needed last time (`PinnedGameRoom16702`): enough

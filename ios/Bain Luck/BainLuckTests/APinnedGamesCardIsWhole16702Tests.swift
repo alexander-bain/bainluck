@@ -6,7 +6,8 @@ import XCTest
 
 /// #16702 — a game pinned in My Stuff was drawn in a box shorter than its card, and the card was cut to it. Two teams
 /// lost the bottom of the home side's row, a soccer game lost that row, and at the largest text sizes half was gone.
-/// Now the card is always whole, and nothing under Pinned moves when it arrives (#14337).
+/// Now the card is always whole, and nothing under Pinned moves when it arrives (#14337). A card taller than its room
+/// is drawn smaller for that visit. The next one has the room it needs.
 @MainActor
 final class APinnedGamesCardIsWhole16702Tests: XCTestCase {
     private struct Game {
@@ -161,22 +162,16 @@ final class APinnedGamesCardIsWhole16702Tests: XCTestCase {
 
     // MARK: - Tests
 
-    func testTheCardIsWholeAndNothingUnderItMoves() async throws {
-        let short = try shortNames()
-        let games = try short + longNames()
+    func testNothingUnderAPinnedGameMovesAndTheNextVisitHasItsRoom() async throws {
+        let games = try shortNames() + longNames()
         let someSizes: [DynamicTypeSize] = [.large, .xxxLarge, .accessibility1, .accessibility5]
         for page in [390, 320, 375, 440] as [CGFloat] {
             for size in page == 390 ? DynamicTypeSize.allCases : someSizes {
                 let at = "at \(size), \(Int(page)) points wide"
                 let first = try await heights(of: games, page: page, at: size)
                 for game in games {
-                    let needs = try XCTUnwrap(first.card[game.name]), gets = try XCTUnwrap(first.drawn[game.name])
-                    XCTAssertGreaterThanOrEqual(gets + 0.5, needs, "\(game.name) is cut \(at)")
-                }
-                // The first time a game is drawn here, the room holds any with short names.
-                for game in short where page >= 375 {
                     let waiting = try XCTUnwrap(first.waiting[game.name]), gets = try XCTUnwrap(first.drawn[game.name])
-                    XCTAssertEqual(gets, waiting, accuracy: 0.01, "\(game.name) moves the page \(at)")
+                    XCTAssertEqual(gets, waiting, accuracy: 0.01, "\(game.name) moves the page on its first visit \(at)")
                 }
 
                 // The next time My Stuff opens, the room is what the card needed, whatever its names.
@@ -189,6 +184,30 @@ final class APinnedGamesCardIsWhole16702Tests: XCTestCase {
                     XCTAssertEqual(gets, waiting, accuracy: 0.01, "\(game.name) moves the page on the next visit \(at)")
                     XCTAssertEqual(gets, max(needs, least), accuracy: 0.5, "\(game.name) has spare room \(at)")
                 }
+            }
+        }
+    }
+
+    /// The tallest card there is, with no room of its own yet. Cut to its box, it would run over the edges.
+    func testACardTallerThanItsRoomIsDrawnWhole() async throws {
+        let tallest = try XCTUnwrap(longNames().first { $0.name == "long names with a draw over" })
+        for page in [390, 320, 375, 440] as [CGFloat] {
+            for size in [.large, .xxxLarge, .accessibility1, .accessibility5] as [DynamicTypeSize] {
+                let at = "at \(size), \(Int(page)) points wide"
+                let box = slot(.event(tallest.card)).frame(width: page - 32).frame(maxHeight: .infinity, alignment: .top)
+                let window = try open(box, CGRect(x: 0, y: 0, width: page, height: 1_000), at: size)
+                await settle(window)
+                let drawing = try draw(window)
+                close(window)
+                let room = MyStuffPinnedSlotLayout14337.slotHeight(for: pin, dynamicTypeSize: size)
+                let needs = try XCTUnwrap(PinnedGameRoom16702.all()[PinnedGameRoom16702.name(pin, size)])
+                XCTAssertGreaterThan(CGFloat(needs), room, "This card is taller than its room \(at)")
+                // Three to six points inside the box, clear of its line and its round corners, there is only the card's white.
+                for edge in [3..<6, (room - 6)..<(room - 3)] as [Range<CGFloat>] {
+                    let ink = drawing.ink(rows: edge, columns: 40..<(page - 40))
+                    XCTAssertEqual(ink, 0, "The card runs over the \(edge.lowerBound == 3 ? "top" : "bottom") of its box \(at)")
+                }
+                XCTAssertGreaterThan(drawing.ink(rows: 6..<(room - 6), columns: 40..<(page - 40)), 1_000, "The card is drawn \(at)")
             }
         }
     }
@@ -216,12 +235,13 @@ final class APinnedGamesCardIsWhole16702Tests: XCTestCase {
     func testMyStuffHoldsStillAndTheNextVisitFitsTheCard() async throws {
         UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
         defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
-        // Two games this simulator has never drawn here, one with a Draw row.
+        // Two games this simulator has never drawn here. The second one's card is taller than the room for a new game.
         let id = Int.random(in: 20_000_000..<30_000_000)
         let saved = [SavedPin(type: "event", value: id), SavedPin(type: "event", value: id + 1)]
         let cards: [SavedPin: FeedEventData] = [
             saved[0]: try game("basketball_nba", "NBA", "Ridge Foxes", "Harbor Herons", status: "live", hasDraw: false, id: id),
-            saved[1]: try game("soccer_epl", "Premier League", "Ridge United", "Harbor Town", status: "live", hasDraw: true, id: id + 1),
+            saved[1]: try game("soccer_uefa_champs_league", "Champions League", "Wolverstone Wanderers Athletic",
+                               "Blackmoor Rovers Mittelbach", status: "completed", hasDraw: true, id: id + 1),
         ]
         let arrived = Flag()
         let content = SavedPinContentViewModel { pin in
@@ -283,6 +303,7 @@ final class APinnedGamesCardIsWhole16702Tests: XCTestCase {
             return MyStuffPinnedSlotLayout14337.slotHeight(for: pin, dynamicTypeSize: .large) - CGFloat(needed)
         }
         XCTAssertGreaterThan(spare[0], 20, "Two teams need less than the first visit gave them")
+        XCTAssertLessThan(spare[1], -20, "The long names need more")
         XCTAssertEqual(
             try moved("See all on Discover", from: first, to: next), -(spare[0] + spare[1]), accuracy: 0.5,
             "The next visit gives each card what it needs, and no more"
@@ -301,15 +322,27 @@ final class APinnedGamesCardIsWhole16702Tests: XCTestCase {
         let image: CGImage
         let width: Int, height: Int
         let bytes: [UInt8]
+
+        /// How many pixels in these rows and columns, given in points, are anything but white.
+        func ink(rows: Range<CGFloat>, columns: Range<CGFloat>) -> Int {
+            var count = 0
+            for row in Int(rows.lowerBound * 3)..<Int(rows.upperBound * 3) {
+                for column in Int(columns.lowerBound * 3)..<Int(columns.upperBound * 3) {
+                    let start = (row * width + column) * 4
+                    if bytes[start] < 250 || bytes[start + 1] < 250 || bytes[start + 2] < 250 { count += 1 }
+                }
+            }
+            return count
+        }
     }
 
-    private func draw(_ window: UIWindow, picture name: String) throws -> Drawing {
+    private func draw(_ window: UIWindow, picture name: String? = nil) throws -> Drawing {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 3
         let picture = UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
             _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
-        if let dir = ProcessInfo.processInfo.environment["PINNED_GAME_16702_DIR"], !dir.isEmpty {
+        if let name, let dir = ProcessInfo.processInfo.environment["PINNED_GAME_16702_DIR"], !dir.isEmpty {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             try? picture.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("my-stuff-16702-\(name).png"))
         }
