@@ -29,6 +29,8 @@ const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffec
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
+import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
+import { estimatePreAnswerReadout } from "@/lib/guess/skillProfile";
 import BainLuckMark from "@/components/BainLuckMark";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
@@ -2546,6 +2548,9 @@ export default function ChanceGame({
   const [myStatsLoading, setMyStatsLoading] = useState(false);
   const [myStatsError, setMyStatsError] = useState<string | null>(null);
   const myStatsReqRef = useRef(0);
+  const skillProfile = useGuessSkillProfile({
+    refreshKey: myStats ? `${pack.id}:${myStats.days_played}` : null,
+  });
   const refreshAccountStreak = useCallback(async () => {
     if (!auth?.isAuthenticated || !authUserKey) return;
     try {
@@ -3870,7 +3875,17 @@ export default function ChanceGame({
     [visiblePeople],
   );
 
-  const chances = useMemo(() => winChances(pack, board, done), [pack, board, done]);
+  const boardSkills = useMemo(() => {
+    if (!skillProfile || game.here.length > 1) return undefined;
+    return board.map((entry) => {
+      if (entry.from === "house") return null;
+      if (entry.from === "here") return skillProfile;
+      if (entry.entryId !== undefined && ownEntryIdSet.has(entry.entryId)) return skillProfile;
+      return null;
+    });
+  }, [board, game.here.length, ownEntryIdSet, skillProfile]);
+
+  const chances = useMemo(() => winChances(pack, board, done, boardSkills), [pack, board, done, boardSkills]);
 
   const rows: BoardRow[] = useMemo(() => {
     const chanceOf = new Map(board.map((entry, i) => [entry.name, chances[i]]));
@@ -7440,6 +7455,16 @@ export default function ChanceGame({
           {card.context}
         </p>
       )}
+      {!answered &&
+        game.here.length <= 1 &&
+        (() => {
+          const readout = estimatePreAnswerReadout({ kind: card.kind, topic: card.topic }, skillProfile);
+          return readout ? (
+            <p className="mt-1.5 text-xs font-semibold text-text-secondary" data-testid="personal-hit-chance">
+              {readout.line}
+            </p>
+          ) : null;
+        })()}
     </div>
   );
 

@@ -48,6 +48,7 @@ from app.services.llm_request import complete_chat
 from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.tasks.enrich_markets import DISCOVER_LLM_METADATA_KEY
 from app.utils import probability_radar as radar
+from app.utils import guess_skill_profile as skill_profile
 from app.utils.async_llm import run_llm_off_loop
 from app.utils.discover_llm_view import get_cu_v2_profile
 from app.utils.durable_state import DurableEnvelope, generation_for
@@ -459,6 +460,60 @@ async def read_radar(
     return _page(state, counts, can_grade=can_grade, daily_played=daily_played)
 
 
+async def read_skill_profile(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
+    """Read this person's hierarchical game skill profile (#16674).
+
+    Read-only: writes nothing and asks no model. Backfills missing row topics
+    from stored market profiles only when an answer row has a blank topic.
+    """
+    try:
+        answers = await load_answers(db, user_id)
+        missing_topic_rows = [
+            row for row in answers if not str(row.get("topic") or "").strip()
+        ]
+        if missing_topic_rows:
+            refs = radar.played_refs(missing_topic_rows)
+            cards = sorted({num for kind, num in refs if kind == "card"})
+            market_of_card: dict[int, int | None] = {}
+            if cards:
+                rows = (
+                    await db.execute(
+                        select(GuessRodeoCard.id, GuessRodeoCard.market_id).where(
+                            GuessRodeoCard.id.in_(cards)
+                        )
+                    )
+                ).all()
+                market_of_card = {int(card): market for card, market in rows}
+            market_ids: set[int] = set()
+            for row in missing_topic_rows:
+                raw_mid = row.get("market_id")
+                raw_cid = row.get("card_id")
+                mid: int | None = None
+                if isinstance(raw_mid, int) and raw_mid > 0:
+                    mid = raw_mid
+                elif isinstance(raw_cid, int) and raw_cid in market_of_card:
+                    mid = market_of_card[raw_cid]
+                if mid is not None and mid > 0:
+                    market_ids.add(int(mid))
+            topic_by_market = await load_market_topics(db, market_ids)
+            if topic_by_market:
+                for row in missing_topic_rows:
+                    raw_mid = row.get("market_id")
+                    raw_cid = row.get("card_id")
+                    mid = (
+                        raw_mid
+                        if isinstance(raw_mid, int) and raw_mid > 0
+                        else market_of_card.get(raw_cid)
+                        if isinstance(raw_cid, int)
+                        else None
+                    )
+                    if mid is not None and int(mid) in topic_by_market:
+                        row["topic"] = topic_by_market[int(mid)]
+    except Exception as exc:
+        raise RadarUnavailable("skill") from exc
+    return skill_profile.build_skill_profile(answers)
+
+
 async def _counts(
     db: AsyncSession, user_id: int, today: date | None
 ) -> tuple[dict[str, int], bool]:
@@ -645,3 +700,57 @@ async def refresh_radar(
             await db.rollback()
     state, _generation = await load_state(db, user_id)
     return _page(state, counts, can_grade=can_grade, daily_played=daily_played)
+
+
+async def read_skill_profile(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
+    """Read this person's hierarchical game skill profile (#16674).
+
+    Read-only: writes nothing and asks no model. Backfills missing row topics
+    from stored market profiles only when an answer row has a blank topic.
+    """
+    try:
+        answers = await load_answers(db, user_id)
+        missing_topic_rows = [
+            row for row in answers if not str(row.get("topic") or "").strip()
+        ]
+        if missing_topic_rows:
+            refs = radar.played_refs(missing_topic_rows)
+            cards = sorted({num for kind, num in refs if kind == "card"})
+            market_of_card: dict[int, int | None] = {}
+            if cards:
+                rows = (
+                    await db.execute(
+                        select(GuessRodeoCard.id, GuessRodeoCard.market_id).where(
+                            GuessRodeoCard.id.in_(cards)
+                        )
+                    )
+                ).all()
+                market_of_card = {int(card): market for card, market in rows}
+            market_ids: set[int] = set()
+            for row in missing_topic_rows:
+                raw_mid = row.get("market_id")
+                raw_cid = row.get("card_id")
+                mid: int | None = None
+                if isinstance(raw_mid, int) and raw_mid > 0:
+                    mid = raw_mid
+                elif isinstance(raw_cid, int) and raw_cid in market_of_card:
+                    mid = market_of_card[raw_cid]
+                if mid is not None and mid > 0:
+                    market_ids.add(int(mid))
+            topic_by_market = await load_market_topics(db, market_ids)
+            if topic_by_market:
+                for row in missing_topic_rows:
+                    raw_mid = row.get("market_id")
+                    raw_cid = row.get("card_id")
+                    mid = (
+                        raw_mid
+                        if isinstance(raw_mid, int) and raw_mid > 0
+                        else market_of_card.get(raw_cid)
+                        if isinstance(raw_cid, int)
+                        else None
+                    )
+                    if mid is not None and int(mid) in topic_by_market:
+                        row["topic"] = topic_by_market[int(mid)]
+    except Exception as exc:
+        raise RadarUnavailable("skill") from exc
+    return skill_profile.build_skill_profile(answers)

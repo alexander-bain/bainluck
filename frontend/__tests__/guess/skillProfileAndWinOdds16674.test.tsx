@@ -1,0 +1,424 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import { seeded } from "@/lib/guess/engine";
+import { placeChancesByCards, type Seat } from "@/lib/guess/showdown";
+import {
+  buildShrunkDailyPointsPool,
+  buildShrunkShowdownMissPool,
+  estimatePreAnswerReadout,
+  estimateSortProbability,
+  isValidGuessSkillProfile,
+  RADAR_SUBTOPIC_KEYS,
+  RADAR_TOPIC_KEYS,
+  radarSubtopicKey,
+  radarTopicKey,
+  type GuessSkillProfile,
+} from "@/lib/guess/skillProfile";
+import type { GamePack, PackCard, PlayerEntry } from "@/lib/guess/types";
+import { winChances } from "@/lib/guess/winChance";
+
+function makeProfile(overrides: Partial<GuessSkillProfile> = {}): GuessSkillProfile {
+  return {
+    schema_version: "guess-skill/v1",
+    min_picks: 5,
+    total_picks: 0,
+    overall: {
+      two: { picks: 0, hits: 0 },
+      four: { picks: 0, hits: 0 },
+      slider: { picks: 0, within_10: 0, misses: [] },
+    },
+    topics: {},
+    subtopics: {},
+    ...overrides,
+  };
+}
+
+function makePack(cards: PackCard[]): GamePack {
+  return {
+    id: "2026-12-25",
+    code: "XD",
+    asOf: "2026-12-25T12:00:00Z",
+    perRound: 5,
+    steps: [{ name: "Easy", how: "test" }],
+    topics: ["Sports", "Politics"],
+    cards,
+  };
+}
+
+function makeEntry(name: string, guesses: (number | null)[], from: PlayerEntry["from"] = "here"): PlayerEntry {
+  return {
+    name,
+    guesses,
+    ratings: guesses.map(() => 0),
+    good: guesses.map(() => false),
+    times: [],
+    fun: 0,
+    from,
+  };
+}
+
+describe("skillProfile cross-language topic parity (#16674)", () => {
+  it("matches every _TOPIC_KEYS entry in backend/app/utils/probability_radar.py", () => {
+    const pyPath = path.resolve(__dirname, "../../../backend/app/utils/probability_radar.py");
+    const src = fs.readFileSync(pyPath, "utf-8");
+    const block = src.match(/_TOPIC_KEYS:\s*dict\[str,\s*str\]\s*=\s*\{([\s\S]*?)\}/);
+    expect(block).not.toBeNull();
+    const pairs = Array.from(block![1].matchAll(/"([^"]+)":\s*"([^"]+)"/g));
+    expect(pairs.length).toBeGreaterThan(20);
+    for (const [, k, v] of pairs) {
+      expect(RADAR_TOPIC_KEYS[k]).toBe(v);
+      expect(radarTopicKey(k)).toBe(v);
+    }
+    expect(radarTopicKey("totally_unknown_topic")).toBe("odd");
+  });
+
+  it("matches every SUBTOPIC_KEYS entry in backend/app/utils/guess_skill_profile.py", () => {
+    const pyPath = path.resolve(__dirname, "../../../backend/app/utils/guess_skill_profile.py");
+    const src = fs.readFileSync(pyPath, "utf-8");
+    const block = src.match(/SUBTOPIC_KEYS:\s*dict\[str,\s*str\]\s*=\s*\{([\s\S]*?)\}/);
+    expect(block).not.toBeNull();
+    const pairs = Array.from(block![1].matchAll(/"([^"]+)":\s*"([^"]+)"/g));
+    expect(pairs.length).toBeGreaterThan(10);
+    for (const [, k, v] of pairs) {
+      expect(RADAR_SUBTOPIC_KEYS[k]).toBe(v);
+      expect(radarSubtopicKey(k)).toBe(v);
+    }
+    expect(radarSubtopicKey("NBA")).toBeNull();
+  });
+
+  it("validates profile payloads strictly and rejects generic fallbacks", () => {
+    expect(isValidGuessSkillProfile({ entries: [] })).toBe(false);
+    expect(isValidGuessSkillProfile(null)).toBe(false);
+    expect(isValidGuessSkillProfile(makeProfile())).toBe(true);
+    expect(
+      isValidGuessSkillProfile({
+        ...makeProfile(),
+        overall: {
+          two: { picks: 1, hits: 2 }, // hits > picks invalid
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 0, within_10: 0, misses: [] },
+        },
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("anti-leak invariance across all 5 card families (#16674)", () => {
+  const sharpProfile = makeProfile({
+    total_picks: 40,
+    overall: {
+      two: { picks: 15, hits: 12 },
+      four: { picks: 10, hits: 7 },
+      slider: { picks: 15, within_10: 13, misses: [3, 4, 5, 2, 6, 4, 8, 3, 5, 7, 2, 4, 6, 11, 14] },
+    },
+    topics: {
+      world: {
+        label: "World and money",
+        two: { picks: 10, hits: 9 },
+        four: { picks: 6, hits: 5 },
+        slider: { picks: 12, within_10: 11, misses: [2, 3, 4, 3, 5, 2, 4, 3, 6, 2, 1, 12] },
+      },
+    },
+    subtopics: {
+      politics: {
+        label: "Politics",
+        broad_key: "world",
+        two: { picks: 8, hits: 7 },
+        four: { picks: 5, hits: 4 },
+        slider: { picks: 10, within_10: 9, misses: [1, 2, 3, 2, 4, 3, 2, 5, 1, 11] },
+      },
+    },
+  });
+
+  const playedCard: PackCard = {
+    id: "p0",
+    flavor: "side",
+    kind: "side",
+    ours: false,
+    topic: "Sports",
+    emoji: "T",
+    prompt: "Played",
+    short: "Played",
+    context: "",
+    extras: [],
+    answer: 80,
+  };
+
+  it("produces bit-identical winChances & readouts for side, versus, four, leader, and chance answer mutations", () => {
+    // side: 12 vs 88
+    const sideBase = estimatePreAnswerReadout({ kind: "side", topic: "Politics" }, sharpProfile);
+    for (const ans of [12, 88]) {
+      const card: PackCard = { ...playedCard, id: "u1", topic: "Politics", answer: ans };
+      const pack = makePack([playedCard, card]);
+      const pA = makeEntry("A", [1, null]);
+      const pB = makeEntry("B", [0, null], "house");
+      expect(estimatePreAnswerReadout({ kind: card.kind, topic: card.topic }, sharpProfile)).toEqual(sideBase);
+      if (ans === 12) {
+        (globalThis as Record<string, unknown>).__sideRef = winChances(pack, [pA, pB], 1, [sharpProfile, null]);
+      } else {
+        expect(winChances(pack, [pA, pB], 1, [sharpProfile, null])).toEqual(
+          (globalThis as Record<string, unknown>).__sideRef,
+        );
+      }
+    }
+
+    // versus: [80, 20] vs [20, 80]
+    const vsA: PackCard = {
+      id: "u2",
+      flavor: "versus",
+      kind: "versus",
+      ours: false,
+      topic: "Politics",
+      emoji: "P",
+      prompt: "Which?",
+      short: "Which",
+      context: "",
+      options: [
+        { label: "A", short: "A", emoji: "A", percent: 80 },
+        { label: "B", short: "B", emoji: "B", percent: 20 },
+      ],
+    };
+    const vsB: PackCard = {
+      ...vsA,
+      options: [
+        { label: "A", short: "A", emoji: "A", percent: 20 },
+        { label: "B", short: "B", emoji: "B", percent: 80 },
+      ],
+    };
+    expect(
+      winChances(makePack([playedCard, vsA]), [makeEntry("A", [1, null]), makeEntry("B", [0, null], "house")], 1, [
+        sharpProfile,
+        null,
+      ]),
+    ).toEqual(
+      winChances(makePack([playedCard, vsB]), [makeEntry("A", [1, null]), makeEntry("B", [0, null], "house")], 1, [
+        sharpProfile,
+        null,
+      ]),
+    );
+
+    // four: all 4 choices of answer in [14, 31, 63, 89]
+    const fourRef = winChances(
+      makePack([
+        playedCard,
+        {
+          id: "u3",
+          flavor: "four",
+          kind: "four",
+          ours: false,
+          topic: "Politics",
+          emoji: "P",
+          prompt: "Four?",
+          short: "Four",
+          context: "",
+          extras: [],
+          options: [14, 31, 63, 89],
+          answer: 14,
+        },
+      ]),
+      [makeEntry("A", [1, null]), makeEntry("B", [0, null], "house")],
+      1,
+      [sharpProfile, null],
+    );
+    for (const ans of [31, 63, 89]) {
+      expect(
+        winChances(
+          makePack([
+            playedCard,
+            {
+              id: "u3",
+              flavor: "four",
+              kind: "four",
+              ours: false,
+              topic: "Politics",
+              emoji: "P",
+              prompt: "Four?",
+              short: "Four",
+              context: "",
+              extras: [],
+              options: [14, 31, 63, 89],
+              answer: ans,
+            },
+          ]),
+          [makeEntry("A", [1, null]), makeEntry("B", [0, null], "house")],
+          1,
+          [sharpProfile, null],
+        ),
+      ).toEqual(fourRef);
+    }
+
+    // leader: all 24 permutations of [52, 24, 15, 9]
+    const perms = (arr: number[]): number[][] =>
+      arr.length <= 1 ? [arr] : arr.flatMap((v, i) => perms([...arr.slice(0, i), ...arr.slice(i + 1)]).map((r) => [v, ...r]));
+    const allPerms = perms([52, 24, 15, 9]);
+    expect(allPerms).toHaveLength(24);
+    const makeLeader = (vals: number[]): PackCard => ({
+      id: "u4",
+      flavor: "leader",
+      kind: "leader",
+      ours: false,
+      topic: "Politics",
+      emoji: "P",
+      prompt: "Leader?",
+      short: "Leader",
+      context: "",
+      independent: false,
+      options: vals.map((percent, idx) => ({ label: `O${idx}`, short: `O${idx}`, emoji: "O", percent })),
+    });
+    const leaderRef = winChances(
+      makePack([playedCard, makeLeader(allPerms[0])]),
+      [makeEntry("A", [1, null]), makeEntry("B", [0, null], "house")],
+      1,
+      [sharpProfile, null],
+    );
+    for (const p of allPerms.slice(1)) {
+      expect(
+        winChances(
+          makePack([playedCard, makeLeader(p)]),
+          [makeEntry("A", [1, null]), makeEntry("B", [0, null], "house")],
+          1,
+          [sharpProfile, null],
+        ),
+      ).toEqual(leaderRef);
+    }
+
+    // chance: all answers 1..99
+    const makeChance = (answer: number): PackCard => ({
+      id: "u5",
+      flavor: "straight",
+      kind: "chance",
+      ours: false,
+      topic: "Politics",
+      emoji: "P",
+      prompt: "Chance?",
+      short: "Chance",
+      context: "",
+      extras: [],
+      answer,
+    });
+    const chanceRef = winChances(
+      makePack([playedCard, makeChance(1)]),
+      [makeEntry("A", [1, null]), makeEntry("B", [0, null], "house")],
+      1,
+      [sharpProfile, null],
+    );
+    for (let ans = 2; ans <= 99; ans += 1) {
+      expect(
+        winChances(
+          makePack([playedCard, makeChance(ans)]),
+          [makeEntry("A", [1, null]), makeEntry("B", [0, null], "house")],
+          1,
+          [sharpProfile, null],
+        ),
+      ).toEqual(chanceRef);
+    }
+  });
+});
+
+describe("Bayesian shrinkage and topic-aware comeback odds (#16674)", () => {
+  it("preserves exact parity when skill profiles are omitted or empty", () => {
+    const cards: PackCard[] = [0, 1, 2, 3].map((i) => ({
+      id: `c${i}`,
+      flavor: "side",
+      kind: "side",
+      ours: false,
+      topic: i < 2 ? "Sports" : "Politics",
+      emoji: "S",
+      prompt: `Q${i}`,
+      short: `Q${i}`,
+      context: "",
+      extras: [],
+      answer: 80,
+    }));
+    const pack = makePack(cards);
+    const entries = [makeEntry("A", [1, 1, null, null]), makeEntry("B", [0, 0, null, null], "house")];
+    expect(winChances(pack, entries, 2, [null, null])).toEqual(winChances(pack, entries, 2));
+    expect(winChances(pack, entries, 2, [makeProfile(), null])).toEqual(winChances(pack, entries, 2));
+    expect(winChances(pack, entries, 0, [null, null])).toEqual([0.5, 0.5]);
+  });
+
+  it("shrinks small samples smoothly toward the crowd prior and never emits 0% or 100%", () => {
+    const tiny = makeProfile({
+      total_picks: 2,
+      overall: {
+        two: { picks: 2, hits: 2 },
+        four: { picks: 0, hits: 0 },
+        slider: { picks: 0, within_10: 0, misses: [] },
+      },
+      topics: {
+        sports: {
+          label: "Sports",
+          two: { picks: 2, hits: 2 },
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 0, within_10: 0, misses: [] },
+        },
+      },
+    });
+    expect(estimatePreAnswerReadout({ kind: "side", topic: "Sports" }, tiny)).toBeNull();
+    const est = estimateSortProbability(tiny, "two", "Sports");
+    // Prior is 60%; 2/2 shrinks smoothly into the 60s–70s, nowhere near 100%.
+    expect(est.percent).toBeGreaterThan(60);
+    expect(est.percent).toBeLessThan(80);
+    expect(buildShrunkDailyPointsPool(tiny, "two", "Sports", [10, 0]).length).toBeGreaterThan(10);
+    expect(buildShrunkShowdownMissPool(tiny, "Sports", [10, 15, 20]).length).toBeGreaterThan(0);
+  });
+
+  it("prices in a stronger comeback when remaining cards shift to a player's wheelhouse", () => {
+    const politicsAce = makeProfile({
+      total_picks: 35,
+      overall: {
+        two: { picks: 5, hits: 3 },
+        four: { picks: 0, hits: 0 },
+        slider: { picks: 30, within_10: 25, misses: Array(30).fill(3) },
+      },
+      topics: {
+        world: {
+          label: "World and money",
+          two: { picks: 0, hits: 0 },
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 25, within_10: 25, misses: Array(25).fill(2) },
+        },
+        sports: {
+          label: "Sports",
+          two: { picks: 0, hits: 0 },
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 20, within_10: 2, misses: Array(20).fill(28) },
+        },
+      },
+      subtopics: {
+        politics: {
+          label: "Politics",
+          broad_key: "world",
+          two: { picks: 0, hits: 0 },
+          four: { picks: 0, hits: 0 },
+          slider: { picks: 25, within_10: 25, misses: Array(25).fill(2) },
+        },
+      },
+    });
+
+    // Showdown: Ace trails by 1 card and 10 miss pts after 5 cards; compare 5 Sports left vs 5 Politics left.
+    const seats: Seat[] = [
+      { name: "Ace", misses: [20, 20, 20, 20, 20], isLuck: false },
+      { name: "Rival", misses: [18, 18, 18, 18, 18], isLuck: false },
+    ];
+    const answers = [20, 35, 50, 65, 80];
+    const sportsLeft = placeChancesByCards(
+      seats,
+      5,
+      answers,
+      seeded("16674-comeback"),
+      2000,
+      { remainingTopics: Array(5).fill("Sports"), seatSkills: [politicsAce, null] },
+    );
+    const politicsLeft = placeChancesByCards(
+      seats,
+      5,
+      answers,
+      seeded("16674-comeback"),
+      2000,
+      { remainingTopics: Array(5).fill("Politics"), seatSkills: [politicsAce, null] },
+    );
+    expect(politicsLeft.first[0]).toBeGreaterThan(sportsLeft.first[0]);
+  });
+});

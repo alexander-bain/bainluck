@@ -13,6 +13,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import RadarProgressStrip from "@/components/radar/RadarProgressStrip";
+import { useGuessSkillProfile } from "@/hooks/useGuessSkillProfile";
+import { estimatePreAnswerReadout } from "@/lib/guess/skillProfile";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { isServedRodeoCardId, readerSafeRoundActionError } from "@/lib/guess/api";
@@ -123,6 +125,7 @@ function ShowdownGame({
   const auth = useOptionalAuthContext();
   /** Rounds saved to the account on this page, so the radar's bar reads again after each. */
   const [savedRounds, setSavedRounds] = useState(0);
+  const skillProfile = useGuessSkillProfile({ refreshKey: savedRounds });
   const authUserKey = auth?.user?.uid ?? null;
   const freshAnswers = useMemo(() => playableBank.map((c) => c.answer), [playableBank]);
   const [saved] = useState(() => loadShowdownRound(authUserKey, playableBank));
@@ -392,17 +395,27 @@ function ShowdownGame({
       cards.map((c) => c.id),
       roundIdRef.current,
     );
+    const humanSeats = next.filter((seat) => !seat.isLuck).length;
+    const skillOpts =
+      skillProfile && humanSeats === 1
+        ? {
+            remainingTopics: cards.slice(index + 1).map((c) => c.topic),
+            seatSkills: next.map((seat) => (seat.isLuck ? null : skillProfile)),
+          }
+        : undefined;
     const nextChances = placeChancesByCards(
       next,
       SHOWDOWN_CARDS - (index + 1),
       answers,
       seededShowdownChanceRandom(roundKey, index + 1),
+      4000,
+      skillOpts,
     );
     setHistory((h) => [...h, nextChances.first]);
     setSecondHistory((h) => [...h, nextChances.second]);
     setPhase("reveal");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [answers, card, guesses, index, luckGuess, seats]);
+  }, [answers, card, cards, guesses, index, luckGuess, seats, skillProfile]);
 
   const submitServerRound = useCallback(async () => {
     if (!serverRound || submitting) return;
@@ -675,6 +688,16 @@ function ShowdownGame({
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
             <p className="text-sm leading-snug text-text-secondary" data-testid="showdown-context">{card.sub}</p>
+            {phase === "guess" &&
+              seats.filter((seat) => !seat.isLuck).length === 1 &&
+              (() => {
+                const readout = estimatePreAnswerReadout({ kind: "chance", topic: card.topic }, skillProfile);
+                return readout ? (
+                  <p className="text-xs font-semibold text-text-secondary" data-testid="showdown-personal-hit-chance">
+                    {readout.line}
+                  </p>
+                ) : null;
+              })()}
 
             {phase === "guess" ? (
               <>

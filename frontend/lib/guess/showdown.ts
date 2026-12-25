@@ -20,6 +20,7 @@
 
 import { COIN_NAME, seeded } from "./engine";
 import { dealUnplayedFirst, type SpreadDealCard } from "./rodeo";
+import { buildShrunkShowdownMissPool, type GuessSkillProfile } from "./skillProfile";
 
 export const SHOWDOWN_CARDS = 10;
 /** The same name the daily game gives its coin, so the two never drift. */
@@ -358,10 +359,22 @@ export interface PlaceChances {
   second: number[];
 }
 
+export interface ShowdownSkillOptions {
+  /** Topics of the remaining unplayed cards (never their answers!). */
+  remainingTopics?: readonly string[];
+  /** Per-seat historical skill profiles aligned with `seats`. */
+  seatSkills?: readonly (GuessSkillProfile | null)[];
+}
+
 /**
  * Each seat's chance, in percent, of finishing 1st (most cards, smaller total miss
  * tiebreak) and 2nd under Ruling 743: A, drawing Pure Luck's coming cards as
  * plain 0-100 guesses against `answers`.
+ *
+ * When `skillOptions` supplies at least one non-empty player skill profile,
+ * that seat's prior fallback miss pool blends `STARTING_MISSES` with their
+ * shrunk topic/subtopic historical slider misses (#16674). Omitting
+ * `skillOptions` (or passing all `null`) preserves bit-identical parity.
  */
 export function placeChancesByCards(
   seats: Seat[],
@@ -369,6 +382,7 @@ export function placeChancesByCards(
   answers: number[],
   random?: () => number,
   rounds = 4000,
+  skillOptions?: ShowdownSkillOptions,
 ): PlaceChances {
   const first = seats.map(() => 0);
   const second = seats.map(() => 0);
@@ -388,6 +402,21 @@ export function placeChancesByCards(
   const secondGroup: number[] = [];
   const seatOwn = seats.map((s) => s.misses);
   const seatIsLuck = seats.map((s) => s.isLuck);
+  const hasSkills = Boolean(
+    skillOptions?.seatSkills &&
+      skillOptions.seatSkills.some((skill, idx) => skill !== null && skill.total_picks > 0 && !seatIsLuck[idx]),
+  );
+  const skillPools: (number[] | null)[][] | null = hasSkills
+    ? seats.map((_, seatIdx) => {
+        const skill = skillOptions?.seatSkills?.[seatIdx] ?? null;
+        if (!skill || skill.total_picks <= 0 || seatIsLuck[seatIdx]) {
+          return new Array<number[] | null>(remaining).fill(null);
+        }
+        return Array.from({ length: remaining }, (_, cardIdx) =>
+          buildShrunkShowdownMissPool(skill, skillOptions?.remainingTopics?.[cardIdx] ?? "", STARTING_MISSES),
+        );
+      })
+    : null;
 
   for (let round = 0; round < plays; round += 1) {
     for (let s = 0; s < n; s += 1) {
@@ -399,10 +428,11 @@ export function placeChancesByCards(
       let bestCardMiss = Infinity;
       for (let seat = 0; seat < n; seat += 1) {
         const own = seatOwn[seat];
+        const priorPool = skillPools?.[seat]?.[card] ?? STARTING_MISSES;
         const miss = seatIsLuck[seat]
           ? Math.abs(drawPureLuckGuess(rng) - answer)
           : own.length === 0 || rng() < STARTING_WEIGHT / (STARTING_WEIGHT + own.length)
-            ? pick(STARTING_MISSES)
+            ? pick(priorPool)
             : pick(own);
         cardMisses[seat] = miss;
         simTotals[seat] += miss;
