@@ -1,4 +1,4 @@
-"""Offline only. PYTHONPATH=backend python milestone_replay.py CATALOG.zip"""
+"""Offline only. PYTHONPATH=backend python milestone_replay.py CATALOG.zip [--fields]"""
 
 import hashlib
 import json
@@ -11,6 +11,7 @@ from zipfile import ZipFile
 from app.utils.discover_award_counts import build_award_counts
 from app.utils.discover_college_wins import build_college_wins
 from app.utils.discover_football_wins import build_football_wins
+from app.utils.discover_joint_fields import build_field_comparisons
 from app.utils.discover_kalshi_ranks import _book, build_kalshi_ranks
 from app.utils.discover_ladders import build_ladder_cards
 from app.utils.discover_milestones import build_milestones
@@ -32,7 +33,7 @@ def counts(cards):
     return dict(cards=len(cards), markets=len(links))
 
 
-def replay(path: Path):
+def replay(path: Path, *, fields=False):
     if hashlib.sha256(path.read_bytes()).hexdigest() != SHA256:
         raise ValueError(f"Expected an open catalog with SHA-256 {SHA256}")
     with ZipFile(path) as archive:
@@ -53,8 +54,11 @@ def replay(path: Path):
     ):
         baseline.extend(builder(rows, as_of=now))
     by_id = {str(m["id"]): m for m in rows}
-    additions = build_milestones(rows, as_of=now)
-    if additions != build_milestones(reversed(rows), as_of=now):
+    if fields:
+        baseline.extend(build_milestones(rows, as_of=now))
+    build = build_field_comparisons if fields else build_milestones
+    additions = build(rows, as_of=now)
+    if additions != build(reversed(rows), as_of=now):
         raise ValueError("Unstable selection")
     families = Counter()
     cells = set()
@@ -102,4 +106,10 @@ def replay(path: Path):
 
 
 if __name__ == "__main__":
-    print(json.dumps(replay(Path(sys.argv[1])), sort_keys=True, indent=2))
+    print(
+        json.dumps(
+            replay(Path(sys.argv[1]), fields="--fields" in sys.argv[2:]),
+            sort_keys=True,
+            indent=2,
+        )
+    )

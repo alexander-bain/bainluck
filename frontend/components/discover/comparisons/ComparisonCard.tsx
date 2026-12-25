@@ -1,7 +1,7 @@
 import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowUpRight, ChartColumn, ChevronDown, Clapperboard, ListOrdered, PlayCircle, Trophy } from "lucide-react";
+import { ArrowUpRight, ChartColumn, CloudRain, Landmark, ChevronDown, Clapperboard, ListOrdered, PlayCircle, Trophy } from "lucide-react";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
 import { seasonClub } from "./seasonClubs";
@@ -101,6 +101,7 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   const top = !milestones && card.rank_type === "top";
   const team = !milestones && card.rank_type === "team";
   const bySubject = milestones && card.by_subject;
+  const subjects = milestones && card.subject === "City" ? "cities" : milestones ? card.subject.toLowerCase() + "s" : "";
   const columns = milestones ? card.columns : card.market_ids;
   function label(i: number, spoken = false) {
     if (milestones) return card.columns[i];
@@ -128,7 +129,8 @@ function RankTable({ card }: { card: Podium | Milestones }) {
   );
   const illustrated = rows.some(row => row.image);
   const table = (
-    <table className={styles.table + " " + podium.ranks + (illustrated ? " " + podium.illustrated : "")} aria-label={
+    <table className={styles.table + " " + podium.ranks + (illustrated ? " " + podium.illustrated : "") +
+      (milestones && columns.length === 2 && illustrated ? " " + podium.pair : "")} aria-label={
       milestones ? card.title : top ? "Chance of finishing inside each cutoff" : team ? "Chance of making each team"
         : "Chance of finishing in each position"
     }>
@@ -136,8 +138,8 @@ function RankTable({ card }: { card: Podium | Milestones }) {
         <caption>{roundedTie
           ? "Green marks the highest chance before rounding. Two chances can round to the same percentage."
           : highs.includes(null)
-          ? `Selected ${card.subject.toLowerCase()}s · A column stays neutral when its highest chance is outside this table.`
-          : `Green marks the highest chance among these ${card.subject.toLowerCase()}s in each column.`}</caption>
+          ? `Selected ${subjects} · A column stays neutral when its highest chance is outside this table.`
+          : `Green marks the highest chance among these ${subjects} in each column.`}</caption>
       )}
       {!milestones && outside.length > 0 && (
         <caption>{outside.length === 1 ? "Top chance" : "Top chances"} outside the table · {outside.join(" · ")}</caption>
@@ -367,7 +369,18 @@ export function rankSection(card: Podium) {
 
 function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
   if (card.kind === "milestones") {
-    const detail = card.subject === "Department" ? "Chance of winning each department in the first round."
+    const { section, title } = card;
+    if (section === "Weather") {
+      return { Icon: CloudRain, section, title, detail: "Chance of snow and chance of rain in each city. Both can happen." };
+    }
+    if (section === "Assignments") {
+      return { Icon: Landmark, section, title, detail: "Which committees might each person join? They can serve together." };
+    }
+    const detail = section === "Season honors" ? "Who could be an MVP finalist or make the All-NBA first team? Players can earn both."
+      : section === "Rookie honors" ? "Chance of each honor. A rookie can earn both."
+      : section === "League phase" ? "The top eight go straight to the last 16. Others can qualify through a playoff."
+      : section === "Postseason" ? "Who could earn the top seed? Who could reach the conference final?"
+      : card.subject === "Department" ? "Chance of winning each department in the first round."
       : card.section === "Award wins" ? "Chance of winning at least this many awards."
       : card.by_subject ? "Chance of hosting at least this many games."
       : card.section === "Selections" ? "Chance of selection as an All-Star or a starter."
