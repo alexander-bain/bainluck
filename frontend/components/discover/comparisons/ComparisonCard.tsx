@@ -1,3 +1,4 @@
+import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight, ChartColumn, Clapperboard, ListOrdered, PlayCircle, Trophy } from "lucide-react";
@@ -8,6 +9,7 @@ import podium from "./podium.module.css";
 import { AwardCountCard, type AwardCount } from "./AwardCountCard";
 import { CollegeWinsChart, type CollegeWins } from "./CollegeWinsChart";
 import { FootballWinsTable, type FootballWins } from "./FootballWinsTable";
+import { RangeScale, deviation, relativeLimit, signedPercent } from "./RelativeRanges";
 import { ScoreLines, type ScoreLine } from "./ScoreLines";
 import { SeasonTotalsCard, type SeasonTotal } from "./SeasonTotalsCard";
 
@@ -169,10 +171,17 @@ function dollars(value: number) {
 function LadderChart({ card }: { card: Ladder }) {
   const scores = card.method === "peak_quoted_bin";
   const format = card.measure === "peak daily youtube views" ? views : dollars;
-  const [min, max] = card.axis;
+  const [showPercent, setShowPercent] = useState(false);
+  const limit = scores ? null : relativeLimit(card.rows);
+  const relative = showPercent && limit !== null;
+  const [min, max] = relative ? [-limit, limit] : card.axis;
   const pos = (x: number) => ((x - min) / (max - min)) * 100;
   return (
     <>
+      {limit !== null && (
+        <RangeScale unit={card.measure === "revenue" ? "Dollars" : "Views"}
+          relative={relative} onChange={setShowPercent} />
+      )}
       <div className={styles.labels}>
         <span>{scores ? "Most likely quoted score" : "Middle 50% range"}</span>
         <span>{scores ? "Chance" : "Median"}</span>
@@ -180,9 +189,12 @@ function LadderChart({ card }: { card: Ladder }) {
       <ul className={styles.rows}>
         {card.rows.map(row => {
           const score = "band_probability" in row;
+          const low = relative && !score ? deviation(row.low, row.median) : row.low;
+          const high = relative && !score ? deviation(row.high, row.median) : row.high;
           const range = score
             ? (row.low === row.high ? `${row.low}%` : `${row.low}–${row.high}%`)
-            : `${format(row.low)} – ${format(row.high)}`;
+            : relative ? `${signedPercent(low)} to ${signedPercent(high)}`
+            : `${format(low)} – ${format(high)}`;
           return (
             <li key={row.market_id}>
               <Link prefetch={false} href={`/futures/${row.market_id}`}>
@@ -190,8 +202,8 @@ function LadderChart({ card }: { card: Ladder }) {
                 <span className={styles.range}>{range}</span>
                 <strong>{score ? formatProbabilityPercent(row.band_probability) : format(row.median)}</strong>
                 <span className={styles.track} aria-hidden>
-                  <span className={styles.band} style={{ left: pos(row.low) + "%", right: 100 - pos(row.high) + "%" }} />
-                  {!score && <span className={styles.dot} style={{ left: pos(row.median) + "%" }} />}
+                  <span className={styles.band} style={{ left: pos(low) + "%", right: 100 - pos(high) + "%" }} />
+                  {!score && <span className={styles.dot} style={{ left: pos(relative ? 0 : row.median) + "%" }} />}
                 </span>
               </Link>
             </li>
@@ -199,7 +211,7 @@ function LadderChart({ card }: { card: Ladder }) {
         })}
       </ul>
       <div className={styles.axis} aria-hidden>
-        {[min, (min + max) / 2, max].map(n => <span key={n}>{scores ? n + "%" : format(n)}</span>)}
+        {[min, (min + max) / 2, max].map(n => <span key={n}>{scores ? n + "%" : relative ? signedPercent(n) : format(n)}</span>)}
       </div>
     </>
   );
