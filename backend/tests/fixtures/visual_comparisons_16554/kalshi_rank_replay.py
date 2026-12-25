@@ -38,7 +38,7 @@ def counts(cards):
 
 def replay(path: Path):
     if hashlib.sha256(path.read_bytes()).hexdigest() != SHA256:
-        raise ValueError("Expected the December 25 open catalog")
+        raise ValueError(f"Expected an open catalog with SHA-256 {SHA256}")
     with ZipFile(path) as archive:
         now = datetime.fromisoformat(
             json.loads(archive.read("manifest.json"))["exported_at_utc"]
