@@ -290,17 +290,22 @@ function LadderChart({ card }: { card: Ladder }) {
   );
 }
 
+export function rankSection(card: Podium) {
+  if (card.rank_type === "top") return "Rank cutoffs";
+  if (card.rank_type === "team") return "Team selections";
+  return "Podium";
+}
+
 function heading(card: Exclude<Comparison, AwardCount | SeasonTotal>) {
   if (card.kind === "podium") {
     if (card.rank_type) {
-      const section = card.rank_type === "top" ? "Rank cutoffs"
-        : card.rank_type === "team" ? "Team selections" : "Podium";
+      const section = rankSection(card);
       const detail = card.rank_type === "top"
         ? `Top 5 is part of Top ${card.columns[1]}. Only contenders with quotes at every cutoff are shown.`
         : "Only contenders with quotes in all three columns are shown.";
       return { Icon: ListOrdered, section, title: card.title, detail };
     }
-    return { Icon: ListOrdered, section: "Podium", title: card.title,
+    return { Icon: ListOrdered, section: rankSection(card), title: card.title,
       detail: "Contenders selected by #1 chance" };
   }
   if (card.kind === "college_wins") {

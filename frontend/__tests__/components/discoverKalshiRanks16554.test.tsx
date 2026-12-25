@@ -2,6 +2,7 @@
 
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { ComparisonDirectory } from "@/components/discover/comparisons/ComparisonDirectory";
 import { ComparisonCard, type Comparison } from "@/components/discover/comparisons/ComparisonCard";
 
 jest.mock("next/link", () => ({
@@ -84,4 +85,28 @@ it("names team selections separately from individual places", () => {
   expect(host.querySelector("select")?.textContent).toContain("Sort by 2nd team chance");
   act(() => root.render(<ComparisonCard card={{ ...teams, rank_type: "place" }} />));
   expect(columns()).toEqual(["#1", "#2", "#3"]);
+});
+
+it("finds the visible section and actual cutoffs without joining names across rows", () => {
+  const teams = { ...card, title: "Example selections", rank_type: "team" as const,
+    market_ids: ["81", "82", "83"], columns: [1, 2, 3] };
+  const choose = jest.fn();
+  act(() => root.render(<ComparisonDirectory cards={[teams, card]} start={1} end={1}
+    onChoose={choose} onClose={jest.fn()} />));
+  const input = host.querySelector("input")!;
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  function find(value: string) {
+    act(() => {
+      set.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    return Array.from(host.querySelectorAll("li button"), b => b.textContent);
+  }
+  expect(find("Rank cutoffs")).toEqual([expect.stringContaining("Example poll")]);
+  expect(find("Team selections")).toEqual([expect.stringContaining("Example selections")]);
+  expect(find("Top 15")).toEqual([]);
+  expect(find("rank cutoffs Fir Pine")).toEqual([]);
+  expect(find("Top 25 Ash")).toEqual([expect.stringContaining("Ash")]);
+  act(() => host.querySelector<HTMLButtonElement>("li button")!.click());
+  expect(choose).toHaveBeenCalledWith(1);
 });
