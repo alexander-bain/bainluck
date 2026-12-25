@@ -428,6 +428,7 @@ async def _run_write_guess_daily_cards_once(
             approved_pairs=approved_pairs,
             max_daily_pairs=DAILY_MAX_TWO_MARKET_CARDS if approved_pairs is not None else None,
             enforce_pairing_groups=approved_pairs is not None,
+            require_owner_pair_approval=False,
         )
     except SoftTimeLimitExceeded:
         reason = "soft_time_limit_exceeded"

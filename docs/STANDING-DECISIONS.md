@@ -101,7 +101,7 @@
 | Call 378, Call 379 | No-words cards are never served (`#15868`, `#14562`) |
 | Call 301 | A scheduled Daily day must survive the loss of any one card |
 | 832: A | Markets graded Great by the owner in "Fun or not" skip the Daily and Rodeo volume cut (`volume_rank`) and are queued for card write-ups (`#15847`) |
-| 839: A | Cards that compare two markets are allowed in the Daily (at most one per set, from owner Great grades in "Fun pairings") and the Rodeo; each side shows its own chance at the reveal (never a combined chance), and if deadline, tie rule, or definition differ, the card says so or is refused (`#15959`, `#15676`) |
+| 839: A (amended Dec 24) | Cards that compare two markets are allowed in the Daily (at most one per set, passing all G1–G8 comparability, deadline, tie-rule, and proof-standard checks, with owner Great grades in "Fun pairings" ranked first) and the Rodeo; single-market head-to-head comparisons of two named contenders (>= 8 pts apart, never Yes vs No) are also allowed in the Daily; each side shows its own chance at the reveal (never a combined chance), and if deadline, tie rule, or definition differ, the card says so or is refused (`#15959`, `#15676`, `#16553`, [#12538](https://github.com/alexander-bain/bainluck/issues/12538#issuecomment-8055865847)) |
 | Call 398 | Never refuse a grade or pair pick because a served-card snapshot could not be built or serialized; save the row with a missing/rebuilt marker (`#14083`) |
 
 ## Discover, groupings and collections

@@ -939,6 +939,8 @@ def suggest_daily_relational_versus_pairs(
     min_spread_pts: int = 8,
     max_spread_pts: int = 30,
     max_pairs: int = 12,
+    require_sheet_v3_relation: bool = False,
+    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """Surface family-safe ``8–30 pt`` relational pairs for Daily ``easy`` step ``versus`` slots.
 
@@ -985,6 +987,7 @@ def suggest_daily_relational_versus_pairs(
                 "entities": _extract_entity_tokens(title),
                 "cities": _extract_city_franchise_tokens(title),
                 "marquee": bool(_DAILY_MARQUEE_HOOK_RE.search(title)),
+                "raw_cand": cand,
             }
         )
 
@@ -1051,10 +1054,61 @@ def suggest_daily_relational_versus_pairs(
             else:
                 continue
 
+            relation_bonus = 0.0
+            if require_sheet_v3_relation and not is_approved:
+                probe_label_a = re.sub(r"^(?:will|does|do|is|are|can)\s+", "", a["title"], flags=re.IGNORECASE).strip()
+                probe_label_b = re.sub(r"^(?:will|does|do|is|are|can)\s+", "", b["title"], flags=re.IGNORECASE).strip()
+                probe_template = {
+                    "kind": "versus",
+                    "prompt": "Which is more likely?",
+                    "short": f"{probe_label_a[:45]} vs {probe_label_b[:45]}",
+                    "context": "",
+                    "options": [
+                        {
+                            "market_id": a["id"],
+                            "outcome_name": a["outcome_name"],
+                            "label": probe_label_a,
+                            "short": probe_label_a[:40],
+                        },
+                        {
+                            "market_id": b["id"],
+                            "outcome_name": b["outcome_name"],
+                            "label": probe_label_b,
+                            "short": probe_label_b[:40],
+                        },
+                    ],
+                }
+                probe_details: dict[int, Mapping[str, Any]] = {}
+                for item in (a, b):
+                    detail = market_details.get(item["id"]) if isinstance(market_details, Mapping) else None
+                    if isinstance(detail, Mapping):
+                        probe_details[item["id"]] = detail
+                    else:
+                        raw_cand = item["raw_cand"]
+                        probe_details[item["id"]] = {
+                            "id": item["id"],
+                            "name": item["title"],
+                            "description": str(raw_cand.get("desc") or ""),
+                            "rules": str(raw_cand.get("rules") or ""),
+                        }
+                group_id, pair_faults = validate_sheet_v3_pair_card(
+                    probe_template,
+                    market_details=probe_details,
+                    approved_pairs=None,
+                    enforce_relation_classification=True,
+                )
+                if group_id is None:
+                    continue
+                hard_faults = [f for f in pair_faults if not f.startswith("R01:")]
+                if hard_faults:
+                    continue
+                if not pair_faults:
+                    relation_bonus = 4.0
+
             seen_pairs.add(pair_key)
             # Favor crisp ~18pt spread inside 8..30 window
             spread_bonus = max(0.0, 6.0 - 0.3 * abs(spread - 18.0))
-            pair_score = bridge_bonus + spread_bonus + 0.5 * (a["salience"] + b["salience"])
+            pair_score = bridge_bonus + relation_bonus + spread_bonus + 0.5 * (a["salience"] + b["salience"])
             if pt is not None:
                 pair_score += 28.0 * (float(pt["score"]) - 0.50)
             pair_score = round(pair_score, 4)
@@ -4002,6 +4056,28 @@ def _cross_market_pair_ids(template: Mapping[str, Any]) -> Optional[tuple[int, i
     return mids[0], mids[1]
 
 
+def _normalize_versus_options_market_id(template: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy top-level ``market_id`` onto ``versus`` options that omit it."""
+    card = dict(template)
+    if str(card.get("kind") or "").strip() != "versus" or card.get("market_id") is None:
+        return card
+    try:
+        top_mid = int(card["market_id"])
+    except (TypeError, ValueError):
+        return card
+    raw_opts = card.get("options")
+    if not isinstance(raw_opts, Sequence) or isinstance(raw_opts, (str, bytes)):
+        return card
+    norm_opts: list[Any] = []
+    for opt in raw_opts:
+        if isinstance(opt, Mapping) and opt.get("market_id") is None:
+            norm_opts.append({**dict(opt), "market_id": top_mid})
+        else:
+            norm_opts.append(opt)
+    card["options"] = norm_opts
+    return card
+
+
 def validate_written_card(
     template: Mapping[str, Any],
     *,
@@ -4019,6 +4095,7 @@ def validate_written_card(
     enforce_pairing_groups: bool = False,
 ) -> bool:
     """Return True iff `template` passes zero-repeat, truth-grounding, copy, lean, subject, and live market checks."""
+    template = _normalize_versus_options_market_id(template)
 
     def _reject(reason: str) -> bool:
         if reasons_out is not None:
@@ -4073,6 +4150,15 @@ def validate_written_card(
                     return _reject("leader_cross_market_not_allowed")
     if kind == "versus" and not versus_prompt_is_valid(prompt):
         return _reject("versus_prompt_wrong_form")
+    if kind == "versus" and _cross_market_pair_ids(template) is None:
+        v_opts = [o for o in (template.get("options") or ()) if isinstance(o, Mapping)]
+        if len(v_opts) == 2:
+            o0 = str(v_opts[0].get("outcome_name") or "").strip()
+            o1 = str(v_opts[1].get("outcome_name") or "").strip()
+            if o0 and o1 and o0.casefold() == o1.casefold():
+                return _reject("duplicate_versus_outcome")
+            if {o0.casefold(), o1.casefold()} == {"yes", "no"}:
+                return _reject("versus_complement_outcomes")
     if (enforce_pairing_groups or approved_pairs is not None) and _cross_market_pair_ids(template) is not None:
         _, pair_faults = validate_sheet_v3_pair_card(
             template,
@@ -4400,6 +4486,13 @@ def _assemble_day_entry(
                     "pack builder could not fit step 'easy': include 'side' cards on both "
                     "sides of 50% (at least one <50% and one >50%)"
                 )
+            elif "ours count" in msg or "ours cards" in msg:
+                failed_step = "easy"
+                plain_reason = (
+                    "pack builder could not fit step 'easy': include at least one valid 'versus' card "
+                    "(>= 8 pts gap, comparing 2 distinct named contenders in one multi-outcome market "
+                    "or at most 1 comparable two-market pair)"
+                )
             else:
                 label = f"step '{failed_step}'" if failed_step else "the pack"
                 plain_reason = f"pack builder could not fit {label}: {msg}"
@@ -4615,12 +4708,16 @@ def _build_writer_messages(
         "easy": (
             'Write ONLY "easy" step cards: write ALL `count_requested` cards (5 primary + 2 spares = 7 on first call; '
             '4 `"side"` cards — MUST include at least 2 clearly above 58% AND at least 2 clearly below 42% — '
-            'and 3 `"versus"` cards with 2 `options` from different markets with >= 8 pts gap, `prompt`: `"Which is more likely?"` '
+            'and 3 `"versus"` cards with 2 `options` and >= 8 pts gap, `prompt`: `"Which is more likely?"` '
             'or for two films sharing a review-score threshold `"Which has the higher chance of beating N?"` / '
             '`"Which has the higher chance of scoring below N?"` using exact `"Yes"` or `"No"` outcome_name as the threshold math demands). '
+            'Write at least 2 single-market head-to-head `"versus"` cards comparing 2 distinct named outcomes from the SAME multi-outcome market '
+            '(both `options` carrying the same `"market_id"`, never `"Yes"` vs `"No"`), and at most 1 two-market `"versus"` card '
+            'comparing 2 comparable markets with a real shared test or story (stating both close dates in `context` if their deadlines differ). '
             'Examples: '
             '{"kind":"side","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🏀","extras":["🔥","🏆"],"source":{"market_id":1,"outcome_name":"Yes"}} '
-            'or {"kind":"versus","topic":"Stars","prompt":"Which is more likely?","short":"...","context":"One crisp sentence.","emoji":"🎬","options":[{"market_id":2,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎬"},{"market_id":3,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎤"}]}.'
+            'or single-market {"kind":"versus","topic":"Stars","prompt":"Which is more likely?","short":"...","context":"One crisp sentence.","emoji":"🏆","options":[{"market_id":4,"outcome_name":"Contender A","label":"...","short":"...","emoji":"🎬"},{"market_id":4,"outcome_name":"Contender B","label":"...","short":"...","emoji":"🎭"}]} '
+            'or two-market {"kind":"versus","topic":"Stars","prompt":"Which is more likely?","short":"...","context":"One crisp sentence.","emoji":"🎬","options":[{"market_id":2,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎬"},{"market_id":3,"outcome_name":"Yes","label":"...","short":"...","emoji":"🎤"}]}.'
         ),
         "medium": (
             'Write ONLY "medium" step cards: write ALL `count_requested` cards (5 primary + 2 spares = 7 on first call; '
@@ -6058,6 +6155,8 @@ def _build_choose_messages(
     already_accepted_subjects: Sequence[str] = (),
     recent_refused_cards: Sequence[Mapping[str, Any]] = (),
     approved_pairs: Optional[frozenset[tuple[int, int]]] = None,
+    enforce_pairing_groups: bool = False,
+    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
 ) -> list[dict[str, str]]:
     """Build Stage-1 `choose` prompt asking ONLY for the day's planned markets (Call 187)."""
     step_list = [s for s in steps if s in ("easy", "medium", "hard")]
@@ -6068,7 +6167,10 @@ def _build_choose_messages(
         + f'Return compact strict JSON ONLY (no card copy, no markdown fences): {{"plan":{{{steps_shape}}}}}.\n'
         + f"1. For each requested step ({', '.join(step_list)}), list {int(per_step_count)} planned entries (5 primaries + 2 spares).\n"
         + '2. Entry shape: `{"kind":"side|versus|four|leader|chance","market_id":123,"outcome_name":"Yes","reason":"brief reason"}` '
-        + '(for `"versus"`, use `"market_ids":[id_a,id_b]` and `"outcome_names":[out_a,out_b]`; for `"leader"`, `"market_id":id` and 4 `"outcome_names"`).\n'
+        + '(for single-market head-to-head `"versus"`, use `"market_id":id` and `"outcome_names":[out_a,out_b]` comparing 2 distinct named contenders from one 3+ outcome market with >= 8 pts gap, never `"Yes"` vs `"No"`; '
+        + 'for at most 1 comparable two-market `"versus"` pair, use `"market_ids":[id_a,id_b]` and `"outcome_names":[out_a,out_b]`, preferring `suggested_easy_versus_pairs` when present; '
+        + 'plan 2 single-market `"versus"` entries and at most 1 two-market `"versus"` entry in `"easy"` so the step always lands a valid `"versus"` card; '
+        + 'for `"leader"`, `"market_id":id` and 4 `"outcome_names"`).\n'
         + "3. Choose ONLY `id`s present in `candidates`. Balance Sports / Stars / Odd stuff (>= 3 of each across the 15 primaries) and ensure ZERO repeated subjects anywhere in the day.\n"
         + "4. Check every `end`, `q`, `desc`, `rules`, and `facts` now, preferring markets whose supplied text gives clear qualifying/timing rules so Stage 2 (`write`) writes grounded `context` strictly from supplied fields with zero substitutions or external trivia."
     )
@@ -6093,6 +6195,8 @@ def _build_choose_messages(
             candidates,
             approved_pairs=approved_pairs,
             max_pairs=8,
+            require_sheet_v3_relation=enforce_pairing_groups,
+            market_details=market_details,
         )
         if pair_suggestions:
             user_payload["suggested_easy_versus_pairs"] = [
@@ -6223,8 +6327,13 @@ async def write_guess_daily_day(
     approved_pairs: Optional[frozenset[tuple[int, int]] | set[tuple[int, int]]] = None,
     max_daily_pairs: Optional[int] = None,
     enforce_pairing_groups: bool = False,
+    require_owner_pair_approval: bool = False,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
+    ranking_approved_pairs = frozenset(approved_pairs) if approved_pairs else None
+    validation_approved_pairs = approved_pairs if require_owner_pair_approval else None
+    effective_enforce_pairing_groups = enforce_pairing_groups
+    effective_max_daily_pairs = max_daily_pairs
     call_day_early = today or reference_time.date()
     resolved_writer_model = resolve_model(
         WRITER_TASK_NAME, today=call_day_early, model_override=model_override
@@ -6438,7 +6547,9 @@ async def write_guess_daily_day(
             already_accepted_market_ids=sorted(accepted_market_ids),
             already_accepted_subjects=sorted(accepted_subject_keys),
             recent_refused_cards=refused_cards_feedback,
-            approved_pairs=(frozenset(approved_pairs) if approved_pairs else None),
+            approved_pairs=ranking_approved_pairs,
+            enforce_pairing_groups=effective_enforce_pairing_groups,
+            market_details=market_details,
         )
         choose_efforts: tuple[Optional[str], ...] = (
             WRITER_DEFAULT_EFFORT_ORDER if effort_override is _UNSET else (resolved_writer_effort,)
@@ -6560,7 +6671,7 @@ async def write_guess_daily_day(
                 market_details=market_details,
                 reference_time=reference_time,
                 avoid_main_market_ids=avoid_main_set,
-                max_daily_pairs=max_daily_pairs,
+                max_daily_pairs=effective_max_daily_pairs,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -6577,7 +6688,7 @@ async def write_guess_daily_day(
                 market_details=market_details,
                 reference_time=reference_time,
                 avoid_main_market_ids=avoid_main_set,
-                max_daily_pairs=max_daily_pairs,
+                max_daily_pairs=effective_max_daily_pairs,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -6708,7 +6819,7 @@ async def write_guess_daily_day(
                         market_details=market_details,
                         reference_time=reference_time,
                         avoid_main_market_ids=avoid_main_set,
-                        max_daily_pairs=max_daily_pairs,
+                        max_daily_pairs=effective_max_daily_pairs,
                     )
                     if day_entry is not None:
                         built_day_entry = day_entry
@@ -6864,7 +6975,7 @@ async def write_guess_daily_day(
         batch_step_counts = {s: len(validated_by_step[s]) for s in step_cycle}
         pending_batch: list[tuple[str, dict[str, Any], str, str]] = []
         for raw_card in extracted_cards:
-            card = copy.deepcopy(dict(raw_card))
+            card = _normalize_versus_options_market_id(copy.deepcopy(dict(raw_card)))
             kind = str(card.get("kind") or "")
             step_key = (
                 "easy"
@@ -6910,8 +7021,8 @@ async def write_guess_daily_day(
                     used_subject_keys=batch_seen_subjects,
                     reasons_out=reasons,
                     reserved_stories=reserved_stories,
-                    approved_pairs=approved_pairs,
-                    enforce_pairing_groups=enforce_pairing_groups,
+                    approved_pairs=validation_approved_pairs,
+                    enforce_pairing_groups=effective_enforce_pairing_groups,
                 )
             if not passed and reasons and set(reasons).issubset(
                 {"context_ungrounded_fact", "roast_ungrounded_fact"}
@@ -6959,8 +7070,8 @@ async def write_guess_daily_day(
                         used_subject_keys=batch_seen_subjects,
                         reasons_out=reasons,
                         reserved_stories=reserved_stories,
-                        approved_pairs=approved_pairs,
-                        enforce_pairing_groups=enforce_pairing_groups,
+                        approved_pairs=validation_approved_pairs,
+                        enforce_pairing_groups=effective_enforce_pairing_groups,
                     )
                     if passed:
                         card = sanitized_card
@@ -7131,7 +7242,7 @@ async def write_guess_daily_day(
                 reference_time=reference_time,
                 failure_out=failure_info,
                 avoid_main_market_ids=avoid_main_set,
-                max_daily_pairs=max_daily_pairs,
+                max_daily_pairs=effective_max_daily_pairs,
             )
             if candidate_day is not None and second_look_enabled and second_look_client is not None and not day_subject_overlap_checked:
                 day_subject_overlap_checked = True
@@ -7191,7 +7302,7 @@ async def write_guess_daily_day(
                             reference_time=reference_time,
                             failure_out=failure_info,
                             avoid_main_market_ids=avoid_main_set,
-                            max_daily_pairs=max_daily_pairs,
+                            max_daily_pairs=effective_max_daily_pairs,
                         )
             if candidate_day is not None:
                 built_day_entry = candidate_day
