@@ -37173,11 +37173,21 @@ def _build_odds_boundary_query_pg(
     *,
     before: datetime,
     end_cap=None,
+    min_captured_at: Optional[datetime] = None,
     _bookmakers=None,
     _columns_only: bool = False,
 ):
     """Latest pre-window snapshot per bookmaker on PG via D2 dual-LATERAL composite seek."""
     bookmakers = _bookmakers if _bookmakers is not None else _odds_bookmakers_cte_pg(event_id)
+    min_carry_filter = (
+        or_(
+            OddsSnapshot.captured_at >= min_captured_at,
+            OddsSnapshot.valid_until >= min_captured_at,
+            OddsSnapshot.valid_until.is_(None),
+        )
+        if min_captured_at is not None
+        else None
+    )
     clock_filters = [
         OddsSnapshot.event_id == bookmakers.c.event_id,
         OddsSnapshot.bookmaker == bookmakers.c.bookmaker,
@@ -37185,6 +37195,8 @@ def _build_odds_boundary_query_pg(
     ]
     if end_cap is not None:
         clock_filters.append(OddsSnapshot.captured_at <= end_cap)
+    if min_carry_filter is not None:
+        clock_filters.append(min_carry_filter)
     clock_subq = (
         select(OddsSnapshot.captured_at.label("latest_clock"))
         .where(*clock_filters)
@@ -37193,14 +37205,17 @@ def _build_odds_boundary_query_pg(
         .correlate(bookmakers)
         .lateral("odds_boundary_clock")
     )
+    boundary_filters = [
+        OddsSnapshot.event_id == bookmakers.c.event_id,
+        OddsSnapshot.bookmaker == bookmakers.c.bookmaker,
+        OddsSnapshot.captured_at >= clock_subq.c.latest_clock,
+        OddsSnapshot.captured_at <= clock_subq.c.latest_clock,
+    ]
+    if min_carry_filter is not None:
+        boundary_filters.append(min_carry_filter)
     boundary_subq = (
         select(OddsSnapshot)
-        .where(
-            OddsSnapshot.event_id == bookmakers.c.event_id,
-            OddsSnapshot.bookmaker == bookmakers.c.bookmaker,
-            OddsSnapshot.captured_at >= clock_subq.c.latest_clock,
-            OddsSnapshot.captured_at <= clock_subq.c.latest_clock,
-        )
+        .where(*boundary_filters)
         .order_by(OddsSnapshot.id.desc())
         .limit(1)
         .correlate(bookmakers, clock_subq)
@@ -37226,21 +37241,25 @@ def _build_win_prob_since_start_queries_pg(
     *,
     window_start: datetime,
     end_cap=None,
+    min_captured_at: Optional[datetime] = None,
     _sources=None,
     _columns_only: bool = False,
 ):
-    """Return ``(in_window_stmt, boundary_stmt)`` for finished ``range=since_start`` PG reads.
+    """Return ``(in_window_stmt, boundary_stmt)`` for ``range=since_start`` PG reads.
 
     Starts the full-density read ``_WIN_PROB_SINCE_START_LOOKBACK`` (25 min)
     before ``window_start`` so pre-kickoff staleness carry-forward (5 min) and
     #9111 candle-under-live-reading suppression (20 min) match the full read,
     while ``boundary_stmt`` fetches at most one latest older row per source so
     sparse/pregame-only sources keep their keys and ``pre_window_omitted`` stays exact.
+    On live games, ``min_captured_at`` preserves the requested ``hours`` cutoff.
     """
     from app.models.models import WinProbSnapshot
 
     sources = _sources if _sources is not None else _wp_sources_cte_pg(event_id)
     wp_window_start = window_start - _WIN_PROB_SINCE_START_LOOKBACK
+    if min_captured_at is not None and min_captured_at > wp_window_start:
+        wp_window_start = min_captured_at
 
     in_lateral_q = select(WinProbSnapshot).where(
         WinProbSnapshot.event_id == sources.c.event_id,
@@ -37273,6 +37292,8 @@ def _build_win_prob_since_start_queries_pg(
     ]
     if end_cap is not None:
         clock_filters.append(WinProbSnapshot.captured_at <= end_cap)
+    if min_captured_at is not None:
+        clock_filters.append(WinProbSnapshot.captured_at >= min_captured_at)
     clock_subq = (
         select(WinProbSnapshot.captured_at.label("latest_clock"))
         .where(*clock_filters)
@@ -37315,12 +37336,18 @@ def _build_odds_since_start_combined_query_pg(
     *,
     window_start: datetime,
     end_cap=None,
+    min_captured_at: Optional[datetime] = None,
     limit: Optional[int] = EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
 ):
     """Single-roundtrip shared-CTE UNION ALL of pre-window boundary and in-window odds on PG."""
     bookmakers = _odds_bookmakers_cte_pg(event_id)
     boundary_stmt = _build_odds_boundary_query_pg(
-        event_id, before=window_start, end_cap=end_cap, _bookmakers=bookmakers, _columns_only=True
+        event_id,
+        before=window_start,
+        end_cap=end_cap,
+        min_captured_at=min_captured_at,
+        _bookmakers=bookmakers,
+        _columns_only=True,
     )
     in_stmt = _build_odds_window_query_pg(
         event_id,
@@ -37376,6 +37403,7 @@ def _build_win_prob_since_start_combined_query_pg(
     *,
     window_start: datetime,
     end_cap=None,
+    min_captured_at: Optional[datetime] = None,
 ):
     """Single-roundtrip shared-CTE UNION ALL of pre-window boundary and in-window win_prob on PG."""
     from app.models.models import WinProbSnapshot
@@ -37385,6 +37413,7 @@ def _build_win_prob_since_start_combined_query_pg(
         event_id,
         window_start=window_start,
         end_cap=end_cap,
+        min_captured_at=min_captured_at,
         _sources=sources,
         _columns_only=True,
     )
@@ -37399,12 +37428,14 @@ async def _read_odds_since_start_pg(
     *,
     window_start: datetime,
     end_cap=None,
+    min_captured_at: Optional[datetime] = None,
 ) -> list:
     """Read in-game odds rows plus one latest pre-window boundary row per bookmaker."""
     combined_stmt = _build_odds_since_start_combined_query_pg(
         event_id,
         window_start=window_start,
         end_cap=end_cap,
+        min_captured_at=min_captured_at,
         limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
     )
     rows = (await db.execute(combined_stmt)).scalars().all()
@@ -37455,10 +37486,14 @@ async def _read_win_prob_since_start_pg(
     *,
     window_start: datetime,
     end_cap=None,
+    min_captured_at: Optional[datetime] = None,
 ) -> list:
     """Read in-game + 25m lookback win-prob rows plus 1 older boundary row per source."""
     combined_stmt = _build_win_prob_since_start_combined_query_pg(
-        event_id, window_start=window_start, end_cap=end_cap
+        event_id,
+        window_start=window_start,
+        end_cap=end_cap,
+        min_captured_at=min_captured_at,
     )
     rows = (await db.execute(combined_stmt)).scalars().all()
     return sorted(rows, key=lambda s: s.captured_at)
@@ -37470,10 +37505,11 @@ async def _count_pre_window_venue_win_prob_pg(
     *,
     before: datetime,
     end_cap=None,
+    min_captured_at: Optional[datetime] = None,
     limit: int,
 ) -> int:
     """Bounded count of pre-window venue rows via per-source exact seeks on ``ix_winprob_event_source_captured``."""
-    if limit <= 0:
+    if limit <= 0 or (min_captured_at is not None and min_captured_at >= before):
         return 0
     from app.models.models import WinProbSnapshot
 
@@ -37486,6 +37522,8 @@ async def _count_pre_window_venue_win_prob_pg(
         )
         if end_cap is not None:
             arm = arm.where(WinProbSnapshot.captured_at <= end_cap)
+        if min_captured_at is not None:
+            arm = arm.where(WinProbSnapshot.captured_at >= min_captured_at)
         per_source_arms.append(
             arm.order_by(WinProbSnapshot.captured_at.desc()).limit(limit)
         )
@@ -39574,13 +39612,14 @@ async def get_event_odds_history(
         ):
             _since_start_window = _ct.replace(second=0, microsecond=0)
             since_start_pushed = True
-            cutoff = None
+            cutoff = _else_window_cutoff
             query = _else_base_query
             snapshots_override = await _read_odds_since_start_pg(
                 db,
                 _series_single_id,
                 window_start=_since_start_window,
                 end_cap=None,
+                min_captured_at=cutoff,
             )
         else:
             cutoff = _else_window_cutoff
@@ -39618,6 +39657,7 @@ async def get_event_odds_history(
                     _series_single_id,
                     window_start=_since_start_window,
                     end_cap=end_cap,
+                    min_captured_at=cutoff,
                 )
                 _has_post_start = any(
                     _ts_at_or_after(s.captured_at, _ct_norm)
@@ -39633,6 +39673,8 @@ async def get_event_odds_history(
                 _espn_q = select(ESPNSnapshot).where(
                     ESPNSnapshot.event_id == event_id,
                 )
+                if cutoff is not None:
+                    _espn_q = _espn_q.where(ESPNSnapshot.captured_at >= cutoff)
                 prefetched_espn_snapshots = (
                     await db.execute(_espn_q.order_by(ESPNSnapshot.captured_at))
                 ).scalars().all()
@@ -39667,7 +39709,12 @@ async def get_event_odds_history(
     # #11105: where the read above may have lost rows, a per-minute book count
     # cannot be trusted. Asked of the rows as read, before the series filter.
     snapshot_read_complete_until = _snapshot_read_complete_until(
-        snapshots, split_at=cutoff if cutoff is not None else event.commence_time
+        snapshots,
+        split_at=(
+            _since_start_window
+            if (since_start_pushed and _since_start_window is not None)
+            else (cutoff if cutoff is not None else event.commence_time)
+        ),
     )
 
     # ── One row per sportsbook, never a union (#6399) ────────────────────────
@@ -39974,6 +40021,7 @@ async def get_event_odds_history(
                 _series_single_id,
                 window_start=_since_start_window,
                 end_cap=end_cap,
+                min_captured_at=cutoff,
             )
         elif _series_single_id is not None and _is_postgresql_session(db):
             wp_stmt = _build_win_prob_window_query_pg(
@@ -41148,10 +41196,10 @@ async def get_event_odds_history(
                         _trusted_until is None or end_cap < _trusted_until
                     ):
                         _trusted_until = end_cap
-                    if cutoff is not None:
-                        _trusted_from = cutoff + _BOOK_FLOOR_POLL_TOLERANCE
-                    elif since_start_pushed and _since_start_window is not None:
+                    if since_start_pushed and _since_start_window is not None:
                         _trusted_from = _since_start_window
+                    elif cutoff is not None:
+                        _trusted_from = cutoff + _BOOK_FLOOR_POLL_TOLERANCE
                     else:
                         _trusted_from = None
                     # The value each minute weighs is the headline's consensus
@@ -41742,6 +41790,8 @@ async def get_event_odds_history(
             and _since_start_window is not None
         ):
             _wp_floor = _since_start_window - _WIN_PROB_SINCE_START_LOOKBACK
+            if cutoff is not None and cutoff > _wp_floor:
+                _wp_floor = cutoff
             _in_or_near_venue = sum(
                 1
                 for source_key in ("kalshi", "polymarket")
@@ -41754,6 +41804,7 @@ async def get_event_odds_history(
                 _series_single_id,
                 before=_wp_floor,
                 end_cap=end_cap,
+                min_captured_at=cutoff,
                 limit=THIN_MAX_EXPECTED_POINTS - _in_or_near_venue,
             )
         on_demand_backfill = await plan_on_demand_fill(

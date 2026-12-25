@@ -1587,3 +1587,94 @@ async def test_live_since_start_pushdown_skips_scheduled_future_and_fresh_true(m
     assert calls_fresh["odds_pg"] == []
     assert calls_fresh["wp_pg"] == []
     assert len(calls_fresh["split"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_live_since_start_respects_hours_cutoff_for_omission_and_refill(monkeypatch):
+    """Checker #16718: old reading 120h pre-kickoff must not change 24h/48h omission or refill."""
+    from app.models.models import Event, Sport, WinProbSnapshot
+    from app.tasks import event_chart_backfill as ecb
+
+    now_utc = datetime.now(timezone.utc)
+    kickoff = (now_utc - timedelta(hours=2)).replace(second=0, microsecond=0)
+    sport = Sport(id=1, key="basketball_nba", name="NBA")
+    ev = Event(
+        id=9505,
+        sport_id=1,
+        sport=sport,
+        home_team_name="Heat",
+        away_team_name="Knicks",
+        commence_time=kickoff,
+        commence_time_source="espn",
+        external_id="espn-9505",
+        status="live",
+        win_probability_sources={},
+        box_score_data={},
+    )
+    old_row = WinProbSnapshot(
+        id=9000,
+        event_id=9505,
+        source="kalshi",
+        captured_at=kickoff - timedelta(hours=120),
+        home_win_probability=0.50,
+        away_win_probability=0.50,
+    )
+    in_game_rows = [
+        WinProbSnapshot(
+            id=9001 + i,
+            event_id=9505,
+            source="kalshi",
+            captured_at=kickoff + timedelta(minutes=i),
+            home_win_probability=0.52,
+            away_win_probability=0.48,
+        )
+        for i in range(1, 120)
+    ]
+
+    refill_seen: list[int] = []
+
+    async def _stub_plan(db, event, *, served_points, allow_claim=True, prefetched_first_venue_market_at=None):
+        refill_seen.append(served_points)
+        return {"enqueue": served_points < ecb.THIN_MAX_EXPECTED_POINTS, "served_points": served_points}
+
+    monkeypatch.setattr(ecb, "plan_on_demand_fill", _stub_plan)
+    monkeypatch.setattr("app.tasks.backfill_event_chart_history.apply_async", lambda **kw: None)
+
+    for hours, expect_omitted, expect_points in (
+        (24, False, 119),
+        (48, False, 119),
+        (168, True, 120),
+    ):
+        cutoff_min_seen = []
+
+        async def _spy_wp_pg(*args, min_captured_at=None, **kwargs):
+            cutoff_min_seen.append(min_captured_at)
+            rows = list(in_game_rows)
+            if min_captured_at is None or old_row.captured_at >= min_captured_at:
+                rows.insert(0, old_row)
+            return rows
+
+        async def _spy_pre_count(db, event_id, *, before, end_cap=None, min_captured_at=None, limit):
+            if min_captured_at is not None and min_captured_at >= before:
+                return 0
+            if min_captured_at is not None and old_row.captured_at < min_captured_at:
+                return 0
+            return 1 if old_row.captured_at < before else 0
+
+        db, _ = _make_live_history_test_env(
+            monkeypatch, event=ev, odds_pg_rows=[], wp_pg_rows=[], split_rows=[]
+        )
+        monkeypatch.setattr(events_route, "_read_win_prob_since_start_pg", _spy_wp_pg)
+        monkeypatch.setattr(events_route, "_count_pre_window_venue_win_prob_pg", _spy_pre_count)
+        refill_seen.clear()
+        payload = await events_route.get_event_odds_history(
+            9505,
+            hours=hours,
+            chart_range=events_route.EVENT_HISTORY_RANGE_SINCE_START,
+            db=db,
+            fresh=False,
+        )
+        assert cutoff_min_seen and cutoff_min_seen[0] is not None
+        assert payload["pre_window_omitted"] is expect_omitted, f"hours={hours}"
+        assert refill_seen == [expect_points], f"hours={hours}: {refill_seen}"
+        assert payload["on_demand_backfill"]["enqueue"] is (not expect_omitted)
