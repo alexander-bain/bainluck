@@ -1,5 +1,6 @@
 """Only recognized quarterly company revenue contracts get these marks."""
 
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,6 +13,13 @@ ISSUERS = {
     "Microsoft": ("MSFT", "quarterly-revenue-msft", "Microsoft_logo_"),
     "Meta": ("META", "quarterly-revenue-meta", "Meta_Platforms_logo"),
 }
+
+
+@pytest.fixture
+def now(monkeypatch):
+    stamp = datetime(2030, 4, 1, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(time, "time", lambda: stamp)
+    return datetime.fromtimestamp(time.time(), UTC)
 
 
 def quotes(now):
@@ -41,8 +49,7 @@ def quotes(now):
             )
 
 
-def test_logos_stay_with_issuers_and_add_no_title_aliases():
-    now = datetime(2030, 4, 1, tzinfo=UTC)
+def test_logos_stay_with_issuers_and_add_no_title_aliases(now):
     register = feed._load_verified_register()
     rows = list(quotes(now))
     (card,) = feed._cards(rows[::-1], now)
@@ -72,8 +79,7 @@ def test_logos_stay_with_issuers_and_add_no_title_aliases():
         {"external_id": None},
     ],
 )
-def test_near_names_and_wrong_contracts_cannot_borrow_logo(change):
-    now = datetime(2030, 4, 1, tzinfo=UTC)
+def test_near_names_and_wrong_contracts_cannot_borrow_logo(change, now):
     rows = list(quotes(now))
     for r in rows:
         if r["id"] == 4:
@@ -84,8 +90,7 @@ def test_near_names_and_wrong_contracts_cannot_borrow_logo(change):
     assert all("logo_url" not in r for r in card["rows"] if r["market_id"] == "4")
 
 
-def test_skip_another_venue_or_a_missing_or_untrusted_entry(monkeypatch):
-    now = datetime(2030, 4, 1, tzinfo=UTC)
+def test_skip_another_venue_or_a_missing_or_untrusted_entry(monkeypatch, now):
     rows = list(quotes(now))
     (card,) = feed._cards(rows, now)
     for r in card["rows"]:
