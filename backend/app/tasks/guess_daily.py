@@ -414,6 +414,9 @@ async def _run_write_guess_daily_cards_once(
             )
         )
 
+        from app.utils.live_taste_model import is_live_taste_scoring_enabled
+
+        enforce_pairs = (approved_pairs is not None) or is_live_taste_scoring_enabled()
         day_entry, metrics = await write_guess_daily_day(
             target_day=day,
             candidates=candidates,
@@ -426,8 +429,8 @@ async def _run_write_guess_daily_cards_once(
             reserved_stories=reserved_stories,
             avoid_main_market_ids=resolved_avoid_main_market_ids,
             approved_pairs=approved_pairs,
-            max_daily_pairs=DAILY_MAX_TWO_MARKET_CARDS if approved_pairs is not None else None,
-            enforce_pairing_groups=approved_pairs is not None,
+            max_daily_pairs=DAILY_MAX_TWO_MARKET_CARDS if enforce_pairs else None,
+            enforce_pairing_groups=enforce_pairs,
         )
     except SoftTimeLimitExceeded:
         reason = "soft_time_limit_exceeded"
