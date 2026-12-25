@@ -26,7 +26,7 @@ describe("a followed league's games on My Stuff (#16704)", () => {
 
   it("are read fresh when the reader asks, and the first draw doesn't wait for it", () => {
     expect(model).toMatch(
-      /if userInitiated \|\| hadExistingSections \{\s*await readLeagueGamesFresh\([\s\S]*?onlyLive: !userInitiated\s*\)/
+      /if userInitiated \|\| hadExistingSections \{\s*gamesReadNow = await readLeagueGamesFresh\([\s\S]*?onlyLive: !userInitiated\s*\)/
     );
     expect(model).toContain("APIClient.shared.fetchDiscoverPriceCards(eventIds: ids, marketIds: [])");
   });
@@ -46,9 +46,17 @@ describe("a followed league's games on My Stuff (#16704)", () => {
 
   it("stay up when the league can't be read, for as long and no longer", () => {
     expect(model).toMatch(
-      /if !pack\.hasItsGames, let last = lastGames\[id\],\s*readAt\.timeIntervalSince\(last\.readAt\) < Self\.leagueAnswerMaxAge \{\s*pack\.events = last\.pack\.events/
+      /if !pack\.hasItsGames, let last = lastGames\[id\] \{\s*pack\.events = last\.pack\.events\.filter \{[\s\S]*?return readAt\.timeIntervalSince\(max\(last\.readAt, ownRead\)\) < Self\.leagueAnswerMaxAge/
     );
     expect(model).toMatch(/if let kept = keptPacks\[idx\] \{ finalAcc\.mergePack\(kept\) \}/);
+    expect(model).toContain("if !keptPacks.isEmpty, !(newFollowedSectionsEmpty && canSurfaceLoadError) {");
+  });
+
+  it("are shown when they were read on their own, even if no league could be", () => {
+    // Before the page decides that nothing came, and keeps what it had.
+    const shown = model.indexOf("completedPacks[idx]?.events = kept.events");
+    expect(model).toMatch(/if kept\.events\.contains\(where: \{ gamesReadNow\.contains\(\$0\.event\.id\) \}\) \{\s*completedPacks\[idx\]\?\.events = kept\.events/);
+    expect(shown).toBeLessThan(model.indexOf("let newFollowedSectionsEmpty = !finalPartition.hasFollowedContent"));
   });
 
   it("are remembered from the read that brought them, whatever the playoff grid did", () => {

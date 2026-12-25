@@ -72,34 +72,43 @@ final class AFollowedLeaguesGamesFollowAPull16704Tests: XCTestCase {
     private let liveGame = 9_167_041
     private let comingGame = 9_167_042
     private let otherLeaguesGame = 9_167_043
+    private let discoversGame = 9_167_044
 
-    private func game(
+    private func json(
         _ id: Int, _ status: String, score: Int? = nil, chance: Double = 0.6, startsInMinutes: Double = -40
-    ) throws -> FeedItem {
+    ) -> String {
         let start = ISO8601DateFormatter().string(from: Date().addingTimeInterval(startsInMinutes * 60))
         let scores = score.map { "\"home_score\": \($0), \"away_score\": 50," } ?? ""
-        let json = """
+        return """
         {"type": "event", "score": 1, "data": {
           "id": \(id), "sport": "basketball_nba", "sport_name": "NBA", "status": "\(status)",
           "home_team": "Harbor Herons", "away_team": "Ridge Foxes", "commence_time": "\(start)", \(scores)
           "current_odds": {"home_probability": \(chance), "away_probability": \(1 - chance)}}}
         """
+    }
+
+    private func decoded<T: Decodable>(_ json: String) throws -> T {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(FeedItem.self, from: Data(json.utf8))
+        return try decoder.decode(T.self, from: Data(json.utf8))
+    }
+
+    private func game(
+        _ id: Int, _ status: String, score: Int? = nil, chance: Double = 0.6, startsInMinutes: Double = -40
+    ) throws -> FeedItem {
+        try decoded(json(id, status, score: score, chance: chance, startsInMinutes: startsInMinutes))
     }
 
     private func isolatedDefaults() throws -> UserDefaults {
         try XCTUnwrap(UserDefaults(suiteName: "followedLeague16704.\(UUID().uuidString)"))
     }
 
-    private func myStuff(_ server: Server, defaults: UserDefaults? = nil) throws -> MyStuffLandingViewModel295A {
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let nothing = try decoder.decode(
-            FeedResponse.self,
-            from: Data(#"{"items": [], "total": 0, "limit": 12, "offset": 0, "has_more": false}"#.utf8)
-        )
+    private func myStuff(
+        _ server: Server, discover: [String] = [], defaults: UserDefaults? = nil
+    ) throws -> MyStuffLandingViewModel295A {
+        let feed: FeedResponse = try decoded("""
+        {"items": [\(discover.joined(separator: ","))], "total": \(discover.count), "limit": 12, "offset": 0, "has_more": false}
+        """)
         return MyStuffLandingViewModel295A(
             defaults: try defaults ?? isolatedDefaults(),
             singleSubjectHydrator: { subject in
@@ -109,7 +118,7 @@ final class AFollowedLeaguesGamesFollowAPull16704Tests: XCTestCase {
                     fetchGrid: { _ in try server.grid(for: subject.slug) }
                 )
             },
-            discoverFetcher: { nothing },
+            discoverFetcher: { feed },
             freshGameFetcher: { ids in try server.read(ids) },
             nowProvider: { server.now },
             coldOpenSettleWindow: 0
@@ -266,12 +275,54 @@ final class AFollowedLeaguesGamesFollowAPull16704Tests: XCTestCase {
             XCTAssertEqual(score(page), 62, "Still up, and read fresh")
             XCTAssertEqual(score(page, otherLeaguesGame), 33)
 
-            // They are as old as the last read that brought them. The failed one didn't make them younger.
+            // A game stays for 12 minutes after it was last read. The failed reads don't make it younger.
             server.answersFresh(false)
             server.letMinutesPass(9.5)
             await refresh(page, twoLeagues, pulled: true)
+            XCTAssertEqual(score(page), 62, "Read on its own nine and a half minutes ago")
+            server.letMinutesPass(3)
+            await refresh(page, twoLeagues, pulled: true)
             XCTAssertNil(score(page))
             XCTAssertNotNil(score(page, otherLeaguesGame))
+        }
+    }
+
+    /// The only league the reader follows can't be read. Its game can, on its own, and the page shows that.
+    func testTheOnlyLeagueCannotBeReadAndItsGameStillMovesOn() async throws {
+        let elsewhere = json(discoversGame, "scheduled", startsInMinutes: 300)
+        for discover in [[], [elsewhere]] as [[String]] {
+            let server = Server()
+            server.save("nba", [try game(liveGame, "live", score: 58)])
+            server.play(try game(liveGame, "live", score: 62))
+            let page = try myStuff(server, discover: discover)
+            await refresh(page, oneLeague, pulled: false)
+            XCTAssertEqual(score(page), 58)
+            XCTAssertEqual(page.discoverItems.count, discover.count)
+
+            server.close(["nba"])
+            server.letMinutesPass(3)
+            await refresh(page, oneLeague, pulled: true)
+            XCTAssertEqual(server.freshReads, [[liveGame]])
+            XCTAssertEqual(score(page), 62)
+            XCTAssertFalse(page.loadFailed)
+
+            // The refresh that runs by itself follows it too.
+            server.play(try game(liveGame, "live", score: 65))
+            await refresh(page, oneLeague, pulled: false)
+            XCTAssertEqual(score(page), 65)
+
+            // Neither read answers. The last score stays, and the page says it couldn't refresh.
+            server.answersFresh(false)
+            await refresh(page, oneLeague, pulled: true)
+            XCTAssertEqual(score(page), 65)
+            XCTAssertTrue(page.loadFailed)
+
+            // It stays, too, while a signed-in reader's own feed is still on its way.
+            await page.refresh(
+                followedSubjects: oneLeague, savedPins: [], pinContent: [:], signedInItems: [],
+                signedInTeamFutures: nil, signedInTeamFeedLoading: true, userInitiated: true
+            )
+            XCTAssertEqual(score(page), 65)
         }
     }
 
