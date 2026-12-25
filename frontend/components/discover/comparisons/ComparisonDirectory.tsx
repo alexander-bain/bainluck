@@ -69,16 +69,17 @@ export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
     const heading = title(card);
     const venue = card.source === "kalshi" ? "Kalshi" : "Polymarket";
     const names = subjects(card);
-    const topic = normalize(heading + " " + venue);
-    // Match a single subject, never a first name from one row and a
-    // surname from another. Keep the original rail index even on refresh.
+    // Only whole topic and venue words can qualify a query. "Mark" in
+    // "Polymarket" cannot supply half a name. Keep any name on one row.
+    const topic = normalize(heading + " " + venue).split(" ");
     const remaining = words.filter(word => !topic.includes(word));
-    const matches = names.filter(name => {
+    const required = remaining.length ? remaining : words;
+    const matches = words.length ? names.filter(name => {
       const label = normalize(name);
-      return remaining.every(word => label.includes(word));
-    });
+      return required.every(word => label.includes(word));
+    }) : [];
     if (remaining.length && !matches.length) return [];
-    const summary = remaining.length ? matches.join(", ") : preview(names, card.kind === "opening_weekend");
+    const summary = matches.length ? matches.join(", ") : preview(names, card.kind === "opening_weekend");
     return [{ card, index, heading, venue, summary }];
   });
 

@@ -95,3 +95,54 @@ it("removes expired matches with the filter open", async () => {
   expect(host.querySelector("dialog li")).toBeNull();
   expect(host.querySelector("dialog h2")?.textContent).toBe("0 matches");
 });
+
+function filmPodium(id: string, names: string[]): Extract<Comparison, { kind: "podium" }> {
+  return {
+    kind: "podium", source: "polymarket", title: "Opening weekend box office",
+    expires_at: new Date(Date.now() + 60000).toISOString(), oldest_quote: null,
+    market_ids: [id + "1", id + "2", id + "3"],
+    rows: names.map((name, i) => ({
+      name, probabilities: [.15, .2, .25], outcome_ids: [1, 2, 3].map(n => id + i + n),
+    })),
+  };
+}
+
+function enter() {
+  act(() => {
+    host.querySelector("dialog input")!.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", bubbles: true,
+    }));
+  });
+}
+
+it.each(["Mark", "Ken"])("never takes %s from inside the venue or heading", async word => {
+  await mount([revenue(1, "Fern"), filmPodium("2", ["Rain", "Sky", word + " Rose", "Ivy Vale"])]);
+  const dialog = host.querySelector("dialog")!;
+  dialog.close = jest.fn();
+  const target = host.querySelector("article")!;
+  target.parentElement!.scrollTo = jest.fn();
+  filter(word + " Vale");
+  expect(dialog.querySelector("li")).toBeNull();
+  enter();
+  expect(dialog.close).not.toHaveBeenCalled();
+  filter(word);
+  expect(dialog.querySelector("li")?.textContent).toContain(word + " Rose");
+});
+
+it("keeps only the real title and still accepts explicit topic and venue filters", async () => {
+  await mount([
+    filmPodium("1", ["Rain", "Sky", "Mark Rose", "Ivy West"]),
+    filmPodium("2", ["Light", "Wind", "Mark West", "Joy"]),
+  ]);
+  const dialog = host.querySelector("dialog")!;
+  dialog.close = jest.fn();
+  const target = host.querySelectorAll("article")[1];
+  target.parentElement!.scrollTo = jest.fn();
+  for (const query of ["Mark West", "Polymarket Mark West", "box office Mark West"]) {
+    filter(query);
+    expect(dialog.querySelectorAll("li")).toHaveLength(1);
+    expect(dialog.querySelector("li")?.textContent).toContain("Mark West");
+  }
+  enter();
+  expect(document.activeElement).toBe(target);
+});
