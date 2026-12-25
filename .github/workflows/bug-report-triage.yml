@@ -77,10 +77,11 @@ jobs:
 
             Do NOT post a comment yourself; the workflow validates your structured output and composes the public comment.
           claude_args: >-
-            --model claude-sonnet-5-5
+            --model claude-haiku-5-5
             --allowedTools "Read,Grep,Glob,Bash(gh issue view ${{ github.event.issue.number }}:*)"
             --json-schema '{"type":"object","additionalProperties":false,"required":["owner","reason_code","references"],"properties":{"owner":{"type":"string","enum":["builder-c","builder-f","speed","atlas","builder-e"]},"reason_code":{"type":"string","enum":["app-game","app-screen","apple-platform","charts-history-freshness","server-route-or-board","report-pipeline","website","not-determined"]},"references":{"type":"array","items":{"type":"string"},"maxItems":5}}}'
-            --max-turns 30
+            --max-turns 12
+            --max-budget-usd 0.25
       - name: Validate triage, post comment, label owner, and post NOW-lines line
         uses: actions/github-script@v8
         env:
