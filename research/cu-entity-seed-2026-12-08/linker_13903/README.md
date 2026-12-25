@@ -345,3 +345,42 @@ that share a market or a name with the first sheet and 938 on a market the autho
 writing these rules (a hash of the market id cut the markets in two before the rules were
 written; the author read only one half). The pool is 897: the draw is 116 people, 115 teams,
 44 organisations and 25 works. The author has not read its rows.
+
+## Dec 25, third round: the two packages that wait for the gates
+
+**The sealed 300 (`SEALED-300.md`, `sealed_300.py`, `sealed_300_selftest.py`).** The sealed
+set has inputs and no answer key, so the measurement is the frozen linker run once over its
+300 markets by a lane that is not the author, and its ties graded blind. The runner refuses
+the shot unless a freeze file matches the hash of every rule file and input, no receipt exists,
+the set is the one the manifest names and the runner is not the author; rows are written only
+outside the repository. Tested on made-up rows (`sealed_300_selftest.py`, 32 checks, the
+sealed command included, against a made-up set and manifest) and rehearsed on the practice
+set (814 ties, the same as the dry run). The author has opened no sealed row. The freeze is
+not written yet: the rules stop changing after the second model-typed sheet is graded.
+
+**The export (`export_catalog.py`, `export_catalog_selftest.py`, `export/`).** It writes the
+two files a production load reads, in the loader's own shapes, and loads nothing.
+
+| | Wave 1 | Held for wave 2 (model-typed) |
+|---|---|---|
+| Entities | 7,874 (7,322 public items, 552 of our own with a look-up run, typed by code) | 317 of our own |
+| Market-and-entity ties | 77,036 on 21,286 markets | 683 on 212 markets |
+
+`--include-model-typed` moves wave 2 into wave 1 once the second sheet clears the bar. The 24
+ties made by dropping a ticker or alias in brackets are ungraded and left out unless
+`--include-bracket-ties`; the 7,112 ties whose look-up is pending are in neither wave; the
+sealed 300 are in neither (the dry run leaves them out). The same inputs give the same bytes,
+and the manifest pins both hashes.
+
+**What the loader would take of wave 1** (the product's own planner, against an empty
+registry, so an upper bound): 7,710 of the 7,874 entities and 75,520 of the 77,036 ties. 164
+entities are skipped because two rows of the file share their main name (the same school in
+two sports, a work and its namesake), and 1,516 ties point at one of those. That is the
+loader's rule doing what it was built for: a name two entities share resolves to neither.
+Production already holds the seeded teams and athletes, so the real number is lower, and only
+the attended dry run on production can give it: a public item whose name a seeded row of the
+same kind already carries is skipped until that row is promoted to the public id.
+
+`export/` holds a preview made from this commit's dry run. It is not the file to load: the
+rules are not frozen. The files for `backend/data/entities/` are generated again from the
+frozen commit.

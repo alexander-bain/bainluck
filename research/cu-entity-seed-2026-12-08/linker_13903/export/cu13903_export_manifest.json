@@ -1,0 +1,88 @@
+{
+ "made_at_utc": "2026-12-25T17:11:55Z",
+ "made_from_commit": "0999b60f406e8d6a1ef79a96712205084221243e",
+ "flags": {
+  "include_model_typed": false,
+  "include_bracket_ties": false
+ },
+ "waits_on": [
+  "the second model-typed sheet (only for --include-model-typed)",
+  "the sealed 300, measured by a lane that is not the author",
+  "the unique index migration",
+  "the owner's line for every production step"
+ ],
+ "counts": {
+  "not exported: linked by rule, brackets dropped": 24,
+  "not exported: our own entity, look-up pending": 7112,
+  "wave 1: linked by narrow fit": 2252,
+  "wave 1: linked by rule": 72602,
+  "wave 1: our own entity, looked up": 2182,
+  "wave 2: our own entity, looked up": 683
+ },
+ "files": {
+  "cu13903_catalog_wave1.jsonl.gz": {
+   "sha256": "46b03602e567c95d328686c04e18395eaefbb10838f7c9a86dec2e0a0060bbcc",
+   "entities": 7874,
+   "by_kind": {
+    "person": 5161,
+    "team": 1173,
+    "creative_work": 525,
+    "place": 477,
+    "organisation": 443,
+    "competition": 55,
+    "event_concept": 40
+   },
+   "public_items": 7322,
+   "our_own": 552,
+   "names": 9269
+  },
+  "cu13903_links_wave1.jsonl.gz": {
+   "sha256": "29af4fc8d922387df5da2fb22baaf5a9a0949490b563f0b188109105468a557d",
+   "links": 77036,
+   "markets": 21286,
+   "entities": 7874,
+   "by_how": {
+    "linked by rule": 72602,
+    "linked by narrow fit": 2252,
+    "our own entity, looked up": 2182
+   }
+  },
+  "cu13903_catalog_wave2_model_typed.jsonl.gz": {
+   "sha256": "c3dde8bed164f04d9d3ce659fa87c1f852ba18242f1f368471fd906a320386fa",
+   "entities": 317,
+   "by_kind": {
+    "team": 195,
+    "person": 106,
+    "creative_work": 9,
+    "organisation": 7
+   },
+   "public_items": 0,
+   "our_own": 317,
+   "names": 322
+  },
+  "cu13903_links_wave2_model_typed.jsonl.gz": {
+   "sha256": "0d5ac1695ab50b459d4190eba5451e147bcbe01380f6bc3b4154b632a36245f7",
+   "links": 683,
+   "markets": 212,
+   "entities": 317,
+   "by_how": {
+    "our own entity, looked up": 683
+   }
+  }
+ },
+ "what_the_loader_would_take_of_wave_1": {
+  "against": "an empty registry (an upper bound: production already holds names)",
+  "rows_read": 7874,
+  "entities_to_make": 7710,
+  "names_to_make": 8557,
+  "rows_skipped_by_reason": {
+   "name_shared_inside_the_file": 164
+  },
+  "names_dropped_by_reason": {
+   "name_shared_inside_the_file": 23
+  },
+  "links_whose_entity_would_be_made": 75520,
+  "links_whose_entity_would_not_be_made": 1516,
+  "markets_with_a_link_whose_entity_would_be_made": 21156
+ }
+}
