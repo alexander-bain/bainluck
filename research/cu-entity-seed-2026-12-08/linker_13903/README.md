@@ -217,3 +217,26 @@ joins two different things; both file one thing twice.
 
 `type_lists.py` is the capped list question for a lane that holds the model key (ruled Dec
 24). `mint_dry_run/grade_sheet.jsonl` is redrawn: 400 rows.
+
+## The list question, first pass (Dec 25, early)
+
+A lane with the model key ran `type_lists.py` on 1,043 lists (`mint_dry_run/list_answers.jsonl`,
+its record, left as pushed). 830 replies were a sure answer. Two faults, both in the script as
+first written, not in the lane's run:
+
+- **193 replies never reached their answer.** The model explained itself first and the
+  60-token allowance ran out, or the reply came back empty. The script recorded these as
+  "not sure", which they are not.
+- **59 lists were several different markets under one title head.** "MLS" held a list of
+  players and a list of clubs; one answer cannot serve both.
+
+`mint_dry_run/list_answers_by_title.jsonl` carries over the 791 answers that are sound (one
+market title each, a parsed answer). The script now asks per market title, allows 150 tokens,
+tells the model to answer first and not explain, reads the last JSON object in a reply, and
+asks a list at most twice in all. 456 lists (2,615 names) are left for a second pass.
+
+**Dry run with the 791 answers** (roster): 11,093 entities on paper, 5,181 of them typed by
+the model's answer; 392 names in lists the model says hold no names; 2,972 names still in
+unknown lists. Most of the 11,093 have not been looked up, so the figure is still a ceiling.
+`grade_sheet.jsonl` is untouched: it has no row typed by the model, so its grading stands
+whatever the second pass returns. The model's answers need their own check.

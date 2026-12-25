@@ -5,3 +5,5 @@
 {"group": "oscar winner | entertainment", "titles": ["Oscar Winner: Best Picture"], "markets": [6173044], "members": ["bl:creative_work:film:hope", "bl:creative_work:film:ink", "bl:creative_work:film:minotaur"]}
 {"group": "uefa conference league | soccer", "titles": ["UEFA Conference League: League Phase Winner"], "markets": [60505521], "members": ["bl:team:soccer:braga", "bl:team:soccer:copenhagen", "bl:team:soccer:egnatia"]}
 {"group": "gambia presidential election winner | politics", "titles": ["Gambia Presidential Election Winner"], "markets": [60516806], "members": ["bl:person:gambia presidential election winner:essa faal", "bl:person:gambia presidential election winner:mohamed al amin bah"]}
+{"group": "conference usa men s conference tournament champion | basketball", "titles": ["Conference USA Men's Conference Tournament Champion"], "markets": [59164894], "members": ["bl:team:basketball:kennesaw state", "bl:team:basketball:new mexico state"]}
+{"group": "college football big ten championship winner | football", "titles": ["College Football Big Ten Championship Winner"], "markets": [232], "members": ["bl:team:football:purdue"]}

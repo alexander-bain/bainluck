@@ -49,7 +49,7 @@
 {"set": "practice", "market_id": 70160372, "name": "Kayleigh Mathews", "decision": "mint", "key": "bl:person:the voice season 30:kayleigh mathews", "kind": "person", "scope": "the voice season 30", "typed_by": "a show-and-season pattern", "why": "the look-up found no candidate"}
 {"set": "practice", "market_id": 70160372, "name": "Lillie Kolich", "decision": "mint", "key": "bl:person:the voice season 30:lillie kolich", "kind": "person", "scope": "the voice season 30", "typed_by": "a show-and-season pattern", "why": "the look-up found no candidate"}
 {"set": "practice", "market_id": 70160372, "name": "Keiyana Osmond", "decision": "mint", "key": "bl:person:the voice season 30:keiyana osmond", "kind": "person", "scope": "the voice season 30", "typed_by": "a show-and-season pattern", "why": "the look-up found no candidate"}
-{"set": "practice", "market_id": 231, "name": "Florida State", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 231, "name": "Florida State", "decision": "link by narrow fit", "qid": "Q5461626", "item": "Florida State Seminoles football", "item_description": "College Football Bowl Subdivision team; member of Atlantic Coast Conference", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
 {"set": "practice", "market_id": 231, "name": "College Football ACC Championship", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 60607595, "name": "Millennium Prize", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 114173, "name": "UFC Middleweight", "decision": "title name: never minted by code"}
@@ -87,7 +87,7 @@
 {"set": "practice", "market_id": 109287, "name": "The Joe Rogan Experience", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 109287, "name": "Joe Rogan Experience", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 59001887, "name": "DeepSeek Pro", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 60634618, "name": "Lula da Silva", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 60634618, "name": "Lula da Silva", "decision": "candidates remain: the model picks one or none", "kind": "person", "why": "no narrow rule for this kind of list"}
 {"set": "practice", "market_id": 71828814, "name": "Ornn H200 Index", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 58492236, "name": "Obsession", "decision": "candidates remain: the model picks one or none", "kind": "creative_work", "why": "a candidate says too little about itself to rule out"}
 {"set": "practice", "market_id": 58492236, "name": "Oscars 2027", "decision": "title name: never minted by code"}
@@ -95,7 +95,7 @@
 {"set": "practice", "market_id": 60607659, "name": "FIFA Women", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 71070824, "name": "Pen", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 71070824, "name": "French", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 232, "name": "Purdue", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 232, "name": "Purdue", "decision": "mint", "key": "bl:team:football:purdue", "kind": "team", "scope": "football", "typed_by": "the model's one answer for the list", "why": "the look-up saw only namesakes of another trade or time"}
 {"set": "practice", "market_id": 232, "name": "College Football Big Ten Championship", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 20566631, "name": "SZA", "decision": "candidates remain: the model picks one or none", "kind": "person", "why": "no narrow rule for this kind of list"}
 {"set": "practice", "market_id": 63695724, "name": "SF Metro", "decision": "title name: never minted by code"}
@@ -203,20 +203,20 @@
 {"set": "practice", "market_id": 6949704, "name": "NDA for COMP360", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 59097798, "name": "Clarity Act", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 70170781, "name": "Trump", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 59164894, "name": "Kennesaw State", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 59164894, "name": "Sam Houston", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 59164894, "name": "Florida International", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 59164894, "name": "Jacksonville State", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 59164894, "name": "Missouri State", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 59164894, "name": "New Mexico State", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 59164894, "name": "Kennesaw State", "decision": "mint", "key": "bl:team:basketball:kennesaw state", "kind": "team", "scope": "basketball", "typed_by": "the model's one answer for the list", "why": "the look-up saw only namesakes of another trade or time"}
+{"set": "practice", "market_id": 59164894, "name": "Sam Houston", "decision": "link by narrow fit", "qid": "Q7407657", "item": "Sam Houston Bearkats men's basketball", "item_description": "men's basketball team that represents Sam Houston State University", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
+{"set": "practice", "market_id": 59164894, "name": "Florida International", "decision": "candidates remain: the model picks one or none", "kind": "team", "why": "a candidate says too little about itself to rule out"}
+{"set": "practice", "market_id": 59164894, "name": "Jacksonville State", "decision": "link by narrow fit", "qid": "Q6118035", "item": "Jacksonville State Gamecocks men's basketball", "item_description": "men's basketball team that represents Jacksonville State University", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
+{"set": "practice", "market_id": 59164894, "name": "Missouri State", "decision": "link by narrow fit", "qid": "Q6879714", "item": "Missouri State Bears basketball", "item_description": "men's basketball team of Missouri State University", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
+{"set": "practice", "market_id": 59164894, "name": "New Mexico State", "decision": "mint", "key": "bl:team:basketball:new mexico state", "kind": "team", "scope": "basketball", "typed_by": "the model's one answer for the list", "why": "the look-up saw only namesakes of another trade or time"}
 {"set": "practice", "market_id": 59164894, "name": "Conference USA Men", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 72096508, "name": "Maccabi Netanya FC", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 72096508, "name": "Hapoel", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 72096508, "name": "Sheva FC", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 70722361, "name": "Ohio Bobcats", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 70722361, "name": "Ohio Bobcats", "decision": "link by narrow fit", "qid": "Q23013781", "item": "Ohio Bobcats women's basketball", "item_description": "women's college basketball team", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
 {"set": "practice", "market_id": 69855992, "name": "Big", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 70136122, "name": "Orleans-3", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 72319599, "name": "Wake Forest Demon Deacons", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 72319599, "name": "Wake Forest Demon Deacons", "decision": "link by narrow fit", "qid": "Q7960924", "item": "Wake Forest Demon Deacons men's basketball", "item_description": "NCAA Division I basketball team", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
 {"set": "practice", "market_id": 58901520, "name": "CFB", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 60768883, "name": "VA-09 House election", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 60768883, "name": "VA-09", "decision": "title name: never minted by code"}

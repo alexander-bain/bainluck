@@ -18,7 +18,7 @@ An entity's key is kind + scope + normalised name. A duo or band is one entity (
 Usage:
   python3 -I mint_dry_run.py practice cu_dev_200_v1.json --lookups practice_519_wd
   python3 -I mint_dry_run.py roster [--lookups DIR ...] [--add-seed FILE ...]
-  add  --list-answers mint_dry_run/list_answers.jsonl  once type_lists.py has run
+  add  --list-answers mint_dry_run/list_answers_by_title.jsonl  once type_lists.py has run
 """
 import collections, gzip, hashlib, importlib.util, json, os, random, re, sys
 
@@ -293,7 +293,7 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
         kind, typed_by = type_list(m, linked_kinds)
         asked = None
         if kind is None:
-            asked = answers.get((family_of(title), lk.field_of(m)[1]))
+            asked = answers.get((ex.norm(title), lk.field_of(m)[1]))
             if asked and asked["sure"] and asked["kind"] in MINTABLE:
                 kind, typed_by = asked["kind"], "the model's one answer for the list"
             elif asked and asked["sure"] and asked["kind"] == "not_names":
@@ -330,10 +330,12 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                         row["decision"] = "its list is unknown and the model would not say: waits for a person"
                     elif k is None:
                         row["decision"] = "its list is unknown: one model question for the list"
-                        fam = (family_of(title), lk.field_of(m)[1])
-                        L = lists_for_model.setdefault(fam, {"family": fam[0], "field": fam[1], "why": typed_by,
-                                                             "titles": set(), "markets": set(), "names": set()})
-                        L["titles"].add(title); L["markets"].add(m["market_id"]); L["names"].add(name)
+                        # one list per market title: a title head such as "MLS" covers lists of
+                        # players and lists of clubs, and one answer cannot serve both
+                        fam = (ex.norm(title), lk.field_of(m)[1])
+                        L = lists_for_model.setdefault(fam, {"title": title, "title_key": fam[0], "field": fam[1],
+                                                             "why": typed_by, "markets": set(), "names": set()})
+                        L["markets"].add(m["market_id"]); L["names"].add(name)
                     elif k == "word":
                         row["decision"] = ("the model says its list holds no names" if asked
                                            else "a word someone might say, not a name")
@@ -433,7 +435,8 @@ def main():
     if "--list-answers" in sys.argv:
         for line in open(sys.argv[sys.argv.index("--list-answers") + 1]):
             x = json.loads(line)
-            answers[(x["family"], x["field"])] = x
+            if x.get("ok", True):
+                answers[(x["title_key"], x["field"])] = x
     entities, groups, lists, decisions, tally = run(markets, alias, info, untied, short, cands, looked, mode, answers)
     gz = mode == "roster"
     write(f"{mode}_entities", [plain(e) for e in sorted(entities.values(), key=lambda e: (-len(e["markets"]), e["key"]))], gz)
@@ -449,7 +452,7 @@ def main():
     print(f"         works flagged as possibly two under one title: {sum(1 for e in entities.values() if e.get('may_be_two_works'))}")
     print(f"         on 2+ markets: {sum(1 for e in entities.values() if len(e['markets']) > 1)}; already looked up: {sum(1 for e in entities.values() if e['looked_up'])}")
     print(f"{len(groups):7d}  groups; with 5+ members: {sum(1 for g in groups.values() if len(g['members']) >= 5)}")
-    print(f"{len(lists):7d}  unknown list families for the model's one question ({sum(len(l['markets']) for l in lists.values())} markets, {sum(len(l['names']) for l in lists.values())} names)")
+    print(f"{len(lists):7d}  unknown lists for the model's one question ({sum(len(l['markets']) for l in lists.values())} markets, {sum(len(l['names']) for l in lists.values())} names)")
 
 
 if __name__ == "__main__":

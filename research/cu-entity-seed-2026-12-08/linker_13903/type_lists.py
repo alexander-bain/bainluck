@@ -7,10 +7,13 @@ the pass runs on Sonnet 5.5 under a hard spend cap, by a lane that holds the mod
 What it reads:  mint_dry_run/roster_lists_for_model.jsonl.gz and
                 mint_dry_run/practice_lists_for_model.jsonl  (made by mint_dry_run.py from the
                 practice set and the non-sealed export; no sealed market is in either).
-What it sends:  for each list, its market title(s), its field, and up to 12 of its option
+What it sends:  for each list, its market title, its field, and up to 12 of its option
                 names. Nothing else. No account data, no reader data.
-What it writes: mint_dry_run/list_answers.jsonl, one line per list, added as each answer
-                arrives, so a stopped run resumes and nothing is asked twice.
+What it writes: mint_dry_run/list_answers_by_title.jsonl, one line per list, added as each
+                answer arrives, so a stopped run resumes. A list is one market title. The first
+                pass (Dec 24) keyed lists by the title's head and allowed 60 tokens: 59 heads
+                covered several different markets and 193 replies never reached their answer.
+                Those are asked again here, per title; the 791 good answers are carried over.
 What it never does: store anything in the product, read the sealed set, print the key.
 
 The cap is enforced before every call: if what has been spent plus the most this call could
@@ -29,21 +32,23 @@ import gzip, json, os, sys, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "mint_dry_run")
-ANSWERS = os.path.join(OUT, "list_answers.jsonl")
+ANSWERS = os.path.join(OUT, "list_answers_by_title.jsonl")   # one line per market title
 SPEND = os.path.join(OUT, "list_answers_spend.json")
 
 MODEL = "claude-sonnet-5-5"
 USD_PER_M_IN, USD_PER_M_OUT = 2.00, 10.00     # the repository's recorded list rates for MODEL
 DEFAULT_CAP_USD = 2.00                        # the owner's cap, ruled Dec 24
-MAX_OUT = 60
+MAX_OUT = 150      # the first pass allowed 60: 159 replies explained themselves and ran out before the answer
+MAX_TRIES = 2      # a list whose reply never reaches an answer is asked at most twice in all
 MAX_NAMES = 12
 URL = "https://api.anthropic.com/v1/messages"
 KINDS = ["person", "team", "organisation", "creative_work", "place", "event", "not_names", "mixed", "not_sure"]
 
 SYSTEM = (
     "You sort the option lists of prediction markets. You are shown one market's title, its "
-    "field, and some of its options. Say what kind of thing the options are. Answer with one "
-    "JSON object and nothing else: {\"kind\": K, \"sure\": true or false}. K is exactly one of: "
+    "field, and some of its options. Say what kind of thing the options are. Your whole reply "
+    "is one JSON object: {\"kind\": K, \"sure\": true or false}. The first character of your reply "
+    "is {. Do not explain, before or after. K is exactly one of: "
     "person (single people), team (sports teams or clubs, including college teams), "
     "organisation (companies, parties, bands, duos, agencies), creative_work (films, shows, "
     "songs, albums, books, games), place, event (tournaments, elections, ceremonies), "
@@ -66,7 +71,7 @@ def lists():
     seen, out = set(), []
     for p in ("practice_lists_for_model.jsonl", "roster_lists_for_model.jsonl.gz"):
         for r in rows(os.path.join(OUT, p)):
-            k = (r["family"], r["field"])
+            k = (r["title_key"], r["field"])
             if k not in seen:
                 seen.add(k)
                 out.append(r)
@@ -75,9 +80,8 @@ def lists():
 
 
 def question(r):
-    titles = r["titles"][:2]
     names = r["names"][:MAX_NAMES]
-    return ("Market title" + ("s" if len(titles) > 1 else "") + ": " + " | ".join(titles) + "\n"
+    return ("Market title: " + r["title"] + "\n"
             "Field: " + (r["field"] or "unknown") + "\n"
             f"Options ({r.get('names_count', len(r['names']))} in all; some shown): " + "; ".join(names))
 
@@ -89,16 +93,17 @@ def most_it_could_cost(q):
 
 
 def parse(text):
-    """The model's reply -> (kind, sure). Anything off the list is not_sure."""
+    """The model's reply -> (kind, sure, did it answer). The last {...} in the reply is read."""
     try:
-        start, end = text.index("{"), text.rindex("}") + 1
+        end = text.rindex("}") + 1
+        start = text.rindex("{", 0, end)
         obj = json.loads(text[start:end])
         kind = obj.get("kind")
         if kind in KINDS:
-            return kind, bool(obj.get("sure")) and kind not in ("not_sure", "mixed")
+            return kind, bool(obj.get("sure")) and kind not in ("not_sure", "mixed"), True
     except (ValueError, AttributeError):
         pass
-    return "not_sure", False
+    return "not_sure", False, False      # the reply never reached an answer
 
 
 def ask(q, credential):
@@ -122,13 +127,18 @@ def load_spend():
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "plan"
     todo = lists()
-    done = {(a["family"], a["field"]) for a in rows(ANSWERS)}
-    left = [r for r in todo if (r["family"], r["field"]) not in done]
+    tries, done = {}, set()
+    for a in rows(ANSWERS):
+        k = (a["title_key"], a["field"])
+        tries[k] = tries.get(k, 0) + 1
+        if a.get("ok", True) or tries[k] >= MAX_TRIES:
+            done.add(k)
+    left = [r for r in todo if (r["title_key"], r["field"]) not in done]
     spend = load_spend()
     if mode == "plan":
         bound = sum(most_it_could_cost(question(r)) for r in left)
         print(f"{len(todo):6d}  unknown lists ({sum(r.get('names_count', len(r['names'])) for r in todo)} names)")
-        print(f"{len(done):6d}  already answered; spent so far ${spend['usd']:.4f} in {spend['calls']} calls")
+        print(f"{len(done & {(r['title_key'], r['field']) for r in todo}):6d}  of them already answered; {len(done)} answers on file; spent so far ${spend['usd']:.4f} in {spend['calls']} calls")
         print(f"{len(left):6d}  to ask; the most they could cost at {MODEL}'s recorded rates: ${bound:.2f}")
         print(f"        the cap is ${DEFAULT_CAP_USD:.2f}: the run stops before the call that would pass it")
         return 0
@@ -172,13 +182,13 @@ def main() -> int:
         except Exception as e:                       # noqa: BLE001 - network trouble stops the run
             print(f"STOPPED: {type(e).__name__}. Nothing lost; run again to resume.", file=sys.stderr)
             return 2
-        kind, sure = parse(text)
+        kind, sure, ok = parse(text)
         spend["calls"] += 1; spend["input_tokens"] += tin; spend["output_tokens"] += tout
         spend["usd"] = round(spend["input_tokens"] * USD_PER_M_IN / 1e6 + spend["output_tokens"] * USD_PER_M_OUT / 1e6, 6)
         with open(ANSWERS, "a") as f:
-            f.write(json.dumps({"family": r["family"], "field": r["field"], "kind": kind, "sure": sure,
-                                "names": r.get("names_count", len(r["names"])), "model": MODEL,
-                                "raw": text.strip()[:200]}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"title": r["title"], "title_key": r["title_key"], "field": r["field"],
+                                "kind": kind, "sure": sure, "names": r.get("names_count", len(r["names"])),
+                                "model": MODEL, "pass": 2, "ok": ok, "raw": text.strip()[:300]}, ensure_ascii=False) + "\n")
         with open(SPEND + ".part", "w") as f:
             json.dump(spend, f, indent=1)
         os.replace(SPEND + ".part", SPEND)
