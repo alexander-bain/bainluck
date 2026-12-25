@@ -1,5 +1,6 @@
 """Keep all filled positions stable as the mix of open comparisons changes."""
 
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -10,6 +11,11 @@ NOW = datetime(2030, 1, 1, tzinfo=UTC)
 CURRENT = dict(
     include_seasons=True, include_football=True, include_college=True, include_awards=True
 )
+
+
+@pytest.fixture(autouse=True)
+def freeze_snapshot(monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: NOW.timestamp())
 
 
 def shelf(monkeypatch, sports, *, count=19, **flags):
