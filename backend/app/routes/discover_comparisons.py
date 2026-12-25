@@ -155,6 +155,43 @@ def _agent_marks(rows: list[dict]) -> None:
             row["logo_url"] = entry["url"]
 
 
+# Key-only records keep ambiguous names like Amazon out of title matching.
+_REVENUE_MARKS = {
+    "Amazon": "AMZN",
+    "Broadcom": "AVGO",
+    "Meta": "META",
+    "Microsoft": "MSFT",
+}
+
+
+def _revenue_marks(card: dict, markets: list[dict]) -> None:
+    if card["source"] != "kalshi":
+        return
+    match = re.fullmatch(r"q([1-4]) 20([0-9]{2})", card["period"])
+    if not match:
+        return
+    quarter, year = match.groups()
+    register = _load_verified_register()
+    for row, market in zip(card["rows"], markets, strict=True):
+        ticker = _REVENUE_MARKS.get(row["name"])
+        if not ticker:
+            continue
+        if (
+            market["category"] != "economics"
+            or market["external_id"] != f"KX{ticker}REV-{year}Q{quarter}"
+        ):
+            continue
+        entry = register.get("key:quarterly-revenue-" + ticker.lower())
+        if (
+            entry
+            and entry["kind"] == "organization"
+            and entry["url"].startswith(
+                "https://thumb.wikimedia.org/wikipedia/commons/thumb/"
+            )
+        ):
+            row["logo_url"] = entry["url"]
+
+
 def _cards(
     quotes,
     now: datetime,
@@ -243,6 +280,8 @@ def _cards(
             for k in ("expiration_time", "resolution_date")
             if m[k] is not None
         ).isoformat()
+        if card.get("measure") == "revenue":
+            _revenue_marks(card, markets)
         if card.get("measure") == "rotten tomatoes score":
             if lines := shared_score_lines(card, markets, now):
                 card["score_lines"] = lines

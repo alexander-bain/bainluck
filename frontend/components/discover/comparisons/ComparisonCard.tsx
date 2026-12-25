@@ -6,6 +6,7 @@ import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
 import { readerStamp } from "@/lib/readerClock";
 import styles from "./comparisons.module.css";
 import controls from "./scoreLines.module.css";
+import art from "./ladderArt.module.css";
 import podium from "./podium.module.css";
 import { AwardCountCard, type AwardCount } from "./AwardCountCard";
 import { CollegeWinsChart, type CollegeWins } from "./CollegeWinsChart";
@@ -41,7 +42,7 @@ type Ladder = Base & {
 } & (
   | { measure: "rotten tomatoes score"; method: "peak_quoted_bin"; score_lines?: ScoreLine[]; rows: (Subject & { band_probability: number })[] }
   | { measure: "peak daily youtube views"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
-  | { measure: "revenue"; method: "linear_quartiles"; rows: (Subject & { median: number })[] }
+  | { measure: "revenue"; method: "linear_quartiles"; rows: (Subject & { median: number; logo_url?: string })[] }
 );
 export type Comparison = Podium | Ladder | OpeningWeekend | AwardCount | SeasonTotal | FootballWins | CollegeWins;
 
@@ -188,6 +189,22 @@ function dollars(value: number) {
   return "$" + billions.toLocaleString("en-US", { maximumFractionDigits: 2 }) + "B";
 }
 
+function RevenueMark({ url }: { url: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed || !url.startsWith("https://thumb.wikimedia.org/wikipedia/commons/thumb/")) return null;
+  return (
+    <Image
+      unoptimized
+      className={art.mark}
+      src={url}
+      alt=""
+      width={48}
+      height={22}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 function LadderChart({ card }: { card: Ladder }) {
   const scores = card.method === "peak_quoted_bin";
   const format = card.measure === "peak daily youtube views" ? views : dollars;
@@ -218,7 +235,11 @@ function LadderChart({ card }: { card: Ladder }) {
           return (
             <li key={row.market_id}>
               <Link prefetch={false} href={`/futures/${row.market_id}`}>
-                <span className={styles.subject}>{row.name} <ArrowUpRight size={13} aria-hidden /></span>
+                <span className={styles.subject}>
+                  {card.measure === "revenue" && card.source === "kalshi" && "logo_url" in row && row.logo_url &&
+                    <RevenueMark key={row.logo_url} url={row.logo_url} />}
+                  {row.name} <ArrowUpRight size={13} aria-hidden />
+                </span>
                 <span className={styles.range}>{range}</span>
                 <strong>{score ? formatProbabilityPercent(row.band_probability) : format(row.median)}</strong>
                 <span className={styles.track} aria-hidden>
