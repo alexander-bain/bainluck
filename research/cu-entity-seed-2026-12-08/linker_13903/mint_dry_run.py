@@ -18,6 +18,7 @@ An entity's key is kind + scope + normalised name. A duo or band is one entity (
 Usage:
   python3 -I mint_dry_run.py practice cu_dev_200_v1.json --lookups practice_519_wd
   python3 -I mint_dry_run.py roster [--lookups DIR ...] [--add-seed FILE ...]
+  add  --list-answers mint_dry_run/list_answers.jsonl  once type_lists.py has run
 """
 import collections, gzip, hashlib, importlib.util, json, os, random, re, sys
 
@@ -228,7 +229,8 @@ def scope_of(kind, m, hint):
     return family_of(m.get("title"))
 
 
-def run(markets, alias, info, untied, short, cands, looked, label):
+def run(markets, alias, info, untied, short, cands, looked, label, answers=None):
+    answers = answers or {}
     entities, groups, lists_for_model = {}, {}, {}
     tally = collections.Counter(); decisions = []
     for m in markets:
@@ -245,6 +247,13 @@ def run(markets, alias, info, untied, short, cands, looked, label):
             elif outcome.startswith("no candidate"):
                 open_rows.append(men)
         kind, typed_by = type_list(m, linked_kinds)
+        asked = None
+        if kind is None:
+            asked = answers.get((family_of(title), lk.field_of(m)[1]))
+            if asked and asked["sure"] and asked["kind"] in MINTABLE:
+                kind, typed_by = asked["kind"], "the model's one answer for the list"
+            elif asked and asked["sure"] and asked["kind"] == "not_names":
+                kind, typed_by = "word", "the model's one answer for the list"
         for men in open_rows:
             if men.get("rule") == "option_split":
                 continue    # a piece of an option: the whole option is judged instead
@@ -273,14 +282,17 @@ def run(markets, alias, info, untied, short, cands, looked, label):
                 else:
                     k = forced or ("organisation" if act else kind)
                     how = "written as a work and its maker" if forced else ("an act of several people, kept as one" if act else typed_by)
-                    if k is None:
+                    if k is None and asked:
+                        row["decision"] = "its list is unknown and the model would not say: waits for a person"
+                    elif k is None:
                         row["decision"] = "its list is unknown: one model question for the list"
                         fam = (family_of(title), lk.field_of(m)[1])
                         L = lists_for_model.setdefault(fam, {"family": fam[0], "field": fam[1], "why": typed_by,
                                                              "titles": set(), "markets": set(), "names": set()})
                         L["titles"].add(title); L["markets"].add(m["market_id"]); L["names"].add(name)
                     elif k == "word":
-                        row["decision"] = "a word someone might say, not a name"
+                        row["decision"] = ("the model says its list holds no names" if asked
+                                           else "a word someone might say, not a name")
                     elif k not in MINTABLE:
                         row["decision"] = f"its list says {k}: a place or an event is never minted by code"
                     elif k == "person" and lk.field_of(m)[0] == "sport" and len(n.split()) == 1:
@@ -365,7 +377,12 @@ def main():
         sys.exit(__doc__)
     alias, info, untied, short, _ = lk.load_catalog()
     cands, looked = load_lookups(dirs)
-    entities, groups, lists, decisions, tally = run(markets, alias, info, untied, short, cands, looked, mode)
+    answers = {}
+    if "--list-answers" in sys.argv:
+        for line in open(sys.argv[sys.argv.index("--list-answers") + 1]):
+            x = json.loads(line)
+            answers[(x["family"], x["field"])] = x
+    entities, groups, lists, decisions, tally = run(markets, alias, info, untied, short, cands, looked, mode, answers)
     gz = mode == "roster"
     write(f"{mode}_entities", [plain(e) for e in sorted(entities.values(), key=lambda e: (-len(e["markets"]), e["key"]))], gz)
     write(f"{mode}_groups", [plain(g) for g in sorted(groups.values(), key=lambda g: -len(g["members"]))], gz)
