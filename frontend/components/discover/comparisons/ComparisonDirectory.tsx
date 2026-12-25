@@ -1,4 +1,5 @@
-import { ChevronRight, X } from "lucide-react";
+import { ChevronRight, Search, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { comparisonId, type Comparison } from "./ComparisonCard";
 import { seasonClub } from "./seasonClubs";
 import styles from "./comparisonDirectory.module.css";
@@ -25,16 +26,24 @@ function title(card: Comparison) {
   }
 }
 
-// A venue and quarter can have more than one comparison. Preview actual
-// subjects from each card, keeping the shelf's order and contract identities.
+function normalize(value: string) {
+  return value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "")
+    .replace(/['’]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
 function subjects(card: Comparison) {
-  if (card.kind === "opening_weekend") return card.films.join(" and ");
-  const sample = card.rows.slice(0, 2).map(row => {
+  if (card.kind === "opening_weekend") return card.films;
+  return card.rows.map(row => {
     if (card.kind === "season_total") return seasonClub(card.measure, row.name)?.name ?? row.name;
     if ("city" in row) return row.city + " " + row.name;
     return row.name;
-  }).join(", ");
-  return card.rows.length > 2 ? sample + " and\u00a0" + (card.rows.length - 2) + "\u00a0more" : sample;
+  });
+}
+
+function preview(names: string[], films: boolean) {
+  if (films) return names.join(" and ");
+  const sample = names.slice(0, 2).join(", ");
+  return names.length > 2 ? sample + " and\u00a0" + (names.length - 2) + "\u00a0more" : sample;
 }
 
 export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
@@ -44,22 +53,77 @@ export function ComparisonDirectory({ cards, start, end, onChoose, onClose }: {
   onChoose: (index: number) => void;
   onClose: () => void;
 }) {
+  const [query, setQuery] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    // The native dialog also closes on Escape and after a jump.
+    const dialog = input.current?.closest("dialog");
+    const reset = () => setQuery("");
+    dialog?.addEventListener("close", reset);
+    return () => dialog?.removeEventListener("close", reset);
+  }, []);
+
+  const words = normalize(query).split(" ").filter(Boolean);
+  const results = cards.flatMap((card, index) => {
+    const heading = title(card);
+    const venue = card.source === "kalshi" ? "Kalshi" : "Polymarket";
+    const names = subjects(card);
+    // Only whole topic and venue words can qualify a query. "Mark" in
+    // "Polymarket" cannot supply half a name. Keep any name on one row.
+    const topic = normalize(heading + " " + venue).split(" ");
+    const remaining = words.filter(word => !topic.includes(word));
+    const required = remaining.length ? remaining : words;
+    const matches = words.length ? names.filter(name => {
+      const label = normalize(name);
+      return required.every(word => label.includes(word));
+    }) : [];
+    if (remaining.length && !matches.length) return [];
+    const summary = matches.length ? matches.join(", ") : preview(names, card.kind === "opening_weekend");
+    return [{ card, index, heading, venue, summary }];
+  });
+
+  function filter(value: string) {
+    if (list.current) list.current.scrollTop = 0;
+    setQuery(value);
+  }
+
   return (
     <>
       <header>
-        <h2>All comparisons</h2>
+        <h2 aria-live="polite">
+          {!words.length ? "All comparisons" : results.length === 1 ? "1 match" : results.length + " matches"}
+        </h2>
         <button type="button" onClick={onClose} aria-label="Close comparisons"><X size={20} aria-hidden /></button>
+        <div className={styles.filter}>
+          <Search size={18} aria-hidden />
+          <input ref={input} type="search" aria-label="Filter comparisons"
+            placeholder="Name, topic or venue" autoComplete="off" value={query}
+            onChange={event => filter(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing && results.length === 1) {
+                event.preventDefault();
+                onChoose(results[0].index);
+              }
+            }}
+          />
+          {query && (
+            <button type="button" aria-label="Clear filter" onClick={() => {
+              filter("");
+              input.current?.focus();
+            }}><X size={16} aria-hidden /></button>
+          )}
+        </div>
       </header>
-      <ol>
-        {cards.map((card, index) => (
+      {!results.length && <p className={styles.empty}>Try another name, topic or venue.</p>}
+      <ol ref={list}>
+        {results.map(({ card, index, heading, venue, summary }) => (
           <li key={comparisonId(card)}>
             <button type="button" onClick={() => onChoose(index)}>
               <span className={styles.number}>{index + 1}</span>
               <span>
-                <strong>{title(card)}</strong>
-                <span className={styles.summary}>
-                  {card.source === "kalshi" ? "Kalshi" : "Polymarket"} · {subjects(card)}
-                </span>
+                <strong>{heading}</strong>
+                <span className={styles.summary}>{venue} · {summary}</span>
               </span>
               {index + 1 >= start && index + 1 <= end
                 ? <span className={styles.here}>In view</span>
