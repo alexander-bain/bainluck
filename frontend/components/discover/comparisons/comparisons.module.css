@@ -98,8 +98,31 @@
 }
 .table td a { background: var(--kit-track); }
 .table td a.leader { background: var(--kit-accent); color: var(--kit-inverse); font-weight: 750; }
-.weekend th:first-child { width: 33%; }
+.weekend thead th:first-child { width: 32%; }
+.weekend th:nth-child(2) { width: 36%; text-align: center; overflow-wrap: anywhere; }
+.weekend caption {
+  caption-side: bottom;
+  padding-top: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  color: var(--kit-secondary);
+}
+.weekend a { min-height: 44px; }
+.weekend td a { flex-direction: column; gap: 5px; padding: 0 8px; }
+.chance {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.weekend td:first-child .chance { justify-content: flex-end; }
+.chance span { border-radius: inherit; background: currentColor; }
+.weekend thead svg { flex: none; }
 .weekend thead a {
+  gap: 3px;
   padding: 4px 3px 8px;
   text-align: center;
   overflow-wrap: anywhere;
