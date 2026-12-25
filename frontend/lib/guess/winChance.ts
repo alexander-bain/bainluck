@@ -40,6 +40,7 @@
 // what was shown along the way.
 
 import { FOUR_WAY_POINTS, isTap, optionCount, pointsFor, seeded, TWO_WAY_POINTS } from "./engine";
+import { drawShrunkDailyPoints, type GuessSkillProfile } from "./skillProfile";
 import type { GamePack, PackCard, PlayerEntry } from "./types";
 
 const RUNS = 1500;
@@ -74,14 +75,23 @@ const SEED: Record<Sort, number[]> = {
  * shared equally. Before any card, everyone is exactly level; after the last,
  * whoever has the most points has all of it.
  */
-export function winChances(pack: GamePack, entries: PlayerEntry[], upTo: number): number[] {
+export function winChances(
+  pack: GamePack,
+  entries: PlayerEntry[],
+  upTo: number,
+  entrySkills?: readonly (GuessSkillProfile | null)[],
+): number[] {
   const count = entries.length;
   if (count === 0) return [];
   if (count === 1) return [1];
   const cards = pack.cards;
   const total = cards.length;
   const done = Math.max(0, Math.min(upTo, total));
-  if (done === 0) return entries.map(() => 1 / count);
+  const hasSkills = Boolean(
+    entrySkills &&
+      entrySkills.some((skill, idx) => skill !== null && skill.total_picks > 0 && entries[idx]?.from !== "house"),
+  );
+  if (done === 0 && !hasSkills) return entries.map(() => 1 / count);
 
   // Each player's points so far, kept by sort of card.
   const own = entries.map((e) => {
@@ -97,7 +107,8 @@ export function winChances(pack: GamePack, entries: PlayerEntry[], upTo: number)
   SORTS.forEach((s) => {
     table[s] = [...own.flatMap((by) => by[s]), ...SEED[s]];
   });
-  const still = cards.slice(done).map(sortOf);
+  const stillCards = cards.slice(done);
+  const still = stillCards.map(sortOf);
   // For each player, whether each card still to come can be answered at all.
   const open = entries.map((e) => cards.slice(done).map((_, k) => e.from !== "link" || e.guesses[done + k] !== null));
 
@@ -109,13 +120,25 @@ export function winChances(pack: GamePack, entries: PlayerEntry[], upTo: number)
     let leaders: number[] = [];
     for (let p = 0; p < count; p += 1) {
       let score = banked[p];
+      const entrySkill =
+        hasSkills && entries[p].from !== "house" ? (entrySkills?.[p] ?? null) : null;
+      const activeSkill = entrySkill && entrySkill.total_picks > 0 ? entrySkill : null;
       for (let k = 0; k < still.length; k += 1) {
         if (!open[p][k]) continue;
         const sort = still[k];
         const mine = own[p][sort];
         const useMine = mine.length / (mine.length + OWN_AFTER);
-        const from = mine.length > 0 && random() < useMine ? mine : table[sort];
-        score += from[Math.floor(random() * from.length)];
+        const takeMine = mine.length > 0 && random() < useMine;
+        if (takeMine) {
+          score += mine[Math.floor(random() * mine.length)];
+        } else if (activeSkill) {
+          // Continuous 4-way Empirical-Bayes mixture reading ONLY `(sort, topic)` (#16674).
+          // Never reads `answer` or `options[*].percent` on any unplayed card.
+          score += drawShrunkDailyPoints(activeSkill, sort, stillCards[k].topic, table[sort], random());
+        } else {
+          const from = table[sort];
+          score += from[Math.floor(random() * from.length)];
+        }
       }
       if (score > best) {
         best = score;
@@ -130,8 +153,13 @@ export function winChances(pack: GamePack, entries: PlayerEntry[], upTo: number)
 }
 
 /** The chances after every card, for the chart at the end: `[afterCard][entry]`, starting level. */
-export function winChanceHistory(pack: GamePack, entries: PlayerEntry[], upTo: number): number[][] {
+export function winChanceHistory(
+  pack: GamePack,
+  entries: PlayerEntry[],
+  upTo: number,
+  entrySkills?: readonly (GuessSkillProfile | null)[],
+): number[][] {
   const out: number[][] = [];
-  for (let i = 0; i <= upTo; i += 1) out.push(winChances(pack, entries, i));
+  for (let i = 0; i <= upTo; i += 1) out.push(winChances(pack, entries, i, entrySkills));
   return out;
 }

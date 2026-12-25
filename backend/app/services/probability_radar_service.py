@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, date, datetime
 from typing import Any, TypeVar
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
@@ -48,6 +48,7 @@ from app.services.llm_request import complete_chat
 from app.services.taste_arena_service import TASTE_ARENA_SURFACE
 from app.tasks.enrich_markets import DISCOVER_LLM_METADATA_KEY
 from app.utils import probability_radar as radar
+from app.utils import guess_skill_profile as skill_profile
 from app.utils.async_llm import run_llm_off_loop
 from app.utils.discover_llm_view import get_cu_v2_profile
 from app.utils.durable_state import DurableEnvelope, generation_for
@@ -138,21 +139,52 @@ async def load_counts(
     return counts, newest_daily is not None and newest_daily >= today
 
 
-async def load_answers(db: AsyncSession, user_id: int) -> list[dict[str, Any]]:
+async def load_answers(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    exclude_day: date | None = None,
+) -> list[dict[str, Any]]:
+    stmt = select(
+        GuessUserAnswer.card_kind,
+        GuessUserAnswer.topic,
+        GuessUserAnswer.guess_value,
+        GuessUserAnswer.answer_value,
+        GuessUserAnswer.abs_error,
+        GuessUserAnswer.is_correct,
+        GuessUserAnswer.market_id,
+        GuessUserAnswer.card_id,
+    ).where(GuessUserAnswer.user_id == user_id)
+    if exclude_day is not None:
+        # Cut off at the first saved answer of that Daily edition so both the
+        # edition itself AND any later Showdown/Rodeo/Daily played afterward are
+        # excluded — keeping the saved edition's chart permanently stable (#16694).
+        cutoff = (
+            await db.execute(
+                select(GuessUserAnswer.answered_at, GuessUserAnswer.id)
+                .where(
+                    GuessUserAnswer.user_id == user_id,
+                    GuessUserAnswer.game_kind == "daily",
+                    GuessUserAnswer.day_pt == exclude_day,
+                )
+                .order_by(GuessUserAnswer.answered_at.asc(), GuessUserAnswer.id.asc())
+                .limit(1)
+            )
+        ).first()
+        if cutoff is not None:
+            cutoff_at, cutoff_id = cutoff
+            stmt = stmt.where(
+                or_(
+                    GuessUserAnswer.answered_at < cutoff_at,
+                    and_(
+                        GuessUserAnswer.answered_at == cutoff_at,
+                        GuessUserAnswer.id < cutoff_id,
+                    ),
+                )
+            )
     rows = (
         await db.execute(
-            select(
-                GuessUserAnswer.card_kind,
-                GuessUserAnswer.topic,
-                GuessUserAnswer.guess_value,
-                GuessUserAnswer.answer_value,
-                GuessUserAnswer.abs_error,
-                GuessUserAnswer.is_correct,
-                GuessUserAnswer.market_id,
-                GuessUserAnswer.card_id,
-            )
-            .where(GuessUserAnswer.user_id == user_id)
-            .order_by(GuessUserAnswer.answered_at.desc(), GuessUserAnswer.id.desc())
+            stmt.order_by(GuessUserAnswer.answered_at.desc(), GuessUserAnswer.id.desc())
             .limit(MAX_ANSWERS)
         )
     ).all()
@@ -645,3 +677,61 @@ async def refresh_radar(
             await db.rollback()
     state, _generation = await load_state(db, user_id)
     return _page(state, counts, can_grade=can_grade, daily_played=daily_played)
+
+
+async def read_skill_profile(
+    db: AsyncSession, *, user_id: int, exclude_day: date | None = None
+) -> dict[str, Any]:
+    """Read this person's hierarchical game skill profile (#16674).
+
+    Read-only: writes nothing and asks no model. Backfills missing row topics
+    from stored market profiles only when an answer row has a blank topic.
+    When ``exclude_day`` is given, omits that day's saved Daily answers so a
+    completed edition's chart never rewrites itself from its own picks.
+    """
+    try:
+        answers = await load_answers(db, user_id, exclude_day=exclude_day)
+        missing_topic_rows = [
+            row for row in answers if not str(row.get("topic") or "").strip()
+        ]
+        if missing_topic_rows:
+            refs = radar.played_refs(missing_topic_rows)
+            cards = sorted({num for kind, num in refs if kind == "card"})
+            market_of_card: dict[int, int | None] = {}
+            if cards:
+                rows = (
+                    await db.execute(
+                        select(GuessRodeoCard.id, GuessRodeoCard.market_id).where(
+                            GuessRodeoCard.id.in_(cards)
+                        )
+                    )
+                ).all()
+                market_of_card = {int(card): market for card, market in rows}
+            market_ids: set[int] = set()
+            for row in missing_topic_rows:
+                raw_mid = row.get("market_id")
+                raw_cid = row.get("card_id")
+                mid: int | None = None
+                if isinstance(raw_mid, int) and raw_mid > 0:
+                    mid = raw_mid
+                elif isinstance(raw_cid, int) and raw_cid in market_of_card:
+                    mid = market_of_card[raw_cid]
+                if mid is not None and mid > 0:
+                    market_ids.add(int(mid))
+            topic_by_market = await load_market_topics(db, market_ids)
+            if topic_by_market:
+                for row in missing_topic_rows:
+                    raw_mid = row.get("market_id")
+                    raw_cid = row.get("card_id")
+                    mid = (
+                        raw_mid
+                        if isinstance(raw_mid, int) and raw_mid > 0
+                        else market_of_card.get(raw_cid)
+                        if isinstance(raw_cid, int)
+                        else None
+                    )
+                    if mid is not None and int(mid) in topic_by_market:
+                        row["topic"] = topic_by_market[int(mid)]
+    except Exception as exc:
+        raise RadarUnavailable("skill") from exc
+    return skill_profile.build_skill_profile(answers)

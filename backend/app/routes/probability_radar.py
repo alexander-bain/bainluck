@@ -13,9 +13,10 @@ Neither is part of the feed. ``GET /api/feed`` never reaches this module.
 from __future__ import annotations
 
 from collections.abc import Awaitable
+from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies.auth import get_current_user
@@ -41,7 +42,9 @@ async def _answer(response: Response, work: Awaitable[dict[str, Any]]) -> dict[s
         return await work
     except service.RadarUnavailable as exc:
         raise HTTPException(
-            503, "Could not load your radar. Try again in a minute."
+            503,
+            "Could not load your radar. Try again in a minute.",
+            headers={"Cache-Control": "no-store"},
         ) from exc
 
 
@@ -66,4 +69,17 @@ async def refresh_my_radar(
     user_id, can_grade = _who(user)
     return await _answer(
         response, service.refresh_radar(db, user_id=user_id, can_grade=can_grade)
+    )
+
+
+@router.get("/skill")
+async def my_skill_profile(
+    response: Response,
+    exclude_day: date | None = Query(default=None),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _answer(
+        response,
+        service.read_skill_profile(db, user_id=int(user.id), exclude_day=exclude_day),
     )
