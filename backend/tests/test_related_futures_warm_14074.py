@@ -16,6 +16,13 @@ from app.utils import related_futures_cache as rfc
 NOW = datetime(2025, 1, 15, 18, 0, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _reset_warmer_memo():
+    warmer._reset_for_tests()
+    yield
+    warmer._reset_for_tests()
+
+
 def _stamped_body(event_id: int, *, status: str, age_s: float) -> dict:
     created = datetime.now(timezone.utc) - timedelta(seconds=age_s)
     payload = rfc.stamp(
@@ -221,3 +228,96 @@ async def test_warm_related_futures_orders_live_scheduled_then_recent_completed(
     assert summary["skipped_fresh"] == 1
     assert summary["warmed"] == 2
     assert built_ids == [402, 401]
+
+
+@pytest.mark.asyncio
+async def test_warm_related_futures_memoizes_uncacheable_until_status_change_or_expiry(monkeypatch):
+    status = "scheduled"
+    mono = [100.0]
+
+    class _Session:
+        async def execute(self, *_a, **_kw):
+            return SimpleNamespace(
+                all=lambda: [SimpleNamespace(id=501, status=status, commence_time=NOW + timedelta(hours=1))]
+            )
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield _Session()
+
+    builds = 0
+
+    async def _fake_build(eid, _db):
+        nonlocal builds
+        builds += 1
+        return {"event_id": eid, "home_team_futures": [], "away_team_futures": []}, status, [], False
+
+    monkeypatch.setattr(warmer.time, "monotonic", lambda: mono[0])
+    monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
+    monkeypatch.setattr(events_route, "_build_related_futures", _fake_build)
+    monkeypatch.setattr(events_route, "_publish_related_futures", AsyncMock(return_value={}))
+    events_route._RELATED_FUTURES_INFLIGHT.clear()
+
+    with patch.object(rfc, "read", return_value=(None, "miss")):
+        # First call builds and records uncacheable memo.
+        s1 = await warmer._warm_related_futures(rc=object())
+        assert s1["skipped_uncacheable"] == 1
+        assert builds == 1
+
+        # Second call within cooldown skips _build_related_futures entirely.
+        mono[0] = 100.0 + warmer.UNCACHEABLE_COOLDOWN_SECONDS - 1.0
+        s2 = await warmer._warm_related_futures(rc=object())
+        assert s2["skipped_uncacheable"] == 1
+        assert builds == 1
+
+        # Status change (scheduled -> live) bypasses the memo and re-evaluates.
+        status = "live"
+        s3 = await warmer._warm_related_futures(rc=object())
+        assert s3["skipped_uncacheable"] == 1
+        assert builds == 2
+
+        # After cooldown expires, re-evaluates again.
+        mono[0] = 100.0 + (2 * warmer.UNCACHEABLE_COOLDOWN_SECONDS) + 5.0
+        s4 = await warmer._warm_related_futures(rc=object())
+        assert s4["skipped_uncacheable"] == 1
+        assert builds == 3
+
+
+@pytest.mark.asyncio
+async def test_warm_related_futures_skips_only_nightly_settlement_window(monkeypatch):
+    db_calls = 0
+
+    @asynccontextmanager
+    async def _counting_session():
+        nonlocal db_calls
+        db_calls += 1
+
+        class _Session:
+            async def execute(self, *_a, **_kw):
+                return SimpleNamespace(all=lambda: [])
+
+        yield _Session()
+
+    class _FrozenDT(datetime):
+        current = datetime(2025, 1, 15, 10, 35, 0, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz is not None else cls.current.replace(tzinfo=None)
+
+    monkeypatch.setattr(warmer, "datetime", _FrozenDT)
+    monkeypatch.setattr("app.tasks.base.get_task_session", _counting_session)
+    events_route._RELATED_FUTURES_INFLIGHT.clear()
+
+    # Inside 10:30-10:44 UTC: exits immediately with 0 DB queries.
+    s_skip = await warmer._warm_related_futures(rc=object())
+    assert s_skip["terminal"] == "complete"
+    assert s_skip["skipped_settlement_window"] is True
+    assert db_calls == 0
+
+    # At :35 in another hour (18:35 UTC): runs normally.
+    _FrozenDT.current = datetime(2025, 1, 15, 18, 35, 0, tzinfo=timezone.utc)
+    s_run = await warmer._warm_related_futures(rc=object())
+    assert s_run["terminal"] == "complete"
+    assert s_run.get("skipped_settlement_window") is not True
+    assert db_calls >= 1
