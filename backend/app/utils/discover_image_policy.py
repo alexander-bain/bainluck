@@ -1168,6 +1168,7 @@ def _lookup_verified_entry(
     top_outcomes: list[dict[str, Any]] | None = None,
     *,
     category: str | None = None,
+    exact_only: bool = False,
 ) -> dict[str, str] | None:
     reg = _load_verified_register()
     candidates: list[str] = []
@@ -1201,6 +1202,9 @@ def _lookup_verified_entry(
             if person and reg[norm]["kind"] == "person" and norm != person:
                 continue
             return reg[norm]
+
+    if exact_only:
+        return None
 
     # Substring phrase match on longer registered aliases (>= 8 chars) against market title
     norm_title = f" {_fold_ascii(name)} "
@@ -1580,6 +1584,35 @@ _DEDICATED_BUNDLE_STORY_ALIASES: frozenset[str] = frozenset(
 )
 
 
+def _player_over_cached_backdrop(data: dict[str, Any], category: str | None) -> dict[str, Any] | None:
+    """A prior feed pass can leave the sport's generic picture on a newly identified player."""
+    # A second pass can label the same fallback URL as a photo. Never displace
+    # a credited picture or infer that another picture from this host is generic.
+    if data.get("image_presentation") not in ("backdrop", "photo") or not data.get("image_url"):
+        return None
+    sport = (category or "").strip().lower()
+    if sport not in {"football", "basketball", "hockey"}:
+        return None
+    if any(data.get(k) for k in ("image_credit", "image_author", "image_license", "image_source_page")):
+        return None
+    reg = _load_verified_register()
+    backdrop = reg.get(_fold_ascii(_DISCOVER_DOMAIN_FALLBACK_ALIASES[sport]))
+    if not backdrop or data.get("image_url") != backdrop["url"]:
+        return None
+
+    name, outcomes = data.get("name"), data.get("top_outcomes")
+    subject = classify_market_visual_subject(name, category, outcomes)
+    player = _lookup_verified_entry(name, subject, outcomes, category=category, exact_only=True)
+    if (
+        player
+        and player.get("player_sport") == sport
+        and player["presentation"] == "portrait"
+        and _is_player_headshot(player["url"])
+    ):
+        return _entry_to_resolved_dict(player)
+    return None
+
+
 def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
     """Return a shallow-copied feed item with Discover image policy applied."""
     if not isinstance(item, dict):
@@ -1596,9 +1629,10 @@ def sanitize_discover_feed_item(item: dict[str, Any]) -> dict[str, Any]:
             or raw_data.get("top_outcomes")
         ):
             return item
-        resolved = resolve_discover_market_image(
+        category = raw_data.get("llm_sport_category") or raw_data.get("category")
+        resolved = _player_over_cached_backdrop(raw_data, category) or resolve_discover_market_image(
             name=raw_data.get("name"),
-            category=raw_data.get("llm_sport_category") or raw_data.get("category"),
+            category=category,
             top_outcomes=raw_data.get("top_outcomes"),
             image_url=raw_data.get("image_url"),
             image_width=raw_data.get("image_width"),
