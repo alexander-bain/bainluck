@@ -4,6 +4,7 @@ import SwiftUI
 /// Every state (`.loading`, `.event`, `.market`, `.unavailable`, `.failed`) shares
 /// the exact height returned by `MyStuffPinnedSlotLayout14337.slotHeight(for:)`
 /// so cards below Pinned move `0.0 pt` when pin content loads, times out, or fails.
+/// A game's card is never cut to that height: one that needs more takes it (#16702).
 struct MyStuffPinnedSlotCard14337: View {
     let pin: SavedPin
     let state: MyStuffPinnedSlotState14337
@@ -17,9 +18,13 @@ struct MyStuffPinnedSlotCard14337: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.pinnedGameRooms16702) private var gameRooms
 
     private var slotHeight: CGFloat {
-        MyStuffPinnedSlotLayout14337.slotHeight(for: pin, dynamicTypeSize: dynamicTypeSize)
+        if pin.type == "event", let room = gameRooms[PinnedGameRoom16702.name(pin, dynamicTypeSize)] {
+            return max(room, MyStuffPinnedSlotLayout14337.leastGameHeight(for: dynamicTypeSize))
+        }
+        return MyStuffPinnedSlotLayout14337.slotHeight(for: pin, dynamicTypeSize: dynamicTypeSize)
     }
 
     var body: some View {
@@ -37,7 +42,15 @@ struct MyStuffPinnedSlotCard14337: View {
                     )
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(GeometryReader { card in
+                        Color.clear
+                            .onAppear { PinnedGameRoom16702.keep(card.size.height, for: pin, at: dynamicTypeSize) }
+                            .onChange(of: card.size.height) { _, height in
+                                PinnedGameRoom16702.keep(height, for: pin, at: dynamicTypeSize)
+                            }
+                    })
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
