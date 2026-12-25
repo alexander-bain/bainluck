@@ -1,0 +1,135 @@
+{
+ "batch_for_the_catalog": "cu13903:wave2-20261225",
+ "made_from_commit": "7f31a39c30aca996dbfc3d4d398ff5c100335148",
+ "built_on": {
+  "cu13903_catalog_wave1.jsonl.gz": "498580543d6dbabb9b9bd827e31307f003379059d0be6e1ef1528a7e1a442e15",
+  "cu13903_links_wave1.jsonl.gz": "756daf41809146680b51de42e7731373db8cabf2769965253354a3d677c59d0c"
+ },
+ "files": {
+  "cu13903_catalog_wave2.jsonl.gz": {
+   "sha256": "bf147ee6b6e8237020daa4927556a84d3e69667fc9a3ba71343bc26e1d2a763b",
+   "rows": 252,
+   "by_kind": {
+    "creative_work": 6,
+    "organisation": 6,
+    "person": 85,
+    "team": 155
+   },
+   "provisional": 252,
+   "left_out_as_already_in_the_wave_1_catalog": 65
+  },
+  "cu13903_links_wave2.jsonl.gz": {
+   "sha256": "0d5ac1695ab50b459d4190eba5451e147bcbe01380f6bc3b4154b632a36245f7",
+   "rows": 683,
+   "markets": 212,
+   "entities": 317,
+   "by_kind": {
+    "person": 268,
+    "creative_work": 20,
+    "organisation": 23,
+    "team": 372
+   }
+  },
+  "cu13903_links_wave1_plus_wave2.jsonl.gz": {
+   "sha256": "be2856c60810f29278915804fe507171864352669519c8d8f4c9eed95cb65d06",
+   "rows": 77017
+  }
+ },
+ "offline_dry_run": {
+  "wave_1_file": {
+   "rows": 7844,
+   "ties": 76334,
+   "markets": 21152
+  },
+  "wave_1_rows_the_file_blocks_on_its_own": {
+   "rows": 163,
+   "ties": 1509,
+   "by_what_shares_the_name": {
+    "a place or thing whose name is only another row's SECOND name": {
+     "rows": 22,
+     "ties": 663
+    },
+    "teams of one school under one short name (men's, women's, another sport)": {
+     "rows": 25,
+     "ties": 198
+    },
+    "two public items with the same name and kind": {
+     "rows": 116,
+     "ties": 648
+    }
+   }
+  },
+  "wave_2_catalog_planned_offline": {
+   "rows_read": 252,
+   "entities_to_make": 182,
+   "names_to_make": 185,
+   "rows_skipped": 70,
+   "rows_skipped_by_reason": {
+    "name_held_by_the_same_kind": 32,
+    "name_shared_inside_the_file": 38
+   },
+   "names_dropped": 0,
+   "names_dropped_by_reason": {},
+   "to_make_by_kind": {
+    "creative_work": 6,
+    "organisation": 6,
+    "person": 84,
+    "team": 86
+   }
+  },
+  "wave_2_catalog_against_an_empty_registry": {
+   "rows_read": 252,
+   "entities_to_make": 214,
+   "names_to_make": 217,
+   "rows_skipped": 38,
+   "rows_skipped_by_reason": {
+    "name_shared_inside_the_file": 38
+   },
+   "names_dropped": 0,
+   "names_dropped_by_reason": {}
+  },
+  "wave_2_links_under_their_own_tag": {
+   "rows_read": 683,
+   "markets_to_write": 68,
+   "new_ties": 293,
+   "links_skipped": {
+    "entity_not_in_the_registry": 161
+   },
+   "markets_skipped": {
+    "written_by_another_batch": 103
+   },
+   "ties_on_markets_refused_as_another_batchs": 229
+  },
+  "wave_2_links_as_one_file_with_wave_1_under_the_wave_1_tag": {
+   "rows_read": 77017,
+   "markets_to_write": 171,
+   "new_ties": 522,
+   "links_skipped": {
+    "entity_not_in_the_registry": 1670
+   },
+   "markets_skipped": {
+    "already_written": 20866
+   },
+   "ties_on_markets_refused_as_another_batchs": 0
+  },
+  "wave_2_file": {
+   "rows": 252,
+   "by_kind": {
+    "creative_work": 6,
+    "organisation": 6,
+    "person": 85,
+    "team": 155
+   },
+   "ties": 683,
+   "markets": 212,
+   "refs_also_in_the_wave_1_catalog": 0,
+   "markets_also_in_the_wave_1_links_file": 146
+  }
+ },
+ "graded": "model-typed entities: 295 of 300 right on grade_sheet_model_typed_v2 (independent lane, e4e0ac1571)",
+ "waits_on": [
+  "the owner's sign-off",
+  "a production dry run of both files (reads only)",
+  "the owner's line for the load itself"
+ ]
+}
