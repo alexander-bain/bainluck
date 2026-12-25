@@ -240,3 +240,45 @@ the model's answer; 392 names in lists the model says hold no names; 2,972 names
 unknown lists. Most of the 11,093 have not been looked up, so the figure is still a ceiling.
 `grade_sheet.jsonl` is untouched: it has no row typed by the model, so its grading stands
 whatever the second pass returns. The model's answers need their own check.
+
+## Everything folded in (Dec 25, morning)
+
+Landed overnight from other lanes: the list question's second pass (1,246 lists answered in
+all, 1,140 sure), three look-up folders (`roster_5plus_1265_wd`, `roster_3to4_1400_wd`,
+`roster_2_2582_wd`: every name on two or more markets), and an independent blind grade of the
+400-row sheet: **part A 297 of 300 (99.0%)**, 96 of 96 links and 201 of 204 mints; part B 58
+of 100.
+
+**The three misses, and part B, fixed by rule.** Two mints were kept apart by one market's
+title, so the same person in a second market would be filed twice: outside sport and shows
+the scope is now the domain (politics, entertainment, business). One was a product in a list
+of people: a person minted by code must be written like a person's name. Part B's 42 misses
+were the same scope fault plus a work with no medium, "Name - Role" read as a song and its
+singer, a capital "X" read as "and", and a tournament's "Season 30" read as a show. 38 of the
+42 are now decided differently; every one of the 58 right rows and of the 297 right part-A
+rows is decided exactly as graded (`check_against_grades.py`, same inputs as the sheet).
+
+**Full roster** (`mint_dry_run.py roster --full …`: 28,830 markets, the sealed ones left out;
+7,300 from the export and 21,530 the Dec 8 run read whole). 144,745 names: 73,652 linked by
+rule, 32,479 left for a model or a person, 38,614 with no catalog item.
+
+| Distinct market-and-entity links exported (`full_market_entities.jsonl.gz`) | Links | Markets | Entities |
+|---|---|---|---|
+| To a public item (72,602 by rule, 2,252 by narrow fit) | 74,854 | 21,271 | 7,322 |
+| To our own entity, its look-up run | 2,930 | 828 | 875 |
+| To our own entity, its look-up pending (names on one market) | 7,236 | 1,088 | 7,236 |
+| **All** | **85,020** | **21,437 of 28,830** | **15,433** |
+
+**What is still open.** 11,349 names only in a title (never minted by code); 7,266 names on
+one market that have never been looked up; 1,353 where candidates remain for a model; 32,479
+names with a candidate the plain rule will not take (the model's pick-or-abstain); 597 names
+in 234 lists not yet asked and 542 where the model would not say; 7,393 markets with no link.
+The plain rule's links have agreement with the Dec 8 run behind them but no independent
+grade. The look-up misses things the public source has (a well-known series was minted
+because the search never returned it): our own entity for such a name is one real thing of
+the right kind, and is promoted when a later look-up finds the item. The sealed 300 has not
+been measured.
+
+`grade_sample_model_typed.py` draws `mint_dry_run/grade_sheet_model_typed.jsonl` (300 rows)
+with `mint_dry_run/GRADING-model-typed.md`. `PRODUCTION-OUTLINE.md` is the outline of the
+step into the product.

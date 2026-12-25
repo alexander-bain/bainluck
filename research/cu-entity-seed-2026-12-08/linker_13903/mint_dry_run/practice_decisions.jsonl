@@ -97,7 +97,7 @@
 {"set": "practice", "market_id": 71070824, "name": "French", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 232, "name": "Purdue", "decision": "mint", "key": "bl:team:football:purdue", "kind": "team", "scope": "football", "typed_by": "the model's one answer for the list", "why": "the look-up saw only namesakes of another trade or time"}
 {"set": "practice", "market_id": 232, "name": "College Football Big Ten Championship", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 20566631, "name": "SZA", "decision": "candidates remain: the model picks one or none", "kind": "person", "why": "no narrow rule for this kind of list"}
+{"set": "practice", "market_id": 20566631, "name": "SZA", "decision": "in a list of people but not written like a person's name: the model's question"}
 {"set": "practice", "market_id": 63695724, "name": "SF Metro", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 66191813, "name": "White", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 66191813, "name": "Press Secretary", "decision": "title name: never minted by code"}
@@ -111,11 +111,11 @@
 {"set": "practice", "market_id": 65059801, "name": "S&P", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 70400892, "name": "World Happiness Report 2027", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 70400892, "name": "World Happiness Report", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 60516806, "name": "Essa Faal", "decision": "mint", "key": "bl:person:gambia presidential election winner:essa faal", "kind": "person", "scope": "gambia presidential election winner", "typed_by": "its own known members", "why": "the look-up found no candidate"}
-{"set": "practice", "market_id": 60516806, "name": "Mohamed Al Amin Bah", "decision": "mint", "key": "bl:person:gambia presidential election winner:mohamed al amin bah", "kind": "person", "scope": "gambia presidential election winner", "typed_by": "its own known members", "why": "the look-up found no candidate"}
+{"set": "practice", "market_id": 60516806, "name": "Essa Faal", "decision": "mint", "key": "bl:person:politics:essa faal", "kind": "person", "scope": "politics", "typed_by": "its own known members", "why": "the look-up found no candidate"}
+{"set": "practice", "market_id": 60516806, "name": "Mohamed Al Amin Bah", "decision": "mint", "key": "bl:person:politics:mohamed al amin bah", "kind": "person", "scope": "politics", "typed_by": "its own known members", "why": "the look-up found no candidate"}
 {"set": "practice", "market_id": 61373122, "name": "SdE", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 63119277, "name": "NHL Playoffs", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 108237, "name": "SZA", "decision": "candidates remain: the model picks one or none", "kind": "person", "why": "no narrow rule for this kind of list"}
+{"set": "practice", "market_id": 108237, "name": "SZA", "decision": "in a list of people but not written like a person's name: the model's question"}
 {"set": "practice", "market_id": 61871786, "name": "Yisrael Beiteinu", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 61871786, "name": "Israeli", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 62368093, "name": "País Portátil", "decision": "mint", "key": "bl:creative_work:recording:pais portatil", "kind": "creative_work", "scope": "recording", "typed_by": "the award's category header", "why": "the look-up saw only namesakes of another trade or time"}
@@ -171,12 +171,11 @@
 {"set": "practice", "market_id": 60505521, "name": "Twente", "decision": "link by narrow fit", "qid": "Q19603", "item": "FC Twente", "item_description": "Dutch professional association football club", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
 {"set": "practice", "market_id": 60505521, "name": "Braga", "decision": "mint", "key": "bl:team:soccer:braga", "kind": "team", "scope": "soccer", "typed_by": "its own known members", "why": "the look-up saw only namesakes of another trade or time"}
 {"set": "practice", "market_id": 60505521, "name": "Midtjylland", "decision": "candidates remain: the model picks one or none", "kind": "team", "why": "a candidate says too little about itself to rule out"}
-{"set": "practice", "market_id": 60505521, "name": "Riga", "decision": "link by narrow fit", "qid": "Q19963391", "item": "Riga FC", "item_description": "association football club in Riga, Latvia", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
 {"set": "practice", "market_id": 60505521, "name": "Nordsjaelland", "decision": "candidates remain: the model picks one or none", "kind": "team", "why": "a candidate says too little about itself to rule out"}
 {"set": "practice", "market_id": 60505521, "name": "Egnatia", "decision": "mint", "key": "bl:team:soccer:egnatia", "kind": "team", "scope": "soccer", "typed_by": "its own known members", "why": "the look-up saw only namesakes of another trade or time"}
 {"set": "practice", "market_id": 60505521, "name": "Copenhagen", "decision": "mint", "key": "bl:team:soccer:copenhagen", "kind": "team", "scope": "soccer", "typed_by": "its own known members", "why": "the look-up saw only namesakes of another trade or time"}
-{"set": "practice", "market_id": 72790315, "name": "TheMongolz", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 72790315, "name": "Lynn Vision", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 72790315, "name": "TheMongolz", "decision": "mint", "key": "bl:team:esports:themongolz", "kind": "team", "scope": "esports", "typed_by": "the model's one answer for the list", "why": "the look-up found no candidate"}
+{"set": "practice", "market_id": 72790315, "name": "Lynn Vision", "decision": "mint", "key": "bl:team:esports:lynn vision", "kind": "team", "scope": "esports", "typed_by": "the model's one answer for the list", "why": "the look-up found no candidate"}
 {"set": "practice", "market_id": 72790315, "name": "PGL Major Singapore Stage", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 71977005, "name": "H100", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 19531201, "name": "Eurovision Song Contest Grand", "decision": "title name: never minted by code"}
@@ -184,20 +183,20 @@
 {"set": "practice", "market_id": 72782388, "name": "Questions Gaming", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 72782388, "name": "China National Tournament Split Omega", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 60473222, "name": "Millennium Prize", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 72495065, "name": "ex-Sashi Academy", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 72495065, "name": "Fortress", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 72495065, "name": "ex-Sashi Academy", "decision": "mint", "key": "bl:team:esports:ex sashi academy", "kind": "team", "scope": "esports", "typed_by": "the model's one answer for the list", "why": "the look-up found no candidate"}
+{"set": "practice", "market_id": 72495065, "name": "Fortress", "decision": "mint", "key": "bl:team:esports:fortress", "kind": "team", "scope": "esports", "typed_by": "the model's one answer for the list", "why": "the look-up saw only namesakes of another trade or time"}
 {"set": "practice", "market_id": 72495065, "name": "Academy", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 67804406, "name": "Billboard Hot", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 72780993, "name": "FlyQuest", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 72780993, "name": "FlyQuest", "decision": "link by narrow fit", "qid": "Q28864465", "item": "FlyQuest", "item_description": "American esports organization", "kind": "team", "why": "the one exact candidate of the list's trade and time"}
 {"set": "practice", "market_id": 72286840, "name": "Hapoel Jerusalem FC", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 72750492, "name": "PARIVISION", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 72750492, "name": "PARIVISION", "decision": "mint", "key": "bl:team:esports:parivision", "kind": "team", "scope": "esports", "typed_by": "the model's one answer for the list", "why": "the look-up found no candidate"}
 {"set": "practice", "market_id": 72750492, "name": "PGL Major Singapore Stage", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 109484, "name": "Nasdaq-100", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 63695720, "name": "Denver Metro", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 72769867, "name": "Broadus", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 72769867, "name": "Micic", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 72769867, "name": "Stevens", "decision": "its list is unknown: one model question for the list"}
-{"set": "practice", "market_id": 72769867, "name": "Thompson", "decision": "its list is unknown: one model question for the list"}
+{"set": "practice", "market_id": 72769867, "name": "Broadus", "decision": "a lone surname in a sport list: waits for the event's own participants"}
+{"set": "practice", "market_id": 72769867, "name": "Micic", "decision": "a lone surname in a sport list: waits for the event's own participants"}
+{"set": "practice", "market_id": 72769867, "name": "Stevens", "decision": "a lone surname in a sport list: waits for the event's own participants"}
+{"set": "practice", "market_id": 72769867, "name": "Thompson", "decision": "a lone surname in a sport list: waits for the event's own participants"}
 {"set": "practice", "market_id": 63617277, "name": "Thinky", "decision": "candidates remain: the model picks one or none", "kind": "organisation", "why": "no narrow rule for this kind of list"}
 {"set": "practice", "market_id": 63617277, "name": "Mistral", "decision": "candidates remain: the model picks one or none", "kind": "organisation", "why": "no narrow rule for this kind of list"}
 {"set": "practice", "market_id": 6949704, "name": "NDA for COMP360", "decision": "title name: never minted by code"}
@@ -216,7 +215,6 @@
 {"set": "practice", "market_id": 70722361, "name": "Ohio Bobcats", "decision": "link by narrow fit", "qid": "Q23013781", "item": "Ohio Bobcats women's basketball", "item_description": "women's college basketball team", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
 {"set": "practice", "market_id": 69855992, "name": "Big", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 70136122, "name": "Orleans-3", "decision": "title name: never minted by code"}
-{"set": "practice", "market_id": 72319599, "name": "Wake Forest Demon Deacons", "decision": "link by narrow fit", "qid": "Q7960924", "item": "Wake Forest Demon Deacons men's basketball", "item_description": "NCAA Division I basketball team", "kind": "team", "why": "the one candidate of the list's trade whose fuller name holds this one"}
 {"set": "practice", "market_id": 58901520, "name": "CFB", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 60768883, "name": "VA-09 House election", "decision": "title name: never minted by code"}
 {"set": "practice", "market_id": 60768883, "name": "VA-09", "decision": "title name: never minted by code"}

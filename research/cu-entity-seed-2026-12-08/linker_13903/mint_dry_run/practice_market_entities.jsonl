@@ -1,0 +1,814 @@
+{"market_id": 5, "entity": "bl:person:golf:austin hurt", "kind": "person", "name": "Austin Hurt", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:ben polland", "kind": "person", "name": "Ben Polland", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:bryce fisher", "kind": "person", "name": "Bryce Fisher", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:chandler blanchet", "kind": "person", "name": "Chandler Blanchet", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:chris gabriele", "kind": "person", "name": "Chris Gabriele", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:christopher gotterup", "kind": "person", "name": "Christopher Gotterup", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:derek berg", "kind": "person", "name": "Derek Berg", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:eugenio lopez chacarra", "kind": "person", "name": "Eugenio Lopez Chacarra", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:francisco bide", "kind": "person", "name": "Francisco Bide", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:garrett sapp", "kind": "person", "name": "Garrett Sapp", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:ian holt", "kind": "person", "name": "Ian Holt", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:j j spaun", "kind": "person", "name": "J.J. Spaun", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:j t poston", "kind": "person", "name": "J.T. Poston", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:jared jones", "kind": "person", "name": "Jared Jones", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:jayden trey schaper", "kind": "person", "name": "Jayden Trey Schaper", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:jesse droemer", "kind": "person", "name": "Jesse Droemer", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:john keefer", "kind": "person", "name": "John Keefer", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:matti schmid", "kind": "person", "name": "Matti Schmid", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:michael kartrude", "kind": "person", "name": "Michael Kartrude", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:michael kim", "kind": "person", "name": "Michael Kim", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:paul mcclure", "kind": "person", "name": "Paul McClure", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:ryan lenahan", "kind": "person", "name": "Ryan Lenahan", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:timothy wiseman", "kind": "person", "name": "Timothy Wiseman", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:tyler collet", "kind": "person", "name": "Tyler Collet", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:y e yang", "kind": "person", "name": "Y.E. Yang", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "bl:person:golf:zach haynes", "kind": "person", "name": "Zach Haynes", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 5, "entity": "wikidata:Q1002293", "kind": "person", "name": "Dustin Johnson", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q106510108", "kind": "person", "name": "Ludvig Aberg", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q106782591", "kind": "person", "name": "Austin Smotherman", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q107538561", "kind": "person", "name": "Daniel Hillier", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q108777008", "kind": "person", "name": "Kazuki Higa", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q111452023", "kind": "person", "name": "Chad Ramey", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q112082329", "kind": "person", "name": "Davis Riley", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q112610094", "kind": "person", "name": "David Puig", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q112845605", "kind": "person", "name": "Travis Smyth", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q113640281", "kind": "person", "name": "Mikael Lindberg", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q114231790", "kind": "person", "name": "Alex Fitzpatrick", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q116373107", "kind": "person", "name": "Davis Thompson", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q116752946", "kind": "person", "name": "Tom McKibbin", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q116996137", "kind": "person", "name": "Nico Echavarria", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q117101061", "kind": "person", "name": "Eric Cole", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q118501235", "kind": "person", "name": "Michael Block", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q119712475", "kind": "person", "name": "Austin Eckroat", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q120378460", "kind": "person", "name": "Aldrich Potgieter", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q120861669", "kind": "person", "name": "Pierceson Coody", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q121488404", "kind": "person", "name": "Andrew Novak", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q122083425", "kind": "person", "name": "Alex Smalley", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q122852012", "kind": "person", "name": "Ryo Hisatsune", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q124327100", "kind": "person", "name": "Rico Hoey", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q124329596", "kind": "person", "name": "Nicholas Dunlap", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q125993389", "kind": "person", "name": "Braden Shattuck", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q126125602", "kind": "person", "name": "Rasmus Neergaard-Petersen", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q126164170", "kind": "person", "name": "Blades Brown", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q126182147", "kind": "person", "name": "Marco Penge", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q126530040", "kind": "person", "name": "Jackson Koivun", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q127163654", "kind": "person", "name": "Jordan Gumberg", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q127420809", "kind": "person", "name": "Elvis Smylie", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q127471875", "kind": "person", "name": "Max Greyserman", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q133211172", "kind": "person", "name": "Joe Highsmith", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q133277048", "kind": "person", "name": "Ricky Castillo", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q133856984", "kind": "person", "name": "Ryan Gerard", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q134622314", "kind": "person", "name": "Sam Stevens", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q134986006", "kind": "person", "name": "Jacob Bridgeman", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q1353905", "kind": "person", "name": "Keegan Bradley", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q135466496", "kind": "person", "name": "William Mouw", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q13639726", "kind": "person", "name": "John Parry", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q1364348", "kind": "person", "name": "Rickie Fowler", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q136442908", "kind": "person", "name": "Steven Fisk", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q136974551", "kind": "person", "name": "Max McGreevy", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q137732504", "kind": "person", "name": "Angel Ayora", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q138418349", "kind": "person", "name": "Kota Kaneko", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q138952046", "kind": "person", "name": "Sudarshan Yellamaraju", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q139819590", "kind": "person", "name": "Ben Kern", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q139916820", "kind": "person", "name": "Jackson Suber", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q140934405", "kind": "person", "name": "Mac Meissner", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q140946391", "kind": "person", "name": "Zach Bauchou", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q15087459", "kind": "person", "name": "Matthew Fitzpatrick", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q15869509", "kind": "person", "name": "Adrien Saddier", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q15905139", "kind": "person", "name": "Patrick Reed", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q15917682", "kind": "person", "name": "Erik van Rooyen", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q16209366", "kind": "person", "name": "Brian Harman", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q16334611", "kind": "person", "name": "Dean Burmester", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q1649818", "kind": "person", "name": "Jason Dufner", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q1655711", "kind": "person", "name": "Thorbjorn Olesen", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q16738906", "kind": "person", "name": "Andrew Putnam", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q16910142", "kind": "person", "name": "Max Homa", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q17381297", "kind": "person", "name": "Patrick Rodgers", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q17505091", "kind": "person", "name": "Tony Finau", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q1755828", "kind": "person", "name": "Shaun Micheel", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q18088815", "kind": "person", "name": "Jordan Smith", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q1865564", "kind": "person", "name": "Tommy Fleetwood", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q1902511", "kind": "person", "name": "Beau Hossler", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q19609716", "kind": "person", "name": "Daniel Berger", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q19840343", "kind": "person", "name": "Haotong Li", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q20713239", "kind": "person", "name": "Denny McCarthy", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q21005578", "kind": "person", "name": "Bryson DeChambeau", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q21063868", "kind": "person", "name": "Si Woo Kim", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2131632", "kind": "person", "name": "Matthias Schwab", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2161871", "kind": "person", "name": "Thomas Detry", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2287947", "kind": "person", "name": "Jordan Spieth", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2408862", "kind": "person", "name": "Jhonattan Vegas", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q24572718", "kind": "person", "name": "Maverick McNealy", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2458211", "kind": "person", "name": "Tyrrell Hatton", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q24800169", "kind": "person", "name": "Jon Rahm", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q25316367", "kind": "person", "name": "Collin Morikawa", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2595850", "kind": "person", "name": "Patrick Cantlay", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q26210814", "kind": "person", "name": "Stephan Jaeger", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2687891", "kind": "person", "name": "Emiliano Grillo", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q27306341", "kind": "person", "name": "Xander Schauffele", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2736966", "kind": "person", "name": "Shane Lowry", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2761390", "kind": "person", "name": "Laurie Canter", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q27804603", "kind": "person", "name": "Matthieu Pavon", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q29034392", "kind": "person", "name": "Aaron Rai", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q29452436", "kind": "person", "name": "Corey Conners", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q2977231", "kind": "person", "name": "Harris English", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q30161386", "kind": "person", "name": "Scottie Scheffler", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q325374", "kind": "person", "name": "Phil Mickelson", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q331942", "kind": "person", "name": "Vijay Singh", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q3360610", "kind": "person", "name": "Alexander Noren", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q34495137", "kind": "person", "name": "Joaquin Niemann", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q3656102", "kind": "person", "name": "Chris Kirk", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q3657141", "kind": "person", "name": "Russell Henley", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q380613", "kind": "person", "name": "Rory McIlroy", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q381667", "kind": "person", "name": "Padraig Harrington", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q440066", "kind": "person", "name": "Sergio Garcia", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 5, "entity": "wikidata:Q4679174", "kind": "person", "name": "Adam Hadwin", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q47370858", "kind": "person", "name": "Tom Hoge", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q4749844", "kind": "person", "name": "Byeong Hun An", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q47667866", "kind": "person", "name": "Kevin Yu", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q4912734", "kind": "person", "name": "Billy Horschel", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q4983806", "kind": "person", "name": "Bud Cauley", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q50141603", "kind": "person", "name": "Sam Burns", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q5026380", "kind": "person", "name": "Cameron Smith", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q51548031", "kind": "person", "name": "Doug Ghim", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q536705", "kind": "person", "name": "Gary Woodland", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q54913455", "kind": "person", "name": "Kristoffer Reitan", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 5, "entity": "wikidata:Q556649", "kind": "person", "name": "Lucas Glover", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q56184515", "kind": "person", "name": "Viktor Hovland", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 5, "entity": "wikidata:Q56224042", "kind": "person", "name": "Sungjae Im", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q57913405", "kind": "person", "name": "Karl Vilips", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q5956645", "kind": "person", "name": "Hideki Matsuyama", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q59655960", "kind": "person", "name": "Kurt Kitayama", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q60674751", "kind": "person", "name": "Nicolai Hojgaard", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 5, "entity": "wikidata:Q60737010", "kind": "person", "name": "Robert MacIntyre", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q60740", "kind": "person", "name": "Martin Kaymer", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q61948301", "kind": "person", "name": "Wyndham Clark", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q62273910", "kind": "person", "name": "Akshay Bhatia", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q64010260", "kind": "person", "name": "Ryan Vermeer", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q64619658", "kind": "person", "name": "Sepp Straka", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q64746234", "kind": "person", "name": "Michael Thorbjornsen", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 5, "entity": "wikidata:Q65030764", "kind": "person", "name": "Christiaan Bezuidenhout", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q6724376", "kind": "person", "name": "Mackenzie Hughes", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q67316209", "kind": "person", "name": "Adam Schenk", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q698948", "kind": "person", "name": "Bernd Wiesberger", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q708106", "kind": "person", "name": "Stewart Cink", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q712150", "kind": "person", "name": "Luke Donald", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q722750", "kind": "person", "name": "Justin Rose", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q749702", "kind": "person", "name": "Brooks Koepka", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q78238404", "kind": "person", "name": "Rasmus Hojgaard", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 5, "entity": "wikidata:Q828160", "kind": "event_concept", "name": "PGA Championship", "role": "title", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q84691167", "kind": "person", "name": "Min Woo Lee", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q86834198", "kind": "person", "name": "Sami Välimäki", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q898333", "kind": "person", "name": "Brandt Snedeker", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q910409", "kind": "competition", "name": "PGA Tour", "role": "title", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q96198068", "kind": "person", "name": "Sahith Theegala", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q99516961", "kind": "person", "name": "Will Zalatoris", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q99521784", "kind": "person", "name": "Garrick Higgo", "role": "option", "how": "linked by rule"}
+{"market_id": 5, "entity": "wikidata:Q99772620", "kind": "person", "name": "Taylor Pendrith", "role": "option", "how": "linked by rule"}
+{"market_id": 231, "entity": "wikidata:Q5461626", "kind": "team", "name": "Florida State", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 232, "entity": "bl:team:football:purdue", "kind": "team", "name": "Purdue", "role": "option", "how": "our own entity, looked up", "typed_by": "the model's one answer for the list"}
+{"market_id": 412, "entity": "wikidata:Q100759022", "kind": "person", "name": "Christian Braun", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q100767165", "kind": "person", "name": "Toumani Camara", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q100885338", "kind": "person", "name": "Davion Mitchell", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q100889412", "kind": "person", "name": "Trey Murphy III", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q100909225", "kind": "person", "name": "Austin Reaves", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q100921874", "kind": "person", "name": "Terrence Shannon Jr", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q100983694", "kind": "person", "name": "Herbert Jones", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q104698929", "kind": "person", "name": "Jalen Duren", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q105013647", "kind": "person", "name": "Bennedict Mathurin", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q105925605", "kind": "person", "name": "Ajay Mitchell", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q106328397", "kind": "person", "name": "Nikola Jovic", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q106641631", "kind": "person", "name": "Peyton Watson", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q106818050", "kind": "person", "name": "Jaden Ivey", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q106928080", "kind": "person", "name": "Scoot Henderson", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q107302659", "kind": "person", "name": "Max Christie", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q108435173", "kind": "person", "name": "Shaedon Sharpe", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q108576613", "kind": "person", "name": "Keyonte George", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q111231195", "kind": "person", "name": "Dereck Lively", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q111231664", "kind": "person", "name": "Kyle Filipowski", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q112581331", "kind": "person", "name": "Ryan Rollins", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q113240286", "kind": "person", "name": "Cam Whitmore", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q114413486", "kind": "person", "name": "Amen Thompson", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q114433117", "kind": "person", "name": "Ausar Thompson", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q115492262", "kind": "person", "name": "Kel'el Ware", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q115810482", "kind": "person", "name": "Brandon Miller", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q116360316", "kind": "person", "name": "Brandin Podziemski", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q116407129", "kind": "person", "name": "Matas Buzelis", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q116407174", "kind": "person", "name": "Stephon Castle", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q116407947", "kind": "person", "name": "Jared McCain", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q116408003", "kind": "person", "name": "Reed Sheppard", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q116447764", "kind": "person", "name": "Bilal Coulibaly", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q117268111", "kind": "person", "name": "Donovan Clingan", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q118237185", "kind": "person", "name": "Alexandre Sarr", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q123532991", "kind": "person", "name": "Carlton Carrington", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q125930121", "kind": "person", "name": "Jaylen Wells", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q28810445", "kind": "person", "name": "Michael Porter Jr", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q30122669", "kind": "person", "name": "Derrick White", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q42302125", "kind": "person", "name": "Deni Avdija", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q55138272", "kind": "person", "name": "Quentin Grimes", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q56513207", "kind": "person", "name": "Nickeil Alexander-Walker", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q58009130", "kind": "person", "name": "Jalen Green", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q58494697", "kind": "person", "name": "Coby White", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q58974788", "kind": "person", "name": "Kevin Porter Jr", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q66133404", "kind": "person", "name": "Alperen Sengun", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q66187310", "kind": "person", "name": "Jalen Johnson", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q66391607", "kind": "person", "name": "Jonathan Kuminga", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q66459298", "kind": "person", "name": "Scottie Barnes", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q67609172", "kind": "person", "name": "Andrew Nembhard", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q69308603", "kind": "person", "name": "Santi Aldama", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q72941595", "kind": "person", "name": "Victor Wembanyama", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q75060241", "kind": "person", "name": "Obi Toppin", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q82831609", "kind": "person", "name": "Aaron Nesmith", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q82831721", "kind": "person", "name": "Jalen Suggs", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q88234141", "kind": "person", "name": "Chet Holmgren", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q89162230", "kind": "person", "name": "Josh Giddey", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q89443831", "kind": "person", "name": "Jaime Jaquez Jr", "role": "option", "how": "linked by rule"}
+{"market_id": 412, "entity": "wikidata:Q974738", "kind": "person", "name": "Jabari Smith", "role": "option", "how": "linked by rule"}
+{"market_id": 53673, "entity": "wikidata:Q213837", "kind": "team", "name": "Green Bay", "role": "option", "how": "linked by rule"}
+{"market_id": 53673, "entity": "wikidata:Q925668", "kind": "competition", "name": "NFC North Division", "role": "title", "how": "linked by rule"}
+{"market_id": 53674, "entity": "wikidata:Q594428", "kind": "event_concept", "name": "NFC East Division", "role": "title", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q108106738", "kind": "person", "name": "Olivia Dean", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q109931388", "kind": "creative_work", "name": "James Bond Theme", "role": "title", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q110037412", "kind": "creative_work", "name": "Miley Cyrus", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q110281146", "kind": "person", "name": "Chappell Roan", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q13476175", "kind": "person", "name": "Lorde", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q151892", "kind": "person", "name": "Ariana Grande", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q19848", "kind": "person", "name": "Lady Gaga", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q2121062", "kind": "person", "name": "The Weeknd", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q21914464", "kind": "person", "name": "Dua Lipa", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q26876", "kind": "person", "name": "Taylor Swift", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q28071144", "kind": "person", "name": "Raye", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q2808", "kind": "person", "name": "Elton John", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q36153", "kind": "person", "name": "Beyonce", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q37150", "kind": "person", "name": "Lana Del Rey", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q42315001", "kind": "person", "name": "Lewis Capaldi", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q45188", "kind": "organisation", "name": "Coldplay", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q47447", "kind": "person", "name": "Ed Sheeran", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q51909953", "kind": "person", "name": "Sam Fender", "role": "option", "how": "linked by rule"}
+{"market_id": 108237, "entity": "wikidata:Q7396400", "kind": "person", "name": "Sabrina Carpenter", "role": "option", "how": "linked by rule"}
+{"market_id": 108239, "entity": "wikidata:Q37175", "kind": "person", "name": "Johnny Depp", "role": "title", "how": "linked by rule"}
+{"market_id": 108254, "entity": "wikidata:Q26876", "kind": "person", "name": "Taylor Swift", "role": "option", "how": "linked by rule"}
+{"market_id": 108254, "entity": "wikidata:Q317521", "kind": "person", "name": "Elon Musk", "role": "option", "how": "linked by rule"}
+{"market_id": 108254, "entity": "wikidata:Q3874799", "kind": "person", "name": "Volodymyr Zelenskyy", "role": "option", "how": "linked by rule"}
+{"market_id": 108261, "entity": "wikidata:Q28493", "kind": "person", "name": "Ralph Fiennes", "role": "option", "how": "linked by rule"}
+{"market_id": 108261, "entity": "wikidata:Q309690", "kind": "person", "name": "Charles Dance", "role": "option", "how": "linked by rule"}
+{"market_id": 108261, "entity": "wikidata:Q324572", "kind": "person", "name": "Mark Rylance", "role": "option", "how": "linked by rule"}
+{"market_id": 108261, "entity": "wikidata:Q342604", "kind": "person", "name": "Idris Elba", "role": "option", "how": "linked by rule"}
+{"market_id": 108261, "entity": "wikidata:Q7088045", "kind": "person", "name": "Olivia Colman", "role": "option", "how": "linked by rule"}
+{"market_id": 108273, "entity": "wikidata:Q193701", "kind": "organisation", "name": "SpaceX", "role": "title", "how": "linked by rule"}
+{"market_id": 108494, "entity": "wikidata:Q54933101", "kind": "creative_work", "name": "Elder Scrolls VI", "role": "title", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q138026713", "kind": "person", "name": "Clavicular", "role": "option", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q15935", "kind": "person", "name": "Kanye West", "role": "option", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q22686", "kind": "person", "name": "Donald Trump", "role": "option", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q26876", "kind": "person", "name": "Taylor Swift", "role": "option", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q27881473", "kind": "person", "name": "Vivek Ramaswamy", "role": "option", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q28034971", "kind": "person", "name": "Zohran Mamdani", "role": "option", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q319121", "kind": "person", "name": "Alex Jones", "role": "option", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q359442", "kind": "person", "name": "Bernie Sanders", "role": "option", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q6294", "kind": "person", "name": "Hillary Clinton", "role": "option", "how": "linked by rule"}
+{"market_id": 109287, "entity": "wikidata:Q76", "kind": "person", "name": "Barack Obama", "role": "option", "how": "linked by rule"}
+{"market_id": 109403, "entity": "wikidata:Q11231", "kind": "place", "name": "DHS", "role": "title", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q103783008", "kind": "person", "name": "Reinier de Ridder", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q107641405", "kind": "person", "name": "Nassourdine Imavov", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q120264548", "kind": "person", "name": "Caio Borralho", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q124447415", "kind": "person", "name": "Joe Pyfer", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q17180973", "kind": "person", "name": "Sean Strickland", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q27050195", "kind": "person", "name": "Israel Adesanya", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q27957217", "kind": "person", "name": "Jared Cannonier", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q4845777", "kind": "person", "name": "Robert Whittaker", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q48870794", "kind": "person", "name": "Dricus Du Plessis", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q76476288", "kind": "person", "name": "Khamzat Chimaev", "role": "option", "how": "linked by rule"}
+{"market_id": 114173, "entity": "wikidata:Q96694248", "kind": "person", "name": "Brendan Allen", "role": "option", "how": "linked by rule"}
+{"market_id": 131259, "entity": "wikidata:Q478214", "kind": "organisation", "name": "Tesla", "role": "title", "how": "linked by rule"}
+{"market_id": 5455924, "entity": "wikidata:Q148", "kind": "place", "name": "People's Republic of China", "role": "title", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "bl:creative_work:film:hope", "kind": "creative_work", "name": "Hope", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 6173044, "entity": "bl:creative_work:film:ink", "kind": "creative_work", "name": "Ink", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 6173044, "entity": "bl:creative_work:film:minotaur", "kind": "creative_work", "name": "Minotaur", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 6173044, "entity": "wikidata:Q113244839", "kind": "creative_work", "name": "Avengers: Doomsday", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q117190823", "kind": "creative_work", "name": "The Entertainment System Is Down", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q124714245", "kind": "creative_work", "name": "Dune: Part Three", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q125960231", "kind": "creative_work", "name": "The Death of Robin Hood", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q126683577", "kind": "creative_work", "name": "Disclosure Day", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q130590402", "kind": "creative_work", "name": "The Drama", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q131109043", "kind": "creative_work", "name": "I Love Boosters", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q131853471", "kind": "creative_work", "name": "Werwulf", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q133341572", "kind": "creative_work", "name": "Wild Horse Nine", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q133885802", "kind": "creative_work", "name": "The Debut", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q134083296", "kind": "creative_work", "name": "The Invite", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q134184074", "kind": "creative_work", "name": "Parallel Tales", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q134235227", "kind": "creative_work", "name": "Narnia: The Magician's Nephew", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q134236545", "kind": "creative_work", "name": "The Further Mis-Adventures of Cliff Booth", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q134548431", "kind": "creative_work", "name": "The Black Ball", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q135267913", "kind": "creative_work", "name": "Artificial", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q135436961", "kind": "creative_work", "name": "Sense and Sensibility", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q135644103", "kind": "creative_work", "name": "Being Heumann", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q136387857", "kind": "creative_work", "name": "The Social Reckoning", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q136933245", "kind": "creative_work", "name": "Cry to Heaven", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q137722359", "kind": "creative_work", "name": "Elsinore", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q137946980", "kind": "creative_work", "name": "All of a Sudden", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q139042812", "kind": "creative_work", "name": "Club Kid", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q140570558", "kind": "creative_work", "name": "Tender Loving Care", "role": "option", "how": "linked by rule"}
+{"market_id": 6173044, "entity": "wikidata:Q141336617", "kind": "creative_work", "name": "You Can See Everything", "role": "option", "how": "linked by rule"}
+{"market_id": 6949704, "entity": "wikidata:Q56481140", "kind": "organisation", "name": "Compass Pathways", "role": "title", "how": "linked by rule"}
+{"market_id": 12572082, "entity": "wikidata:Q4661865", "kind": "person", "name": "Aaron Boone", "role": "title", "how": "linked by rule"}
+{"market_id": 13791886, "entity": "wikidata:Q56226", "kind": "person", "name": "Kim Jong Un", "role": "title", "how": "linked by rule"}
+{"market_id": 16754823, "entity": "wikidata:Q1439", "kind": "place", "name": "Texas", "role": "title", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q142", "kind": "place", "name": "France", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q183", "kind": "place", "name": "Germany", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q191", "kind": "place", "name": "Estonia", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q20", "kind": "place", "name": "Norway", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q212", "kind": "place", "name": "Ukraine", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q218", "kind": "place", "name": "Romania", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q222", "kind": "place", "name": "Albania", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q227", "kind": "place", "name": "Azerbaijan", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q229", "kind": "place", "name": "Cyprus", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q236", "kind": "place", "name": "Montenegro", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q31", "kind": "place", "name": "Belgium", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q33", "kind": "place", "name": "Finland", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q34", "kind": "place", "name": "Sweden", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q35", "kind": "place", "name": "Denmark", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q36", "kind": "place", "name": "Poland", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q39", "kind": "place", "name": "Switzerland", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q399", "kind": "place", "name": "Armenia", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q40", "kind": "place", "name": "Austria", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q403", "kind": "place", "name": "Serbia", "role": "option", "how": "linked by rule"}
+{"market_id": 19531201, "entity": "wikidata:Q45", "kind": "place", "name": "Portugal", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q113954646", "kind": "creative_work", "name": "Billie Eilish", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q13605596", "kind": "person", "name": "Travis Scott", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q15935", "kind": "person", "name": "Kanye West", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q21914464", "kind": "person", "name": "Dua Lipa", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q26876", "kind": "person", "name": "Taylor Swift", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q34086", "kind": "person", "name": "Justin Bieber", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q44190", "kind": "organisation", "name": "Radiohead", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q44333953", "kind": "person", "name": "Bad Bunny", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q63243883", "kind": "person", "name": "Olivia Rodrigo", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q7396400", "kind": "person", "name": "Sabrina Carpenter", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q80805", "kind": "person", "name": "DJ Khaled", "role": "option", "how": "linked by rule"}
+{"market_id": 20566631, "entity": "wikidata:Q889872", "kind": "event_concept", "name": "Coachella", "role": "title", "how": "linked by rule"}
+{"market_id": 27558448, "entity": "wikidata:Q38458271", "kind": "person", "name": "Sandy Alcantara", "role": "title", "how": "linked by rule"}
+{"market_id": 27558448, "entity": "wikidata:Q504339", "kind": "team", "name": "A's", "role": "option", "how": "linked by rule"}
+{"market_id": 27558448, "entity": "wikidata:Q721134", "kind": "team", "name": "San Diego", "role": "option", "how": "linked by rule"}
+{"market_id": 31266899, "entity": "wikidata:Q37181", "kind": "person", "name": "Lula", "role": "title", "how": "linked by rule"}
+{"market_id": 52755535, "entity": "wikidata:Q181162", "kind": "person", "name": "Steve Ballmer", "role": "option", "how": "linked by rule"}
+{"market_id": 52755535, "entity": "wikidata:Q218630", "kind": "person", "name": "Michael Dell", "role": "option", "how": "linked by rule"}
+{"market_id": 52755535, "entity": "wikidata:Q305177", "kind": "person", "name": "Jensen Huang", "role": "option", "how": "linked by rule"}
+{"market_id": 52755535, "entity": "wikidata:Q312556", "kind": "person", "name": "Jeff Bezos", "role": "option", "how": "linked by rule"}
+{"market_id": 52755535, "entity": "wikidata:Q32055", "kind": "person", "name": "Bernard Arnault", "role": "option", "how": "linked by rule"}
+{"market_id": 52755535, "entity": "wikidata:Q36215", "kind": "person", "name": "Mark Zuckerberg", "role": "option", "how": "linked by rule"}
+{"market_id": 52755535, "entity": "wikidata:Q4934", "kind": "person", "name": "Larry Page", "role": "option", "how": "linked by rule"}
+{"market_id": 52755535, "entity": "wikidata:Q7407093", "kind": "person", "name": "Sam Altman", "role": "option", "how": "linked by rule"}
+{"market_id": 52755535, "entity": "wikidata:Q92759", "kind": "person", "name": "Larry Ellison", "role": "option", "how": "linked by rule"}
+{"market_id": 52755572, "entity": "wikidata:Q27586", "kind": "organisation", "name": "Ferrari", "role": "title", "how": "linked by rule"}
+{"market_id": 52755801, "entity": "wikidata:Q136542590", "kind": "creative_work", "name": "Lux", "role": "option", "how": "linked by rule"}
+{"market_id": 52755801, "entity": "wikidata:Q137723274", "kind": "creative_work", "name": "The Romantic", "role": "option", "how": "linked by rule"}
+{"market_id": 52755801, "entity": "wikidata:Q137789004", "kind": "creative_work", "name": "Kiss All the Time. Disco, Occasionally", "role": "option", "how": "linked by rule"}
+{"market_id": 52755801, "entity": "wikidata:Q137852576", "kind": "creative_work", "name": "This Music May Contain Hope", "role": "option", "how": "linked by rule"}
+{"market_id": 52755801, "entity": "wikidata:Q138775589", "kind": "creative_work", "name": "Through the Wall", "role": "option", "how": "linked by rule"}
+{"market_id": 52755801, "entity": "wikidata:Q140352569", "kind": "creative_work", "name": "Lost Weekend", "role": "option", "how": "linked by rule"}
+{"market_id": 56722496, "entity": "wikidata:Q204862", "kind": "team", "name": "Cowboys", "role": "option", "how": "linked by rule"}
+{"market_id": 56722496, "entity": "wikidata:Q212654", "kind": "team", "name": "Commanders", "role": "option", "how": "linked by rule"}
+{"market_id": 56862751, "entity": "wikidata:Q148", "kind": "place", "name": "People's Republic of China", "role": "title", "how": "linked by rule"}
+{"market_id": 56916361, "entity": "wikidata:Q21708200", "kind": "organisation", "name": "OpenAI", "role": "title", "how": "linked by rule"}
+{"market_id": 57017758, "entity": "wikidata:Q148", "kind": "place", "name": "People's Republic of China", "role": "title", "how": "linked by rule"}
+{"market_id": 57017758, "entity": "wikidata:Q928", "kind": "place", "name": "Philippines", "role": "title", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q102974450", "kind": "person", "name": "Anthony Ippolito", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q123693068", "kind": "person", "name": "Jaafar Jackson", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q134895", "kind": "person", "name": "Javier Bardem", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q14752155", "kind": "person", "name": "Pedro Pascal", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q15854232", "kind": "person", "name": "Jeremy Strong", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q172261", "kind": "person", "name": "John Malkovich", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q175535", "kind": "person", "name": "Matt Damon", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q193815", "kind": "person", "name": "Ryan Gosling", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q19877770", "kind": "person", "name": "Timothée Chalamet", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q21155102", "kind": "person", "name": "Robert Aramayo", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q223745", "kind": "person", "name": "Guy Pearce", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q24035944", "kind": "person", "name": "Yura Borisov", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q244234", "kind": "person", "name": "John Turturro", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q27898655", "kind": "person", "name": "Josh O'Connor", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q316446", "kind": "person", "name": "Sam Rockwell", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q35332", "kind": "person", "name": "Brad Pitt", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q360531", "kind": "person", "name": "Mahershala Ali", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q36767", "kind": "person", "name": "Robert Pattinson", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q37079", "kind": "person", "name": "Tom Cruise", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q455898", "kind": "person", "name": "Sebastian Stan", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q4678990", "kind": "person", "name": "Adam Driver", "role": "option", "how": "linked by rule"}
+{"market_id": 57368169, "entity": "wikidata:Q507322", "kind": "person", "name": "Andrew Scott", "role": "option", "how": "linked by rule"}
+{"market_id": 58015855, "entity": "wikidata:Q11231", "kind": "place", "name": "DHS", "role": "title", "how": "linked by rule"}
+{"market_id": 58015855, "entity": "wikidata:Q407199", "kind": "place", "name": "OPT", "role": "title", "how": "linked by rule"}
+{"market_id": 58420058, "entity": "wikidata:Q16256406", "kind": "event_concept", "name": "College Football Playoff National Championship", "role": "title", "how": "linked by rule"}
+{"market_id": 58492234, "entity": "wikidata:Q124714245", "kind": "creative_work", "name": "Dune: Part Three", "role": "option", "how": "linked by rule"}
+{"market_id": 58492234, "entity": "wikidata:Q131109043", "kind": "creative_work", "name": "I Love Boosters", "role": "option", "how": "linked by rule"}
+{"market_id": 58492234, "entity": "wikidata:Q131853471", "kind": "creative_work", "name": "Werwulf", "role": "option", "how": "linked by rule"}
+{"market_id": 58492234, "entity": "wikidata:Q136387857", "kind": "creative_work", "name": "The Social Reckoning", "role": "option", "how": "linked by rule"}
+{"market_id": 58492234, "entity": "wikidata:Q136933245", "kind": "creative_work", "name": "Cry to Heaven", "role": "option", "how": "linked by rule"}
+{"market_id": 58492234, "entity": "wikidata:Q137779249", "kind": "event_concept", "name": "Best Makeup", "role": "title", "how": "linked by rule"}
+{"market_id": 58492234, "entity": "wikidata:Q139596561", "kind": "creative_work", "name": "UNABOMBER", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q130590402", "kind": "creative_work", "name": "The Drama", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q133341572", "kind": "creative_work", "name": "Wild Horse Nine", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q133885802", "kind": "creative_work", "name": "The Debut", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q134083296", "kind": "creative_work", "name": "The Invite", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q134236545", "kind": "creative_work", "name": "The Adventures of Cliff Booth", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q134434223", "kind": "creative_work", "name": "Teenage Sex and Death at Camp Miasma", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q134548431", "kind": "creative_work", "name": "La Bola Negra", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q134612329", "kind": "creative_work", "name": "A Place in Hell", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q137722359", "kind": "creative_work", "name": "Elsinore", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q138335503", "kind": "creative_work", "name": "Forgotten Island", "role": "option", "how": "linked by rule"}
+{"market_id": 58492236, "entity": "wikidata:Q139042812", "kind": "creative_work", "name": "Club Kid", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q104061", "kind": "person", "name": "Steve Buscemi", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q1138674", "kind": "person", "name": "Jesse Plemons", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q1190692", "kind": "person", "name": "Skyler Gisondo", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q125904", "kind": "person", "name": "Edward Norton", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q13605596", "kind": "person", "name": "Travis Scott", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q138773949", "kind": "person", "name": "James Ortiz", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q15854232", "kind": "person", "name": "Jeremy Strong", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q1861917", "kind": "person", "name": "Riz Ahmed", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q2023710", "kind": "person", "name": "Tom Holland", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q208649", "kind": "person", "name": "Paul Giamatti", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q212064", "kind": "person", "name": "Channing Tatum", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q215072", "kind": "person", "name": "John Goodman", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q223745", "kind": "person", "name": "Guy Pearce", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q23891", "kind": "person", "name": "Andrew Garfield", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q267330", "kind": "person", "name": "Miles Teller", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q2835788", "kind": "person", "name": "Himesh Patel", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q295233", "kind": "person", "name": "John Leguizamo", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q316446", "kind": "person", "name": "Sam Rockwell", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q36767", "kind": "person", "name": "Robert Pattinson", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q36949", "kind": "person", "name": "Robert De Niro", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q41796239", "kind": "person", "name": "Charles Melton", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q4547", "kind": "person", "name": "Daniel Craig", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q5147723", "kind": "person", "name": "Colman Domingo", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q57147", "kind": "person", "name": "Michael Fassbender", "role": "option", "how": "linked by rule"}
+{"market_id": 58495125, "entity": "wikidata:Q86694039", "kind": "person", "name": "Guitarricadelafuente", "role": "option", "how": "linked by rule"}
+{"market_id": 58495138, "entity": "bl:creative_work:recording:petal", "kind": "creative_work", "name": "petal", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 58495138, "entity": "wikidata:Q136542590", "kind": "creative_work", "name": "Lux - Rosalía", "role": "option", "how": "linked by rule"}
+{"market_id": 58495138, "entity": "wikidata:Q137852576", "kind": "creative_work", "name": "THIS MUSIC MAY CONTAIN HOPE. - RAYE", "role": "option", "how": "linked by rule"}
+{"market_id": 58495138, "entity": "wikidata:Q139373325", "kind": "creative_work", "name": "Confessions II - Madonna", "role": "option", "how": "linked by rule"}
+{"market_id": 58495138, "entity": "wikidata:Q41254", "kind": "event_concept", "name": "Grammys", "role": "title", "how": "linked by rule"}
+{"market_id": 59164650, "entity": "wikidata:Q108802005", "kind": "person", "name": "Elif Eralp", "role": "option", "how": "linked by rule"}
+{"market_id": 59164650, "entity": "wikidata:Q2336244", "kind": "person", "name": "Stefan Evers", "role": "option", "how": "linked by rule"}
+{"market_id": 59164650, "entity": "wikidata:Q25805646", "kind": "person", "name": "Steffen Krach", "role": "option", "how": "linked by rule"}
+{"market_id": 59164650, "entity": "wikidata:Q27991386", "kind": "person", "name": "Kristin Brinker", "role": "option", "how": "linked by rule"}
+{"market_id": 59164650, "entity": "wikidata:Q64", "kind": "place", "name": "Berlin", "role": "title", "how": "linked by rule"}
+{"market_id": 59164894, "entity": "bl:team:basketball:kennesaw state", "kind": "team", "name": "Kennesaw State", "role": "option", "how": "our own entity, looked up", "typed_by": "the model's one answer for the list"}
+{"market_id": 59164894, "entity": "bl:team:basketball:new mexico state", "kind": "team", "name": "New Mexico State", "role": "option", "how": "our own entity, looked up", "typed_by": "the model's one answer for the list"}
+{"market_id": 59164894, "entity": "wikidata:Q6118035", "kind": "team", "name": "Jacksonville State", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 59164894, "entity": "wikidata:Q6879714", "kind": "team", "name": "Missouri State", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 59164894, "entity": "wikidata:Q7407657", "kind": "team", "name": "Sam Houston", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 59172754, "entity": "wikidata:Q113244839", "kind": "creative_work", "name": "Avengers: Doomsday", "role": "option", "how": "linked by rule"}
+{"market_id": 59172754, "entity": "wikidata:Q124714245", "kind": "creative_work", "name": "Dune: Part Three", "role": "option", "how": "linked by rule"}
+{"market_id": 59566030, "entity": "wikidata:Q205033", "kind": "team", "name": "Bears", "role": "title", "how": "linked by rule"}
+{"market_id": 60087225, "entity": "wikidata:Q212654", "kind": "team", "name": "Washington Commanders", "role": "title", "how": "linked by rule"}
+{"market_id": 60473222, "entity": "wikidata:Q116758847", "kind": "organisation", "name": "Anthropic", "role": "title", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "bl:team:soccer:braga", "kind": "team", "name": "Braga", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 60505521, "entity": "bl:team:soccer:copenhagen", "kind": "team", "name": "Copenhagen", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 60505521, "entity": "bl:team:soccer:egnatia", "kind": "team", "name": "Egnatia", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 60505521, "entity": "wikidata:Q106394", "kind": "team", "name": "SC Freiburg", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q12654411", "kind": "team", "name": "Kauno Zalgiris", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q128897", "kind": "team", "name": "Borac Banja Luka", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q136433", "kind": "team", "name": "CSKA Sofia", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q16838020", "kind": "team", "name": "Universitatea Craiova", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q173009", "kind": "team", "name": "Red Star Belgrade", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q17442894", "kind": "team", "name": "Pafos FC", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q180305", "kind": "team", "name": "Monaco", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q181216", "kind": "team", "name": "Hajduk Split", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q18232", "kind": "team", "name": "Gent", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q192641", "kind": "team", "name": "Trabzonspor", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q19453", "kind": "team", "name": "Brighton & Hove Albion", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q19603", "kind": "team", "name": "Twente", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 60505521, "entity": "wikidata:Q205685", "kind": "team", "name": "Brann", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 60505521, "entity": "wikidata:Q301431", "kind": "team", "name": "AGF Aarhus", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q3241301", "kind": "team", "name": "Lincoln Red Imps", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q4122219", "kind": "team", "name": "Panathinaikos", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 60505521, "entity": "wikidata:Q420594", "kind": "team", "name": "Kairat", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q425599", "kind": "team", "name": "Jablonec", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q59365764", "kind": "event_concept", "name": "UEFA Conference League", "role": "title", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q729512", "kind": "team", "name": "Inter Club d'Escaldes", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q749138", "kind": "team", "name": "Mjallby AIF", "role": "option", "how": "linked by rule"}
+{"market_id": 60505521, "entity": "wikidata:Q8806", "kind": "team", "name": "Getafe", "role": "option", "how": "linked by rule"}
+{"market_id": 60516806, "entity": "bl:person:politics:essa faal", "kind": "person", "name": "Essa Faal", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 60516806, "entity": "bl:person:politics:mohamed al amin bah", "kind": "person", "name": "Mohamed Al Amin Bah", "role": "option", "how": "our own entity, looked up", "typed_by": "its own known members"}
+{"market_id": 60516806, "entity": "wikidata:Q1005", "kind": "place", "name": "Gambia", "role": "title", "how": "linked by rule"}
+{"market_id": 60516806, "entity": "wikidata:Q113620523", "kind": "person", "name": "Bakary K. Badjie", "role": "option", "how": "linked by rule"}
+{"market_id": 60516806, "entity": "wikidata:Q1266544", "kind": "person", "name": "Mama Kandeh", "role": "option", "how": "linked by rule"}
+{"market_id": 60516806, "entity": "wikidata:Q27917049", "kind": "person", "name": "Adama Barrow", "role": "option", "how": "linked by rule"}
+{"market_id": 60516806, "entity": "wikidata:Q54165761", "kind": "person", "name": "Talib Ahmed Bensouda", "role": "option", "how": "linked by rule"}
+{"market_id": 60516806, "entity": "wikidata:Q710820", "kind": "person", "name": "Ousainou Darboe", "role": "option", "how": "linked by rule"}
+{"market_id": 60527872, "entity": "wikidata:Q39109", "kind": "place", "name": "Minas Gerais", "role": "title", "how": "linked by rule"}
+{"market_id": 60607595, "entity": "wikidata:Q21708200", "kind": "organisation", "name": "OpenAI", "role": "title", "how": "linked by rule"}
+{"market_id": 60607659, "entity": "wikidata:Q19317", "kind": "event_concept", "name": "World Cup", "role": "title", "how": "linked by rule"}
+{"market_id": 60607659, "entity": "wikidata:Q42267", "kind": "team", "name": "Spain", "role": "option", "how": "linked by rule"}
+{"market_id": 60607659, "entity": "wikidata:Q47762", "kind": "team", "name": "England", "role": "option", "how": "linked by rule"}
+{"market_id": 60607659, "entity": "wikidata:Q47774", "kind": "team", "name": "France", "role": "option", "how": "linked by rule"}
+{"market_id": 60627565, "entity": "wikidata:Q805", "kind": "place", "name": "Yemen", "role": "title", "how": "linked by rule"}
+{"market_id": 60627565, "entity": "wikidata:Q843", "kind": "place", "name": "Pakistan", "role": "title", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q136818860", "kind": "person", "name": "Qiulae Wong", "role": "option", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q1396178", "kind": "person", "name": "Winston Peters", "role": "option", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q20983272", "kind": "person", "name": "Marama Davidson", "role": "option", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q28137192", "kind": "person", "name": "Chlöe Swarbrick", "role": "option", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q41672229", "kind": "person", "name": "Erica Stanford", "role": "option", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q41672277", "kind": "person", "name": "Simeon Brown", "role": "option", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q5106890", "kind": "person", "name": "Chris Hipkins", "role": "option", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q74370310", "kind": "person", "name": "Christopher Luxon", "role": "option", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q92131852", "kind": "person", "name": "Debbie Ngarewa-Packer", "role": "option", "how": "linked by rule"}
+{"market_id": 60629708, "entity": "wikidata:Q99872114", "kind": "person", "name": "Rawiri Waititi", "role": "option", "how": "linked by rule"}
+{"market_id": 60634618, "entity": "wikidata:Q10283057", "kind": "person", "name": "Flávio Bolsonaro", "role": "option", "how": "linked by rule"}
+{"market_id": 60634618, "entity": "wikidata:Q22686", "kind": "person", "name": "Donald Trump", "role": "option", "how": "linked by rule"}
+{"market_id": 60634618, "entity": "wikidata:Q305177", "kind": "person", "name": "Jensen Huang", "role": "option", "how": "linked by rule"}
+{"market_id": 60634618, "entity": "wikidata:Q58132", "kind": "person", "name": "Nicolás Maduro", "role": "option", "how": "linked by rule"}
+{"market_id": 60709228, "entity": "wikidata:Q3042087", "kind": "organisation", "name": "Houthis", "role": "title", "how": "linked by rule"}
+{"market_id": 60710686, "entity": "wikidata:Q3042087", "kind": "organisation", "name": "Houthis", "role": "title", "how": "linked by rule"}
+{"market_id": 60768883, "entity": "wikidata:Q1370", "kind": "place", "name": "Virginia", "role": "title", "how": "linked by rule"}
+{"market_id": 60768883, "entity": "wikidata:Q1684857", "kind": "person", "name": "Morgan Griffith", "role": "title", "how": "linked by rule"}
+{"market_id": 60775183, "entity": "wikidata:Q101503854", "kind": "person", "name": "Michael Penix Jr", "role": "title", "how": "linked by rule"}
+{"market_id": 60775183, "entity": "wikidata:Q193753", "kind": "team", "name": "Indianapolis", "role": "option", "how": "linked by rule"}
+{"market_id": 60775183, "entity": "wikidata:Q213837", "kind": "team", "name": "Green Bay", "role": "option", "how": "linked by rule"}
+{"market_id": 60775183, "entity": "wikidata:Q223243", "kind": "team", "name": "Miami", "role": "option", "how": "linked by rule"}
+{"market_id": 60775183, "entity": "wikidata:Q223527", "kind": "team", "name": "Cleveland", "role": "option", "how": "linked by rule"}
+{"market_id": 60775183, "entity": "wikidata:Q337758", "kind": "team", "name": "San Francisco", "role": "option", "how": "linked by rule"}
+{"market_id": 61329157, "entity": "wikidata:Q129572031", "kind": "organisation", "name": "Z.ai", "role": "option", "how": "linked by rule"}
+{"market_id": 61329157, "entity": "wikidata:Q131577453", "kind": "organisation", "name": "DeepSeek", "role": "option", "how": "linked by rule"}
+{"market_id": 61329157, "entity": "wikidata:Q1359568", "kind": "organisation", "name": "Alibaba", "role": "option", "how": "linked by rule"}
+{"market_id": 61329157, "entity": "wikidata:Q137204546", "kind": "organisation", "name": "StepFun", "role": "option", "how": "linked by rule"}
+{"market_id": 61329157, "entity": "wikidata:Q14772", "kind": "organisation", "name": "Baidu", "role": "option", "how": "linked by rule"}
+{"market_id": 61329157, "entity": "wikidata:Q15907772", "kind": "organisation", "name": "Meituan", "role": "option", "how": "linked by rule"}
+{"market_id": 61329157, "entity": "wikidata:Q1636958", "kind": "organisation", "name": "Xiaomi", "role": "option", "how": "linked by rule"}
+{"market_id": 61329157, "entity": "wikidata:Q55606242", "kind": "organisation", "name": "ByteDance", "role": "option", "how": "linked by rule"}
+{"market_id": 61329157, "entity": "wikidata:Q860580", "kind": "organisation", "name": "Tencent", "role": "option", "how": "linked by rule"}
+{"market_id": 61352940, "entity": "wikidata:Q1215884", "kind": "competition", "name": "NFL", "role": "title", "how": "linked by rule"}
+{"market_id": 61352940, "entity": "wikidata:Q21621996", "kind": "person", "name": "Christian McCaffrey", "role": "title", "how": "linked by rule"}
+{"market_id": 61380597, "entity": "wikidata:Q18756", "kind": "competition", "name": "UEFA Champions League", "role": "title", "how": "linked by rule"}
+{"market_id": 61380597, "entity": "wikidata:Q8723", "kind": "team", "name": "Real Betis", "role": "title", "how": "linked by rule"}
+{"market_id": 61461528, "entity": "wikidata:Q100742942", "kind": "person", "name": "James Talarico", "role": "title", "how": "linked by rule"}
+{"market_id": 61461528, "entity": "wikidata:Q1439", "kind": "place", "name": "Texas", "role": "title", "how": "linked by rule"}
+{"market_id": 61461528, "entity": "wikidata:Q26676", "kind": "place", "name": "Harris County, Texas", "role": "title", "how": "linked by rule"}
+{"market_id": 61495265, "entity": "wikidata:Q1215884", "kind": "competition", "name": "NFL", "role": "title", "how": "linked by rule"}
+{"market_id": 61495265, "entity": "wikidata:Q132125839", "kind": "person", "name": "Makai Lemon", "role": "title", "how": "linked by rule"}
+{"market_id": 61789809, "entity": "wikidata:Q1215884", "kind": "competition", "name": "NFL", "role": "title", "how": "linked by rule"}
+{"market_id": 61789809, "entity": "wikidata:Q72488713", "kind": "person", "name": "Michael Pittman Jr", "role": "title", "how": "linked by rule"}
+{"market_id": 62368092, "entity": "bl:creative_work:recording:am i okay", "kind": "creative_work", "name": "Am I Okay?!", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368092, "entity": "bl:creative_work:recording:fear hey friend", "kind": "creative_work", "name": "Fear (Hey Friend)", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368092, "entity": "bl:creative_work:recording:mutual", "kind": "creative_work", "name": "Mutual", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368092, "entity": "bl:creative_work:recording:my muse", "kind": "creative_work", "name": "My Muse", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368092, "entity": "wikidata:Q133149644", "kind": "creative_work", "name": "Beautiful People", "role": "option", "how": "linked by rule"}
+{"market_id": 62368092, "entity": "wikidata:Q135435184", "kind": "creative_work", "name": "Here For It All", "role": "option", "how": "linked by rule"}
+{"market_id": 62368092, "entity": "wikidata:Q136955200", "kind": "creative_work", "name": "A Couple Minutes", "role": "option", "how": "linked by rule"}
+{"market_id": 62368092, "entity": "wikidata:Q138748343", "kind": "creative_work", "name": "Risk It All", "role": "option", "how": "linked by rule"}
+{"market_id": 62368092, "entity": "wikidata:Q138752944", "kind": "creative_work", "name": "Nightingale Lane", "role": "option", "how": "linked by rule"}
+{"market_id": 62368093, "entity": "bl:creative_work:recording:antes que el tiempo se vaya", "kind": "creative_work", "name": "Antes Que El Tiempo Se Vaya", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368093, "entity": "bl:creative_work:recording:asuccar", "kind": "creative_work", "name": "Asuccar", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368093, "entity": "bl:creative_work:recording:desde el corazon", "kind": "creative_work", "name": "Desde El Corazón", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368093, "entity": "bl:creative_work:recording:el alma en clave", "kind": "creative_work", "name": "El Alma en Clave", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368093, "entity": "bl:creative_work:recording:intimo en vivo", "kind": "creative_work", "name": "Íntimo (En Vivo)", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368093, "entity": "bl:creative_work:recording:mas que palabras", "kind": "creative_work", "name": "Más Que Palabras", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368093, "entity": "bl:creative_work:recording:pais portatil", "kind": "creative_work", "name": "País Portátil", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368093, "entity": "bl:creative_work:recording:todo suena mejor en cumbia", "kind": "creative_work", "name": "Todo Suena Mejor En Cumbia", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368093, "entity": "bl:creative_work:recording:vallenato social club", "kind": "creative_work", "name": "Vallenato Social Club", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368095, "entity": "bl:creative_work:recording:fish n steak what it is", "kind": "creative_work", "name": "FISH N STEAK (WHAT IT IS)", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368095, "entity": "bl:creative_work:recording:norf side", "kind": "creative_work", "name": "Norf Side", "role": "option", "how": "our own entity, looked up", "typed_by": "the award's category header"}
+{"market_id": 62368095, "entity": "wikidata:Q134402133", "kind": "creative_work", "name": "Black Love", "role": "option", "how": "linked by rule"}
+{"market_id": 62368095, "entity": "wikidata:Q139807277", "kind": "creative_work", "name": "Let 'Em Know", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 62368095, "entity": "wikidata:Q141528219", "kind": "creative_work", "name": "Spend Dat", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 63104780, "entity": "wikidata:Q192751", "kind": "team", "name": "Anaheim Ducks", "role": "title", "how": "linked by rule"}
+{"market_id": 63119268, "entity": "wikidata:Q192083", "kind": "team", "name": "Philadelphia Flyers", "role": "title", "how": "linked by rule"}
+{"market_id": 63119270, "entity": "wikidata:Q206381", "kind": "team", "name": "San Jose Sharks", "role": "title", "how": "linked by rule"}
+{"market_id": 63119278, "entity": "wikidata:Q204627", "kind": "team", "name": "Washington Capitals", "role": "title", "how": "linked by rule"}
+{"market_id": 63119305, "entity": "wikidata:Q1693680", "kind": "person", "name": "Nikita Kucherov", "role": "title", "how": "linked by rule"}
+{"market_id": 63263361, "entity": "wikidata:Q1439", "kind": "place", "name": "Texas", "role": "title", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q12403861", "kind": "person", "name": "Itamar Ben Gvir", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q1367272", "kind": "person", "name": "Moshe Feiglin", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q1396120", "kind": "person", "name": "Yair Lapid", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q18759744", "kind": "person", "name": "Bezalel Smotrich", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q21794010", "kind": "person", "name": "Amir Ohana", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q2585671", "kind": "person", "name": "Yoram Cohen", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q39318", "kind": "person", "name": "Naftali Bennett", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q4358424", "kind": "person", "name": "Elazar Stern", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q43723", "kind": "person", "name": "Benjamin Netanyahu", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q487304", "kind": "person", "name": "Israel Katz", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q557436", "kind": "person", "name": "Benny Gantz", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q569975", "kind": "person", "name": "Yair Golan", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q58311", "kind": "person", "name": "Avigdor Lieberman", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q60951122", "kind": "person", "name": "Matan Kahana", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q6700602", "kind": "person", "name": "Ofer Winter", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q796885", "kind": "person", "name": "Gadi Eizenkot", "role": "option", "how": "linked by rule"}
+{"market_id": 63416414, "entity": "wikidata:Q8054214", "kind": "person", "name": "Yoaz Hendel", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q116758847", "kind": "organisation", "name": "Anthropic", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q120599684", "kind": "organisation", "name": "SpaceXAI", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q129572031", "kind": "organisation", "name": "Z.ai", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q131577453", "kind": "organisation", "name": "DeepSeek", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q1359568", "kind": "organisation", "name": "Alibaba", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q137204546", "kind": "organisation", "name": "StepFun", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q14772", "kind": "organisation", "name": "Baidu", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q15907772", "kind": "organisation", "name": "Meituan", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q1636958", "kind": "organisation", "name": "Xiaomi", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q182477", "kind": "organisation", "name": "Nvidia", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q21708200", "kind": "organisation", "name": "OpenAI", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q2283", "kind": "organisation", "name": "Microsoft", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q3884", "kind": "organisation", "name": "Amazon", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q55606242", "kind": "organisation", "name": "ByteDance", "role": "option", "how": "linked by rule"}
+{"market_id": 63617277, "entity": "wikidata:Q860580", "kind": "organisation", "name": "Tencent", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q116758847", "kind": "organisation", "name": "Anthropic", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q120599684", "kind": "organisation", "name": "SpaceXAI", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q129572031", "kind": "organisation", "name": "Z.ai", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q131577453", "kind": "organisation", "name": "DeepSeek", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q1359568", "kind": "organisation", "name": "Alibaba", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q137204546", "kind": "organisation", "name": "StepFun", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q14772", "kind": "organisation", "name": "Baidu", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q15907772", "kind": "organisation", "name": "Meituan", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q1636958", "kind": "organisation", "name": "Xiaomi", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q182477", "kind": "organisation", "name": "Nvidia", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q21708200", "kind": "organisation", "name": "OpenAI", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q2283", "kind": "organisation", "name": "Microsoft", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q3884", "kind": "organisation", "name": "Amazon", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q55606242", "kind": "organisation", "name": "Bytedance", "role": "option", "how": "linked by rule"}
+{"market_id": 63617285, "entity": "wikidata:Q860580", "kind": "organisation", "name": "Tencent", "role": "option", "how": "linked by rule"}
+{"market_id": 65059801, "entity": "wikidata:Q142", "kind": "place", "name": "France", "role": "title", "how": "linked by rule"}
+{"market_id": 65527711, "entity": "wikidata:Q26436159", "kind": "person", "name": "Ilhan Omar", "role": "title", "how": "linked by rule"}
+{"market_id": 65578982, "entity": "wikidata:Q159", "kind": "place", "name": "Russia", "role": "title", "how": "linked by rule"}
+{"market_id": 65578982, "entity": "wikidata:Q2351983", "kind": "place", "name": "Bilozerske", "role": "title", "how": "linked by rule"}
+{"market_id": 67804406, "entity": "wikidata:Q653991", "kind": "creative_work", "name": "All I Want for Christmas Is You", "role": "title", "how": "linked by rule"}
+{"market_id": 67903133, "entity": "wikidata:Q23648408", "kind": "creative_work", "name": "GTA VI", "role": "title", "how": "linked by rule"}
+{"market_id": 68229431, "entity": "wikidata:Q10371678", "kind": "person", "name": "Simone Tebet", "role": "option", "how": "linked by rule"}
+{"market_id": 68229431, "entity": "wikidata:Q111917943", "kind": "person", "name": "Rafael Fonteles", "role": "option", "how": "linked by rule"}
+{"market_id": 68229431, "entity": "wikidata:Q138701904", "kind": "person", "name": "Dario Durigan", "role": "option", "how": "linked by rule"}
+{"market_id": 68229431, "entity": "wikidata:Q3069485", "kind": "person", "name": "Fernando Haddad", "role": "option", "how": "linked by rule"}
+{"market_id": 68229431, "entity": "wikidata:Q3820720", "kind": "person", "name": "Aloizio Mercadante", "role": "option", "how": "linked by rule"}
+{"market_id": 68229431, "entity": "wikidata:Q457757", "kind": "person", "name": "Gleisi Hoffmann", "role": "option", "how": "linked by rule"}
+{"market_id": 68229431, "entity": "wikidata:Q56347746", "kind": "person", "name": "Paulo Guedes", "role": "option", "how": "linked by rule"}
+{"market_id": 68229431, "entity": "wikidata:Q964493", "kind": "person", "name": "Geraldo Alckmin", "role": "option", "how": "linked by rule"}
+{"market_id": 68349783, "entity": "wikidata:Q193701", "kind": "organisation", "name": "SpaceX", "role": "title", "how": "linked by rule"}
+{"market_id": 68610407, "entity": "wikidata:Q193701", "kind": "organisation", "name": "SpaceX", "role": "title", "how": "linked by rule"}
+{"market_id": 68806126, "entity": "wikidata:Q182477", "kind": "organisation", "name": "NVIDIA", "role": "option", "how": "linked by rule"}
+{"market_id": 68806126, "entity": "wikidata:Q193701", "kind": "organisation", "name": "SpaceX", "role": "option", "how": "linked by rule"}
+{"market_id": 68806126, "entity": "wikidata:Q20800404", "kind": "organisation", "name": "Alphabet", "role": "option", "how": "linked by rule"}
+{"market_id": 68806126, "entity": "wikidata:Q2283", "kind": "organisation", "name": "Microsoft", "role": "option", "how": "linked by rule"}
+{"market_id": 68806126, "entity": "wikidata:Q312", "kind": "organisation", "name": "Apple", "role": "option", "how": "linked by rule"}
+{"market_id": 68806126, "entity": "wikidata:Q3884", "kind": "organisation", "name": "Amazon", "role": "option", "how": "linked by rule"}
+{"market_id": 68806126, "entity": "wikidata:Q478214", "kind": "organisation", "name": "Tesla", "role": "option", "how": "linked by rule"}
+{"market_id": 68806126, "entity": "wikidata:Q679322", "kind": "organisation", "name": "Saudi Aramco", "role": "option", "how": "linked by rule"}
+{"market_id": 68806126, "entity": "wikidata:Q713418", "kind": "organisation", "name": "TSMC", "role": "option", "how": "linked by rule"}
+{"market_id": 68971481, "entity": "wikidata:Q116758847", "kind": "organisation", "name": "Anthropic", "role": "title", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q100963892", "kind": "person", "name": "Glenn Youngkin", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q1352872", "kind": "person", "name": "Robert F. Kennedy Jr", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q1456", "kind": "place", "name": "South Carolina", "role": "title", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q2036942", "kind": "person", "name": "Ted Cruz", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q22686", "kind": "person", "name": "Donald Trump", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q23020745", "kind": "person", "name": "Josh Hawley", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q239411", "kind": "person", "name": "Ivanka Trump", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q2426031", "kind": "person", "name": "Thomas Massie", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q27881473", "kind": "person", "name": "Vivek Ramaswamy", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q28935729", "kind": "person", "name": "J.D. Vance", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q3090307", "kind": "person", "name": "Tom Cotton", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q3105215", "kind": "person", "name": "Ron DeSantis", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q317521", "kind": "person", "name": "Elon Musk", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q324546", "kind": "person", "name": "Marco Rubio", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q463557", "kind": "person", "name": "Rand Paul", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q4964973", "kind": "person", "name": "Brian Kemp", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q5605224", "kind": "person", "name": "Greg Abbott", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q7172014", "kind": "person", "name": "Pete Hegseth", "role": "option", "how": "linked by rule"}
+{"market_id": 68980425, "entity": "wikidata:Q98380406", "kind": "person", "name": "Marjorie Taylor Greene", "role": "option", "how": "linked by rule"}
+{"market_id": 69212490, "entity": "wikidata:Q1197548", "kind": "organisation", "name": "Micron Technology", "role": "title", "how": "linked by rule"}
+{"market_id": 69851819, "entity": "bl:creative_work:recording:aperture", "kind": "creative_work", "name": "Aperture", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 69851819, "entity": "wikidata:Q135903464", "kind": "creative_work", "name": "The Dead Dance", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 69851819, "entity": "wikidata:Q136352145", "kind": "creative_work", "name": "WHERE IS MY HUSBAND!", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 69851819, "entity": "wikidata:Q41254", "kind": "event_concept", "name": "Grammys", "role": "title", "how": "linked by rule"}
+{"market_id": 69855992, "entity": "wikidata:Q5977727", "kind": "creative_work", "name": "I Just Wanna Love U (Give It 2 Me)", "role": "title", "how": "linked by rule"}
+{"market_id": 69903978, "entity": "wikidata:Q3105215", "kind": "person", "name": "DeSantis", "role": "title", "how": "linked by rule"}
+{"market_id": 69960984, "entity": "wikidata:Q159", "kind": "place", "name": "Russia", "role": "title", "how": "linked by rule"}
+{"market_id": 69960984, "entity": "wikidata:Q212", "kind": "place", "name": "Ukraine", "role": "title", "how": "linked by rule"}
+{"market_id": 69998064, "entity": "wikidata:Q123819436", "kind": "event_concept", "name": "Super Bowl LXI", "role": "title", "how": "linked by rule"}
+{"market_id": 70088849, "entity": "wikidata:Q142118617", "kind": "person", "name": "Kimberly Powell", "role": "title", "how": "linked by rule"}
+{"market_id": 70135796, "entity": "wikidata:Q1371", "kind": "place", "name": "West Virginia", "role": "title", "how": "linked by rule"}
+{"market_id": 70135796, "entity": "wikidata:Q29468", "kind": "organisation", "name": "Republican party", "role": "option", "how": "linked by rule"}
+{"market_id": 70135796, "entity": "wikidata:Q29552", "kind": "organisation", "name": "Democratic party", "role": "option", "how": "linked by rule"}
+{"market_id": 70136122, "entity": "wikidata:Q16551", "kind": "place", "name": "Vermont", "role": "title", "how": "linked by rule"}
+{"market_id": 70136122, "entity": "wikidata:Q29468", "kind": "organisation", "name": "Republican party", "role": "option", "how": "linked by rule"}
+{"market_id": 70136122, "entity": "wikidata:Q29552", "kind": "organisation", "name": "Democratic party", "role": "option", "how": "linked by rule"}
+{"market_id": 70138891, "entity": "wikidata:Q29468", "kind": "organisation", "name": "Republican party", "role": "option", "how": "linked by rule"}
+{"market_id": 70138891, "entity": "wikidata:Q29552", "kind": "organisation", "name": "Democratic party", "role": "option", "how": "linked by rule"}
+{"market_id": 70138891, "entity": "wikidata:Q771", "kind": "place", "name": "Massachusetts", "role": "title", "how": "linked by rule"}
+{"market_id": 70139834, "entity": "wikidata:Q29468", "kind": "organisation", "name": "Republican party", "role": "option", "how": "linked by rule"}
+{"market_id": 70139834, "entity": "wikidata:Q29552", "kind": "organisation", "name": "Democratic party", "role": "option", "how": "linked by rule"}
+{"market_id": 70139834, "entity": "wikidata:Q782", "kind": "place", "name": "Hawaii", "role": "title", "how": "linked by rule"}
+{"market_id": 70140302, "entity": "wikidata:Q29468", "kind": "organisation", "name": "Republican party", "role": "option", "how": "linked by rule"}
+{"market_id": 70140302, "entity": "wikidata:Q29552", "kind": "organisation", "name": "Democratic party", "role": "option", "how": "linked by rule"}
+{"market_id": 70140302, "entity": "wikidata:Q779", "kind": "place", "name": "Connecticut", "role": "title", "how": "linked by rule"}
+{"market_id": 70149527, "entity": "wikidata:Q29468", "kind": "organisation", "name": "Republican party", "role": "option", "how": "linked by rule"}
+{"market_id": 70149527, "entity": "wikidata:Q29552", "kind": "organisation", "name": "Democratic party", "role": "option", "how": "linked by rule"}
+{"market_id": 70149527, "entity": "wikidata:Q797", "kind": "place", "name": "Alaska", "role": "title", "how": "linked by rule"}
+{"market_id": 70149579, "entity": "wikidata:Q29468", "kind": "organisation", "name": "Republican party", "role": "option", "how": "linked by rule"}
+{"market_id": 70149579, "entity": "wikidata:Q29552", "kind": "organisation", "name": "Democratic party", "role": "option", "how": "linked by rule"}
+{"market_id": 70149579, "entity": "wikidata:Q779", "kind": "place", "name": "Connecticut", "role": "title", "how": "linked by rule"}
+{"market_id": 70150472, "entity": "wikidata:Q1408", "kind": "place", "name": "New Jersey", "role": "title", "how": "linked by rule"}
+{"market_id": 70150472, "entity": "wikidata:Q29468", "kind": "organisation", "name": "Republican party", "role": "option", "how": "linked by rule"}
+{"market_id": 70150472, "entity": "wikidata:Q29552", "kind": "organisation", "name": "Democratic party", "role": "option", "how": "linked by rule"}
+{"market_id": 70160161, "entity": "wikidata:Q100742942", "kind": "person", "name": "James Talarico", "role": "title", "how": "linked by rule"}
+{"market_id": 70160161, "entity": "wikidata:Q1439", "kind": "place", "name": "Texas", "role": "title", "how": "linked by rule"}
+{"market_id": 70160372, "entity": "bl:organisation:the voice season 30:ferryn brinkley", "kind": "organisation", "name": "Ferryn & Brinkley", "role": "option", "how": "our own entity, looked up", "typed_by": "an act of several people, kept as one"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:allie rae", "kind": "person", "name": "Allie Rae", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:alt bloom", "kind": "person", "name": "Alt Bloom", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:amanda mikkel", "kind": "person", "name": "Amanda Mikkel", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:anna mcelroy", "kind": "person", "name": "Anna McElroy", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:bigcountry", "kind": "person", "name": "BigCountry", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:brianna cameron", "kind": "person", "name": "Brianna Cameron", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:brooklyn marie", "kind": "person", "name": "Brooklyn Marie", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:bryan jaymes", "kind": "person", "name": "Bryan Jaymes", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:cade mower", "kind": "person", "name": "Cade Mower", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:connor closs", "kind": "person", "name": "Connor Closs", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:dakota cohen", "kind": "person", "name": "Dakota Cohen", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:everett bounds", "kind": "person", "name": "Everett Bounds", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:kayleigh mathews", "kind": "person", "name": "Kayleigh Mathews", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:keiyana osmond", "kind": "person", "name": "Keiyana Osmond", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:lexi stephens", "kind": "person", "name": "Lexi Stephens", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:lillie kolich", "kind": "person", "name": "Lillie Kolich", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:marcus ladden jr", "kind": "person", "name": "Marcus Ladden Jr", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:mia knight", "kind": "person", "name": "Mia Knight", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:nina howland", "kind": "person", "name": "Nina Howland", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "bl:person:the voice season 30:owen uffens", "kind": "person", "name": "Owen Uffens", "role": "option", "how": "our own entity, looked up", "typed_by": "a show-and-season pattern"}
+{"market_id": 70160372, "entity": "wikidata:Q125993751", "kind": "person", "name": "Destinee Monroe", "role": "option", "how": "linked by rule"}
+{"market_id": 70202961, "entity": "wikidata:Q131499", "kind": "team", "name": "Sport Lisboa e Benfica", "role": "title", "how": "linked by rule"}
+{"market_id": 70202961, "entity": "wikidata:Q206838", "kind": "team", "name": "FC Viktoria Plzeň", "role": "title", "how": "linked by rule"}
+{"market_id": 70208633, "entity": "bl:creative_work:recording:antes que el tiempo se vaya", "kind": "creative_work", "name": "Antes Que El Tiempo Se Vaya", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 70208633, "entity": "bl:creative_work:recording:asuccar", "kind": "creative_work", "name": "ASUCCAR", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 70208633, "entity": "bl:creative_work:recording:desde el corazon", "kind": "creative_work", "name": "Desde El Corazon", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 70208633, "entity": "bl:creative_work:recording:el alma en clave", "kind": "creative_work", "name": "El Alma en Clave", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 70208633, "entity": "bl:creative_work:recording:intimo en vivo", "kind": "creative_work", "name": "Intimo (En Vivo)", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 70208633, "entity": "bl:creative_work:recording:malportada", "kind": "creative_work", "name": "MALPORTADA", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 70208633, "entity": "bl:creative_work:recording:mas que palabras", "kind": "creative_work", "name": "Mas Que Palabras", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 70208633, "entity": "bl:creative_work:recording:pais portatil", "kind": "creative_work", "name": "Pais Portatil", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 70208633, "entity": "bl:creative_work:recording:todo suena mejor en cumbia", "kind": "creative_work", "name": "Todo Suena Mejor En Cumbia", "role": "option", "how": "our own entity, looked up", "typed_by": "written as a work and its maker"}
+{"market_id": 70208633, "entity": "wikidata:Q41254", "kind": "event_concept", "name": "Grammys", "role": "title", "how": "linked by rule"}
+{"market_id": 70239540, "entity": "wikidata:Q313381", "kind": "person", "name": "Tom Brady", "role": "option", "how": "linked by rule"}
+{"market_id": 70239540, "entity": "wikidata:Q7539", "kind": "person", "name": "Peyton Manning", "role": "option", "how": "linked by rule"}
+{"market_id": 70239540, "entity": "wikidata:Q7836292", "kind": "person", "name": "Travis Kelce", "role": "option", "how": "linked by rule"}
+{"market_id": 70400892, "entity": "wikidata:Q189", "kind": "place", "name": "Iceland", "role": "option", "how": "linked by rule"}
+{"market_id": 70400892, "entity": "wikidata:Q20", "kind": "place", "name": "Norway", "role": "option", "how": "linked by rule"}
+{"market_id": 70400892, "entity": "wikidata:Q33", "kind": "place", "name": "Finland", "role": "option", "how": "linked by rule"}
+{"market_id": 70400892, "entity": "wikidata:Q34", "kind": "place", "name": "Sweden", "role": "option", "how": "linked by rule"}
+{"market_id": 70400892, "entity": "wikidata:Q35", "kind": "place", "name": "Denmark", "role": "option", "how": "linked by rule"}
+{"market_id": 70400892, "entity": "wikidata:Q800", "kind": "place", "name": "Costa Rica", "role": "option", "how": "linked by rule"}
+{"market_id": 70722361, "entity": "wikidata:Q23013781", "kind": "team", "name": "Ohio Bobcats", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 70732772, "entity": "wikidata:Q299574", "kind": "person", "name": "Anwar Ibrahim", "role": "title", "how": "linked by rule"}
+{"market_id": 70732877, "entity": "wikidata:Q18350420", "kind": "organisation", "name": "Databricks", "role": "title", "how": "linked by rule"}
+{"market_id": 70732946, "entity": "wikidata:Q136001228", "kind": "person", "name": "Graham Platner", "role": "title", "how": "linked by rule"}
+{"market_id": 70733064, "entity": "wikidata:Q6182718", "kind": "person", "name": "Jerome Powell", "role": "title", "how": "linked by rule"}
+{"market_id": 70733228, "entity": "wikidata:Q794", "kind": "place", "name": "Iran", "role": "title", "how": "linked by rule"}
+{"market_id": 70780669, "entity": "wikidata:Q884", "kind": "place", "name": "South Korea", "role": "title", "how": "linked by rule"}
+{"market_id": 70780861, "entity": "wikidata:Q16972754", "kind": "organisation", "name": "Coinbase Global", "role": "title", "how": "linked by rule"}
+{"market_id": 70833937, "entity": "wikidata:Q380900", "kind": "person", "name": "Chuck Schumer", "role": "title", "how": "linked by rule"}
+{"market_id": 70868762, "entity": "wikidata:Q1011547", "kind": "event_concept", "name": "Golden Globes", "role": "title", "how": "linked by rule"}
+{"market_id": 70868762, "entity": "wikidata:Q21738166", "kind": "person", "name": "Jenna Ortega", "role": "title", "how": "linked by rule"}
+{"market_id": 71014802, "entity": "wikidata:Q1573797", "kind": "team", "name": "SAS Épinal", "role": "option", "how": "linked by rule"}
+{"market_id": 71014802, "entity": "wikidata:Q866884", "kind": "team", "name": "Amiens SC", "role": "option", "how": "linked by rule"}
+{"market_id": 71190409, "entity": "wikidata:Q135713425", "kind": "creative_work", "name": "Focker-In-Law", "role": "title", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q142", "kind": "place", "name": "France", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q16", "kind": "place", "name": "Canada", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q183", "kind": "place", "name": "Germany", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q191", "kind": "place", "name": "Estonia", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q20", "kind": "place", "name": "Norway", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q212", "kind": "place", "name": "Ukraine", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q218", "kind": "place", "name": "Romania", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q221", "kind": "place", "name": "North Macedonia", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q222", "kind": "place", "name": "Albania", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q227", "kind": "place", "name": "Azerbaijan", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q229", "kind": "place", "name": "Cyprus", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q236", "kind": "place", "name": "Montenegro", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q31", "kind": "place", "name": "Belgium", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q33", "kind": "place", "name": "Finland", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q34", "kind": "place", "name": "Sweden", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q35", "kind": "place", "name": "Denmark", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q36", "kind": "place", "name": "Poland", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q39", "kind": "place", "name": "Switzerland", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q399", "kind": "place", "name": "Armenia", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q40", "kind": "place", "name": "Austria", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q403", "kind": "place", "name": "Serbia", "role": "option", "how": "linked by rule"}
+{"market_id": 71196163, "entity": "wikidata:Q45", "kind": "place", "name": "Portugal", "role": "option", "how": "linked by rule"}
+{"market_id": 71324991, "entity": "wikidata:Q653119", "kind": "team", "name": "Almere City FC", "role": "title", "how": "linked by rule"}
+{"market_id": 71517497, "entity": "wikidata:Q18656", "kind": "team", "name": "Manchester United FC", "role": "option", "how": "linked by rule"}
+{"market_id": 71517497, "entity": "wikidata:Q19571", "kind": "team", "name": "Brentford FC", "role": "option", "how": "linked by rule"}
+{"market_id": 71878451, "entity": "wikidata:Q16261725", "kind": "team", "name": "Seoul E-Land FC", "role": "title", "how": "linked by rule"}
+{"market_id": 71878451, "entity": "wikidata:Q425690", "kind": "team", "name": "Gyeongnam FC", "role": "title", "how": "linked by rule"}
+{"market_id": 72067050, "entity": "wikidata:Q182477", "kind": "organisation", "name": "NVIDIA", "role": "title", "how": "linked by rule"}
+{"market_id": 72067050, "entity": "wikidata:Q305177", "kind": "person", "name": "Jensen Huang", "role": "title", "how": "linked by rule"}
+{"market_id": 72070182, "entity": "wikidata:Q19568", "kind": "team", "name": "AFC Bournemouth", "role": "option", "how": "linked by rule"}
+{"market_id": 72070182, "entity": "wikidata:Q8749", "kind": "team", "name": "RC Celta de Vigo", "role": "option", "how": "linked by rule"}
+{"market_id": 72070903, "entity": "wikidata:Q187528", "kind": "team", "name": "RSC Anderlecht", "role": "title", "how": "linked by rule"}
+{"market_id": 72185876, "entity": "wikidata:Q15294976", "kind": "team", "name": "Sportivo Ameliano", "role": "title", "how": "linked by rule"}
+{"market_id": 72243339, "entity": "wikidata:Q1630834", "kind": "team", "name": "Persib Bandung", "role": "title", "how": "linked by rule"}
+{"market_id": 72243339, "entity": "wikidata:Q482406", "kind": "team", "name": "FC Seoul", "role": "title", "how": "linked by rule"}
+{"market_id": 72281591, "entity": "wikidata:Q602515", "kind": "team", "name": "Sportivo Luqueno", "role": "title", "how": "linked by rule"}
+{"market_id": 72281591, "entity": "wikidata:Q604589", "kind": "team", "name": "Club Olimpia", "role": "title", "how": "linked by rule"}
+{"market_id": 72296557, "entity": "wikidata:Q1457", "kind": "team", "name": "UC Sampdoria", "role": "option", "how": "linked by rule"}
+{"market_id": 72300882, "entity": "wikidata:Q130370820", "kind": "organisation", "name": "Arena", "role": "title", "how": "linked by rule"}
+{"market_id": 72319361, "entity": "wikidata:Q15789", "kind": "team", "name": "FC Bayern München", "role": "title", "how": "linked by rule"}
+{"market_id": 72319361, "entity": "wikidata:Q19516", "kind": "team", "name": "Lille OSC", "role": "title", "how": "linked by rule"}
+{"market_id": 72462048, "entity": "wikidata:Q297430", "kind": "team", "name": "SS Arezzo", "role": "title", "how": "linked by rule"}
+{"market_id": 72495065, "entity": "bl:team:esports:ex sashi academy", "kind": "team", "name": "ex-Sashi Academy", "role": "option", "how": "our own entity, looked up", "typed_by": "the model's one answer for the list"}
+{"market_id": 72495065, "entity": "bl:team:esports:fortress", "kind": "team", "name": "Fortress", "role": "option", "how": "our own entity, looked up", "typed_by": "the model's one answer for the list"}
+{"market_id": 72559511, "entity": "wikidata:Q16554", "kind": "place", "name": "Denver", "role": "title", "how": "linked by rule"}
+{"market_id": 72750492, "entity": "bl:team:esports:parivision", "kind": "team", "name": "PARIVISION", "role": "option", "how": "our own entity, looked up", "typed_by": "the model's one answer for the list"}
+{"market_id": 72750492, "entity": "wikidata:Q647793", "kind": "team", "name": "Natus Vincere", "role": "option", "how": "linked by rule"}
+{"market_id": 72770923, "entity": "wikidata:Q3884", "kind": "organisation", "name": "Amazon", "role": "title", "how": "linked by rule"}
+{"market_id": 72780993, "entity": "wikidata:Q28864465", "kind": "team", "name": "FlyQuest", "role": "option", "how": "linked by narrow fit"}
+{"market_id": 72790315, "entity": "bl:team:esports:lynn vision", "kind": "team", "name": "Lynn Vision", "role": "option", "how": "our own entity, looked up", "typed_by": "the model's one answer for the list"}
+{"market_id": 72790315, "entity": "bl:team:esports:themongolz", "kind": "team", "name": "TheMongolz", "role": "option", "how": "our own entity, looked up", "typed_by": "the model's one answer for the list"}

@@ -17,7 +17,7 @@ An entity's key is kind + scope + normalised name. A duo or band is one entity (
 
 Usage:
   python3 -I mint_dry_run.py practice cu_dev_200_v1.json --lookups practice_519_wd
-  python3 -I mint_dry_run.py roster [--lookups DIR ...] [--add-seed FILE ...]
+  python3 -I mint_dry_run.py roster [--full] [--lookups DIR ...] [--add-seed FILE ...]
   add  --list-answers mint_dry_run/list_answers_by_title.jsonl  once type_lists.py has run
 """
 import collections, gzip, hashlib, importlib.util, json, os, random, re, sys
@@ -43,7 +43,7 @@ HEAD_WORK = re.compile(r"\b(picture|film|feature|screenplay|song|album|record|pe
                        r"short|video|recording|movie|game of the year|musical|play|soundtrack|special)\b", re.I)
 SHOW = re.compile(r"\bseason\s+\d{1,3}\b", re.I)
 SHOW_PLACING = re.compile(r"\b(winner|wins?|place|finalists?|eliminated|elimination|top\s+\d+|runner.?up|champion)\b", re.I)
-ACT = re.compile(r"\s(?:&|and|x|\+)\s", re.I)
+ACT = re.compile(r"\s(?:&|and|And|AND|x|\+)\s")
 MINTABLE = {"person", "team", "organisation", "creative_work"}
 YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
 STRONG_N, STRONG_SHARE = 5, 0.8
@@ -58,11 +58,12 @@ def fold(s):
     return ex.norm((s or "").translate(_FOLD))
 
 
+RECORDING = ("song", "single", "album", " ep", "recording", "mixtape", "soundtrack")
 MEDIA = [  # (words in an award's category header, words a candidate's description must carry)
+    (re.compile(r"\b(song|album|record|recording|soundtrack|score)\b", re.I), RECORDING),   # before "picture": Best Original Song - Motion Picture
     (re.compile(r"\b(picture|film|feature|screenplay|documentary|short|movie|animated|international)\b", re.I), ("film", "movie")),
-    (re.compile(r"\b(song|album|record|performance|recording|soundtrack|score)\b", re.I),
-     ("song", "single", "album", " ep", "recording", "mixtape", "soundtrack")),
-    (re.compile(r"\b(series|show|special|limited)\b", re.I), ("series", "show", "television", "miniseries")),
+    (re.compile(r"\bperformance\b", re.I), RECORDING),
+    (re.compile(r"\b(series|show|special|limited|television|tv)\b", re.I), ("series", "show", "television", "miniseries")),
     (re.compile(r"\bgame\b", re.I), ("video game",)),
 ]
 SAID = re.compile(r"\b(say|says|said|mention|mentions|mentioned)\b", re.I)
@@ -71,14 +72,39 @@ NICK = {"christopher": "chris", "matthew": "matt", "nicholas": "nick", "nicolas"
         "alexander": "alex", "robert": "rob", "andrew": "andy", "anthony": "tony", "cameron": "cam", "zachary": "zach"}
 
 
+ONE_MEDIUM_AWARDS = [  # an award whose every category is one medium, when its header names none
+    (re.compile(r"\bgame awards?\b", re.I), ("video game",)),
+    (re.compile(r"\b(oscars?|academy awards?|cannes|sundance|spirit awards?|dga awards?|pga awards?)\b", re.I), ("film", "movie")),
+    (re.compile(r"\b(grammys?|latin grammys?|billboard music|cmas?|amas?|brit awards?)\b", re.I), RECORDING),
+    (re.compile(r"\bemmys?\b", re.I), ("series", "show", "television", "miniseries")),
+]
+PLAIN_MEDIA = [  # with no award at all, what the title itself calls its options
+    (re.compile(r"\b(songs?|albums?|singles?|tracks?|halftime show|billboard|spotify|hot 100)\b", re.I), RECORDING),
+    (re.compile(r"\b(tv shows?|series|netflix|disney\+|hbo|streaming|episodes?)\b", re.I), ("series", "show", "television", "miniseries")),
+    (re.compile(r"\b(movies?|films?|box office|opening week(?:end)?|rotten tomatoes)\b", re.I), ("film", "movie")),
+    (re.compile(r"\b(video games?|steam|metacritic|game of the year)\b", re.I), ("video game",)),
+]
+MUSIC = re.compile(r"\b(songs?|albums?|singles?|tracks?|grammys?|billboard|spotify|hot 100|charts?|music|halftime show|"
+                   r"record of the year|rap|r&b|tropical|latin|dj)\b", re.I)
+
+
 def media_for(m):
     title = m.get("title") or ""
-    if not AWARD.search(title):
+    if AWARD.search(title):
+        head = re.split(r"\s*[:·]\s*|\s+-\s+", title, maxsplit=1)
+        cat = head[1] if len(head) > 1 else title
+        for rx, words in MEDIA:
+            if rx.search(cat):
+                return words
+        for rx, words in MEDIA:          # "PGA Award for Best Television - Drama": the medium sits before the dash
+            if rx.search(title):
+                return words
+        for rx, words in ONE_MEDIUM_AWARDS:
+            if rx.search(title):
+                return words
         return None
-    head = re.split(r"\s*[:·]\s*|\s+-\s+", title, maxsplit=1)
-    cat = head[1] if len(head) > 1 else title
-    for rx, words in MEDIA:
-        if rx.search(cat):
+    for rx, words in PLAIN_MEDIA:
+        if rx.search(title):
             return words
     return None
 
@@ -163,8 +189,8 @@ def type_list(m, linked_kinds):
         top, top_n = counts.most_common(1)[0]
         if n >= STRONG_N and top_n / n >= STRONG_SHARE:
             return top, "its own known members"
-    if SHOW.search(title) and SHOW_PLACING.search(title):
-        return "person", "a show-and-season pattern"
+    if SHOW.search(title) and SHOW_PLACING.search(title) and lk.field_of(m)[0] != "sport":
+        return "person", "a show-and-season pattern"      # a tournament's "Season 30" is not a show
     return None, ("a few known members, too few to trust" if n >= 2 else "no known member")
 
 
@@ -220,10 +246,12 @@ def judge(cands, norm, kind, m, hint):
                     continue
         else:
             years = [int(x) for x in YEAR.findall(d)]
-            if c.get("kind") == "creative_work" and not years:
+            runs_for_years = "series" in media      # a series up for an award may have begun long ago
+            if c.get("kind") == "creative_work" and not years and not runs_for_years:
                 unknown += 1
                 continue
-            ok = c.get("kind") == kind and max(years, default=0) >= window - 2 and any(w in " " + d for w in media)
+            ok = (c.get("kind") == kind and any(w in " " + d for w in media)
+                  and (runs_for_years or max(years, default=0) >= window - 2))
             if ok and hint and hint.startswith("by "):
                 ok = fold(hint[3:].split(",")[0]) in fold(d)
         if not ok:
@@ -256,6 +284,16 @@ def medium_of(m, hint):
     return "recording" if hint and hint.startswith("by ") else "work"
 
 
+def not_a_persons_name(name, typed_by):
+    """A list that is mostly people can hold one thing that is not (ChatGPT in a person-of-the-year list)."""
+    toks = name.split()
+    if typed_by == "a show-and-season pattern":
+        return False            # contestants go by stage names and first names
+    if len(toks) < 2 or toks[0] in ("The", "A", "An") or any(ch.isdigit() for ch in name):
+        return True
+    return False
+
+
 def scope_of(kind, m, hint):
     area, f = lk.field_of(m)
     if kind == "creative_work":
@@ -265,18 +303,23 @@ def scope_of(kind, m, hint):
         return medium_of(m, hint)
     if kind in ("person", "team") and area == "sport":
         return f + (" women" if kind == "team" and WOMEN.search(m.get("title") or "") else "")
-    show = show_scope(m.get("title"))
+    show = show_scope(m.get("title")) if area != "sport" else None
     if show and kind in ("person", "organisation"):
         return show
-    if kind in ("team", "organisation") and area != "entertainment":
-        return area if area != "sport" else f
-    return family_of(m.get("title"))
+    # Graded Dec 25 by an independent lane: one market's title is too narrow, the same person
+    # in a second market would be filed twice. Outside sport and shows the scope is the
+    # domain, as the sport is for an athlete.
+    if area in ("politics", "entertainment", "business"):
+        return area
+    return f or "other"
 
 
 def run(markets, alias, info, untied, short, cands, looked, label, answers=None):
     answers = answers or {}
     entities, groups, lists_for_model = {}, {}, {}
     tally = collections.Counter(); decisions = []
+    links = {}          # (market, entity) -> row: the distinct market-and-entity links this run would export
+    name_counts = collections.Counter()
     for m in markets:
         title = m.get("title") or ""
         tick = lk.tickers_in(title, alias, info)
@@ -286,10 +329,19 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                 continue
             seen.add(men["norm"])
             outcome, q, _ = lk.decide(men["surface"], men.get("role") or "title", m, alias, info, untied, short, tick)
-            if outcome == "linked" and men.get("rule") == "option":
-                linked_kinds.append(info[q]["kind"])
+            name_counts["names (counted once a market)"] += 1
+            if outcome == "linked":
+                name_counts["linked by rule"] += 1
+                links.setdefault((m["market_id"], "wikidata:" + q), {
+                    "market_id": m["market_id"], "entity": "wikidata:" + q, "kind": info[q]["kind"],
+                    "name": men["surface"], "role": men.get("role") or "title", "how": "linked by rule"})
+                if men.get("rule") == "option":
+                    linked_kinds.append(info[q]["kind"])
             elif outcome.startswith("no candidate"):
+                name_counts["no catalog item"] += 1
                 open_rows.append(men)
+            else:
+                name_counts["left for a model or a person (a candidate exists)"] += 1
         kind, typed_by = type_list(m, linked_kinds)
         asked = None
         if kind is None:
@@ -309,6 +361,10 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                 names = [(men["surface"], None, None)]
             elif v[0] == "apart" and is_option:
                 work_shape = v[2].startswith("a work and who made it")
+                if work_shape and not (lk.field_of(m)[0] == "entertainment" and MUSIC.search(title)):
+                    # "Newsom - California Governor": a name and what it is, not a song and its singer
+                    v = (v[0], [(v[1][0][0], None)], "a name with a description after it")
+                    work_shape = False
                 for i, (part, hint) in enumerate(v[1]):
                     if lk.decide(part, "option", m, alias, info, untied, short, tick)[0].startswith("no candidate") \
                             and fq.verdict(part, {"rule": "part"}, m, None)[0] == "keep":
@@ -341,13 +397,20 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                                            else "a word someone might say, not a name")
                     elif k not in MINTABLE:
                         row["decision"] = f"its list says {k}: a place or an event is never minted by code"
+                    elif k == "person" and name.split()[0] in ("Team", "FC", "Club"):
+                        row["decision"] = "in a list of people but not written like a person's name: the model's question"
                     elif k == "person" and lk.field_of(m)[0] == "sport" and len(n.split()) == 1:
                         row["decision"] = "a lone surname in a sport list: waits for the event's own participants"
+                    elif k == "person" and not act and lk.field_of(m)[0] != "sport" and not_a_persons_name(name, how):
+                        row["decision"] = "in a list of people but not written like a person's name: the model's question"
                     else:
                         verdict, cand, why = judge(cands.get(n) or cands.get(ex.norm(name)) or [], n, k, m, hint)
                         if verdict == "link":
                             row.update(decision="link by narrow fit", qid=cand["qid"], item=cand.get("label"),
                                        item_description=cand.get("description"), kind=k, why=why)
+                            links.setdefault((m["market_id"], "wikidata:" + cand["qid"]), {
+                                "market_id": m["market_id"], "entity": "wikidata:" + cand["qid"], "kind": k,
+                                "name": name, "role": "option", "how": "linked by narrow fit"})
                         elif verdict == "model":
                             row.update(decision="candidates remain: the model picks one or none", kind=k, why=why)
                         else:
@@ -359,6 +422,10 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
                                                           "typed_by": set(), "markets": set(), "groups": set(),
                                                           "why": set(), "by": set(), "looked_up": n in looked or ex.norm(name) in looked})
                             e["names"].add(name); e["typed_by"].add(how); e["markets"].add(m["market_id"]); e["why"].add(why)
+                            links.setdefault((m["market_id"], key), {
+                                "market_id": m["market_id"], "entity": key, "kind": k, "name": name, "role": "option",
+                                "how": "our own entity, looked up" if row["decision"] == "mint"
+                                       else "our own entity, look-up pending", "typed_by": how})
                             if hint and hint.startswith("by "):
                                 e["by"].add(hint[3:])
                             if k == "creative_work":
@@ -379,7 +446,7 @@ def run(markets, alias, info, untied, short, cands, looked, label, answers=None)
         years = e.get("years") or set()
         if (years and max(years) - min(years) > 1) or len({fold(b.split(",")[0]) for b in e.get("by", ())}) > 1:
             e["may_be_two_works"] = True
-    return entities, groups, lists_for_model, decisions, tally
+    return entities, groups, lists_for_model, decisions, tally, links, name_counts
 
 
 def plain(row, cap=6):
@@ -423,6 +490,16 @@ def main():
         sealed = reader.ids_to_leave_out()
         if any(int(r["market_id"]) in sealed for r in rows):
             sys.exit("REFUSED: the export holds a market from the sealed set.")
+        if "--full" in sys.argv:
+            # the whole Dec 8 roster: the export for the markets it read in part, its own rows
+            # for the markets it read whole (three options or fewer); sealed markets left out
+            have = {int(r["market_id"]) for r in rows}
+            whole = [r for r in lk.rows(os.path.join(lk.R, "markets_r2.jsonl.gz"))
+                     if int(r["market_id"]) not in have and int(r["market_id"]) not in sealed
+                     and (r.get("outcome_count") or 0) <= len(r.get("options") or [])]
+            print(f"full roster: {len(rows)} markets from the export + {len(whole)} read whole on Dec 8")
+            rows = rows + whole
+            mode = "full"
         del sealed
         markets = [{"market_id": r["market_id"], "title": r.get("name") or "", "category": r.get("category"),
                     "llm_sport_category": None, "resolution_date": r.get("resolution_date"),
@@ -437,8 +514,9 @@ def main():
             x = json.loads(line)
             if x.get("ok", True):
                 answers[(x["title_key"], x["field"])] = x
-    entities, groups, lists, decisions, tally = run(markets, alias, info, untied, short, cands, looked, mode, answers)
-    gz = mode == "roster"
+    entities, groups, lists, decisions, tally, links, names = run(markets, alias, info, untied, short, cands, looked, mode, answers)
+    gz = mode in ("roster", "full")
+    write(f"{mode}_market_entities", sorted(links.values(), key=lambda r: (r["market_id"], r["entity"])), gz)
     write(f"{mode}_entities", [plain(e) for e in sorted(entities.values(), key=lambda e: (-len(e["markets"]), e["key"]))], gz)
     write(f"{mode}_groups", [plain(g) for g in sorted(groups.values(), key=lambda g: -len(g["members"]))], gz)
     write(f"{mode}_lists_for_model", [plain(l, cap=12) for l in sorted(lists.values(), key=lambda l: -len(l["names"]))], gz)
@@ -447,6 +525,16 @@ def main():
     for k, v in tally.most_common():
         if k != "not a name (the queue filter)":
             print(f"{v:7d}  {k}")
+    for k, v in names.most_common():
+        print(f"{v:7d}  {k}")
+    how = collections.Counter(r["how"] for r in links.values())
+    print(f"{len(links):7d}  DISTINCT market-and-entity links exported", dict(how))
+    for label, pick in (("to a public item", lambda r: r["entity"].startswith("wikidata:")),
+                        ("to our own entity, looked up", lambda r: r["how"] == "our own entity, looked up"),
+                        ("to our own entity, look-up pending", lambda r: r["how"] == "our own entity, look-up pending")):
+        sub = [r for r in links.values() if pick(r)]
+        print(f"         {label}: {len(sub)} links, {len({r['market_id'] for r in sub})} markets, {len({r['entity'] for r in sub})} entities")
+    print(f"         markets with at least one link: {len({r['market_id'] for r in links.values()})} of {len(markets)}")
     print(f"{len(entities):7d}  distinct entities on paper", dict(collections.Counter(e['kind'] for e in entities.values())))
     print("         typed by:", dict(collections.Counter(t for e in entities.values() for t in e["typed_by"])))
     print(f"         works flagged as possibly two under one title: {sum(1 for e in entities.values() if e.get('may_be_two_works'))}")
