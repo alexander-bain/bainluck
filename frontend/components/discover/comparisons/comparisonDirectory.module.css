@@ -1,0 +1,76 @@
+.browse[aria-haspopup] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: auto;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 24px;
+  color: var(--kit-accent);
+}
+
+.browse[aria-haspopup] span { color: inherit; margin: 0; font-weight: 700; }
+
+.panel {
+  width: min(460px, 100% - 28px);
+  margin: auto;
+  padding: 0;
+  color: var(--kit-primary);
+  background: var(--surface-card);
+  border: 1px solid var(--surface-border);
+  border-radius: 20px;
+  max-height: 82dvh;
+  overscroll-behavior: contain;
+}
+
+.panel::backdrop { background: color-mix(in srgb, var(--kit-primary) 38%, transparent); }
+
+.panel header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 10px 9px 18px;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--surface-card);
+}
+
+.panel h2 { font-size: 18px; font-weight: 750; letter-spacing: -.025em; }
+.panel header button { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; }
+.panel ol { list-style: none; padding: 0; margin: 0; }
+.panel li + li { border-top: 1px solid var(--surface-border); }
+
+.panel li button {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 13px 14px;
+  scroll-margin-top: 64px;
+  font-size: 14px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.panel button:hover { background: var(--kit-track); }
+.panel button:focus-visible { outline: 2px solid var(--kit-accent); outline-offset: -3px; }
+.panel strong { font-weight: 700; text-wrap: balance; }
+.panel svg, .summary { color: var(--kit-secondary); }
+.summary { display: block; font-size: 12px; margin-top: 3px; text-wrap: pretty; }
+.here, .number { color: var(--kit-accent); font-size: 12px; font-weight: 700; }
+
+.number {
+  display: grid;
+  place-items: center;
+  height: 28px;
+  background: var(--kit-track);
+  border-radius: 50%;
+}
+
+@media (max-width: 360px) {
+  .browse[aria-haspopup] { gap: 4px; padding: 0 7px; }
+}
