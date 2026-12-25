@@ -1759,8 +1759,9 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
 
         PinnedGameServer16327.serve(homeScore: 62)
         try refresh(harness, nav)
-        await pump { drawnScore16327(pinContent) == 62 }
+        await pump { drawnScore16327(pinContent) == 62 && !landingVM.loading }
         XCTAssertEqual(drawnScore16327(pinContent), 62)
+        XCTAssertFalse(landingVM.loading, "The page must not be left at Loading your stuff")
         try picture("2-after")
 
         // With no connection the last good card stays up.

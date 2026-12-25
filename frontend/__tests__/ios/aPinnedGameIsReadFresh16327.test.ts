@@ -36,6 +36,14 @@ describe("a pinned game on My Stuff (#16327)", () => {
     }
   });
 
+  it("is still read when SwiftUI calls off the pull's own task", () => {
+    const landing = read("Views/MyStuffLandingView295A.swift");
+    expect(slice(landing, ".refreshable {", "\n        }")).toContain("await refreshOnPull16327()");
+    expect(slice(landing, "private func refreshOnPull16327() async {", "\n    }")).toContain(
+      "await Task { await onRefresh() }.value"
+    );
+  });
+
   it("goes past the app's own copy when it is read again", () => {
     expect(model).toContain("reread = { await SavedPinContentViewModel.lookupPin($0, client: client, fresh: true) }");
     expect(model.match(/rereading\.contains\((?:pin|next)\) \? reread : lookup/g)).toHaveLength(2);

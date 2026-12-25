@@ -552,8 +552,16 @@ private struct MyStuffLandingBody295A: View {
         )
         .background(colorScheme == .dark ? Color.groupedBackground : DS.surface)
         .refreshable {
-            await onRefresh()
+            await refreshOnPull16327()
         }
+    }
+
+    /// SwiftUI calls off a pull's own task when the page redraws under it, and this refresh redraws
+    /// the page first thing. Its reads were called off with it: the old numbers stayed up, and a page
+    /// with only pins was left at "Loading your stuff". So the refresh runs in a task of its own, as
+    /// Discover's does (#7170), and the spinner still waits for it.
+    private func refreshOnPull16327() async {
+        await Task { await onRefresh() }.value
     }
 
     // MARK: - Error Banners & Pinned Section (#14337)
