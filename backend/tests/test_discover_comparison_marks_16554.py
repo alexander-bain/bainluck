@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import UTC, datetime
+from unittest.mock import Mock
 
 import pytest
 
@@ -113,7 +114,10 @@ def test_nba_never_inferred_from_a_shared_city():
 
 
 def test_route_decorates_only_approved_player_and_leaves_all_quotes_intact(monkeypatch):
-    now = datetime(2030, 1, 1, tzinfo=UTC)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = datetime(2030, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(feed, "datetime", clock)
+    now = feed.datetime.now(UTC)
     quotes = []
     for mid, n, price in [(1, 40, 0.65), (2, 50, 0.42)]:
         ticker = f"KXNHLSEASONGOALS-30C{n}"
@@ -159,7 +163,7 @@ def test_route_decorates_only_approved_player_and_leaves_all_quotes_intact(monke
     monkeypatch.setattr(feed, "_load_verified_register", lambda: register)
 
     def render():
-        (table,) = feed._cards([], now, milestone_quotes=quotes)
+        (table,) = feed._cards([], feed.datetime.now(UTC), milestone_quotes=quotes)
         return table
 
     plain = render()
