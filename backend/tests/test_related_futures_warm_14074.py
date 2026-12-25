@@ -327,3 +327,40 @@ async def test_warm_related_futures_skips_only_nightly_settlement_window(monkeyp
     assert s_run["terminal"] == "complete"
     assert s_run.get("skipped_settlement_window") is not True
     assert db_calls >= 1
+
+
+def test_warm_related_futures_assembled_schedule_respects_900_a():
+    """900 A: 2-min cadence all day on Dec 25 PT except 2:30-2:44 AM PT (10:30-10:44 UTC)."""
+    from app.tasks import celery_app
+
+    entries = [
+        (name, entry["schedule"])
+        for name, entry in celery_app.conf.beat_schedule.items()
+        if entry.get("task") == "app.tasks.warm_related_futures"
+    ]
+    assert {name for name, _ in entries} == {
+        "warm-related-futures",
+        "warm-related-futures-hour-10",
+    }
+
+    fired_utc: set[tuple[int, int]] = set()
+    for _name, sched in entries:
+        for h in sched.hour:
+            for m in sched.minute:
+                fired_utc.add((int(h), int(m)))
+
+    # 2:28 AM PT = 10:28 UTC; 2:46 AM PT = 10:46 UTC (Dec 25 PST = UTC-8).
+    assert (10, 28) in fired_utc
+    assert (10, 46) in fired_utc
+    for m in range(30, 45):
+        assert (10, m) not in fired_utc, f"must not fire at 10:{m:02d} UTC"
+
+    # Full 24h UTC coverage: every even minute except 10:30..10:44 (8 even slots).
+    expected_utc = {
+        (h, m)
+        for h in range(24)
+        for m in range(0, 60, 2)
+        if not (h == 10 and 30 <= m <= 44)
+    }
+    assert fired_utc == expected_utc
+    assert len(fired_utc) == 712

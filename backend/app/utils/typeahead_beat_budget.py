@@ -2303,7 +2303,10 @@ def free_background_slots(
 #: at most 300 CLOB reads a run, two at a time, 840 s soft limit; it stops by
 #: itself after its first 2,000 graded markets).
 #: Census over assembled `beat_schedule`: `explicit 130 implicit 37 total 167`.
-BACKGROUND_BEAT_COUNT = 167
+#: #16719 / 900 A: `warm-related-futures-hour-10` added on `background`
+#: (hour 10 UTC outside 10:30–10:44 UTC, restoring the 22 sends dropped by hour-10 exclusion).
+#: Census over assembled `beat_schedule`: `explicit 131 implicit 37 total 168`.
+BACKGROUND_BEAT_COUNT = 168
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT
