@@ -87,6 +87,10 @@ function RankTable({ card }: { card: Podium | Milestones }) {
 
   // Null keeps a column neutral when the best quote isn't a complete row.
   const highs = card.field_highs ?? [];
+  const roundedTie = milestones && highs.some((high, i) =>
+    high != null && rows.some(({ probabilities }) => probabilities[i] < high &&
+      formatProbabilityPercent(probabilities[i]) === formatProbabilityPercent(high))
+  );
   const outside = highs.flatMap((high, i) =>
     high != null && high > 0 && card.rows.every(row => row.probabilities[i] < high)
       ? [`${label(i)} at ${formatProbabilityPercent(high)}`] : []
@@ -97,11 +101,13 @@ function RankTable({ card }: { card: Podium | Milestones }) {
         : "Chance of finishing in each position"
     }>
       {milestones && (
-        <caption>{highs.includes(null)
+        <caption>{roundedTie
+          ? "Green marks the highest chance before rounding. Two chances can round to the same percentage."
+          : highs.includes(null)
           ? `Selected ${card.subject.toLowerCase()}s · A column stays neutral when its highest chance is outside this table.`
           : `Green marks the highest chance among these ${card.subject.toLowerCase()}s in each column.`}</caption>
       )}
-      {outside.length > 0 && (
+      {!milestones && outside.length > 0 && (
         <caption>{outside.length === 1 ? "Top chance" : "Top chances"} outside the table · {outside.join(" · ")}</caption>
       )}
       <thead>

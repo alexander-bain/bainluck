@@ -95,3 +95,13 @@ it("does not promote a visible runner-up when the highest chance is missing", ()
   expect(host.querySelectorAll('a[aria-label*="highest chance"]')).toHaveLength(2);
   expect(host.querySelectorAll('td:nth-child(3) a[aria-label*="highest chance"]')).toHaveLength(0);
 });
+
+it("explains the highlight when two different chances round to the same percentage", () => {
+  const rows = card.rows.map((row, i) => i === 1 ? { ...row, probabilities: [.899, .7, .55] } : row);
+  act(() => root.render(<ComparisonCard card={{ ...card, rows }} />));
+  expect(host.querySelector("caption")?.textContent).toContain("before rounding");
+  const first = host.querySelectorAll("td:nth-child(2) a");
+  expect(first[0].textContent).toBe(first[1].textContent);
+  expect(first[0].getAttribute("aria-label")).toContain("highest chance");
+  expect(first[1].getAttribute("aria-label")).not.toContain("highest chance");
+});
