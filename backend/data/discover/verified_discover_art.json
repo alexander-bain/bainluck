@@ -5095,6 +5095,54 @@
       "url": "https://a.espncdn.com/i/headshots/nhl/players/full/3648002.png",
       "credit": "ESPN NHL",
       "source_page": "https://www.espn.com/nhl/player/_/id/3648002"
+    },
+    {
+      "entity_key": "quarterly-revenue-msft",
+      "aliases": [],
+      "kind": "organization",
+      "presentation": "photo",
+      "verified_subject": "Microsoft Corporation official logo",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/96/Microsoft_logo_%282012%29.svg/330px-Microsoft_logo_%282012%29.svg.png",
+      "credit": "Wikimedia Commons",
+      "author": "Microsoft Corporation",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Microsoft_logo_(2012).svg"
+    },
+    {
+      "entity_key": "quarterly-revenue-amzn",
+      "aliases": [],
+      "kind": "organization",
+      "presentation": "photo",
+      "verified_subject": "Amazon smile icon mark",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/Amazon_icon.svg/330px-Amazon_icon.svg.png",
+      "credit": "Wikimedia Commons",
+      "author": "Amazon.com, Inc.",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Amazon_icon.svg"
+    },
+    {
+      "entity_key": "quarterly-revenue-meta",
+      "aliases": [],
+      "kind": "organization",
+      "presentation": "photo",
+      "verified_subject": "Meta Platforms logo",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d0/Meta_Platforms_logo.svg/330px-Meta_Platforms_logo.svg.png",
+      "credit": "Wikimedia Commons",
+      "author": "Meta Platforms, Inc.",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Meta_Platforms_logo.svg"
+    },
+    {
+      "entity_key": "quarterly-revenue-avgo",
+      "aliases": [],
+      "kind": "organization",
+      "presentation": "photo",
+      "verified_subject": "Broadcom Inc. logo",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/58/Broadcom_logo_%282016-present%29.svg/330px-Broadcom_logo_%282016-present%29.svg.png",
+      "credit": "Wikimedia Commons",
+      "author": "Broadcom Inc.",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Broadcom_logo_(2016-present).svg"
     }
   ]
 }
