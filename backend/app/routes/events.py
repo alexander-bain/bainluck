@@ -39302,6 +39302,9 @@ async def get_event_odds_history(
     prefetched_wp_snapshots = None
     prefetched_espn_snapshots = None
     _series_single_id = oriented_series_ids[0] if len(oriented_series_ids) == 1 else None
+    _else_window_cutoff = None
+    _else_base_query = None
+    _else_pre_window_extra = None
     _finished_durable_active = False
     _finished_fp = None
     _finished_write_fn = None
@@ -39547,31 +39550,58 @@ async def get_event_odds_history(
         # 1. captured_at >= cutoff (created within the window), OR
         # 2. captured_at < cutoff AND valid_until >= cutoff (created before but still valid during window)
         # This ensures we show trend lines even when odds haven't changed for a while
-        cutoff = now - timedelta(hours=hours)
-
-        # #6921. The same split, and this branch needs it MORE than the settled
-        # one, not less: `hours` is 48 from the event page, and two MLB games in
-        # the four days to 2026-09-18 banked 3,078 and 3,030 rows inside a 48h
-        # window — over the old shared cap — so an ascending LIMIT was dropping
-        # the leading edge of a chart that is still being drawn.
-        #
-        # The two cases the old OR admitted map exactly onto the two halves:
-        # case 1 (banked inside the window) is the in-window read, case 2
-        # (banked before it, still valid inside it) is the pre-window read and
-        # is passed as `pre_window_extra` so it stays the narrower set it was.
-        snapshots_override = await _snapshots_with_split_budget(
-            db,
-            select(OddsSnapshot).where(
-                OddsSnapshot.event_id.in_(oriented_series_ids)
-            ),
-            split_at=cutoff,
-            pre_window_extra=or_(
-                OddsSnapshot.valid_until >= cutoff,
-                # Include if valid_until is NULL (snapshot never superseded)
-                OddsSnapshot.valid_until.is_(None),
-            ),
-            event_id=_series_single_id,
+        _else_window_cutoff = now - timedelta(hours=hours)
+        _else_base_query = select(OddsSnapshot).where(
+            OddsSnapshot.event_id.in_(oriented_series_ids)
         )
+        _else_pre_window_extra = or_(
+            OddsSnapshot.valid_until >= _else_window_cutoff,
+            # Include if valid_until is NULL (snapshot never superseded)
+            OddsSnapshot.valid_until.is_(None),
+        )
+        _ct = event.commence_time
+        if _ct is not None and _ct.tzinfo is None:
+            _ct = _ct.replace(tzinfo=timezone.utc)
+        if (
+            not fresh
+            and chart_range == EVENT_HISTORY_RANGE_SINCE_START
+            and _ct is not None
+            and _ct <= now
+            and _ct >= _else_window_cutoff
+            and not _commence_time_is_venue_expiration(event)
+            and _series_single_id is not None
+            and _is_postgresql_session(db)
+        ):
+            _since_start_window = _ct.replace(second=0, microsecond=0)
+            since_start_pushed = True
+            cutoff = None
+            query = _else_base_query
+            snapshots_override = await _read_odds_since_start_pg(
+                db,
+                _series_single_id,
+                window_start=_since_start_window,
+                end_cap=None,
+            )
+        else:
+            cutoff = _else_window_cutoff
+
+            # #6921. The same split, and this branch needs it MORE than the settled
+            # one, not less: `hours` is 48 from the event page, and two MLB games in
+            # the four days to 2026-09-18 banked 3,078 and 3,030 rows inside a 48h
+            # window — over the old shared cap — so an ascending LIMIT was dropping
+            # the leading edge of a chart that is still being drawn.
+            #
+            # The two cases the old OR admitted map exactly onto the two halves:
+            # case 1 (banked inside the window) is the in-window read, case 2
+            # (banked before it, still valid inside it) is the pre-window read and
+            # is passed as `pre_window_extra` so it stays the narrower set it was.
+            snapshots_override = await _snapshots_with_split_budget(
+                db,
+                _else_base_query,
+                split_at=cutoff,
+                pre_window_extra=_else_pre_window_extra,
+                event_id=_series_single_id,
+            )
     snapshots = snapshots_override if snapshots_override is not None else []
     if since_start_pushed:
         _ct_norm = event.commence_time
@@ -39616,13 +39646,23 @@ async def get_event_odds_history(
         if not _has_post_start:
             since_start_pushed = False
             prefetched_wp_snapshots = None
-            snapshots = await _snapshots_with_split_budget(
-                db,
-                query,
-                split_at=event.commence_time,
-                event_id=_series_single_id,
-                end_cap=end_cap,
-            )
+            if _else_window_cutoff is not None:
+                cutoff = _else_window_cutoff
+                snapshots = await _snapshots_with_split_budget(
+                    db,
+                    _else_base_query,
+                    split_at=cutoff,
+                    pre_window_extra=_else_pre_window_extra,
+                    event_id=_series_single_id,
+                )
+            else:
+                snapshots = await _snapshots_with_split_budget(
+                    db,
+                    query,
+                    split_at=event.commence_time,
+                    event_id=_series_single_id,
+                    end_cap=end_cap,
+                )
     snapshots = turned_series_rows(snapshots, turned_ids)
     # #11105: where the read above may have lost rows, a per-minute book count
     # cannot be trusted. Asked of the rows as read, before the series filter.
