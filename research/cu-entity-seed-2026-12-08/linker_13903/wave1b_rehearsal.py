@@ -147,6 +147,7 @@ async def main(url):
         else:
             out["B2: a loader without no_alias"] = {"rows_read": b2["rows_read"], "refused": b2["rows_skipped"], "made": b2["entities_made"], "why": b2["rows_skipped_by_reason"]}
             print("B2: this loader has no no_alias option:", json.dumps(out["B2: a loader without no_alias"]))
+            await lb.backfill_entity_links(s, LINKS_ALL, batch=W1, dry_run=False)
             now = await look()
 
         # 4. Wave 2, one links file under the Wave 1 batch (the owner's option A)

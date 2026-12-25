@@ -1,5 +1,5 @@
 {
- "built_on_commit": "9008aa7424e3a7cab3d7ac466fc5f853bbe2a94f",
+ "built_on_commit": "36eab0ec73902a1f9a01d8ca145114ca49fc8724",
  "batches": {
   "track_a_b1_b2": "cu13903:wave1b-20261225",
   "wave_2_catalog": "cu13903:wave2-20261225",
@@ -47,7 +47,7 @@
   },
   "wave1b/rehearsal.json": {
    "what": "the private rehearsal's results",
-   "sha256": "71c3a2e2a98c185d530dd7b5b088228e5899af02dc42b9783fb8eb39f9631f21"
+   "sha256": "630467c9aab20b1c44c6ad3df2e378263c78f788f43e0916f385bfaf248c0125"
   },
   "wave2/cu13903_catalog_wave2.jsonl.gz": {
    "what": "Wave 2 catalog",
@@ -70,7 +70,7 @@
   },
   "wave1b_rehearsal.py": {
    "what": "the rehearsal",
-   "sha256": "cd8384c77fa39e26613c97ec2c9141c06abad32ceb073895482a6f7b5b6b76dd"
+   "sha256": "9e67915e0813f1a2dd67e466d02e7e72ac989c53f1f7a25155c7f9c8438b7839"
   }
  },
  "tracks": {
@@ -207,13 +207,23 @@
    "markets_that_gained": 146,
    "markets_that_lost_a_tie": 0
   },
-  "B2: a loader without no_alias": {
-   "rows_read": 171,
-   "refused": 170,
-   "made": 1,
-   "why": {
-    "name_held_by_another_kind": 170
-   }
+  "B2: catalog, no_alias": {
+   "entities_made": 171,
+   "names_added": 0,
+   "held_names_that_changed_hands": 0,
+   "new_same_name_pairs_in_one_sport": 0,
+   "ties_added": 0,
+   "markets_that_gained": 0,
+   "markets_that_lost_a_tie": 0
+  },
+  "B2: its ties": {
+   "entities_made": 0,
+   "names_added": 0,
+   "held_names_that_changed_hands": 0,
+   "new_same_name_pairs_in_one_sport": 0,
+   "ties_added": 8407,
+   "markets_that_gained": 7568,
+   "markets_that_lost_a_tie": 0
   },
   "wave_2_catalog": {
    "rows_read": 252,
@@ -239,17 +249,17 @@
    "names_added": 0,
    "held_names_that_changed_hands": 0,
    "new_same_name_pairs_in_one_sport": 0,
-   "ties_added": 425,
-   "markets_that_gained": 127,
+   "ties_added": 416,
+   "markets_that_gained": 118,
    "markets_that_lost_a_tie": 0
   },
   "totals": {
-   "entities_with_a_public_or_own_ref_from_this_work": 7316,
-   "markets_with_ties": 19629,
-   "ties": 63666
+   "entities_with_a_public_or_own_ref_from_this_work": 7486,
+   "markets_with_ties": 20854,
+   "ties": 72064
   },
   "undo": "Wave 2 and Wave 1b taken back: every entity, ref and name as before; the links batch taken back: no ties left",
-  "backend_has_no_alias": false
+  "backend_has_no_alias": true
  },
  "waits_on": [
   "an independent grade of the Track A sheet at 98%",
